@@ -1040,3 +1040,36 @@ Options (b), a label over several agents, and (c), one node that does everything
   decided (the assessment, or each company's own app). The OAuth flow is Cloud's screen, so it is
   Cloud's work.
 - **Waiting:** the operator's call on the providers for this stage.
+
+## 44. Notes, 2026-11-28 (later): two mail nodes, and the order to build them
+
+- **A2A (the operator):** the most standard there is, but as a channel it is no longer identity
+  only, it is a whole tool: no. The DID: yes (layer 1's first step, §28).
+- **Two mail nodes (the operator):** Google takes an IO node of its own (`io.google.email`; Google's
+  calendar and the rest are other nodes). Many users, more in Latin America, run cPanel or plainer
+  mail servers, which take IMAP and SMTP. When the user creates a connection, they choose the node
+  that handles it. The "connect" is Cloud's and already built: Cloud gets the credentials and puts
+  them in the vault for Fluxbee. If either costs the same to build, Google first, since Cloud has it
+  easy. Google's credentials can be enabled only after the weekend: to think what is worth doing
+  first, or to emulate the mail in the IO node for the tests and delete the emulation once the
+  credentials come.
+- **Facts read for it (2026-11-28):**
+  - The runtime naming policy takes several dots (`^[a-z][a-z0-9]*(\.[a-z0-9]+)*$`), so
+    `io.google.email` is a valid runtime name.
+  - Google's restricted-scope FAQ: the `https://mail.google.com/` scope (IMAP and SMTP) is only for
+    apps that must delete mail at once, bypassing the trash; others may have to move to the Gmail
+    API. So `io.google.email` speaks the Gmail API.
+  - Google's OAuth: an app in Testing with an External user type gets refresh tokens that lapse
+    after 7 days, for at most 100 test users; in production they do not.
+- **Proposed** (for the talk): one mail core shared by both nodes (the mail itself: parsing,
+  threads, the people in a mail, quoted text, attachments, the machines' marks and the loop bound,
+  the address registered on the ED), and two transports: IMAP and SMTP in `io.imap`, the Gmail API
+  in `io.google.email`. The order: the core with `io.imap` first, gated this weekend against a mail
+  server of the lab's own on 8.x (internal only, a `.test` domain, never a relay); `io.google.email`
+  next on the same core, gated when the credentials come. No emulation: it would test only our own
+  fake, while the lab's server tests the real protocol, and it would be code to delete (no throwaway
+  scaffolding in the repo).
+- **For the Google node, from Cloud:** which Gmail scopes Cloud's app asks for; whether it is
+  verified or in Testing (7-day tokens); what lands in the vault (access token, refresh token, client
+  id) and who refreshes it.
+- **Waiting:** the operator's call on the order.
