@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.165** | 2026-11-28 | `4ff1f733` | motherbee + spokes (core), shared code: the Digital Executive's stage 4, release 4B ([stage 4](../docs/digital-executive-v1-stage-4.md) §3.1, §4): io-common's `register_own_address`, `InboundConfig.require_person` and `ConnectionStatus` (no IO uses them yet); the AI SDK's notice (`meta.context.io.notice`), kept and never answered | ✅ live, gate0265 29 PASS | snapshot `pre-ed4b-0-1-165` · `apt install fluxbee=0.1.164` |
+| **0.1.166** | 2026-11-28 | `eed8d042` | motherbee + spokes (core), SY.identity, SY.admin and an Archi test: the Digital Executive's stage 4, release 4A ([stage 4](../docs/digital-executive-v1-stage-4.md) §1): an ED born with the email that identifies it (its vouched email and its channel in the installation's scope, unique: `ADDRESS_TAKEN`, `ILK_DELETED`); a channel on an ED only from its own channel IO (`NOT_ITS_CHANNEL`), taken over, never a second record; a sender looked up in order (an ED's address, a Cloud login's email, the tenant's key, a vouched email, someone new) | ✅ live, gate0266 42 PASS | snapshot `pre-ed4a-0-1-166` · `apt install fluxbee=0.1.165` |
+| **0.1.165** | 2026-11-28 | `4ff1f733` | motherbee + spokes (core), shared code: the Digital Executive's stage 4, release 4B ([stage 4](../docs/digital-executive-v1-stage-4.md) §3.1, §4): io-common's `register_own_address`, `InboundConfig.require_person` and `ConnectionStatus` (no IO uses them yet); the AI SDK's notice (`meta.context.io.notice`), kept and never answered | ✅ replaced by 0.1.166 | snapshot `pre-ed4b-0-1-165` (deleted 2026-11-28) · `apt install fluxbee=0.1.164` |
 | **0.1.164** | 2026-11-28 | `9fb56246` | motherbee + spokes (core), four branches: the Digital Executive's stage 3, release 3C ([stage 3](../docs/digital-executive-v1-stage-3.md) §1–§4, §7): the solution package in the core library (kinds executive/capability/infrastructure, origin, offered_to, WF nodes with deploy templates); SY.deploy's catalog from what Archi publishes (`cd_publish`/`cd_unpublish`), the tenant grouping, capability deployments with their door, `plain-ed` out of its binary and shipped in `/usr/share/fluxbee/solutions/`; Archi's CI published at its start and `release_package` from its chat; SY.admin's publish actions and SY.deploy's WF row; SY.wf-rules' delete that retires its node | ✅ replaced by 0.1.165 | snapshot `pre-ed3c-0-1-164` (deleted 2026-11-28) · `apt install fluxbee=0.1.163` (SY.deploy's published/ records stay, unread) |
 | **0.1.163** | 2026-11-28 | `27909748` | motherbee + spokes (core), the WF engine and SY.wf-rules: the Digital Executive's stage 3, release 3B ([stage 3](../docs/digital-executive-v1-stage-3.md) §5, §6.1): a capability's door, a WF that `start_from` the ED's conscious (or `{"consciouses": "tenant"}`), checked in identity; `reply` (`CAPABILITY_REQUEST_RESPONSE`, done, pending or error) and `notify` (a later result to the conscious that asked); `request_actions` in its `WF_HELP`; the compiler refusing any other send to a starter conscious; only a request from a conscious gets in | ✅ replaced by 0.1.164 | snapshot `pre-ed3b-0-1-163` (deleted 2026-11-28) · `apt install fluxbee=0.1.162` (the WF store's schema v8 adds a column) |
 | **0.1.162** | 2026-11-27 | `7da4782b` | motherbee + spokes (core), shared code: the Digital Executive's stage 3, release 3A ([stage 3](../docs/digital-executive-v1-stage-3.md) §2, §6, §6.1): identity's roles `connector` (4) and `capability` (5, which may work for nobody: a capability for all of a tenant's EDs) in the SHM's three copies and SY.identity; the AI SDK's `ask_capability` (an ED's capabilities from identity, their doors' help, a `CAPABILITY_REQUEST` with the turn's conversation, 60 s) and the turn on a later result answered to the person's IO; ai.generic registers it for a conscious; the Go SDK's `LookupIlkByNode`, `IsConsciousOf`, the ILK's tenant | ✅ replaced by 0.1.163 | snapshot `pre-ed3a-0-1-162` (deleted 2026-11-28) · `apt install fluxbee=0.1.161` (nothing one-way) |
@@ -174,6 +175,57 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.166 — the ED's addresses in identity (the Digital Executive's stage 4, release 4A)
+
+- **Date:** 2026-11-28 (ART) · **Previous version:** 0.1.165 · **Commit:** `eed8d042`.
+- **Scope:** motherbee and the three spokes. One branch (`coa/ed4a-identity`): SY.identity,
+  SY.admin, and a test of Archi's.
+- **Why:** stage 4 §1, decided in the identity talk (notes §41–§49): the ED's addresses are
+  identity's, unique in the installation, and a sender is looked up in order, so neither another ED
+  nor a person registered in Cloud becomes a temporary stranger.
+- **What changed:**
+  - **SY.identity:** `ILK_CREATE_VIRTUAL` takes the `email` that identifies the ED (trimmed,
+    lowercased, its shape checked), kept as its vouched email and as its `email` channel in the
+    installation's scope, with the id io-common derives; unique against another ED's address, a
+    Cloud login, a vouched email and an email channel of any tenant (`ADDRESS_TAKEN`; `ILK_DELETED`
+    while a marked ILK keeps it). `ILK_ADD_CHANNEL` on an ED comes only from the IO that works for
+    it as its channel (`NOT_ITS_CHANNEL` for anyone else), in the installation's scope, and takes a
+    key the ED holds over. `ILK_UPDATE` adds no channel to an ED. `ILK_PROVISION` looks a sender up
+    in order and answers what it finds as it is; the Cloud relay's account provisions unchanged.
+  - **SY.admin:** `create_virtual_person` passes `email`; `ADDRESS_TAKEN` and `ILK_DELETED` answer
+    409 (`ILK_DELETED` fell to 500 for every relayed action before).
+  - **Archi:** its SCMD test takes SY.admin's new example (test only).
+  - **Docs:** docs/reference/identity.md, docs/nodes/sy-identity.md, docs/nodes/sy-admin.md.
+- **Review:** mine of the builder's report; CI on the branch failed on Archi's pinned example, fixed
+  (test only); the branch and the integrated head green. Recorded: A-376..A-379 (an ED's email still
+  bindable after its birth by a registration in another tenant, by a restore, and by a Cloud signup
+  whose proof code would reach the ED's mailbox; a person's channel added twice under another id).
+  A takeover that changes the channel's id replaces the database row; no test here ran it (no
+  database on the Mac), and `io.imap` sends the same id.
+- **Build:** on fb-build 20:20:58–20:35:20Z (14.4 min).
+- **The deploy:** the mark at 20:36Z; `ops deploy 0.1.166 --snapshot pre-ed4a-0-1-166 --drop
+  pre-ed4b-0-1-165` in 221 s; health clean. The spokes' own records showed no "settled" time this
+  time; each was judged on target by the motherbee 18–23 s after the update call.
+- **Checked on 8.x (the gate, gate0266, 20:39–20:42Z; `scratchpad/gate-tools/r166_gate.py`,
+  git-ignored; 42 PASS; the conscious's turn):**
+  - **A throwaway node** run and stopped.
+  - **An ED born with its email,** sent in capitals and kept lowercased, as its vouched email and
+    its one `email` channel in the installation's scope; the same body again answers the same; its
+    id with another email `ILK_ID_TAKEN`; a bad email refused.
+  - **Taken:** the email to a second ED, and a Cloud login's email (registered through Cloud's door)
+    to an ED: `ADDRESS_TAKEN`.
+  - **Shared memory:** the ED's email channel, its scope the installation's, on the motherbee and on
+    worker1.
+  - **A removed ED** keeps its email (`ILK_DELETED`) until it is purged; then the email is free.
+  - **Today's WhatsApp path, unchanged** (0.1.161's steps): an ED born through Cloud's door, active
+    4.4 s after the order; a signed webhook's writer provisioned at the primary and answered; the ED
+    removed; all cleaned.
+  - **The sender lookup's order** has no live IO of type `email` yet: its tests ran in CI, and
+    `io.imap` (4C) brings it live.
+- **Rollback:** snapshot `pre-ed4a-0-1-166`, or `apt install fluxbee=0.1.165` and its
+  `update_installation` (an ED's email channel stays in identity's records; 0.1.165 reads it as a
+  plain channel).
 
 ## 0.1.165 — shared code for the ED's email: io-common's additions and the AI's notices (the Digital Executive's stage 4, release 4B)
 
