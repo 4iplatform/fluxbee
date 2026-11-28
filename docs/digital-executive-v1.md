@@ -939,3 +939,54 @@ Options (b), a label over several agents, and (c), one node that does everything
     EDs off one number by its own records (stage 2's call of 2026-11-26).
   - The design of 2026-11-25 (§3) had decided otherwise: an ED's channels are its ILK's, like a
     person's, and no two EDs hold the same address.
+
+## 42. Notes, 2026-11-28 (later): an ED's address as a sender
+
+- **The operator's model of an ED's addresses:** an ED is like anything else in Fluxbee: it needs IO
+  nodes, and SY.deploy launches them. Fluxbee Cloud builds a tree of the solutions: ED and
+  infrastructure solutions are its roots, and each ED is assigned connections, which carry the
+  credentials. An ED is always created with an email: the user gives the email and its credentials,
+  the only thing asked at first. More IOs are added later as connections in the ED's branch, and an
+  infrastructure's IOs go in its own branch. Cloud builds the top-level project from the solutions
+  in Archi's CI.
+- **The problem, explained again** (the first explanation mixed it with a mechanism): receiving
+  needs nothing in identity, since the IO knows its ED by config and identity confirms it. The
+  problem is recognizing an ED when its address arrives as a *sender* at another IO. An IO asks
+  identity who an address is: `ILK_PROVISION` finds the holder, or creates a temporary person that
+  the frontdesk later registers. An ED holds no address today. So when a person writes to two EDs at
+  once and one answers all, the other's IO creates a temporary person for it: a false person in
+  identity, the conversation's memory kept with it, and two EDs that may keep answering each other
+  as clients. No ED has to write on purpose: on email it happens all the time (copies, answer all,
+  forwards), on WhatsApp hardly.
+- **The operator:** the casual registration was meant for clients, not for active users with
+  capabilities or responsibilities. Within one tenant it is easy, and identity holds every tenant;
+  an ED of another system is the hard part, with no global registry yet. The rule: if an ED holds
+  that email address, it is that ED; if not, assume a human. And the company's people must be
+  registered in Cloud, as valid users to operate (humans).
+- **Facts read for it (2026-11-28):**
+  - No email IO exists: no IMAP or SMTP anywhere in the nodes.
+  - An ED takes channels as a person does since 0.1.155; only a merge is refused (`add_channel`).
+  - A Fluxbee Cloud account is a `cloud` channel in the installation-wide scope, which only Cloud's
+    relay writes. So an employee who writes to an ED by email today would get a temporary person of
+    their own: a search by `email` does not find the `cloud` channel.
+- **Proposed** (for the talk):
+  - **The IO registers its own address on its ED,** once identity confirms it, with
+    `ILK_ADD_CHANNEL`, as IOs already add channels. SY.deploy stays out of identity: the earlier
+    idea of SY.deploy writing it through SY.admin is withdrawn.
+  - **Inside the installation, identity is the registry.** An ED's address and a registered
+    person's email are unique installation-wide, and an incoming address is looked up in this
+    order: an ED's address; a person registered in Cloud; a contact the tenant already knows;
+    otherwise a new temporary person. The casual registration stays for outsiders.
+  - **Outside, every sender is a contact,** whatever it is: an ED of another system is, for us, like
+    a human employee of that company. What matters with a machine is not looping. The email IO
+    reads the marks machines put on their mails (`Auto-Submitted` per RFC 3834, `Precedence`,
+    `List-Id`, a bounce's empty sender) and tells the ED. For machines that mark nothing, a bound:
+    an ED that answered the same address N times in one thread within a short time stops.
+  - **Places to check, later:** layer 1 (§28: the DID document and the credential the company
+    signs, served from the company's domain) lets anyone check an ED with no central registry;
+    between Fluxbee installations, Cloud knows the EDs it created. Neither is needed for this stage.
+- **For point 4 (the email):** an email IO enters this stage, for the tests and for real use (the
+  operator, though they do not like it): one node, IMAP to read and SMTP to send, since one address
+  is one connection. plain-ed is born with an email, and WhatsApp becomes one more connection in the
+  ED's branch.
+- **Waiting:** the operator's call on the proposal.
