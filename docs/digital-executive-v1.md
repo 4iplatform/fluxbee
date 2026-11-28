@@ -1275,3 +1275,44 @@ Options (b), a label over several agents, and (c), one node that does everything
     empty sender) reaches the ED marked, and the ED never answers it; a bounce of the ED's own mail
     tells the ED that its mail did not arrive. The loop bound covers machines that mark nothing.
 - **Waiting:** the operator's calls on the renewal and on a copy that does not answer.
+
+## 50. Notes, 2026-11-28 (later): a copy gives context, the ED's own memory, and the OAuth login in the vault
+
+- **The copy (the operator):** understood: with no action there is no context and nothing kept.
+  Something every AI tool shows: the ED has to note whether that mail is relevant, a short-term and
+  personal context. Maybe an element outside cognition that documents the ED as a process, in a
+  personal blob area (a MEMORY.md, an EVENTS.md). It goes beyond email: information may arrive that
+  needs no interaction and serves as context.
+- **Read for it (2026-11-28):** the router copies to cognition every message delivered to an agent,
+  answered or not (`append_cognition_turn` at delivery, src/router/mod.rs). So a copy delivered to
+  the ED's conscious stays in that thread's memory. What is missing is a memory across
+  conversations, since cognition's is per thread and agent.
+- **Decided, the copy:** an ED only in `Cc` or `Bcc` does not answer. The copy reaches its conscious
+  as context, marked, and the conscious runs no model for it (new in ai.generic); the router keeps
+  it in the thread's memory, as today.
+- **Proposed, the ED's own memory (a topic of its own):** a memory of the ED across its
+  conversations, outside cognition, in a personal blob area, in markdown a person can read and
+  correct (from Archi or Cloud).
+  - **EVENTS.md:** a dated log of what reached the ED with no answer needed (copies, notices, a
+    capability's notify, a bounce, a connection to reconnect), written with no model (who, when,
+    what, a link to the whole item), kept for some days.
+  - **MEMORY.md:** what the ED decided to keep (facts, commitments, people's preferences), written by
+    the ED itself with tools (add, change, remove), bounded in size.
+  - The conscious loads MEMORY.md and the recent events into every turn: an index loaded, the
+    details on demand.
+  - Consequences: judging relevance by the model costs tokens per item, so the log takes none and
+    the ED curates when it acts, or in a daily review by a WF timer. What someone told the ED in one
+    conversation may reach another, as with a human executive, so the ED's definition says what is
+    confidential. The size is bounded, and the ED prunes.
+- **The OAuth login in the vault (the operator):** if Cloud must leave the OAuth credentials in
+  Fluxbee's vault, that can change; does it solve it?
+- **Answered:** yes. With the refresh token and the app's key (client id and secret) in the
+  installation's vault, the IO renews alone, with nothing of Cloud's in the way; Cloud still logs in
+  and reconnects. What changes: the installation holds the login (a compromise lasts until someone
+  revokes it, not an hour), the same as IMAP, whose password already lives there. Cloud's app key
+  sits in each installation's vault; alone it opens no mailbox, and Google lets it rotate. Cloud
+  writes the app key once per installation (and at a rotation), and the refresh token once per
+  connection (and at each reconnect). A renewal refused: the IO reports its connection to
+  reconnect, and Cloud asks the user. Recommended: change it.
+- **Waiting:** the operator's calls on the ED's own memory as a topic, and on the login in the
+  vault.
