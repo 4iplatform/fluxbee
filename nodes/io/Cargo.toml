@@ -5,6 +5,7 @@ members = [
   "io-api",
   "io-blob",
   "io-cloud",
+  "io-imap",
   "io-linkedhelper",
   "io-sim",
   "io-slack",

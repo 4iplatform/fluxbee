@@ -1,0 +1,43 @@
+[package]
+name = "io-imap"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# io.imap (docs/io/io-imap.md): a mailbox over IMAP to read and SMTP to send, one node per
+# credential, the mail family's first node (docs/io/io-node-scheme-v1.md §4).
+[dependencies]
+anyhow.workspace = true
+# IMAP over the node's own tokio-rustls stream: IDLE, keywords, APPEND. 0.12 builds with Rust 1.92
+# (it asks for 1.88); `runtime-tokio` alone, so async-std stays out.
+async-imap = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
+# SMTP's AUTH PLAIN and LOGIN: the version the workspace already builds.
+base64 = "0.22"
+fluxbee-sdk.workspace = true
+futures-util.workspace = true
+io-common = { path = "../common" }
+io-mail = { path = "../mail" }
+serde.workspace = true
+serde_json.workspace = true
+# A server certificate's fingerprint, as `tls_fingerprint` pins it.
+sha2.workspace = true
+tokio.workspace = true
+# One verification path for IMAP and SMTP, on `ring` only (the workspace's tokio-rustls).
+tokio-rustls.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# The public roots a server's certificate is checked against when none is pinned: the version
+# reqwest already builds.
+webpki-roots = "1"
+# A refused certificate's subject and issuer, for the status: the version fluxbee-sdk's mesh
+# builds.
+x509-parser = "0.18"
+
+[dev-dependencies]
+# The inbound tests' identity provisioner.
+async-trait.workspace = true
+# The verifier's tests sign their own certificates: rcgen on `ring`, as fluxbee-sdk's mesh has it.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
