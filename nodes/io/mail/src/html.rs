@@ -65,7 +65,8 @@ pub fn html_to_text(html: &str) -> String {
         };
 
         if let Some(inside) = dropped.as_deref() {
-            if closing && name == inside {
+            // A head left open ends where the body starts, as a browser reads it.
+            if (closing && name == inside) || (inside == "head" && name == "body" && !closing) {
                 dropped = None;
             }
             continue;
@@ -385,6 +386,11 @@ mod tests {
              <body><!-- a note --><script>alert(1)</script><p>Only this</p></body></html>",
         );
         assert_eq!(text, "Only this");
+        // A head never closed ends at the body.
+        assert_eq!(
+            html_to_text("<html><head><meta charset=utf-8><body><p>Still read</p></body>"),
+            "Still read"
+        );
     }
 
     #[test]

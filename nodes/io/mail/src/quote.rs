@@ -175,8 +175,8 @@ fn ends_an_attribution(joined: &str) -> bool {
 }
 
 /// Where Outlook's header block starts: its separator line ("-----Original Message-----", or the
-/// line of underscores right above a `From:`), or a `From:` line that a `Sent:` line follows
-/// within the next three non-blank lines.
+/// rule of underscores or dashes right above a `From:`), or a `From:` line that a `Sent:` line
+/// follows within the next three non-blank lines.
 fn outlook_block_start(lines: &[&str]) -> Option<usize> {
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -195,7 +195,7 @@ fn outlook_block_start(lines: &[&str]) -> Option<usize> {
                     .iter()
                     .rposition(|line| !line.trim().is_empty());
                 return Some(match above {
-                    Some(above) if is_underscore_rule(lines[above].trim()) => above,
+                    Some(above) if is_rule(lines[above].trim()) => above,
                     _ => index,
                 });
             }
@@ -212,8 +212,10 @@ fn is_original_message_separator(line: &str) -> bool {
     ORIGINAL_MESSAGE.contains(&words.as_str())
 }
 
-fn is_underscore_rule(line: &str) -> bool {
-    line.len() >= 10 && line.chars().all(|ch| ch == '_')
+/// A rule: Outlook's line of underscores, or the dashes an HTML `<hr>` became.
+fn is_rule(line: &str) -> bool {
+    (line.len() >= 10 && line.chars().all(|ch| ch == '_'))
+        || (line.len() >= 3 && line.chars().all(|ch| ch == '-'))
 }
 
 /// Whether `line` is a header field named one of `names` (`From:`, `De :`, `**From:**`), with a
@@ -292,6 +294,22 @@ mod tests {
             cut_history(text, "x"),
             "From: the warehouse, all is fine.\nBye"
         );
+    }
+
+    #[test]
+    fn outlooks_html_reply_is_cut_once_turned_into_text() {
+        use crate::html::html_to_text;
+        let html = "<div><p class=MsoNormal>Thanks, received.<o:p></o:p></p><div \
+                    style=\"border-top:solid #E1E1E1 1.0pt\"><p class=MsoNormal><b>From:</b> \
+                    Juan &lt;juan@client.example&gt;<br><b>Sent:</b> Saturday, November 28, 2026 \
+                    2:02 PM<br><b>To:</b> Laura<br><b>Subject:</b> Report</p></div>\
+                    <p>Here is the report.</p></div>";
+        assert_eq!(
+            cut_history(&html_to_text(html), "RE: Report"),
+            "Thanks, received."
+        );
+        let with_rule = "<p>Thanks.</p><hr><p><b>From:</b> Juan<br><b>Sent:</b> Sat</p><p>old</p>";
+        assert_eq!(cut_history(&html_to_text(with_rule), "RE: x"), "Thanks.");
     }
 
     #[test]
