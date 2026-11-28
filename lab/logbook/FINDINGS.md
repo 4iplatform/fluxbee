@@ -600,6 +600,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-377 🔵 Restoring a marked ED checks its email within its own tenant only (low; identity; found 2026-11-28 building 0.1.166).
 - A-378 🔵 A Fluxbee Cloud signup with an ED's email makes a separate temporary person, and Cloud's proof code goes to the mailbox the ED's conscious reads (medium; identity, Cloud; found 2026-11-28 building 0.1.166).
 - A-379 🔵 A person's `ILK_ADD_CHANNEL` with a new channel id for a key it already holds adds a second record, which the database then refuses (low; identity; found 2026-11-28 building 0.1.166).
+- A-380 🔵 io.imap logs a recipient the SMTP server refuses at the send, but does not tell the ED: only a bounce that arrives later reaches it as a notice (low; IO/io.imap; found 2026-11-28 in gate0267).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1676,6 +1677,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-380 [IO/io.imap] 🔵 low (found 2026-11-28 in gate0267, read in the code) — a recipient refused at the send is not told to the ED
+
+- **What:** when the SMTP server refuses one recipient of a reply at `RCPT TO` (a 5xx for that
+  address), io.imap sends to the others and logs a WARN ("the SMTP server refused a recipient of a
+  reply"), but sends the ED nothing. A bounce that arrives later as a delivery report reaches the
+  ED as a `bounce` notice.
+- **Effect:** the ED believes its answer reached everyone. Seen in gate0267: the lab's server refuses
+  an outside domain at `RCPT TO`.
+- **Status:** recorded; the IO could give the ED a `bounce` notice of its own for each refused
+  recipient, as for a delivery report.
 
 ### A-379 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — a person's channel added twice under another id
 

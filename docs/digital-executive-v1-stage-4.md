@@ -1,8 +1,8 @@
 # The Digital Executive v1, stage 4: the ED's email
 
 **Status:** the build design, 2026-11-28, consolidated from the identity talk of the same day
-([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). Building:
-4A and 4B first.
+([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). **Built and live:** 4B in 0.1.165, 4A in 0.1.166,
+4C in 0.1.167, each release's gate passed (lab/DEPLOYMENTS.md). Next: 4D, the connections.
 
 **What it builds:**
 

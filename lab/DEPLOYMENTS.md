@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.166** | 2026-11-28 | `eed8d042` | motherbee + spokes (core), SY.identity, SY.admin and an Archi test: the Digital Executive's stage 4, release 4A ([stage 4](../docs/digital-executive-v1-stage-4.md) §1): an ED born with the email that identifies it (its vouched email and its channel in the installation's scope, unique: `ADDRESS_TAKEN`, `ILK_DELETED`); a channel on an ED only from its own channel IO (`NOT_ITS_CHANNEL`), taken over, never a second record; a sender looked up in order (an ED's address, a Cloud login's email, the tenant's key, a vouched email, someone new) | ✅ live, gate0266 42 PASS | snapshot `pre-ed4a-0-1-166` · `apt install fluxbee=0.1.165` |
+| **0.1.167** | 2026-11-28 | `b9828d0f` | motherbee + spokes (core), the IO nodes' workspace: the Digital Executive's stage 4, release 4C ([stage 4](../docs/digital-executive-v1-stage-4.md) §3, §8): the mail family crate (`nodes/io/mail`) and `io.imap`, a base runtime (IMAP to read and SMTP to send, its marks and its Sent copy on the mail server, the certificate pinned, `take_since`, nothing taken until its ED is confirmed); io-common's `process_inbound_with_context` (additive) | ✅ live, gate0267 53 PASS (one tool FAIL re-run PASS) | snapshot `pre-ed4c-0-1-167` · `apt install fluxbee=0.1.166` |
+| **0.1.166** | 2026-11-28 | `eed8d042` | motherbee + spokes (core), SY.identity, SY.admin and an Archi test: the Digital Executive's stage 4, release 4A ([stage 4](../docs/digital-executive-v1-stage-4.md) §1): an ED born with the email that identifies it (its vouched email and its channel in the installation's scope, unique: `ADDRESS_TAKEN`, `ILK_DELETED`); a channel on an ED only from its own channel IO (`NOT_ITS_CHANNEL`), taken over, never a second record; a sender looked up in order (an ED's address, a Cloud login's email, the tenant's key, a vouched email, someone new) | ✅ replaced by 0.1.167 | snapshot `pre-ed4a-0-1-166` (deleted 2026-11-28) · `apt install fluxbee=0.1.165` |
 | **0.1.165** | 2026-11-28 | `4ff1f733` | motherbee + spokes (core), shared code: the Digital Executive's stage 4, release 4B ([stage 4](../docs/digital-executive-v1-stage-4.md) §3.1, §4): io-common's `register_own_address`, `InboundConfig.require_person` and `ConnectionStatus` (no IO uses them yet); the AI SDK's notice (`meta.context.io.notice`), kept and never answered | ✅ replaced by 0.1.166 | snapshot `pre-ed4b-0-1-165` (deleted 2026-11-28) · `apt install fluxbee=0.1.164` |
 | **0.1.164** | 2026-11-28 | `9fb56246` | motherbee + spokes (core), four branches: the Digital Executive's stage 3, release 3C ([stage 3](../docs/digital-executive-v1-stage-3.md) §1–§4, §7): the solution package in the core library (kinds executive/capability/infrastructure, origin, offered_to, WF nodes with deploy templates); SY.deploy's catalog from what Archi publishes (`cd_publish`/`cd_unpublish`), the tenant grouping, capability deployments with their door, `plain-ed` out of its binary and shipped in `/usr/share/fluxbee/solutions/`; Archi's CI published at its start and `release_package` from its chat; SY.admin's publish actions and SY.deploy's WF row; SY.wf-rules' delete that retires its node | ✅ replaced by 0.1.165 | snapshot `pre-ed3c-0-1-164` (deleted 2026-11-28) · `apt install fluxbee=0.1.163` (SY.deploy's published/ records stay, unread) |
 | **0.1.163** | 2026-11-28 | `27909748` | motherbee + spokes (core), the WF engine and SY.wf-rules: the Digital Executive's stage 3, release 3B ([stage 3](../docs/digital-executive-v1-stage-3.md) §5, §6.1): a capability's door, a WF that `start_from` the ED's conscious (or `{"consciouses": "tenant"}`), checked in identity; `reply` (`CAPABILITY_REQUEST_RESPONSE`, done, pending or error) and `notify` (a later result to the conscious that asked); `request_actions` in its `WF_HELP`; the compiler refusing any other send to a starter conscious; only a request from a conscious gets in | ✅ replaced by 0.1.164 | snapshot `pre-ed3b-0-1-163` (deleted 2026-11-28) · `apt install fluxbee=0.1.162` (the WF store's schema v8 adds a column) |
@@ -175,6 +176,64 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.167 — io.imap: the ED's mailbox (the Digital Executive's stage 4, release 4C)
+
+- **Date:** 2026-11-28 (ART) · **Previous version:** 0.1.166 · **Commit:** `b9828d0f`.
+- **Scope:** motherbee and the three spokes. One branch (`coa/ed4c-mail`): the IO nodes'
+  workspace (a new library, a new node, io-common) and the packaging.
+- **Why:** stage 4 §3: the ED's email through IMAP and SMTP, for cPanel and plainer servers, on a
+  mail family crate that `io.google.email` (4E) will share (docs/io/io-node-scheme-v1.md).
+- **What changed:**
+  - **`nodes/io/mail` (`io-mail`):** a mail parsed into one shape; its thread from its headers;
+    the ED's place (addressed or a copy); quoted history and signatures cut; the machines' marks
+    and bounces; the loop bound (5 answers to one address in one thread in 10 minutes, in memory);
+    attachments to blobs within text/v1's bounds; a reply built (recipients, threading, one `Re:`,
+    the previous mail quoted, text and HTML); the email's `meta.context.io`.
+  - **`io.imap`:** one node per credential (the vault's `imap` key, `{password}`). IMAP IDLE or a
+    poll on the inbox; a mail taken only once the router took its message, marked `$FluxbeeDone`;
+    `BODY.PEEK` so reading marks nothing; `io.take_since`, else the last 7 days. SMTP of its own
+    (lettre takes no caller's verifier), then the copy in Sent. One TLS verifier for both on ring:
+    public roots and the name, or the pinned leaf's SHA-256. Nothing taken until its ED is
+    confirmed (`require_person`); the ED's address registered once (`own_address`). Its status
+    says `connection` (connected only when IMAP and SMTP both log in), `person_ilk`, `own_address`
+    and `mailbox`. A base runtime (packaging/base-nodes.json).
+  - **io-common:** `InboundProcessor::process_inbound_with_context`, additive (only io.imap calls
+    it): the whole context of the IO's own shape.
+  - **Docs:** docs/io/io-imap.md; io-common.md §3.8; the IO scheme's §4; the packaging docs.
+- **Review:** mine of the builder's reports. Its design points settled in the code and taken: the
+  model reads the subject and the people as the text's first lines; Reply-To answered; a mail from
+  the ED's own address a `copy`; a notice's order (bounce, machine, copy, loop bound). One changed
+  at my request: the mailbox's history is cut by `take_since` (SY.deploy writes it in 4D), not only
+  by a 7-day window. CI: the branch green twice, and the integrated head green. Recorded: A-380.
+- **Build:** on fb-build 21:03:54–21:15:24Z (11.5 min).
+- **The deploy:** the mark at 21:16Z; `ops deploy 0.1.167 --snapshot pre-ed4c-0-1-167 --drop
+  pre-ed4a-0-1-166` in 216 s; health clean.
+- **Checked on 8.x (the gate, gate0267, 21:19–22:05Z; `scratchpad/gate-tools/r167_gate.py` and
+  `r167_mail.py` on the lab's mail server VM 104, git-ignored; 53 PASS; one tool FAIL re-run PASS;
+  the consciouses' answers):**
+  - **Two EDs** born through Cloud's door (plain-ed 1), each with an `io.imap` run by hand: its
+    credential through Cloud's door, connected to the lab's IMAP and SMTP 1.5 s after its
+    assignment, the lab's certificate pinned.
+  - **Unconfirmed, it takes nothing:** a client's mail left unmarked and unanswered. With its
+    `works_for`, it confirmed its ED in 8–14 s, registered the ED's address (in the installation's
+    scope, owned by the IO), and answered the waiting mail in its thread, the copy in Sent and the
+    mark on the server.
+  - **The thread** kept by a second reply; **two EDs on one mail:** one answered all, the other
+    (only in Cc) read and did not answer; each EDs' address held by its ED alone (the other's IO
+    found it in identity), and the client one ILK for both.
+  - **A Cloud login** (registered through the door) found by its email, with no temporary made.
+  - **Not answered:** a machine's mail (`Auto-Submitted`); the robot's loop stopped at 5 answers; a
+    bounce (an unknown lab user) taken as a notice. The tool's first bounce aimed at an outside
+    domain, which the lab's server refuses at `RCPT TO`, so no bounce came (A-380 records what the
+    ED is told then).
+  - **An attachment:** a PDF as a blob, which the ED read ("el total … es de 1500 pesos").
+  - **An HTML-only mail** answered; **the IO restarted:** reconnected in 1.3 s, nothing taken twice.
+  - **Reported:** a wrong pin as `untrusted_certificate` with the lab's real fingerprint, subject
+    and issuer; a wrong password as `auth_failed`.
+  - **Removed and cleaned:** both IOs, both EDs, the ILKs, the credentials, the mailboxes.
+- **Rollback:** snapshot `pre-ed4c-0-1-167`, or `apt install fluxbee=0.1.166` and its
+  `update_installation` (no io.imap node runs after the gate).
 
 ## 0.1.166 — the ED's addresses in identity (the Digital Executive's stage 4, release 4A)
 
