@@ -268,6 +268,45 @@ impl InboundProcessor {
         .await
     }
 
+    /// `process_inbound` for an IO whose channel facts have a shape of their own rather than
+    /// `IoContext`'s (a mail's, docs/digital-executive-v1-stage-4.md §3.4): the message's whole
+    /// `meta.context` (`{"io": {...}}`) as the IO built it, and the key it is deduplicated by, which
+    /// the IO names (`crate::reliability::dedup_key`). Everything else is `process_inbound`'s: the
+    /// person it requires checked first, the sender looked up or provisioned, the person it carries
+    /// as `dst_ilk`; `meta.thread_id` is read from `io.conversation.thread_id`, and `meta.ich` from
+    /// `io.channel` and `io.entrypoint.id` when the context has them.
+    pub async fn process_inbound_with_context(
+        &mut self,
+        identity: &dyn IdentityResolver,
+        provisioner: Option<&dyn IdentityProvisioner>,
+        identity_input: ResolveOrCreateInput,
+        dst_node_override: Option<String>,
+        dedup_key: &str,
+        meta_context: Value,
+        payload: Value,
+    ) -> InboundOutcome {
+        let required_person = match self.required_person(identity) {
+            Ok(person) => person,
+            Err(reason) => return InboundOutcome::PersonUnconfirmed { reason },
+        };
+        if self.dedup.is_duplicate_and_mark(dedup_key) {
+            self.stats.dedup_hits += 1;
+            return InboundOutcome::DroppedDuplicate;
+        }
+        self.stats.dedup_misses += 1;
+
+        self.process_message_parts(
+            identity,
+            provisioner,
+            identity_input,
+            dst_node_override,
+            meta_context,
+            payload,
+            required_person,
+        )
+        .await
+    }
+
     /// `required_person`: the person `required_person` confirmed, for an IO that requires one;
     /// None reads the person to stamp here, as every other IO does.
     async fn process_message_parts(
@@ -1247,5 +1286,62 @@ mod tests {
         };
         goes_to_the_conscious(&msg);
         assert_eq!(msg.meta.dst_ilk.as_deref(), Some(ED));
+    }
+
+    /// A context of the IO's own shape goes as the IO built it, deduplicated by the key the IO
+    /// names, its thread read from `io.conversation.thread_id`; and it waits for the person the IO
+    /// requires as any other message does.
+    #[tokio::test]
+    async fn a_context_of_its_own_shape_goes_whole_and_dedups_by_its_key() {
+        let region = Region::confirming();
+        region.put(ilk(IO_ILK, TENANT, None, None));
+        let mut p = InboundProcessor::new("uuid-io", requiring(Some(ED)));
+        async fn offer(p: &mut InboundProcessor, region: &Region, key: &str) -> InboundOutcome {
+            let context = serde_json::json!({"io": {
+                "channel": "email",
+                "entrypoint": {"mailbox": "laura@acme.example"},
+                "conversation": {"thread_id": "thread:sha256:abc", "subject": "March delivery"},
+                "people": {"to": [], "cc": []},
+                "notice": null
+            }});
+            p.process_inbound_with_context(
+                region,
+                None,
+                wapp_input(),
+                None,
+                key,
+                context,
+                serde_json::json!({"type": "text", "content": "hello"}),
+            )
+            .await
+        }
+
+        assert!(matches!(
+            offer(&mut p, &region, "email:laura@acme.example:m1").await,
+            InboundOutcome::PersonUnconfirmed { .. }
+        ));
+        region.put(ilk(IO_ILK, TENANT, Some(ED), Some("channel")));
+        p.refresh_person_ilk(&region);
+        let outcome = offer(&mut p, &region, "email:laura@acme.example:m1").await;
+        let InboundOutcome::SendNow(msg) = outcome else {
+            panic!("unexpected outcome: {outcome:?}");
+        };
+        goes_to_the_conscious(&msg);
+        assert_eq!(msg.meta.dst_ilk.as_deref(), Some(ED));
+        assert_eq!(msg.meta.thread_id.as_deref(), Some("thread:sha256:abc"));
+        assert_eq!(msg.meta.ich, None, "no entrypoint id, no ich");
+        let io = &msg.meta.context.as_ref().unwrap()["io"];
+        assert_eq!(io["entrypoint"]["mailbox"], "laura@acme.example");
+        assert_eq!(io["conversation"]["subject"], "March delivery");
+        assert!(io["notice"].is_null());
+
+        assert!(matches!(
+            offer(&mut p, &region, "email:laura@acme.example:m1").await,
+            InboundOutcome::DroppedDuplicate
+        ));
+        assert!(matches!(
+            offer(&mut p, &region, "email:laura@acme.example:m2").await,
+            InboundOutcome::SendNow(_)
+        ));
     }
 }
