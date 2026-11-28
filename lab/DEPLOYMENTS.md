@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.167** | 2026-11-28 | `b9828d0f` | motherbee + spokes (core), the IO nodes' workspace: the Digital Executive's stage 4, release 4C ([stage 4](../docs/digital-executive-v1-stage-4.md) §3, §8): the mail family crate (`nodes/io/mail`) and `io.imap`, a base runtime (IMAP to read and SMTP to send, its marks and its Sent copy on the mail server, the certificate pinned, `take_since`, nothing taken until its ED is confirmed); io-common's `process_inbound_with_context` (additive) | ✅ live, gate0267 53 PASS (one tool FAIL re-run PASS) | snapshot `pre-ed4c-0-1-167` · `apt install fluxbee=0.1.166` |
+| **0.1.168** | 2026-11-28 | `1793ae71` | motherbee + spokes (core): the Digital Executive's stage 4, release 4D ([stage 4](../docs/digital-executive-v1-stage-4.md) §2, §5, §6): the package kind `connection` with its sheet; SY.deploy's birth of an ED with its email connection, the IO first (`CONNECTION_FAILED`, no ED born), the identifying email, `ADDRESS_TAKEN` at once, connections added later (`ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS`); plain-ed 2, email-imap 1, whatsapp 1; SY.admin's help and codes; Cloud's cd_deploy takes `connections` (the Rust SDK's list); io.imap's A-380 | ✅ live, gate0268 38 PASS (one FAIL re-run PASS, A-382; one WARN, A-373) | snapshot `pre-ed4d-0-1-168` · `apt install fluxbee=0.1.167` |
+| **0.1.167** | 2026-11-28 | `b9828d0f` | motherbee + spokes (core), the IO nodes' workspace: the Digital Executive's stage 4, release 4C ([stage 4](../docs/digital-executive-v1-stage-4.md) §3, §8): the mail family crate (`nodes/io/mail`) and `io.imap`, a base runtime (IMAP to read and SMTP to send, its marks and its Sent copy on the mail server, the certificate pinned, `take_since`, nothing taken until its ED is confirmed); io-common's `process_inbound_with_context` (additive) | ✅ replaced by 0.1.168 | snapshot `pre-ed4c-0-1-167` (deleted 2026-11-28) · `apt install fluxbee=0.1.166` |
 | **0.1.166** | 2026-11-28 | `eed8d042` | motherbee + spokes (core), SY.identity, SY.admin and an Archi test: the Digital Executive's stage 4, release 4A ([stage 4](../docs/digital-executive-v1-stage-4.md) §1): an ED born with the email that identifies it (its vouched email and its channel in the installation's scope, unique: `ADDRESS_TAKEN`, `ILK_DELETED`); a channel on an ED only from its own channel IO (`NOT_ITS_CHANNEL`), taken over, never a second record; a sender looked up in order (an ED's address, a Cloud login's email, the tenant's key, a vouched email, someone new) | ✅ replaced by 0.1.167 | snapshot `pre-ed4a-0-1-166` (deleted 2026-11-28) · `apt install fluxbee=0.1.165` |
 | **0.1.165** | 2026-11-28 | `4ff1f733` | motherbee + spokes (core), shared code: the Digital Executive's stage 4, release 4B ([stage 4](../docs/digital-executive-v1-stage-4.md) §3.1, §4): io-common's `register_own_address`, `InboundConfig.require_person` and `ConnectionStatus` (no IO uses them yet); the AI SDK's notice (`meta.context.io.notice`), kept and never answered | ✅ replaced by 0.1.166 | snapshot `pre-ed4b-0-1-165` (deleted 2026-11-28) · `apt install fluxbee=0.1.164` |
 | **0.1.164** | 2026-11-28 | `9fb56246` | motherbee + spokes (core), four branches: the Digital Executive's stage 3, release 3C ([stage 3](../docs/digital-executive-v1-stage-3.md) §1–§4, §7): the solution package in the core library (kinds executive/capability/infrastructure, origin, offered_to, WF nodes with deploy templates); SY.deploy's catalog from what Archi publishes (`cd_publish`/`cd_unpublish`), the tenant grouping, capability deployments with their door, `plain-ed` out of its binary and shipped in `/usr/share/fluxbee/solutions/`; Archi's CI published at its start and `release_package` from its chat; SY.admin's publish actions and SY.deploy's WF row; SY.wf-rules' delete that retires its node | ✅ replaced by 0.1.165 | snapshot `pre-ed3c-0-1-164` (deleted 2026-11-28) · `apt install fluxbee=0.1.163` (SY.deploy's published/ records stay, unread) |
@@ -176,6 +177,66 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.168 — connections: an ED born from Cloud with its email (the Digital Executive's stage 4, release 4D)
+
+- **Date:** 2026-11-28 (ART) · **Previous version:** 0.1.167 · **Commit:** `1793ae71`.
+- **Scope:** motherbee and the three spokes. Two branches: `coa/ed4d-connections` (the core
+  library's package format, SY.deploy, the shipped packages, SY.admin, and one word of the Rust
+  SDK) and `coa/a-380` (io.imap).
+- **Why:** stage 4 §2: a connection is a package whose blanks are Cloud's form; an ED is born from
+  Cloud with its one email connection, the IO first, so the mailbox proves the email before any
+  identity exists.
+- **What changed:**
+  - **The package format (`src/solution_package.rs`):** the kind `connection` (one IO in the role
+    `channel`, `family`, `address`, `credential {kind, resource_type, fields | provider, scopes}`,
+    `reports_connection`); the blank types `email`, `host`, `port`, `choice`, `fingerprint` and
+    `optional`; the ref `deployment.created_at`; `grouping.conscious` for a connection.
+  - **SY.deploy:** `cd_deploy` of an executive carries `connections`, exactly one of the family
+    email (`EMAIL_CONNECTION_REQUIRED`); `ADDRESS_TAKEN` at once (identity's shared memory, its own
+    records); one grouping, two records; the steps `run_node:mailbox`, `vault_assign:mailbox`,
+    `check_connection:mailbox` (the IO's status, every 2 s for up to 90 s), then the ED
+    (`create_virtual_person` with its `email`) and the IO's relation; `CONNECTION_FAILED` retires
+    the IO and bears no ED. A connection added later (`ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS`);
+    its removal keeps the ED's email; the catalog lists connections with their sheets.
+  - **The shipped packages:** `plain-ed` 2 (no channels in its document; plain-ed 1 still
+    shipped), `email-imap` 1, `whatsapp` 1 (`reports_connection: false`, since io.wapp reports
+    none).
+  - **SY.admin:** cd_deploy's help and the new codes (409 for the taken ones, 422 for
+    `EMAIL_CONNECTION_REQUIRED` and `CONNECTION_FAILED`); vault_put's help names `imap`.
+  - **The Rust SDK:** `connections` in Cloud's cd_deploy params (the one list io.cloud and SY.admin's
+    relay check read) — shared code in the release, a one-word addition with no other effect.
+  - **io.imap (A-380):** each recipient refused at the send is a `bounce` notice to the ED.
+- **Review:** mine of the builders' reports. Settled in the code and taken: io.wapp reports no
+  connection, so a WhatsApp connection is not checked; `CONNECTION_FAILED` is final (Cloud resends
+  under a new request key, as with the pin). The SDK's word was missing (Cloud's relay refused
+  `connections`): I added it on the branch. CI: both branches and the integrated head green.
+  Recorded: A-381 (from A-380's builder), A-382 (the gate). A-373 now bites connections too.
+- **Build:** on fb-build 22:57:25–23:27:28Z (30.0 min).
+- **The deploy:** the mark at 23:28Z; `ops deploy 0.1.168 --snapshot pre-ed4d-0-1-168 --drop
+  pre-ed4c-0-1-167` in 269 s; health clean.
+- **Checked on 8.x (the gate, gate0268, 23:33–23:50Z; `scratchpad/gate-tools/r168_gate.py`,
+  git-ignored; 38 PASS; one FAIL re-run PASS; one WARN; the conscious's answers):**
+  - **Cloud's catalog** lists email-imap (family email, credential password, its sheet of ten
+    blanks) and whatsapp; plain-ed's newest is 2.
+  - **A wrong password** fails the birth 12.4 s after the order (`CONNECTION_FAILED`,
+    `auth_failed`); **the lab's certificate** fails it with its fingerprint, subject and issuer
+    (`untrusted_certificate`); no ED is born either time.
+  - **The order again with the reported pin:** active 7.2 s after it, the IO first
+    (`run_node:mailbox`, `vault_assign`, `check_connection`, then `create_virtual_person`); the ED
+    holds its email, its channel taken over by its IO; `cd_tree` shows its two deployments.
+  - **`ADDRESS_TAKEN` at once** for the ED's email and for a Cloud login's (0.7 s).
+  - **A client answered** by the ED that SY.deploy made, in its thread.
+  - **WhatsApp added as a connection,** active in 4.2 s, and a signed webhook answered by the ED.
+    The first webhook, right after the activation, left its inbound turn with no `to_ilk`: the
+    IO had not yet confirmed its ED (A-382); a webhook a little later had it.
+  - **A second email connection:** `ONE_EMAIL_PER_ED`. **The email connection removed** in 3.4 s,
+    its IO gone, the ED keeping its email. **Again:** another address `ADDRESS_NOT_THE_EDS`; the
+    ED's own address refused (`INVALID_REQUEST`) while the removed IO's name is held (A-373, WARN).
+  - **The ED removed** with its connections in 3.2 s; all cleaned.
+- **Rollback:** snapshot `pre-ed4d-0-1-168`, or `apt install fluxbee=0.1.167` and its
+  `update_installation` (0.1.167's SY.deploy knows no `connection` kind: remove such deployments
+  first).
 
 ## 0.1.167 — io.imap: the ED's mailbox (the Digital Executive's stage 4, release 4C)
 

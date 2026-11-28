@@ -600,8 +600,9 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-377 🔵 Restoring a marked ED checks its email within its own tenant only (low; identity; found 2026-11-28 building 0.1.166).
 - A-378 🔵 A Fluxbee Cloud signup with an ED's email makes a separate temporary person, and Cloud's proof code goes to the mailbox the ED's conscious reads (medium; identity, Cloud; found 2026-11-28 building 0.1.166).
 - A-379 🔵 A person's `ILK_ADD_CHANNEL` with a new channel id for a key it already holds adds a second record, which the database then refuses (low; identity; found 2026-11-28 building 0.1.166).
-- A-380 🔵 io.imap logs a recipient the SMTP server refuses at the send, but does not tell the ED: only a bounce that arrives later reaches it as a notice (low; IO/io.imap; found 2026-11-28 in gate0267).
+- A-380 ✅ io.imap logged a recipient the SMTP server refuses at the send without telling the ED; each refused recipient is a `bounce` notice in the reply's thread now (low; IO/io.imap; found 2026-11-28 in gate0267; fixed in 0.1.168).
 - A-381 🔵 A received mail whose message the router refuses is marked done without reaching the conscious: the inbound processor records its dedup key before the send, so io.imap's retry is dropped as a duplicate (low; IO/io-common, io.imap; found 2026-11-28 building A-380's fix).
+- A-382 🔵 A connection added to an ED is active before its IO confirms its person: io.wapp forwards the messages of its first seconds (up to its 10 s check) with no `dst_ilk` (low; SY.deploy, IO; found 2026-11-28 in gate0268).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1679,6 +1680,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-382 [SY.deploy, IO] 🔵 low (found 2026-11-28 in gate0268) — a connection active before its IO confirms its person
+
+- **What:** SY.deploy marks a connection added to an ED `active` right after setting its IO's
+  `works_for`; the IO confirms its person at its next check, up to 10 s later. io.wapp (not in the
+  `require_person` mode) forwards the messages of that window with no `dst_ilk`.
+- **Effect:** in gate0268, a webhook sent right after the WhatsApp connection's activation left its
+  inbound turn with no `to_ilk`; the ED still answered as itself, and a webhook a little later had
+  it. io.imap takes nothing until it confirms, so mail only waits.
+- **Status:** recorded; SY.deploy could wait for the IO's `person_ilk` to read confirmed before
+  `record_active`, or the IO could check again when its relation changes.
+
 ### A-381 [IO/io-common, io.imap] 🔵 low (found 2026-11-28 by A-380's builder, read in the code) — a mail the router refuses is marked done anyway
 
 - **What:** io-common's inbound processor records a message's dedup key before the router's send.
@@ -1691,7 +1703,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; the processor should record the key only after the send, or remove it when
   the send fails.
 
-### A-380 [IO/io.imap] 🔵 low (found 2026-11-28 in gate0267, read in the code) — a recipient refused at the send is not told to the ED
+### A-380 [IO/io.imap] ✅ FIXED IN 0.1.168 (found 2026-11-28 in gate0267, read in the code) — a recipient refused at the send is not told to the ED
 
 - **What:** when the SMTP server refuses one recipient of a reply at `RCPT TO` (a 5xx for that
   address), io.imap sends to the others and logs a WARN ("the SMTP server refused a recipient of a
@@ -1699,8 +1711,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   ED as a `bounce` notice.
 - **Effect:** the ED believes its answer reached everyone. Seen in gate0267: the lab's server refuses
   an outside domain at `RCPT TO`.
-- **Status:** recorded; the IO could give the ED a `bounce` notice of its own for each refused
-  recipient, as for a delivery report.
+- **Status:** fixed in 0.1.168: each refused recipient is one `bounce` notice
+  (`detail.at: "send"`) in the reply's thread, from the node's own ILK, with no reply target; when
+  every recipient is refused, each is told and nothing is sent.
 
 ### A-379 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — a person's channel added twice under another id
 
