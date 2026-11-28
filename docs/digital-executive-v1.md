@@ -1115,3 +1115,37 @@ Options (b), a label over several agents, and (c), one node that does everything
     certificate. The connection then names the server's real host, as cPanel's mail settings show
     it; a check is never turned off.
 - **Waiting:** the operator's calls on the connection and the node.
+
+## 46. Notes, 2026-11-28 (later): what a connection is, and the node's state
+
+- **The IO scheme (the operator):** right for now. The nodes are to be normalized so that someone
+  outside can develop one: reserved names, common communication libraries, packaging (added to
+  docs/io/io-node-scheme-v1.md §5).
+- **The connection (the operator):** not so bad, but why? An ED may have more than one email, and
+  only one identifies it: why tie those IOs rigidly to an ED?
+- **Answered:** the package is not what ties the IO to the ED. It describes a connection type:
+  which node handles it, the fields the user fills (Cloud draws its form from them), and how they
+  fill the node's config. Without it, each new IO type takes code in Cloud and in SY.deploy; with
+  it, a type comes by publishing, even one an outside developer made. What I did tie, and need not:
+  the connection deployed inside the ED's deployment, and an ED's last email that cannot be
+  removed. Both withdrawn.
+- **Proposed instead, three things apart:**
+  - **The email that identifies the ED:** one, part of its identity, given at its creation (the one
+    thing required), unique installation-wide (point 3). It lives in identity, not in the IO:
+    SY.deploy sets it when it creates the ED, as Cloud's relay sets a person's email when they sign
+    up. This refines point 3; the IOs still register the addresses they carry.
+  - **A connection:** an instance per credential, with a deployment of its own, from a `connection`
+    package of the catalog.
+  - **The assignment:** a relation, the ED a connection serves (`works_for` in identity, as today;
+    shown under that ED in Cloud's tree). It can change, and an ED may hold several. A connection
+    that moves takes its address with it; the identifying email never moves, since it is the ED.
+- **IMAP and SMTP** (the operator: why both, does IMAP not do everything?): IMAP only reads and
+  keeps the mailbox, and sends nothing. Sending is SMTP, as in every mail client. JMAP does both in
+  one protocol, but cPanel's servers do not speak it. With Google, the Gmail API does both.
+- **The node's state** (the operator: if it keeps something, that is the node's problem, but no
+  operational records in the node; the copies stay on the mail server; Fluxbee keeps no mail):
+  agreed. The copy of what the ED sends goes to the server's Sent folder. The mark of what the node
+  read goes on the server too (a keyword of its own where the server takes one, otherwise seen),
+  and at start the node reads what has no mark. The node keeps nothing; the loop bound counts in
+  memory only, so a restart starts it again.
+- **Waiting:** the operator's call on the three things apart.

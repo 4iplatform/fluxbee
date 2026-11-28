@@ -70,6 +70,8 @@ Rules:
 
 ## 5. For the talk, later
 
+- **The goal (the operator, 2026-11-28):** IO nodes that someone outside Fluxbee can develop.
+  That takes reserved names, common communication libraries and packaging.
 - Move each node's adapter config out of `io-common` (rule 5). It is a release of its own, since
   shared code goes alone (METHOD §9).
 - Rewrite `nodes/io/README.md`.
