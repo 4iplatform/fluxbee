@@ -83,9 +83,17 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
 /// One list for both sides: IO.cloud refuses any other param, and SY.admin admits from IO.cloud's
 /// relay these and `tenant_id`, nothing else (`enforce_cloud_relay_content`).
 pub const CLOUD_DEPLOY_OP_PARAMS: &[(&str, &[&str])] = &[
+    // `connections`: an ED's birth carries its email connection (docs/digital-executive-v1-stage-4.md §2.3).
     (
         "cd_deploy",
-        &["request_key", "source", "grouping", "blanks", "hive"],
+        &[
+            "request_key",
+            "source",
+            "grouping",
+            "blanks",
+            "hive",
+            "connections",
+        ],
     ),
     ("cd_get", &["deployment_id"]),
     ("cd_list", &["grouping_kind", "grouping_id"]),

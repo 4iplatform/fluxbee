@@ -1239,7 +1239,7 @@ is `active` or `failed`. Its conscious also needs a usable key of its AI provide
 
 | op | params | `result` |
 |---|---|---|
-| `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional) | `{status, accepted: true, deployment_id, grouping, state: "deploying"}` |
+| `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional), `connections` (an ED's birth: its one email connection, `[{source, blanks}]`; docs/digital-executive-v1-stage-4.md §2.3) | `{status, accepted: true, deployment_id, grouping, state: "deploying"}` |
 | `cd_get` | `deployment_id` | the deployment |
 | `cd_list` | `grouping_kind`, `grouping_id`, both optional filters | your deployments |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, …}` |
