@@ -1189,3 +1189,43 @@ Options (b), a label over several agents, and (c), one node that does everything
     with Gmail that it is the same).
   - **Before anything,** SY.deploy checks that the address is free (no ED's, no Cloud login's).
 - **Waiting:** the operator's call on the token's refresh.
+
+## 48. Notes, 2026-11-28 (later): the sheet's price, the token's renewal, and no registry
+
+- **The operator:** if Cloud need not change for a new IO node, perfect, but what is the price? A
+  token's renewal once the user logged in is possible, they think, in every system with the old
+  credentials; if not, only the user can renew the connection, not Cloud. If the connection
+  improves the process, follow it. Originally, the IO's owner is set in its config when Cloud
+  creates it. Centralizing the IO list from the ED or its agents is easier to see, but it takes a
+  central registry, its maintenance, changes and versions, which bothers the operator a great deal,
+  unless it goes in the deploy package and the infrastructure is assumed to be as deployed. The
+  vault renews nothing; Fluxbee must not do the user's first login, so Cloud does it.
+- **The sheet's price (answered):**
+  - Generic forms: Cloud draws every IO's form the same way; a tailored wizard is out.
+  - Late checks: the sheet checks a value's shape, not whether it works. A wrong password or host
+    shows when the IO tries (the IO first), seconds later, not as the user types.
+  - Novel flows still take Cloud's code: a new credential kind or OAuth provider (once each), or a
+    setup the sheet cannot say (a pairing by QR, a live list from the provider to choose from).
+  - The sheet is a contract, versioned with its node in the package; a config's change is a new
+    version.
+- **The token's renewal (answered):** the operator's intuition holds. With OAuth, the refresh token
+  renews the access token without the user for as long as it lives, together with the OAuth app's
+  key (client id and secret). It dies when the user revokes the access, changes the password
+  (Google, with Gmail scopes), leaves it unused (Google: six months; Microsoft: 90 days), or the
+  company's policy says so; then only the user renews it, in Cloud (a reconnect). A password renews
+  nothing; if it changes, the user gives the new one in Cloud.
+- **Who renews (proposed, changed):** the IO itself, through the provider crate
+  (docs/io/io-node-scheme-v1.md §3), with the refresh token and the app's key that Cloud left in the
+  vault. The vault only keeps; Cloud logs in and reconnects; Fluxbee logs nobody in. Why: Cloud
+  renewing every hour makes every installation's mail hang on Cloud, and the system is autonomous.
+  The cost: Cloud's OAuth app key sits in each installation's vault. Alone it opens no mailbox (the
+  refresh tokens stay in each installation), and it can be rotated. A renewal refused: the IO
+  reports that its connection needs reconnecting, and Cloud asks the user. (Microsoft rotates its
+  refresh tokens; its node, later, keeps the new one in the vault.)
+- **No registry (proposed):** the sheet lives in the connection's package, versioned with its node.
+  The owner is set at creation in the IO's config, as first meant, and identity confirms it
+  (`works_for`, stage 2). The list of an ED's IOs needs nothing new: SY.deploy knows what it
+  deployed (Cloud's tree reads it), and identity's shared memory says on each IO's ILK whom it works
+  for and as what, so the ED's agents read it locally. Reassigning a connection is dropped: to move
+  a mailbox to another ED, remove the connection and create another.
+- **Waiting:** the operator's calls on who renews, and on the connection kept this simple.
