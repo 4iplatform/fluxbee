@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "id": "email-imap",
+  "version": "1",
+  "kind": "connection",
+  "origin": "system",
+  "offered_to": {"tenants": "all"},
+  "title": "Email on a mail server (IMAP and SMTP)",
+  "description": "A Digital Executive's mailbox on a mail server of its own: io.imap reads its inbox over IMAP and sends its answers over SMTP, with the mailbox's password from the tenant's vault. Its address is the ED's email, unique in the installation; deployed with the ED at its birth, it is checked before the ED is born.",
+  "family": "email",
+  "address": {"$blank": "address"},
+  "credential": {
+    "kind": "password",
+    "resource_type": "imap",
+    "fields": [
+      {"name": "password", "description": "The mailbox's password, for IMAP and SMTP."}
+    ]
+  },
+  "reports_connection": true,
+  "blanks": [
+    {
+      "name": "address",
+      "type": "email",
+      "description": "The mailbox's address: the ED's email, which no one else in the installation may hold."
+    },
+    {
+      "name": "imap_host",
+      "type": "host",
+      "description": "The IMAP server: a host name or an IP address."
+    },
+    {
+      "name": "imap_port",
+      "type": "port",
+      "optional": true,
+      "description": "The IMAP server's port. Without it, 993 for tls and 143 for starttls."
+    },
+    {
+      "name": "imap_security",
+      "type": "choice",
+      "options": ["tls", "starttls"],
+      "optional": true,
+      "description": "How IMAP is secured: tls from the first byte, or starttls on the plain greeting; a plain connection is never made. Without it, port 143 means starttls, and any other port, or none, tls."
+    },
+    {
+      "name": "smtp_host",
+      "type": "host",
+      "description": "The SMTP submission server: a host name or an IP address."
+    },
+    {
+      "name": "smtp_port",
+      "type": "port",
+      "optional": true,
+      "description": "The SMTP server's port. Without it, 465 for tls and 587 for starttls."
+    },
+    {
+      "name": "smtp_security",
+      "type": "choice",
+      "options": ["tls", "starttls"],
+      "optional": true,
+      "description": "How SMTP is secured: tls from the first byte, or starttls. Without it, port 465, or none, means tls, and any other port starttls."
+    },
+    {
+      "name": "username",
+      "type": "name",
+      "max_bytes": 254,
+      "optional": true,
+      "description": "The login for IMAP and SMTP. Without it, the address."
+    },
+    {
+      "name": "tls_fingerprint",
+      "type": "fingerprint",
+      "optional": true,
+      "description": "The one certificate the servers may present, pinned: the SHA-256 of its DER, 64 lowercase hex, as a failed connection names it. Without it, the certificate must chain to a public authority and name the host."
+    },
+    {
+      "name": "credential_key",
+      "type": "vault_key",
+      "resource_type": "imap",
+      "description": "The name of the tenant's vault key that holds the mailbox's password, {password}, of resource_type imap."
+    }
+  ],
+  "nodes": [
+    {
+      "role": "mailbox",
+      "kind": "IO",
+      "middle": "imap",
+      "runtime": "io.imap",
+      "work_role": "channel",
+      "config": {
+        "io": {
+          "address": {"$blank": "address"},
+          "dst_node": {"$ref": "grouping.conscious"},
+          "person_ilk": {"$ref": "grouping.ilk_id"},
+          "take_since": {"$ref": "deployment.created_at"}
+        },
+        "imap": {
+          "host": {"$blank": "imap_host"},
+          "port": {"$blank": "imap_port", "optional": true},
+          "security": {"$blank": "imap_security", "optional": true},
+          "username": {"$blank": "username", "optional": true},
+          "auth": {
+            "type": "vault_ref",
+            "resource_type": "imap",
+            "key": {"$blank": "credential_key"}
+          }
+        },
+        "smtp": {
+          "host": {"$blank": "smtp_host"},
+          "port": {"$blank": "smtp_port", "optional": true},
+          "security": {"$blank": "smtp_security", "optional": true}
+        },
+        "tls_fingerprint": {"$blank": "tls_fingerprint", "optional": true}
+      }
+    }
+  ],
+  "vault": [
+    {
+      "key": {"$blank": "credential_key"},
+      "resource_type": "imap",
+      "to": "mailbox"
+    }
+  ]
+}

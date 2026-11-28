@@ -5,15 +5,19 @@
 //! answer to a publish.
 //!
 //! A package holds:
-//! - its `kind`: `executive` (the base of an ED: it founds the ED, its conscious and its channels),
-//!   `capability` (agents behind an ED, IOs to external systems, a WF at its door) or
-//!   `infrastructure` (general for all of a tenant's EDs);
+//! - its `kind`: `executive` (the base of an ED: it founds the ED and its conscious),
+//!   `capability` (agents behind an ED, IOs to external systems, a WF at its door),
+//!   `infrastructure` (general for all of a tenant's EDs) or `connection` (one IO, an ED's
+//!   channel: its mailbox, its WhatsApp number; docs/digital-executive-v1-stage-4.md §2);
 //! - its offer: `origin` (`system`, `catalog`, `custom`) and `offered_to` (`{"tenants": "all"}` or
 //!   `{"tenants": ["tnt:..."]}`, a custom package's one tenant; for a capability, `"eds": "all"` or
 //!   the short ids of the EDs it is offered to);
-//! - `blanks`: each with a name and a type that carries its check;
+//! - `blanks`: each with a name, a type that carries its check, and whether it is optional;
 //! - `founds` (an executive only): the person it founds, its names from the blanks, and its
 //!   document;
+//! - a connection's `family` (`email`, `whatsapp`, ...), its `address` (the blank that holds it),
+//!   its `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its
+//!   IO's status says its connection's state, which SY.deploy waits for);
 //! - `nodes`: each with its role, its kind (`AI`, `IO` or `WF`), its middle name part, its
 //!   `work_role`, and, for an `AI` or an `IO`, its runtime and its config with the blanks in place
 //!   (an agent's with its definition's assets), or, for a `WF`, its definition alone (no runtime,
@@ -25,8 +29,8 @@
 //! value drops its key), and an object `{"$ref": "<name>"}` for a name or an id SY.deploy makes
 //! concrete (`REF_*`, `nodes.<role>.node_name|ilk_id`, `assets.<role>.role|personality`); one it
 //! does not know refuses the package. In a WF definition, which uses `$ref` itself (`input.*`,
-//! `state.*`, `event.*`), only a `$ref` whose path starts with `grouping.`, `nodes.` or `assets.`
-//! is SY.deploy's: every other one stays exactly as written, for the WF engine.
+//! `state.*`, `event.*`), only a `$ref` whose path starts with `grouping.`, `deployment.`, `nodes.`
+//! or `assets.` is SY.deploy's: every other one stays exactly as written, for the WF engine.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,6 +57,10 @@ const PACKAGE_SECTIONS: &[&str] = &[
     "description",
     "blanks",
     "founds",
+    "family",
+    "address",
+    "credential",
+    "reports_connection",
     "nodes",
     "vault",
 ];
@@ -71,13 +79,21 @@ const SECTIONS_NOT_BUILT_YET: &[&str] = &[
 ];
 
 /// The refs a package's templates may name, filled by SY.deploy from the grouping: the ED's ILK
-/// (its person), the grouping's short id, its tenant and its hive, and, for a capability of one ED,
-/// the node name of the ED's conscious.
+/// (its person), the grouping's short id, its tenant and its hive, and, for a capability of one ED
+/// and a connection, the node name of the ED's conscious.
 pub const REF_GROUPING_ILK: &str = "grouping.ilk_id";
 pub const REF_GROUPING_SHORT_ID: &str = "grouping.short_id";
 pub const REF_GROUPING_TENANT: &str = "grouping.tenant_id";
 pub const REF_GROUPING_HIVE: &str = "grouping.hive";
 pub const REF_GROUPING_CONSCIOUS: &str = "grouping.conscious";
+
+/// The ref of the deployment's own creation, for any package: the RFC 3339 instant in UTC, to the
+/// second, at which SY.deploy made its record (`rfc3339_utc`). A connection's IO takes it as where
+/// the history of its channel ends for the ED (io.imap's `io.take_since`).
+pub const REF_DEPLOYMENT_CREATED_AT: &str = "deployment.created_at";
+
+/// The family of the connection that identifies an ED: its email (stage 4 §2.3).
+pub const FAMILY_EMAIL: &str = "email";
 
 /// The node kinds a package deploys.
 pub const NODE_AI: &str = "AI";
@@ -98,23 +114,28 @@ pub const WORK_ROLE_CAPABILITY: &str = "capability";
 /// The AI providers an agent may name.
 const AI_PROVIDERS: &[&str] = &["anthropic", "openai"];
 
-/// The kinds of solution (stage 3 §1).
+/// The kinds of solution (stage 3 §1, stage 4 §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageKind {
-    /// The base of an ED: it founds the ED, its conscious and its channels, in a new ED grouping.
+    /// The base of an ED: it founds the ED and its conscious (and, in plain-ed's version 1, its
+    /// own channel), in a new ED grouping.
     Executive,
     /// An extension of an ED: agents behind it, IOs to external systems, a WF at its door; into an
     /// ED's grouping, or into its tenant's grouping for every ED of the tenant.
     Capability,
     /// General for all of a tenant's EDs, into the tenant's grouping.
     Infrastructure,
+    /// One IO, an ED's channel to people (its mailbox, its WhatsApp number), one instance per
+    /// credential: into an ED's grouping, at its birth or later.
+    Connection,
 }
 
 impl PackageKind {
-    pub const ALL: [PackageKind; 3] = [
+    pub const ALL: [PackageKind; 4] = [
         PackageKind::Executive,
         PackageKind::Capability,
         PackageKind::Infrastructure,
+        PackageKind::Connection,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -122,6 +143,7 @@ impl PackageKind {
             PackageKind::Executive => "executive",
             PackageKind::Capability => "capability",
             PackageKind::Infrastructure => "infrastructure",
+            PackageKind::Connection => "connection",
         }
     }
 
@@ -133,6 +155,7 @@ impl PackageKind {
             "ed" if alias => Some(PackageKind::Executive),
             "capability" => Some(PackageKind::Capability),
             "infrastructure" => Some(PackageKind::Infrastructure),
+            "connection" => Some(PackageKind::Connection),
             _ => None,
         }
     }
@@ -151,6 +174,7 @@ impl PackageKind {
             PackageKind::Infrastructure => {
                 &[(WORK_ROLE_AGENT, NODE_AI), (WORK_ROLE_CONNECTOR, NODE_IO)]
             }
+            PackageKind::Connection => &[(WORK_ROLE_CHANNEL, NODE_IO)],
         }
     }
 }
@@ -308,6 +332,16 @@ pub enum BlankType {
     TenantIlk,
     /// Any JSON value.
     Value,
+    /// An email address: one `@`, a local part and a domain with a dot, no white space.
+    Email,
+    /// A host name (letters, digits and hyphens, in labels joined by dots) or an IP address.
+    Host,
+    /// A port: a whole number from 1 to 65535.
+    Port,
+    /// One of the blank's `options`, a string.
+    Choice,
+    /// A certificate's fingerprint: 64 lowercase hex, the SHA-256 of its DER.
+    Fingerprint,
 }
 
 impl BlankType {
@@ -319,10 +353,18 @@ impl BlankType {
             BlankType::VaultKey => "vault_key",
             BlankType::TenantIlk => "tenant_ilk",
             BlankType::Value => "value",
+            BlankType::Email => "email",
+            BlankType::Host => "host",
+            BlankType::Port => "port",
+            BlankType::Choice => "choice",
+            BlankType::Fingerprint => "fingerprint",
         }
     }
 }
 
+/// A blank of a package: what the user fills in Cloud's form. Its description is the form's help;
+/// an optional one may be left unfilled, and every `$blank` that names it is optional too, so its
+/// key drops; a choice names its options.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BlankSpec {
@@ -333,8 +375,62 @@ pub struct BlankSpec {
     pub max_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_type: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
     #[serde(default)]
     pub description: String,
+}
+
+/// How a connection's credential is asked for (stage 4 §2.2): a password, a token of the
+/// provider's console, or an OAuth login Cloud runs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    Password,
+    Token,
+    Oauth,
+}
+
+/// A field of a credential's value, as Cloud asks for it and writes it to the vault.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialField {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// A connection's credential (stage 4 §2.2): what Cloud asks for, by its kind, and the vault key's
+/// `resource_type` it writes it under (`put_token`), the one its credential blank names; never in
+/// the order, which carries the key's name alone. A password and a token name the value's
+/// `fields`; an OAuth login names its `provider` and its `scopes`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialSpec {
+    pub kind: CredentialKind,
+    pub resource_type: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<CredentialField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
+/// What a connection package adds (stage 4 §2.1): its family, the blank that holds its address,
+/// its credential, and whether its IO's status says its connection's state
+/// (`extensions.connection`), which SY.deploy waits for before the ED is born or the IO works for
+/// it. An IO that keeps no connection of its own (io.wapp: Meta calls its webhook) reports none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectionSpec {
+    pub family: String,
+    /// The `$blank` path of the address: a blank's name, or a field of it
+    /// (`whatsapp.phone_number_id`).
+    pub address: String,
+    pub credential: CredentialSpec,
+    pub reports_connection: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -425,6 +521,8 @@ pub struct Package {
     pub description: String,
     pub blanks: Vec<BlankSpec>,
     pub founds: Option<FoundsSpec>,
+    /// A connection's family, address, credential and status (a connection only).
+    pub connection: Option<ConnectionSpec>,
     pub nodes: Vec<NodeSpec>,
     pub vault: Vec<VaultSpec>,
 }
@@ -452,13 +550,25 @@ impl Package {
     }
 
     /// The kind of grouping it deploys into: an executive a new ED grouping; a capability of one
-    /// ED that ED's; infrastructure and a capability of every ED their tenant's.
+    /// ED and a connection that ED's; infrastructure and a capability of every ED their tenant's.
     pub fn deploys_into(&self) -> &'static str {
         match self.kind {
-            PackageKind::Executive => GROUPING_ED,
+            PackageKind::Executive | PackageKind::Connection => GROUPING_ED,
             PackageKind::Capability if !self.for_every_ed() => GROUPING_ED,
             _ => GROUPING_TENANT,
         }
+    }
+
+    /// The blank a template's `$blank` names, by the path's first part.
+    pub fn blank(&self, path: &str) -> Option<&BlankSpec> {
+        let name = path.split('.').next().unwrap_or_default();
+        self.blanks.iter().find(|blank| blank.name == name)
+    }
+
+    /// A connection's IO: its one node.
+    pub fn connection_node(&self) -> Option<&NodeSpec> {
+        self.connection.as_ref()?;
+        self.nodes.first()
     }
 }
 
@@ -563,6 +673,14 @@ struct RawPackage {
     blanks: Vec<BlankSpec>,
     #[serde(default)]
     founds: Option<FoundsSpec>,
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    address: Option<Value>,
+    #[serde(default)]
+    credential: Option<Value>,
+    #[serde(default)]
+    reports_connection: Option<bool>,
     nodes: Vec<RawNode>,
     #[serde(default)]
     vault: Vec<VaultSpec>,
@@ -640,6 +758,13 @@ fn read_package(raw: RawPackage, reading: Reading) -> Result<Package, String> {
     if raw.kind == "ed" && offer.is_some() {
         return Err("a package with an offer names its kind executive, not ed".to_string());
     }
+    let connection = read_connection(
+        kind,
+        raw.family,
+        raw.address,
+        raw.credential,
+        raw.reports_connection,
+    )?;
     let mut nodes = Vec::with_capacity(raw.nodes.len());
     for node in raw.nodes {
         nodes.push(read_node(node)?);
@@ -654,9 +779,62 @@ fn read_package(raw: RawPackage, reading: Reading) -> Result<Package, String> {
         description: raw.description,
         blanks: raw.blanks,
         founds: raw.founds,
+        connection,
         nodes,
         vault: raw.vault,
     })
+}
+
+/// A connection's own sections (stage 4 §2.1), all four required for a connection and refused on
+/// any other kind: `family`, a token; `address`, exactly `{"$blank": "<path>"}`; `credential`;
+/// `reports_connection`, true or false.
+fn read_connection(
+    kind: PackageKind,
+    family: Option<String>,
+    address: Option<Value>,
+    credential: Option<Value>,
+    reports_connection: Option<bool>,
+) -> Result<Option<ConnectionSpec>, String> {
+    if kind != PackageKind::Connection {
+        if family.is_some()
+            || address.is_some()
+            || credential.is_some()
+            || reports_connection.is_some()
+        {
+            return Err(
+                "only a connection names a family, an address, a credential and reports_connection"
+                    .to_string(),
+            );
+        }
+        return Ok(None);
+    }
+    let family = family
+        .filter(|family| is_token(family))
+        .ok_or("a connection names its family: 1 to 64 of [a-z0-9._-], as email or whatsapp")?;
+    let address = match address.as_ref().and_then(Value::as_object) {
+        Some(object) if object.len() == 1 => object
+            .get("$blank")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|path| !path.trim().is_empty()),
+        _ => None,
+    }
+    .ok_or(
+        "a connection's address names the blank that holds it, exactly {\"$blank\": \"<blank>[.<field>]\"}",
+    )?;
+    let credential: CredentialSpec = serde_json::from_value(
+        credential.ok_or("a connection names its credential: {kind, resource_type, ...}")?,
+    )
+    .map_err(|err| format!("a connection's credential does not read: {err}"))?;
+    let reports_connection = reports_connection.ok_or(
+        "a connection says whether its IO reports its connection's state: reports_connection, true or false",
+    )?;
+    Ok(Some(ConnectionSpec {
+        family,
+        address,
+        credential,
+        reports_connection,
+    }))
 }
 
 fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
@@ -750,6 +928,9 @@ fn check_package(package: &Package) -> Result<(), String> {
     }
     let blank_names = check_blank_specs(&package.blanks)?;
     check_nodes(package)?;
+    if let Some(connection) = &package.connection {
+        check_connection(package, connection)?;
+    }
     if let Some(offer) = &package.offer {
         if package.for_every_ed() && offer.eds != Audience::All {
             return Err(
@@ -817,13 +998,122 @@ fn check_package(package: &Package) -> Result<(), String> {
         if !is_token(&vault.resource_type) {
             return Err("a vault entry names an invalid resource_type".to_string());
         }
+        // A key is always filled: never an optional $blank, which could drop it.
+        if matches!(
+            placeholder(&vault.key, TemplateKind::Plain),
+            Ok(Some(Placeholder::Blank { optional: true, .. }))
+        ) {
+            return Err("a vault entry's key names its blank with no optional".to_string());
+        }
         check(&vault.key, "a vault entry's key")?;
     }
     Ok(())
 }
 
-fn check_blank_specs(blanks: &[BlankSpec]) -> Result<BTreeSet<&str>, String> {
-    let mut names = BTreeSet::new();
+/// A connection's checks (stage 4 §2.1): one IO node, its `channel`; its address in a blank that
+/// is filled, for an email a blank of type email; its credential, by its kind, and a vault entry
+/// that gives its IO the credential blank's key, of the credential's resource type.
+fn check_connection(package: &Package, connection: &ConnectionSpec) -> Result<(), String> {
+    let [node] = &package.nodes[..] else {
+        return Err("a connection deploys exactly one node, its IO".to_string());
+    };
+    let address = package.blank(&connection.address).ok_or_else(|| {
+        format!(
+            "a connection's address names the blank '{}', which the package does not declare",
+            connection.address
+        )
+    })?;
+    if address.optional {
+        return Err(format!(
+            "a connection's address is always filled: the blank '{}' is not optional",
+            address.name
+        ));
+    }
+    if connection.family == FAMILY_EMAIL
+        && (address.blank_type != BlankType::Email || connection.address != address.name)
+    {
+        return Err(format!(
+            "an email connection's address is a blank of type email, whole: not '{}'",
+            connection.address
+        ));
+    }
+    let credential = &connection.credential;
+    if !is_token(&credential.resource_type) {
+        return Err("a connection's credential names its resource_type, a token".to_string());
+    }
+    match credential.kind {
+        CredentialKind::Password | CredentialKind::Token => {
+            if credential.fields.is_empty() {
+                return Err(
+                    "a password or token credential names the fields of its value".to_string(),
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for field in &credential.fields {
+                if !is_name_part(&field.name.replace('_', "")) || !seen.insert(field.name.as_str())
+                {
+                    return Err(format!(
+                        "a credential's field is named once, with lowercase letters, digits and '_': not '{}'",
+                        field.name
+                    ));
+                }
+                if field.description.chars().any(char::is_control) {
+                    return Err(format!(
+                        "the credential field '{}' has a description with a control character",
+                        field.name
+                    ));
+                }
+            }
+            if credential.provider.is_some() || !credential.scopes.is_empty() {
+                return Err("only an oauth credential names a provider and its scopes".to_string());
+            }
+        }
+        CredentialKind::Oauth => {
+            if !credential.provider.as_deref().is_some_and(is_token) {
+                return Err("an oauth credential names its provider, a token".to_string());
+            }
+            if !credential.fields.is_empty() {
+                return Err(
+                    "an oauth credential names no fields: its provider's login gives its value"
+                        .to_string(),
+                );
+            }
+            if credential.scopes.iter().any(|scope| {
+                scope.is_empty()
+                    || scope.len() > 256
+                    || scope.chars().any(|c| c.is_whitespace() || c.is_control())
+            }) {
+                return Err(
+                    "an oauth credential's scopes are each 1 to 256 characters with no white space"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    // The credential blank: the key a vault entry gives the IO, of the credential's type.
+    let given = package.vault.iter().any(|entry| {
+        entry.to == node.role
+            && entry.resource_type == credential.resource_type
+            && match placeholder(&entry.key, TemplateKind::Plain) {
+                Ok(Some(Placeholder::Blank { path, .. })) => {
+                    package.blank(path).is_some_and(|blank| {
+                        blank.resource_type.as_deref() == Some(credential.resource_type.as_str())
+                    })
+                }
+                _ => false,
+            }
+    });
+    if !given {
+        return Err(format!(
+            "a connection's vault gives its IO '{}' the key of its credential blank, of resource_type {}",
+            node.role, credential.resource_type
+        ));
+    }
+    Ok(())
+}
+
+fn check_blank_specs(blanks: &[BlankSpec]) -> Result<BTreeMap<&str, &BlankSpec>, String> {
+    let mut names = BTreeMap::new();
     for blank in blanks {
         if !is_name_part(&blank.name.replace('_', "")) || blank.name.contains('.') {
             return Err(format!(
@@ -831,8 +1121,34 @@ fn check_blank_specs(blanks: &[BlankSpec]) -> Result<BTreeSet<&str>, String> {
                 blank.name
             ));
         }
-        if !names.insert(blank.name.as_str()) {
+        if names.insert(blank.name.as_str(), blank).is_some() {
             return Err(format!("the blank '{}' is declared twice", blank.name));
+        }
+        match (
+            blank.blank_type == BlankType::Choice,
+            blank.options.is_empty(),
+        ) {
+            (true, true) => return Err(format!("the choice '{}' names its options", blank.name)),
+            (false, false) => {
+                return Err(format!(
+                    "only a choice names options, not the blank '{}'",
+                    blank.name
+                ))
+            }
+            _ => {}
+        }
+        let mut options = BTreeSet::new();
+        for option in &blank.options {
+            if option.trim().is_empty()
+                || option.len() > 64
+                || option.chars().any(char::is_control)
+                || !options.insert(option.as_str())
+            {
+                return Err(format!(
+                    "the choice '{}' names each option once, 1 to 64 bytes",
+                    blank.name
+                ));
+            }
         }
         let needs_resource = matches!(
             blank.blank_type,
@@ -984,13 +1300,18 @@ fn known_refs(package: &Package) -> BTreeSet<String> {
         REF_GROUPING_SHORT_ID,
         REF_GROUPING_TENANT,
         REF_GROUPING_HIVE,
+        REF_DEPLOYMENT_CREATED_AT,
     ]
     .iter()
     .map(|name| name.to_string())
     .collect();
     if package.deploys_into() == GROUPING_ED {
         refs.insert(REF_GROUPING_ILK.to_string());
-        if package.kind == PackageKind::Capability {
+        // The ED's conscious is known to what deploys into an ED it did not found.
+        if matches!(
+            package.kind,
+            PackageKind::Capability | PackageKind::Connection
+        ) {
             refs.insert(REF_GROUPING_CONSCIOUS.to_string());
         }
     }
@@ -1030,10 +1351,10 @@ pub fn asset_ref(role: &str, part: &str) -> String {
     format!("assets.{role}.{part}")
 }
 
-/// Whether a `$ref`'s name is in SY.deploy's namespaces: the grouping's, the nodes' and the
-/// assets'. In a WF definition any other `$ref` is the WF's own.
+/// Whether a `$ref`'s name is in SY.deploy's namespaces: the grouping's, the deployment's, the
+/// nodes' and the assets'. In a WF definition any other `$ref` is the WF's own.
 fn is_package_ref(name: &str) -> bool {
-    ["grouping.", "nodes.", "assets."]
+    ["grouping.", "deployment.", "nodes.", "assets."]
         .iter()
         .any(|prefix| name.starts_with(prefix))
 }
@@ -1095,17 +1416,23 @@ fn placeholder(value: &Value, kind: TemplateKind) -> Result<Option<Placeholder<'
 
 fn check_template(
     template: &Value,
-    blanks: &BTreeSet<&str>,
+    blanks: &BTreeMap<&str, &BlankSpec>,
     refs: &BTreeSet<String>,
     what: &str,
     kind: TemplateKind,
 ) -> Result<(), String> {
     match placeholder(template, kind).map_err(|err| format!("{what}: {err}"))? {
-        Some(Placeholder::Blank { path, .. }) => {
-            let blank = path.split('.').next().unwrap_or_default();
-            if !blanks.contains(blank) {
+        Some(Placeholder::Blank { path, optional }) => {
+            let name = path.split('.').next().unwrap_or_default();
+            let Some(blank) = blanks.get(name) else {
                 return Err(format!(
-                    "{what} names the blank '{blank}', which the package does not declare"
+                    "{what} names the blank '{name}', which the package does not declare"
+                ));
+            };
+            // An optional blank may be left unfilled: what names it drops its key then.
+            if blank.optional && !optional {
+                return Err(format!(
+                    "{what} names the optional blank '{name}': its $blank is optional too"
                 ));
             }
             Ok(())
@@ -1242,9 +1569,10 @@ fn blank_error(blank: &str, reason: impl Into<String>) -> BlankError {
     }
 }
 
-/// The checks of the blanks' values: every blank the package declares is filled, and nothing
-/// more, each checked by its type. The checks that need the tenant's keys or the other deployments
-/// are the caller's (`key_requirements`, `whatsapp_numbers`).
+/// The checks of the blanks' values: every blank the package declares is filled, but an optional
+/// one, and nothing more, each checked by its type. The checks that need the tenant's keys or the
+/// other deployments are the caller's (`key_requirements`, `whatsapp_numbers`,
+/// `connection_address`).
 pub fn check_blanks(package: &Package, blanks: &Value) -> Result<(), BlankError> {
     let Some(values) = blanks.as_object() else {
         return Err(blank_error(
@@ -1260,6 +1588,9 @@ pub fn check_blanks(package: &Package, blanks: &Value) -> Result<(), BlankError>
     }
     for blank in &package.blanks {
         let Some(value) = values.get(&blank.name).filter(|value| !value.is_null()) else {
+            if blank.optional {
+                continue;
+            }
             return Err(blank_error(&blank.name, "is not filled"));
         };
         check_blank(blank, value)?;
@@ -1410,7 +1741,110 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
             }
         }
         BlankType::Value => Ok(()),
+        BlankType::Email => {
+            if value.as_str().is_some_and(is_email_address) {
+                Ok(())
+            } else {
+                Err(blank_error(
+                    name,
+                    "is an email address: local@domain, at most 254 bytes, no white space",
+                ))
+            }
+        }
+        BlankType::Host => {
+            if value.as_str().is_some_and(is_host) {
+                Ok(())
+            } else {
+                Err(blank_error(name, "is a host name or an IP address"))
+            }
+        }
+        BlankType::Port => {
+            if value
+                .as_u64()
+                .is_some_and(|port| (1..=u64::from(u16::MAX)).contains(&port))
+            {
+                Ok(())
+            } else {
+                Err(blank_error(
+                    name,
+                    "is a port, a whole number from 1 to 65535",
+                ))
+            }
+        }
+        BlankType::Choice => {
+            if value
+                .as_str()
+                .is_some_and(|choice| blank.options.iter().any(|option| option == choice))
+            {
+                Ok(())
+            } else {
+                Err(blank_error(name, format!("is one of {:?}", blank.options)))
+            }
+        }
+        BlankType::Fingerprint => {
+            if value.as_str().is_some_and(is_fingerprint) {
+                Ok(())
+            } else {
+                Err(blank_error(
+                    name,
+                    "is a certificate's fingerprint: 64 lowercase hex, the SHA-256 of its DER",
+                ))
+            }
+        }
     }
+}
+
+/// An email address's shape: one `@`, a local part of at most 64 bytes and a domain with a dot,
+/// at most 254 bytes in all, with no white space, control character, bracket, comma, semicolon or
+/// quote (as io.imap reads its `io.address`).
+pub fn is_email_address(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    address.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains("..")
+        && !address.chars().any(|ch| {
+            ch.is_whitespace()
+                || ch.is_control()
+                || matches!(
+                    ch,
+                    '<' | '>' | ',' | ';' | '"' | '(' | ')' | '[' | ']' | '\\'
+                )
+        })
+}
+
+/// A host: an IP address, or a host name of labels of letters, digits and hyphens (1 to 63 each,
+/// never starting or ending with a hyphen) joined by dots, at most 253 bytes.
+pub fn is_host(host: &str) -> bool {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+/// A certificate's fingerprint: 64 lowercase hex.
+pub fn is_fingerprint(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// A vault key's name, as SY.vault takes one.
@@ -1479,6 +1913,28 @@ pub fn whatsapp_numbers(package: &Package, blanks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A connection's address as its blanks hold it (the value at its `address` path), trimmed; `None`
+/// for a package that is no connection, or blanks that do not hold it. Letter case is the
+/// caller's to ignore: an address is compared as identity compares one, lowercased.
+pub fn connection_address(package: &Package, blanks: &Value) -> Option<String> {
+    let connection = package.connection.as_ref()?;
+    let text = match blank_value(blanks, &connection.address)? {
+        Value::String(text) => text.trim().to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// An instant, in milliseconds since the epoch, as RFC 3339 in UTC to the second
+/// (`2026-11-28T14:02:11Z`): `deployment.created_at` (`REF_DEPLOYMENT_CREATED_AT`).
+pub fn rfc3339_utc(epoch_ms: u64) -> String {
+    let secs = i64::try_from(epoch_ms / 1000).unwrap_or(i64::MAX);
+    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 /// The AI providers the package's agents need a key of (`AI_KEY_MISSING`).
 pub fn agent_providers(package: &Package) -> Vec<String> {
     let mut providers: Vec<String> = package
@@ -1522,7 +1978,8 @@ pub fn versions_kept(
     kept
 }
 
-/// The blanks of a package as the catalog shows them.
+/// The blanks of a package as the catalog shows them: Cloud's form, each with its type, its
+/// description (the help) and whether it is optional, and a choice's options.
 pub fn catalog_blanks(package: &Package) -> Value {
     Value::Array(
         package
@@ -1533,6 +1990,7 @@ pub fn catalog_blanks(package: &Package) -> Value {
                     "name": blank.name,
                     "type": blank.blank_type.as_str(),
                     "description": blank.description,
+                    "optional": blank.optional,
                 });
                 if let Some(max) = blank.max_bytes {
                     entry["max_bytes"] = json!(max);
@@ -1540,10 +1998,28 @@ pub fn catalog_blanks(package: &Package) -> Value {
                 if let Some(resource_type) = &blank.resource_type {
                     entry["resource_type"] = json!(resource_type);
                 }
+                if !blank.options.is_empty() {
+                    entry["options"] = json!(blank.options);
+                }
                 entry
             })
             .collect(),
     )
+}
+
+/// A connection's sheet beside its blanks, as the catalog shows it (stage 4 §5): its `family`,
+/// its `address` (the blank, or the blank's field, that holds it), its `credential` (what Cloud
+/// asks for, by its kind, and the resource type it writes it under) and `reports_connection`;
+/// `None` for any other kind.
+pub fn catalog_connection(package: &Package) -> Option<Value> {
+    package.connection.as_ref().map(|connection| {
+        json!({
+            "family": connection.family,
+            "address": connection.address,
+            "credential": connection.credential,
+            "reports_connection": connection.reports_connection,
+        })
+    })
 }
 
 /// The parts of a package as the catalog shows them.
@@ -1572,8 +2048,22 @@ pub mod tests {
     /// The plain ED, as the .deb ships it.
     pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/1.json");
 
+    /// The plain ED's version 2, with no channel of its own, and the two connections the .deb
+    /// ships (docs/digital-executive-v1-stage-4.md §6).
+    pub const PLAIN_ED_2: &str = include_str!("../packaging/solutions/plain-ed/2.json");
+    pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/1.json");
+    pub const WHATSAPP: &str = include_str!("../packaging/solutions/whatsapp/1.json");
+
     pub fn plain_ed() -> ParsedPackage {
         parse_package(PLAIN_ED, Reading::Publish).expect("the plain ED parses")
+    }
+
+    fn shipped(raw: &str) -> ParsedPackage {
+        parse_package(raw, Reading::Publish).expect("a shipped package parses")
+    }
+
+    fn json_of(raw: &str) -> Value {
+        serde_json::from_str(raw).expect("json")
     }
 
     /// The plain ED's copy as SY.deploy kept it before stage 3: kind `ed`, no offer.
@@ -2137,7 +2627,7 @@ pub mod tests {
             "b": {"$ref": "vars.number", "default": 0},
             "c": [{"$ref": "input.items"}, {"$ref": "grouping.short_id"}]
         });
-        let blank_names = BTreeSet::new();
+        let blank_names = BTreeMap::new();
         let known: BTreeSet<String> = refs.keys().cloned().collect();
         check_template(&own, &blank_names, &known, "a WF", TemplateKind::Workflow)
             .expect("the WF's own refs pass the checks");
@@ -2264,5 +2754,527 @@ pub mod tests {
         let in_use = BTreeSet::from(["1".to_string()]);
         assert_eq!(versions_kept(&versions, &in_use, 3).len(), 4);
         assert_eq!(compare_versions("9", "10"), std::cmp::Ordering::Less);
+    }
+
+    // --- stage 4: connections ----------------------------------------------------------------
+
+    /// Every file the .deb installs at /usr/share/fluxbee/solutions reads as a publish, lives at
+    /// its place (`<id>/<version>.json`, as Archi's CI reads its system store), is of origin
+    /// system, and fits one message.
+    #[test]
+    fn every_shipped_package_reads_and_lives_in_its_place() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/solutions");
+        let mut read = Vec::new();
+        for id_dir in std::fs::read_dir(&root).expect("packaging/solutions") {
+            let id_dir = id_dir.expect("an entry").path();
+            let id = id_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("a name")
+                .to_string();
+            for file in std::fs::read_dir(&id_dir).expect("a package dir") {
+                let path = file.expect("an entry").path();
+                let version = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .expect("a version")
+                    .to_string();
+                assert_eq!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("json"),
+                    "{}",
+                    path.display()
+                );
+                let raw = std::fs::read_to_string(&path).expect("readable");
+                let parsed = parse_package(&raw, Reading::Publish)
+                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                let package = &parsed.package;
+                assert_eq!(
+                    (package.id.as_str(), package.version.as_str()),
+                    (id.as_str(), version.as_str()),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(
+                    package.offer.as_ref().map(|offer| offer.origin),
+                    Some(Origin::System),
+                    "{}",
+                    path.display()
+                );
+                let value: Value = serde_json::from_str(&raw).expect("json");
+                assert!(
+                    serde_json::to_vec(&value).expect("bytes").len() <= PACKAGE_MAX_BYTES,
+                    "{}",
+                    path.display()
+                );
+                read.push(format!("{id}/{version}"));
+            }
+        }
+        read.sort();
+        assert_eq!(
+            read,
+            ["email-imap/1", "plain-ed/1", "plain-ed/2", "whatsapp/1"]
+        );
+    }
+
+    #[test]
+    fn plain_ed_2_founds_its_person_with_no_channel_and_runs_its_conscious_alone() {
+        let parsed = shipped(PLAIN_ED_2);
+        let package = &parsed.package;
+        assert_eq!(
+            (package.kind, package.version.as_str()),
+            (PackageKind::Executive, "2")
+        );
+        let names: Vec<&str> = package.blanks.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, ["display_name", "company_name", "personality"]);
+        let document = &package.founds.as_ref().expect("founds").document;
+        assert!(document.get("channels").is_none(), "{document}");
+        let roles: Vec<&str> = package.nodes.iter().map(|n| n.work_role.as_str()).collect();
+        assert_eq!(roles, ["conscious"]);
+        assert!(package.vault.is_empty() && package.connection.is_none());
+        // The conscious's definition is plain-ed 1's: the same texts, the same assets.
+        assert_eq!(package.nodes[0], plain_ed().package.nodes[0]);
+    }
+
+    #[test]
+    fn a_connection_is_one_io_in_the_channel_role_with_its_family_address_and_credential() {
+        let email = shipped(EMAIL_IMAP).package;
+        assert_eq!(email.kind, PackageKind::Connection);
+        assert_eq!(email.deploys_into(), GROUPING_ED);
+        let connection = email.connection.as_ref().expect("a connection");
+        assert_eq!(
+            (connection.family.as_str(), connection.address.as_str()),
+            ("email", "address")
+        );
+        assert!(connection.reports_connection);
+        assert_eq!(
+            connection.credential,
+            CredentialSpec {
+                kind: CredentialKind::Password,
+                resource_type: "imap".to_string(),
+                fields: vec![CredentialField {
+                    name: "password".to_string(),
+                    description: "The mailbox's password, for IMAP and SMTP.".to_string(),
+                }],
+                provider: None,
+                scopes: Vec::new(),
+            }
+        );
+        let node = email.connection_node().expect("its IO");
+        assert_eq!(
+            (
+                node.kind.as_str(),
+                node.middle.as_deref(),
+                node.runtime.as_str(),
+                node.work_role.as_str()
+            ),
+            ("IO", Some("imap"), "io.imap", "channel")
+        );
+        let sheet: Vec<(&str, &str, bool)> = email
+            .blanks
+            .iter()
+            .map(|b| (b.name.as_str(), b.blank_type.as_str(), b.optional))
+            .collect();
+        assert_eq!(
+            sheet,
+            [
+                ("address", "email", false),
+                ("imap_host", "host", false),
+                ("imap_port", "port", true),
+                ("imap_security", "choice", true),
+                ("smtp_host", "host", false),
+                ("smtp_port", "port", true),
+                ("smtp_security", "choice", true),
+                ("username", "name", true),
+                ("tls_fingerprint", "fingerprint", true),
+                ("credential_key", "vault_key", false),
+            ]
+        );
+        assert_eq!(
+            catalog_connection(&email).expect("a sheet"),
+            json!({
+                "family": "email", "address": "address", "reports_connection": true,
+                "credential": {"kind": "password", "resource_type": "imap",
+                               "fields": [{"name": "password", "description": "The mailbox's password, for IMAP and SMTP."}]}
+            })
+        );
+        let blanks = catalog_blanks(&email);
+        assert_eq!(blanks[3]["options"], json!(["tls", "starttls"]));
+        assert_eq!(blanks[3]["optional"], json!(true));
+        assert_eq!(blanks[0]["optional"], json!(false));
+        assert!(blanks[0].get("options").is_none());
+
+        let whatsapp = shipped(WHATSAPP).package;
+        let connection = whatsapp.connection.as_ref().expect("a connection");
+        assert_eq!(
+            (connection.family.as_str(), connection.address.as_str()),
+            ("whatsapp", "whatsapp.phone_number_id")
+        );
+        assert!(!connection.reports_connection);
+        assert_eq!(connection.credential.kind, CredentialKind::Token);
+        let fields: Vec<&str> = connection
+            .credential
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(fields, ["access_token", "app_secret", "verify_token"]);
+        // io.wapp's node and config as plain-ed 1 had them, its destination the ED's conscious.
+        let plain = plain_ed().package;
+        let node = whatsapp.connection_node().expect("its IO");
+        assert_eq!(
+            (
+                node.role.as_str(),
+                node.middle.as_deref(),
+                node.runtime.as_str()
+            ),
+            ("channel", Some("wapp"), "io.wapp")
+        );
+        let mut expected = plain.nodes[1].config.clone();
+        expected["io"]["dst_node"] = json!({"$ref": "grouping.conscious"});
+        assert_eq!(node.config, expected);
+        assert_eq!(
+            whatsapp_numbers(
+                &whatsapp,
+                &json!({"whatsapp": {"phone_number_id": "5550001", "waba_id": "1", "credential_key": "k"}})
+            ),
+            ["5550001"]
+        );
+        assert_eq!(
+            connection_address(
+                &whatsapp,
+                &json!({"whatsapp": {"phone_number_id": "5550001"}})
+            ),
+            Some("5550001".to_string())
+        );
+        assert_eq!(
+            connection_address(&email, &json!({"address": " Laura@Acme.example "})),
+            Some("Laura@Acme.example".to_string())
+        );
+        assert_eq!(connection_address(&plain, &json!({})), None);
+    }
+
+    #[test]
+    fn a_connection_is_refused_without_its_parts_and_its_parts_on_any_other_kind() {
+        let change = |edit: &dyn Fn(&mut Value)| {
+            let mut value = json_of(EMAIL_IMAP);
+            edit(&mut value);
+            value
+        };
+        let oauth = json!({"kind": "oauth", "resource_type": "imap", "provider": "google",
+                           "scopes": ["https://mail.google.com/"]});
+        let cases: Vec<(Value, &str)> = vec![
+            (
+                change(&|v| {
+                    v.as_object_mut().expect("o").remove("family");
+                }),
+                "its family",
+            ),
+            (change(&|v| v["family"] = json!("E-Mail")), "its family"),
+            (
+                change(&|v| {
+                    v.as_object_mut().expect("o").remove("credential");
+                }),
+                "its credential",
+            ),
+            (
+                change(&|v| {
+                    v.as_object_mut().expect("o").remove("reports_connection");
+                }),
+                "reports_connection",
+            ),
+            (
+                change(&|v| v["address"] = json!("address")),
+                "address names the blank",
+            ),
+            (
+                change(&|v| v["address"] = json!({"$blank": "address", "optional": true})),
+                "address names the blank",
+            ),
+            (
+                change(&|v| v["address"] = json!({"$blank": "nobody"})),
+                "does not declare",
+            ),
+            // An email's address is a blank of type email, whole.
+            (
+                change(&|v| v["address"] = json!({"$blank": "imap_host"})),
+                "of type email",
+            ),
+            (
+                change(&|v| v["blanks"][0]["optional"] = json!(true)),
+                "optional",
+            ),
+            // A password names its fields; only an oauth names a provider; an oauth its provider.
+            (
+                change(&|v| v["credential"]["fields"] = json!([])),
+                "fields of its value",
+            ),
+            (
+                change(&|v| v["credential"]["provider"] = json!("google")),
+                "only an oauth",
+            ),
+            (
+                change(&|v| v["credential"]["kind"] = json!("certificate")),
+                "credential does not read",
+            ),
+            (
+                change(&|v| v["credential"]["fields"][0]["name"] = json!("Pass Word")),
+                "a credential's field",
+            ),
+            (
+                change(&|v| {
+                    let mut oauth = oauth.clone();
+                    oauth.as_object_mut().expect("o").remove("provider");
+                    v["credential"] = oauth;
+                }),
+                "names its provider",
+            ),
+            (
+                change(&|v| {
+                    let mut oauth = oauth.clone();
+                    oauth["fields"] = json!([{"name": "token"}]);
+                    v["credential"] = oauth;
+                }),
+                "names no fields",
+            ),
+            // The credential's resource type is its credential blank's, given to its IO.
+            (
+                change(&|v| v["credential"]["resource_type"] = json!("smtp")),
+                "credential blank",
+            ),
+            (change(&|v| v["vault"] = json!([])), "credential blank"),
+            // One IO, in the channel role.
+            (
+                change(&|v| {
+                    let mut second = v["nodes"][0].clone();
+                    second["role"] = json!("second");
+                    second["middle"] = json!("imap2");
+                    v["nodes"].as_array_mut().expect("nodes").push(second);
+                }),
+                "exactly one node",
+            ),
+            (
+                change(&|v| v["nodes"][0]["work_role"] = json!("connector")),
+                "work_role",
+            ),
+            (
+                change(&|v| {
+                    v["nodes"][0].as_object_mut().expect("o").remove("middle");
+                }),
+                "middle name part",
+            ),
+            // A connection founds nobody.
+            (
+                change(&|v| v["founds"] = json!({"person": {"display_name": "x"}, "document": {}})),
+                "only an executive",
+            ),
+        ];
+        for (value, expected) in cases {
+            let err = refused(&value, Reading::Publish);
+            assert!(err.contains(expected), "{expected:?} not in {err:?}");
+        }
+        // An oauth credential, once whole, reads: its provider and scopes, no fields.
+        let mut google = json_of(EMAIL_IMAP);
+        google["id"] = json!("email-google");
+        google["credential"] = oauth;
+        let parsed = parse_package_value(&google, Reading::Publish).expect("an oauth connection");
+        let credential = &parsed.package.connection.expect("connection").credential;
+        assert_eq!(
+            (credential.kind, credential.provider.as_deref()),
+            (CredentialKind::Oauth, Some("google"))
+        );
+        // A connection's parts on another kind are refused.
+        let mut executive = json_of(PLAIN_ED_2);
+        executive["family"] = json!("email");
+        assert!(refused(&executive, Reading::Publish).contains("only a connection"));
+        let mut capability = billing();
+        capability["reports_connection"] = json!(true);
+        assert!(refused(&capability, Reading::Publish).contains("only a connection"));
+        // The kind is read by its name, and listed among the four.
+        assert_eq!(
+            PackageKind::parse("connection", false),
+            Some(PackageKind::Connection)
+        );
+        assert_eq!(PackageKind::ALL.len(), 4);
+    }
+
+    #[test]
+    fn the_sheet_s_blank_types_check_their_values_and_an_optional_blank_may_stay_unfilled() {
+        let package = shipped(EMAIL_IMAP).package;
+        let filled = json!({
+            "address": "laura@acme.example",
+            "imap_host": "mail.acme.example",
+            "imap_port": 993,
+            "imap_security": "tls",
+            "smtp_host": "192.0.2.10",
+            "smtp_port": 465,
+            "smtp_security": "starttls",
+            "username": "laura",
+            "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
+            "credential_key": "acme-laura-imap"
+        });
+        assert_eq!(check_blanks(&package, &filled), Ok(()));
+        // The optional ones may be left out.
+        let bare = json!({
+            "address": "laura@acme.example", "imap_host": "mail.acme.example",
+            "smtp_host": "mail.acme.example", "credential_key": "acme-laura-imap"
+        });
+        assert_eq!(check_blanks(&package, &bare), Ok(()));
+        let refused_blank = |field: &str, value: Value| {
+            let mut blanks = filled.clone();
+            blanks[field] = value;
+            let err = check_blanks(&package, &blanks).expect_err("refused");
+            assert_eq!(err.blank, field, "{err}");
+            err.to_string()
+        };
+        for bad in [
+            json!("laura"),
+            json!("laura@acme"),
+            json!("laura @acme.example"),
+            json!("laura@acme..example"),
+            json!("<laura@acme.example>"),
+            json!(7),
+        ] {
+            refused_blank("address", bad);
+        }
+        for bad in [
+            json!("mail_server.example"),
+            json!("-mail.example"),
+            json!("mail.example/x"),
+            json!(""),
+            json!(993),
+        ] {
+            refused_blank("imap_host", bad);
+        }
+        assert!(is_host("mail.lab.test") && is_host("localhost") && is_host("::1"));
+        for bad in [json!(0), json!(65536), json!("993"), json!(99.5), json!(-1)] {
+            refused_blank("imap_port", bad);
+        }
+        assert!(refused_blank("imap_security", json!("ssl")).contains("tls"));
+        refused_blank("imap_security", json!("TLS"));
+        for bad in [json!("2E83"), json!("2e83".repeat(17)), json!(1)] {
+            refused_blank("tls_fingerprint", bad);
+        }
+        // A required one is filled.
+        let mut missing = bare.clone();
+        missing.as_object_mut().expect("o").remove("smtp_host");
+        assert_eq!(
+            check_blanks(&package, &missing).expect_err("refused").blank,
+            "smtp_host"
+        );
+        // An optional blank left out drops its key from the config.
+        let config = resolve_template(
+            &package.nodes[0].config,
+            &bare,
+            &BTreeMap::from([
+                (
+                    REF_GROUPING_CONSCIOUS.to_string(),
+                    json!("AI.ed4qm7k2xa@worker1"),
+                ),
+                (
+                    REF_GROUPING_ILK.to_string(),
+                    json!("ilk:550e8400-e29b-41d4-a716-446655440001"),
+                ),
+                (
+                    REF_DEPLOYMENT_CREATED_AT.to_string(),
+                    json!("2026-11-28T14:02:11Z"),
+                ),
+            ]),
+        )
+        .expect("resolved");
+        assert_eq!(
+            config,
+            json!({
+                "io": {"address": "laura@acme.example", "dst_node": "AI.ed4qm7k2xa@worker1",
+                       "person_ilk": "ilk:550e8400-e29b-41d4-a716-446655440001",
+                       "take_since": "2026-11-28T14:02:11Z"},
+                "imap": {"host": "mail.acme.example",
+                         "auth": {"type": "vault_ref", "resource_type": "imap", "key": "acme-laura-imap"}},
+                "smtp": {"host": "mail.acme.example"}
+            })
+        );
+    }
+
+    #[test]
+    fn an_optional_blank_is_named_by_optional_placeholders_and_a_choice_by_its_options() {
+        let change = |edit: &dyn Fn(&mut Value)| {
+            let mut value = json_of(EMAIL_IMAP);
+            edit(&mut value);
+            value
+        };
+        for (value, expected) in [
+            (
+                change(&|v| {
+                    v["nodes"][0]["config"]["imap"]["port"] = json!({"$blank": "imap_port"})
+                }),
+                "optional blank 'imap_port'",
+            ),
+            (
+                change(&|v| {
+                    v["blanks"][3].as_object_mut().expect("o").remove("options");
+                }),
+                "names its options",
+            ),
+            (
+                change(&|v| v["blanks"][3]["options"] = json!(["tls", "tls"])),
+                "each option once",
+            ),
+            (
+                change(&|v| v["blanks"][1]["options"] = json!(["a"])),
+                "only a choice",
+            ),
+            (
+                change(&|v| v["blanks"][0]["required"] = json!(true)),
+                "does not read",
+            ),
+            (
+                change(&|v| {
+                    v["vault"][0]["key"] = json!({"$blank": "credential_key", "optional": true})
+                }),
+                "no optional",
+            ),
+        ] {
+            let err = refused(&value, Reading::Publish);
+            assert!(err.contains(expected), "{expected:?} not in {err:?}");
+        }
+    }
+
+    #[test]
+    fn deployment_created_at_is_every_package_s_ref_an_instant_in_utc_to_the_second() {
+        assert_eq!(rfc3339_utc(1_795_874_531_000), "2026-11-28T14:02:11Z");
+        assert_eq!(rfc3339_utc(1_795_874_531_999), "2026-11-28T14:02:11Z");
+        assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        // Known to every kind: a config, an asset, a WF definition (SY.deploy's namespace).
+        let mut capability = billing();
+        capability["nodes"][1]["config"]["since"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
+        capability["nodes"][2]["definition"]["description"] =
+            json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
+        let parsed = parse_package_value(&capability, Reading::Publish).expect("billing");
+        let door = parsed.package.door().expect("door").clone();
+        let refs = BTreeMap::from([(
+            REF_DEPLOYMENT_CREATED_AT.to_string(),
+            json!("2026-11-28T14:02:11Z"),
+        )]);
+        let definition = resolve_workflow(
+            &json!({"description": door.workflow.as_ref().expect("wf")["description"].clone(),
+                    "keep": {"$ref": "input.number"}}),
+            &json!({}),
+            &refs,
+        )
+        .expect("resolved");
+        assert_eq!(
+            definition,
+            json!({"description": "2026-11-28T14:02:11Z", "keep": {"$ref": "input.number"}})
+        );
+        let mut executive = json_of(PLAIN_ED_2);
+        executive["founds"]["document"]["born_at"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
+        assert!(parse_package_value(&executive, Reading::Publish).is_ok());
+        // Another name in the deployment's namespace is none of a package's.
+        executive["founds"]["document"]["born_at"] = json!({"$ref": "deployment.id"});
+        assert!(refused(&executive, Reading::Publish).contains("deployment.id"));
+        // The ED's conscious is known to a connection, as to a capability of one ED.
+        let mut connection = json_of(EMAIL_IMAP);
+        connection["nodes"][0]["config"]["io"]["dst_node"] = json!({"$ref": "grouping.conscious"});
+        assert!(parse_package_value(&connection, Reading::Publish).is_ok());
     }
 }
