@@ -625,9 +625,16 @@ for the two new actions yet: `translate_scmd` maps no such path (its SCMD routes
 the release that maps them lists them in `is_mutating_admin_action` too.
 
 - **`create_virtual_person`** takes an optional `ilk_id`, `ilk:<uuid>`, minted by the caller (§1.3).
-  With it the creation is idempotent: an active virtual person with that id, the same tenant and
-  the same names answers ok with it, `{status, ilk_id, tenant_id, virtual}` as a creation does;
-  any other holder of the id answers `409 ILK_ID_TAKEN`.
+  With it the creation is idempotent: an active virtual person with that id, the same tenant, the
+  same names and the same email answers ok with it, `{status, ilk_id, tenant_id, virtual}` as a
+  creation does; any other holder of the id answers `409 ILK_ID_TAKEN`.
+- **`create_virtual_person`** takes an optional `email`, the email that identifies the ED
+  ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.1). SY.admin passes it
+  trimmed, and refuses one that is not a string, or a blank one, with `400 INVALID_REQUEST`;
+  SY.identity checks its shape (`400 INVALID_REQUEST`), keeps it as the ED's vouched email and as
+  its email channel in the installation's scope, and answers it back in `email`. Another ILK
+  holding it as an ED's address, a Fluxbee Cloud login, a vouched email or an email channel of any
+  tenant answers `409 ADDRESS_TAKEN`; a marked ILK that keeps it, `409 ILK_DELETED`.
 - **`set_ilk_works_for`** (`PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for`, body
   `{"works_for": "ilk:<uuid>" | null, "work_role": "conscious" | "channel" | "agent" | "connector" |
   "capability" | null}`, both named, and an optional `change_reason`) sends `ILK_SET_WORKS_FOR`
@@ -2466,7 +2473,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `restore_ilk` | `POST /hives/{hive}/identity/ilks/{ilk_id}/restore` | Undo the deleted mark of one identity ILK (a person also while their tenant is marked; any other ILK waits for its tenant). Refuses system ILKs (SYSTEM_ILK_PROTECTED). |
 | `set_ilk_tenant` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/tenant` | Charge one person to another tenant, its cost center (a temporary only out of a deleted tenant); channels keep their scope. |
 | `purge_ilk` | `POST /hives/{hive}/identity/ilks/{ilk_id}/purge` | Physically and finally remove one identity ILK that is ALREADY marked deleted (ILK_NOT_DELETED otherwise); a system ILK only once it is retired (SYSTEM_ILK_PROTECTED otherwise). |
-| `create_virtual_person` | `POST /hives/{hive}/identity/virtual-people` | Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels; an optional ilk_id makes it idempotent (ILK_ID_TAKEN for another holder). The operator and Archi, never Fluxbee Cloud. |
+| `create_virtual_person` | `POST /hives/{hive}/identity/virtual-people` | Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels but an optional email that identifies it, unique in the installation (ADDRESS_TAKEN otherwise); an optional ilk_id makes it idempotent (ILK_ID_TAKEN for another holder). The operator and Archi, never Fluxbee Cloud. |
 | `set_ilk_works_for` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` | Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability; a capability may work for nobody, for every ED of its tenant). The operator and Archi, never Fluxbee Cloud. |
 | `set_person_document` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/document` | Write a new version of a person's document, kept by SY.identity and written as blob/people/person-<uuid>_<hash16>.json on the motherbee. The operator and Archi, never Fluxbee Cloud. |
 | `delete_tenant` | `DELETE /hives/{hive}/identity/tenants/{tenant_id}` | Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable. |

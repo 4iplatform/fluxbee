@@ -15812,8 +15812,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // Only the core is born in the genesis tenant, and nobody registers there (D10).
         | "TENANT_ROOT_NOT_ALLOWED"
         | "TENANT_ROOT_NOT_REGISTRABLE"
-        // What a virtual person, a Digital Executive, refuses: Fluxbee Cloud's person actions,
-        // a merge into it, a channel from an IO node (docs/digital-executive-v1-stage-1.md §2).
+        // What a virtual person, a Digital Executive, refuses: Fluxbee Cloud's person actions and
+        // a merge into it (docs/digital-executive-v1-stage-1.md §2).
         | "ILK_VIRTUAL" => 403,
         "NOT_FOUND"
         | "ILK_NOT_FOUND"
@@ -15861,9 +15861,14 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "KEY_TAKEN"
         | "TENANT_NAME_TAKEN"
         | "TENANT_DOMAIN_TAKEN"
-        // create_virtual_person with an ilk_id another ILK holds, or a person of other names or
-        // another tenant (docs/digital-executive-v1-stage-2.md §1.3).
+        // create_virtual_person with an ilk_id another ILK holds, or a person of other names, another
+        // email or another tenant (docs/digital-executive-v1-stage-2.md §1.3).
         | "ILK_ID_TAKEN"
+        // create_virtual_person with an email another ILK holds in any form an address takes, or
+        // one a marked ILK keeps reserved until it is purged (docs/digital-executive-v1-stage-4.md
+        // §1.1, §1.4).
+        | "ADDRESS_TAKEN"
+        | "ILK_DELETED"
         // set_ilk_works_for: the person is not of the ILK's tenant (§1.1).
         | "TENANT_MISMATCH"
         // An identity lifecycle step the current state refuses: what blocks it is in the detail.
@@ -18060,7 +18065,7 @@ fn admin_action_summary(action: &str) -> &'static str {
             "Physically and finally remove one identity ILK that is ALREADY marked deleted (ILK_NOT_DELETED otherwise); a system ILK only once it is retired (SYSTEM_ILK_PROTECTED otherwise)."
         }
         "create_virtual_person" => {
-            "Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels. In this stage for the operator's tests: the operator and Archi, never Fluxbee Cloud."
+            "Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels but the email that identifies it, when one is given (unique in the installation). In this stage for the operator's tests: the operator and Archi, never Fluxbee Cloud."
         }
         "set_ilk_works_for" => {
             "Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability); a capability may work for nobody, for every ED of its tenant. Null and null clear it. The identity SHM carries it."
@@ -19401,7 +19406,12 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "ilk_id",
                 "string",
-                "Optional. The person's ILK, ilk:<uuid>, minted by the caller: with it the creation is idempotent, an active virtual person with this id, the same tenant and the same names answering ok with it; any other holder of the id answers ILK_ID_TAKEN (409).",
+                "Optional. The person's ILK, ilk:<uuid>, minted by the caller: with it the creation is idempotent, an active virtual person with this id, the same tenant, the same names and the same email answering ok with it; any other holder of the id answers ILK_ID_TAKEN (409).",
+            ),
+            admin_action_body_field(
+                "email",
+                "string",
+                "Optional. The email that identifies the person, unique in the installation: SY.identity keeps it as the person's vouched email and as its email channel in the installation's scope, which the IO that works for it takes over. ADDRESS_TAKEN (409) when another ILK holds it: another ED's address, a Fluxbee Cloud login, a vouched email or an email channel of any tenant; ILK_DELETED (409) while a marked ILK keeps it.",
             ),
         ],
         "set_ilk_works_for" => vec![admin_action_body_field(
@@ -20166,7 +20176,8 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "create_virtual_person" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-1111-1111-111111111111",
             "display_name": "Laura",
-            "company_name": "Client Co"
+            "company_name": "Client Co",
+            "email": "laura@client.example"
         }),
         "set_ilk_works_for" => serde_json::json!({
             "works_for": "ilk:550e8400-e29b-41d4-a716-446655440001",
@@ -20454,7 +20465,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
             "curl -X POST /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/purge"
         }
         "create_virtual_person" => {
-            r#"curl -X POST /hives/motherbee/identity/virtual-people -d '{"tenant_id":"tnt:11111111-1111-1111-1111-111111111111","display_name":"Laura","company_name":"Client Co"}'"#
+            r#"curl -X POST /hives/motherbee/identity/virtual-people -d '{"tenant_id":"tnt:11111111-1111-1111-1111-111111111111","display_name":"Laura","company_name":"Client Co","email":"laura@client.example"}'"#
         }
         "set_ilk_works_for" => {
             r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/works-for -d '{"works_for":"ilk:550e8400-e29b-41d4-a716-446655440001","work_role":"conscious"}'"#
@@ -21094,11 +21105,12 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "create_virtual_person" => vec![
             "A virtual person is a human ILK marked virtual: a Digital Executive (docs/digital-executive-v1-design.md §3). It is created only this way, by the primary's SY.identity (ILK_CREATE_VIRTUAL, which takes it from SY.admin alone), never by a registration or a provision.",
-            "It is born with its registration complete, charged to tenant_id, with display_name and an optional company_name, and with no channels. The tenant must exist, be active, and never be the root one: INVALID_TENANT (404) for one SY.identity does not hold, TENANT_DELETED, TENANT_PENDING or TENANT_SUSPENDED (409), or TENANT_ROOT_NOT_REGISTRABLE (403) otherwise; a display_name or company_name over 128 bytes answers INVALID_REQUEST.",
-            "The answer is {status, ilk_id, tenant_id, virtual: true}; get_ilk and list_ilks show virtual.",
+            "It is born with its registration complete, charged to tenant_id, with display_name and an optional company_name, and with no channels but its email. The tenant must exist, be active, and never be the root one: INVALID_TENANT (404) for one SY.identity does not hold, TENANT_DELETED, TENANT_PENDING or TENANT_SUSPENDED (409), or TENANT_ROOT_NOT_REGISTRABLE (403) otherwise; a display_name or company_name over 128 bytes answers INVALID_REQUEST.",
+            "An optional email (docs/digital-executive-v1-stage-4.md §1.1) identifies the person: SY.identity trims and lowercases it and refuses another shape (one @ between a local part and a domain with a dot, no spaces, at most 256 bytes) with INVALID_REQUEST. It must be the person's alone in the installation: ADDRESS_TAKEN (409) when another ILK holds it as an ED's address, a Fluxbee Cloud login, a vouched email or an email channel of any tenant, ILK_DELETED (409) while a marked ILK keeps it. SY.identity keeps it as the person's vouched email and as its email channel in the installation's scope, which the IO that works for it as its channel takes over when it registers its address.",
+            "The answer is {status, ilk_id, tenant_id, virtual: true}, and the email when one was given; get_ilk and list_ilks show virtual.",
             "In this stage for the operator's tests: the operator's HTTP API and Archi, never Fluxbee Cloud. Remove one with delete_ilk, then purge_ilk.",
-            "An optional ilk_id (ilk:<uuid>) names the person's ILK, minted by the caller (docs/digital-executive-v1-stage-2.md §1.3): with it the creation is idempotent, an active virtual person with that id, the same tenant and the same names answering ok with it, and any other holder of the id answers ILK_ID_TAKEN (409). The answer is the same whether SY.identity created the person or found it.",
-            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant, any merge into it, and a channel from an IO node: each answers ILK_VIRTUAL. Cloud's register_human with an email a virtual person holds answers ILK_VIRTUAL from SY.identity, and nothing is merged.",
+            "An optional ilk_id (ilk:<uuid>) names the person's ILK, minted by the caller (docs/digital-executive-v1-stage-2.md §1.3): with it the creation is idempotent, an active virtual person with that id, the same tenant, the same names and the same email (none being the same as none) answering ok with it, and any other holder of the id answers ILK_ID_TAKEN (409). The answer is the same whether SY.identity created the person or found it.",
+            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant and any merge into it: each answers ILK_VIRTUAL. Cloud's register_human with an email a virtual person holds answers ILK_VIRTUAL from SY.identity, and nothing is merged. It takes a channel only from an IO whose ILK works for it as its channel, in the installation's scope; any other caller's ILK_ADD_CHANNEL answers NOT_ITS_CHANNEL.",
         ],
         "purge_ilk" => vec![
             "Final: removes the ILK row, its ICHs and aliases; replicas get IlkDelete deltas.",
@@ -25647,19 +25659,27 @@ fn identity_command_hive(admin_hive: &str) -> String {
 }
 
 /// The ILK_CREATE_VIRTUAL request of a `create_virtual_person` (docs/digital-executive-v1-stage-1.md
-/// §1.2): the tenant the person is charged to, its display name and its company's, if any, and the
-/// ILK it is born with, if the caller minted one (docs/digital-executive-v1-stage-2.md §1.3). A
-/// virtual person takes no channel, so a field beyond these four is refused, never dropped.
-/// SY.identity decides the rest: the tenant (never the root one), its state, the names' limits,
-/// the id's form, and whether another ILK holds it (ILK_ID_TAKEN).
+/// §1.2): the tenant the person is charged to, its display name and its company's, if any, the
+/// ILK it is born with, if the caller minted one (docs/digital-executive-v1-stage-2.md §1.3), and
+/// the email that identifies it, if any (docs/digital-executive-v1-stage-4.md §1.1). A virtual
+/// person takes no other channel at its birth, so a field beyond these five is refused, never
+/// dropped. SY.identity decides the rest: the tenant (never the root one), its state, the names'
+/// limits, the id's form, whether another ILK holds it (ILK_ID_TAKEN), the email's shape, and
+/// whether another ILK holds that address (ADDRESS_TAKEN).
 fn virtual_person_request(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    const FIELDS: [&str; 4] = ["tenant_id", "display_name", "company_name", "ilk_id"];
+    const FIELDS: [&str; 5] = [
+        "tenant_id",
+        "display_name",
+        "company_name",
+        "ilk_id",
+        "email",
+    ];
     let Some(object) = payload.as_object() else {
         return Err("the request must be a JSON object".to_string());
     };
     if let Some(extra) = object.keys().find(|key| !FIELDS.contains(&key.as_str())) {
         return Err(format!(
-            "create_virtual_person takes only {FIELDS:?}, not '{extra}': a virtual person is born with no channel"
+            "create_virtual_person takes only {FIELDS:?}, not '{extra}': a virtual person is born with no channel but its email"
         ));
     }
     let text = |field: &str| {
@@ -25693,6 +25713,14 @@ fn virtual_person_request(payload: &serde_json::Value) -> Result<serde_json::Val
             request["ilk_id"] = serde_json::json!(ilk_id);
         }
         Some(_) => return Err("ilk_id must be a string, ilk:<uuid>".to_string()),
+    }
+    match object.get("email") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::String(_)) => {
+            let email = text("email").ok_or("email must be an address, or be left out")?;
+            request["email"] = serde_json::json!(email);
+        }
+        Some(_) => return Err("email must be a string, an address".to_string()),
     }
     Ok(request)
 }
@@ -52338,6 +52366,7 @@ mod tests {
         };
         for (action, field) in [
             ("create_virtual_person", "ilk_id"),
+            ("create_virtual_person", "email"),
             ("run_node", "ilk_id"),
             ("kill_node", "retire_instance"),
             ("set_ilk_works_for", "change_reason"),
@@ -52359,6 +52388,8 @@ mod tests {
         // SY.identity's answers, as HTTP statuses.
         for (code, status) in [
             ("ILK_ID_TAKEN", 409),
+            ("ADDRESS_TAKEN", 409),
+            ("ILK_DELETED", 409),
             ("TENANT_MISMATCH", 409),
             ("PERSON_NOT_FOUND", 404),
             ("ILK_NOT_FOUND", 404),
@@ -52645,6 +52676,97 @@ mod tests {
             .next_outgoing_within(Duration::from_millis(100))
             .await
             .is_none());
+    }
+
+    /// create_virtual_person passes the email that identifies the ED
+    /// (docs/digital-executive-v1-stage-4.md §1.1), trimmed, for SY.identity to check and keep;
+    /// SY.identity's ADDRESS_TAKEN answers 409. An email that is not a string, or a blank one, is
+    /// refused with nothing sent, and a null one is none. Its help names the field and its codes.
+    #[tokio::test]
+    async fn create_virtual_person_passes_the_email_that_identifies_it() {
+        let (ctx, mut harness) = opa_test_admin("create-virtual-person-email");
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let taken = json!({
+            "status": "error",
+            "error_code": "ADDRESS_TAKEN",
+            "message": "the address is a Fluxbee Cloud login",
+        });
+        let (result, sent) = tokio::join!(
+            handle_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "create_virtual_person",
+                json!({ "tenant_id": tenant, "display_name": "Laura",
+                        "email": " Laura@Acme.Example " }),
+                Some(PRIMARY_HIVE_ID.to_string()),
+            ),
+            answer_teardown(&mut harness, vec![("ILK_CREATE_VIRTUAL", taken)])
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "tenant_id": tenant, "display_name": "Laura", "email": "Laura@Acme.Example" })
+        );
+        let (status, body) = result.expect("answered");
+        assert_eq!(status, 409, "{body}");
+
+        let born = json!({
+            "status": "ok",
+            "ilk_id": "ilk:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "tenant_id": tenant,
+            "virtual": true,
+        });
+        let (result, sent) = tokio::join!(
+            handle_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "create_virtual_person",
+                json!({ "tenant_id": tenant, "display_name": "Laura", "email": null }),
+                Some(PRIMARY_HIVE_ID.to_string()),
+            ),
+            answer_teardown(&mut harness, vec![("ILK_CREATE_VIRTUAL", born)])
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "tenant_id": tenant, "display_name": "Laura" })
+        );
+        assert_eq!(result.expect("answered").0, 200);
+
+        for email in [json!(7), json!("  "), json!(["laura@acme.example"])] {
+            let (status, body) = handle_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "create_virtual_person",
+                json!({ "tenant_id": tenant, "display_name": "Laura", "email": email }),
+                Some(PRIMARY_HIVE_ID.to_string()),
+            )
+            .await
+            .expect("answered");
+            assert_eq!(status, 400, "{body}");
+        }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+
+        let spec = resolve_internal_action_spec("create_virtual_person").expect("registered");
+        let schema = &build_admin_action_doc(spec)["executor_contract"]["function_schema"];
+        assert!(schema["properties"]["email"].is_object(), "{schema}");
+        assert_eq!(
+            schema["required"],
+            json!(["hive", "tenant_id", "display_name"])
+        );
+        let notes = admin_action_request_notes("create_virtual_person");
+        for words in [
+            "ADDRESS_TAKEN",
+            "ILK_DELETED",
+            "NOT_ITS_CHANNEL",
+            "installation's scope",
+        ] {
+            assert!(
+                notes.iter().any(|note| note.contains(words)),
+                "{words}: {notes:?}"
+            );
+        }
     }
 
     /// docs/digital-executive-v1-stage-2.md §9: kill_node takes a purge or a retire, never both,
