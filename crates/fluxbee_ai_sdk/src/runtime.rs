@@ -939,14 +939,17 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         !self.workers.is_empty() || !self.direct_control.is_empty() || !self.direct_user.is_empty()
     }
 
-    /// Places a message the reader handed on: a tap copy nowhere, a message that runs without the
-    /// model on the direct lane, an LLM turn on a free worker, at the end of the queue, or, with the
-    /// queue full, nowhere but its answer `ai_runtime_busy`. A message that carries a capability's
-    /// result is screened first (`screen_capability`). A task that ended first gives back its
-    /// place.
+    /// Places a message the reader handed on: a tap copy nowhere, a notice nowhere (it is kept, and
+    /// never run nor answered: `kept_notice`), a message that runs without the model on the direct
+    /// lane, an LLM turn on a free worker, at the end of the queue, or, with the queue full,
+    /// nowhere but its answer `ai_runtime_busy`. A message that carries a capability's result is
+    /// screened first (`screen_capability`). A task that ended first gives back its place.
     fn take(&mut self, mut msg: Message) -> Result<()> {
         self.settle_ended()?;
         if ignored_tap_copy(&msg, &self.metrics) {
+            return Ok(());
+        }
+        if kept_notice(&msg) {
             return Ok(());
         }
         if !is_control_traffic(&msg) && !self.screen_capability(&mut msg) {
@@ -1662,6 +1665,56 @@ fn ignored_tap_copy(msg: &Message, metrics: &RuntimeMetrics) -> bool {
         msg = ?msg.meta.msg,
         src_l2_name = ?msg.routing.src_l2_name,
         "a tap copy, there to be observed: not answered"
+    );
+    true
+}
+
+/// Whether `msg` is a notice, a `user` message an IO node marks as one its agent keeps and does not
+/// answer (docs/digital-executive-v1-stage-4.md §3.4, §4): `meta.context.io.notice` is an object
+/// whose `kind` is a non-empty string (`copy`, `machine`, `bounce` or `loop_bound`, a mail the ED
+/// was only copied on, a machine's, a bounce, or one past the loop bound; any other kind counts
+/// too), with an optional `detail`. The router copied it to cognition as it delivered it, as it
+/// does every turn with a thread, so it is in its thread's history when someone asks the agent
+/// there later; the dispatch loop takes it to no lane, so no handler runs, no model is called, and
+/// nothing answers it, not even `ai_runtime_busy`. An INFO line names its kind and its thread. A
+/// `notice` that is `null` or absent makes no notice, and the message runs as before; nor does a
+/// `notice` of another shape, which a WARN names.
+fn kept_notice(msg: &Message) -> bool {
+    if !msg.meta.msg_type.eq_ignore_ascii_case("user") {
+        return false;
+    }
+    let Some(notice) = msg
+        .meta
+        .context
+        .as_ref()
+        .and_then(|context| context.pointer("/io/notice"))
+        .filter(|notice| !notice.is_null())
+    else {
+        return false;
+    };
+    let kind = notice
+        .as_object()
+        .and_then(|notice| notice.get("kind"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    let Some(kind) = kind else {
+        tracing::warn!(
+            trace_id = %msg.routing.trace_id,
+            src_l2_name = ?msg.routing.src_l2_name,
+            thread_id = ?msg.meta.thread_id,
+            notice = %notice,
+            "a message carries a meta.context.io.notice that is no notice (an object with a \
+             non-empty kind): it runs as any other"
+        );
+        return false;
+    };
+    tracing::info!(
+        trace_id = %msg.routing.trace_id,
+        kind = %kind,
+        thread_id = ?msg.meta.thread_id,
+        src_l2_name = ?msg.routing.src_l2_name,
+        "a notice, kept in its thread's history: neither run nor answered"
     );
     true
 }
@@ -3510,5 +3563,190 @@ mod tests {
         assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
         assert_eq!(runtime.answer().await.routing.trace_id, "malformed");
         assert_eq!(runtime.node.started(), ["turn-1", "malformed"]);
+    }
+
+    // docs/digital-executive-v1-stage-4.md §4: a notice is kept, never run nor answered.
+
+    /// A turn whose IO marks it with `notice` (`meta.context.io.notice`).
+    fn notice_turn(id: &str, notice: Value) -> Message {
+        let mut msg = turn(id);
+        msg.meta.context = Some(json!({"io": {"channel": "email", "notice": notice}}));
+        msg
+    }
+
+    /// A notice of any kind reaches the agent and is kept: no handler runs, no model is called and
+    /// nothing answers it; it takes no worker and no place in the queue, and with the queue full it
+    /// gets no `ai_runtime_busy` either.
+    #[tokio::test(start_paused = true)]
+    async fn a_notice_is_neither_run_nor_answered() {
+        let mut runtime = Harness::start(RuntimeConfig {
+            worker_pool_size: 1,
+            queue_capacity: 0,
+            ..RuntimeConfig::default()
+        });
+        for (id, notice) in [
+            ("copy", json!({"kind": "copy"})),
+            (
+                "machine",
+                json!({"kind": "machine", "detail": {"auto_submitted": "auto-replied"}}),
+            ),
+            (
+                "bounce",
+                json!({"kind": "bounce", "detail": "550 mailbox unavailable"}),
+            ),
+            (
+                "loop-bound",
+                json!({"kind": "loop_bound", "detail": {"answers": 5, "window_s": 600}}),
+            ),
+            ("a-kind-of-later", json!({"kind": "auto_reply"})),
+        ] {
+            runtime.send(notice_turn(id, notice)).await;
+        }
+        runtime.no_answer().await;
+        assert!(runtime.node.started().is_empty());
+
+        // The one worker on a turn, and no queue: a notice still gets no busy answer.
+        runtime.send(turn("turn-1")).await;
+        assert_eq!(runtime.started(1).await, ["turn-1"]);
+        runtime
+            .send(notice_turn("copy-meanwhile", json!({"kind": "copy"})))
+            .await;
+        runtime.no_answer().await;
+        assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 0);
+        assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 0);
+        runtime.let_turns_go(1);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+        runtime.no_answer().await;
+        assert_eq!(runtime.node.started(), ["turn-1"]);
+    }
+
+    /// A message with no notice, or `notice: null` (an IO's ordinary mail), runs and is answered as
+    /// before; so does one whose `notice` has another shape, and a control message whatever its
+    /// context says.
+    #[tokio::test(start_paused = true)]
+    async fn a_message_without_a_notice_runs_as_before() {
+        let mut runtime = Harness::start(RuntimeConfig::default());
+        let mut status = status_request("status");
+        status.meta.context = Some(json!({"io": {"notice": {"kind": "copy"}}}));
+        runtime.send(status).await;
+        assert_eq!(
+            runtime.answer().await.meta.msg.as_deref(),
+            Some("NODE_STATUS_GET_RESPONSE")
+        );
+
+        let mut no_notice = turn("no-notice");
+        no_notice.meta.context = Some(json!({"io": {"channel": "email"}}));
+        let turns = [
+            turn("no-context"),
+            no_notice,
+            notice_turn("null", Value::Null),
+            notice_turn("blank-kind", json!({"kind": "  "})),
+            notice_turn("no-kind", json!({"detail": "550"})),
+            notice_turn("kind-not-a-string", json!({"kind": 7})),
+            notice_turn("not-an-object", json!("copy")),
+        ];
+        let count = turns.len();
+        for msg in turns {
+            runtime.send(msg).await;
+        }
+        runtime.let_turns_go(count);
+        let mut answers = Vec::new();
+        for _ in 0..count {
+            answers.push(runtime.answer().await);
+        }
+        let mut answered = ids(&answers);
+        answered.sort_unstable();
+        assert_eq!(
+            answered,
+            [
+                "blank-kind",
+                "kind-not-a-string",
+                "no-context",
+                "no-kind",
+                "no-notice",
+                "not-an-object",
+                "null"
+            ]
+        );
+        assert_eq!(runtime.node.started().len(), count + 1);
+    }
+
+    /// A capability's result carries no notice: it is screened and answered in its person's
+    /// conversation as before, with `notice: null` in its context too.
+    #[tokio::test(start_paused = true)]
+    async fn a_capabilitys_result_without_a_notice_is_answered_as_before() {
+        let mut runtime = Harness::start_with_identity(
+            RuntimeConfig {
+                self_ilk_id: Some(CONSCIOUS.to_string()),
+                speaks_as: Some(ED.to_string()),
+                ..RuntimeConfig::default()
+            },
+            Some(ed_identity()),
+        );
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        const IO: &str = "IO.wapp.ed4qm7k2xa@worker1";
+        let mut with_null = result_turn("result-null", DOOR, IO);
+        with_null.meta.context.as_mut().expect("a context")["io"] = json!({"notice": null});
+        for msg in [result_turn("result", DOOR, IO), with_null] {
+            runtime.send(msg).await;
+        }
+        runtime.let_turns_go(2);
+        let answers = [runtime.answer().await, runtime.answer().await];
+        for answer in &answers {
+            assert!(
+                matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == IO),
+                "{:?}",
+                answer.routing.dst
+            );
+            assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON));
+            assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
+            assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-ana"));
+        }
+        let mut answered = ids(&answers);
+        answered.sort_unstable();
+        assert_eq!(answered, ["result", "result-null"]);
+        assert_eq!(runtime.node.started().len(), 2);
+    }
+
+    #[test]
+    fn what_is_a_notice() {
+        assert!(kept_notice(&notice_turn("copy", json!({"kind": "copy"}))));
+        assert!(kept_notice(&notice_turn(
+            "trimmed",
+            json!({"kind": " bounce "})
+        )));
+        let mut user_kind = notice_turn("user", json!({"kind": "machine"}));
+        user_kind.meta.msg_type = "USER".to_string();
+        assert!(kept_notice(&user_kind));
+
+        for notice in [
+            Value::Null,
+            json!({}),
+            json!({"kind": ""}),
+            json!({"kind": null}),
+            json!(["copy"]),
+            json!(true),
+        ] {
+            assert!(
+                !kept_notice(&notice_turn("not", notice.clone())),
+                "{notice}"
+            );
+        }
+        assert!(!kept_notice(&turn("plain")));
+        // Only a `user` message: control traffic and any other kind run as before.
+        for kind in ["system", "admin", "event"] {
+            let mut msg = notice_turn("other", json!({"kind": "copy"}));
+            msg.meta.msg_type = kind.to_string();
+            assert!(!kept_notice(&msg), "{kind}");
+        }
+        // The notice lives under `io`, nowhere else.
+        let mut elsewhere = turn("elsewhere");
+        elsewhere.meta.context = Some(json!({"notice": {"kind": "copy"}}));
+        assert!(!kept_notice(&elsewhere));
     }
 }

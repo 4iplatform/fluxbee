@@ -606,6 +606,16 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   `tap_copies_ignored`, in the runtime's periodic `ai runtime metrics` line (every 30 s by
   default), which shows at info. A copy is another node's message, which a router sends a tap's
   target to be observed: it keeps the original sender, so an answer would go to that sender.
+- **Nor does a notice** (docs/digital-executive-v1-stage-4.md §4): a `user` message whose
+  `meta.context.io.notice` is an object with a non-empty string `kind` (`copy`, `machine`,
+  `bounce`, `loop_bound`, or any other) and an optional `detail`, which an IO node sets on what
+  the agent is to keep and not answer: a mail its ED was only copied on, a machine's, a bounce, one
+  past the loop bound. The runtime takes it to no lane (`kept_notice`, checked after the tap copy
+  and before a capability's result is screened): no handler, no model, no reply, no
+  `ai_runtime_busy`, no worker and no place in the queue; an INFO line names its kind and its
+  thread. The router copied it to cognition as it delivered it, as every turn with a thread, so the
+  agent finds it in the thread's history when someone asks it there later. `notice: null`, or none,
+  runs as before; so does a `notice` of another shape, with a WARN.
 - **Run it:** `NodeRuntime::new(dispatcher, node).run_with_config(RuntimeConfig::default())`;
   `.with_load(load)` before `run_with_config` hands it a `RuntimeLoad` the node keeps for its
   status (below).
