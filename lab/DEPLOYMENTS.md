@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.164** | 2026-11-28 | `9fb56246` | motherbee + spokes (core), four branches: the Digital Executive's stage 3, release 3C ([stage 3](../docs/digital-executive-v1-stage-3.md) §1–§4, §7): the solution package in the core library (kinds executive/capability/infrastructure, origin, offered_to, WF nodes with deploy templates); SY.deploy's catalog from what Archi publishes (`cd_publish`/`cd_unpublish`), the tenant grouping, capability deployments with their door, `plain-ed` out of its binary and shipped in `/usr/share/fluxbee/solutions/`; Archi's CI published at its start and `release_package` from its chat; SY.admin's publish actions and SY.deploy's WF row; SY.wf-rules' delete that retires its node | ✅ live, gate0264 41 PASS (one tool FAIL re-read PASS) | snapshot `pre-ed3c-0-1-164` · `apt install fluxbee=0.1.163` (SY.deploy's published/ records stay, unread) |
+| **0.1.165** | 2026-11-28 | `4ff1f733` | motherbee + spokes (core), shared code: the Digital Executive's stage 4, release 4B ([stage 4](../docs/digital-executive-v1-stage-4.md) §3.1, §4): io-common's `register_own_address`, `InboundConfig.require_person` and `ConnectionStatus` (no IO uses them yet); the AI SDK's notice (`meta.context.io.notice`), kept and never answered | ✅ live, gate0265 29 PASS | snapshot `pre-ed4b-0-1-165` · `apt install fluxbee=0.1.164` |
+| **0.1.164** | 2026-11-28 | `9fb56246` | motherbee + spokes (core), four branches: the Digital Executive's stage 3, release 3C ([stage 3](../docs/digital-executive-v1-stage-3.md) §1–§4, §7): the solution package in the core library (kinds executive/capability/infrastructure, origin, offered_to, WF nodes with deploy templates); SY.deploy's catalog from what Archi publishes (`cd_publish`/`cd_unpublish`), the tenant grouping, capability deployments with their door, `plain-ed` out of its binary and shipped in `/usr/share/fluxbee/solutions/`; Archi's CI published at its start and `release_package` from its chat; SY.admin's publish actions and SY.deploy's WF row; SY.wf-rules' delete that retires its node | ✅ replaced by 0.1.165 | snapshot `pre-ed3c-0-1-164` (deleted 2026-11-28) · `apt install fluxbee=0.1.163` (SY.deploy's published/ records stay, unread) |
 | **0.1.163** | 2026-11-28 | `27909748` | motherbee + spokes (core), the WF engine and SY.wf-rules: the Digital Executive's stage 3, release 3B ([stage 3](../docs/digital-executive-v1-stage-3.md) §5, §6.1): a capability's door, a WF that `start_from` the ED's conscious (or `{"consciouses": "tenant"}`), checked in identity; `reply` (`CAPABILITY_REQUEST_RESPONSE`, done, pending or error) and `notify` (a later result to the conscious that asked); `request_actions` in its `WF_HELP`; the compiler refusing any other send to a starter conscious; only a request from a conscious gets in | ✅ replaced by 0.1.164 | snapshot `pre-ed3b-0-1-163` (deleted 2026-11-28) · `apt install fluxbee=0.1.162` (the WF store's schema v8 adds a column) |
 | **0.1.162** | 2026-11-27 | `7da4782b` | motherbee + spokes (core), shared code: the Digital Executive's stage 3, release 3A ([stage 3](../docs/digital-executive-v1-stage-3.md) §2, §6, §6.1): identity's roles `connector` (4) and `capability` (5, which may work for nobody: a capability for all of a tenant's EDs) in the SHM's three copies and SY.identity; the AI SDK's `ask_capability` (an ED's capabilities from identity, their doors' help, a `CAPABILITY_REQUEST` with the turn's conversation, 60 s) and the turn on a later result answered to the person's IO; ai.generic registers it for a conscious; the Go SDK's `LookupIlkByNode`, `IsConsciousOf`, the ILK's tenant | ✅ replaced by 0.1.163 | snapshot `pre-ed3a-0-1-162` (deleted 2026-11-28) · `apt install fluxbee=0.1.161` (nothing one-way) |
 | **0.1.161** | 2026-11-27 | `aec9d4b6` | motherbee + spokes (core), io.wapp alone: FINDINGS A-372, a writer is provisioned at the primary's SY.identity by default, as io.api does (a worker's io.wapp asked its own hive's replica, `NOT_PRIMARY`) | ✅ replaced by 0.1.162 | snapshot `pre-a372-0-1-161` (deleted 2026-11-28) · `apt install fluxbee=0.1.160` (nothing one-way) |
@@ -173,6 +174,41 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.165 — shared code for the ED's email: io-common's additions and the AI's notices (the Digital Executive's stage 4, release 4B)
+
+- **Date:** 2026-11-28 (ART) · **Previous version:** 0.1.164 · **Commit:** `4ff1f733`.
+- **Scope:** motherbee and the three spokes. One branch (`coa/ed4b-shared`), shared code alone
+  (METHOD §9): io-common, which every IO node builds with, and the AI SDK, which ai.generic builds
+  with.
+- **Why:** stage 4, the ED's email (the operator's design review, 2026-11-28): what `io.imap` and
+  `io.google.email` need from io-common, and a conscious that reads a copy without answering it.
+  Built before 4A (identity), which goes as 0.1.166: neither needs the other until `io.imap` (4C).
+- **What changed:**
+  - **io-common:** `register_own_address` (an IO's own address added to the person it carries,
+    with the installation scope's channel id); `InboundConfig.require_person` (nothing taken until
+    identity confirms the person, `InboundOutcome::PersonUnconfirmed`); `ConnectionStatus`, written
+    as a node's `extensions.connection`. No IO uses them yet; io.api, io.sim, io.slack and io.wapp
+    got one match arm and `require_person: false`.
+  - **The AI SDK:** a `user` message whose `meta.context.io.notice` has a kind is taken to no lane:
+    no handler, no model, no reply. The router's cognition copy keeps it in the thread.
+  - **Docs:** docs/io/io-common.md §3.5–3.7 and the notice; the AI SDK's README.
+- **Review:** mine of the builder's report. CI: the branch green, and the integrated head green.
+- **Build:** on fb-build 19:41:13–20:06:45Z (25.5 min).
+- **The deploy:** the mark at 20:07:32Z; `ops deploy 0.1.165 --snapshot pre-ed4b-0-1-165 --drop
+  pre-ed3c-0-1-164` in 278 s; health clean.
+- **Checked on 8.x (the gate, gate0265, 20:12–20:14Z; `scratchpad/gate-tools/r165_gate.py`,
+  git-ignored; 29 PASS; the conscious's turn):**
+  - **A throwaway node** run and stopped (A-314's smoke).
+  - **Today's path, unchanged:** an ED born through Cloud's door from plain-ed 1, active 4.6 s after
+    the order, its conscious and its io.wapp confirmed; a signed webhook's writer provisioned at the
+    primary as a temporary ILK in pruebas and answered by the ED (SY.storage's turns, both ways);
+    the ED removed in 3.5 s, its ILKs marked `node_retired`, its document and credential kept; then
+    cleaned.
+  - **The notice and `require_person`** have no live caller yet: their tests ran in CI, and
+    `io.imap` (4C) brings them live.
+- **Rollback:** snapshot `pre-ed4b-0-1-165`, or `apt install fluxbee=0.1.164` and its
+  `update_installation`.
 
 ## 0.1.164 — packages: Archi's CI, its publish, capabilities added from Cloud (the Digital Executive's stage 3, release 3C)
 
