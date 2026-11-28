@@ -675,11 +675,11 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
 
 | Action | HTTP | Kind | Payload |
 | --- | --- | --- | --- |
-| `cd_deploy` | `POST /cd/deployments` | command | the body: `tenant_id`, `request_key`, `source` `{id, version}`, `grouping` `{kind, id}`, `blanks`, an optional `hive` |
+| `cd_deploy` | `POST /cd/deployments` | command | the body: `tenant_id`, `request_key`, `source` `{id, version}`, `grouping` `{kind, id}`, `blanks`, an optional `hive`, and an executive's `connections` `[{source, blanks}]` ([stage 4](../digital-executive-v1-stage-4.md) §2.3) |
 | `cd_get` | `GET /cd/deployments/{deployment_id}` | query | `{deployment_id}`, the path's |
 | `cd_list` | `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` | query | the query's params as fields, each an optional filter |
 | `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | command | exactly one of `deployment_id` and `grouping_id`, the path's |
-| `cd_catalog` | `GET /cd/catalog?kind=&grouping_id=` | query | the query's params as fields, each an optional filter: a package's `kind` (`executive`, `capability`, `infrastructure`) and one ED, `grouping_id`, for what is offered to it ([stage 3](../digital-executive-v1-stage-3.md) §4, §7); Fluxbee Cloud's the same two (`CLOUD_DEPLOY_OP_PARAMS`) |
+| `cd_catalog` | `GET /cd/catalog?kind=&grouping_id=` | query | the query's params as fields, each an optional filter: a package's `kind` (`executive`, `capability`, `infrastructure`, `connection`) and one ED, `grouping_id`, for what is offered to it ([stage 3](../digital-executive-v1-stage-3.md) §4, §7); Fluxbee Cloud's the same two (`CLOUD_DEPLOY_OP_PARAMS`) |
 | `cd_tree` | `GET /cd/tree?tenant_id=` | query | `{tenant_id}` |
 | `cd_publish` | `POST /cd/packages` | command | the body: `{package}`, one released package ([stage 3](../digital-executive-v1-stage-3.md) §2, §3) |
 | `cd_unpublish` | `POST /cd/packages/{id}/{version}/unpublish` | command | `{id, version}`, the path's |
@@ -692,7 +692,9 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   carries `_caller` is refused with `400 INVALID_REQUEST` before anything else, and nothing is sent.
 - **Who asks:** the operator's HTTP API, the executor, Archi (`MeshAccess::Archi`), and Fluxbee Cloud
   through IO.cloud's relay, the six in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
-  `CLOUD_DEPLOY_OP_PARAMS`. The catalog's two writes, `cd_publish` and `cd_unpublish`, are Archi's,
+  `CLOUD_DEPLOY_OP_PARAMS`. That list does not name `cd_deploy`'s `connections` yet: IO.cloud and
+  `enforce_cloud_relay_content` refuse an ED's birth from Cloud until the SDK lists it (an SDK
+  change, shipped with IO.cloud); the operator's and Archi's orders carry it now. The catalog's two writes, `cd_publish` and `cd_unpublish`, are Archi's,
   the HTTP API's and the executor's alone: Fluxbee Cloud reads the catalog and never writes it
   (neither is in `CLOUD_EXPOSED_ACTIONS`). SY.deploy itself may ask for no order.
 - **Refused before SY.deploy is asked** (`deploy_order_request_error`): a payload that is no JSON
@@ -711,7 +713,13 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   state: deploying}`) is `202` with its status `ok`, so a mesh caller reads it as ok; any other ok,
   `200`. SY.deploy's codes: `INVALID_REQUEST` and `BLANK_INVALID` `400`; `NOT_FOUND` and
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
-  `NUMBER_TAKEN` and `DEPLOYMENT_NOT_REMOVABLE` `409`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
+  `NUMBER_TAKEN` and `DEPLOYMENT_NOT_REMOVABLE` `409`; a connection's ([stage
+  4](../digital-executive-v1-stage-4.md) §2.3, §2.4) `ADDRESS_TAKEN` (another ED's address, a Cloud
+  login or a person's email in identity, or another deployment's), `ONE_EMAIL_PER_ED` and
+  `ADDRESS_NOT_THE_EDS` `409`, and `EMAIL_CONNECTION_REQUIRED` (an ED's birth with no email
+  connection) and `CONNECTION_FAILED` (the same order again of a deployment whose connection did not
+  connect; its `payload.failure.connection` says what the IO said, as `cd_get`'s `failure` does)
+  `422`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
   `payload.retryable: true` (`deploy_error_http_status`, `DEPLOY_RETRYABLE_CODES`): SY.deploy's
   `BUSY` is a `503`, where SY.wf-rules' is a `409`. SY.deploy not answering within 10 s, or not
   reachable, is `503 DEPLOY_UNAVAILABLE` with `payload.retryable: true` (`deploy_order_answer`): a
@@ -2543,11 +2551,11 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `unpublish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal. |
 | `issue_exposure_link` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): a one-time link to an enabled exposure, minted by io.web, opened once top-level within about 120 s; never logged. |
 | `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io.web states. |
-| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed). Answers accepted (202) at once; cd_get follows it to active or failed. |
-| `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code. |
+| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
+| `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said. |
 | `cd_list` | `GET /cd/deployments` | List SY.deploy's deployments, by tenant, grouping kind or grouping. |
-| `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk). Answers accepted (202) at once; cd_get follows it to removed. |
-| `cd_catalog` | `GET /cd/catalog` | List the packages SY.deploy holds, ready to deploy: each with its kind (executive, capability, infrastructure), origin (system, catalog, custom), title, description, versions and blanks; optionally of one kind, or those offered to one ED (grouping_id). |
+| `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed. |
+| `cd_catalog` | `GET /cd/catalog` | List the packages SY.deploy holds, ready to deploy: each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id). |
 | `cd_tree` | `GET /cd/tree` | Read one tenant's tree from SY.deploy: its infra, its EDs with their documents, each ED's parts (the ILKs that work for it) and its deployments. Never a secret. |
 | `cd_publish` | `POST /cd/packages` | Publish one released package to SY.deploy's catalog (Archi's CI): SY.deploy checks its format and keeps a copy, answering kept new or already with its id, version and hash; PACKAGE_INVALID says why, PACKAGE_CHANGED is the same id and version with other content, PACKAGE_TOO_LARGE one past a mesh message (128 KiB). |
 | `cd_unpublish` | `POST /cd/packages/{id}/{version}/unpublish` | Withdraw one version of a package from SY.deploy's catalog: it is offered no more and no new deployment takes it; the deployments that run it keep it. |

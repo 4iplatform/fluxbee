@@ -144,6 +144,10 @@ deployment of its own (later, into the tenant's, for an infrastructure). Its pac
 - **Its blanks are its sheet.** New types: `email`, `host`, `port`, `choice` (with its `options`)
   and `fingerprint`, besides `value`, `vault_key` and `whatsapp_channel`. Each blank carries its
   description (the help) and whether it is optional.
+- **`reports_connection`** (settled in the build, docs/nodes/sy-deploy.md): whether its IO's status
+  says its connection's state, which SY.deploy waits for (§2.3). io.wapp keeps no connection of its
+  own (Meta calls its webhook) and reports none: the `whatsapp` package says `false`, and its IO is
+  not checked.
 
 ### 2.2 The credential
 
@@ -159,15 +163,23 @@ one key per installation (§7). As in stage 2, the order carries only key names.
 grouping holds two deployments, the executive's and the connection's. The steps:
 
 1. **The address is checked first:** in identity's shared memory (an ED's address, a Cloud login)
-   and in SY.deploy's own records. A taken address answers `ADDRESS_TAKEN` to Cloud at once.
+   and in SY.deploy's own records. A taken address answers `ADDRESS_TAKEN` to Cloud at once. As
+   built, the shared memory's `email` channels of every scope count (a person's email in a tenant
+   too, which identity refuses as well); what it does not show (a marked ED's email, a vouched
+   email) identity refuses at `create_virtual_person`, after the IO ran. Two email connections in
+   one birth answer `ONE_EMAIL_PER_ED`.
 2. **The connection's IO comes first.** `run_node` with `io.person_ilk` = the ED's ILK, which
    SY.deploy has already minted, and `io.dst_node` = its conscious's name; then its vault key is
    assigned. SY.deploy reads the IO's status until the connection answers:
    - `connected`: it goes on.
    - `auth_failed`, `untrusted_certificate` or `unreachable`: the deployment fails with
      `CONNECTION_FAILED` and the IO's detail (for a certificate: its fingerprint, subject and
-     issuer). The IO is retired, and no ED is born.
+     issuer). The IO is retired, and no ED is born. As built, such a deployment never resumes: the
+     same order again answers `CONNECTION_FAILED` (422) with its failure, and the order goes again
+     under a new request key (§2.6).
    - The wait is bounded (90 s).
+   - As built, the check stands while the ED's person is not there: once it is, a retry or a
+     restart does not check again.
 3. **Then the ED, as today:** `create_virtual_person` with its email, the document, the conscious,
    their works_for and their definitions.
 4. **The IO's works_for the ED** (`channel`). Within 10 s the IO confirms its person, registers its
@@ -179,7 +191,9 @@ WhatsApp is the first one: `cd_deploy` of the connection package into the ED's g
 ed, id}`), as for a capability of one ED. The IO comes first, then its works_for.
 
 In this stage an ED holds one email connection. A second answers `ONE_EMAIL_PER_ED`. An email
-connection added again after its removal must carry the ED's email (`ADDRESS_NOT_THE_EDS`).
+connection added again after its removal must carry the ED's email (`ADDRESS_NOT_THE_EDS`). As
+built, it is of another package than the one removed: the removed IO's retired node keeps its name,
+as a removed capability's does (FINDINGS A-373).
 
 ### 2.5 Removal
 

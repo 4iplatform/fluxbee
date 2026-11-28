@@ -632,8 +632,10 @@ the session's recovery route resumes or discards them.
 ## Deployable packages (Archi's CI)
 
 Archi keeps the packages SY.deploy deploys (docs/digital-executive-v1-stage-3.md §2, §3, §11),
-in SY.deploy's format, each an `executive`, a `capability` or an `infrastructure`
-(`src/bin/sy_architect/package_ci.rs`).
+in SY.deploy's format, each an `executive`, a `capability`, an `infrastructure`, or a
+`connection`, which Fluxbee alone ships in this stage (`email-imap`, `whatsapp`:
+docs/digital-executive-v1-stage-4.md §5, §6): Archi publishes the shipped ones of every kind, and
+releases only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
 
 - **Two stores.** The packages Fluxbee ships, installed read-only by the .deb at
   `/usr/share/fluxbee/solutions/<id>/<version>.json` (store `system`): Archi reads them and

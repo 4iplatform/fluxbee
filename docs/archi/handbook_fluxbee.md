@@ -1832,15 +1832,22 @@ lookup and of the identity SHM, their rows kept. `list_ilks` with `include_delet
 ### 4.4.7 Digital Executives: deployments and a node's person
 
 A Digital Executive (ED) is a virtual person, an ILK in identity, with its parts: an AI node, its
-conscious, that answers as the ED, and an IO, its channel. `SY.deploy`, on the motherbee, deploys
-and removes them (docs/digital-executive-v1-stage-2.md §2-§9).
+conscious, that answers as the ED, and its IOs, its channels (its mailbox, its WhatsApp number).
+`SY.deploy`, on the motherbee, deploys and removes them (docs/digital-executive-v1-stage-2.md
+§2-§9, docs/digital-executive-v1-stage-4.md §2).
 
 - **Deployments are SY.deploy's to run.** SY.admin forwards six `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED. It answers *accepted*, with the `deployment_id`, the grouping
-    and the state `deploying`. The same `request_key` in the same tenant gives back the same
-    deployment, and resumes a failed one where it stopped.
+    grouping id it founds a new ED, with its `connections` (`[{source, blanks}]`, exactly one of
+    them its email: `email-imap`): the IO of each comes first, its connection checked, then the
+    ED, born with that email. A connection that does not connect (a wrong password, a certificate
+    no authority signed, a server it cannot reach) fails the birth with `CONNECTION_FAILED` and
+    what the IO said, and no ED is born; the order then goes again under a new `request_key`. With
+    an ED's id, a capability or a connection of that ED (WhatsApp added later). It answers
+    *accepted*, with the `deployment_id`, the grouping and the state `deploying`. The same
+    `request_key` in the same tenant gives back the same deployment, and resumes a failed one
+    where it stopped.
   - `cd_get` (`GET /cd/deployments/{deployment_id}`): one deployment, its state (`deploying`,
     `active`, `failed`, `removing`, `removed`) and its nodes' status. Follow a deployment with it to
     `active` or `failed`; a failed one names its step and why.
@@ -1864,12 +1871,14 @@ and removes them (docs/digital-executive-v1-stage-2.md §2-§9).
 package, a released version of a solution, in SY.deploy's format; a `cd_deploy` names one as its
 `source` (`{"id": ..., "version": ...}`).
 
-- **Three kinds:**
-  - `executive` founds an ED (its person and document, its conscious, its channels), into a new
-    ED grouping;
+- **Four kinds:**
+  - `executive` founds an ED (its person and document, its conscious), into a new ED grouping;
   - `capability` extends an ED: agents behind it, connectors to external systems, and a WF at its
     door. Into the ED's grouping, or into the tenant's for all of its EDs;
-  - `infrastructure` serves all of a tenant's EDs, into the tenant's grouping.
+  - `infrastructure` serves all of a tenant's EDs, into the tenant's grouping;
+  - `connection` is one IO, an ED's channel to people (`email-imap`, `whatsapp`), into the ED's
+    grouping, at its birth or later. Fluxbee ships the connections in this stage: you release the
+    other three kinds, never a connection.
 - **`origin`:** `system` (ships with Fluxbee), `catalog` (yours, for every tenant) or `custom`
   (yours, for one tenant).
 - **`offered_to`:** `{"tenants": "all"}` or `{"tenants": ["tnt:..."]}`; a `custom` package names
@@ -1901,15 +1910,20 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
 
 - `schema` 1, `id` and `version` (each 1 to 64 of `[a-z0-9._-]`), `kind`, `origin`,
   `offered_to`, `title` and `description` (Cloud's catalog shows both), `blanks`, `founds` (an
-  executive only), `nodes`, `vault`.
-- **`blanks`:** what the user fills in Cloud's form, each `{name, type, description}`. The
-  types: `name`, `personality`, `whatsapp_channel`, `vault_key` (with its `resource_type`),
-  `tenant_ilk`, `value`.
+  executive only), `nodes`, `vault`; a connection's `family`, `address`, `credential` and
+  `reports_connection` (Fluxbee's, as above).
+- **`blanks`:** what the user fills in Cloud's form, each `{name, type, description}`, and
+  `"optional": true` for one the user may leave out. The types: `name`, `personality`,
+  `whatsapp_channel`, `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email`,
+  `host` (a host name or an IP), `port` (a number, 1 to 65535), `choice` (with its `options`) and
+  `fingerprint` (64 lowercase hex).
   - A blank's value goes in place as `{"$blank": "<name>"}`, or `"<name>.<field>"` for a field
-    of one. With `"optional": true`, a key with no value is dropped.
+    of one. With `"optional": true`, a key with no value is dropped; an optional blank is named
+    only so.
 - **What SY.deploy fills** from the grouping: `{"$ref": "grouping.ilk_id"}` (the ED's ILK),
   `grouping.short_id`, `grouping.tenant_id`, `grouping.hive`, `grouping.conscious` (the ED's
-  conscious's node name), and `nodes.<role>.node_name` (another node of the package).
+  conscious's node name), `deployment.created_at` (when SY.deploy took the deployment, RFC 3339
+  in UTC) and `nodes.<role>.node_name` (another node of the package).
 - **`nodes`,** each with its `role` (its name in the package), `kind`, `middle` and `work_role`:
   - an `AI`: `runtime: "ai.generic"`, its `provider`, its `config` and its `definition`'s assets
     (`role`, `skills`, `handbooks`, `personality`, each written whole);
@@ -1917,7 +1931,7 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
   - a `WF`: its `definition`, the WF definition, instead of a config.
   - Its `work_role`: an executive's `conscious` or `channel`; a capability's `agent`,
     `connector` (an IO to an external system) or `capability` (its door, a WF, exactly one); an
-    infrastructure's `agent` or `connector`.
+    infrastructure's `agent` or `connector`; a connection's `channel`, its one IO.
 - **`vault`:** each `{"key": {"$blank": ...}, "resource_type": ..., "to": "<role>"}`, a key of
   the tenant given to a node.
 
