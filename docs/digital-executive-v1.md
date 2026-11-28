@@ -1229,3 +1229,49 @@ Options (b), a label over several agents, and (c), one node that does everything
   for and as what, so the ED's agents read it locally. Reassigning a connection is dropped: to move
   a mailbox to another ED, remove the connection and create another.
 - **Waiting:** the operator's calls on who renews, and on the connection kept this simple.
+
+## 49. Notes, 2026-11-28 (later): the sheet agreed, a Google token's renewal, and the mail itself
+
+- **The sheet (the operator):** agreed. An IO carries what Cloud needs to ask the user for its data
+  and to handle its security transparently; a whole doubt cleared.
+- **The renewal (the operator):** the IO must know how to renew if it has to, but within the login
+  Cloud accepted. Cloud has a vault of its own for its OAuth keys, and itself sends the tokens that
+  connect the IO, outside the deploy. They live only seconds in the web page the user runs.
+- **Facts read for it (2026-11-28):**
+  - Renewing a Google token takes the OAuth app's key (client id and secret) besides the refresh
+    token. With the key kept in Cloud's own vault, only Cloud can renew.
+  - The installation has no way to call Cloud today: io.cloud only receives (Cloud, the edge,
+    io.cloud, SY.admin). Cloud already writes the installation's vault (`put_token`).
+- **Proposed, the renewal:** Cloud keeps the user's login (the refresh token) next to its keys,
+  renews before the token expires (halfway through its life, about half an hour of margin), and
+  writes the new access token with `put_token`. The IO takes it on `VAULT_SECRET_CHANGED`, as it
+  already re-reads a vault key. A login Cloud finds dead (revoked, a password changed): Cloud marks
+  the connection to reconnect and asks the user. A token expired with no new one: the IO reports
+  that it waits, and processes nothing. Consequences: the installation only ever holds a token that
+  lasts an hour; Google's mail hangs on Cloud's renewals (an outage longer than the margin stops it
+  until Cloud is back); IMAP hangs on nothing of Cloud's. The other way, the IO asking Cloud when it
+  needs one, takes a new path from the installation to Cloud.
+- **Proposed, the mail itself (point 4):**
+  - **Threads:** the thread comes from the mail's chain (the first of `References`, else
+    `In-Reply-To`, else the mail's own `Message-ID`; Gmail's own thread id for Google); nothing is
+    kept. The ED's reply carries `In-Reply-To` and `References`, so every client threads it. A new
+    mail about the same matter is a new thread.
+  - **The people in a mail:** whoever wrote it (`From`) is the interlocutor. `To` and `Cc` go along
+    as addresses, with the names identity already knows; no temporary person is made for them. The
+    ED answers to all, without itself. An ED only in `Cc` or `Bcc` reads for context and does not
+    answer: a copy is information, as for a person, and it also cuts loops between EDs. A reply to
+    all from a `Bcc` would reveal it: never.
+  - **Quoted text and signatures:** the IO cuts the quoted history (the `>` lines, the "On … wrote:"
+    blocks in the usual languages and clients) and a signature after `-- `; the history is already
+    in the ED's memory. A cut that fails leaves the whole text, which is harmless. The ED's own reply
+    quotes the previous mail below it, as a mail client does.
+  - **HTML:** the text part when the mail has one, else its HTML turned into text. The ED's reply
+    goes as text and as HTML made from its markdown.
+  - **Attachments:** what comes in goes to blobs, referenced in the message (the ED reads them with
+    `read_blob`); the inline images of signatures are skipped; a size bound per mail. Sending
+    attachments comes later.
+  - **Spam and machines:** the IO reads the inbox only, and the server's filter sends spam to Junk.
+    A mail with a machine's mark (`Auto-Submitted`, `Precedence: bulk|junk|list`, `List-Id`, an
+    empty sender) reaches the ED marked, and the ED never answers it; a bounce of the ED's own mail
+    tells the ED that its mail did not arrive. The loop bound covers machines that mark nothing.
+- **Waiting:** the operator's calls on the renewal and on a copy that does not answer.
