@@ -15795,7 +15795,16 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "AI_KEY_MISSING"
         | "CREDENTIAL_MISSING"
         | "NUMBER_TAKEN"
-        | "DEPLOYMENT_NOT_REMOVABLE" => 409,
+        | "DEPLOYMENT_NOT_REMOVABLE"
+        // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
+        // connection of one ED, and an email connection of an ED that carries another email than
+        // the ED's. SY.deploy's ADDRESS_TAKEN (another holds the address) is identity's 409 below.
+        | "ONE_EMAIL_PER_ED"
+        | "ADDRESS_NOT_THE_EDS" => 409,
+        // An ED's birth that carries no email connection; and a connection that did not connect
+        // (its IO's credential, certificate or server refused), the failure of its deployment and
+        // the answer to its order sent again, with what the IO said in payload.failure.connection.
+        "EMAIL_CONNECTION_REQUIRED" | "CONNECTION_FAILED" => 422,
         "HIVE_UNAVAILABLE" | "DEPLOY_UNAVAILABLE" => 503,
         // SY.deploy's catalog (docs/digital-executive-v1-stage-3.md §3): a package its format
         // refuses (the message says why); the same id and version with another content (a change
@@ -15866,7 +15875,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         | "ILK_ID_TAKEN"
         // create_virtual_person with an email another ILK holds in any form an address takes, or
         // one a marked ILK keeps reserved until it is purged (docs/digital-executive-v1-stage-4.md
-        // §1.1, §1.4).
+        // §1.1, §1.4); and SY.deploy's, a connection's address another ILK or deployment holds
+        // (§2.3).
         | "ADDRESS_TAKEN"
         | "ILK_DELETED"
         // set_ilk_works_for: the person is not of the ILK's tenant (§1.1).
@@ -17758,7 +17768,7 @@ fn build_admin_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
 /// the types the product's own nodes read, each with what reads it and the value it expects.
 static VAULT_RESOURCE_TYPES_NOTE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), whatsapp (io.wapp reads it by its key and requires this type, value {{access_token, app_secret, verify_token}}) and linkedhelper_adapter (io.linkedhelper reads it by its key, value a string or {{adapter_secret}}). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
+        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), whatsapp (io.wapp reads it by its key and requires this type, value {{access_token, app_secret, verify_token}}), imap (one of the SDK's types: io.imap reads it by its key and requires it, value {{password}}, the mailbox's password for IMAP and SMTP, an ED's email connection's credential, docs/io/io-imap.md) and linkedhelper_adapter (io.linkedhelper reads it by its key, value a string or {{adapter_secret}}). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
         fluxbee_sdk::ResourceType::known_wire_values().join(", ")
     )
 });
@@ -18203,11 +18213,11 @@ fn admin_action_summary(action: &str) -> &'static str {
         "unpublish_exposure" => "Fluxbee Cloud's alone (IO.cloud's relay): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal.",
         "issue_exposure_link" => "Fluxbee Cloud's alone (IO.cloud's relay): a one-time link to an enabled exposure, minted by io.web, opened once top-level within about 120 s; never logged.",
         "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io.web states.",
-        "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed). Answers accepted (202) at once; cd_get follows it to active or failed.",
-        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code.",
+        "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
+        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said.",
         "cd_list" => "List SY.deploy's deployments, by tenant, grouping kind or grouping.",
-        "cd_remove" => "Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk). Answers accepted (202) at once; cd_get follows it to removed.",
-        "cd_catalog" => "List the packages SY.deploy holds, ready to deploy: each with its kind (executive, capability, infrastructure), origin (system, catalog, custom), title, description, versions and blanks; optionally of one kind, or those offered to one ED (grouping_id).",
+        "cd_remove" => "Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed.",
+        "cd_catalog" => "List the packages SY.deploy holds, ready to deploy: each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id).",
         "cd_publish" => "Publish one released package to SY.deploy's catalog (Archi's CI): SY.deploy checks its format and keeps a copy, answering kept new or already with its id, version and hash; PACKAGE_INVALID says why, PACKAGE_CHANGED is the same id and version with other content, PACKAGE_TOO_LARGE one past a mesh message (128 KiB).",
         "cd_unpublish" => "Withdraw one version of a package from SY.deploy's catalog: it is offered no more and no new deployment takes it; the deployments that run it keep it.",
         "cd_tree" => "Read one tenant's tree from SY.deploy: its infra, its EDs with their documents, each ED's parts (the ILKs that work for it) and its deployments. Never a secret.",
@@ -19167,7 +19177,7 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "value",
                 "object",
-                "Secret JSON value. This field is secret-sensitive and redacted in previews/logs. Shape depends on the resource_type: openai → {\"api_key\":\"sk-…\"}; postgres → {\"postgres_url\":\"postgresql://user:pass@host:port\"} (credentials + host only, NO dbname); slack → {\"app_token\":\"xapp-…\",\"bot_token\":\"xoxb-…\"}.",
+                "Secret JSON value. This field is secret-sensitive and redacted in previews/logs. Shape depends on the resource_type: openai → {\"api_key\":\"sk-…\"}; postgres → {\"postgres_url\":\"postgresql://user:pass@host:port\"} (credentials + host only, NO dbname); slack → {\"app_token\":\"xapp-…\",\"bot_token\":\"xoxb-…\"}; imap → {\"password\":\"…\"}, the mailbox's password for IMAP and SMTP.",
             ),
             admin_action_body_field(
                 "metadata",
@@ -19207,17 +19217,17 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "source",
                 "object",
-                "{id, version}: a source of cd_catalog (plain-ed in this stage); without a version, the newest.",
+                "{id, version}: a source of cd_catalog (plain-ed for a new ED); without a version, the newest.",
             ),
             admin_action_body_field(
                 "grouping",
                 "object",
-                "{kind, id}: kind ed; without an id, a new grouping, a new ED.",
+                "{kind, id}: kind ed without an id, a new grouping, a new ED (an executive's birth); kind ed with an ED's id (its ILK or short id), that ED's grouping, for a capability or a connection of one ED; kind tenant, the tenant's grouping, for an infrastructure or a capability of every ED.",
             ),
             admin_action_body_field(
                 "blanks",
                 "object",
-                "Exactly the source's blanks, as cd_catalog lists them, each checked by its type (BLANK_INVALID, 400). A credential is its vault key's name, never its value.",
+                "Exactly the source's blanks, as cd_catalog lists them, each checked by its type (BLANK_INVALID, 400); an optional blank may be left out. A credential is its vault key's name, never its value.",
             ),
         ],
         "cd_tree" => vec![admin_action_body_field(
@@ -19228,7 +19238,7 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
         "cd_publish" => vec![admin_action_body_field(
             "package",
             "object",
-            "One released package, as Archi's CI keeps it, in SY.deploy's format (docs/digital-executive-v1-stage-3.md §2): schema, id, version, kind (executive, capability or infrastructure), origin (system, catalog or custom), offered_to, title, description, blanks, founds (an executive only), nodes (AI, IO or WF, each with its work_role; a WF with its definition) and vault. SY.deploy validates it: PACKAGE_INVALID (400) says why.",
+            "One released package, as Archi's CI keeps it, in SY.deploy's format (docs/digital-executive-v1-stage-3.md §2): schema, id, version, kind (executive, capability, infrastructure, or connection, which Fluxbee ships in this stage), origin (system, catalog or custom), offered_to, title, description, blanks, founds (an executive only), a connection's family, address, credential and reports_connection (docs/digital-executive-v1-stage-4.md §2.1), nodes (AI, IO or WF, each with its work_role; a WF with its definition) and vault. SY.deploy validates it: PACKAGE_INVALID (400) says why.",
         )],
         _ => Vec::new(),
     }
@@ -19918,11 +19928,18 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
                 "Optional: the next_cursor of the page before, <fire_at_utc_ms>:<uuid>, passed back as it came. A page ends at limit or where one frame (128 KiB) fills, and has next_cursor while timers follow, whichever cut it (since 0.1.133, FINDINGS A-266); the answer has no total. A cursor that is not one is refused, TIMER_INVALID_PAYLOAD (400).",
             ),
         ],
-        "cd_deploy" => vec![admin_action_body_field(
-            "hive",
-            "string",
-            "Optional: the worker of a new grouping; without it, the worker with the most room. A grouping's later deployments go to its hive.",
-        )],
+        "cd_deploy" => vec![
+            admin_action_body_field(
+                "hive",
+                "string",
+                "Optional: the worker of a new grouping; without it, the worker with the most room. A grouping's later deployments go to its hive.",
+            ),
+            admin_action_body_field(
+                "connections",
+                "object[]",
+                "An executive's birth only, and required there (docs/digital-executive-v1-stage-4.md §2.3): [{source: {id, version?}, blanks}], each a connection package of cd_catalog (kind connection) with exactly its blanks, none twice, exactly one of the family email (EMAIL_CONNECTION_REQUIRED, 422; a second ONE_EMAIL_PER_ED, 409), whose address becomes the ED's email. Each address is checked first (ADDRESS_TAKEN, 409). One grouping, a deployment for the executive and one for each connection; each connection's IO runs first and its connection is checked before the ED is born: one that does not connect fails them all with CONNECTION_FAILED and no ED is born. On any other order, INVALID_REQUEST.",
+            ),
+        ],
         "cd_list" => vec![
             admin_action_body_field("tenant_id", "string", "Optional filter: the tenant, tnt:<uuid>."),
             admin_action_body_field("grouping_kind", "string", "Optional filter: the grouping's kind, ed."),
@@ -20256,17 +20273,26 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "disable_exposure" | "unpublish_exposure" | "issue_exposure_link" => serde_json::json!({
             "exposure_id": "exp:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
         }),
+        // An ED's birth (docs/digital-executive-v1-stage-4.md §9): plain-ed with its mailbox.
         "cd_deploy" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-4111-8111-111111111111",
             "request_key": "ed-laura-1",
-            "source": { "id": "plain-ed", "version": "1" },
+            "source": { "id": "plain-ed", "version": "2" },
             "grouping": { "kind": "ed" },
             "blanks": {
                 "display_name": "Laura",
                 "company_name": "Client Co",
-                "personality": { "timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es" },
-                "whatsapp": { "phone_number_id": "1234567890", "waba_id": "9876543210", "credential_key": "client-laura-wapp" }
+                "personality": { "timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es" }
             },
+            "connections": [{
+                "source": { "id": "email-imap", "version": "1" },
+                "blanks": {
+                    "address": "laura@client.example",
+                    "imap_host": "mail.client.example",
+                    "smtp_host": "mail.client.example",
+                    "credential_key": "client-laura-imap"
+                }
+            }],
             "hive": "worker1"
         }),
         "cd_list" | "cd_tree" => serde_json::json!({
@@ -20636,7 +20662,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "web_status" => "curl -X GET /web/status",
         "list_exposures" => "curl -X GET /web/exposures",
         "cd_deploy" => {
-            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"1"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"},"whatsapp":{"phone_number_id":"1234567890","waba_id":"9876543210","credential_key":"client-laura-wapp"}},"hive":"worker1"}'"#
+            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"2"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"connections":[{"source":{"id":"email-imap","version":"1"},"blanks":{"address":"laura@client.example","imap_host":"mail.client.example","smtp_host":"mail.client.example","credential_key":"client-laura-imap"}}],"hive":"worker1"}'"#
         }
         "cd_get" => "curl -X GET /cd/deployments/dp7xk3m2qa",
         // One filter each, unquoted: Archi's SCMD routes for /cd/* come with its own release, and
@@ -20684,7 +20710,7 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE; 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and a connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 EMAIL_CONNECTION_REQUIRED (an ED's birth with no email connection) and CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What both writes of SY.deploy's catalog say of their path, their callers and their codes
 /// (docs/digital-executive-v1-stage-3.md §3).
@@ -21471,17 +21497,20 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Read by IO.cloud and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
         ],
         "cd_deploy" => vec![
-            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, the AI key and the credential in the tenant's vault, the hive), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it; cd_remove ends what was made.",
+            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, the AI key and the credential in the tenant's vault, the hive, each connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}; an ED's birth also names its email and its connections' deployments ({deployment_id, source, state, connection: {family, address}}). cd_get follows it to active or failed.",
+            "An ED's birth (docs/digital-executive-v1-stage-4.md §2.3): source an executive (plain-ed), grouping {kind: ed}, and connections, exactly one of the family email, whose address is the ED's email. Each connection's address must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN). The steps: each connection's IO first (run_node, its key), its status read until its connection says connected (within 90 s); then the ED (its person with its email, its document, its conscious), then each IO's relation, then the records go active together. A connection that answers auth_failed, untrusted_certificate or unreachable (or nothing within 90 s) fails every deployment of the birth with CONNECTION_FAILED: failure.connection {state, detail, fingerprint?, subject?, issuer?} says what its IO said (for an untrusted certificate, its fingerprint to pin in tls_fingerprint), its IO is retired, and no ED is born. Such a deployment never resumes: send the order again under a new request_key.",
+            "A connection added later (stage 4 §2.4): source a connection package, grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), of another package than the one removed (its IO's name stays held).",
+            "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it, an ED's birth's deployments together; cd_remove ends what was made.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_remove" => vec![
             "Exactly one of deployment_id and grouping_id (over HTTP, the path's): anything else is refused with INVALID_REQUEST before SY.deploy is asked.",
-            "A grouping's deployments go newest first, each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). Answers 202 {accepted: true}; cd_get follows it.",
+            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity. Answers 202 {accepted: true}; cd_get follows it.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_get" => vec![
-            "The deployment's record: grouping, tenant, request_key, source {id, version, hash}, blanks, hive, nodes with their status, vault key names, state and history; a failed one names its step, code and detail. NOT_FOUND for one SY.deploy does not hold.",
+            "The deployment's record: grouping, tenant, request_key, source {id, version, hash}, blanks, hive, nodes with their status, vault key names, state and history; a failed one names its step, code and detail (failure.deployment_id when the step was another deployment's of the same ED's birth). NOT_FOUND for one SY.deploy does not hold.",
+            "An ED's birth: the founding deployment names its email and its connections' deployments (connections), and its progress is the birth's whole, each step with its deployment_id; a connection's names its birth and its connection {family, address}. A connection that did not connect: failure.error_code CONNECTION_FAILED, and failure.connection {state: auth_failed, untrusted_certificate or unreachable, detail, fingerprint?, subject?, issuer?}, what its IO's status said.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_list" => vec![
@@ -21489,7 +21518,8 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             DEPLOY_ORDER_NOTE,
         ],
         "cd_catalog" => vec![
-            "Each package Archi published (cd_publish) and SY.deploy offers: its id, kind (executive, the base of a new ED; capability, an extension of one ED, deployed into its grouping; infrastructure, for all of a tenant's EDs, into the tenant's grouping), origin (system and catalog, offered to every tenant; custom, to its own tenant alone), title, description, versions and blanks, the fields cd_deploy's blanks take. A withdrawn version (cd_unpublish) is left out.",
+            "Each package Archi published (cd_publish) and SY.deploy offers: its id, kind (executive, the base of a new ED; capability, an extension of one ED, deployed into its grouping; infrastructure, for all of a tenant's EDs, into the tenant's grouping; connection, one IO that is an ED's channel, its mailbox or its WhatsApp number, deployed at the ED's birth or later), origin (system and catalog, offered to every tenant; custom, to its own tenant alone), title, description, versions and blanks, the fields cd_deploy's blanks take, each {name, type, description, optional, max_bytes?, resource_type?, options?}. A withdrawn version (cd_unpublish) is left out.",
+            "A connection's sheet (docs/digital-executive-v1-stage-4.md §2.1, §5), beside its blanks and in each version: family (email, whatsapp), address (the blank, or the blank's field, that holds its address), credential {kind: password, token or oauth, resource_type, fields: [{name, description}] or provider and scopes}, what Cloud asks for and writes to the tenant's vault under the key a vault_key blank names, and reports_connection (whether its IO's status says its connection's state, which SY.deploy waits for). The blank types: name, personality, whatsapp_channel, vault_key, tenant_ilk, value, email, host, port (a number), choice (one of its options) and fingerprint (64 lowercase hex).",
             "Each filter is optional; over HTTP the query's ?kind=&grouping_id=. Fluxbee Cloud's lists only what the tenant it claims is offered.",
             DEPLOY_ORDER_NOTE,
         ],
@@ -41882,6 +41912,7 @@ mod tests {
         for (product, value) in [
             ("tls", "{cert, key}"),
             ("whatsapp", "{access_token, app_secret, verify_token}"),
+            ("imap", "{password}"),
             ("linkedhelper_adapter", "{adapter_secret}"),
         ] {
             assert!(notes.contains(product), "{product}");
@@ -53171,13 +53202,75 @@ mod tests {
             ("CREDENTIAL_MISSING", 409),
             ("NUMBER_TAKEN", 409),
             ("DEPLOYMENT_NOT_REMOVABLE", 409),
+            // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4).
+            ("ADDRESS_TAKEN", 409),
+            ("ONE_EMAIL_PER_ED", 409),
+            ("ADDRESS_NOT_THE_EDS", 409),
+            ("EMAIL_CONNECTION_REQUIRED", 422),
+            ("CONNECTION_FAILED", 422),
             ("HIVE_UNAVAILABLE", 503),
             ("BUSY", 503),
             ("DEPLOY_UNAVAILABLE", 503),
         ] {
             assert_eq!(deploy_error_http_status(code), status, "{code}");
+            // The help names every code it maps, none of them retryable but the 503s.
+            assert!(DEPLOY_ORDER_NOTE.contains(code), "{code}");
+            assert_eq!(
+                DEPLOY_RETRYABLE_CODES.contains(&code),
+                status == 503,
+                "{code}"
+            );
         }
         assert_eq!(error_code_to_http_status("BUSY"), 409);
+    }
+
+    /// cd_deploy's help names an ED's birth's connections, what they take, and their codes; its
+    /// example is a birth with its mailbox, of the shipped packages (docs/digital-executive-v1-stage-4.md
+    /// §2.3, §9).
+    #[test]
+    fn cd_deploy_s_help_names_a_birth_s_connections_and_their_codes() {
+        let spec = resolve_internal_action_spec("cd_deploy").expect("cd_deploy");
+        let doc = build_admin_action_doc(spec).to_string();
+        for words in [
+            "connections",
+            "EMAIL_CONNECTION_REQUIRED",
+            "ONE_EMAIL_PER_ED",
+            "ADDRESS_TAKEN",
+            "CONNECTION_FAILED",
+            "ADDRESS_NOT_THE_EDS",
+            "kind connection",
+        ] {
+            assert!(doc.contains(words), "{words}");
+        }
+        let optional: Vec<String> = admin_action_body_optional_fields("cd_deploy")
+            .iter()
+            .filter_map(|field| field["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(optional, ["hive", "connections"]);
+        let example = admin_action_example_payload("cd_deploy");
+        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "2"}));
+        assert_eq!(
+            example["connections"][0]["source"],
+            json!({"id": "email-imap", "version": "1"})
+        );
+        // The SCMD's body is the example, as the payload names it.
+        let scmd = admin_action_example_scmd("cd_deploy").expect("an SCMD");
+        let body = scmd
+            .strip_prefix("curl -X POST /cd/deployments -d '")
+            .and_then(|rest| rest.strip_suffix('\''))
+            .expect("a POST with its body between single quotes");
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("the body is JSON"),
+            example
+        );
+        assert!(!example.to_string().contains('\''));
+        // The catalog's help names the kind and the sheet.
+        let catalog =
+            build_admin_action_doc(resolve_internal_action_spec("cd_catalog").expect("cd_catalog"))
+                .to_string();
+        for words in ["connection", "family", "credential", "optional"] {
+            assert!(catalog.contains(words), "{words}");
+        }
     }
 
     /// What Fluxbee Cloud's relay may send of an order: the tenant it claims, canonical and never
@@ -53190,9 +53283,27 @@ mod tests {
         let check = |action: &str, params: Value| {
             enforce_cloud_relay_content(io, action, "motherbee", &params)
         };
-        let mut order = admin_action_example_payload("cd_deploy");
+        // The example's fields the SDK lists for Cloud's op, and its tenant.
+        let listed = fluxbee_sdk::cloud::cloud_deploy_op_params("cd_deploy").expect("listed");
+        let example = admin_action_example_payload("cd_deploy");
+        let mut order: Value = example
+            .as_object()
+            .expect("an object")
+            .iter()
+            .filter(|(field, _)| listed.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect::<serde_json::Map<String, Value>>()
+            .into();
         order["tenant_id"] = json!(tenant);
         assert!(check("cd_deploy", order.clone()).is_ok());
+        // An ED's birth's connections pass Cloud's relay once the SDK lists them for the op
+        // (`CLOUD_DEPLOY_OP_PARAMS`), the one list IO.cloud and this check read.
+        let mut birth = order.clone();
+        birth["connections"] = example["connections"].clone();
+        assert_eq!(
+            check("cd_deploy", birth).is_ok(),
+            listed.contains(&"connections")
+        );
         for (action, params) in [
             (
                 "cd_get",
