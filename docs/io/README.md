@@ -6,6 +6,7 @@ This folder contains the active IO contracts used by this repository.
 
 - [io-nodes-spec.md](io-nodes-spec.md): the IO node model
 - [io-common.md](io-common.md): what every IO node shares
+- [io-node-scheme-v1.md](io-node-scheme-v1.md): how the IO nodes' shared code is laid out (preliminary)
 - [io-api-node-spec.md](io-api-node-spec.md): IO.api, the HTTP channel for API partners
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge
 - [io-slack.md](io-slack.md), [io-slack-deploy-runbook.md](io-slack-deploy-runbook.md),

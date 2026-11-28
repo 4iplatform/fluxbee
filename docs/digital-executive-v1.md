@@ -1073,3 +1073,45 @@ Options (b), a label over several agents, and (c), one node that does everything
   verified or in Testing (7-day tokens); what lands in the vault (access token, refresh token, client
   id) and who refreshes it.
 - **Waiting:** the operator's call on the order.
+
+## 45. Notes, 2026-11-28 (later): the order agreed, the IO scheme, and point 4's connection and node
+
+- **The order (the operator):** agreed. The mail core with `io.imap` first, gated against the lab's
+  mail server; `io.google.email` next.
+- **A caveat (the operator):** no node tied to another through shared code, unless it is laid out
+  in order from now; the case will come back many times; maybe in common, inside io. It was part of
+  a general scheme for the IO nodes left for later: review it and draft a preliminary.
+- **The preliminary:** docs/io/io-node-scheme-v1.md: the layers (the SDK, `io-common`, family and
+  provider crates, nodes), six rules, applied now to the mail nodes, the rest for the talk. Read for
+  it: no node depends on another today, but `io-common` holds each node's adapter config (seven
+  modules, each used by its own node), against its own spec's channel-agnostic rule.
+- **Point 4, the connection (proposed):**
+  - A connection is a package of a new kind, `connection`, in Archi's CI. The system ones ship in
+    the .deb: email by IMAP, email by Google, WhatsApp. Each holds one IO node and its blanks. Its
+    secret is a vault key that Cloud writes, as with WhatsApp today (the order carries only the
+    key's name); the address, the servers and the ports go in the deployment's config. A connection
+    deploys into an ED's grouping (or an infrastructure's), and its IO works for the ED as its
+    channel (role 2).
+  - Creating an ED takes the executive package and one email connection, in the same order; the ED
+    is born with both.
+  - Consequences: SY.deploy gets no second path (a connection is deployed and removed as a
+    capability is). Cloud lists the connections from the catalog, so choosing a connection is
+    choosing its node. A new IO type comes by publishing a package, with no code in SY.deploy or
+    Cloud. SY.deploy refuses to remove an ED's last email connection. plain-ed loses its `io.wapp`
+    and its `whatsapp` blank (WhatsApp becomes the `whatsapp` connection, added later), and the
+    gate tools r160/r161 change with it. Cloud's IMAP form (the address, the servers, the user and
+    the password) is new; Google's connect exists.
+  - Before deploying, SY.deploy checks that the address is free (no ED holds it, no Cloud login),
+    so Cloud gets the refusal at once.
+  - For later: whether a capability's connectors (stage 3, role 4) become connections too.
+- **Point 4, the node `io.imap` (proposed):**
+  - One node per address: IMAP is one session per mailbox, and a process each keeps a failure and a
+    credential to one mailbox.
+  - Reading: IMAP IDLE where the server has it, a poll otherwise. The node remembers the last mail
+    it read, and marks what it read as seen.
+  - Sending: SMTP (465, or 587 with STARTTLS), then a copy in the Sent folder through IMAP, since a
+    plain server keeps none: whoever opens the mailbox sees what the ED wrote.
+  - Certificates on shared hosting (cPanel): `mail.<domain>` often shows the hosting's
+    certificate. The connection then names the server's real host, as cPanel's mail settings show
+    it; a check is never turned off.
+- **Waiting:** the operator's calls on the connection and the node.
