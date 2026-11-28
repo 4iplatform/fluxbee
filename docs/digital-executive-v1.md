@@ -997,3 +997,46 @@ Options (b), a label over several agents, and (c), one node that does everything
   step only has to search the `cloud` channels by the email. And since an address exists once, an
   ED's email can be no Cloud user's login, nor the other way round.
 - **Waiting:** the operator's call on the proposal.
+
+## 43. Notes, 2026-11-28 (later): point 3 closed, and point 4 opened (the ED's email)
+
+- **Point 3, decided (the operator):** the ED's addresses are channels of its ILK, each registered
+  by the IO that carries it once identity confirms that IO (`ILK_ADD_CHANNEL`); SY.deploy stays out
+  of identity. An ED's address and a Cloud user's email are unique installation-wide, and an
+  incoming address is looked up in this order: an ED's address; a person registered in Cloud (the
+  `cloud` channels, by the email); a contact the tenant knows; otherwise a new temporary person.
+  Outside, every sender is a contact; the email IO guards against loops (the machines' marks and a
+  bound).
+- **The world's EDs (the operator):** knowing whether a sender is an ED of another platform will
+  surely be solved someday; for now it stays as above. A2A maybe, if it costs nothing and improves
+  this identification; is it a standard?
+- **On A2A (answered):** an open protocol, begun by Google in 2025 and now under the Linux
+  Foundation (1.0.0, checked in the design on 2026-11-25); no IETF or W3C standard, but the closest
+  to one for agents of different platforms. Its card says "I am an agent, and this is how to talk to
+  me", but nothing ties a mail's sender to a card, so it identifies no email sender. What it gives
+  is a channel of the agents' own, instead of email. Who an ED is, is layer 1's first step (§28: the
+  DID document and the credential the company signs). It stays as §28 decided: later, and only while
+  it costs nothing (the card is a file; the endpoint where other agents talk is a new IO).
+- **Point 4's outline (outside in):** what the user gives in Cloud (the email, and which
+  credentials); where the connection lives; the node; identity (point 3); the mail itself (threads,
+  several people in one mail, quoted text and signatures, HTML, attachments, spam and the machines'
+  marks); the tests.
+- **Facts read for it (2026-11-28):**
+  - Stage 2's credential pattern: Cloud's `put_token` writes a vault key in the tenant; the order
+    carries only the key's name; SY.deploy assigns it to the IO (`vault_assign`), whose config names
+    it (`{type: vault_ref, resource_type, key}`).
+  - Google: Workspace accounts take no user and password for IMAP or SMTP since 2025-05-01 (the end
+    of "less secure apps"); OAuth is the way, app passwords only for some devices. IMAP and SMTP
+    through OAuth take the `https://mail.google.com/` scope, which is restricted: a public app needs
+    Google's restricted-scope verification and an annual security assessment (CASA) by an outside
+    lab. Whether a company's own internal app is exempt is not checked yet.
+  - Microsoft 365: IMAP and POP take OAuth only since late 2022; SMTP AUTH's basic authentication
+    is off by default from December 2026 (an admin may turn it on for a time; the final date is to
+    be announced in the second half of 2027).
+- **Proposed** (for the talk): this stage takes a plain IMAP/SMTP connection with a user and a
+  password (any server that still takes one, and the gates' own mail server in the lab), with the
+  vault key and the IO built around an `auth` kind so OAuth fits later. Then Microsoft's OAuth (no
+  paid assessment: one app registered, each company approves it), then Google's once its cost is
+  decided (the assessment, or each company's own app). The OAuth flow is Cloud's screen, so it is
+  Cloud's work.
+- **Waiting:** the operator's call on the providers for this stage.
