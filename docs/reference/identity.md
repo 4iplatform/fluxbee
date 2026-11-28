@@ -55,7 +55,7 @@ Where identity lives:
 | `ilk_type` | `human`, `agent` or `system` (§2.2). |
 | `registration_status` | `temporary` or `complete` (§2.3). |
 | `tenant_id` | The tenant it is charged to. |
-| `identification` | Free JSON. The keys the code reads: `node_name`, `email` (an email the channel vouches for, §2.7), `display_name`. A person's `claimed_email`, an email they only typed, is stored and returned but never read as a key. |
+| `identification` | Free JSON. The keys the code reads: `node_name`, `email` (an email the channel vouches for, §2.7, or the email that identifies a Digital Executive, §2.10), `display_name`. A person's `claimed_email`, an email they only typed, is stored and returned but never read as a key. |
 | `definition` | An agent's cognitive definition (§4). `{}` for any other type. |
 | `channels` | Its ICHs (`ChannelRecord`, §2.5). |
 | `deleted_at_ms`, `deleted_reason` | The delete mark (§2.8). The reason is `direct` for a delete, and `retired: node` or `retired: hive` for a retired system ILK (§2.9); the column holds 16 characters. |
@@ -145,11 +145,14 @@ tenant moves no key.
 (`resolve_channel_scope`):
 
 - `ILK_PROVISION`: the request's `scope`, else the request's tenant.
-- `ILK_ADD_CHANNEL`: the channel's `scope`, else the target ILK's tenant.
+- `ILK_ADD_CHANNEL`: the channel's `scope`, else the target ILK's tenant. To a virtual person,
+  always the installation-wide scope (§2.10).
 - `ILK_UPDATE` (the orchestrator adding a node's own channels): always the ILK's tenant; another
-  scope answers `INVALID_SCOPE`.
+  scope answers `INVALID_SCOPE`. A virtual person takes none this way (`ILK_VIRTUAL`).
 - The **installation-wide scope** is the root tenant's id (`INSTALLATION_SCOPE`). Only the Cloud
-  relay (`IO.cloud@<primary hive>`) may name it, and only for channel type `cloud`.
+  relay (`IO.cloud@<primary hive>`) may name it, and only for channel type `cloud`. The other
+  channels there are a Digital Executive's addresses, of any type (§2.10), and those of the root
+  tenant's own IOs, whose tenant's scope it is.
 - A `cloud` channel from any other caller answers `CLOUD_CHANNEL_RESERVED`. `ILK_UPDATE` never
   takes one.
 - Any other requested scope answers `INVALID_SCOPE`.
@@ -164,12 +167,14 @@ tenant moves no key.
   (in any letter case), and `ILK_DELETED` for one a marked ILK keeps reserved. The ILKs a request
   joins may hold it already: its target, and the temporary an `ILK_ADD_CHANNEL` merges. Provisioning
   answers the ILK that holds the key, as always. A node respawned after its ILK was purged takes its
-  channels again.
+  channels again. A Digital Executive's address is the one key an IO takes over, as its owner, and
+  only its own ED's (§2.10); one key keeps one record.
 - A new channel's `ich_id` must be nobody else's (`check_ich_id_free`, `ICH_ID_CONFLICT`). IO
   nodes derive it from the channel type, the address and the scope (the tenant when no scope is
   named) with `stable_ich_id` (`crates/fluxbee_sdk/src/identity.rs`,
   `nodes/io/common/src/provision.rs`).
-- A new channel starts with `enabled: false`.
+- A new channel starts with `enabled: false`; a Digital Executive's identifying email starts enabled
+  (§2.10).
 - `ICH_SET_ENABLED` turns it on or off. An IO caller may only change a channel whose
   `owner_l2_name` is itself (`authorize_ich_enabled_mutation`, `UNAUTHORIZED` otherwise).
 - In the SHM, each channel entry carries its scope in its `tenant_id` field
@@ -183,13 +188,29 @@ tenant moves no key.
    (`resolve_ilk_from_hive_id`, `nodes/io/common/src/identity.rs`). On a miss it sends
    `ILK_PROVISION` to `SY.identity@motherbee` (the default target in
    `nodes/io/common/src/provision.rs`).
-2. **SY.identity provisions** (`provision_temporary_ilk`):
-   - The key exists: it answers that ILK with `created: false`.
-   - A marked ILK holds the key: `ILK_DELETED`. Nothing new is minted.
-   - Otherwise: a new `temporary` ILK, `human` unless the request says `agent`, charged to the
-     request's tenant. With no tenant in the request it is the root tenant.
-   - A marked tenant answers `TENANT_DELETED`. A pending or suspended tenant is not refused here.
-   - The answer is `{ilk_id, registration_status, tenant_id, created}`.
+2. **SY.identity provisions** (`provision_temporary_ilk`), looking the sender up in this order
+   ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.3). Every provision
+   does, but the Cloud relay's of an account (a `cloud` channel in the installation-wide scope),
+   which keeps the path of Fluxbee Cloud's `register_human` below.
+   1. **An ED's address,** of any type: the key `(type, address, installation scope)` that a
+      virtual person holds (`installation_holder_of`), whatever tenant the ED is charged to.
+   2. **For an `email`, a Fluxbee Cloud login:** the `cloud` key with that address, held by a
+      person, a complete account or a pending signup. A marked holder of either key answers
+      `ILK_DELETED`. Any other holder of such a key (a temporary a root-tenant IO provisioned, a
+      node's own `cloud` channel) is neither, and the lookup goes on.
+   3. **The key in the request's scope:** it answers that ILK, as before.
+   4. **For an `email`, a vouched email of the tenant:** the active person of the request's tenant
+      whose `identification.email` it is, in any letter case (`vouched_email_holder`).
+   5. **Otherwise someone new.** A marked ILK holding the key answers `ILK_DELETED`, and nothing
+      new is minted. Else a new `temporary` ILK, `human` unless the request says `agent`, charged
+      to the request's tenant, its channel in the request's scope. With no tenant in the request it
+      is the root tenant.
+
+   An ILK the lookup found is answered as it is, with `created: false`, its own status and tenant:
+   nothing is written and nobody moves between tenants (only the relay's account provision
+   recharges an abandoned signup). A marked tenant answers `TENANT_DELETED` first. A pending or
+   suspended tenant is not refused here. The answer is `{ilk_id, registration_status, tenant_id,
+   created}`.
 3. **The router sends the person to the frontdesk.** On `Destination::Resolve`,
    `resolve_target_with_identity` (`src/router/mod.rs`) forces the frontdesk (`hive.yaml`
    `government.identity_frontdesk`, read in `src/config/mod.rs`) when the message has no
@@ -373,20 +394,39 @@ SY.admin, never Archi or SY.deploy directly), on the primary. SY.admin's actions
 operator and Archi. Each write is persisted in one transaction (`commit_ilk_changes`), sent to the
 replicas as an `IlkUpsert` and applied to the SHM before the answer; the same request again
 changes nothing and sends no delta. A refusal's detail names what the request takes, never a value
-it sent (FINDINGS A-232).
+it sent (FINDINGS A-232). The IOs that work for the ED take its email over and add its other
+addresses themselves (`ILK_ADD_CHANNEL`, last below).
 
-**`ILK_CREATE_VIRTUAL {tenant_id, display_name, company_name?, ilk_id?}`**
+**`ILK_CREATE_VIRTUAL {tenant_id, display_name, company_name?, ilk_id?, email?}`**
 (`create_virtual_person`):
 
 - A `human`, `complete` ILK with the `virtual` flag (`ILK_FLAG_VIRTUAL` in the SHM), charged to an
   active tenant that is not the root one, born with its names (128 bytes each at most) and no
-  channel. It takes no merge, no channel added and no Cloud account (`ILK_VIRTUAL`).
+  channel but its email. No merge joins it, in or out (`ILK_VIRTUAL`).
+- **`email`** is the email that identifies the ED
+  ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.1). SY.deploy always sends
+  it; the verb keeps it optional.
+  - Trimmed and lowercased, it must be one address: a local part, one `@` and a domain with a dot
+    inside it, no spaces or control characters, at most 256 bytes (`identifying_email`);
+    `INVALID_REQUEST` otherwise.
+  - It is the ED's alone in the installation (`check_address_free`). `ADDRESS_TAKEN` when any
+    other ILK holds it, in any letter case: as an ED's address (the key in the installation-wide
+    scope), as a Fluxbee Cloud login (the `cloud` channel there), as a vouched email
+    (`identification.email`) in any tenant, or as an `email` channel in any tenant's scope. The
+    detail names the form, never the address. A marked ILK that holds it keeps it reserved until
+    it is purged (`ILK_DELETED`).
+  - It is kept twice: as the ED's `identification.email`, so the registration rules that guard a
+    vouched email guard it too (a registration with it merges nothing, `ILK_VIRTUAL`); and as its
+    `email` channel in the installation-wide scope, enabled, owned by no IO until the IO that works
+    for it takes it over (below). The channel's id is the one an IO derives for it:
+    `stable_ich_id("email", email, <the root tenant's id>)`.
 - With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and the call is idempotent: an
-  active virtual person with that id, of the same tenant and with the same names (trimmed, a blank
-  company being none) answers the same and changes nothing. Any other holder of the id answers
-  `ILK_ID_TAKEN`: a virtual person of another tenant or with other names, a person who is not
-  virtual, a node, a system ILK, a marked ILK, or an id an alias of a merge still names.
-- Answers `{ilk_id, tenant_id, virtual: true}`.
+  active virtual person with that id, of the same tenant, with the same names (trimmed, a blank
+  company being none) and the same email (none being the same as none) answers the same and
+  changes nothing. Any other holder of the id answers `ILK_ID_TAKEN`: a virtual person of another
+  tenant, with other names or another email, a person who is not virtual, a node, a system ILK, a
+  marked ILK, or an id an alias of a merge still names.
+- Answers `{ilk_id, tenant_id, virtual: true}`, with `email` when one was given.
 
 **`ILK_SET_WORKS_FOR {ilk_id, works_for, work_role, change_reason?}`** (`set_ilk_works_for`):
 
@@ -440,6 +480,29 @@ it sent (FINDINGS A-232).
   record; an `ILK_LIST` row carries `document_hash` only, for a person who has one.
 - A replica's push never changes it (`with_primary_document`): replicas push their nodes' ILKs,
   which have no document, so this is a net.
+
+**`ILK_ADD_CHANNEL` to a virtual person** (`add_virtual_channel`,
+[digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.2): an address an IO carries
+for its ED. A request with `merge_from_ilk_id` is a merge, refused as before (`ILK_VIRTUAL`). Each
+refusal comes before anything changes:
+
+- The caller is one of the ED's channel IOs: its own ILK, found by the router-stamped
+  `src_l2_name` as its `identification.node_name`, works for the ED with the role `channel`. Any
+  other caller answers `NOT_ITS_CHANNEL`, the frontdesk and the Cloud relay included: an ED takes
+  no channel in a tenant's scope.
+- The scope is the installation-wide one, which a request that names none means; another answers
+  `INVALID_SCOPE`. A `cloud` channel answers `CLOUD_CHANNEL_RESERVED`: an ED holds no Fluxbee Cloud
+  account.
+- The address is the ED's alone, as its identifying email is (`ADDRESS_TAKEN`, `ILK_DELETED`).
+- **The key the ED already holds** (its identifying email, or the IO's own call again) is taken
+  over: its owner becomes the caller and its id the request's (`ICH_ID_CONFLICT` for an id another
+  channel holds), and it stays enabled or not as it was. No second record is made. From then on
+  its owner switches it with `ICH_SET_ENABLED`.
+- **Another address**, of any type, is a new channel in the installation-wide scope, owned by the
+  caller and disabled until its IO enables it, as every channel added is.
+- Answers `{ilk_id, ich_id, owner_l2_name, enabled, change_reason}`, the record's values.
+- Persisting a taken-over channel whose id changed removes its row under the old id first
+  (`upsert_ilk_rows`), which the key's unique index would otherwise refuse.
 
 ---
 
@@ -942,10 +1005,12 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `SYSTEM_ILK_PROTECTED` | A system ILK: never deleted or restored, and purged only once retired, by SY.admin (§2.9). |
 | `HIVE_NOT_REMOVED` | `ILK_RETIRE_HIVE` of the primary's own hive; from SY.admin's `retire_hive_ilks`, the motherbee or a hive the registry still lists (§2.9). |
 | `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, or a relation that names no person (§4, §2.10). |
-| `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant or with other names (§2.10). |
+| `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10). |
+| `ADDRESS_TAKEN` | A Digital Executive's address (its email at `ILK_CREATE_VIRTUAL`, or one its IO adds) that another ILK holds: an ED's address, a Fluxbee Cloud login, a vouched email or a channel of any tenant; the detail names the form (§2.10). |
+| `NOT_ITS_CHANNEL` | `ILK_ADD_CHANNEL` to a virtual person from a caller whose ILK does not work for it as its `channel` (§2.10). |
 | `PERSON_NOT_FOUND`, `TENANT_MISMATCH` | `ILK_SET_WORKS_FOR` naming no active person, or one of another tenant than the ILK's (§2.10). |
 | `DOCUMENT_WRITE_FAILED` | `ILK_SET_DOCUMENT` could not write the file to the people folder; nothing changed (§2.10). |
-| `ILK_VIRTUAL` | A virtual person refuses the action: a merge, a channel added, a Cloud account; the detail names the action. |
+| `ILK_VIRTUAL` | A virtual person refuses the action: a merge, in or out, a registration of it, or a channel through `ILK_UPDATE`; the detail names the action. |
 | `DUPLICATE_EMAIL` | The vouched email (`identification.email`) is taken in that tenant and no merge applies. A `claimed_email` never answers it. |
 | `CLOUD_CHANNEL_RESERVED`, `INVALID_SCOPE`, `ICH_ID_CONFLICT`, `ICH_CONFLICT`, `ACCOUNT_AMBIGUOUS` | Channel and scope rules (§2.5, §2.6). `ICH_CONFLICT`: another ILK holds the channel. |
 | `TENANT_HAS_CHILDREN`, `TENANT_HAS_NODES`, `TENANT_HAS_PEOPLE`, `TENANT_HAS_SECRETS` | A tenant lifecycle guard (§3.6). |

@@ -187,12 +187,25 @@ const MSG_ILK_SET_WORKS_FOR: &str = "ILK_SET_WORKS_FOR";
 const MSG_ILK_SET_WORKS_FOR_RESPONSE: &str = "ILK_SET_WORKS_FOR_RESPONSE";
 const MSG_ILK_SET_DOCUMENT: &str = "ILK_SET_DOCUMENT";
 const MSG_ILK_SET_DOCUMENT_RESPONSE: &str = "ILK_SET_DOCUMENT_RESPONSE";
-/// What a virtual person refuses (docs/digital-executive-v1-design.md §3.1): a merge, a channel
-/// added, a Fluxbee Cloud account. The detail names the action refused (`virtual_refusal`).
+/// What a virtual person refuses (docs/digital-executive-v1-design.md §3.1): a merge, in or out,
+/// and a channel through ILK_UPDATE, a node's own (docs/digital-executive-v1-stage-4.md §1.2). The
+/// detail names the action refused (`virtual_refusal`).
 const ILK_VIRTUAL: &str = "ILK_VIRTUAL";
 /// ILK_CREATE_VIRTUAL with an `ilk_id` another ILK holds, or an alias names, or a virtual person of
-/// another tenant or with other names (docs/digital-executive-v1-stage-2.md §1.3).
+/// another tenant, with other names or another email (docs/digital-executive-v1-stage-2.md §1.3,
+/// stage-4 §1.1).
 const ILK_ID_TAKEN: &str = "ILK_ID_TAKEN";
+/// An ED's address that another ILK holds in one of the forms an address takes: an ED's address,
+/// a Fluxbee Cloud login, a vouched email, a person's channel (`check_address_free`,
+/// docs/digital-executive-v1-stage-4.md §1.1).
+const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
+/// ILK_ADD_CHANNEL to a virtual person from a caller that does not work for it as its channel
+/// (docs/digital-executive-v1-stage-4.md §1.2): an ED takes no channel in a tenant's scope.
+const NOT_ITS_CHANNEL: &str = "NOT_ITS_CHANNEL";
+/// The channel type of an email address.
+const EMAIL_CHANNEL: &str = "email";
+/// The role of an IO that carries a person's channel (`works_for`, stage-2 §1.1).
+const WORK_ROLE_CHANNEL: &str = "channel";
 /// ILK_SET_WORKS_FOR naming a person that is not there, or is marked.
 const PERSON_NOT_FOUND: &str = "PERSON_NOT_FOUND";
 /// ILK_SET_WORKS_FOR naming a person of another tenant than the ILK's.
@@ -478,9 +491,11 @@ struct IlkRetireHiveRequest {
 }
 
 /// ILK_CREATE_VIRTUAL: a Digital Executive's ILK, a person with the `virtual` flag, charged to
-/// `tenant_id` (docs/digital-executive-v1-stage-1.md §1.2). Born with its company and no channel.
-/// With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and a call repeated with the same
-/// values answers the same person (docs/digital-executive-v1-stage-2.md §1.3).
+/// `tenant_id` (docs/digital-executive-v1-stage-1.md §1.2). Born with its company, and with no
+/// channel but the email that identifies it, when the request names one
+/// (docs/digital-executive-v1-stage-4.md §1.1). With `ilk_id` (`ilk:<uuid>`, canonical) it is born
+/// with that id, and a call repeated with the same values answers the same person
+/// (docs/digital-executive-v1-stage-2.md §1.3).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IlkCreateVirtualRequest {
@@ -490,6 +505,10 @@ struct IlkCreateVirtualRequest {
     company_name: Option<String>,
     #[serde(default)]
     ilk_id: Option<String>,
+    /// The email that identifies the ED, unique in the installation: kept as its
+    /// `identification.email` and as its `email` channel in the installation's scope.
+    #[serde(default)]
+    email: Option<String>,
 }
 
 /// ILK_SET_WORKS_FOR: whom a node's ILK works for, and its role (docs/digital-executive-v1-stage-2.md
@@ -677,9 +696,10 @@ struct IlkRecord {
     #[serde(default)]
     deleted_reason: Option<String>,
     /// A virtual person: a Digital Executive, a `human` ILK born only by ILK_CREATE_VIRTUAL
-    /// (docs/digital-executive-v1-design.md §3). It takes no merge, no channel added and no
-    /// Fluxbee Cloud account (§3.1). `virtual` on the wire, and only when true, so a record or a
-    /// delta from a binary that predates it reads as a person.
+    /// (docs/digital-executive-v1-design.md §3). It takes no merge (§3.1), and its channels only
+    /// from the IOs that work for it, in the installation's scope
+    /// (docs/digital-executive-v1-stage-4.md §1.2). `virtual` on the wire, and only when true, so a
+    /// record or a delta from a binary that predates it reads as a person.
     #[serde(
         default,
         rename = "virtual",
@@ -1158,6 +1178,153 @@ impl IdentityStore {
             .map(|ilk| ilk.ilk_id.clone())
     }
 
+    /// Whether `address`, of `channel_type`, is free for the ED `except` (or for a new one, with
+    /// `None`) in every form an address takes in the installation
+    /// (docs/digital-executive-v1-stage-4.md §1.1): a channel of that type with that address, in
+    /// any scope (an ED's address in the installation's, a person's in a tenant's); and for an
+    /// email, a Fluxbee Cloud login (the `cloud` channel in the installation's scope) and a vouched
+    /// email (`identification.email`) in any tenant. Letter case never counts. A marked holder
+    /// keeps it reserved until it is purged (`ILK_DELETED`, as `check_channel_free` answers first);
+    /// an active one answers `ADDRESS_TAKEN`, whose detail names the form, never the address
+    /// (FINDINGS A-232).
+    fn check_address_free(
+        &self,
+        channel_type: &str,
+        address: &str,
+        except: Option<&str>,
+    ) -> Result<(), String> {
+        let channel_type = channel_type.trim().to_ascii_lowercase();
+        let address = address.trim().to_ascii_lowercase();
+        let email = channel_type == EMAIL_CHANNEL;
+        let form_held = |ilk: &IlkRecord| -> Option<&'static str> {
+            for channel in &ilk.channels {
+                let (held_type, held_address, held_scope) = channel_key(channel);
+                if held_address != address {
+                    continue;
+                }
+                let installation = held_scope == INSTALLATION_SCOPE;
+                if held_type == channel_type {
+                    return Some(if installation {
+                        "another ILK holds the address in the installation's scope: an ED's address"
+                    } else {
+                        "another ILK holds the address as a channel of a tenant's scope"
+                    });
+                }
+                if email && installation && is_cloud_account_channel(&held_type) {
+                    return Some("the address is a Fluxbee Cloud login");
+                }
+            }
+            (email
+                && identification_str(&ilk.identification, "email")
+                    .is_some_and(|vouched| vouched.eq_ignore_ascii_case(&address)))
+            .then_some("the address is a person's vouched email")
+        };
+        let holders = || {
+            self.ilks
+                .values()
+                .filter(|ilk| except != Some(ilk.ilk_id.as_str()))
+                .filter_map(|ilk| form_held(ilk).map(|form| (ilk, form)))
+        };
+        if holders().any(|(ilk, _)| ilk.deleted_at_ms.is_some()) {
+            return Err(lifecycle_error(
+                "ILK_DELETED",
+                "a marked ILK keeps the address reserved until it is purged",
+            ));
+        }
+        match holders().map(|(_, form)| form).next() {
+            Some(form) => Err(lifecycle_error(ADDRESS_TAKEN, form)),
+            None => Ok(()),
+        }
+    }
+
+    /// ILK_PROVISION's first two steps (docs/digital-executive-v1-stage-4.md §1.3): the ILK an
+    /// address names in the installation's scope. First an ED's address, of any type: the key
+    /// (type, address, installation scope) that a virtual person holds; then, for an email, a
+    /// Fluxbee Cloud login: the `cloud` key with that address that a person holds. A marked holder
+    /// of either keeps it reserved (`ILK_DELETED`). Any other holder of such a key is neither (a
+    /// temporary that an IO of the root tenant, whose scope it is, provisioned; a node's own
+    /// `cloud` channel) and is passed over, so the lookup goes on in the request's own scope.
+    fn installation_holder_of(
+        &self,
+        channel_type: &str,
+        address: &str,
+    ) -> Result<Option<String>, String> {
+        let ed_key = canonical_ich_key(channel_type, address, INSTALLATION_SCOPE);
+        if let Some(ed) = self.installation_key_holder(&ed_key, |ilk| ilk.is_virtual)? {
+            return Ok(Some(ed));
+        }
+        if !is_email_channel(channel_type) {
+            return Ok(None);
+        }
+        let login_key = canonical_ich_key(CLOUD_ACCOUNT_CHANNEL, address, INSTALLATION_SCOPE);
+        self.installation_key_holder(&login_key, |ilk| ilk.ilk_type.trim() == "human")
+    }
+
+    /// The active ILK of the kind `is_kind` that holds `key`, or `ILK_DELETED` when a marked one of
+    /// that kind keeps it reserved.
+    fn installation_key_holder(
+        &self,
+        key: &(String, String, String),
+        is_kind: impl Fn(&IlkRecord) -> bool,
+    ) -> Result<Option<String>, String> {
+        if let Some(holder) = self.ich_lookup.get(key) {
+            if self
+                .ilks
+                .get(holder)
+                .is_some_and(|ilk| ilk.deleted_at_ms.is_none() && is_kind(ilk))
+            {
+                return Ok(Some(holder.clone()));
+            }
+        }
+        let reserved = self.ilks.values().any(|ilk| {
+            ilk.deleted_at_ms.is_some()
+                && is_kind(ilk)
+                && ilk
+                    .channels
+                    .iter()
+                    .any(|channel| channel_key(channel) == *key)
+        });
+        if reserved {
+            return Err("ILK_DELETED".to_string());
+        }
+        Ok(None)
+    }
+
+    /// ILK_PROVISION's fourth step (docs/digital-executive-v1-stage-4.md §1.3): the active person
+    /// of `tenant_id` whose vouched email (`identification.email`) is `address`, in any letter
+    /// case. An email is unique within a tenant in one spelling, so two spellings may each have
+    /// one: the lowest id answers, never the map's order.
+    fn vouched_email_holder(&self, tenant_id: &str, address: &str) -> Option<String> {
+        let address = address.trim();
+        if address.is_empty() {
+            return None;
+        }
+        self.ilks
+            .values()
+            .filter(|ilk| {
+                ilk.deleted_at_ms.is_none()
+                    && ilk.ilk_type.trim() == "human"
+                    && ilk.tenant_id == tenant_id
+                    && identification_str(&ilk.identification, "email")
+                        .is_some_and(|email| email.eq_ignore_ascii_case(address))
+            })
+            .map(|ilk| ilk.ilk_id.clone())
+            .min()
+    }
+
+    /// ILK_PROVISION's answer for an ILK it found, as it is: its status and its tenant, nothing
+    /// created.
+    fn provision_answer(&self, ilk_id: &str) -> Value {
+        let ilk = self.ilks.get(ilk_id);
+        json!({
+            "status": "ok",
+            "ilk_id": ilk_id,
+            "registration_status": ilk.map(|ilk| ilk.registration_status.as_str()),
+            "tenant_id": ilk.map(|ilk| ilk.tenant_id.as_str()),
+            "created": false,
+        })
+    }
+
     fn with_default_tenant() -> Self {
         let mut out = Self::default();
         out.ensure_default_root_tenant();
@@ -1320,6 +1487,13 @@ impl IdentityStore {
     /// created}`. A temporary that a shared scope finds charged to another tenant (an abandoned
     /// Cloud signup) is charged to the requesting tenant instead, and the change is returned for
     /// the history table, so an abandoned signup never locks an email out.
+    ///
+    /// Every provision but the Cloud relay's of an account (the `cloud` channel in the
+    /// installation's scope) looks the sender up in order first (docs/digital-executive-v1-stage-4.md
+    /// §1.3): an ED's address of any type, then for an email a Fluxbee Cloud login
+    /// (`installation_holder_of`); the key in the request's scope, as before; then for an email the
+    /// person of the request's tenant whose vouched email it is (`vouched_email_holder`). A holder
+    /// found by the other steps is answered as it is: no move between tenants, nothing written.
     fn provision_temporary_ilk(
         &mut self,
         req: IlkProvisionRequest,
@@ -1360,6 +1534,11 @@ impl IdentityStore {
         // A Fluxbee Cloud account's key: the `cloud` channel in the installation-wide scope.
         let account_key =
             scope == INSTALLATION_SCOPE && is_cloud_account_channel(&req.channel_type);
+        if !account_key {
+            if let Some(holder) = self.installation_holder_of(&req.channel_type, &req.address)? {
+                return Ok((self.provision_answer(&holder), None));
+            }
+        }
         if account_key
             && self
                 .ambiguous_account_emails
@@ -1408,6 +1587,11 @@ impl IdentityStore {
                 }),
                 change,
             ));
+        }
+        if !account_key && is_email_channel(&req.channel_type) {
+            if let Some(holder) = self.vouched_email_holder(&tenant_id, &req.address) {
+                return Ok((self.provision_answer(&holder), None));
+            }
         }
 
         if self
@@ -1473,15 +1657,25 @@ impl IdentityStore {
 
     /// ILK_CREATE_VIRTUAL: a Digital Executive's ILK (docs/digital-executive-v1-stage-1.md §1.2). A
     /// person (`human`, `complete`) with the `virtual` flag, charged to `tenant_id`, born with its
-    /// name and company and no channel. The tenant must take registrations, as ILK_REGISTER's does,
-    /// and is never the root one, which holds no person. Answers `{ilk_id, tenant_id, virtual}`, and
-    /// whether it created the person.
+    /// name and company and no channel but its email. The tenant must take registrations, as
+    /// ILK_REGISTER's does, and is never the root one, which holds no person. Answers `{ilk_id,
+    /// tenant_id, virtual, email?}`, and whether it created the person.
+    ///
+    /// With `email` (docs/digital-executive-v1-stage-4.md §1.1), the email that identifies it,
+    /// trimmed and lowercased (`identifying_email`): no other ILK may hold it in any form an address
+    /// takes (`check_address_free`, `ADDRESS_TAKEN`, or `ILK_DELETED` while a marked one keeps it).
+    /// It is kept twice: as its `identification.email`, the vouched email the registration rules
+    /// guard, and as its `email` channel in the installation's scope, enabled and owned by no IO
+    /// until the IO that works for it takes it over (`add_virtual_channel`). The channel's id is
+    /// the one an IO derives for it, `stable_ich_id("email", email, INSTALLATION_SCOPE)`.
     ///
     /// With `ilk_id` the person is born with that id, and the call is idempotent
     /// (docs/digital-executive-v1-stage-2.md §1.3): an active virtual person with that id, of the same
-    /// tenant and with the same names, answers the same, created nothing; any other holder of the id
-    /// (another tenant's person, other names, a person who is not virtual, a node, a marked ILK, an
-    /// alias of a merge) answers `ILK_ID_TAKEN`, and the request's values are not repeated.
+    /// tenant and with the same names and email (none being the same as none), answers the same,
+    /// created nothing; any other holder of the id (another tenant's person, other names or another
+    /// email, a person who is not virtual, a node, a marked ILK, an alias of a merge) answers
+    /// `ILK_ID_TAKEN`, and the request's values are not repeated. Everything is checked before
+    /// anything changes.
     fn create_virtual_person(
         &mut self,
         req: IlkCreateVirtualRequest,
@@ -1521,6 +1715,7 @@ impl IdentityStore {
                 "ilk_id must be ilk:<uuid>, the uuid lowercase and hyphenated",
             ));
         }
+        let email = req.email.as_deref().map(identifying_email).transpose()?;
         let Some(tenant) = self.tenants.get(&tenant_id) else {
             return Err("INVALID_TENANT".to_string());
         };
@@ -1537,12 +1732,16 @@ impl IdentityStore {
             return Err("TENANT_ROOT_NOT_REGISTRABLE".to_string());
         }
         let answer = |ilk_id: &str| {
-            json!({
+            let mut answer = json!({
                 "status": "ok",
                 "ilk_id": ilk_id,
                 "tenant_id": tenant_id,
                 "virtual": true,
-            })
+            });
+            if let Some(email) = &email {
+                answer["email"] = json!(email);
+            }
+            answer
         };
         let ilk_id = match requested_ilk_id {
             Some(ilk_id) => {
@@ -1554,13 +1753,14 @@ impl IdentityStore {
                         && identification_str(&holder.identification, "display_name")
                             == Some(display_name)
                         && identification_str(&holder.identification, "company_name")
-                            == company_name;
+                            == company_name
+                        && identification_str(&holder.identification, "email") == email.as_deref();
                     if same_person {
                         return Ok((answer(ilk_id), false));
                     }
                     return Err(lifecycle_error(
                         ILK_ID_TAKEN,
-                        "another ILK holds the ilk_id, or a virtual person of another tenant or with other names",
+                        "another ILK holds the ilk_id, or a virtual person of another tenant, with other names or another email",
                     ));
                 }
                 if self.aliases.contains_key(ilk_id) {
@@ -1578,6 +1778,29 @@ impl IdentityStore {
         if let Some(company_name) = company_name {
             identification.insert("company_name".to_string(), json!(company_name));
         }
+        let mut channels = Vec::new();
+        if let Some(email) = &email {
+            self.check_address_free(EMAIL_CHANNEL, email, None)?;
+            // The id an IO derives for the address (`register_own_address` in io-common), so the
+            // IO's ILK_ADD_CHANNEL names this same channel when it takes it over.
+            let ich_id = fluxbee_sdk::stable_ich_id(EMAIL_CHANNEL, email, INSTALLATION_SCOPE)
+                .map_err(|_| {
+                    lifecycle_error("INVALID_REQUEST", "email must be one non-empty address")
+                })?;
+            self.check_ich_id_free(&ich_id, &[])?;
+            identification.insert("email".to_string(), json!(email));
+            channels.push(ChannelRecord {
+                ich_id,
+                channel_type: EMAIL_CHANNEL.to_string(),
+                address: email.clone(),
+                owner_l2_name: None,
+                enabled: true,
+                scope: INSTALLATION_SCOPE.to_string(),
+            });
+        }
+        for channel in &channels {
+            self.ich_lookup.insert(channel_key(channel), ilk_id.clone());
+        }
         self.ilks.insert(
             ilk_id.clone(),
             IlkRecord {
@@ -1587,7 +1810,7 @@ impl IdentityStore {
                 tenant_id: tenant_id.clone(),
                 identification: Value::Object(identification),
                 definition: json!({}),
-                channels: Vec::new(),
+                channels,
                 deleted_at_ms: None,
                 deleted_reason: None,
                 is_virtual: true,
@@ -1927,8 +2150,8 @@ impl IdentityStore {
             .get(&req.ilk_id)
             .map(|ilk| ilk.tenant_id.clone())
             .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
-        // A virtual person takes channels as any person does, but no merge joins it, in or out
-        // (docs/digital-executive-v1-stage-1.md §2.1).
+        // No merge joins a virtual person, in or out (docs/digital-executive-v1-stage-1.md §2.1):
+        // a merge into one is refused by `check_merge_source` below, as every merge is.
         if let Some(old_ilk) = req.merge_from_ilk_id.as_deref() {
             if self.ilks.get(old_ilk).is_some_and(|ilk| ilk.is_virtual) {
                 return Err(virtual_refusal(
@@ -1936,6 +2159,13 @@ impl IdentityStore {
                     "a virtual person is never merged into another ILK",
                 ));
             }
+        }
+        // A virtual person's channels are its own IOs' addresses, in the installation's scope
+        // (docs/digital-executive-v1-stage-4.md §1.2).
+        if req.merge_from_ilk_id.is_none()
+            && self.ilks.get(&req.ilk_id).is_some_and(|ilk| ilk.is_virtual)
+        {
+            return self.add_virtual_channel(req, normalized_owner_l2_name);
         }
         let scope = resolve_channel_scope(
             &req.channel.channel_type,
@@ -2010,6 +2240,113 @@ impl IdentityStore {
         }))
     }
 
+    /// ILK_ADD_CHANNEL to a virtual person, with no merge (docs/digital-executive-v1-stage-4.md
+    /// §1.2): an address that an IO carries for its ED. In this order, each refusal before anything
+    /// changes:
+    /// - the ED is active (`ILK_NOT_FOUND`);
+    /// - the caller is one of its channel IOs: its own ILK, found by the router-stamped node name
+    ///   (`identification.node_name`), works for the ED with the role `channel`. Anyone else, the
+    ///   frontdesk included, answers `NOT_ITS_CHANNEL`: an ED takes no channel in a tenant's scope;
+    /// - no `cloud` channel (`CLOUD_CHANNEL_RESERVED`): an ED holds no Fluxbee Cloud account;
+    /// - the scope is the installation's, which an unnamed one means (`INVALID_SCOPE` otherwise);
+    /// - the address is the ED's alone in the installation, as its identifying email is
+    ///   (`check_address_free`: `ADDRESS_TAKEN`, or `ILK_DELETED` while a marked ILK keeps it);
+    /// - a new channel id is nobody's (`check_ich_id_free`, `ICH_ID_CONFLICT`).
+    ///
+    /// A key the ED already holds (its identifying email, or the IO's call again) is taken over:
+    /// its owner becomes the caller and its id the request's, and it keeps whether it is enabled;
+    /// no second record is made for one key. Another address is a new channel, enabled once its IO
+    /// asks (`ICH_SET_ENABLED`), as every channel added is. Answers as ILK_ADD_CHANNEL does, with
+    /// the record's id, owner and state.
+    fn add_virtual_channel(
+        &mut self,
+        req: IlkAddChannelRequest,
+        caller: Option<String>,
+    ) -> Result<Value, String> {
+        let ed = req.ilk_id.as_str();
+        match self.ilks.get(ed) {
+            Some(target) if target.deleted_at_ms.is_none() => {}
+            _ => return Err("ILK_NOT_FOUND".to_string()),
+        }
+        let its_channel_io = caller
+            .as_deref()
+            .and_then(|caller| self.find_active_ilk_by_identification_key("node_name", caller))
+            .and_then(|node| self.ilks.get(&node))
+            .is_some_and(|node| {
+                node.works_for.as_deref() == Some(ed)
+                    && node.work_role.as_deref() == Some(WORK_ROLE_CHANNEL)
+            });
+        if !its_channel_io {
+            return Err(lifecycle_error(
+                NOT_ITS_CHANNEL,
+                "a virtual person takes a channel only from an IO whose ILK works for it as its channel",
+            ));
+        }
+        if is_cloud_account_channel(&req.channel.channel_type) {
+            return Err("CLOUD_CHANNEL_RESERVED".to_string());
+        }
+        if req
+            .channel
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|scope| !scope.is_empty() && scope != INSTALLATION_SCOPE)
+        {
+            return Err(lifecycle_error(
+                "INVALID_SCOPE",
+                "a virtual person's channel lives in the installation's scope, the root tenant's id",
+            ));
+        }
+        self.check_address_free(&req.channel.channel_type, &req.channel.address, Some(ed))?;
+        let key = canonical_ich_key(
+            &req.channel.channel_type,
+            &req.channel.address,
+            INSTALLATION_SCOPE,
+        );
+        let held = self.ilks[ed]
+            .channels
+            .iter()
+            .position(|channel| channel_key(channel) == key);
+        let same_id =
+            held.is_some_and(|index| self.ilks[ed].channels[index].ich_id == req.channel.ich_id);
+        if !same_id {
+            self.check_ich_id_free(&req.channel.ich_id, &[])?;
+        }
+        let target = self
+            .ilks
+            .get_mut(ed)
+            .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
+        let record = match held {
+            Some(index) => {
+                let channel = &mut target.channels[index];
+                channel.owner_l2_name = caller;
+                channel.ich_id = req.channel.ich_id.clone();
+                channel.clone()
+            }
+            None => {
+                let channel = ChannelRecord {
+                    ich_id: req.channel.ich_id.clone(),
+                    channel_type: req.channel.channel_type.clone(),
+                    address: req.channel.address.clone(),
+                    owner_l2_name: caller,
+                    enabled: false,
+                    scope: INSTALLATION_SCOPE.to_string(),
+                };
+                target.channels.push(channel.clone());
+                channel
+            }
+        };
+        self.ich_lookup.insert(key, ed.to_string());
+        Ok(json!({
+            "status": "ok",
+            "ilk_id": ed,
+            "ich_id": record.ich_id,
+            "owner_l2_name": record.owner_l2_name,
+            "enabled": record.enabled,
+            "change_reason": req.change_reason,
+        }))
+    }
+
     fn update_ilk(&mut self, req: IlkUpdateRequest) -> Result<Value, String> {
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
 
@@ -2017,6 +2354,14 @@ impl IdentityStore {
             Some(entry) if entry.deleted_at_ms.is_none() => entry.tenant_id.clone(),
             _ => return Err("ILK_NOT_FOUND".to_string()),
         };
+        // A node's own channels, and a virtual person is none: its channels come from the IOs that
+        // work for it (`add_virtual_channel`, docs/digital-executive-v1-stage-4.md §1.2).
+        if self.ilks.get(&req.ilk_id).is_some_and(|ilk| ilk.is_virtual) {
+            return Err(virtual_refusal(
+                MSG_ILK_UPDATE,
+                "a virtual person takes its channels only from the IOs that work for it",
+            ));
+        }
         // The orchestrator adds a node's own channels: they live in the node's tenant, a Fluxbee
         // Cloud account is never one of them, and none is another ILK's. All checked before
         // anything changes.
@@ -8773,6 +9118,10 @@ fn is_cloud_account_channel(channel_type: &str) -> bool {
         .eq_ignore_ascii_case(CLOUD_ACCOUNT_CHANNEL)
 }
 
+fn is_email_channel(channel_type: &str) -> bool {
+    channel_type.trim().eq_ignore_ascii_case(EMAIL_CHANNEL)
+}
+
 /// Does this ILK hold a Fluxbee Cloud account's key (a `cloud` channel in the installation-wide
 /// scope)?
 fn holds_installation_account(ilk: &IlkRecord) -> bool {
@@ -8973,6 +9322,33 @@ fn validate_channel_input(channel: &ChannelInput) -> Result<(), String> {
     )?;
     validate_max_len("channel.address", &channel.address, ICH_ADDRESS_MAX_LEN)?;
     Ok(())
+}
+
+/// The email that identifies an ED (docs/digital-executive-v1-stage-4.md §1.1), trimmed and
+/// lowercased: a local part, one `@` and a domain with a dot inside it, with no spaces or control
+/// characters, at most `ICH_ADDRESS_MAX_LEN` bytes. Anything else answers `INVALID_REQUEST`, whose
+/// detail says what an email takes, never the value (FINDINGS A-232).
+fn identifying_email(raw: &str) -> Result<String, String> {
+    let email = raw.trim().to_ascii_lowercase();
+    let shaped = email.len() <= ICH_ADDRESS_MAX_LEN
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        });
+    if !shaped {
+        return Err(lifecycle_error(
+            "INVALID_REQUEST",
+            &format!(
+                "email must be one address: a local part, one @ and a domain with a dot, with no \
+                 spaces, at most {ICH_ADDRESS_MAX_LEN} bytes"
+            ),
+        ));
+    }
+    Ok(email)
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -9795,6 +10171,25 @@ SET
             // identity_ichs.tenant_id is the channel's scope (docs/ilk-tenant-model-v1.md §2.1).
             let scope_uuid = parse_prefixed_uuid(channel_scope(channel), "tnt")?.to_string();
             let is_primary = index == 0;
+            // An ED's address that its IO took over carries the IO's channel id
+            // (`add_virtual_channel`, docs/digital-executive-v1-stage-4.md §1.2), and a key has
+            // one record: its row under the old id goes, or the key's unique index would refuse
+            // the new one. Only a virtual person's channels change their id this way.
+            if ilk.is_virtual {
+                tx.execute(
+                    "DELETE FROM identity_ichs WHERE ilk_id = $1::text::uuid \
+                     AND tenant_id = $2::text::uuid AND channel_type = $3 AND address = $4 \
+                     AND ich_id <> $5::text::uuid",
+                    &[
+                        &ilk_uuid,
+                        &scope_uuid,
+                        &channel.channel_type,
+                        &channel.address,
+                        &ich_uuid,
+                    ],
+                )
+                .await?;
+            }
             tx.execute(
                 r#"
 INSERT INTO identity_ichs (
@@ -17153,6 +17548,7 @@ mod tests {
                 display_name: display_name.to_string(),
                 company_name: company_name.map(str::to_string),
                 ilk_id: None,
+                email: None,
             })
             .map(|(ok, created)| {
                 assert!(created, "a person created without an id is always new");
@@ -17547,8 +17943,11 @@ mod tests {
         assert_eq!(store.ilks[&laura], before);
     }
 
+    /// An ED takes no channel in a tenant's scope (docs/digital-executive-v1-stage-4.md §1.2): an IO
+    /// that does not work for it is refused, and so is ILK_UPDATE, a node's own channels. No merge
+    /// joins it, in or out, as before.
     #[test]
-    fn a_virtual_person_takes_channels_as_a_person_but_no_merge() {
+    fn a_virtual_person_takes_no_channel_from_a_stranger_and_no_merge() {
         let mut store = rg_store();
         let laura = ed_laura(&mut store);
         let ana = rg_with_ana(&mut store);
@@ -17560,28 +17959,35 @@ mod tests {
                 merge_from_ilk_id: merge_from.map(str::to_string),
                 change_reason: None,
             };
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
 
-        // A channel, from an IO or through ILK_UPDATE, as any person takes one.
-        store
+        // A plain channel from an IO that does not work for her.
+        let err = store
             .add_channel(
                 request(&laura, sc_slack_channel("U77"), None),
                 Some("IO.slack@motherbee"),
                 MERGE_TTL_SECS,
                 TEST_CLOUD_RELAY,
             )
-            .expect("Laura's channel");
-        store
+            .expect_err("not her IO");
+        let (code, detail) = ed_refusal(err);
+        assert_eq!(code, NOT_ITS_CHANNEL);
+        assert!(!detail.contains("U77"), "{detail}");
+        // Nor through ILK_UPDATE.
+        let err = store
             .update_ilk(IlkUpdateRequest {
                 ilk_id: laura.clone(),
                 add_channels: vec![sc_slack_channel("U81")],
                 change_reason: None,
             })
-            .expect("Laura's channel through an update");
-        assert_eq!(store.ilks[&laura].channels.len(), 2);
+            .expect_err("no channel of hers through an update");
+        ed_assert_virtual_refusal(err, MSG_ILK_UPDATE);
+        assert!(store.ilks[&laura].channels.is_empty());
         assert!(store.ilks[&laura].is_virtual);
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
 
-        let ilks = store.ilks.clone();
-        let lookup = store.ich_lookup.clone();
         // A merge into her, refused by the net every merge passes.
         let err = store
             .add_channel(
@@ -17969,6 +18375,7 @@ mod tests {
             display_name: display_name.to_string(),
             company_name: company_name.map(str::to_string),
             ilk_id: Some(ilk_id.to_string()),
+            email: None,
         })
     }
 
@@ -19287,6 +19694,965 @@ mod tests {
         }
         assert!(
             authorize_delete_reason(MSG_ILK_RESTORE, &retire, Some("SY.admin@motherbee")).is_ok()
+        );
+    }
+
+    // ---- The Digital Executive's stage 4, release 4A: the ED's addresses in identity
+    // (docs/digital-executive-v1-stage-4.md §1) ----
+
+    const ED4_EMAIL: &str = "laura@acme.example";
+    const ED4_IO: &str = "IO.imap.laura@worker1";
+
+    fn ed4_create(
+        store: &mut IdentityStore,
+        tenant_id: &str,
+        display_name: &str,
+        ilk_id: Option<&str>,
+        email: Option<&str>,
+    ) -> Result<(Value, bool), String> {
+        store.create_virtual_person(IlkCreateVirtualRequest {
+            tenant_id: tenant_id.to_string(),
+            display_name: display_name.to_string(),
+            company_name: Some("Acme".to_string()),
+            ilk_id: ilk_id.map(str::to_string),
+            email: email.map(str::to_string),
+        })
+    }
+
+    /// A node's ILK charged to `tenant_id` that works for `person` as `role`, as SY.deploy sets it.
+    fn ed4_io(
+        store: &mut IdentityStore,
+        node_name: &str,
+        tenant_id: &str,
+        person: &str,
+        role: &str,
+    ) -> String {
+        let io = ed2_node(store, node_name, tenant_id);
+        ed2_works_for(store, &io, Some(person), Some(role)).expect("works for the ED");
+        io
+    }
+
+    /// Laura, an ED of LC_TENANT born with her email, and the IO that works for her as her
+    /// channel.
+    fn ed4_laura_and_io(store: &mut IdentityStore) -> (String, String) {
+        let (ok, created) = ed4_create(store, LC_TENANT, "Laura", Some(ED2_LAURA), Some(ED4_EMAIL))
+            .expect("Laura is born");
+        assert!(created);
+        let laura = ok["ilk_id"].as_str().expect("ilk_id").to_string();
+        let io = ed4_io(store, ED4_IO, LC_TENANT, &laura, WORK_ROLE_CHANNEL);
+        (laura, io)
+    }
+
+    /// An address's key in the installation's scope.
+    fn ed4_key(channel_type: &str, address: &str) -> (String, String, String) {
+        canonical_ich_key(channel_type, address, INSTALLATION_SCOPE)
+    }
+
+    /// The id an IO derives for an address in the installation's scope, as io-common's
+    /// `register_own_address` does: the type and the address trimmed and lowercased, seeded with
+    /// the root tenant's id.
+    fn ed4_ich(channel_type: &str, address: &str) -> String {
+        fluxbee_sdk::stable_ich_id(
+            &channel_type.trim().to_ascii_lowercase(),
+            &address.trim().to_ascii_lowercase(),
+            fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+        )
+        .expect("an id")
+    }
+
+    fn ed4_channel(
+        channel_type: &str,
+        address: &str,
+        ich_id: &str,
+        scope: Option<&str>,
+    ) -> ChannelInput {
+        ChannelInput {
+            ich_id: ich_id.to_string(),
+            channel_type: channel_type.to_string(),
+            address: address.to_string(),
+            scope: scope.map(str::to_string),
+        }
+    }
+
+    /// ILK_ADD_CHANNEL from `caller`, with no merge.
+    fn ed4_add(
+        store: &mut IdentityStore,
+        target: &str,
+        caller: Option<&str>,
+        channel: ChannelInput,
+    ) -> Result<Value, String> {
+        store.add_channel(
+            IlkAddChannelRequest {
+                ilk_id: target.to_string(),
+                channel,
+                merge_from_ilk_id: None,
+                change_reason: None,
+            },
+            caller,
+            MERGE_TTL_SECS,
+            TEST_CLOUD_RELAY,
+        )
+    }
+
+    /// A sender provisioned by an IO of `tenant_id`, its address lowercased as io-common sends
+    /// it: never a move between tenants.
+    fn ed4_provision(
+        store: &mut IdentityStore,
+        tenant_id: &str,
+        channel_type: &str,
+        address: &str,
+    ) -> Result<Value, String> {
+        sc_provision(
+            store,
+            Some("IO.mail@worker1"),
+            channel_type,
+            &address.trim().to_ascii_lowercase(),
+            tenant_id,
+            None,
+        )
+        .map(|(ok, change)| {
+            assert!(change.is_none(), "an IO's provision moves nobody");
+            ok
+        })
+    }
+
+    /// The ILK a provision answered, its status and tenant, and whether it was created.
+    fn ed4_found(ok: &Value) -> (String, Value, Value, Value) {
+        (
+            ok["ilk_id"].as_str().expect("ilk_id").to_string(),
+            ok["registration_status"].clone(),
+            ok["tenant_id"].clone(),
+            ok["created"].clone(),
+        )
+    }
+
+    /// An ED born with its email keeps it twice: as its vouched email, and as its `email` channel
+    /// in the installation's scope, enabled, owned by no IO, with the id an IO derives for it; the
+    /// lookup and the reads carry it (§1.1).
+    #[test]
+    fn an_ed_is_born_with_its_email_as_its_vouched_email_and_its_channel() {
+        let mut store = rg_store();
+        let (ok, created) = ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some("  Laura@Acme.EXAMPLE "),
+        )
+        .expect("Laura is born");
+        assert!(created);
+        assert_eq!(
+            ok,
+            json!({"status": "ok", "ilk_id": ED2_LAURA, "tenant_id": LC_TENANT, "virtual": true,
+                   "email": ED4_EMAIL})
+        );
+        let laura = &store.ilks[ED2_LAURA];
+        assert!(laura.is_virtual);
+        assert_eq!(
+            laura.identification,
+            json!({"display_name": "Laura", "company_name": "Acme", "email": ED4_EMAIL})
+        );
+        // The installation's scope is the root tenant's id, the seed io-common uses, and the
+        // channel's id is the one its IO derives from the address as it reads it.
+        assert_eq!(INSTALLATION_SCOPE, fluxbee_sdk::DEFAULT_ROOT_TENANT_ID);
+        assert_eq!(
+            laura.channels,
+            vec![ChannelRecord {
+                ich_id: ed4_ich(" Email ", "  Laura@Acme.EXAMPLE "),
+                channel_type: "email".to_string(),
+                address: ED4_EMAIL.to_string(),
+                owner_l2_name: None,
+                enabled: true,
+                scope: INSTALLATION_SCOPE.to_string(),
+            }]
+        );
+        assert_eq!(
+            store
+                .ich_lookup
+                .get(&ed4_key("Email", "LAURA@acme.example")),
+            Some(&ED2_LAURA.to_string())
+        );
+        let got = store.get_ilk_payload(ED2_LAURA, None).expect("get");
+        assert_eq!(got["ilk"]["identification"]["email"], json!(ED4_EMAIL));
+        assert_eq!(
+            got["ilk"]["channels"][0]["scope"],
+            json!(INSTALLATION_SCOPE)
+        );
+        // Without one, as before: no channel, no email, none in the answer.
+        let (ok, _) = ed4_create(&mut store, LC_TENANT, "Pablo", None, None).expect("Pablo");
+        assert!(ok.get("email").is_none());
+        let pablo = &store.ilks[ok["ilk_id"].as_str().expect("ilk_id")];
+        assert!(pablo.channels.is_empty());
+        assert!(identification_str(&pablo.identification, "email").is_none());
+    }
+
+    /// An email of another shape creates nothing, and the refusal never repeats it (FINDINGS
+    /// A-232). The longest that fits the SHM's address, 256 bytes, is taken.
+    #[test]
+    fn a_bad_email_creates_no_ed() {
+        let mut store = rg_store();
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        let too_long = format!("{}@acme.example", "a".repeat(ICH_ADDRESS_MAX_LEN));
+        for bad in [
+            "",
+            "   ",
+            "laura",
+            "laura@",
+            "@acme.example",
+            "laura@acme",
+            "laura@.acme.example",
+            "laura@acme.example.",
+            "laura@@acme.example",
+            "laura@sales@acme.example",
+            "lau ra@acme.example",
+            "laura@acme\t.example",
+            "laura\u{7}@acme.example",
+            too_long.as_str(),
+        ] {
+            let err = ed4_create(&mut store, LC_TENANT, "Laura", None, Some(bad)).expect_err(bad);
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, "INVALID_REQUEST", "{bad:?}");
+            assert!(detail.contains("email must be one address"), "{detail}");
+            assert!(
+                bad.trim().is_empty() || !detail.contains(bad.trim()),
+                "{detail}"
+            );
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+        let longest = format!(
+            "{}@acme.example",
+            "a".repeat(ICH_ADDRESS_MAX_LEN - "@acme.example".len())
+        );
+        assert_eq!(longest.len(), ICH_ADDRESS_MAX_LEN);
+        ed4_create(&mut store, LC_TENANT, "Laura", None, Some(&longest)).expect("256 bytes fit");
+    }
+
+    /// No other ILK may hold an ED's email in any form an address takes: another ED's address, a
+    /// Fluxbee Cloud login, a vouched email of any tenant, an email channel of any tenant's scope,
+    /// in any letter case. The refusal names the form, never the address; nothing changes (§1.1).
+    #[test]
+    fn an_eds_email_is_unique_in_the_installation() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            SC_OTHER,
+            "Pablo",
+            None,
+            Some("pablo@acme.example"),
+        )
+        .expect("Pablo");
+        sc_account_provision(&mut store, SC_OTHER, "zoe@acme.example").expect("Zoe's signup");
+        let kim = rg_provision(&mut store, SC_OTHER, "slack", "U5");
+        rg_register(
+            &mut store,
+            &kim,
+            SC_OTHER,
+            json!({"display_name": "Kim", "email": "Kim@Acme.Example"}),
+        )
+        .expect("Kim");
+        ed4_provision(&mut store, SC_OTHER, "email", "ivan@acme.example").expect("Ivan wrote in");
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        for (email, form) in [
+            ("pablo@acme.example", "an ED's address"),
+            ("ZOE@acme.example", "a Fluxbee Cloud login"),
+            ("kim@acme.example", "a person's vouched email"),
+            ("ivan@ACME.example", "a channel of a tenant's scope"),
+        ] {
+            let err = ed4_create(&mut store, LC_TENANT, "Laura", Some(ED2_LAURA), Some(email))
+                .expect_err(email);
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, ADDRESS_TAKEN, "{email}");
+            assert!(detail.contains(form), "{email}: {detail}");
+            assert!(!detail.contains(&email.to_ascii_lowercase()), "{detail}");
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("a free one");
+    }
+
+    /// A marked ILK keeps the address reserved, as its keys are, until it is purged (§1.4).
+    #[test]
+    fn a_marked_holder_keeps_the_address_until_it_is_purged() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("Laura");
+        store
+            .delete_ilk(lc_ilk(ED2_LAURA), 5)
+            .expect("Laura removed");
+        let kim = rg_provision(&mut store, SC_OTHER, "slack", "U5");
+        rg_register(
+            &mut store,
+            &kim,
+            SC_OTHER,
+            json!({"display_name": "Kim", "email": "kim@acme.example"}),
+        )
+        .expect("Kim");
+        store.delete_ilk(lc_ilk(&kim), 6).expect("Kim removed");
+        let ilks = store.ilks.clone();
+        for email in [ED4_EMAIL, "kim@acme.example"] {
+            let err = ed4_create(&mut store, SC_OTHER, "Ana", None, Some(email)).expect_err(email);
+            assert_eq!(ed_refusal(err).0, "ILK_DELETED", "{email}");
+        }
+        assert_eq!(store.ilks, ilks);
+        store.purge_ilk(lc_ilk(ED2_LAURA)).expect("Laura purged");
+        ed4_create(&mut store, SC_OTHER, "Ana", None, Some(ED4_EMAIL)).expect("free again");
+    }
+
+    /// The same ED asked for again with its id answers the same when its email is the same, in
+    /// any spelling, none being the same as none; another email, or none for one born with one,
+    /// is another person: ILK_ID_TAKEN, which never repeats the email (§1.1).
+    #[test]
+    fn the_same_ed_with_the_same_email_answers_the_same() {
+        let mut store = rg_store();
+        let (first, created) = ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("born");
+        assert!(created);
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        for spelling in [ED4_EMAIL, " LAURA@acme.example "] {
+            let (again, created) = ed4_create(
+                &mut store,
+                LC_TENANT,
+                "Laura",
+                Some(ED2_LAURA),
+                Some(spelling),
+            )
+            .expect(spelling);
+            assert!(!created);
+            assert_eq!(again, first);
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+        for email in [Some("laura@other.example"), None] {
+            let err = ed4_create(&mut store, LC_TENANT, "Laura", Some(ED2_LAURA), email)
+                .expect_err("another email");
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, ILK_ID_TAKEN, "{email:?}");
+            assert!(!detail.contains('@'), "{detail}");
+        }
+        assert_eq!(store.ilks, ilks);
+
+        let pablo = "ilk:6b6b6b6b-6b6b-46b6-86b6-6b6b6b6b6b6b";
+        ed4_create(&mut store, LC_TENANT, "Pablo", Some(pablo), None).expect("Pablo");
+        let (_, created) =
+            ed4_create(&mut store, LC_TENANT, "Pablo", Some(pablo), None).expect("again");
+        assert!(!created);
+        let err = ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Pablo",
+            Some(pablo),
+            Some("pablo@acme.example"),
+        )
+        .expect_err("now with one");
+        assert_eq!(ed_refusal(err).0, ILK_ID_TAKEN);
+        assert!(store.ilks[pablo].channels.is_empty());
+    }
+
+    /// The IO that works for an ED as its channel takes its identifying email over, as io-common's
+    /// `register_own_address` asks (no scope, the id it derives): the same record, now the IO's,
+    /// still enabled, in the installation's scope whether the request names it or not, in any
+    /// letter case. The new owner then switches it with ICH_SET_ENABLED, which it could not before.
+    /// With an id of its own, the record takes it. Never a second record. Another scope, a Cloud
+    /// account and another ILK's id are refused before anything changes (§1.2).
+    #[test]
+    fn the_eds_channel_io_takes_its_email_over() {
+        let mut store = rg_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let born_id = ed4_ich("email", ED4_EMAIL);
+        // Owned by nobody yet, no IO switches it.
+        let refusal = authorize_ich_enabled_mutation(&store, &born_id, Some(ED4_IO))
+            .expect_err("not its channel yet");
+        assert_eq!(refusal["error_code"], json!("UNAUTHORIZED"));
+        for scope in [None, Some(INSTALLATION_SCOPE)] {
+            let ok = ed4_add(
+                &mut store,
+                &laura,
+                Some(ED4_IO),
+                ed4_channel("email", ED4_EMAIL, &born_id, scope),
+            )
+            .expect("taken over");
+            assert_eq!(
+                ok,
+                json!({"status": "ok", "ilk_id": laura, "ich_id": born_id,
+                       "owner_l2_name": ED4_IO, "enabled": true, "change_reason": null})
+            );
+            let channels = &store.ilks[&laura].channels;
+            assert_eq!(channels.len(), 1, "never a second record");
+            assert_eq!(channels[0].owner_l2_name.as_deref(), Some(ED4_IO));
+            assert_eq!(channels[0].scope, INSTALLATION_SCOPE);
+        }
+        // Its owner now, the IO switches it, and another IO still may not.
+        assert!(authorize_ich_enabled_mutation(&store, &born_id, Some(ED4_IO)).is_ok());
+        assert!(
+            authorize_ich_enabled_mutation(&store, &born_id, Some("IO.slack@worker1")).is_err()
+        );
+        for enabled in [false, true] {
+            let ok = store
+                .set_ich_enabled(&born_id, enabled)
+                .expect("switched by its owner");
+            assert_eq!(ok["ilk_id"], json!(laura));
+            assert_eq!(store.ilks[&laura].channels[0].enabled, enabled);
+        }
+        ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("Email", "LAURA@Acme.example", &born_id, None),
+        )
+        .expect("the same key");
+        assert_eq!(store.ilks[&laura].channels.len(), 1);
+        assert_eq!(store.ilks[&laura].channels[0].address, ED4_EMAIL);
+
+        // An id of its own, as an IO that seeds it with its tenant would send.
+        let io_id = fluxbee_sdk::stable_ich_id("email", ED4_EMAIL, LC_TENANT).expect("an id");
+        let ok = ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("email", ED4_EMAIL, &io_id, None),
+        )
+        .expect("its own id");
+        assert_eq!(ok["ich_id"], json!(io_id));
+        let channels = &store.ilks[&laura].channels;
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].ich_id, io_id);
+        assert!(store.check_ich_id_free(&born_id, &[]).is_ok());
+        assert!(authorize_ich_enabled_mutation(&store, &io_id, Some(ED4_IO)).is_ok());
+        assert_eq!(
+            store.ich_lookup.get(&ed4_key("email", ED4_EMAIL)),
+            Some(&laura)
+        );
+
+        let ana = rg_with_ana(&mut store);
+        let anas_id = store.ilks[&ana].channels[0].ich_id.clone();
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        let err = ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("email", ED4_EMAIL, &anas_id, None),
+        )
+        .expect_err("Ana's id");
+        assert_eq!(err, "ICH_ID_CONFLICT");
+        let err = ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("email", ED4_EMAIL, &io_id, Some(LC_TENANT)),
+        )
+        .expect_err("a tenant's scope");
+        assert_eq!(ed_refusal(err).0, "INVALID_SCOPE");
+        let err = ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("cloud", ED4_EMAIL, &ed4_ich("cloud", ED4_EMAIL), None),
+        )
+        .expect_err("no Cloud account");
+        assert_eq!(err, "CLOUD_CHANNEL_RESERVED");
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+
+        // Taken over, Laura asked for again is still the same person.
+        let (_, created) = ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("the same");
+        assert!(!created);
+    }
+
+    /// The ED's channel IO adds another address, of any type: a new record of the installation's
+    /// scope, the IO's, enabled when the IO asks, as every channel added is. An address another ILK
+    /// holds in any of its forms is refused, and another ED's IO takes no address of hers (§1.2).
+    #[test]
+    fn the_eds_channel_io_adds_another_address_unique_in_the_installation() {
+        let mut store = sc_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let sales = "sales@acme.example";
+        let ok = ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("email", sales, &ed4_ich("email", sales), None),
+        )
+        .expect("a second address");
+        assert_eq!(ok["enabled"], json!(false));
+        let channels = &store.ilks[&laura].channels;
+        assert_eq!(channels.len(), 2);
+        assert_eq!(
+            channels[1],
+            ChannelRecord {
+                ich_id: ed4_ich("email", sales),
+                channel_type: "email".to_string(),
+                address: sales.to_string(),
+                owner_l2_name: Some(ED4_IO.to_string()),
+                enabled: false,
+                scope: INSTALLATION_SCOPE.to_string(),
+            }
+        );
+        assert_eq!(store.ich_lookup.get(&ed4_key("email", sales)), Some(&laura));
+        // Her identifying email is still the first, owned by nobody until the IO takes it.
+        assert_eq!(
+            identification_str(&store.ilks[&laura].identification, "email"),
+            Some(ED4_EMAIL)
+        );
+        assert_eq!(store.ilks[&laura].channels[0].owner_l2_name, None);
+        let phone = "+5491100000099";
+        ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("whatsapp", phone, &ed4_ich("whatsapp", phone), None),
+        )
+        .expect("a number");
+        assert_eq!(
+            store.ich_lookup.get(&ed4_key("whatsapp", phone)),
+            Some(&laura)
+        );
+
+        sc_account_provision(&mut store, SC_OTHER, "zoe@acme.example").expect("Zoe's signup");
+        let (pablo, _) = ed4_create(
+            &mut store,
+            SC_OTHER,
+            "Pablo",
+            None,
+            Some("pablo@acme.example"),
+        )
+        .expect("Pablo");
+        let pablo = pablo["ilk_id"].as_str().expect("ilk_id").to_string();
+        let pablos_io = "IO.imap.pablo@worker1";
+        ed4_io(&mut store, pablos_io, SC_OTHER, &pablo, WORK_ROLE_CHANNEL);
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        for (address, form) in [
+            ("zoe@acme.example", "a Fluxbee Cloud login"),
+            ("pablo@acme.example", "an ED's address"),
+        ] {
+            let err = ed4_add(
+                &mut store,
+                &laura,
+                Some(ED4_IO),
+                ed4_channel("email", address, &ed4_ich("email", address), None),
+            )
+            .expect_err(address);
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, ADDRESS_TAKEN, "{address}");
+            assert!(detail.contains(form), "{address}: {detail}");
+        }
+        let err = ed4_add(
+            &mut store,
+            &pablo,
+            Some(pablos_io),
+            ed4_channel("email", ED4_EMAIL, &ed4_ich("email", ED4_EMAIL), None),
+        )
+        .expect_err("Laura's email");
+        assert_eq!(ed_refusal(err).0, ADDRESS_TAKEN);
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+    }
+
+    /// Only the IO whose ILK works for the ED as its channel adds one of its addresses: an IO that
+    /// works for nobody, for another ED, for her in another role, a marked one, her IO's name on
+    /// another hive, the frontdesk and the Cloud relay answer NOT_ITS_CHANNEL, which never repeats
+    /// the address. A merge into her stays refused as a merge (§1.2).
+    #[test]
+    fn only_the_eds_own_channel_io_adds_its_addresses() {
+        let mut store = sc_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let (pablo, _) = ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Pablo",
+            None,
+            Some("pablo@acme.example"),
+        )
+        .expect("Pablo");
+        let pablo = pablo["ilk_id"].as_str().expect("ilk_id").to_string();
+        ed4_io(
+            &mut store,
+            "IO.imap.pablo@worker1",
+            LC_TENANT,
+            &pablo,
+            WORK_ROLE_CHANNEL,
+        );
+        ed4_io(
+            &mut store,
+            "AI.laura@worker1",
+            LC_TENANT,
+            &laura,
+            "conscious",
+        );
+        ed4_io(
+            &mut store,
+            "IO.crm.laura@worker1",
+            LC_TENANT,
+            &laura,
+            "connector",
+        );
+        ed2_node(&mut store, "IO.slack@worker1", LC_TENANT);
+        let retired = ed4_io(
+            &mut store,
+            "IO.imap.old@worker1",
+            LC_TENANT,
+            &laura,
+            WORK_ROLE_CHANNEL,
+        );
+        store
+            .ilks
+            .get_mut(&retired)
+            .expect("the old IO")
+            .deleted_at_ms = Some(7);
+        let temp = rg_provision(&mut store, LC_TENANT, "slack", "U31");
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        for caller in [
+            Some("IO.slack@worker1"),
+            Some("IO.imap.pablo@worker1"),
+            Some("AI.laura@worker1"),
+            Some("IO.crm.laura@worker1"),
+            Some("IO.imap.old@worker1"),
+            Some("IO.imap.laura@motherbee"),
+            Some("SY.frontdesk.gov@motherbee"),
+            Some(TEST_CLOUD_RELAY),
+            None,
+        ] {
+            let err = ed4_add(
+                &mut store,
+                &laura,
+                caller,
+                ed4_channel("email", ED4_EMAIL, &ed4_ich("email", ED4_EMAIL), None),
+            )
+            .expect_err("not her channel IO");
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, NOT_ITS_CHANNEL, "{caller:?}");
+            assert!(!detail.contains(ED4_EMAIL), "{detail}");
+        }
+        let err = store
+            .add_channel(
+                IlkAddChannelRequest {
+                    ilk_id: laura.clone(),
+                    channel: sc_slack_channel("U80"),
+                    merge_from_ilk_id: Some(temp),
+                    change_reason: None,
+                },
+                Some(ED4_IO),
+                MERGE_TTL_SECS,
+                TEST_CLOUD_RELAY,
+            )
+            .expect_err("no merge into her");
+        ed_assert_virtual_refusal(err, "merge");
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+    }
+
+    /// ILK_PROVISION looks a sender up in order (§1.3): an ED's address of any type, a Cloud
+    /// login's email as `email` (a complete account or a pending signup), the key in the tenant's
+    /// scope, a vouched email of the tenant in any letter case, else someone new. What the other
+    /// steps find is answered as it is, wherever it is charged, with nothing written.
+    #[test]
+    fn a_sender_is_looked_up_in_order() {
+        let mut store = sc_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let phone = "+5491100000099";
+        ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("whatsapp", phone, &ed4_ich("whatsapp", phone), None),
+        )
+        .expect("her number");
+        let zoe = sc_account(&mut store, SC_OTHER, "zoe@acme.example");
+        let (signup, _) =
+            sc_account_provision(&mut store, SC_OTHER, "max@acme.example").expect("Max's signup");
+        let max = signup["ilk_id"].as_str().expect("ilk_id").to_string();
+        let kim = rg_provision(&mut store, LC_TENANT, "slack", "U5");
+        rg_register(
+            &mut store,
+            &kim,
+            LC_TENANT,
+            json!({"display_name": "Kim", "email": "Kim@Acme.Example"}),
+        )
+        .expect("Kim");
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+
+        // 1. An ED's address, of any type, from another tenant's IO.
+        for (channel_type, address) in [("email", "Laura@Acme.Example"), ("whatsapp", phone)] {
+            let ok = ed4_provision(&mut store, SC_OTHER, channel_type, address).expect(address);
+            assert_eq!(
+                ed4_found(&ok),
+                (
+                    laura.clone(),
+                    json!("complete"),
+                    json!(LC_TENANT),
+                    json!(false)
+                )
+            );
+        }
+        // 2. A Cloud login's email, as `email`: the person, with no duplicate.
+        let ok = ed4_provision(&mut store, LC_TENANT, "email", "zoe@acme.example").expect("Zoe");
+        assert_eq!(
+            ed4_found(&ok),
+            (
+                zoe.clone(),
+                json!("complete"),
+                json!(SC_OTHER),
+                json!(false)
+            )
+        );
+        let ok = ed4_provision(&mut store, LC_TENANT, "email", "max@acme.example").expect("Max");
+        assert_eq!(
+            ed4_found(&ok),
+            (
+                max.clone(),
+                json!("temporary"),
+                json!(SC_OTHER),
+                json!(false)
+            )
+        );
+        // 4. A vouched email of the tenant.
+        let ok = ed4_provision(&mut store, LC_TENANT, "email", "kim@acme.example").expect("Kim");
+        assert_eq!(
+            ed4_found(&ok),
+            (
+                kim.clone(),
+                json!("complete"),
+                json!(LC_TENANT),
+                json!(false)
+            )
+        );
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+
+        // Another tenant's vouched email is someone new there, in its own scope.
+        let ok = ed4_provision(&mut store, SC_OTHER, "email", "kim@acme.example").expect("not Kim");
+        assert_eq!(ok["created"], json!(true));
+        let stranger = ok["ilk_id"].as_str().expect("ilk_id").to_string();
+        assert_ne!(stranger, kim);
+        assert_eq!(store.ilks[&stranger].tenant_id, SC_OTHER);
+        assert_eq!(store.ilks[&stranger].channels[0].scope, SC_OTHER);
+        // 3. The key in the tenant's scope, as before.
+        let ok = ed4_provision(&mut store, SC_OTHER, "email", "kim@acme.example").expect("again");
+        assert_eq!(
+            ed4_found(&ok),
+            (stranger, json!("temporary"), json!(SC_OTHER), json!(false))
+        );
+        // 5. Otherwise a new temporary person of the tenant.
+        let ok = ed4_provision(&mut store, LC_TENANT, "email", "new@client.example").expect("new");
+        assert_eq!(ok["created"], json!(true));
+        let new = &store.ilks[ok["ilk_id"].as_str().expect("ilk_id")];
+        assert_eq!(new.registration_status, "temporary");
+        assert_eq!(new.tenant_id, LC_TENANT);
+        assert_eq!(new.channels[0].scope, LC_TENANT);
+        // A Slack id that looks like an email meets no Cloud login and no vouched email.
+        let ok = ed4_provision(&mut store, LC_TENANT, "slack", "zoe@acme.example").expect("Slack");
+        assert_eq!(ok["created"], json!(true));
+    }
+
+    /// A removed ED, and a removed person's Cloud login, keep a sender's address reserved:
+    /// ILK_DELETED, and nobody new is made (§1.3, §1.4).
+    #[test]
+    fn a_marked_ed_or_cloud_login_keeps_the_senders_address() {
+        let mut store = sc_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let zoe = sc_account(&mut store, SC_OTHER, "zoe@acme.example");
+        store.delete_ilk(lc_ilk(&laura), 5).expect("Laura removed");
+        store.delete_ilk(lc_ilk(&zoe), 6).expect("Zoe removed");
+        let ilks = store.ilks.clone();
+        for address in [ED4_EMAIL, "zoe@acme.example"] {
+            let err = ed4_provision(&mut store, LC_TENANT, "email", address).expect_err(address);
+            assert_eq!(err, "ILK_DELETED", "{address}");
+        }
+        assert_eq!(store.ilks, ilks);
+    }
+
+    /// The root tenant's scope is the installation's: a temporary that one of its IOs provisioned
+    /// is no ED's address. Its own IO finds it again by its key; another tenant's sender with that
+    /// address is someone new, as before; and no ED takes the address while it is held.
+    #[test]
+    fn a_root_tenant_temporary_is_no_eds_address() {
+        let mut store = sc_store();
+        let ok = ed4_provision(
+            &mut store,
+            DEFAULT_ROOT_TENANT_ID,
+            "email",
+            "ops@acme.example",
+        )
+        .expect("a root IO's sender");
+        let root_temp = ok["ilk_id"].as_str().expect("ilk_id").to_string();
+        assert_eq!(store.ilks[&root_temp].channels[0].scope, INSTALLATION_SCOPE);
+        let ok = ed4_provision(
+            &mut store,
+            DEFAULT_ROOT_TENANT_ID,
+            "email",
+            "ops@acme.example",
+        )
+        .expect("again");
+        assert_eq!(ok["ilk_id"], json!(root_temp));
+        let ok =
+            ed4_provision(&mut store, LC_TENANT, "email", "ops@acme.example").expect("someone new");
+        assert_eq!(ok["created"], json!(true));
+        assert_ne!(ok["ilk_id"], json!(root_temp));
+        let err = ed4_create(&mut store, LC_TENANT, "Ops", None, Some("ops@acme.example"))
+            .expect_err("held");
+        assert_eq!(ed_refusal(err).0, ADDRESS_TAKEN);
+    }
+
+    /// The Cloud relay's provisions of an account keep their own path: an abandoned signup is
+    /// charged to the tenant asking, and a vouched email of the tenant answers no signup (§1.3).
+    #[test]
+    fn the_cloud_relays_account_provisions_are_unchanged() {
+        let mut store = sc_store();
+        let (first, _) = sc_account_provision(&mut store, SC_OTHER, "max@acme.example")
+            .expect("an abandoned signup");
+        let max = first["ilk_id"].as_str().expect("ilk_id").to_string();
+        let (again, change) = sc_account_provision(&mut store, LC_TENANT, "max@acme.example")
+            .expect("signed up again");
+        assert_eq!(again["ilk_id"], json!(max));
+        assert_eq!(again["tenant_id"], json!(LC_TENANT));
+        assert_eq!(change.expect("charged anew").from_tenant_id, SC_OTHER);
+
+        let kim = rg_provision(&mut store, LC_TENANT, "slack", "U5");
+        rg_register(
+            &mut store,
+            &kim,
+            LC_TENANT,
+            json!({"display_name": "Kim", "email": "kim@acme.example"}),
+        )
+        .expect("Kim");
+        let (signup, change) =
+            sc_account_provision(&mut store, LC_TENANT, "kim@acme.example").expect("Kim's signup");
+        assert_eq!(signup["created"], json!(true));
+        assert_ne!(signup["ilk_id"], json!(kim));
+        assert!(change.is_none());
+    }
+
+    /// An ED's address reaches the identity SHM as any channel does, in the installation's scope,
+    /// where the SDK resolves it, and nowhere else; its IO's takeover, with a new id, moves the
+    /// region by its delta; a replica takes it from the full sync and from the delta, as they go
+    /// over the wire (§1.1, §1.2).
+    #[test]
+    fn an_eds_address_reaches_the_shm_and_the_replicas() {
+        let mut store = rg_store();
+        let (laura, _io) = ed4_laura_and_io(&mut store);
+        let laura_bytes = *parse_prefixed_uuid(&laura, "ilk").unwrap().as_bytes();
+        let installation = *parse_prefixed_uuid(INSTALLATION_SCOPE, "tnt")
+            .unwrap()
+            .as_bytes();
+        let born_id = ed4_ich("email", ED4_EMAIL);
+        let born_bytes = *parse_prefixed_uuid(&born_id, "ich").unwrap().as_bytes();
+
+        let entries = identity_shm_entries(&store).expect("region entries");
+        let entry = entries
+            .ichs
+            .iter()
+            .find(|entry| entry.ilk_id == laura_bytes)
+            .expect("her channel's entry");
+        assert_eq!(entry.ich_id, born_bytes);
+        assert_eq!(entry.tenant_id, installation);
+        assert_eq!(entry.enabled, 1);
+        assert_eq!(&entry.channel_type[..6], b"email\0");
+        assert_eq!(&entry.address[..ED4_EMAIL.len()], ED4_EMAIL.as_bytes());
+        assert_eq!(
+            entries.channel_to_ich.get(&ed4_key("email", ED4_EMAIL)),
+            Some(&born_bytes)
+        );
+
+        let mut replica = IdentityStore::from_full_sync_chunks(&store.build_full_sync_chunks(2))
+            .expect("a replica");
+        assert_eq!(replica.ilks[&laura], store.ilks[&laura]);
+        assert_eq!(
+            replica.ich_lookup.get(&ed4_key("email", ED4_EMAIL)),
+            Some(&laura)
+        );
+
+        let name = format!("/jsid-ed4-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let limits = IdentityRegionLimits {
+            max_ilks: 16,
+            max_tenants: 4,
+            max_vocabulary: 1,
+            max_ilk_aliases: 4,
+        };
+        let mut writer =
+            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
+                .expect("identity region");
+        sync_identity_shm_mappings(&mut writer, &store).expect("the snapshot");
+        let resolve = |scope: &str| {
+            fluxbee_sdk::identity::resolve_identity_option_from_shm_name_strict(
+                &name, "email", ED4_EMAIL, scope,
+            )
+            .expect("read the region")
+        };
+        let option = resolve(INSTALLATION_SCOPE).expect("her address");
+        assert_eq!(option.ilk.ilk_id, laura);
+        assert!(option.ilk.is_virtual);
+        assert_eq!(option.ich_id, born_id);
+        assert_eq!(option.owner_l2_name, None);
+        assert!(option.enabled);
+        assert!(resolve(LC_TENANT).is_none(), "no tenant's scope holds it");
+
+        let io_id = fluxbee_sdk::stable_ich_id("email", ED4_EMAIL, LC_TENANT).expect("an id");
+        ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            ed4_channel("email", ED4_EMAIL, &io_id, None),
+        )
+        .expect("taken over");
+        let delta = delta_envelope(IdentityDelta::IlkUpsert {
+            ilk: store.ilks[&laura].clone(),
+        });
+        apply_identity_shm_deltas(
+            &mut writer,
+            &store,
+            MSG_ILK_ADD_CHANNEL,
+            std::slice::from_ref(&delta),
+        )
+        .expect("the delta");
+        let option = resolve(INSTALLATION_SCOPE).expect("her address");
+        assert_eq!(option.ilk.ilk_id, laura);
+        assert_eq!(option.ich_id, io_id);
+        assert_eq!(option.owner_l2_name.as_deref(), Some(ED4_IO));
+        drop(writer);
+        if let Ok(cstr) = std::ffi::CString::new(name) {
+            let _ = nix::sys::mman::shm_unlink(cstr.as_c_str());
+        }
+
+        let line = serde_json::to_string(&delta).expect("encode");
+        let received: IdentityDeltaEnvelope = serde_json::from_str(&line).expect("decode");
+        replica.apply_delta(received.delta);
+        assert_eq!(replica.ilks[&laura], store.ilks[&laura]);
+        assert_eq!(
+            replica.ich_lookup.get(&ed4_key("email", ED4_EMAIL)),
+            Some(&laura)
         );
     }
 }

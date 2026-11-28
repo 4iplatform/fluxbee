@@ -96,8 +96,10 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
   protected: it cannot be deleted (`TENANT_ROOT_PROTECTED`) and holds the system.
 - **ICH:** `(ich_id, channel_type, address, scope, owner, enabled)`. The lookup key is
   `(channel_type, address, scope)`, lowercased (`canonical_ich_key`). The scope is normally the
-  tenant; only `IO.cloud@<hive>` may use the installation-wide scope, and only for the `cloud`
-  channel type (`resolve_channel_scope`). A key names one ILK and nothing takes it over:
+  tenant; only `IO.cloud@<hive>` may name the installation-wide scope, and only for the `cloud`
+  channel type (`resolve_channel_scope`). A Digital Executive's addresses live there too, of any
+  type: its identifying email, and what the IOs that work for it add (below). A key names one ILK
+  and nothing takes it over:
   `ILK_UPDATE`, `ILK_ADD_CHANNEL` and a replica's push answer `ICH_CONFLICT` for a key another
   ILK holds and `ILK_DELETED` for one a marked ILK keeps reserved (`check_channel_free`); the
   temporary an `ILK_ADD_CHANNEL` merges may hold it, and provisioning answers its holder.
@@ -114,9 +116,15 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
 Identity is created in two steps:
 
 1. An IO node that sees a new address sends `ILK_PROVISION {ich_id, channel_type, address,
-   tenant_id?, ilk_type?, scope?}` (`provision_temporary_ilk`). SY.identity returns the ILK that
-   already holds that channel, or creates a `temporary` one (charged to the root tenant when no
-   tenant is given) with the channel disabled.
+   tenant_id?, ilk_type?, scope?}` (`provision_temporary_ilk`). SY.identity looks the sender up in
+   order ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.3): an ED's
+   address of any type, in the installation-wide scope; for an `email`, a Fluxbee Cloud login;
+   the key in the request's scope; for an `email`, the person of the request's tenant whose vouched
+   email it is. It answers the first it finds as it is, writing nothing, or creates a `temporary`
+   one (charged to the root tenant when no tenant is given) with the channel disabled. A marked
+   ED or Cloud login answers `ILK_DELETED`. The Cloud relay's provision of an account (its `cloud`
+   channel in the installation-wide scope) keeps its own path, which recharges an abandoned
+   signup.
 2. The router sends any message without an ILK, or with a `temporary` one, to the identity
    frontdesk (`frontdesk_route` in `policy/system.rego`, `apply_identity_pre_resolve` in
    `src/router/mod.rs`). The frontdesk, or the orchestrator for the nodes it launches, sends
@@ -315,14 +323,24 @@ code of its own, with a detail that names what the request takes, never a value 
 `IlkUpsert` delta and applied to the SHM at once; the same request again changes nothing and
 sends no delta.
 
-- **`ILK_CREATE_VIRTUAL {tenant_id, display_name, company_name?, ilk_id?}`**
+- **`ILK_CREATE_VIRTUAL {tenant_id, display_name, company_name?, ilk_id?, email?}`**
   (`create_virtual_person`): a `human`, `complete` ILK with the `virtual` flag, charged to an
-  active tenant that is not the root one, with its names and no channel; answers `{ilk_id,
-  tenant_id, virtual}`. With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and the
-  call is idempotent: an active virtual person with that id, of the same tenant and with the same
-  names (trimmed, a blank company being none), answers the same; any other holder of the id
-  (another tenant's or other names, a person who is not virtual, a node, a system ILK, a marked
-  ILK, or an id an alias of a merge still names) answers `ILK_ID_TAKEN`.
+  active tenant that is not the root one, with its names and no channel but its email; answers
+  `{ilk_id, tenant_id, virtual, email?}`. With `ilk_id` (`ilk:<uuid>`, canonical) it is born with
+  that id, and the call is idempotent: an active virtual person with that id, of the same tenant
+  and with the same names (trimmed, a blank company being none) and email (none being the same as
+  none), answers the same; any other holder of the id (another tenant's, other names or another
+  email, a person who is not virtual, a node, a system ILK, a marked ILK, or an id an alias of a
+  merge still names) answers `ILK_ID_TAKEN`.
+  - **`email`**, the email that identifies the ED
+    ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.1): trimmed and
+    lowercased, one address of at most 256 bytes (`identifying_email`, `INVALID_REQUEST`
+    otherwise), and the ED's alone in the installation (`check_address_free`): `ADDRESS_TAKEN`
+    when another ILK holds it as an ED's address, a Fluxbee Cloud login, a vouched email of any
+    tenant or an email channel of any tenant's scope, `ILK_DELETED` while a marked one keeps it.
+    It is kept as the ED's `identification.email` and as its `email` channel in the
+    installation-wide scope, enabled, with no owner, its id `stable_ich_id("email", email,
+    <the root tenant's id>)`, the one its IO derives.
 - **`ILK_SET_WORKS_FOR {ilk_id, works_for, work_role, change_reason?}`** (`set_ilk_works_for`):
   whom a node's ILK works for. `works_for` and `work_role` are always named: an `ilk:<uuid>` and
   `conscious`, `channel`, `agent`, `connector` or `capability` set the relation, two nulls clear
@@ -359,6 +377,19 @@ sends no delta.
   - `ILK_GET` returns the document and its hash with the record; an `ILK_LIST` row carries only
     `document_hash`, and only for a person who has one. A replica's push never changes a document
     (`with_primary_document`).
+
+**An ED's channels come from the IOs that work for it**
+([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.2). `ILK_ADD_CHANNEL` to a
+virtual person, with no merge (a merge stays `ILK_VIRTUAL`), is `add_virtual_channel`:
+
+- only from an IO whose own ILK, found by its node name, works for the ED as its `channel`:
+  `NOT_ITS_CHANNEL` for anyone else, the frontdesk and the Cloud relay included;
+- always in the installation-wide scope (`INVALID_SCOPE` for another), never a `cloud` channel
+  (`CLOUD_CHANNEL_RESERVED`), and the address unique as the email is (`ADDRESS_TAKEN`);
+- the key the ED already holds, its identifying email, is taken over: its owner becomes the IO and
+  its id the request's, and no second record is made, so the IO then switches it with
+  `ICH_SET_ENABLED`. Another address is a new channel of the IO's, disabled until it enables it;
+- `ILK_UPDATE` adds no channel to a virtual person (`ILK_VIRTUAL`).
 
 ## Delete marks, purge removes
 
