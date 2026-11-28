@@ -596,6 +596,10 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-373 🔵 A capability removed from an ED cannot be added to it again: its retired nodes' ILKs keep holding the names, and SY.deploy's removed records too; a re-add should restore and reuse the retired ILKs (stage 2 §9's recreate) (low; SY.deploy; found 2026-11-28 building 0.1.164).
 - A-374 🔵 A capability's WF definition is first compiled at its deployment's `wf_rules_compile_apply` step: a definition SY.wf-rules refuses leaves the deployment `failed`; the publish or Archi's release should check it first (`wf_rules_check`) (low; SY.deploy, Archi; found 2026-11-28 building 0.1.164).
 - A-375 🔵 Publishing a version older than the three SY.deploy keeps answers `kept: new` and the copy is pruned at once (low; SY.deploy; found 2026-11-28 building 0.1.164).
+- A-376 🔵 An ED's email is unique only when the ED is born and when its own IO adds it: an `ILK_REGISTER` in another tenant can still set it as a person's vouched email (low; identity; found 2026-11-28 building 0.1.166).
+- A-377 🔵 Restoring a marked ED checks its email within its own tenant only (low; identity; found 2026-11-28 building 0.1.166).
+- A-378 🔵 A Fluxbee Cloud signup with an ED's email makes a separate temporary person, and Cloud's proof code goes to the mailbox the ED's conscious reads (medium; identity, Cloud; found 2026-11-28 building 0.1.166).
+- A-379 🔵 A person's `ILK_ADD_CHANNEL` with a new channel id for a key it already holds adds a second record, which the database then refuses (low; identity; found 2026-11-28 building 0.1.166).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1672,6 +1676,40 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-379 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — a person's channel added twice under another id
+
+- **What:** a person's `ILK_ADD_CHANNEL` with a new channel id for a key the person already holds
+  adds a second channel record for that key; the database's unique key then refuses the row.
+- **Effect:** the call fails after the record changed in memory; an ED's channel takes the key over
+  instead (0.1.166 replaces the row for a virtual ILK only).
+- **Status:** recorded; a person's add should take the key over as an ED's does, or refuse it first.
+
+### A-378 [identity, Cloud] 🔵 medium (found 2026-11-28 by 0.1.166's builder, read in the code) — a Cloud signup with an ED's email
+
+- **What:** Fluxbee Cloud's relay may still provision a signup whose email is an ED's identifying
+  email (its account path is unchanged): identity makes a separate temporary person, and Cloud's
+  proof code goes to that mailbox, which the ED's conscious reads.
+- **Effect:** the ED's conscious receives a code meant to prove a person's email; `merge_registration`
+  notes the same risk for a person's registration.
+- **Status:** recorded; to talk with the operator (security comes after the flow): the relay's
+  signup could refuse an ED's address, as `ILK_CREATE_VIRTUAL` refuses a Cloud login's.
+
+### A-377 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — restoring an ED checks its email in its tenant only
+
+- **What:** `ILK_RESTORE` of a marked ED checks its vouched email within its own tenant, not the
+  installation-wide forms `ILK_CREATE_VIRTUAL` checks.
+- **Effect:** an ED restored after another ILK took its email in another tenant holds an address
+  twice.
+- **Status:** recorded; the restore should run the same check as the ED's birth.
+
+### A-376 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — an ED's email set as a vouched email in another tenant
+
+- **What:** an ED's email is checked installation-wide when the ED is born and when its own IO adds
+  an address; `ILK_REGISTER` checks a vouched email within its own tenant only.
+- **Effect:** a registration in another tenant can take an ED's email as a person's vouched email.
+  The sender lookup still finds the ED first, so mail reaches the right ILK.
+- **Status:** recorded; the registration should refuse an ED's address too.
 
 ### A-375 [SY.deploy] 🔵 low (found 2026-11-28 by 0.1.164's builder, read in the code) — an old version published is pruned at once
 
