@@ -6,7 +6,7 @@
 //! ```json
 //! {
 //!   "io": {"address": "laura@acme.example", "dst_node": "AI.laura@worker1",
-//!          "person_ilk": "ilk:…"},
+//!          "person_ilk": "ilk:…", "take_since": "2026-11-28T14:02:11Z"},
 //!   "imap": {"host": "mail.acme.example", "port": 993, "security": "tls",
 //!            "username": "laura@acme.example",
 //!            "auth": {"type": "vault_ref", "resource_type": "imap", "key": "imap-laura"}},
@@ -25,6 +25,8 @@ use io_mail::loop_bound::{
 };
 use serde_json::{json, Map, Value};
 use tokio_rustls::rustls::pki_types::ServerName;
+
+use crate::when::UtcInstant;
 
 /// The vault resource type of the mailbox's credential; its value is `{password}`.
 pub const IMAP_RESOURCE_TYPE: &str = "imap";
@@ -89,6 +91,9 @@ pub struct MailSettings {
     pub poll_seconds: u64,
     pub loop_bound: LoopBoundConfig,
     pub dst_node: Option<String>,
+    /// The instant from which the node takes mail (`io.take_since`): a mail whose INTERNALDATE is
+    /// before it is never taken. None: the mails of the last `TAKE_WINDOW_DAYS` days.
+    pub take_since: Option<UtcInstant>,
 }
 
 impl MailSettings {
@@ -143,6 +148,13 @@ impl MailSettings {
                     .unwrap_or(DEFAULT_LOOP_BOUND_MINUTES),
             },
             dst_node: text(&["io", "dst_node"]),
+            take_since: match text(&["io", "take_since"]) {
+                Some(since) => Some(
+                    UtcInstant::parse_rfc3339(&since)
+                        .map_err(|why| format!("io.take_since {since:?}: {why}"))?,
+                ),
+                None => None,
+            },
             address,
         })
     }
@@ -171,6 +183,7 @@ impl IoAdapterConfigContract for IoImapAdapterConfigContract {
         &[
             "config.io.dst_node",
             "config.io.person_ilk",
+            "config.io.take_since",
             "config.imap.port",
             "config.imap.security",
             "config.imap.username",
@@ -201,6 +214,10 @@ impl IoAdapterConfigContract for IoImapAdapterConfigContract {
              (the ED): IDLE where the server has it, else a poll every poll_seconds (10 to 3600, \
              default 60). A mail is marked ($FluxbeeDone, or \\Seen where the server takes no \
              keywords) once the router took its message.",
+            "io.take_since (an RFC 3339 instant in UTC, as 2026-11-28T14:02:11Z; written back as \
+             the node reads it) is where the mailbox's history ends for the ED: the node takes only \
+             the mails whose INTERNALDATE is at or after it. SY.deploy writes it when it creates \
+             the connection. Without it, the node takes the mails of the last 7 days.",
             "loop_bound {answers (1 to 100, default 5), minutes (1 to 1440, default 10)}: after \
              that many answers to one address in one thread within that window, the address's next \
              mails in the thread reach the ED as a loop_bound notice.",
@@ -230,6 +247,28 @@ impl IoAdapterConfigContract for IoImapAdapterConfigContract {
         }
         io.insert("address".to_string(), json!(address.to_ascii_lowercase()));
         optional_text(io, "dst_node", "io.dst_node")?;
+        // Where the mailbox's history ends for the ED: written back in its canonical form, the
+        // instant the node uses.
+        match io.get("take_since") {
+            None | Some(Value::Null) => {
+                io.remove("take_since");
+            }
+            Some(Value::String(since)) => {
+                let instant = UtcInstant::parse_rfc3339(since.trim()).map_err(|why| {
+                    invalid(&format!(
+                        "io.take_since {since:?} is not an RFC 3339 instant in UTC (as \
+                         2026-11-28T14:02:11Z): {why}"
+                    ))
+                })?;
+                io.insert("take_since".to_string(), json!(instant.to_rfc3339()));
+            }
+            Some(_) => {
+                return Err(invalid(
+                    "io.take_since must be a string (an RFC 3339 instant in UTC, as \
+                     2026-11-28T14:02:11Z) when present",
+                ))
+            }
+        }
         if io
             .get(PERSON_ILK_CONFIG_KEY)
             .is_some_and(|value| !value.is_string())
@@ -534,8 +573,58 @@ mod tests {
                 poll_seconds: 60,
                 loop_bound: LoopBoundConfig::default(),
                 dst_node: None,
+                take_since: None,
             }
         );
+        assert!(effective["io"].get("take_since").is_none());
+    }
+
+    #[test]
+    fn take_since_is_an_rfc3339_instant_in_utc_written_back_as_the_node_reads_it() {
+        for (given, written) in [
+            ("2026-11-28T14:02:11Z", "2026-11-28T14:02:11Z"),
+            ("2026-11-28t14:02:11+00:00", "2026-11-28T14:02:11Z"),
+            (" 2026-11-28T14:02:11.250Z ", "2026-11-28T14:02:11.25Z"),
+        ] {
+            let mut candidate = minimal();
+            candidate["io"]["take_since"] = json!(given);
+            let effective = validate(&candidate).unwrap();
+            assert_eq!(effective["io"]["take_since"], written, "{given}");
+            let settings = MailSettings::from_effective(&effective).unwrap();
+            assert_eq!(
+                settings
+                    .take_since
+                    .map(|since| since.to_rfc3339())
+                    .as_deref(),
+                Some(written)
+            );
+            // What CONFIG_GET shows reads back to the same instant.
+            assert_eq!(validate(&effective).unwrap(), effective);
+        }
+
+        let mut candidate = minimal();
+        candidate["io"]["take_since"] = Value::Null;
+        let effective = validate(&candidate).unwrap();
+        assert!(effective["io"].get("take_since").is_none());
+        assert_eq!(
+            MailSettings::from_effective(&effective).unwrap().take_since,
+            None
+        );
+
+        for bad in [
+            json!("2026-11-28T11:02:11-03:00"),
+            json!("2026-11-28T14:02:11"),
+            json!("2026-11-28"),
+            json!("2026-02-30T00:00:00Z"),
+            json!("yesterday"),
+            json!(1_795_874_531),
+            json!({"since": "2026-11-28T14:02:11Z"}),
+        ] {
+            let mut candidate = minimal();
+            candidate["io"]["take_since"] = bad.clone();
+            let error = validate(&candidate).unwrap_err();
+            assert!(error.contains("io.take_since"), "{bad}: {error}");
+        }
     }
 
     #[test]

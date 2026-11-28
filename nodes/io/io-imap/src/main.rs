@@ -16,7 +16,9 @@ mod outbound;
 mod smtp;
 mod status;
 mod tls;
+mod when;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -59,6 +61,7 @@ use mailbox::{ImapSession, Inbox, Login, Woken, IDLE_RENEWAL, TAKE_WINDOW_DAYS};
 use outbound::{compose, plan_reply, record_answers, ReplyPlan};
 use smtp::Submission;
 use status::{node_status_payload, OwnAddressState, OwnAddressStatus, StatusView};
+use when::takes;
 
 const RPC_CH_SYSTEM: &str = "system";
 const RPC_CH_OUTBOUND: &str = "outbound";
@@ -176,6 +179,29 @@ fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i64)
         .unwrap_or_default()
+}
+
+/// Where the mailbox's history ends for the ED, as the log says it.
+fn take_bound(settings: &MailSettings) -> String {
+    match settings.take_since {
+        Some(take_since) => format!("io.take_since {}", take_since.to_rfc3339()),
+        None => format!("the last {TAKE_WINDOW_DAYS} days (no io.take_since)"),
+    }
+}
+
+/// The log line that says which mails the node takes: at start, and at each new config.
+fn log_take_bound(settings: Option<&MailSettings>) {
+    match settings {
+        Some(settings) if settings.take_since.is_some() => tracing::info!(
+            take_since = %take_bound(settings),
+            "the node takes the mails that arrived at or after io.take_since"
+        ),
+        Some(settings) => tracing::info!(
+            take_since = %take_bound(settings),
+            "no io.take_since: the node takes the mails of the last {TAKE_WINDOW_DAYS} days"
+        ),
+        None => {}
+    }
 }
 
 /// The mailbox's password, as the vault holds it.
@@ -504,8 +530,12 @@ impl Node {
             port = settings.imap.port,
             idle = inbox.idle,
             keywords = inbox.keywords,
+            take_since = %take_bound(settings),
             "the mailbox is open"
         );
+        // The UIDs the search finds that arrived before io.take_since: left unmarked, and not
+        // looked at again in this session.
+        let mut before_take_since: HashSet<u32> = HashSet::new();
         loop {
             self.check_smtp(settings, password, generation).await;
             if self.generation() != generation {
@@ -515,7 +545,13 @@ impl Node {
             let mut look_again_soon = false;
             if self.status.confirmed_person().is_some() {
                 look_again_soon = self
-                    .take_new_mail(&mut session, settings, inbox, generation)
+                    .take_new_mail(
+                        &mut session,
+                        settings,
+                        inbox,
+                        generation,
+                        &mut before_take_since,
+                    )
                     .await?;
             }
             let at_most = if look_again_soon {
@@ -541,7 +577,9 @@ impl Node {
         }
     }
 
-    /// The inbox's new mail taken, oldest first, each marked once the router took it. True when
+    /// The inbox's new mail taken, oldest first, each marked once the router took it: with
+    /// `io.take_since`, the search asks from the day before it and each mail's INTERNALDATE makes
+    /// the exact cut; without it, the search asks for the last `TAKE_WINDOW_DAYS` days. True when
     /// the router took one not, so the session looks again soon.
     async fn take_new_mail(
         &self,
@@ -549,17 +587,39 @@ impl Node {
         settings: &MailSettings,
         inbox: Inbox,
         generation: u64,
+        before_take_since: &mut HashSet<u32>,
     ) -> Result<bool, MailError> {
-        let since = mailbox::imap_date(SystemTime::now(), TAKE_WINDOW_DAYS);
+        let since = match settings.take_since {
+            Some(take_since) => take_since.coarse_since(),
+            None => mailbox::imap_date(SystemTime::now(), TAKE_WINDOW_DAYS),
+        };
         self.status.checked(now_ms());
-        let uids = mailbox::new_mail(session, inbox.keywords, &since).await?;
+        let uids: Vec<u32> = mailbox::new_mail(session, inbox.keywords, &since)
+            .await?
+            .into_iter()
+            .filter(|uid| !before_take_since.contains(uid))
+            .collect();
+        let facts = mailbox::mail_facts(session, &uids).await?;
         for uid in uids {
             if self.generation() != generation {
                 return Ok(false);
             }
-            let Some(size) = mailbox::mail_size(session, uid).await? else {
+            let Some(facts) = facts.get(&uid) else {
                 continue;
             };
+            if settings.take_since.is_some() && facts.internal_secs.is_none() {
+                tracing::warn!(
+                    uid,
+                    "the server names no INTERNALDATE for a mail; it is taken"
+                );
+            }
+            if !takes(settings.take_since, facts.internal_secs) {
+                tracing::debug!(uid, internal_secs = ?facts.internal_secs, "a mail that arrived before io.take_since; it is left");
+                before_take_since.insert(uid);
+                continue;
+            }
+            // A server that names no size: the mail is read whole.
+            let size = facts.size.unwrap_or_default();
             let header_only = size > MAX_MAIL_BYTES;
             let Some(raw) = mailbox::fetch_mail(session, uid, header_only).await? else {
                 continue;
@@ -969,7 +1029,9 @@ async fn run_control_loop(node: Arc<Node>) -> Result<()> {
         if let Some(answer) = answer {
             sender.send(answer.reply).await?;
             if answer.config_applied {
-                if let Some(settings) = node.settings().await {
+                let settings = node.settings().await;
+                log_take_bound(settings.as_ref());
+                if let Some(settings) = settings {
                     node.loop_bound
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -1037,10 +1099,13 @@ async fn main() -> Result<()> {
         },
     );
     let boot_person = extract_runtime_person_ilk(boot.effective_config.as_ref());
-    let loop_bound = boot
+    let boot_settings = boot
         .effective_config
         .as_ref()
-        .and_then(|effective| MailSettings::from_effective(effective).ok())
+        .and_then(|effective| MailSettings::from_effective(effective).ok());
+    log_take_bound(boot_settings.as_ref());
+    let loop_bound = boot_settings
+        .as_ref()
         .map(|settings| settings.loop_bound)
         .unwrap_or_default();
 

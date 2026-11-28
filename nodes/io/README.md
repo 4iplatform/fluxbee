@@ -185,9 +185,11 @@ Logging note:
     `{"type":"vault_ref","resource_type":"imap","key":"<vault key>"}`, whose value is
     `{password}`.
   - Optional: `imap.port`, `imap.security`, `imap.username`, `smtp.port`, `smtp.security`,
-    `tls_fingerprint`, `poll_seconds`, `loop_bound`, `io.dst_node`, `io.person_ilk`.
+    `tls_fingerprint`, `poll_seconds`, `loop_bound`, `io.take_since`, `io.dst_node`,
+    `io.person_ilk`.
 - It takes no mail until identity confirms its person (`require_person`), and registers its address
-  on the person once it does.
+  on the person once it does. It takes only the mails that arrived at or after `io.take_since` (an
+  RFC 3339 instant in UTC), or without it, the last 7 days'.
 - `NODE_STATUS_GET` answers the SDK's managed status for the config, with `extensions.connection`,
   `extensions.person_ilk`, `extensions.mailbox` and `extensions.own_address`.
 

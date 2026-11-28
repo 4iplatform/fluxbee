@@ -4,6 +4,7 @@
 //! IDLE; and, on a session of the sending side's own, the answered mail found by its Message-ID
 //! and the reply's copy appended to Sent.
 
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_imap::error::Error as ImapError;
@@ -19,6 +20,7 @@ use tokio_rustls::client::TlsStream;
 use crate::config::{Security, ServerSettings};
 use crate::failure::MailError;
 use crate::tls::{handshake, MailServerVerifier};
+use crate::when::imap_day;
 
 /// A logged-in IMAP session.
 pub type ImapSession = async_imap::Session<TlsStream<TcpStream>>;
@@ -31,8 +33,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(180);
 /// IDLE is re-issued before 29 minutes (RFC 2177).
 pub const IDLE_RENEWAL: Duration = Duration::from_secs(28 * 60);
-/// A mail's age past which it is never taken: a mailbox's history from before the node is not
-/// the ED's to answer (docs/io/io-imap.md §3).
+/// Without `io.take_since`, a mail's age past which it is never taken: a mailbox's history from
+/// before the node is not the ED's to answer (docs/io/io-imap.md §3).
 pub const TAKE_WINDOW_DAYS: u64 = 7;
 
 /// What a session needs to log in.
@@ -161,30 +163,12 @@ pub async fn examine_inbox(session: &mut ImapSession) -> Result<(), MailError> {
 
 /// The day `days` days before `now`, as IMAP's `SINCE` writes it (`21-Nov-2026`).
 pub fn imap_date(now: SystemTime, days: u64) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let seconds = now
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default();
-    let days_since_epoch = (seconds / 86_400).saturating_sub(days) as i64;
-    // Howard Hinnant's civil_from_days.
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{day}-{}-{year}", MONTHS[(month - 1) as usize])
+    let day_start = (seconds / 86_400).saturating_sub(days) * 86_400;
+    imap_day(i64::try_from(day_start).unwrap_or_default())
 }
 
 /// The query of the mails the node has not taken: without its keyword, or unseen where the
@@ -230,11 +214,53 @@ async fn fetch_one(
     Ok(fetches.into_iter().find(|fetch| fetch.uid == Some(uid)))
 }
 
-/// A mail's size; None when it is gone.
-pub async fn mail_size(session: &mut ImapSession, uid: u32) -> Result<Option<u32>, MailError> {
-    Ok(fetch_one(session, uid, "(UID RFC822.SIZE)")
-        .await?
-        .and_then(|fetch| fetch.size))
+/// What the server says of a mail before its body is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailFacts {
+    /// Its size, in bytes (`RFC822.SIZE`).
+    pub size: Option<u32>,
+    /// When it arrived (`INTERNALDATE`), seconds since the epoch.
+    pub internal_secs: Option<i64>,
+}
+
+/// UIDs fetched at once by [`mail_facts`].
+const FACTS_PER_FETCH: usize = 200;
+
+/// The size and INTERNALDATE of each of `uids`, by UID; a mail gone since the search is absent.
+pub async fn mail_facts(
+    session: &mut ImapSession,
+    uids: &[u32],
+) -> Result<HashMap<u32, MailFacts>, MailError> {
+    let mut facts = HashMap::with_capacity(uids.len());
+    for chunk in uids.chunks(FACTS_PER_FETCH) {
+        let set = chunk
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let fetches: Vec<Fetch> = timeout(COMMAND_TIMEOUT, async {
+            session
+                .uid_fetch(set, "(UID RFC822.SIZE INTERNALDATE)")
+                .await?
+                .try_collect::<Vec<Fetch>>()
+                .await
+        })
+        .await
+        .map_err(|_| MailError::Unreachable("UID FETCH timed out".to_string()))?
+        .map_err(imap_failure)?;
+        for fetch in fetches {
+            if let Some(uid) = fetch.uid {
+                facts.insert(
+                    uid,
+                    MailFacts {
+                        size: fetch.size,
+                        internal_secs: fetch.internal_date().map(|date| date.timestamp()),
+                    },
+                );
+            }
+        }
+    }
+    Ok(facts)
 }
 
 /// A mail's raw bytes, or only its header, read without marking it (`BODY.PEEK`); None when it

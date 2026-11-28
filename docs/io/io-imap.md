@@ -26,7 +26,10 @@ applied.
 
 ```json
 {
-  "io": {"address": "laura@acme.example", "dst_node": "AI.laura@worker1", "person_ilk": "ilk:…"},
+  "io": {
+    "address": "laura@acme.example", "dst_node": "AI.laura@worker1", "person_ilk": "ilk:…",
+    "take_since": "2026-11-28T14:02:11Z"
+  },
   "imap": {
     "host": "mail.acme.example", "port": 993, "security": "tls", "username": "laura@acme.example",
     "auth": {"type": "vault_ref", "resource_type": "imap", "key": "imap-laura"}
@@ -49,11 +52,13 @@ applied.
 | `tls_fingerprint` | no | 64 lowercase hex: the SHA-256 of the server leaf certificate's DER (§5). |
 | `poll_seconds` | no | 10 to 3600, default 60: the poll where the server has no IDLE. |
 | `loop_bound` | no | `answers` 1 to 100 (5), `minutes` 1 to 1440 (10) (§3). |
+| `io.take_since` | no | An RFC 3339 instant in UTC (`2026-11-28T14:02:11Z`; `+00:00` and a fraction of a second taken too, any other offset refused): the node takes only the mails that arrived at or after it (§3). Written back in that canonical form, the instant the node uses. SY.deploy writes it when it creates the connection (release 4D). Without it, the mails of the last 7 days. |
 | `io.dst_node`, `io.person_ilk` | no | The IO family's: where messages go, and the person the node carries ([io-common](io-common.md) §3.4). |
 
 The password is read from SY.vault at start, on `VAULT_SECRET_CHANGED` for `imap`, and every 60 s;
 a vault key of another type, or a value with no `password`, is no password. A `CONFIG_SET` applies
-at once: the reading session opens again with the new config.
+at once: the reading session opens again with the new config. At start and at each `CONFIG_SET`,
+the log says which mails the node takes: since `io.take_since`, or the last 7 days.
 
 ## 3. Reading
 
@@ -63,8 +68,15 @@ at once: the reading session opens again with the new config.
 - **Nothing until the person is confirmed:** io-common's `require_person` (§3.5 there). The session
   stays open meanwhile (IDLE or `NOOP`), and the person's confirmation wakes it.
 - **Which mails:** where `PERMANENTFLAGS` takes keywords, the ones without `$FluxbeeDone`
-  (`UID SEARCH UNKEYWORD $FluxbeeDone`); elsewhere the unseen ones. Either way only the last 7 days'
-  (`SINCE`): a mailbox's history from before the node is never the ED's to answer.
+  (`UID SEARCH UNKEYWORD $FluxbeeDone`); elsewhere the unseen ones. A mailbox's history from before
+  the ED is never the ED's to answer:
+  - **With `io.take_since`,** only the mails that arrived (their INTERNALDATE, the server's arrival
+    time) at or after it. The search asks `SINCE` the day before the instant's UTC date, since a
+    server compares the dates of its own time zone; the size and INTERNALDATE of each mail found
+    are fetched before its body, and the exact cut is the INTERNALDATE's, to the second. A mail
+    before it is left unmarked, and not looked at again in that session. A mail whose server names
+    no INTERNALDATE is taken, with a WARN.
+  - **Without it,** the mails of the last 7 days (`SINCE`).
 - **Read without marking:** `BODY.PEEK[]`; a mail above 64 MiB by its header only, its body named
   as not read.
 - **Marked once the router took its message:** `+FLAGS.SILENT ($FluxbeeDone)`, or `\Seen` where
@@ -164,7 +176,8 @@ One verification path for IMAP and SMTP, rustls on `ring` only:
 ## 7. Limits
 
 - The inbox only, one mailbox per node, one email per ED (stage 4 §2.4).
-- A mail older than 7 days is never taken, even one that came while the node was down longer.
+- A mail that arrived before `io.take_since` is never taken; without it, a mail older than 7 days,
+  even one that came while the node was down longer.
 - Sending attachments is left for later; so is a provider's own thread id (Gmail's, release 4E).
 - Without encoding_rs's tables, a mail in a multi-byte Asian charset (Shift_JIS, GB2312, Big5,
   EUC-KR) is read as best effort.
