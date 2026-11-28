@@ -1,0 +1,35 @@
+[package]
+name = "io-mail"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# The mail family (docs/io/io-node-scheme-v1.md §3, §4): what every mail node shares, whatever
+# carries the mail. No transport and no provider's API: io.imap carries it over IMAP and SMTP.
+[dependencies]
+fluxbee-sdk.workspace = true
+io-common = { path = "../common" }
+# A received mail, RFC 5322 and MIME. 0.11 is the last line that builds with Rust 1.92 (1.0 asks
+# for 1.98); without `full_encoding`, so the WHATWG tables of encoding_rs stay out.
+mail-parser = { version = "=0.11.2", default-features = false }
+# A reply. 0.4 is the line mail-parser 0.11 tests against; without `gethostname`, since a reply
+# always names its own Message-ID on the ED's domain.
+mail-builder = { version = "=0.4.4", default-features = false }
+# An attachment sent as application/octet-stream, typed by its name: the version fluxbee-sdk
+# already builds.
+mime_guess = "2"
+# The ED's markdown as a reply's HTML, and flattened as its text.
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+serde.workspace = true
+serde_json.workspace = true
+# A mail with no Message-ID gets one from its bytes, so reading it again names it the same.
+sha2.workspace = true
+thiserror.workspace = true
+# A reply's Message-ID.
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

@@ -10,6 +10,7 @@ members = [
   "io-slack",
   "io-wapp",
   "io-web",
+  "mail",
 ]
 
 [workspace.package]
