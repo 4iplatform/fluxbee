@@ -1,7 +1,8 @@
 //! The text the agent reads of a mail: its subject and people as lines of their own, since the
 //! model reads the message's text and not its context, then what the sender wrote now (the quoted
 //! history and the signature cut, [`crate::quote`]), then the attachments that were skipped, each
-//! named on a line ([`crate::attachments`]).
+//! named on a line ([`crate::attachments`]). A reply's recipient refused at the send reads as a
+//! note of its own ([`refusal_content`]).
 //!
 //! ```text
 //! Subject: March delivery
@@ -55,6 +56,16 @@ pub fn agent_content(mail: &ParsedMail, skipped: &[SkippedAttachment]) -> String
         return "[an empty mail]".to_string();
     }
     blocks.join("\n\n")
+}
+
+/// The agent's text of a refusal's bounce ([`crate::context::refusal_notice`]): the reply's
+/// recipient that the mailbox's own server refused at the send, and the server's reply, as a
+/// bracketed note as the others are.
+pub fn refusal_content(recipient: &str, reply: &str) -> String {
+    format!(
+        "[the reply was not delivered to {recipient}: the mail server refused that recipient \
+         ({reply})]"
+    )
 }
 
 fn people(addresses: &[MailAddress]) -> String {
@@ -116,6 +127,15 @@ mod tests {
                  (application/vnd.openxmlformats-officedocument.wordprocessingml.document)]"
             ),
             "{content}"
+        );
+    }
+
+    #[test]
+    fn a_refused_recipient_reads_as_a_note_naming_it_and_the_servers_reply() {
+        assert_eq!(
+            refusal_content("nobody@far.example", "550 5.1.1 unknown user"),
+            "[the reply was not delivered to nobody@far.example: the mail server refused that \
+             recipient (550 5.1.1 unknown user)]"
         );
     }
 }

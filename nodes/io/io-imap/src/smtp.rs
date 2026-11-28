@@ -238,7 +238,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SmtpConn<S> {
     }
 
     /// `MAIL FROM`, a `RCPT TO` per recipient, `DATA`: the recipients the server refused named,
-    /// the mail refused when it refuses them all.
+    /// the mail refused when it refuses them all (`MailError::RecipientsRefused`, each named).
     pub async fn deliver(
         &mut self,
         from: &str,
@@ -261,15 +261,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SmtpConn<S> {
         }
         if accepted == 0 {
             let _ = self.command("RSET").await;
-            let refused = delivered
-                .refused
-                .iter()
-                .map(|(recipient, reply)| format!("{recipient} ({reply})"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(MailError::Rejected(format!(
-                "every recipient was refused: {refused}"
-            )));
+            return Err(MailError::RecipientsRefused(delivered.refused));
         }
         let reply = self.command("DATA").await?;
         if reply.code != 354 {
@@ -497,6 +489,63 @@ mod tests {
             ]
         );
         assert_eq!(data, b"Subject: x\r\n\r\nline one\r\n..hidden dot\r\n.\r\n");
+    }
+
+    #[tokio::test]
+    async fn every_recipient_refused_names_each_with_its_reply_and_sends_no_data() {
+        fn refusing_recipients(line: &str) -> String {
+            match line {
+                l if l.starts_with("MAIL FROM") => "250 2.1.0 Ok".to_string(),
+                "RCPT TO:<nobody@far.example>" => "550 5.1.1 unknown user".to_string(),
+                l if l.starts_with("RCPT TO") => "554 5.7.1 Relay access denied".to_string(),
+                "RSET" => "250 2.0.0 Ok".to_string(),
+                "QUIT" => "221 2.0.0 Bye".to_string(),
+                _ => "502 5.5.2 Error: command not recognized".to_string(),
+            }
+        }
+        let (client, other_end) = duplex(64 * 1024);
+        let script = server(other_end, "220 mail.lab.test ESMTP", refusing_recipients);
+        let mut conn = SmtpConn::new(client);
+        conn.greeting().await.unwrap();
+        let error = conn
+            .deliver(
+                "laura@lab.test",
+                &[
+                    "nobody@far.example".to_string(),
+                    "juan@outside.example".to_string(),
+                ],
+                b"Subject: x\r\n\r\nbody\r\n",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            MailError::RecipientsRefused(vec![
+                (
+                    "nobody@far.example".to_string(),
+                    "550 5.1.1 unknown user".to_string()
+                ),
+                (
+                    "juan@outside.example".to_string(),
+                    "554 5.7.1 Relay access denied".to_string()
+                ),
+            ])
+        );
+        // A refusal, not a connection that fails: not tried again, and the status stays.
+        assert!(!error.is_transient() && !error.is_connection_failure());
+        conn.quit().await;
+        let (got, data) = script.await.unwrap();
+        assert_eq!(
+            got,
+            [
+                "MAIL FROM:<laura@lab.test>",
+                "RCPT TO:<nobody@far.example>",
+                "RCPT TO:<juan@outside.example>",
+                "RSET",
+                "QUIT"
+            ]
+        );
+        assert!(data.is_empty());
     }
 
     #[tokio::test]

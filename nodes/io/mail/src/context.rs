@@ -40,7 +40,8 @@ pub enum NoticeKind {
     Copy,
     /// A mail no person wrote ([`crate::machine`]).
     Machine,
-    /// A delivery report.
+    /// A delivery report, or a recipient the mailbox's own server refused at the send
+    /// ([`refusal_notice`]).
     Bounce,
     /// One past the loop bound ([`crate::loop_bound`]).
     LoopBound,
@@ -52,6 +53,25 @@ pub struct Notice {
     pub kind: NoticeKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Value>,
+}
+
+/// Where a recipient was refused, as a refusal's bounce names it (`detail.at`): at the send, by
+/// the mailbox's own server (SMTP's `RCPT TO`).
+pub const REFUSED_AT_SEND: &str = "send";
+
+/// The notice a reply's recipient that the mailbox's own server refused at the send reaches the
+/// ED as (FINDINGS A-380): a bounce, as a delivery report is, whose detail names the recipient, the
+/// server's reply and where it was refused (`at: "send"`). A delivery report's bounce names its
+/// failed recipients instead ([`notice_for`]).
+pub fn refusal_notice(recipient: &str, reply: &str) -> Notice {
+    Notice {
+        kind: NoticeKind::Bounce,
+        detail: Some(json!({
+            "recipient": recipient,
+            "reply": reply,
+            "at": REFUSED_AT_SEND,
+        })),
+    }
 }
 
 /// The bound a mail's sender is past ([`crate::loop_bound`]): its address, and the numbers.
@@ -472,6 +492,22 @@ mod tests {
         assert_eq!(
             notice_for(&person, Place::BccOrList, Some(&hit)).map(|notice| notice.kind),
             Some(NoticeKind::Copy)
+        );
+    }
+
+    #[test]
+    fn a_recipient_refused_at_the_send_is_a_bounce_naming_it_and_the_servers_reply() {
+        let notice = refusal_notice("nobody@far.example", "550 5.1.1 unknown user");
+        assert_eq!(
+            serde_json::to_value(&notice).unwrap(),
+            json!({
+                "kind": "bounce",
+                "detail": {
+                    "recipient": "nobody@far.example",
+                    "reply": "550 5.1.1 unknown user",
+                    "at": "send"
+                }
+            })
         );
     }
 

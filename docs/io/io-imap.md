@@ -92,7 +92,8 @@ the log says which mails the node takes: since `io.take_since`, or the last 7 da
   only what identity's shared memory holds for each address (an ED's address, a Cloud login, a
   person of the tenant); nobody is provisioned for them.
 - **Notices,** kept and never answered (the AI runtime's, [io-common](io-common.md) `notice`), the
-  first that holds: a delivery report (`bounce`, naming the failed recipients); a machine's mail
+  first that holds: a delivery report (`bounce`, naming the failed recipients; a recipient the
+  server refuses at the send is a `bounce` of the node's own, §4); a machine's mail
   (`machine`: `Auto-Submitted` other than `no`, `Precedence` bulk, junk, list or auto_reply,
   `List-Id`, `List-Unsubscribe`, an empty `Return-Path`, a report that is not a delivery status);
   the ED only copied (`copy`: in `Cc`, in neither `To` nor `Cc`, or the mail from its own
@@ -129,6 +130,20 @@ the log says which mails the node takes: since `io.take_since`, or the last 7 da
   (§5): TLS from the first byte (465) or `STARTTLS` (587), `EHLO` with the host's name,
   `AUTH PLAIN` or `AUTH LOGIN`, `MAIL FROM` the ED's address, a `RCPT TO` per recipient, `DATA`. A
   failure that may pass is tried again, three times in all; a refusal is not.
+- **A recipient the server refuses** at `RCPT TO` does not get the reply, and the others do; when
+  it refuses them all, the mail is not sent. A WARN names each, and the conscious is told of each
+  as of a delivery report: one message to `io.dst_node` per refused recipient, in the reply's
+  thread, with `meta.context.io.notice = {"kind": "bounce", "detail": {"recipient", "reply",
+  "at": "send"}}` (the address, and the server's reply), so it is kept and not answered.
+  - **Built as a received mail's message is** (§3), through io-common's inbound processor: its
+    context is the reply's own (the ED as the sender, the reply's Message-ID, date, subject and
+    people), with no `reply_target`.
+  - **Its text** is a note, `[the reply was not delivered to <address>: the mail server refused
+    that recipient (<reply>)]`.
+  - **Written by the node:** its own ILK is the message's `src_ilk`, so nobody is looked up or
+    provisioned. The ED is `dst_ilk`, as for every message.
+  - **Its dedup key is its own** (the reply's Message-ID and the address), so a refusal is told
+    once.
 - **The copy in Sent:** in the mailbox with the `\Sent` special use, else one named `Sent`, else
   `Sent` (made when the server answers `TRYCREATE`), marked `\Seen`.
 - **The loop bound** counts an answer to each recipient the server took.

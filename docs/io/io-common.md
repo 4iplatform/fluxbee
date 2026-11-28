@@ -492,8 +492,8 @@ An IO may mark a `user` message as one its agent is to keep and not answer
 
 - **The shape:** `meta.context.io.notice = {"kind": "<kind>", "detail": <any JSON>?}`, `kind` a
   non-empty string: `copy` (the ED was only copied: `Cc`, `Bcc`, a list), `machine` (an automatic
-  mail), `bounce` (a delivery report) or `loop_bound` (one past the loop bound). Any other kind
-  counts too.
+  mail), `bounce` (a delivery report, or a recipient the ED's own server refused at the send) or
+  `loop_bound` (one past the loop bound). Any other kind counts too.
 - **What the agent does:** the AI SDK's runtime takes it to no handler: no model, no reply, no
   `ai_runtime_busy`, and an INFO line names its kind and its thread. The router copied it to
   cognition as it delivered it, as every turn with a thread, so the agent finds it in the thread's

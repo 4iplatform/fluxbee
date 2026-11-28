@@ -4,8 +4,9 @@
 //! node per credential. It reads the inbox over IMAP (IDLE, or a poll), takes nothing until
 //! identity confirms the person it carries, hands each mail to the ED's conscious as a text/v1
 //! message (io-mail's shape), marks it once the router took it, and sends the conscious's replies
-//! over SMTP with a copy in Sent. It keeps no state of its own: its marks live in the mailbox, its
-//! threads in the headers, and what a reply needs travels in the message.
+//! over SMTP with a copy in Sent, telling the conscious of each recipient the server refused. It
+//! keeps no state of its own: its marks live in the mailbox, its threads in the headers, and what
+//! a reply needs travels in the message.
 
 mod config;
 mod control;
@@ -48,7 +49,7 @@ use io_common::text_v1_blob::{
     resolve_text_v1_text_only_for_outbound, IoBlobRuntimeConfig, IoTextBlobConfig,
 };
 use io_mail::loop_bound::LoopBound;
-use io_mail::reply::ReplyQuote;
+use io_mail::reply::{BuiltReply, ReplyQuote};
 use io_mail::{parse_mail, MAIL_CHANNEL};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -58,7 +59,7 @@ use control::{handle_control_plane, is_node_status_request, node_status_reply};
 use failure::MailError;
 use inbound::{finish_message, map_mail, People, Unmappable};
 use mailbox::{ImapSession, Inbox, Login, Woken, IDLE_RENEWAL, TAKE_WINDOW_DAYS};
-use outbound::{compose, plan_reply, record_answers, ReplyPlan};
+use outbound::{compose, finish_refusal, plan_reply, record_answers, refusal_notices, ReplyPlan};
 use smtp::Submission;
 use status::{node_status_payload, OwnAddressState, OwnAddressStatus, StatusView};
 use when::takes;
@@ -248,6 +249,8 @@ struct Node {
     /// Wakes the reading session: a new config or password, the person confirmed.
     reader_wake: Notify,
     vault_wake: Notify,
+    /// The ILK this node runs as: the writer of the notices it writes itself.
+    self_ilk_id: Option<String>,
     self_tenant_id: Option<String>,
     ehlo_name: String,
     /// The last registration of the mailbox's address: when it was tried.
@@ -837,7 +840,7 @@ impl Node {
 
         let submission = self.submission(&settings, &password);
         let mut attempt = 0;
-        let delivered = loop {
+        let sent = loop {
             attempt += 1;
             match smtp::send(
                 &submission,
@@ -850,7 +853,7 @@ impl Node {
                 Ok(delivered) => {
                     self.status
                         .set_smtp(Some(ConnectionStatus::new(ConnectionState::Connected)));
-                    break Some(delivered);
+                    break Ok(delivered);
                 }
                 Err(error) => {
                     if error.is_connection_failure() {
@@ -862,19 +865,28 @@ impl Node {
                         continue;
                     }
                     tracing::error!(%trace_id, attempt, error = ?error, "a reply was not sent");
-                    break None;
+                    break Err(error);
                 }
             }
         };
-        let Some(delivered) = delivered else {
+        // The recipients the server refused at `RCPT TO`: some of them, when the others got the
+        // reply, or every one, when nobody did. Each is told to the conscious.
+        let refused: &[(String, String)] = match &sent {
+            Ok(delivered) => &delivered.refused,
+            Err(MailError::RecipientsRefused(refused)) => refused,
+            Err(_) => &[],
+        };
+        for (recipient, reply) in refused {
+            tracing::warn!(%trace_id, %recipient, %reply, "the SMTP server refused a recipient of a reply");
+        }
+        self.tell_refusals(&settings, &built, refused, &trace_id)
+            .await;
+        let Ok(delivered) = sent else {
             if let Some(session) = session {
                 mailbox::logout(session).await;
             }
             return;
         };
-        for (recipient, reply) in &delivered.refused {
-            tracing::warn!(%trace_id, %recipient, %reply, "the SMTP server refused a recipient of a reply");
-        }
         let accepted: Vec<String> = built
             .recipients
             .iter()
@@ -914,6 +926,86 @@ impl Node {
             mailbox::logout(session).await;
         }
         tracing::info!(%trace_id, message_id = %built.message_id, recipients = accepted.len(), quoted = quote.is_some(), "a reply was sent");
+    }
+
+    /// The conscious told of each recipient of `built` the server refused at the send (FINDINGS
+    /// A-380), as it is of a delivery report: a `bounce` notice for each, in the reply's thread,
+    /// through the inbound processor as a received mail's message goes, written by the node
+    /// itself. A refusal told before is not told again.
+    async fn tell_refusals(
+        &self,
+        settings: &MailSettings,
+        built: &BuiltReply,
+        refused: &[(String, String)],
+        trace_id: &str,
+    ) {
+        if refused.is_empty() {
+            return;
+        }
+        let Some(io_ilk) = self
+            .self_ilk_id
+            .as_deref()
+            .filter(|ilk| !ilk.trim().is_empty())
+        else {
+            tracing::warn!(%trace_id, refused = refused.len(), "the node runs with no ILK of its own: the ED is not told of the recipients the server refused");
+            return;
+        };
+        let people = self.people();
+        let notices = match refusal_notices(
+            built,
+            refused,
+            &settings.address,
+            io_ilk,
+            &people,
+            &self.blob,
+            &self.blob_bounds,
+        ) {
+            Ok(notices) => notices,
+            Err(error) => {
+                tracing::error!(%trace_id, %error, "the notices of the refused recipients could not be built; the ED is not told of them");
+                return;
+            }
+        };
+        for ((recipient, _), notice) in refused.iter().zip(notices) {
+            let thread_id = notice.thread_id.clone();
+            let outcome = {
+                let mut processor = self.inbound.lock().await;
+                let outcome = processor
+                    .process_inbound_with_context(
+                        self.identity.as_ref(),
+                        // The node writes it: nobody to look up or provision.
+                        None,
+                        notice.identity_input,
+                        settings.dst_node.clone(),
+                        &notice.dedup_key,
+                        notice.meta_context,
+                        notice.payload,
+                    )
+                    .await;
+                self.status.set_person(processor.person_ilk_status());
+                outcome
+            };
+            match outcome {
+                InboundOutcome::SendNow(mut message) => {
+                    finish_refusal(&mut message, &settings.address, &people);
+                    let notice_trace_id = message.routing.trace_id.clone();
+                    match self.dispatcher.sender_snapshot().send(message).await {
+                        Ok(()) => {
+                            tracing::info!(%trace_id, %notice_trace_id, %recipient, %thread_id, "the conscious was told of a recipient the server refused");
+                        }
+                        Err(error) => {
+                            tracing::error!(%trace_id, %recipient, error = ?error, "the router did not take the notice of a refused recipient; the ED is not told of it");
+                        }
+                    }
+                }
+                InboundOutcome::DroppedDuplicate => {
+                    tracing::debug!(%trace_id, %recipient, "a refused recipient told before");
+                }
+                InboundOutcome::PersonUnconfirmed { reason } => {
+                    tracing::warn!(%trace_id, %recipient, %reason, "the person is not confirmed: the ED is not told of a recipient the server refused");
+                }
+            }
+        }
     }
 }
 
@@ -1177,6 +1269,7 @@ async fn main() -> Result<()> {
         blob_bounds: blob_runtime.text_v1.clone(),
         reader_wake: Notify::new(),
         vault_wake: Notify::new(),
+        self_ilk_id,
         self_tenant_id,
         ehlo_name: ehlo_name(),
         own_address_tried: std::sync::Mutex::new(None),

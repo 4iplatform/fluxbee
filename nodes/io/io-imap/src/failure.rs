@@ -19,6 +19,9 @@ pub enum MailError {
     Protocol(String),
     /// It works, and refused this mail for good (SMTP's 5xx after the login).
     Rejected(String),
+    /// It works, and refused every recipient of this mail at `RCPT TO`: each address with the
+    /// server's reply, so each can be told (FINDINGS A-380).
+    RecipientsRefused(Vec<(String, String)>),
 }
 
 impl MailError {
@@ -51,6 +54,17 @@ impl MailError {
                 detail: Some(format!("{server}: the server refused a mail: {detail}")),
                 ..ConnectionStatus::new(ConnectionState::Connected)
             },
+            Self::RecipientsRefused(refused) => ConnectionStatus {
+                detail: Some(format!(
+                    "{server}: the server refused a mail: every recipient was refused: {}",
+                    refused
+                        .iter()
+                        .map(|(recipient, reply)| format!("{recipient} ({reply})"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                ..ConnectionStatus::new(ConnectionState::Connected)
+            },
         }
     }
 
@@ -61,7 +75,7 @@ impl MailError {
 
     /// Whether it says the connection itself fails, rather than one mail.
     pub fn is_connection_failure(&self) -> bool {
-        !matches!(self, Self::Rejected(_))
+        !matches!(self, Self::Rejected(_) | Self::RecipientsRefused(_))
     }
 }
 

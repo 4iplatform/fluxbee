@@ -78,7 +78,8 @@ impl People<'_> {
     }
 }
 
-/// A mail ready for the inbound processor.
+/// A mail ready for the inbound processor, or the notice of a reply's refused recipient
+/// (`crate::outbound::refusal_notices`).
 #[derive(Debug, Clone)]
 pub struct InboundMail {
     pub identity_input: ResolveOrCreateInput,
@@ -168,12 +169,21 @@ pub fn map_mail(
 /// The message the processor built, finished: its `meta.ich` is the mailbox's channel
 /// (`email://<address>`), and its context says whether the sender identity names is an ED.
 pub fn finish_message(message: &mut Message, mailbox: &str, people: &People<'_>) {
+    let sender = message.meta.src_ilk.clone();
+    finish_mail_message(message, mailbox, people, sender.as_deref());
+}
+
+/// `finish_message` with the ILK of the mail's sender given: a received mail's is the message's
+/// `src_ilk`, and a refusal's, whose mail is the ED's own reply, its `dst_ilk`
+/// (`crate::outbound::finish_refusal`).
+pub(crate) fn finish_mail_message(
+    message: &mut Message,
+    mailbox: &str,
+    people: &People<'_>,
+    sender_ilk: Option<&str>,
+) {
     message.meta.ich = Some(format!("{MAIL_CHANNEL}://{}", mailbox.to_ascii_lowercase()));
-    let is_ed = message
-        .meta
-        .src_ilk
-        .as_deref()
-        .is_some_and(|ilk| people.is_ed(ilk));
+    let is_ed = sender_ilk.is_some_and(|ilk| people.is_ed(ilk));
     if let Some(sender) = message
         .meta
         .context
@@ -332,7 +342,7 @@ pub(crate) mod tests {
             .as_nanos()
     }
 
-    fn processor() -> InboundProcessor {
+    pub(crate) fn processor() -> InboundProcessor {
         InboundProcessor::new(
             "uuid-io",
             InboundConfig {
