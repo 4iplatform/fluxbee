@@ -989,4 +989,11 @@ Options (b), a label over several agents, and (c), one node that does everything
   operator, though they do not like it): one node, IMAP to read and SMTP to send, since one address
   is one connection. plain-ed is born with an email, and WhatsApp becomes one more connection in the
   ED's branch.
+- **The operator, on Cloud's users:** when people sign up, Cloud always creates their ILKs; that
+  is how they become users. Everything Fluxbee Cloud has is created in Fluxbee (identity, for
+  identity); Cloud keeps the external identity credential and the login, linked one to one with
+  the ILK. In the code the link is the ILK's `cloud` channel, whose address is the email
+  (`register_human` provisions it, io.cloud). So the employee is never missing: the lookup's second
+  step only has to search the `cloud` channels by the email. And since an address exists once, an
+  ED's email can be no Cloud user's login, nor the other way round.
 - **Waiting:** the operator's call on the proposal.
