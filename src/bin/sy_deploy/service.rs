@@ -3,6 +3,12 @@
 //! is recorded and journaled first, answered *accepted*, and run in the background by the runner
 //! (`runner.rs`), one deployment at a time, with a lock per grouping. Its catalog is what Archi
 //! published (`cd_publish`, `cd_unpublish`): each package's copy, and whether it is offered.
+//!
+//! An ED's birth (stage 4 §2.3) is an executive's order with its `connections`, exactly one of
+//! the family email: one grouping, a deployment for the executive (founding, created first) and
+//! one for each connection, recorded together and run as one; a connection added later goes into
+//! an ED's grouping as a capability of one ED does (§2.4). Each connection's address is checked
+//! before anything: in identity's shared memory and in SY.deploy's own deployments.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,17 +21,18 @@ use tokio::sync::mpsc;
 use json_router::agent_assets::sha256_hex;
 
 use json_router::solution_package::{
-    agent_providers, catalog_blanks, catalog_parts, check_blanks, compare_versions,
-    key_requirements, parse_package, parse_package_value, versions_kept, whatsapp_numbers,
-    without_nulls, Offer, PackageKind, ParsedPackage, Reading, GROUPING_ED, GROUPING_TENANT,
-    PACKAGE_MAX_BYTES, WORK_ROLE_CONSCIOUS,
+    agent_providers, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
+    compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
+    versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind, ParsedPackage, Reading,
+    FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
 use crate::ids;
 use crate::steps::MOTHERBEE;
 use crate::store::{
-    DeploymentRecord, DeploymentState, GroupingRef, RecordNode, Removal, SourceRef, Store,
+    DeploymentRecord, DeploymentState, Failure, GroupingRef, RecordConnection, RecordNode, Removal,
+    SourceRef, Store,
 };
 use crate::tree::assemble_tree;
 use crate::world::{
@@ -51,6 +58,19 @@ pub const CATALOG_NOT_READY: &str = "CATALOG_NOT_READY";
 pub const PACKAGE_INVALID: &str = "PACKAGE_INVALID";
 pub const PACKAGE_CHANGED: &str = "PACKAGE_CHANGED";
 pub const PACKAGE_TOO_LARGE: &str = "PACKAGE_TOO_LARGE";
+/// A connection's codes (docs/digital-executive-v1-stage-4.md §2.3, §2.4): an address another
+/// holds, in identity or in SY.deploy's deployments; a birth with no email connection; a second
+/// email connection of one ED; an email connection of an ED that carries another email than the
+/// ED's. `CONNECTION_FAILED` is a deployment's failure (its IO did not connect), and the answer to
+/// its order sent again.
+pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
+pub const EMAIL_CONNECTION_REQUIRED: &str = "EMAIL_CONNECTION_REQUIRED";
+pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
+pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
+pub use crate::store::CONNECTION_FAILED;
+
+/// The most connections an ED's birth carries.
+const MAX_BIRTH_CONNECTIONS: usize = 4;
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
 pub const COMMANDS: &[&str] = &["cd_deploy", "cd_remove", "cd_publish", "cd_unpublish"];
@@ -109,6 +129,11 @@ pub struct Timings {
     pub status_call: Duration,
     /// One key read's wait in an order's checks.
     pub check_call: Duration,
+    /// How long a connection's check waits for its IO's status to say its connection's state
+    /// (stage 4 §2.3: 90 s); past it, the connection is `unreachable`.
+    pub connection_wait: Duration,
+    /// How often the check reads the IO's status.
+    pub connection_poll: Duration,
 }
 
 impl Timings {
@@ -122,6 +147,8 @@ impl Timings {
             status_budget: Duration::from_secs(5),
             status_call: Duration::from_secs(3),
             check_call: Duration::from_secs(3),
+            connection_wait: Duration::from_secs(90),
+            connection_poll: Duration::from_secs(2),
         }
     }
 }
@@ -189,10 +216,101 @@ impl CatalogEntry {
     }
 }
 
-/// A grouping a deployment goes into that is there already, and its hive.
+/// A grouping a deployment goes into that is there already, and its hive; an ED's with the email
+/// that identifies it, when it was born with one.
 struct Existing {
     grouping: GroupingRef,
     hive: String,
+    email: Option<String>,
+}
+
+/// A connection an executive's birth carries (stage 4 §2.3): its source and its blanks.
+#[derive(Debug, Clone)]
+struct ConnectionAsk {
+    source_id: String,
+    source_version: Option<String>,
+    blanks: Value,
+}
+
+impl ConnectionAsk {
+    /// What the order's hash covers of it.
+    fn content(&self) -> Value {
+        json!({
+            "source": {"id": self.source_id, "version": self.source_version},
+            "blanks": self.blanks,
+        })
+    }
+}
+
+/// One package of an order, with its blanks: the order's own, or one of a birth's connections,
+/// named so in a refusal (`connections[0] (email-imap)`).
+struct Part {
+    parsed: ParsedPackage,
+    blanks: Value,
+    name: Option<String>,
+}
+
+impl Part {
+    /// A refusal's message, with the part it is about.
+    fn about(&self, message: impl std::fmt::Display) -> String {
+        match &self.name {
+            Some(name) => format!("{name}: {message}"),
+            None => message.to_string(),
+        }
+    }
+}
+
+/// The connections of an order (stage 4 §2.3): absent, or a list of `{source: {id, version?},
+/// blanks}`, nothing else, a null read as absent at every depth.
+fn parse_connections(fields: &Map<String, Value>) -> Result<Option<Vec<ConnectionAsk>>, Value> {
+    let form = "connections is a list of {source: {id, version?}, blanks}";
+    let items = match fields.get("connections") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(error_answer(INVALID_REQUEST, form)),
+    };
+    if items.len() > MAX_BIRTH_CONNECTIONS {
+        return Err(error_answer(
+            INVALID_REQUEST,
+            format!("an ED's birth carries at most {MAX_BIRTH_CONNECTIONS} connections"),
+        ));
+    }
+    let mut asks = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let what = format!("connections[{index}]");
+        let item = item
+            .as_object()
+            .ok_or_else(|| error_answer(INVALID_REQUEST, form))?;
+        only_fields(item, &["source", "blanks"], &what)?;
+        let source = item
+            .get("source")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                error_answer(
+                    INVALID_REQUEST,
+                    format!("{what}.source is required: {{\"id\", \"version\"}}"),
+                )
+            })?;
+        only_fields(source, &["id", "version"], &format!("{what}.source"))?;
+        let source_id = text_field(source, "id")?.ok_or_else(|| {
+            error_answer(INVALID_REQUEST, format!("{what}.source.id is required"))
+        })?;
+        let blanks = match item.get("blanks") {
+            Some(Value::Object(blanks)) => without_nulls(&Value::Object(blanks.clone())),
+            _ => {
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    format!("{what}.blanks is required, an object"),
+                ))
+            }
+        };
+        asks.push(ConnectionAsk {
+            source_id,
+            source_version: text_field(source, "version")?,
+            blanks,
+        });
+    }
+    Ok(Some(asks))
 }
 
 #[derive(Debug, Default)]
@@ -305,6 +423,17 @@ fn summary_view(record: &DeploymentRecord) -> Value {
     });
     if let Some(failure) = &record.failure {
         view["failure"] = json!(failure);
+    }
+    // A connection's channel and the birth it came with; a birth's founding deployment's
+    // connections.
+    if let Some(connection) = &record.connection {
+        view["connection"] = json!(connection);
+    }
+    if let Some(birth) = &record.birth {
+        view["birth"] = json!(birth);
+    }
+    if !record.connections.is_empty() {
+        view["connections"] = json!(record.connections);
     }
     view
 }
@@ -553,12 +682,16 @@ impl Deployer {
         {
             let mut inner = lock(&self.inner);
             let mut removals: BTreeMap<String, Vec<DeploymentRecord>> = BTreeMap::new();
+            // An ED's birth is one run, its founding deployment's.
+            let mut runs = BTreeSet::new();
             for record in inner.records.values() {
                 match record.state {
-                    DeploymentState::Deploying => jobs.push((
-                        record.grouping_key().to_string(),
-                        Job::Deploy(record.deployment_id.clone()),
-                    )),
+                    DeploymentState::Deploying => {
+                        let lead = record.run_lead().to_string();
+                        if runs.insert(lead.clone()) {
+                            jobs.push((record.grouping_key().to_string(), Job::Deploy(lead)));
+                        }
+                    }
                     DeploymentState::Removing => removals
                         .entry(record.grouping_key().to_string())
                         .or_default()
@@ -697,6 +830,7 @@ impl Deployer {
                 "grouping",
                 "blanks",
                 "hive",
+                "connections",
             ],
             "cd_deploy",
         )?;
@@ -771,20 +905,32 @@ impl Deployer {
             }
         };
         let hive_ask = text_field(&fields, "hive")?;
-        // The order's content as read, so a field sent as null and one left out are the same.
-        let request_hash = sha256_hex(&json_router::solution_package::canonical_bytes(&json!({
+        let connections = parse_connections(&fields)?;
+        // The order's content as read, so a field sent as null and one left out are the same; a
+        // birth's connections with it (an order without them hashes as before stage 4).
+        let mut content = json!({
             "tenant_id": tenant_id,
             "source": {"id": source_id, "version": source_version},
             "grouping": {"kind": grouping_kind, "id": grouping_id},
             "blanks": blanks,
             "hive": hive_ask,
-        })));
+        });
+        if let Some(asks) = &connections {
+            content["connections"] =
+                json!(asks.iter().map(ConnectionAsk::content).collect::<Vec<_>>());
+        }
+        let request_hash = sha256_hex(&json_router::solution_package::canonical_bytes(&content));
 
-        // The request key: new in this tenant, or the same content as before.
+        // The request key: new in this tenant, or the same content as before. A birth's
+        // connections carry its key too; its founding deployment answers for it.
         let existing = lock(&self.inner)
             .records
             .values()
-            .find(|record| record.tenant_id == tenant_id && record.request_key == request_key)
+            .find(|record| {
+                record.tenant_id == tenant_id
+                    && record.request_key == request_key
+                    && record.birth.is_none()
+            })
             .cloned();
         if let Some(existing) = existing {
             if existing.request_hash != request_hash {
@@ -804,46 +950,13 @@ impl Deployer {
             ));
         }
         // The package: a published version, offered to the tenant.
-        let (parsed, offer) = {
-            let inner = lock(&self.inner);
-            let mut versions: Vec<&CatalogEntry> = inner
-                .catalog
-                .iter()
-                .filter(|((id, _), entry)| {
-                    *id == source_id
-                        && entry
-                            .offered()
-                            .is_some_and(|offer| offer.tenants.admits(&tenant_id))
-                })
-                .map(|(_, entry)| entry)
-                .collect();
-            versions.sort_by(|a, b| {
-                compare_versions(&b.parsed.package.version, &a.parsed.package.version)
-            });
-            match &source_version {
-                Some(version) => versions
-                    .into_iter()
-                    .find(|entry| entry.parsed.package.version == *version),
-                None => versions.into_iter().next(),
-            }
-            .and_then(|entry| {
-                entry
-                    .offered()
-                    .cloned()
-                    .map(|offer| (entry.parsed.clone(), offer))
-            })
-        }
-        .ok_or_else(|| {
-            error_answer(
-                SOURCE_NOT_FOUND,
-                "SY.deploy offers the tenant no such package, or no such version of it",
-            )
-        })?;
+        let (parsed, offer) =
+            self.offered_package(&tenant_id, &source_id, source_version.as_deref())?;
         let package = &parsed.package;
 
         // The grouping: of the kind the package deploys into. An executive makes a new ED's; a
-        // capability of one ED goes into that ED's; infrastructure and a capability of every ED
-        // into the tenant's, made by the first deployment that needs it.
+        // capability of one ED and a connection go into that ED's; infrastructure and a capability
+        // of every ED into the tenant's, made by the first deployment that needs it.
         let into = package.deploys_into();
         if grouping_kind != into {
             return Err(error_answer(
@@ -855,7 +968,19 @@ impl Deployer {
                 ),
             ));
         }
+        if package.kind != PackageKind::Executive && connections.is_some() {
+            return Err(error_answer(
+                INVALID_REQUEST,
+                "connections go with an executive's order alone, an ED's birth",
+            ));
+        }
+        let mut parts = vec![Part {
+            parsed: parsed.clone(),
+            blanks,
+            name: None,
+        }];
         let mut hive_of_grouping = None;
+        let mut ed_email = None;
         let grouping = if package.kind == PackageKind::Executive {
             if grouping_id.is_some() {
                 return Err(error_answer(
@@ -866,13 +991,17 @@ impl Deployer {
                     ),
                 ));
             }
+            parts.extend(self.birth_connections(&tenant_id, connections.unwrap_or_default())?);
             None
         } else {
             let existing = if into == GROUPING_ED {
                 let id = grouping_id.as_ref().ok_or_else(|| {
                     error_answer(
                         INVALID_REQUEST,
-                        "a capability of one ED names its ED: grouping.id, its ILK or its short id",
+                        format!(
+                            "a {} of one ED names its ED: grouping.id, its ILK or its short id",
+                            package.kind.as_str()
+                        ),
                     )
                 })?;
                 Some(self.ed_grouping(&tenant_id, id, &offer)?)
@@ -887,11 +1016,36 @@ impl Deployer {
                             "a grouping's deployments go to its hive",
                         ));
                     }
-                    if let Some(running) = lock(&self.inner).records.values().find(|record| {
-                        record.grouping_key() == existing.grouping.short_id
-                            && record.state != DeploymentState::Removed
-                            && record.source.id == package.id
-                    }) {
+                    let inner = lock(&self.inner);
+                    let held = |record: &&DeploymentRecord| {
+                        record.grouping_key() == existing.grouping.short_id && record.holds()
+                    };
+                    // An ED holds one email connection in this stage (stage 4 §2.4).
+                    if package
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| connection.family == FAMILY_EMAIL)
+                        && inner.records.values().filter(held).any(|record| {
+                            record
+                                .connection
+                                .as_ref()
+                                .is_some_and(|connection| connection.family == FAMILY_EMAIL)
+                        })
+                    {
+                        return Err(error_answer(
+                            ONE_EMAIL_PER_ED,
+                            "the ED holds an email connection: one in this stage",
+                        ));
+                    }
+                    if let Some(running) = inner
+                        .records
+                        .values()
+                        .filter(|record| {
+                            record.grouping_key() == existing.grouping.short_id
+                                && record.state != DeploymentState::Removed
+                        })
+                        .find(|record| record.source.id == package.id)
+                    {
                         return Err(error_answer(
                             INVALID_REQUEST,
                             format!(
@@ -900,127 +1054,415 @@ impl Deployer {
                             ),
                         ));
                     }
+                    drop(inner);
                     hive_of_grouping = Some(existing.hive);
+                    ed_email = existing.email;
                     Some(existing.grouping)
                 }
                 None => None,
             }
         };
 
-        // The blanks: exactly the package's, each by its type.
-        check_blanks(package, &blanks)
-            .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
-        for number in whatsapp_numbers(package, &blanks) {
-            let held = {
-                let inner = lock(&self.inner);
-                inner
-                    .records
-                    .values()
-                    .filter(|record| record.state != DeploymentState::Removed)
-                    .any(|record| record_numbers(record, &inner.catalog).contains(&number))
-            };
-            if held {
-                return Err(error_answer(
-                    NUMBER_TAKEN,
-                    "another deployment holds that WhatsApp number",
-                ));
+        // The blanks: exactly each package's, each by its type.
+        for part in &parts {
+            check_blanks(&part.parsed.package, &part.blanks)
+                .map_err(|err| error_answer(BLANK_INVALID, part.about(err)))?;
+        }
+        let mut numbers = BTreeSet::new();
+        for part in &parts {
+            for number in whatsapp_numbers(&part.parsed.package, &part.blanks) {
+                let held = {
+                    let inner = lock(&self.inner);
+                    inner
+                        .records
+                        .values()
+                        .filter(|record| record.holds())
+                        .any(|record| record_numbers(record, &inner.catalog).contains(&number))
+                };
+                if held || !numbers.insert(number) {
+                    return Err(error_answer(
+                        NUMBER_TAKEN,
+                        part.about("another deployment holds that WhatsApp number"),
+                    ));
+                }
             }
         }
 
         // The hive: a live worker with room under the router's 1024.
+        let node_count: usize = parts
+            .iter()
+            .map(|part| part.parsed.package.nodes.len())
+            .sum();
         let hive = match hive_of_grouping {
             Some(hive) => {
-                self.room_on(&hive, package.nodes.len())?;
+                self.room_on(&hive, node_count)?;
                 hive
             }
-            None => self.pick_hive(hive_ask.as_deref(), package.nodes.len())?,
+            None => self.pick_hive(hive_ask.as_deref(), node_count)?,
         };
         // The runtimes: each pinned to its current version (§3.2); a WF's is SY.wf-rules'.
-        let mut runtime_versions = BTreeMap::new();
-        for node in package.nodes.iter().filter(|node| !node.is_wf()) {
-            match self.world.runtime_current(&node.runtime) {
-                Ok(Some(version)) => {
-                    runtime_versions.insert(node.role.clone(), version);
-                }
-                Ok(None) => {
-                    return Err(error_answer(
-                        HIVE_UNAVAILABLE,
-                        format!("the runtime {} has no current version", node.runtime),
-                    ))
-                }
-                Err(err) => {
-                    return Err(error_answer(
-                        HIVE_UNAVAILABLE,
-                        format!("the runtimes manifest cannot be read: {err}"),
-                    ))
+        let mut runtime_versions: Vec<BTreeMap<String, String>> = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let mut versions = BTreeMap::new();
+            for node in part
+                .parsed
+                .package
+                .nodes
+                .iter()
+                .filter(|node| !node.is_wf())
+            {
+                match self.world.runtime_current(&node.runtime) {
+                    Ok(Some(version)) => {
+                        versions.insert(node.role.clone(), version);
+                    }
+                    Ok(None) => {
+                        return Err(error_answer(
+                            HIVE_UNAVAILABLE,
+                            format!("the runtime {} has no current version", node.runtime),
+                        ))
+                    }
+                    Err(err) => {
+                        return Err(error_answer(
+                            HIVE_UNAVAILABLE,
+                            format!("the runtimes manifest cannot be read: {err}"),
+                        ))
+                    }
                 }
             }
+            runtime_versions.push(versions);
         }
 
         // The keys: each agent's provider key, and each credential the blanks name.
-        self.check_keys(&tenant_id, &parsed, &blanks).await?;
+        self.check_keys(&tenant_id, &parts).await?;
+
+        // The addresses: each connection's, free in identity and in SY.deploy's deployments; an
+        // email connection of an ED born with its email carries that email.
+        let ed = grouping.as_ref().map(|grouping| grouping.id.clone());
+        let mut addresses = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let address = self.check_address(part, ed.as_deref(), ed_email.as_deref())?;
+            addresses.push(address);
+        }
 
         // The ids: minted, and held by no SHM entry and no record.
-        let (deployment_id, grouping, nodes) =
-            self.mint_ids(&parsed, &hive, grouping, &tenant_id, &runtime_versions)?;
+        let (deployment_ids, grouping, nodes) =
+            self.mint_ids(&parts, &runtime_versions, &hive, grouping, &tenant_id)?;
         let now = self.world.now_ms();
-        let mut record = DeploymentRecord {
-            deployment_id: deployment_id.clone(),
-            grouping,
-            tenant_id: tenant_id.clone(),
-            request_key,
-            request_hash,
-            source: SourceRef {
-                id: package.id.clone(),
-                version: package.version.clone(),
-                hash: parsed.hash.clone(),
-            },
-            founding: package.founds.is_some(),
-            blanks,
-            hive,
-            nodes,
-            assets: BTreeMap::new(),
-            vault: Vec::new(),
-            state: DeploymentState::Deploying,
-            failure: None,
-            removal: None,
-            requested_by: caller.by.clone(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            history: Vec::new(),
-        };
-        let desired =
-            desired_state(&parsed, &record).map_err(|err| error_answer(BLANK_INVALID, err))?;
-        let (assets, vault) = record_parts(&desired);
-        record.assets = assets;
-        record.vault = vault;
-        record.note(now, "accepted", &caller.by, None);
-        self.store
-            .save_deployment(&record)
-            .map_err(|err| error_answer(BUSY, err))?;
-        self.journal(
-            &deployment_id,
-            json!({
+        let founding = package.founds.is_some();
+        let conscious = founding
+            .then(|| {
+                nodes[0]
+                    .iter()
+                    .find(|node| node.work_role == WORK_ROLE_CONSCIOUS)
+                    .map(|node| node.node_name.clone())
+            })
+            .flatten();
+        let mut records = Vec::with_capacity(parts.len());
+        for (index, (part, nodes)) in parts.iter().zip(nodes).enumerate() {
+            let part_package = &part.parsed.package;
+            let connection = addresses[index].clone().and_then(|address| {
+                part_package
+                    .connection
+                    .as_ref()
+                    .map(|spec| RecordConnection {
+                        family: spec.family.clone(),
+                        address,
+                    })
+            });
+            let birth = (index > 0).then(|| deployment_ids[0].clone());
+            let mut record_grouping = grouping.clone();
+            if birth.is_some() {
+                record_grouping.conscious = conscious.clone();
+            }
+            // The founding deployment first, each connection of its birth a millisecond after,
+            // so the newest go first in a removal.
+            let created_at_ms = now + index as u64;
+            records.push(DeploymentRecord {
+                deployment_id: deployment_ids[index].clone(),
+                grouping: record_grouping,
+                tenant_id: tenant_id.clone(),
+                request_key: request_key.clone(),
+                request_hash: request_hash.clone(),
+                source: SourceRef {
+                    id: part_package.id.clone(),
+                    version: part_package.version.clone(),
+                    hash: part.parsed.hash.clone(),
+                },
+                founding: founding && index == 0,
+                email: None,
+                connections: Vec::new(),
+                birth,
+                connection,
+                blanks: part.blanks.clone(),
+                hive: hive.clone(),
+                nodes,
+                assets: BTreeMap::new(),
+                vault: Vec::new(),
+                state: DeploymentState::Deploying,
+                failure: None,
+                removal: None,
+                requested_by: caller.by.clone(),
+                created_at_ms,
+                updated_at_ms: created_at_ms,
+                history: Vec::new(),
+            });
+        }
+        if founding {
+            let email = records.iter().skip(1).find_map(|record| {
+                record
+                    .connection
+                    .as_ref()
+                    .filter(|connection| connection.family == FAMILY_EMAIL)
+                    .map(|connection| connection.address.to_ascii_lowercase())
+            });
+            records[0].email = email;
+            records[0].connections = deployment_ids[1..].to_vec();
+        }
+        for (part, record) in parts.iter().zip(records.iter_mut()) {
+            let desired = desired_state(&part.parsed, record)
+                .map_err(|err| error_answer(BLANK_INVALID, part.about(err)))?;
+            let (assets, vault) = record_parts(&desired);
+            record.assets = assets;
+            record.vault = vault;
+            let at = record.created_at_ms;
+            record.note(at, "accepted", &caller.by, None);
+        }
+        for record in &records {
+            self.store
+                .save_deployment(record)
+                .map_err(|err| error_answer(BUSY, err))?;
+        }
+        for record in &records {
+            let mut accepted = json!({
                 "event": "accepted",
                 "by": caller.by,
                 "source": record.source,
                 "grouping": record.grouping,
                 "hive": record.hive,
                 "nodes": record.nodes,
-            }),
-        );
-        let answer = accepted_answer(&record);
+            });
+            if let Some(birth) = &record.birth {
+                accepted["birth"] = json!(birth);
+            }
+            if !record.connections.is_empty() {
+                accepted["connections"] = json!(record.connections);
+            }
+            self.journal(&record.deployment_id, accepted);
+        }
+        let lead = records[0].clone();
         {
             let mut inner = lock(&self.inner);
-            inner.busy.insert(record.grouping_key().to_string());
-            inner.records.insert(deployment_id.clone(), record);
+            inner.busy.insert(lead.grouping_key().to_string());
+            for record in records {
+                inner.records.insert(record.deployment_id.clone(), record);
+            }
         }
-        let _ = self.jobs.send(Job::Deploy(deployment_id));
+        let answer = self.accepted_answer(&lead);
+        let _ = self.jobs.send(Job::Deploy(lead.deployment_id));
         Ok(answer)
     }
 
-    /// An ED's grouping a capability goes into: its founding deployment, active, of the tenant;
-    /// the package offered to that ED; and its conscious, which the door starts from.
+    /// The published version of a package the tenant is offered: the one named, or the newest.
+    fn offered_package(
+        &self,
+        tenant_id: &str,
+        source_id: &str,
+        version: Option<&str>,
+    ) -> Result<(ParsedPackage, Offer), Value> {
+        let inner = lock(&self.inner);
+        let mut versions: Vec<&CatalogEntry> = inner
+            .catalog
+            .iter()
+            .filter(|((id, _), entry)| {
+                *id == source_id
+                    && entry
+                        .offered()
+                        .is_some_and(|offer| offer.tenants.admits(tenant_id))
+            })
+            .map(|(_, entry)| entry)
+            .collect();
+        versions
+            .sort_by(|a, b| compare_versions(&b.parsed.package.version, &a.parsed.package.version));
+        match version {
+            Some(version) => versions
+                .into_iter()
+                .find(|entry| entry.parsed.package.version == version),
+            None => versions.into_iter().next(),
+        }
+        .and_then(|entry| {
+            entry
+                .offered()
+                .cloned()
+                .map(|offer| (entry.parsed.clone(), offer))
+        })
+        .ok_or_else(|| {
+            error_answer(
+                SOURCE_NOT_FOUND,
+                "SY.deploy offers the tenant no such package, or no such version of it",
+            )
+        })
+    }
+
+    /// An ED's birth's connections (stage 4 §2.3): each a published connection package offered
+    /// to the tenant, none twice, and exactly one of the family email, whose address becomes the
+    /// ED's email.
+    fn birth_connections(
+        &self,
+        tenant_id: &str,
+        asks: Vec<ConnectionAsk>,
+    ) -> Result<Vec<Part>, Value> {
+        let mut parts: Vec<Part> = Vec::with_capacity(asks.len());
+        for (index, ask) in asks.into_iter().enumerate() {
+            let name = format!("connections[{index}] ({})", ask.source_id);
+            let (parsed, _) =
+                self.offered_package(tenant_id, &ask.source_id, ask.source_version.as_deref())
+                    .map_err(|_| {
+                        error_answer(
+                            SOURCE_NOT_FOUND,
+                            format!("{name}: SY.deploy offers the tenant no such package, or no such version of it"),
+                        )
+                    })?;
+            if parsed.package.kind != PackageKind::Connection {
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    format!(
+                        "{name} is a package of kind {}: a birth's connections are connections",
+                        parsed.package.kind.as_str()
+                    ),
+                ));
+            }
+            if parts
+                .iter()
+                .any(|part| part.parsed.package.id == parsed.package.id)
+            {
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    format!("{name}: a birth carries each connection package once"),
+                ));
+            }
+            parts.push(Part {
+                parsed,
+                blanks: ask.blanks,
+                name: Some(name),
+            });
+        }
+        let emails = parts
+            .iter()
+            .filter(|part| {
+                part.parsed
+                    .package
+                    .connection
+                    .as_ref()
+                    .is_some_and(|connection| connection.family == FAMILY_EMAIL)
+            })
+            .count();
+        match emails {
+            0 => Err(error_answer(
+                EMAIL_CONNECTION_REQUIRED,
+                "an ED is born with its email: its order carries exactly one connection of the family email",
+            )),
+            1 => Ok(parts),
+            _ => Err(error_answer(
+                ONE_EMAIL_PER_ED,
+                "an ED holds one email connection in this stage: its birth carries one",
+            )),
+        }
+    }
+
+    /// A connection's address (stage 4 §2.3, §2.4), before anything: an email connection of an
+    /// ED born with its email carries that email (`ADDRESS_NOT_THE_EDS`); no other deployment
+    /// that holds one has the address in its family, nor another ED as its email; and an email
+    /// is held by no other ILK in identity's SHM, as any channel's of type email in any scope (an
+    /// ED's address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED the
+    /// connection is for, whose own holding is no other's. The address, for the record; `None`
+    /// for a package that is no connection.
+    fn check_address(
+        &self,
+        part: &Part,
+        ed: Option<&str>,
+        ed_email: Option<&str>,
+    ) -> Result<Option<String>, Value> {
+        let package = &part.parsed.package;
+        let Some(connection) = &package.connection else {
+            return Ok(None);
+        };
+        let address = connection_address(package, &part.blanks).ok_or_else(|| {
+            error_answer(
+                BLANK_INVALID,
+                part.about("the blank that holds the connection's address is not filled"),
+            )
+        })?;
+        let email = connection.family == FAMILY_EMAIL;
+        if email {
+            if let Some(ed_email) = ed_email {
+                if !address.eq_ignore_ascii_case(ed_email) {
+                    return Err(error_answer(
+                        ADDRESS_NOT_THE_EDS,
+                        part.about(
+                            "an email connection of an ED carries the email that identifies it",
+                        ),
+                    ));
+                }
+            }
+        }
+        let held_by_a_deployment = {
+            let inner = lock(&self.inner);
+            inner
+                .records
+                .values()
+                .filter(|record| record.holds())
+                .any(|record| {
+                    let as_connection = record.connection.as_ref().is_some_and(|held| {
+                        held.family == connection.family
+                            && held.address.eq_ignore_ascii_case(&address)
+                    });
+                    let as_an_eds_email = email
+                        && Some(record.grouping.id.as_str()) != ed
+                        && record
+                            .email
+                            .as_deref()
+                            .is_some_and(|held| held.eq_ignore_ascii_case(&address));
+                    (as_connection && Some(record.grouping.id.as_str()) != ed) || as_an_eds_email
+                })
+        };
+        if held_by_a_deployment {
+            return Err(error_answer(
+                ADDRESS_TAKEN,
+                part.about("another deployment holds that address"),
+            ));
+        }
+        if email {
+            let holders = self.world.address_holders(&address).map_err(|err| {
+                error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
+            })?;
+            let root = fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID;
+            let held = holders.iter().find(|holder| {
+                Some(holder.ilk_id.as_str()) != ed
+                    && (holder.channel_type == FAMILY_EMAIL
+                        || (holder.channel_type == "cloud" && holder.scope == root))
+            });
+            if let Some(holder) = held {
+                let form = if holder.channel_type == "cloud" {
+                    "a Fluxbee Cloud login"
+                } else if holder.scope == root {
+                    "an ED's address"
+                } else {
+                    "a person's email in a tenant"
+                };
+                return Err(error_answer(
+                    ADDRESS_TAKEN,
+                    part.about(format!(
+                        "another ILK holds that address in identity: {form}"
+                    )),
+                ));
+            }
+        }
+        Ok(Some(address))
+    }
+
+    /// An ED's grouping a capability or a connection goes into: its founding deployment, active,
+    /// of the tenant; the package offered to that ED; its conscious, which a door starts from and
+    /// a connection's IO sends to; and the email it was born with.
     fn ed_grouping(&self, tenant_id: &str, id: &str, offer: &Offer) -> Result<Existing, Value> {
         let inner = lock(&self.inner);
         let founding = inner
@@ -1066,6 +1508,7 @@ impl Deployer {
                 ..founding.grouping.clone()
             },
             hive: founding.hive,
+            email: founding.email,
         })
     }
 
@@ -1105,20 +1548,24 @@ impl Deployer {
                         ..record.grouping.clone()
                     },
                     hive: record.hive,
+                    email: None,
                 }))
             }
             (None, None) => Ok(None),
         }
     }
 
-    /// The same order again (§2.1, §2.2): the same deployment; a failed one resumes where it
-    /// stopped.
+    /// The same order again (§2.1, §2.2): the same deployment, an ED's birth with its
+    /// connections; a failed one resumes where it stopped, all of a birth's deployments together.
+    /// One that failed at its connection resumes never: its IO was retired and nothing else was
+    /// made, so the answer is its failure (`CONNECTION_FAILED`, with what the IO said), and the
+    /// order goes again under a new request key.
     fn replay(&self, existing: DeploymentRecord, caller: &Caller) -> Answer {
         match existing.state {
-            DeploymentState::Deploying => Ok(accepted_answer(&existing)),
+            DeploymentState::Deploying => Ok(self.accepted_answer(&existing)),
             DeploymentState::Failed => {
-                if existing
-                    .failure
+                let failure = existing.failure.clone();
+                if failure
                     .as_ref()
                     .is_some_and(|failure| failure.operation == "remove")
                 {
@@ -1127,34 +1574,80 @@ impl Deployer {
                         "the deployment's removal failed: ask for its removal again",
                     ));
                 }
+                if let Some(failure) = failure.filter(Failure::at_connection) {
+                    let mut answer = error_answer(
+                        CONNECTION_FAILED,
+                        format!(
+                            "the deployment {} failed at its connection, for good: {}; send the order again under a new request_key",
+                            existing.deployment_id, failure.error_detail
+                        ),
+                    );
+                    answer["deployment_id"] = json!(existing.deployment_id);
+                    answer["grouping"] = json!(existing.grouping);
+                    answer["failure"] = json!(failure);
+                    return Err(answer);
+                }
                 if lock(&self.inner).busy.contains(existing.grouping_key()) {
                     return Err(error_answer(BUSY, "the grouping has a run under way"));
                 }
                 let now = self.world.now_ms();
                 let by = caller.by.clone();
+                let ids: Vec<String> = std::iter::once(existing.deployment_id.clone())
+                    .chain(existing.connections.iter().cloned())
+                    .collect();
+                for id in &ids {
+                    let resumed = self.update_record(id, |record| {
+                        if record.state == DeploymentState::Failed {
+                            record.state = DeploymentState::Deploying;
+                            let step = record.failure.take().map(|failure| failure.step);
+                            record.note(now, "resumed", &by, step);
+                        }
+                    });
+                    if resumed.is_some() {
+                        self.journal(id, json!({"event": "resumed", "by": caller.by}));
+                    }
+                }
                 let resumed = self
-                    .update_record(&existing.deployment_id, |record| {
-                        record.state = DeploymentState::Deploying;
-                        let step = record.failure.take().map(|failure| failure.step);
-                        record.note(now, "resumed", &by, step);
-                    })
+                    .record(&existing.deployment_id)
                     .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))?;
-                self.journal(
-                    &resumed.deployment_id,
-                    json!({"event": "resumed", "by": caller.by}),
-                );
                 lock(&self.inner)
                     .busy
                     .insert(resumed.grouping_key().to_string());
                 let _ = self.jobs.send(Job::Deploy(resumed.deployment_id.clone()));
-                Ok(accepted_answer(&resumed))
+                Ok(self.accepted_answer(&resumed))
             }
             _ => {
-                let mut answer = accepted_answer(&existing);
+                let mut answer = self.accepted_answer(&existing);
                 answer["accepted"] = json!(false);
                 Ok(answer)
             }
         }
+    }
+
+    /// The answer to a write that is taken: SY.admin turns `accepted` into HTTP 202. An ED's
+    /// birth's names its connections' deployments too.
+    pub fn accepted_answer(&self, record: &DeploymentRecord) -> Value {
+        let mut answer = accepted_view(record);
+        if !record.connections.is_empty() {
+            let connections: Vec<Value> = record
+                .connections
+                .iter()
+                .filter_map(|id| self.record(id))
+                .map(|connection| {
+                    json!({
+                        "deployment_id": connection.deployment_id,
+                        "source": connection.source,
+                        "state": connection.state.as_str(),
+                        "connection": connection.connection,
+                    })
+                })
+                .collect();
+            answer["connections"] = json!(connections);
+        }
+        if let Some(email) = &record.email {
+            answer["email"] = json!(email);
+        }
+        answer
     }
 
     /// The nodes a hive's deployments under way will add, not counted by its router yet.
@@ -1226,17 +1719,23 @@ impl Deployer {
         Ok(hive)
     }
 
-    /// §5.1's key checks, through SY.admin's `vault_list` (metadata only): for each agent, a
-    /// general key of its provider in the tenant (`AI_KEY_MISSING`); each credential the blanks
-    /// name, of its resource type, in the tenant (`CREDENTIAL_MISSING`).
-    async fn check_keys(
-        &self,
-        tenant_id: &str,
-        parsed: &ParsedPackage,
-        blanks: &Value,
-    ) -> Result<(), Value> {
-        let providers = agent_providers(&parsed.package);
-        let credentials = key_requirements(&parsed.package, blanks);
+    /// §5.1's key checks, through SY.admin's `vault_list` (metadata only), for every package of
+    /// the order: for each agent, a general key of its provider in the tenant (`AI_KEY_MISSING`);
+    /// each credential the blanks name, of its resource type, in the tenant
+    /// (`CREDENTIAL_MISSING`).
+    async fn check_keys(&self, tenant_id: &str, parts: &[Part]) -> Result<(), Value> {
+        let mut providers: Vec<String> = parts
+            .iter()
+            .flat_map(|part| agent_providers(&part.parsed.package))
+            .collect();
+        providers.sort();
+        providers.dedup();
+        let mut credentials: Vec<_> = parts
+            .iter()
+            .flat_map(|part| key_requirements(&part.parsed.package, &part.blanks))
+            .collect();
+        credentials.sort();
+        credentials.dedup();
         let mut reads = Vec::new();
         for provider in &providers {
             reads.push(vault_list_call(
@@ -1294,18 +1793,34 @@ impl Deployer {
         Ok(())
     }
 
-    /// The ids of a new deployment: its id, its grouping's (for a new ED's: its short id and its
-    /// person's ILK; for a new tenant's: its short id), and each node's name and ILK (a WF's is
-    /// the orchestrator's), none held by an SHM entry or a record. In a grouping that is there
-    /// already the names are fixed: one that is taken refuses the deployment.
+    /// The ids of a new order's deployments: one id each (an ED's birth has its connections'),
+    /// their grouping's (for a new ED's: its short id and its person's ILK; for a new tenant's: its
+    /// short id), and each node's name and ILK (a WF's is the orchestrator's), none held by an SHM
+    /// entry or a record, and no name twice in the order. In a grouping that is there already the
+    /// names are fixed: one that is taken refuses the deployment.
     fn mint_ids(
         &self,
-        parsed: &ParsedPackage,
+        parts: &[Part],
+        runtime_versions: &[BTreeMap<String, String>],
         hive: &str,
         grouping: Option<GroupingRef>,
         tenant_id: &str,
-        runtime_versions: &BTreeMap<String, String>,
-    ) -> Result<(String, GroupingRef, Vec<RecordNode>), Value> {
+    ) -> Result<(Vec<String>, GroupingRef, Vec<Vec<RecordNode>>), Value> {
+        // No two nodes of the order may have one name: their kind and middle part name them.
+        let mut names = BTreeSet::new();
+        for part in parts {
+            for node in &part.parsed.package.nodes {
+                if !names.insert((node.kind.clone(), node.middle.clone())) {
+                    return Err(error_answer(
+                        INVALID_REQUEST,
+                        part.about(format!(
+                            "the node '{}' would have the name of another node of the order",
+                            node.role
+                        )),
+                    ));
+                }
+            }
+        }
         let ilks = self.world.identity().map_err(|err| {
             error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
         })?;
@@ -1342,14 +1857,17 @@ impl Deployer {
             .collect();
         drop(inner);
         let ilk_free = |ilk: &str| !held_ilks.contains(ilk) && !recorded_ilks.contains(ilk);
-        let package = &parsed.package;
-        let kind = package.deploys_into();
+        let kind = parts[0].parsed.package.deploys_into();
         let fixed = grouping.is_some();
         let mut rng = rand::thread_rng();
-        let deployment_id = (0..MINT_TRIES)
-            .map(|_| ids::mint_deployment_id(&mut rng))
-            .find(|id| !recorded_ids.contains(id))
-            .ok_or_else(|| error_answer(BUSY, "no free deployment id was minted"))?;
+        let mut deployment_ids: Vec<String> = Vec::with_capacity(parts.len());
+        for _ in 0..parts.len() {
+            let id = (0..MINT_TRIES)
+                .map(|_| ids::mint_deployment_id(&mut rng))
+                .find(|id| !recorded_ids.contains(id) && !deployment_ids.contains(id))
+                .ok_or_else(|| error_answer(BUSY, "no free deployment id was minted"))?;
+            deployment_ids.push(id);
+        }
         for _ in 0..MINT_TRIES {
             let grouping = match &grouping {
                 Some(grouping) => grouping.clone(),
@@ -1378,40 +1896,47 @@ impl Deployer {
                     }
                 }
             };
-            let nodes: Vec<RecordNode> = package
-                .nodes
+            let nodes: Vec<Vec<RecordNode>> = parts
                 .iter()
-                .map(|node| {
-                    let node_name = ids::node_name(
-                        &node.kind,
-                        node.middle.as_deref(),
-                        &grouping.short_id,
-                        hive,
-                    );
-                    match ids::workflow_name(&node_name).map(str::to_string) {
-                        Some(workflow) if node.is_wf() => RecordNode {
-                            role: node.role.clone(),
-                            node_name,
-                            ilk_id: String::new(),
-                            runtime: format!("wf.{workflow}"),
-                            runtime_version: String::new(),
-                            work_role: node.work_role.clone(),
-                        },
-                        _ => RecordNode {
-                            role: node.role.clone(),
-                            node_name,
-                            ilk_id: ids::mint_ilk_id(),
-                            runtime: node.runtime.clone(),
-                            runtime_version: runtime_versions
-                                .get(&node.role)
-                                .cloned()
-                                .unwrap_or_default(),
-                            work_role: node.work_role.clone(),
-                        },
-                    }
+                .zip(runtime_versions)
+                .map(|(part, versions)| {
+                    part.parsed
+                        .package
+                        .nodes
+                        .iter()
+                        .map(|node| {
+                            let node_name = ids::node_name(
+                                &node.kind,
+                                node.middle.as_deref(),
+                                &grouping.short_id,
+                                hive,
+                            );
+                            match ids::workflow_name(&node_name).map(str::to_string) {
+                                Some(workflow) if node.is_wf() => RecordNode {
+                                    role: node.role.clone(),
+                                    node_name,
+                                    ilk_id: String::new(),
+                                    runtime: format!("wf.{workflow}"),
+                                    runtime_version: String::new(),
+                                    work_role: node.work_role.clone(),
+                                },
+                                _ => RecordNode {
+                                    role: node.role.clone(),
+                                    node_name,
+                                    ilk_id: ids::mint_ilk_id(),
+                                    runtime: node.runtime.clone(),
+                                    runtime_version: versions
+                                        .get(&node.role)
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                    work_role: node.work_role.clone(),
+                                },
+                            }
+                        })
+                        .collect()
                 })
                 .collect();
-            let taken = nodes.iter().find(|node| {
+            let taken = nodes.iter().flatten().find(|node| {
                 held_names.contains(&node.node_name) || recorded_names.contains(&node.node_name)
             });
             if let Some(taken) = taken {
@@ -1426,11 +1951,18 @@ impl Deployer {
                 }
                 continue;
             }
-            if nodes
+            let minted: Vec<&String> = nodes
                 .iter()
-                .all(|node| node.ilk_id.is_empty() || ilk_free(&node.ilk_id))
+                .flatten()
+                .map(|node| &node.ilk_id)
+                .filter(|ilk| !ilk.is_empty())
+                .collect();
+            let distinct: BTreeSet<&String> = minted.iter().copied().collect();
+            if distinct.len() == minted.len()
+                && minted.iter().all(|ilk| ilk_free(ilk))
+                && minted.iter().all(|ilk| **ilk != grouping.id)
             {
-                return Ok((deployment_id, grouping, nodes));
+                return Ok((deployment_ids, grouping, nodes));
             }
         }
         Err(error_answer(BUSY, "no free names were minted: ask again"))
@@ -1652,13 +2184,17 @@ impl Deployer {
     /// A deployment's steps as its journal's last run shows them: when each started, how long it
     /// took, and how it ended.
     pub fn progress(&self, deployment_id: &str) -> Value {
+        json!(self.last_run_steps(deployment_id))
+    }
+
+    fn last_run_steps(&self, deployment_id: &str) -> Vec<Value> {
         let journal = self.store.read_journal(deployment_id);
         // A run that continues another (a read again after a WF's compile) is part of its try.
         let start = journal
             .iter()
             .rposition(|entry| entry["event"] == "run" && entry["continues"] != json!(true))
             .unwrap_or(0);
-        let steps: Vec<Value> = journal[start..]
+        journal[start..]
             .iter()
             .filter(|entry| entry["event"] == "step" && entry["phase"] != "start")
             .map(|entry| {
@@ -1669,7 +2205,25 @@ impl Deployer {
                     "duration_ms": entry["duration_ms"],
                 })
             })
+            .collect()
+    }
+
+    /// A deployment's progress, and an ED's birth's whole for its founding deployment: its
+    /// connections' steps among its own, in the order they ended, each naming its deployment.
+    pub fn progress_of(&self, record: &DeploymentRecord) -> Value {
+        if record.connections.is_empty() {
+            return self.progress(&record.deployment_id);
+        }
+        let mut steps: Vec<Value> = std::iter::once(&record.deployment_id)
+            .chain(record.connections.iter())
+            .flat_map(|id| {
+                self.last_run_steps(id).into_iter().map(move |mut step| {
+                    step["deployment_id"] = json!(id);
+                    step
+                })
+            })
             .collect();
+        steps.sort_by_key(|step| step["at_ms"].as_u64().unwrap_or(0));
         json!(steps)
     }
 
@@ -1703,7 +2257,7 @@ impl Deployer {
                 .await;
             Self::with_statuses(&mut view, &statuses);
         }
-        view["progress"] = self.progress(&record.deployment_id);
+        view["progress"] = self.progress_of(&record);
         Ok(json!({"status": "ok", "deployment": view}))
     }
 
@@ -1821,7 +2375,7 @@ impl Deployer {
                 PackageKind::parse(&kind, true).ok_or_else(|| {
                     error_answer(
                         INVALID_REQUEST,
-                        "kind is one of executive, capability and infrastructure",
+                        "kind is one of executive, capability, infrastructure and connection",
                     )
                 })
             })
@@ -1884,7 +2438,7 @@ impl Deployer {
                         })
                         .count()
                 };
-                json!({
+                let mut source = json!({
                     "id": id,
                     "kind": newest.kind.as_str(),
                     "origin": offer.map(|offer| offer.origin.as_str()),
@@ -1895,14 +2449,21 @@ impl Deployer {
                     "founds": newest.founds.is_some(),
                     "newest": newest.version,
                     "blanks": catalog_blanks(newest),
-                    "versions": versions.iter().map(|entry| json!({
-                        "version": entry.parsed.package.version,
-                        "hash": entry.parsed.hash,
-                        "blanks": catalog_blanks(&entry.parsed.package),
-                        "parts": catalog_parts(&entry.parsed.package),
-                        "deployments": in_use(&entry.parsed.package.version),
-                    })).collect::<Vec<_>>(),
-                })
+                    "versions": versions.iter().map(|entry| {
+                        let mut version = json!({
+                            "version": entry.parsed.package.version,
+                            "hash": entry.parsed.hash,
+                            "blanks": catalog_blanks(&entry.parsed.package),
+                            "parts": catalog_parts(&entry.parsed.package),
+                            "deployments": in_use(&entry.parsed.package.version),
+                        });
+                        with_connection_sheet(&mut version, &entry.parsed.package);
+                        version
+                    }).collect::<Vec<_>>(),
+                });
+                // A connection's sheet beside its blanks (stage 4 §5): Cloud draws its form.
+                with_connection_sheet(&mut source, newest);
+                source
             })
             .collect();
         Ok(json!({"status": "ok", "sources": sources}))
@@ -2104,6 +2665,16 @@ impl Deployer {
     }
 }
 
+/// A connection's `family`, `address`, `credential` and `reports_connection`, put beside its
+/// blanks in a catalog entry; nothing for any other kind.
+fn with_connection_sheet(entry: &mut Value, package: &json_router::solution_package::Package) {
+    if let Some(Value::Object(sheet)) = catalog_connection(package) {
+        for (field, value) in sheet {
+            entry[field] = value;
+        }
+    }
+}
+
 /// The WhatsApp numbers a deployment holds: its blanks' of its package's number type, or, for a
 /// package the catalog no longer holds, any `phone_number_id` among its blanks.
 fn record_numbers(
@@ -2136,8 +2707,8 @@ fn key_read_refusal(outcome: &AdminOutcome) -> Value {
     )
 }
 
-/// The answer to a write that is taken: SY.admin turns `accepted` into HTTP 202.
-pub fn accepted_answer(record: &DeploymentRecord) -> Value {
+/// A deployment's part of the answer to a write that is taken.
+pub fn accepted_view(record: &DeploymentRecord) -> Value {
     json!({
         "status": "ok",
         "accepted": true,

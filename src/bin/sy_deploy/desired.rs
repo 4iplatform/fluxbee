@@ -1,9 +1,10 @@
-//! The desired state (docs/digital-executive-v1-stage-2.md §3, stage 3 §4): a package plus its
-//! blanks' values, with every name and id made concrete: the grouping's refs first (the ED's ILK,
-//! its short id, its tenant, its hive, its conscious), then each node's name and ILK, each agent's
-//! assets, each config and WF definition, and whom each node works for. It is computed from the
-//! deployment's record (its ids, its hive, its pinned runtime versions) and the package's copy, so
-//! a restart computes the same.
+//! The desired state (docs/digital-executive-v1-stage-2.md §3, stage 3 §4, stage 4 §2): a package
+//! plus its blanks' values, with every name and id made concrete: the grouping's refs first (the
+//! ED's ILK, its short id, its tenant, its hive, its conscious), the deployment's creation, then
+//! each node's name and ILK, each agent's assets, each config and WF definition, and whom each
+//! node works for; a founded person with its email, and a connection's channel. It is computed
+//! from the deployment's record (its ids, its hive, its pinned runtime versions, its creation) and
+//! the package's copy, so a restart computes the same.
 
 use std::collections::BTreeMap;
 
@@ -15,9 +16,10 @@ use json_router::agent_assets::{
 };
 
 use json_router::solution_package::{
-    asset_ref, canonical_bytes, node_ilk_ref, node_name_ref, resolve_template, resolve_workflow,
-    ParsedPackage, NODE_WF, REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK,
-    REF_GROUPING_SHORT_ID, REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY,
+    asset_ref, canonical_bytes, connection_address, node_ilk_ref, node_name_ref, resolve_template,
+    resolve_workflow, rfc3339_utc, ParsedPackage, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
+    REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK, REF_GROUPING_SHORT_ID,
+    REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY,
 };
 
 use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordVault};
@@ -30,6 +32,8 @@ pub struct DesiredState {
     pub grouping: GroupingRef,
     /// The person the deployment founds, when it founds one.
     pub person: Option<DesiredPerson>,
+    /// A connection's channel, when the deployment is a connection's.
+    pub connection: Option<DesiredConnection>,
     pub nodes: Vec<DesiredNode>,
     pub vault: Vec<DesiredVault>,
 }
@@ -39,10 +43,24 @@ pub struct DesiredPerson {
     pub ilk_id: String,
     pub display_name: String,
     pub company_name: Option<String>,
+    /// The email that identifies the ED, its birth's email connection's address (stage 4 §2.3);
+    /// `None` for an ED born without one, before release 4D.
+    pub email: Option<String>,
     pub document: Value,
     /// The SHA-256 of the document's canonical bytes, as SY.identity takes it; the SHM holds its
     /// first 16 hex.
     pub document_hash: String,
+}
+
+/// A connection's channel (stage 4 §2): its family and address, and its IO, whose connection
+/// SY.deploy checks (when its status reports one) before the ED is born or the IO works for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesiredConnection {
+    pub family: String,
+    pub address: String,
+    pub reports_connection: bool,
+    /// The role of its IO.
+    pub role: String,
 }
 
 impl DesiredPerson {
@@ -213,6 +231,10 @@ pub fn desired_state(
     if let Some(conscious) = &record.grouping.conscious {
         refs.insert(REF_GROUPING_CONSCIOUS.to_string(), json!(conscious));
     }
+    refs.insert(
+        REF_DEPLOYMENT_CREATED_AT.to_string(),
+        json!(rfc3339_utc(record.created_at_ms)),
+    );
     for node in &package.nodes {
         let made = record
             .node(&node.role)
@@ -270,11 +292,22 @@ pub fn desired_state(
                 ilk_id: record.grouping.id.clone(),
                 display_name,
                 company_name,
+                email: record.email.clone(),
                 document,
                 document_hash,
             })
         }
         None => None,
+    };
+    let connection = match (&package.connection, package.connection_node()) {
+        (Some(spec), Some(node)) => Some(DesiredConnection {
+            family: spec.family.clone(),
+            address: connection_address(package, blanks)
+                .ok_or("the connection's address blank has no value")?,
+            reports_connection: spec.reports_connection,
+            role: node.role.clone(),
+        }),
+        _ => None,
     };
     let mut nodes = Vec::with_capacity(package.nodes.len());
     for node in &package.nodes {
@@ -342,6 +375,7 @@ pub fn desired_state(
         hive: record.hive.clone(),
         grouping: record.grouping.clone(),
         person,
+        connection,
         nodes,
         vault,
     })
@@ -399,6 +433,10 @@ pub mod tests {
                 hash: parsed.hash.clone(),
             },
             founding: true,
+            email: None,
+            connections: Vec::new(),
+            birth: None,
+            connection: None,
             blanks: plain_blanks(),
             hive: "worker1".to_string(),
             nodes: vec![
@@ -650,6 +688,125 @@ pub mod tests {
         assert_eq!(
             desired.nodes[2].workflow.as_ref().expect("wf")["start_from"],
             json!([{"consciouses": "tenant"}])
+        );
+    }
+
+    pub const MAILBOX: &str = "ilk:550e8400-e29b-41d4-a716-446655440007";
+
+    /// plain-ed 2's founding record of a birth with its mailbox (`mailbox_record`).
+    pub fn founding_record() -> DeploymentRecord {
+        let parsed = crate::fixtures::plain_ed_2();
+        let mut record = plain_record();
+        record.source = SourceRef {
+            id: "plain-ed".to_string(),
+            version: "2".to_string(),
+            hash: parsed.hash.clone(),
+        };
+        record.blanks = crate::fixtures::ed_blanks();
+        record.email = Some("laura@lab.test".to_string());
+        record.connections = vec!["dp5ccccccc".to_string()];
+        record.nodes.truncate(1);
+        record
+    }
+
+    /// The mailbox of `founding_record`'s birth, created a second after it.
+    pub fn mailbox_record() -> DeploymentRecord {
+        let parsed = crate::fixtures::email_imap();
+        let mut record = plain_record();
+        record.deployment_id = "dp5ccccccc".to_string();
+        record.grouping.conscious = Some("AI.ed4qm7k2xa@worker1".to_string());
+        record.source = SourceRef {
+            id: "email-imap".to_string(),
+            version: "1".to_string(),
+            hash: parsed.hash.clone(),
+        };
+        record.founding = false;
+        record.birth = Some("dp7xk3m2qa".to_string());
+        record.connection = Some(crate::store::RecordConnection {
+            family: "email".to_string(),
+            address: "laura@lab.test".to_string(),
+        });
+        record.blanks = crate::fixtures::mailbox_blanks("laura@lab.test");
+        record.created_at_ms = 1_795_874_531_001;
+        record.nodes = vec![RecordNode {
+            role: "mailbox".to_string(),
+            node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            ilk_id: MAILBOX.to_string(),
+            runtime: "io.imap".to_string(),
+            runtime_version: "0.1.167".to_string(),
+            work_role: "channel".to_string(),
+        }];
+        record
+    }
+
+    #[test]
+    fn a_birth_s_person_takes_its_email_and_its_document_lists_no_channel() {
+        let desired =
+            desired_state(&crate::fixtures::plain_ed_2(), &founding_record()).expect("desired");
+        let person = desired.person.as_ref().expect("a founded person");
+        assert_eq!(person.email.as_deref(), Some("laura@lab.test"));
+        assert!(
+            person.document.get("channels").is_none(),
+            "{}",
+            person.document
+        );
+        assert!(desired.connection.is_none());
+        assert_eq!(desired.nodes.len(), 1);
+        assert!(desired.vault.is_empty());
+        // plain-ed 1's founded person, born before stage 4, has none.
+        let old = desired_state(&plain_ed(), &plain_record()).expect("desired");
+        assert_eq!(old.person.expect("person").email, None);
+    }
+
+    #[test]
+    fn a_connection_s_io_sends_to_the_ed_s_conscious_carries_the_ed_and_takes_mail_since_its_birth()
+    {
+        let desired =
+            desired_state(&crate::fixtures::email_imap(), &mailbox_record()).expect("desired");
+        assert!(desired.person.is_none());
+        assert_eq!(
+            desired.connection,
+            Some(DesiredConnection {
+                family: "email".to_string(),
+                address: "laura@lab.test".to_string(),
+                reports_connection: true,
+                role: "mailbox".to_string(),
+            })
+        );
+        let [io] = &desired.nodes[..] else {
+            panic!("one IO: {:?}", desired.nodes)
+        };
+        assert_eq!(
+            io.config["io"],
+            json!({
+                "address": "laura@lab.test",
+                "dst_node": "AI.ed4qm7k2xa@worker1",
+                "person_ilk": PERSON,
+                "take_since": "2026-11-28T14:02:11Z",
+            })
+        );
+        assert_eq!(io.config["imap"]["auth"]["key"], json!("acme-laura-imap"));
+        assert_eq!(
+            io.relation,
+            Some(Relation {
+                works_for: Some(PERSON.to_string()),
+                work_role: "channel".to_string()
+            })
+        );
+        assert_eq!(
+            desired.vault,
+            [DesiredVault {
+                key: "acme-laura-imap".to_string(),
+                resource_type: "imap".to_string(),
+                node_role: "mailbox".to_string(),
+                node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+                ilk_id: MAILBOX.to_string(),
+            }]
+        );
+        // The same record always gives the same instant: a resume writes the same config.
+        assert_eq!(
+            desired_state(&crate::fixtures::email_imap(), &mailbox_record()).expect("again"),
+            desired
         );
     }
 

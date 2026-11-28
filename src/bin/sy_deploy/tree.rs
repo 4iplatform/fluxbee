@@ -1,10 +1,10 @@
-//! Cloud's tree (docs/digital-executive-v1-stage-2.md §3.4, stage 3 §7), read when it is asked: a
-//! tenant's general infra (its tenant grouping's deployments: its infrastructure and its
-//! capabilities of every ED), its EDs (the tenant's virtual persons in the identity SHM, each with
-//! its document), each ED's parts (the ILKs whose `works_for` names it: its conscious, its
+//! Cloud's tree (docs/digital-executive-v1-stage-2.md §3.4, stage 3 §7, stage 4 §5), read when it
+//! is asked: a tenant's general infra (its tenant grouping's deployments: its infrastructure and
+//! its capabilities of every ED), its EDs (the tenant's virtual persons in the identity SHM, each
+//! with its document), each ED's parts (the ILKs whose `works_for` names it: its conscious, its
 //! channels, its capabilities' doors, agents and connectors) and its deployments (SY.deploy's
-//! records of its grouping, the executive's and each capability's). Key names only, never a
-//! secret.
+//! records of its grouping, the executive's, each connection's with its family and address, and
+//! each capability's). Key names only, never a secret.
 
 use serde_json::{json, Value};
 
@@ -12,7 +12,7 @@ use crate::store::DeploymentRecord;
 use crate::world::{DocumentRead, IlkView};
 
 fn deployment_leaf(record: &DeploymentRecord) -> Value {
-    json!({
+    let mut leaf = json!({
         "deployment_id": record.deployment_id,
         "source": record.source,
         "state": record.state.as_str(),
@@ -33,7 +33,18 @@ fn deployment_leaf(record: &DeploymentRecord) -> Value {
         })).collect::<Vec<_>>(),
         "created_at_ms": record.created_at_ms,
         "updated_at_ms": record.updated_at_ms,
-    })
+    });
+    // A connection's channel (stage 4 §5): its family and address, and the birth it came with.
+    if let Some(connection) = &record.connection {
+        leaf["connection"] = json!(connection);
+    }
+    if let Some(birth) = &record.birth {
+        leaf["birth"] = json!(birth);
+    }
+    if let Some(failure) = &record.failure {
+        leaf["failure"] = json!({"step": failure.step, "error_code": failure.error_code});
+    }
+    leaf
 }
 
 /// The tree of `tenant_id`, from the SHM's ILKs, the records, and the people folder

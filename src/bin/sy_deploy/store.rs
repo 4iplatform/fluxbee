@@ -100,7 +100,11 @@ impl DeploymentState {
     }
 }
 
-/// Why a deployment is `failed`: the operation, the step, its code and its detail.
+/// Why a deployment is `failed`: the operation, the step, its code and its detail. In an ED's
+/// birth, whose deployments run as one, a step of another of them names that deployment. A
+/// connection that did not connect (`CONNECTION_FAILED`, docs/digital-executive-v1-stage-4.md
+/// §2.3) carries what its IO's status said of it: `{state, detail?, fingerprint?, subject?,
+/// issuer?}`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Failure {
     /// `deploy` or `remove`.
@@ -109,6 +113,28 @@ pub struct Failure {
     pub error_code: String,
     pub error_detail: String,
     pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<Value>,
+}
+
+impl Failure {
+    /// Whether it is a connection's that did not connect: its IO retired, nothing else made, so
+    /// it holds nothing and resumes never (a new order goes under a new request key).
+    pub fn at_connection(&self) -> bool {
+        self.error_code == CONNECTION_FAILED
+    }
+}
+
+/// A deployment's failure when its connection did not connect (stage 4 §2.3).
+pub const CONNECTION_FAILED: &str = "CONNECTION_FAILED";
+
+/// A connection's deployment's channel: its family and its address, as its blanks gave it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecordConnection {
+    pub family: String,
+    pub address: String,
 }
 
 /// A removal under way: whether it ends the whole grouping (and marks its person).
@@ -128,8 +154,12 @@ pub struct HistoryEntry {
     pub detail: Option<String>,
 }
 
-/// A deployment's record (§3.1): what SY.deploy did, and with what. The ED's names and channels
-/// are in its document; its parts, in their `works_for`.
+/// A deployment's record (§3.1): what SY.deploy did, and with what. The ED's names are in its
+/// document; its parts and its channels, in identity (their `works_for`).
+///
+/// An ED's birth (stage 4 §2.3) is one order and one run, of two deployments or more in one
+/// grouping: the executive's, which founds it (created first, naming its birth's `connections`),
+/// and each connection's (naming its `birth`). Its request key finds the founding one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeploymentRecord {
     pub deployment_id: String,
@@ -141,6 +171,19 @@ pub struct DeploymentRecord {
     pub source: SourceRef,
     /// Whether this deployment founded its grouping (made its person).
     pub founding: bool,
+    /// A founding deployment's: the email that identifies its ED, its birth's email connection's
+    /// address (stage 4 §2.3), which an email connection added later carries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// A founding deployment's: its birth's connections' deployments, which run with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<String>,
+    /// A connection deployed at its ED's birth: the founding deployment it runs with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birth: Option<String>,
+    /// A connection's: its family and its address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<RecordConnection>,
     pub blanks: Value,
     pub hive: String,
     pub nodes: Vec<RecordNode>,
@@ -169,6 +212,23 @@ impl DeploymentRecord {
 
     pub fn node(&self, role: &str) -> Option<&RecordNode> {
         self.nodes.iter().find(|node| node.role == role)
+    }
+
+    /// The deployment whose run this one's is: its birth's founding one, or itself.
+    pub fn run_lead(&self) -> &str {
+        self.birth.as_deref().unwrap_or(&self.deployment_id)
+    }
+
+    /// Whether it failed at its connection (`CONNECTION_FAILED`): it holds nothing.
+    pub fn failed_at_connection(&self) -> bool {
+        self.state == DeploymentState::Failed
+            && self.failure.as_ref().is_some_and(Failure::at_connection)
+    }
+
+    /// Whether it holds what its blanks gave it (a WhatsApp number, a connection's address, its
+    /// ED's email): every deployment that is not removed, but one that failed at its connection.
+    pub fn holds(&self) -> bool {
+        self.state != DeploymentState::Removed && !self.failed_at_connection()
     }
 
     pub fn note(&mut self, at_ms: u64, what: &str, by: &str, detail: Option<String>) {

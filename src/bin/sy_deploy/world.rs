@@ -59,6 +59,16 @@ pub struct IlkView {
     pub personality_hash: Option<String>,
 }
 
+/// A channel the identity SHM holds with an address: the active ILK that holds it, the channel's
+/// type and its scope (a tenant's id, or the root tenant's for the installation's scope: an ED's
+/// address, a Fluxbee Cloud login).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressHolder {
+    pub ilk_id: String,
+    pub channel_type: String,
+    pub scope: String,
+}
+
 /// A worker's room, as the motherbee's router sees it (design §5.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiveRoom {
@@ -88,6 +98,10 @@ pub enum DocumentRead {
 pub trait World: Send + Sync {
     /// The identity SHM's active ILKs.
     fn identity(&self) -> Result<Vec<IlkView>, String>;
+    /// The channels the identity SHM holds with `address`, of any type and in any scope, letter
+    /// case not counting (docs/digital-executive-v1-stage-4.md §2.3: a connection's address is
+    /// checked before anything).
+    fn address_holders(&self, address: &str) -> Result<Vec<AddressHolder>, String>;
     /// A tenant's status in the identity SHM (`active`, `pending`, `suspended`); `None` when it is
     /// not there.
     fn tenant_status(&self, tenant_id: &str) -> Result<Option<String>, String>;
@@ -126,18 +140,34 @@ pub mod fake {
         pub lifecycle: String,
         pub ilk_id: String,
         pub tenant_id: String,
+        pub runtime: String,
         pub config: Value,
+    }
+
+    /// A channel identity holds: its ILK, type, address and scope.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FakeChannel {
+        pub ilk_id: String,
+        pub channel_type: String,
+        pub address: String,
+        pub scope: String,
     }
 
     #[derive(Debug, Default)]
     pub struct FakeState {
         pub ilks: BTreeMap<String, IlkView>,
+        /// The channels identity holds, as its SHM shows them.
+        pub channels: Vec<FakeChannel>,
         pub tenants: BTreeMap<String, String>,
         pub workers: Vec<HiveRoom>,
         pub runtimes: BTreeMap<String, String>,
         pub assets: BTreeMap<String, Value>,
         pub documents: BTreeMap<String, Value>,
         pub nodes: BTreeMap<String, FakeNode>,
+        /// What a node of each runtime says of its connection (`extensions.connection`), read
+        /// after read: each read takes the first while more than one is left. A runtime with none
+        /// reports no connection.
+        pub connection_script: BTreeMap<String, Vec<Value>>,
         /// key -> (tenant, resource_type, owner ILK, assigned ILKs)
         pub secrets: BTreeMap<String, (String, String, Option<String>, Vec<String>)>,
         /// SY.wf-rules' workflows, by hive and name: their definition.
@@ -163,7 +193,8 @@ pub mod fake {
 
     impl Fake {
         /// The motherbee with one live worker, `worker1`, the tenant `pruebas` with an anthropic
-        /// key, a WhatsApp credential and a CRM's key, and the runtimes current.
+        /// key, a WhatsApp credential, a mailbox's password and a CRM's key, and the runtimes
+        /// current; an io.imap that connects at once.
         pub fn installation() -> Fake {
             let fake = Fake::default();
             {
@@ -188,6 +219,16 @@ pub mod fake {
                 state
                     .runtimes
                     .insert("io.api".to_string(), "0.1.159".to_string());
+                state
+                    .runtimes
+                    .insert("io.imap".to_string(), "0.1.167".to_string());
+                state
+                    .connection_script
+                    .insert("io.imap".to_string(), vec![json!({"state": "connected"})]);
+                state.secrets.insert(
+                    "acme-laura-imap".to_string(),
+                    (TENANT.to_string(), "imap".to_string(), None, Vec::new()),
+                );
                 state.secrets.insert(
                     "pruebas-anthropic".to_string(),
                     (
@@ -271,17 +312,50 @@ pub mod fake {
                 payload: Value::Null,
             };
             match call.action.as_str() {
+                // As SY.identity: an email held in any other form is ADDRESS_TAKEN; the person's
+                // own is kept as its email channel in the installation's scope.
                 "create_virtual_person" => {
                     let ilk_id = text("ilk_id");
-                    state.ilks.entry(ilk_id.clone()).or_insert_with(|| IlkView {
-                        ilk_id: ilk_id.clone(),
-                        ilk_type: "human".to_string(),
-                        tenant_id: text("tenant_id"),
-                        display_name: Some(text("display_name")),
-                        is_virtual: true,
-                        ..IlkView::default()
-                    });
-                    AdminOutcome::Ok(json!({"status": "ok", "ilk_id": ilk_id}))
+                    let email = params["email"].as_str().map(str::to_ascii_lowercase);
+                    if let Some(email) = &email {
+                        let taken = state.channels.iter().any(|channel| {
+                            channel.ilk_id != ilk_id
+                                && channel.address.eq_ignore_ascii_case(email)
+                                && (channel.channel_type == "email"
+                                    || (channel.channel_type == "cloud"
+                                        && channel.scope
+                                            == fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID))
+                        });
+                        if taken {
+                            return refused("ADDRESS_TAKEN");
+                        }
+                    }
+                    if !state.ilks.contains_key(&ilk_id) {
+                        state.ilks.insert(
+                            ilk_id.clone(),
+                            IlkView {
+                                ilk_id: ilk_id.clone(),
+                                ilk_type: "human".to_string(),
+                                tenant_id: text("tenant_id"),
+                                display_name: Some(text("display_name")),
+                                is_virtual: true,
+                                ..IlkView::default()
+                            },
+                        );
+                        if let Some(email) = &email {
+                            state.channels.push(FakeChannel {
+                                ilk_id: ilk_id.clone(),
+                                channel_type: "email".to_string(),
+                                address: email.clone(),
+                                scope: fluxbee_sdk::identity::DEFAULT_ROOT_TENANT_ID.to_string(),
+                            });
+                        }
+                    }
+                    let mut answer = json!({"status": "ok", "ilk_id": ilk_id, "virtual": true});
+                    if let Some(email) = email {
+                        answer["email"] = json!(email);
+                    }
+                    AdminOutcome::Ok(answer)
                 }
                 "set_person_document" => {
                     let ilk_id = text("ilk_id");
@@ -313,6 +387,7 @@ pub mod fake {
                             lifecycle: "RUNNING".to_string(),
                             ilk_id: ilk_id.clone(),
                             tenant_id: text("tenant_id"),
+                            runtime: text("runtime"),
                             config: params["config"].clone(),
                         },
                     );
@@ -340,18 +415,29 @@ pub mod fake {
                 }
                 "get_node_status" => {
                     let node_name = text("node_name");
-                    match state.nodes.get(&node_name) {
-                        Some(node) => AdminOutcome::Ok(json!({
-                            "status": "ok",
-                            "node_name": node_name,
-                            "node_status": {
-                                "lifecycle_state": node.lifecycle,
-                                "health_state": "HEALTHY",
-                                "identity": {"ilk_id": node.ilk_id, "tenant_id": node.tenant_id}
-                            }
-                        })),
-                        None => refused("NODE_NOT_FOUND"),
+                    let Some(node) = state.nodes.get(&node_name).cloned() else {
+                        return refused("NODE_NOT_FOUND");
+                    };
+                    let mut status = json!({
+                        "lifecycle_state": node.lifecycle,
+                        "health_state": "HEALTHY",
+                        "identity": {"ilk_id": node.ilk_id, "tenant_id": node.tenant_id}
+                    });
+                    if let Some(script) = state.connection_script.get_mut(&node.runtime) {
+                        let connection = if script.len() > 1 {
+                            script.remove(0)
+                        } else {
+                            script.first().cloned().unwrap_or(Value::Null)
+                        };
+                        if !connection.is_null() {
+                            status["extensions"] = json!({"connection": connection});
+                        }
                     }
+                    AdminOutcome::Ok(json!({
+                        "status": "ok",
+                        "node_name": node_name,
+                        "node_status": status
+                    }))
                 }
                 "set_ilk_works_for" => {
                     let ilk_id = text("ilk_id");
@@ -476,6 +562,7 @@ pub mod fake {
                                 lifecycle: "RUNNING".to_string(),
                                 ilk_id: ilk_id.clone(),
                                 tenant_id: text("tenant_id"),
+                                runtime: format!("wf.{workflow}"),
                                 config: json!({}),
                             },
                         );
@@ -551,6 +638,24 @@ pub mod fake {
                 .ilks
                 .values()
                 .cloned()
+                .collect())
+        }
+        /// The channels of the active ILKs, as the SHM holds them: a marked or retired ILK's
+        /// are not there.
+        fn address_holders(&self, address: &str) -> Result<Vec<AddressHolder>, String> {
+            let state = self.state.lock().expect("fake");
+            Ok(state
+                .channels
+                .iter()
+                .filter(|channel| {
+                    channel.address.eq_ignore_ascii_case(address.trim())
+                        && state.ilks.contains_key(&channel.ilk_id)
+                })
+                .map(|channel| AddressHolder {
+                    ilk_id: channel.ilk_id.clone(),
+                    channel_type: channel.channel_type.clone(),
+                    scope: channel.scope.clone(),
+                })
                 .collect())
         }
         fn tenant_status(&self, tenant_id: &str) -> Result<Option<String>, String> {

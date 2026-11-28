@@ -1,6 +1,7 @@
-//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it, its copy as SY.deploy
-//! kept it before stage 3, and a capability with a WF at its door, an agent and a connector (of one
-//! ED, and of every ED of its tenant).
+//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 1 with its
+//! own WhatsApp channel, version 2 with none), its copy as SY.deploy kept it before stage 3, the
+//! two connections the .deb ships (email-imap, whatsapp), and a capability with a WF at its door,
+//! an agent and a connector (of one ED, and of every ED of its tenant).
 
 use serde_json::{json, Value};
 
@@ -8,6 +9,10 @@ use json_router::solution_package::{parse_package_value, ParsedPackage, Reading}
 
 /// The plain ED, as the .deb ships it.
 pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/1.json");
+/// The plain ED's version 2 and the connections, as the .deb ships them (stage 4 §6).
+pub const PLAIN_ED_2: &str = include_str!("../../../packaging/solutions/plain-ed/2.json");
+pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/1.json");
+pub const WHATSAPP: &str = include_str!("../../../packaging/solutions/whatsapp/1.json");
 
 pub fn plain_ed_value() -> Value {
     serde_json::from_str(PLAIN_ED).expect("the plain ED is JSON")
@@ -15,6 +20,74 @@ pub fn plain_ed_value() -> Value {
 
 pub fn plain_ed() -> ParsedPackage {
     parse_package_value(&plain_ed_value(), Reading::Publish).expect("the plain ED parses")
+}
+
+pub fn plain_ed_2_value() -> Value {
+    serde_json::from_str(PLAIN_ED_2).expect("plain-ed 2 is JSON")
+}
+
+pub fn plain_ed_2() -> ParsedPackage {
+    parse_package_value(&plain_ed_2_value(), Reading::Publish).expect("plain-ed 2 parses")
+}
+
+pub fn email_imap_value() -> Value {
+    serde_json::from_str(EMAIL_IMAP).expect("email-imap is JSON")
+}
+
+pub fn email_imap() -> ParsedPackage {
+    parse_package_value(&email_imap_value(), Reading::Publish).expect("email-imap parses")
+}
+
+pub fn whatsapp_value() -> Value {
+    serde_json::from_str(WHATSAPP).expect("whatsapp is JSON")
+}
+
+/// A second email connection, of another package and IO name part: what an ED that removed its
+/// email connection may take again (the same package's IO name stays held, FINDINGS A-373).
+pub fn email_other_value() -> Value {
+    let mut value = email_imap_value();
+    value["id"] = json!("email-other");
+    value["nodes"][0]["middle"] = json!("mail");
+    value
+}
+
+/// plain-ed 2's blanks: its names and personality.
+pub fn ed_blanks() -> Value {
+    json!({
+        "display_name": "Laura Gómez",
+        "company_name": "Acme",
+        "personality": {
+            "timezone": "America/Argentina/Buenos_Aires",
+            "country_code": "AR",
+            "primary_language": "es"
+        }
+    })
+}
+
+/// email-imap's blanks: the mailbox on the lab's server, its certificate pinned, its password in
+/// the tenant's key `acme-laura-imap`.
+pub fn mailbox_blanks(address: &str) -> Value {
+    json!({
+        "address": address,
+        "imap_host": "mail.lab.test",
+        "imap_port": 993,
+        "imap_security": "tls",
+        "smtp_host": "mail.lab.test",
+        "smtp_port": 465,
+        "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
+        "credential_key": "acme-laura-imap"
+    })
+}
+
+/// whatsapp's blanks: plain-ed 1's number.
+pub fn whatsapp_blanks(phone_number_id: &str) -> Value {
+    json!({
+        "whatsapp": {
+            "phone_number_id": phone_number_id,
+            "waba_id": "998877",
+            "credential_key": "acme-laura-wapp"
+        }
+    })
 }
 
 /// The plain ED's copy as SY.deploy kept it before stage 3, on 8.x's disk: kind `ed`, no offer.
