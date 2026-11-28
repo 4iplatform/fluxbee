@@ -1345,3 +1345,11 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **WhatsApp:** its gate redone with WhatsApp as a connection added to an ED.
   - **Google:** its node gated once Cloud's credentials are in the vault.
 - **Waiting:** the operator's call on the tests; then the stage's build design.
+
+## 52. Notes, 2026-11-28 (later): the tests agreed, and stage 4's design
+
+- **The operator:** the tests agreed, the pinned certificate included; go with the stage's design.
+- **The design:** [docs/digital-executive-v1-stage-4.md](digital-executive-v1-stage-4.md), from the
+  code read on 2026-11-28, in five releases (4A identity, 4B shared, 4C the mail, 4D the
+  connections, 4E Google), with six points for the operator's review (its §12). The profile moves
+  to stage 5.

@@ -213,7 +213,7 @@ the ED's WhatsApp, in the same conversation.
 
 | What | Where it goes |
 | --- | --- |
-| The profile (position, boss, responsibilities) and the people tool | Stage 4 |
+| The profile (position, boss, responsibilities) and the people tool | Stage 5 (stage 4 became the ED's email) |
 | Layer 1: the DID document and the card | The internet identity's stage |
 | SY.deploy's bounds (a reserved namespace, its own nodes only) | After the flow |
 | Loops between capabilities, a capability that asks another | When one needs it |
