@@ -74,6 +74,7 @@ async fn main() -> Result<()> {
             dst_node: config.dst_node.clone(),
             person_ilk: None,
             self_ilk_id: None,
+            require_person: false,
             provision_on_miss: true,
             blob_runtime: Some(io_common::text_v1_blob::IoBlobRuntimeConfig::default()),
             self_tenant_id: None,
@@ -450,6 +451,11 @@ async fn process_one_inbound(
         }
         InboundOutcome::DroppedDuplicate => {
             tracing::warn!(message_id = %message_id, "io-sim dropped duplicate inbound");
+        }
+        // Only for an IO that requires its person (`InboundConfig::require_person`), which io-sim
+        // does not.
+        InboundOutcome::PersonUnconfirmed { reason } => {
+            tracing::warn!(message_id = %message_id, %reason, "io-sim sent nothing: its person is not confirmed");
         }
     }
 

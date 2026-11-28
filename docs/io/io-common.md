@@ -320,6 +320,58 @@ person, and identity confirms it; neither alone suffices.
   `extensions.person_ilk`. The others read it when one needs it (io.slack waits for its revamp).
   Until a node reads the key, a config that carries it changes nothing.
 
+### 3.5 An IO that takes nothing until its person is confirmed (`require_person`)
+
+A mail IO leaves a mail in its mailbox until it can say whose mailbox it is
+([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §3.1).
+
+- **The flag:** `InboundConfig::require_person`, false by default, so every IO sends as §3.4 says.
+  `io.imap` and `io.google.email` set it (stage 4's releases 4C and 4E); no IO does yet.
+- **While the person is not confirmed,** or the config assigns none, `process_inbound` and
+  `process_assembled_turn` answer `InboundOutcome::PersonUnconfirmed { reason }` before anything
+  else runs: nothing is sent, the dedup cache keeps nothing, and no sender is looked up or
+  provisioned, so the same item offered again later is taken afresh. The IO leaves the item untaken
+  (a mail stays unmarked), keeps its connection, and its status says why
+  (`extensions.person_ilk`, §3.4); the person's WARN says the IO sends nothing.
+- **Once confirmed,** each message carries the person as its `dst_ilk`: the one confirmed before
+  the message was taken.
+
+### 3.6 The IO's own address in identity (`register_own_address`)
+
+An IO that carries an ED's channel adds its own address to the ED in identity (stage 4 §1.2,
+§3.1).
+
+- **The call:** `provision::register_own_address(dispatcher, config, person_ilk, channel_type,
+  address)`, once identity confirms the person (§3.4). It sends `ILK_ADD_CHANNEL {ilk_id:
+  person_ilk, channel: {ich_id, type, address}}` to `config.target`, the type and the address
+  trimmed and lowercased.
+- **The channel id** is `stable_ich_id(channel_type, address, DEFAULT_ROOT_TENANT_ID)`, the
+  installation's scope: the id identity mints for the ED's identifying email at its birth, so the
+  IO's call takes that channel over as its owner rather than making a second one.
+  `ensure_own_ich`, an IO's own channel on its own ILK, seeds the id with its own tenant.
+- **The scope is identity's:** the request names none. Identity puts an ED's address in the
+  installation's scope, and only from an IO that works for the ED as its `channel`; any other IO
+  gets `NOT_ITS_CHANNEL`.
+- **The answer:** `status` `ok` with the ILK, read into `EnsureOwnIchResult` as for
+  `ensure_own_ich`; a disabled channel is enabled with `ICH_SET_ENABLED`; a refusal is
+  `IdentityError::Other` with identity's code (`ADDRESS_TAKEN`, `NOT_ITS_CHANNEL`).
+- **No IO calls it yet:** io.imap does from release 4C.
+
+### 3.7 The connection's state (`extensions.connection`)
+
+What an IO's status says of its connection to the external system (stage 4 §2.3, §2.6, §3.1):
+
+- **`connection_status::ConnectionStatus {state, detail?, fingerprint?, subject?, issuer?}`,**
+  its `state` a `ConnectionState`: `connecting`, `connected`, `auth_failed`,
+  `untrusted_certificate` or `unreachable`. Absent fields are left out.
+- **`ConnectionStatus::add_to_status`** puts it in a status answer as `extensions.connection`,
+  beside `extensions.person_ilk`, on the SDK's managed answer. It never changes the node's health.
+- **`untrusted_certificate`** names the certificate no public authority signed and the connection
+  does not pin: its `fingerprint` (as a connection's `tls_fingerprint` pins it), `subject` and
+  `issuer`, for the user to accept in Cloud.
+- **SY.deploy reads it** as it deploys a connection, before the ED is born: `connected` goes on;
+  `auth_failed`, `untrusted_certificate` or `unreachable` fail the deployment with the IO's detail.
+
 ---
 
 ## Out of scope for io-common
@@ -413,6 +465,22 @@ Semantics:
 - `reply_target` identifies the delivery channel and the minimal correlation;
 - it does not replace the channel's real configuration;
 - it must not copy secrets or sensitive configuration into the message's data plane.
+
+### `notice`: a message the agent keeps and does not answer
+
+An IO may mark a `user` message as one its agent is to keep and not answer
+([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §3.4, §4):
+
+- **The shape:** `meta.context.io.notice = {"kind": "<kind>", "detail": <any JSON>?}`, `kind` a
+  non-empty string: `copy` (the ED was only copied: `Cc`, `Bcc`, a list), `machine` (an automatic
+  mail), `bounce` (a delivery report) or `loop_bound` (one past the loop bound). Any other kind
+  counts too.
+- **What the agent does:** the AI SDK's runtime takes it to no handler: no model, no reply, no
+  `ai_runtime_busy`, and an INFO line names its kind and its thread. The router copied it to
+  cognition as it delivered it, as every turn with a thread, so the agent finds it in the thread's
+  history when someone asks it there later.
+- **`null` or absent:** an ordinary message, answered as before. A `notice` of another shape (not
+  an object, or without a non-empty `kind`) is no notice: the message runs, and the runtime WARNs.
 
 
 ## 5. State and storage (inside the IO)

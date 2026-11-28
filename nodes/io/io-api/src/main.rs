@@ -295,6 +295,7 @@ async fn main() -> Result<()> {
             dst_node: initial_dst,
             person_ilk: None,
             self_ilk_id: None,
+            require_person: false,
             provision_on_miss: true,
             blob_runtime: None,
             // io.api authenticates a principal and puts ITS tenant on each input, so this is only
@@ -1829,7 +1830,9 @@ async fn send_inbound_outcome(
                 }
             }
         }
-        InboundOutcome::DroppedDuplicate => None,
+        // Nothing was sent; `PersonUnconfirmed` is only for an IO that requires its person
+        // (`InboundConfig::require_person`), which IO.api does not.
+        InboundOutcome::DroppedDuplicate | InboundOutcome::PersonUnconfirmed { .. } => None,
     }
 }
 

@@ -6,7 +6,9 @@ use serde_json::Value;
 
 use crate::identity::{IdentityProvisioner, IdentityResolver, ResolveOrCreateInput};
 use crate::io_context::{wrap_in_meta_context, IoContext};
-use crate::person_assignment::{IoSelf, PersonAssignment, PersonAssignmentStatus};
+use crate::person_assignment::{
+    IoSelf, PersonAssignment, PersonAssignmentStatus, PERSON_ILK_CONFIG_KEY,
+};
 use crate::relay::AssembledTurn;
 use crate::reliability::{dedup_key_from_io_context, DedupCache};
 use crate::router_message::{build_user_message, new_trace_id};
@@ -28,6 +30,15 @@ pub struct InboundConfig {
     /// The ILK this node runs as (`FLUXBEE_NODE_ILK_ID`, `fluxbee_sdk::read_self_ilk_from_env`):
     /// the entry identity's confirmation of `person_ilk` is read from. Read for nothing else.
     pub self_ilk_id: Option<String>,
+    /// Whether this IO takes nothing until identity confirms its person, `person_ilk`
+    /// (docs/digital-executive-v1-stage-4.md §3.1): a mail node, which leaves a mail in its mailbox
+    /// until it can say whose mailbox it is. While the person is not confirmed, or the config
+    /// assigns none, the processor sends nothing, keeps nothing in its dedup cache and provisions
+    /// nobody: it answers `InboundOutcome::PersonUnconfirmed`, and the IO leaves the item untaken
+    /// and offers it again later. Once confirmed, each message carries the person as its
+    /// `dst_ilk`. False, the default, sends as before: with the person while identity confirms it,
+    /// without while not.
+    pub require_person: bool,
     pub provision_on_miss: bool,
     pub blob_runtime: Option<IoBlobRuntimeConfig>,
     /// The tenant this node runs as. Every external user it lets in belongs to it.
@@ -54,6 +65,7 @@ impl Default for InboundConfig {
             dst_node: None,
             person_ilk: None,
             self_ilk_id: None,
+            require_person: false,
             provision_on_miss: true,
             self_tenant_id: None,
             blob_runtime: Some(IoBlobRuntimeConfig::default()),
@@ -81,6 +93,8 @@ pub struct InboundProcessor {
     provision_on_miss: bool,
     self_tenant_id: Option<String>,
     self_ilk_id: Option<String>,
+    /// `InboundConfig::require_person`.
+    require_person: bool,
     /// The person the config assigns this IO, and identity's last word on it.
     person: PersonAssignment,
     dedup: DedupCache,
@@ -91,6 +105,13 @@ pub struct InboundProcessor {
 pub enum InboundOutcome {
     SendNow(Message),
     DroppedDuplicate,
+    /// For an IO that requires its person (`InboundConfig::require_person`): identity does not
+    /// confirm the person the config assigns, or the config assigns none, so nothing was sent,
+    /// kept in the dedup cache or provisioned. The IO leaves the item untaken and offers it again
+    /// later; `reason` says why.
+    PersonUnconfirmed {
+        reason: String,
+    },
 }
 
 impl InboundProcessor {
@@ -107,7 +128,8 @@ impl InboundProcessor {
             provision_on_miss: config.provision_on_miss,
             self_tenant_id: config.self_tenant_id,
             self_ilk_id: config.self_ilk_id,
-            person: PersonAssignment::new(config.person_ilk.as_deref()),
+            require_person: config.require_person,
+            person: PersonAssignment::new(config.person_ilk.as_deref(), config.require_person),
             dedup,
             stats: InboundStats::default(),
         }
@@ -161,6 +183,30 @@ impl InboundProcessor {
         self.person.person_at(&io, identity, now)
     }
 
+    /// For an IO that requires its person (`InboundConfig::require_person`), checked before
+    /// anything else runs: `Ok` with the person identity confirms now (checked again once the last
+    /// check is `PERSON_RECHECK_INTERVAL` old), which the message carries, or `Err` with why not.
+    /// `Ok(None)` for any other IO, whose message names its person as before (`person_to_stamp`).
+    fn required_person(
+        &mut self,
+        identity: &dyn IdentityResolver,
+    ) -> Result<Option<String>, String> {
+        if !self.require_person {
+            return Ok(None);
+        }
+        if let Some(person) = self.person_to_stamp(identity, Instant::now()) {
+            return Ok(Some(person));
+        }
+        Err(match self.person.status() {
+            Some(status) => status
+                .reason
+                .unwrap_or_else(|| "identity does not confirm the person".to_string()),
+            None => format!(
+                "the config assigns this IO no person (io.{PERSON_ILK_CONFIG_KEY}); it requires one"
+            ),
+        })
+    }
+
     pub async fn process_inbound(
         &mut self,
         identity: &dyn IdentityResolver,
@@ -170,6 +216,10 @@ impl InboundProcessor {
         io_context: IoContext,
         payload: Value,
     ) -> InboundOutcome {
+        let required_person = match self.required_person(identity) {
+            Ok(person) => person,
+            Err(reason) => return InboundOutcome::PersonUnconfirmed { reason },
+        };
         let dedup_key = dedup_key_from_io_context(&io_context);
         if self.dedup.is_duplicate_and_mark(&dedup_key) {
             self.stats.dedup_hits += 1;
@@ -184,6 +234,7 @@ impl InboundProcessor {
             dst_node_override,
             wrap_in_meta_context(&io_context),
             payload,
+            required_person,
         )
         .await
     }
@@ -194,6 +245,10 @@ impl InboundProcessor {
         provisioner: Option<&dyn IdentityProvisioner>,
         turn: AssembledTurn,
     ) -> InboundOutcome {
+        let required_person = match self.required_person(identity) {
+            Ok(person) => person,
+            Err(reason) => return InboundOutcome::PersonUnconfirmed { reason },
+        };
         let dedup_key = dedup_key_from_io_context(&turn.io_context);
         if self.dedup.is_duplicate_and_mark(&dedup_key) {
             self.stats.dedup_hits += 1;
@@ -208,10 +263,13 @@ impl InboundProcessor {
             turn.dst_node_override,
             turn.meta_context,
             turn.payload,
+            required_person,
         )
         .await
     }
 
+    /// `required_person`: the person `required_person` confirmed, for an IO that requires one;
+    /// None reads the person to stamp here, as every other IO does.
     async fn process_message_parts(
         &mut self,
         identity: &dyn IdentityResolver,
@@ -220,6 +278,7 @@ impl InboundProcessor {
         dst_node_override: Option<String>,
         meta_context: Value,
         payload: Value,
+        required_person: Option<String>,
     ) -> InboundOutcome {
         // The external identity belongs to the tenant that launched this node (see
         // `InboundConfig::self_tenant_id`). An explicit tenant on the input still wins: io.api
@@ -327,8 +386,12 @@ impl InboundProcessor {
         }
 
         // The person this IO carries, while identity confirms it (docs/digital-executive-v1-stage-2.md
-        // §7): its `dst_ilk`. Where the message goes stays `io.dst_node`.
-        let dst_ilk = self.person_to_stamp(identity, Instant::now());
+        // §7): its `dst_ilk`. Where the message goes stays `io.dst_node`. An IO that requires its
+        // person names the one confirmed before anything else ran.
+        let dst_ilk = match required_person {
+            Some(person) => Some(person),
+            None => self.person_to_stamp(identity, Instant::now()),
+        };
 
         InboundOutcome::SendNow(build_user_message(
             &self.node_uuid,
@@ -784,6 +847,7 @@ mod tests {
                 None,
                 serde_json::json!({}),
                 serde_json::json!({"type":"text","content":"hello"}),
+                None,
             )
             .await;
 
@@ -823,6 +887,7 @@ mod tests {
                 None,
                 serde_json::json!({}),
                 serde_json::json!({"type":"text","content":"hello"}),
+                None,
             )
             .await;
 
@@ -1009,5 +1074,178 @@ mod tests {
         let msg = inbound_message(&mut p, &region, "Ev3").await;
         assert_eq!(msg.meta.dst_ilk, None);
         assert_eq!(p.person_ilk_status(), None);
+    }
+
+    // docs/digital-executive-v1-stage-4.md §3.1: an IO that takes nothing until identity confirms
+    // its person.
+
+    /// The region's entries, with every writer unknown: a message that went on would provision
+    /// its writer.
+    struct UnknownWriters(Region);
+
+    impl IdentityResolver for UnknownWriters {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn lookup(&self, _input: &ResolveOrCreateInput) -> Result<Option<String>, IdentityError> {
+            Ok(None)
+        }
+
+        fn ilk_entry(
+            &self,
+            ilk_id: &str,
+        ) -> Result<Option<fluxbee_sdk::identity::IdentityIlkOption>, IdentityError> {
+            self.0.ilk_entry(ilk_id)
+        }
+    }
+
+    fn requiring(person_ilk: Option<&str>) -> InboundConfig {
+        InboundConfig {
+            require_person: true,
+            ..person_config(person_ilk)
+        }
+    }
+
+    /// The same item, offered again as an IO offers one it left untaken.
+    async fn offer(
+        processor: &mut InboundProcessor,
+        identity: &dyn IdentityResolver,
+        provisioner: &dyn IdentityProvisioner,
+    ) -> InboundOutcome {
+        processor
+            .process_inbound(
+                identity,
+                Some(provisioner),
+                wapp_input(),
+                None,
+                slack_inbound_io_context("T", "U", "C", None, "Ev1"),
+                serde_json::json!({"type": "text", "content": "hola"}),
+            )
+            .await
+    }
+
+    /// Without `require_person`, the default, nothing changes: a person identity does not
+    /// confirm, or none at all, still sends, with no `dst_ilk`.
+    #[tokio::test]
+    async fn without_require_person_an_unconfirmed_person_still_sends() {
+        assert!(!InboundConfig::default().require_person);
+        let region = Region::confirming();
+        region.put(ilk(IO_ILK, TENANT, None, None));
+        for person in [Some(ED), None] {
+            let mut p = InboundProcessor::new("uuid-io", person_config(person));
+            let msg = inbound_message(&mut p, &region, "Ev1").await;
+            goes_to_the_conscious(&msg);
+            assert_eq!(msg.meta.dst_ilk, None);
+        }
+    }
+
+    /// With `require_person` and the person not confirmed, nothing is sent, nobody is provisioned
+    /// and the dedup cache keeps nothing, however often the item comes: once identity confirms the
+    /// person, the same item goes, with the person as its `dst_ilk`, and only then counts as seen.
+    #[tokio::test]
+    async fn with_require_person_nothing_is_sent_until_the_person_is_confirmed() {
+        let identity = UnknownWriters(Region::confirming());
+        identity.0.put(ilk(IO_ILK, TENANT, None, None));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provisioner = CountingProvisioner {
+            calls: Arc::clone(&calls),
+        };
+        let mut p = InboundProcessor::new("uuid-io", requiring(Some(ED)));
+
+        for _ in 0..2 {
+            let outcome = offer(&mut p, &identity, &provisioner).await;
+            let InboundOutcome::PersonUnconfirmed { reason } = outcome else {
+                panic!("unexpected outcome: {outcome:?}");
+            };
+            assert!(reason.contains("names no person"), "{reason}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "nobody provisioned");
+        let stats = p.stats();
+        assert_eq!((stats.dedup_hits, stats.dedup_misses), (0, 0));
+        assert_eq!(stats.identity_lookup_misses, 0, "no writer looked up");
+        assert_eq!(
+            p.person_ilk_status().map(|status| status.confirmed),
+            Some(false)
+        );
+
+        identity
+            .0
+            .put(ilk(IO_ILK, TENANT, Some(ED), Some("channel")));
+        assert_eq!(
+            p.refresh_person_ilk(&identity)
+                .map(|status| status.confirmed),
+            Some(true)
+        );
+        let outcome = offer(&mut p, &identity, &provisioner).await;
+        let InboundOutcome::SendNow(msg) = outcome else {
+            panic!("unexpected outcome: {outcome:?}");
+        };
+        assert!(matches!(
+            msg.routing.dst,
+            Destination::Unicast(ref dst) if dst == CONSCIOUS
+        ));
+        assert_eq!(msg.meta.dst_ilk.as_deref(), Some(ED));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            offer(&mut p, &identity, &provisioner).await,
+            InboundOutcome::DroppedDuplicate
+        ));
+    }
+
+    /// With `require_person` and no person in the config, nothing is sent and nothing is read.
+    #[tokio::test]
+    async fn with_require_person_and_no_person_nothing_is_sent() {
+        let identity = UnknownWriters(Region::confirming());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provisioner = CountingProvisioner {
+            calls: Arc::clone(&calls),
+        };
+        for person in [None, Some("  ")] {
+            let mut p = InboundProcessor::new("uuid-io", requiring(person));
+            let outcome = offer(&mut p, &identity, &provisioner).await;
+            let InboundOutcome::PersonUnconfirmed { reason } = outcome else {
+                panic!("unexpected outcome: {outcome:?}");
+            };
+            assert!(reason.contains("no person (io.person_ilk)"), "{reason}");
+            assert_eq!(p.stats().dedup_misses, 0);
+        }
+        assert_eq!(identity.0.reads(), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// A relayed turn waits for the person as a single message does.
+    #[tokio::test]
+    async fn with_require_person_a_relayed_turn_waits_for_the_person_too() {
+        let region = Region::confirming();
+        region.put(ilk(IO_ILK, TENANT, None, None));
+        let mut p = InboundProcessor::new("uuid-io", requiring(Some(ED)));
+        let io_context = slack_inbound_io_context("T", "U", "C", None, "Ev1");
+        let turn = || AssembledTurn {
+            relay_key: "T:C:U".to_string(),
+            reason: crate::relay::FlushReason::WindowElapsed,
+            io_context: io_context.clone(),
+            identity_input: wapp_input(),
+            dst_node_override: None,
+            payload: serde_json::json!({"type": "text", "content": "hola"}),
+            meta_context: wrap_in_meta_context(&io_context),
+            parts: 1,
+            opened_at_ms: 0,
+            last_fragment_at_ms: 0,
+        };
+
+        let outcome = p.process_assembled_turn(&region, None, turn()).await;
+        assert!(
+            matches!(outcome, InboundOutcome::PersonUnconfirmed { .. }),
+            "{outcome:?}"
+        );
+        region.put(ilk(IO_ILK, TENANT, Some(ED), Some("channel")));
+        p.refresh_person_ilk(&region);
+        let outcome = p.process_assembled_turn(&region, None, turn()).await;
+        let InboundOutcome::SendNow(msg) = outcome else {
+            panic!("unexpected outcome: {outcome:?}");
+        };
+        goes_to_the_conscious(&msg);
+        assert_eq!(msg.meta.dst_ilk.as_deref(), Some(ED));
     }
 }

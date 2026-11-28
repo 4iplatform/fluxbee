@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod connection_status;
 pub mod frontdesk_contract;
 pub mod frontdesk_gate;
 pub mod identity;

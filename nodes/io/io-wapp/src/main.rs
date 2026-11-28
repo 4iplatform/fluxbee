@@ -549,6 +549,7 @@ async fn main() -> Result<()> {
             dst_node: None,
             person_ilk: boot_person_ilk,
             self_ilk_id: self_ilk_id.clone(),
+            require_person: false,
             provision_on_miss: true,
             blob_runtime: None,
             self_tenant_id: self_tenant_id.clone(),
@@ -979,6 +980,11 @@ async fn dispatch_inbound_outcome(sender: &NodeSender, outcome: InboundOutcome) 
         }
         InboundOutcome::DroppedDuplicate => {
             tracing::debug!("dedup hit; dropping inbound");
+        }
+        // Only for an IO that requires its person (`InboundConfig::require_person`), which io.wapp
+        // does not.
+        InboundOutcome::PersonUnconfirmed { reason } => {
+            tracing::warn!(%reason, "inbound not sent: its person is not confirmed");
         }
     }
 }

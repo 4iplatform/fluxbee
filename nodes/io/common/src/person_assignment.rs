@@ -15,6 +15,9 @@
 //! - **While confirmed** each inbound message carries the person as `dst_ilk`; **while not**, none,
 //!   a WARN at most once a minute names the IO, the person and why, and the status says why
 //!   (`PersonAssignmentStatus`). Either way the message goes where it went: `io.dst_node`.
+//! - **An IO that requires its person** (`InboundConfig::require_person`,
+//!   docs/digital-executive-v1-stage-4.md §3.1) sends nothing while the person is not confirmed,
+//!   and its WARN says so.
 //! - **With no person in the config** nothing is read and nothing changes.
 
 use std::time::{Duration, Instant};
@@ -179,6 +182,9 @@ pub(crate) struct IoSelf<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct PersonAssignment {
     person_ilk: Option<String>,
+    /// Whether the IO sends nothing while the person is not confirmed
+    /// (`InboundConfig::require_person`): its WARN says so.
+    required: bool,
     status: Option<PersonAssignmentStatus>,
     /// The person as identity names it, while confirmed: what an inbound message carries.
     confirmed: Option<String>,
@@ -187,8 +193,12 @@ pub(crate) struct PersonAssignment {
 }
 
 impl PersonAssignment {
-    pub(crate) fn new(person_ilk: Option<&str>) -> Self {
-        let mut assignment = Self::default();
+    /// `required`: the IO sends nothing while the person is not confirmed.
+    pub(crate) fn new(person_ilk: Option<&str>, required: bool) -> Self {
+        let mut assignment = Self {
+            required,
+            ..Self::default()
+        };
         assignment.set(person_ilk);
         assignment
     }
@@ -208,6 +218,7 @@ impl PersonAssignment {
                 reason: Some("not checked against identity yet".to_string()),
             }),
             person_ilk,
+            required: self.required,
             last_warned,
             ..Self::default()
         };
@@ -236,8 +247,8 @@ impl PersonAssignment {
     }
 
     /// Checks the person against identity at `now`. A change is a line of its own: INFO once
-    /// confirmed; while not, a WARN at most once a minute names the IO, the person and why.
-    /// Returns whether it WARNed.
+    /// confirmed; while not, a WARN at most once a minute names the IO, the person and why, and
+    /// what becomes of the inbound messages meanwhile. Returns whether it WARNed.
     pub(crate) fn check(
         &mut self,
         io: &IoSelf<'_>,
@@ -275,16 +286,29 @@ impl PersonAssignment {
                     .last_warned
                     .is_none_or(|at| now.saturating_duration_since(at) >= PERSON_WARN_INTERVAL);
                 if warn {
-                    tracing::warn!(
-                        io_node_uuid = %io.node_uuid,
-                        io_ilk = ?io.ilk,
-                        person_ilk = %person_ilk,
-                        reason = %reason,
-                        was_confirmed,
-                        "the IO does not carry the person its config assigns: identity does not \
-                         confirm it, so inbound messages name no dst_ilk (they still go to \
-                         io.dst_node)"
-                    );
+                    if self.required {
+                        tracing::warn!(
+                            io_node_uuid = %io.node_uuid,
+                            io_ilk = ?io.ilk,
+                            person_ilk = %person_ilk,
+                            reason = %reason,
+                            was_confirmed,
+                            "the IO does not carry the person its config assigns: identity does \
+                             not confirm it, and this IO sends no inbound message until it does \
+                             (it requires its person)"
+                        );
+                    } else {
+                        tracing::warn!(
+                            io_node_uuid = %io.node_uuid,
+                            io_ilk = ?io.ilk,
+                            person_ilk = %person_ilk,
+                            reason = %reason,
+                            was_confirmed,
+                            "the IO does not carry the person its config assigns: identity does \
+                             not confirm it, so inbound messages name no dst_ilk (they still go \
+                             to io.dst_node)"
+                        );
+                    }
                     self.last_warned = Some(now);
                 }
                 self.status = Some(PersonAssignmentStatus {
@@ -479,7 +503,7 @@ pub(crate) mod tests {
     #[test]
     fn the_check_holds_for_its_interval_and_warns_at_most_once_a_minute() {
         let region = Region::confirming();
-        let mut assignment = PersonAssignment::new(Some(ED));
+        let mut assignment = PersonAssignment::new(Some(ED), false);
         assert_eq!(
             assignment.status().map(|status| status.confirmed),
             Some(false),
@@ -509,7 +533,7 @@ pub(crate) mod tests {
         assert!(!status.confirmed);
         assert!(status.reason.unwrap().contains("names no person"));
 
-        let mut fresh = PersonAssignment::new(Some(ED));
+        let mut fresh = PersonAssignment::new(Some(ED), false);
         assert!(fresh.check(&IO, &region, start));
         assert!(!fresh.check(&IO, &region, start + Duration::from_secs(30)));
         assert!(fresh.check(&IO, &region, start + Duration::from_secs(60)));
@@ -525,6 +549,23 @@ pub(crate) mod tests {
         let reads = region.reads();
         assert_eq!(fresh.person_at(&IO, &region, start), None);
         assert_eq!(region.reads(), reads, "no person, nothing read");
+    }
+
+    /// An IO that requires its person keeps requiring it through a change of person, and is
+    /// checked and warned on the same terms.
+    #[test]
+    fn a_required_person_stays_required_through_a_change_of_person() {
+        let region = Region::confirming();
+        region.put(ilk(IO_ILK, TENANT, None, None));
+        let mut required = PersonAssignment::new(Some(ED), true);
+        let start = Instant::now();
+        assert!(required.check(&IO, &region, start));
+        assert!(!required.check(&IO, &region, start + Duration::from_secs(30)));
+        required.set(Some(OTHER));
+        assert!(required.required);
+        required.set(None);
+        assert!(required.required);
+        assert!(!PersonAssignment::new(Some(ED), false).required);
     }
 
     #[test]

@@ -350,6 +350,7 @@ fn slack_inbound_config(config: &Config, self_tenant_id: Option<String>) -> Inbo
         dst_node: None,
         person_ilk: None,
         self_ilk_id: None,
+        require_person: false,
         provision_on_miss: true,
         blob_runtime: Some(config.blob_runtime.clone()),
         self_tenant_id,
@@ -2376,6 +2377,11 @@ async fn dispatch_inbound_outcome(
         }
         InboundOutcome::DroppedDuplicate => {
             tracing::debug!(context = send_context, "dedup hit; dropping inbound");
+        }
+        // Only for an IO that requires its person (`InboundConfig::require_person`), which io.slack
+        // does not.
+        InboundOutcome::PersonUnconfirmed { reason } => {
+            tracing::warn!(context = send_context, %reason, "inbound not sent: its person is not confirmed");
         }
     }
 }
