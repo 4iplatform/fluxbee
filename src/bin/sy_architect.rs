@@ -35754,11 +35754,12 @@ mod tests {
                 json!({ "ilk_id": ilk }),
             ),
             (
-                r#"curl -X POST /hives/motherbee/identity/virtual-people -d '{"tenant_id":"tnt:11111111-1111-1111-1111-111111111111","display_name":"Laura","company_name":"Client Co"}'"#
+                r#"curl -X POST /hives/motherbee/identity/virtual-people -d '{"tenant_id":"tnt:11111111-1111-1111-1111-111111111111","display_name":"Laura","company_name":"Client Co","email":"laura@client.example"}'"#
                     .to_string(),
                 "create_virtual_person",
                 json!({ "tenant_id": "tnt:11111111-1111-1111-1111-111111111111",
-                        "display_name": "Laura", "company_name": "Client Co" }),
+                        "display_name": "Laura", "company_name": "Client Co",
+                        "email": "laura@client.example" }),
             ),
             (
                 format!(
