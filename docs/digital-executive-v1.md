@@ -1316,3 +1316,32 @@ Options (b), a label over several agents, and (c), one node that does everything
   reconnect, and Cloud asks the user. Recommended: change it.
 - **Waiting:** the operator's calls on the ED's own memory as a topic, and on the login in the
   vault.
+
+## 51. Notes, 2026-11-28 (later): the ED's memory agreed as a topic, the OAuth login decided, and the tests
+
+- **The ED's own memory (the operator):** a topic of its own, after point 4. It must not repeat
+  what cognition does: the ED has to understand well what to write and what not, so as not to
+  repeat what cognition's message will bring. Cost aside, first it has to work; later we see.
+- **Decided, the OAuth login:** the refresh token and the app's key go to the installation's vault
+  (Cloud writes them); the IO renews alone; Cloud logs in and reconnects.
+- **Proposed, the tests (point 4's last part):**
+  - **A mail server of the lab's own:** a VM on 8.x with Postfix (SMTP submission with
+    authentication) and Dovecot (IMAP with IDLE and keywords), close to a cPanel server, for a
+    `lab.test` domain. Internal only: no MX, no way out, never a relay.
+  - **Its certificate, pinned:** the lab's server has no public certificate. A connection may carry
+    the fingerprint of the server's certificate, accepted by the user in Cloud when the IO reports
+    it (the IO first); the IO then takes that certificate and no other. It also covers the plain
+    servers with a self-signed certificate; a check is never turned off.
+  - **The mailboxes:** the ED, a client, a second ED, a person registered in Cloud, and a robot that
+    answers everything.
+  - **The gate:** the ED created with its email (the IO first, the identifying email, the times
+    measured); a wrong password refuses it with no ED born; a client's mail answered in its thread,
+    the copy in Sent and the mark on the server; a mail to two EDs (one answers all, the other only
+    in `Cc` reads, and each finds the other in identity); a person registered in Cloud found by the
+    email, with no duplicate; a machine's mail not answered; the robot stopped by the loop bound; a
+    bounce told to the ED; an attachment in a blob; an HTML-only mail; the IO restarted with no mail
+    taken twice; an address taken (another ED's, a Cloud login) refused at once; the connection
+    removed with the ED's email kept; a new throwaway node run after the deploy.
+  - **WhatsApp:** its gate redone with WhatsApp as a connection added to an ED.
+  - **Google:** its node gated once Cloud's credentials are in the vault.
+- **Waiting:** the operator's call on the tests; then the stage's build design.
