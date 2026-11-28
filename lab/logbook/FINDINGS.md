@@ -601,6 +601,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-378 🔵 A Fluxbee Cloud signup with an ED's email makes a separate temporary person, and Cloud's proof code goes to the mailbox the ED's conscious reads (medium; identity, Cloud; found 2026-11-28 building 0.1.166).
 - A-379 🔵 A person's `ILK_ADD_CHANNEL` with a new channel id for a key it already holds adds a second record, which the database then refuses (low; identity; found 2026-11-28 building 0.1.166).
 - A-380 🔵 io.imap logs a recipient the SMTP server refuses at the send, but does not tell the ED: only a bounce that arrives later reaches it as a notice (low; IO/io.imap; found 2026-11-28 in gate0267).
+- A-381 🔵 A received mail whose message the router refuses is marked done without reaching the conscious: the inbound processor records its dedup key before the send, so io.imap's retry is dropped as a duplicate (low; IO/io-common, io.imap; found 2026-11-28 building A-380's fix).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1677,6 +1678,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-381 [IO/io-common, io.imap] 🔵 low (found 2026-11-28 by A-380's builder, read in the code) — a mail the router refuses is marked done anyway
+
+- **What:** io-common's inbound processor records a message's dedup key before the router's send.
+  When `dispatcher.send` fails (a frame over the limit, the router's link closed), io.imap leaves the
+  mail unmarked and retries 30 s later, but the retry is dropped as a duplicate and the mail is
+  then marked done. `DedupCache` (`nodes/io/common/src/reliability.rs`) cannot remove a key after a
+  failed send.
+- **Effect:** such a mail never reaches the conscious. It is rare: the send fails only on an
+  oversized frame or a closed link.
+- **Status:** recorded; the processor should record the key only after the send, or remove it when
+  the send fails.
 
 ### A-380 [IO/io.imap] 🔵 low (found 2026-11-28 in gate0267, read in the code) — a recipient refused at the send is not told to the ED
 
