@@ -1,7 +1,8 @@
 # The Digital Executive v1, stage 4: the ED's email
 
 **Status:** the build design, 2026-11-28, consolidated from the identity talk of the same day
-([notes](digital-executive-v1.md) §41–§51), for the operator's review (§12). Not built.
+([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). Building:
+4A and 4B first.
 
 **What it builds:**
 
@@ -115,7 +116,7 @@ plain-ed's version 1 until they are removed.
 1. The address in the installation's scope: an ED's, of any type.
 2. For `email`: a Cloud login (the `cloud` channel with that address).
 3. The key in the tenant's scope, as today.
-4. For `email`: a person of the tenant whose vouched email it is (proposed, §12).
+4. For `email`: a person of the tenant whose vouched email (`identification.email`) it is.
 5. Otherwise a new temporary person, as today.
 
 A holder found in steps 1, 2 or 4 is answered as it is, with no move between tenants. The IO learns
@@ -205,14 +206,18 @@ from the shared memory. plain-ed's version 2 drops them from the document.
 
 ### 3.1 `io-common` (4B)
 
-- **`register_own_address`:** the IO's address added to its person with `ILK_ADD_CHANNEL`, once the
-  person is confirmed (§1.2).
-- **`require_person`,** a mode for the IOs that take nothing until their person is confirmed
-  (`io.imap`, `io.google.email`). While unconfirmed they keep their connection and report that they
-  wait, but take no message.
-- **The connection's state in the node's status:** `extensions.connection {state: connecting |
-  connected | auth_failed | untrusted_certificate | unreachable, detail?, fingerprint?, subject?,
-  issuer?}`, next to `extensions.person_ilk`, through the SDK's builder.
+- **`provision::register_own_address(dispatcher, config, person_ilk, channel_type, address)`:** the
+  IO's address added to its person with `ILK_ADD_CHANNEL`, once the person is confirmed (§1.2). Its
+  channel id is `stable_ich_id(channel_type, address, <the root tenant's id>)`, the same one
+  identity mints for the identifying email (§1.1), so the IO's call takes that channel over.
+- **`InboundConfig.require_person`,** a mode for the IOs that take nothing until their person is
+  confirmed (`io.imap`, `io.google.email`). While the person is unconfirmed, the processor sends
+  nothing and answers that it waits, so the IO leaves the item untaken; the IO keeps its connection
+  and reports that it waits.
+- **The connection's state in the node's status:** a `ConnectionStatus` written as
+  `extensions.connection {state: connecting | connected | auth_failed | untrusted_certificate |
+  unreachable, detail?, fingerprint?, subject?, issuer?}`, next to `extensions.person_ilk`, through
+  the SDK's builder.
 
 ### 3.2 `io-mail` (`nodes/io/mail`, the mail family, 4C)
 
@@ -297,10 +302,13 @@ It then sends the mail and keeps its copy in Sent.
 
 ## 4. The AI side (4B)
 
-A message with `meta.context.io.notice` is delivered, kept by cognition (the router's copy at
-delivery), and neither run nor answered. This lives in the AI SDK's runtime, for every AI node and
-every IO: the conscious spends no model on a copy, a machine's mail, a bounce or a bound loop, and
-finds them in its thread's history when someone later asks it in that thread.
+A message with `meta.context.io.notice` (an object whose `kind` is `copy`, `machine`, `bounce` or
+`loop_bound`, with an optional `detail`) is delivered, kept by cognition (the router's copy at
+delivery), and neither run nor answered. This lives in the AI SDK's runtime, checked after a tap's
+copy and before a capability result's screening, for every AI node and every IO: the conscious
+spends no model on a copy, a machine's mail, a bounce or a bound loop, and finds them in its
+thread's history when someone later asks it in that thread. The runtime logs each notice with its
+kind.
 
 ---
 
@@ -432,11 +440,13 @@ finds them in its thread's history when someone later asks it in that thread.
 
 ---
 
-## 12. For the operator's review
+## 12. The operator's review (2026-11-28)
+
+**Decided:**
 
 1. **The lookup's step 4** (§1.3): an `email` from a person whose vouched email it is, in the
-   tenant, finds that person instead of making a new one. It joins one person's channels as the
-   Cloud login does, and it trusts a `From` the same way.
+   tenant, finds that person instead of making a new one (the operator: look first, matching by
+   the email).
 2. **One email per ED in this stage** (§2.4), the one that identifies it. A second mailbox, and
    freeing an address when its connection goes, wait until an ED needs them.
 3. **The document lists no channels** (§2.7): identity holds them, with their IOs, and nothing keeps
