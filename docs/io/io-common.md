@@ -326,11 +326,13 @@ A mail IO leaves a mail in its mailbox until it can say whose mailbox it is
 ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §3.1).
 
 - **The flag:** `InboundConfig::require_person`, false by default, so every IO sends as §3.4 says.
-  `io.imap` and `io.google.email` set it (stage 4's releases 4C and 4E); no IO does yet.
-- **While the person is not confirmed,** or the config assigns none, `process_inbound` and
-  `process_assembled_turn` answer `InboundOutcome::PersonUnconfirmed { reason }` before anything
-  else runs: nothing is sent, the dedup cache keeps nothing, and no sender is looked up or
-  provisioned, so the same item offered again later is taken afresh. The IO leaves the item untaken
+  `io.imap` sets it since stage 4's release 4C ([io-imap](io-imap.md)); `io.google.email` will
+  (release 4E).
+- **While the person is not confirmed,** or the config assigns none, `process_inbound`,
+  `process_assembled_turn` and `process_inbound_with_context` (§3.8) answer
+  `InboundOutcome::PersonUnconfirmed { reason }` before anything else runs: nothing is sent, the
+  dedup cache keeps nothing, and no sender is looked up or provisioned, so the same item offered
+  again later is taken afresh. The IO leaves the item untaken
   (a mail stays unmarked), keeps its connection, and its status says why
   (`extensions.person_ilk`, §3.4); the person's WARN says the IO sends nothing.
 - **Once confirmed,** each message carries the person as its `dst_ilk`: the one confirmed before
@@ -355,7 +357,8 @@ An IO that carries an ED's channel adds its own address to the ED in identity (s
 - **The answer:** `status` `ok` with the ILK, read into `EnsureOwnIchResult` as for
   `ensure_own_ich`; a disabled channel is enabled with `ICH_SET_ENABLED`; a refusal is
   `IdentityError::Other` with identity's code (`ADDRESS_TAKEN`, `NOT_ITS_CHANNEL`).
-- **No IO calls it yet:** io.imap does from release 4C.
+- **Who calls it:** io.imap, since release 4C, once identity confirms its person, and again for
+  another person or address ([io-imap](io-imap.md) §3).
 
 ### 3.7 The connection's state (`extensions.connection`)
 
@@ -371,6 +374,22 @@ What an IO's status says of its connection to the external system (stage 4 §2.3
   `issuer`, for the user to accept in Cloud.
 - **SY.deploy reads it** as it deploys a connection, before the ED is born: `connected` goes on;
   `auth_failed`, `untrusted_certificate` or `unreachable` fail the deployment with the IO's detail.
+
+### 3.8 An inbound message of the IO's own shape (`process_inbound_with_context`)
+
+An IO whose channel facts do not fit `IoContext`'s fields (a mail's sender name, its people, its
+notice: [digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §3.4) hands the
+processor the whole context it built:
+
+- **The call:** `InboundProcessor::process_inbound_with_context(identity, provisioner,
+  identity_input, dst_node_override, dedup_key, meta_context, payload)`, with `meta_context` the
+  message's whole `meta.context` (`{"io": {...}}`) and `dedup_key` the IO's own
+  (`reliability::dedup_key(channel, conversation, message)`).
+- **The rest is `process_inbound`'s:** the person it requires checked first (§3.5), the dedup
+  cache, the sender looked up or provisioned, the person it carries as `dst_ilk`. `meta.thread_id`
+  is read from `io.conversation.thread_id`, and `meta.ich` from `io.channel` and `io.entrypoint.id`
+  when the context has them (io.imap sets its own, `email://<address>`).
+- **Who calls it:** io.imap ([io-imap](io-imap.md)).
 
 ---
 

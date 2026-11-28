@@ -64,6 +64,7 @@ Defined in `packaging/base-nodes.json`:
 | io.api | runtime | baked in, NOT at boot: each API (`IO.api.<label>`) is launched by the tenant that needs it, with its tenant |
 | io.slack | runtime | baked in, NOT at boot: each Slack binding is launched by the tenant that needs it, with its tenant |
 | io.wapp | runtime | baked in, NOT at boot: each WhatsApp number (`IO.wapp.<label>`) is launched by its tenant |
+| io.imap | runtime | baked in, NOT at boot: each mailbox (`IO.imap.<label>`) is launched by its tenant ([io-imap.md](io/io-imap.md)) |
 | io.web | runtime (core IO) | baked in, NOT at boot: the operator starts `IO.web@motherbee` once, in the root tenant ([io-web.md](io/io-web.md)) |
 | ai.generic | runtime | baked in, NOT at boot: the `AI.*` instances are created with `run_node` when they are needed |
 | wf.engine | runtime | baked in, NOT at boot — the WF.* nodes are spawned from a **workflow package** that runs on this runtime, not by `run_node` on the bare runtime (that gives `WF_RUNTIME_PACKAGE_REQUIRED`) |
@@ -232,7 +233,7 @@ vault**), reconnects the consumers and auto-spawns in the root tenant the boot m
 After the firstboot these are left **running**: the `SY.*` core + IO.blob + IO.cloud. IO.blob is
 CONFIGURED on its defaults; IO.cloud is **degraded** (`missing_edge_node`) until it trusts the
 ingress' edge, and the core's AI until its provider key is in the vault. (io.api, io.wapp,
-io.slack, io.linkedhelper, io.web, `ai.generic` and
+io.imap, io.slack, io.linkedhelper, io.web, `ai.generic` and
 `wf.engine` stay **baked in but NOT at boot** — `boot:false` in `base-nodes.json`; their instances
 are created on demand: the IO channel ones from their tenant, IO.web by the operator in the root
 tenant.)

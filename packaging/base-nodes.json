@@ -73,6 +73,14 @@
       "boot": false
     },
     {
+      "_note": "io.imap is a Digital Executive's mailbox, one node per mailbox credential: IMAP to read the inbox (IDLE, or a poll), SMTP submission to send, the server's certificate checked against the public authorities or pinned by its fingerprint (docs/io/io-imap.md). Each node is launched for its tenant as IO.imap.<label>@<hive> via run_node, its password in SY.vault (resource_type 'imap', value {password}); it takes no mail until identity confirms the person it carries (io.person_ilk). Baked and spawnable, but no instance boots with the base install. It needs no edge endpoint, only a way out to the mail server.",
+      "runtime": "io.imap",
+      "crate": "io-imap",
+      "bin": "io-imap",
+      "workspace": "nodes/io",
+      "boot": false
+    },
+    {
       "_note": "io.web is the motherbee's web node behind the edge: the edge on the ingress proxies each web host (archi.<id>) to it over the mesh's mutual TLS on IO_WEB_PORT (9200), and it admits only a hive the registry lists as a connected ingress (docs/io-web-v2.md §11.2, docs/io/io-web.md). A core IO runtime (CORE_IO_RUNTIMES), so it runs in the root tenant, but boot=false: it runs only where the operator starts it, one explicit run_node IO.web@motherbee in the root tenant that the ledger records. It has no config field in this stage and boots CONFIGURED on its defaults, NO env. Motherbee-only via a fail-closed self-check in the binary. Bare instance name (true singleton).",
       "runtime": "io.web",
       "crate": "io-web",

@@ -245,6 +245,7 @@ and memory packages (`jsr-memory-<hive>`).
 | `io.api` | An HTTP API channel for a tenant, published through SY.edge with its own bearer token. |
 | `io.slack` | Slack over Socket Mode, one node per workspace and channel binding. |
 | `io.wapp` | WhatsApp, one node per number. Test-grade. |
+| `io.imap` | A Digital Executive's mailbox: IMAP to read, SMTP to send, one node per mailbox. |
 | `io.linkedhelper` | LinkedHelper. Test-grade. |
 | `io.cloud` | The relay for Fluxbee Cloud. Motherbee, root tenant, started at boot. |
 | `io.blob` | Public files served through SY.edge. Motherbee, root tenant, started at boot. |
@@ -500,10 +501,10 @@ can write all four kinds, personality included.
 
 ### 7. Connect a channel
 
-An IO node launched for the same tenant (`io.api`, `io.slack` or `io.wapp`) carries a channel's
-messages: its `io.dst_node` setting names the agent, and when it is unset the user policy picks the
-target. Each runtime lists its settings in its `CONFIG_GET` contract (`control/config-get`, as
-above). What the agent spends shows up under its tenant:
+An IO node launched for the same tenant (`io.api`, `io.slack`, `io.wapp` or `io.imap`) carries a
+channel's messages: its `io.dst_node` setting names the agent, and when it is unset the user policy
+picks the target. Each runtime lists its settings in its `CONFIG_GET` contract
+(`control/config-get`, as above). What the agent spends shows up under its tenant:
 
 ```bash
 curl -sS "$ADMIN/hives/motherbee/usage?tenant_id=$TENANT" | jq .

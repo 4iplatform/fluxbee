@@ -9,6 +9,8 @@ This folder contains the active IO contracts used by this repository.
 - [io-node-scheme-v1.md](io-node-scheme-v1.md): how the IO nodes' shared code is laid out (preliminary)
 - [io-api-node-spec.md](io-api-node-spec.md): IO.api, the HTTP channel for API partners
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge
+- [io-imap.md](io-imap.md): IO.imap, a Digital Executive's mailbox over IMAP and SMTP, and the mail
+  family it uses (`io-mail`)
 - [io-slack.md](io-slack.md), [io-slack-deploy-runbook.md](io-slack-deploy-runbook.md),
   [io-slack-tasks.md](io-slack-tasks.md): IO.slack
 - [io-linked-helper-adapter-specs.md](io-linked-helper-adapter-specs.md),
@@ -23,7 +25,8 @@ This folder contains the active IO contracts used by this repository.
 - `IO.slack`
 - `IO.api`
 - `IO.web`
-- shared `io-common`
+- `IO.imap`
+- shared `io-common`, and the mail family `io-mail`
 
 ## Canonical rules
 

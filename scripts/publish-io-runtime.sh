@@ -7,15 +7,15 @@ PUBLISH_SCRIPT="$ROOT_DIR/scripts/publish-runtime.sh"
 usage() {
   cat <<'EOF'
 Usage:
-  publish-io-runtime.sh --kind <slack|sim> --version <version> [options]
+  publish-io-runtime.sh --kind <slack|imap|sim> --version <version> [options]
 
 Required:
-  --kind <slack|sim>       IO runtime kind
+  --kind <slack|imap|sim>  IO runtime kind
   --version <version>      Runtime version (example: 0.1.0)
 
 Options:
-  --runtime <name>         Override runtime key (defaults: io.slack / io.sim)
-  --binary <path>          Override binary path (defaults: nodes/io/target/release/io-slack|io-sim)
+  --runtime <name>         Override runtime key (defaults: io.slack / io.imap / io.sim)
+  --binary <path>          Override binary path (defaults: nodes/io/target/release/io-slack|io-imap|io-sim)
   --dist-root <path>       Dist root (default: /var/lib/fluxbee/dist)
   --set-current            Set current version in manifest
   --sudo                   Use sudo for writes
@@ -91,13 +91,18 @@ case "$KIND" in
     default_binary="$ROOT_DIR/nodes/io/target/release/io-slack"
     build_pkg="io-slack"
     ;;
+  imap)
+    default_runtime="io.imap"
+    default_binary="$ROOT_DIR/nodes/io/target/release/io-imap"
+    build_pkg="io-imap"
+    ;;
   sim)
     default_runtime="io.sim"
     default_binary="$ROOT_DIR/nodes/io/target/release/io-sim"
     build_pkg="io-sim"
     ;;
   *)
-    echo "Error: --kind must be one of: slack, sim" >&2
+    echo "Error: --kind must be one of: slack, imap, sim" >&2
     exit 1
     ;;
 esac
@@ -122,6 +127,9 @@ BINARY_NAME="$(basename "$BINARY")"
 case "$KIND" in
   slack)
     DEFAULT_RUST_LOG="info,io_slack=debug,io_common=debug,fluxbee_sdk=info"
+    ;;
+  imap)
+    DEFAULT_RUST_LOG="info,io_imap=debug,io_mail=debug,io_common=debug,fluxbee_sdk=info"
     ;;
   sim)
     DEFAULT_RUST_LOG="info,io_sim=debug,io_common=debug,fluxbee_sdk=info"

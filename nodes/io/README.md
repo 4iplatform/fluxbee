@@ -9,6 +9,11 @@ This subtree hosts IO crates isolated from core routing/AI crates.
   `SY.admin`, receives `io.api.inbound.v1` over the router socket and has no HTTP listener.
 - `crates/io-sim`: simulation IO node for local/Linux E2E tests (stdin/--once inbound, log-only outbound).
 - `crates/io-slack`: Slack IO node (Socket Mode inbound, Web API outbound).
+- `mail` (`io-mail`): the mail family, what every mail node shares (a mail parsed, its thread, its
+  people, its quoted history cut, the machines' marks, the loop bound, attachments to blobs, a reply
+  built); no transport.
+- `io-imap`: a Digital Executive's mailbox, IMAP to read and SMTP to send
+  (`docs/io/io-imap.md`).
 
 ## Integration status
 
@@ -39,6 +44,12 @@ Publish `io.slack`:
 
 ```bash
 bash scripts/publish-io-runtime.sh --kind slack --version 0.1.0 --set-current --sudo
+```
+
+Publish `io.imap`:
+
+```bash
+bash scripts/publish-io-runtime.sh --kind imap --version 0.1.0 --set-current --sudo
 ```
 
 Publish `IO.sim`:
@@ -163,6 +174,22 @@ Logging note:
     `runtime.*`.
 - `NODE_STATUS_GET` answers the SDK's default status, with `extensions.person_ilk` while the config
   assigns a person.
+
+### IO.imap
+
+- `io-imap` runs as a managed instance, one per mailbox credential (`IO.imap.<label>@<hive>`): IMAP
+  to read the inbox (IDLE, or a poll), SMTP submission to send (`docs/io/io-imap.md`).
+- Its config contract is its own (`nodes/io/io-imap/src/config.rs`), and names a SY.vault key,
+  never the password.
+  - Required: `io.address`, `imap.host`, `smtp.host` and `imap.auth` =
+    `{"type":"vault_ref","resource_type":"imap","key":"<vault key>"}`, whose value is
+    `{password}`.
+  - Optional: `imap.port`, `imap.security`, `imap.username`, `smtp.port`, `smtp.security`,
+    `tls_fingerprint`, `poll_seconds`, `loop_bound`, `io.dst_node`, `io.person_ilk`.
+- It takes no mail until identity confirms its person (`require_person`), and registers its address
+  on the person once it does.
+- `NODE_STATUS_GET` answers the SDK's managed status for the config, with `extensions.connection`,
+  `extensions.person_ilk`, `extensions.mailbox` and `extensions.own_address`.
 
 Identity behavior is provision-on-miss by default in current IO nodes (no mode flag required).
 

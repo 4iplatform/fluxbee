@@ -64,6 +64,12 @@ Rules:
   it with `ILK_ADD_CHANNEL`, once identity confirms the IO. This belongs to every IO, not to mail
   only; `io.wapp` takes it too.
 - **`nodes/io/io-imap`** (runtime `io.imap`): IMAP to read and SMTP to send, one node per address.
+- **Built (stage 4's release 4C):** `io-mail` (`nodes/io/mail`) and `io.imap` (`nodes/io/io-imap`,
+  [io-imap](io-imap.md)), each depending on `io-common` and `fluxbee-sdk` only, and `io.imap` on
+  `io-mail`; io.imap's adapter config lives in the node (rule 5). `io-mail` holds everything above
+  but the provider's own thread id, which waits for `io.google.email`, its first user (rule 3).
+  `io-common` gained one generic call for it, `InboundProcessor::process_inbound_with_context`: an
+  inbound message whose `meta.context.io` has a shape of its own ([io-common](io-common.md) §3.8).
 - **`nodes/io/google` (`io-google`) and `nodes/io/io-google-email`** (runtime `io.google.email`):
   the Gmail API, built after `io.imap`, once Cloud's credentials come. Google's calendar, named by
   the operator, is the provider crate's second user.

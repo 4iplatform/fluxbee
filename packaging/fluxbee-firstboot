@@ -120,7 +120,7 @@ echo "== [6/6] spawn base node instances (IO.blob on its defaults; IO.cloud wait
 # cover everything it does. IO.cloud comes up UNCONFIGURED, its status DEGRADED with
 # missing_edge_node, until it trusts the ingress' SY.edge, which publish_cloud_endpoint records in
 # its config and applies to it at once (FINDINGS A-91, A-255). Every other runtime (io.api,
-# io.wapp, io.slack, ai.generic, ...) is baked but not started: a tenant launches it.
+# io.wapp, io.imap, io.slack, ai.generic, ...) is baked but not started: a tenant launches it.
 while IFS=$'\t' read -r rt inst; do
   [ -n "$rt" ] && [ -n "$inst" ] || continue
   body="{\"node_name\":\"$inst\",\"runtime\":\"$rt\",\"runtime_version\":\"current\",\"tenant_id\":\"$ROOT_TENANT\"}"
@@ -154,9 +154,10 @@ cat <<EOF
         -d '{"ai":{"default_provider":"anthropic","providers":{"anthropic":{"model":"claude-sonnet-5-5"}}},"expected_version":1}'
 
   - IO channel nodes are not started here, and none runs in the root tenant: each one
-    (IO.api.<label>, IO.slack.<label>, IO.wapp.<label>, ...) is launched with run_node by the
-    tenant that needs it, and its secret goes to SY.vault for that tenant.
+    (IO.api.<label>, IO.slack.<label>, IO.wapp.<label>, IO.imap.<label>, ...) is launched with
+    run_node by the tenant that needs it, and its secret goes to SY.vault for that tenant.
     Slack: resource_type "slack", {app_token, bot_token}.
+    Mail (IMAP and SMTP): resource_type "imap", {password}; one IO.imap.<label> node per mailbox.
     WhatsApp: resource_type "whatsapp", {access_token, app_secret, verify_token}, plus ONE
     edge endpoint for the Meta app with the family glob "IO.wapp.*@$HIVE_ID" and each node's
     io.phone_number_id set via CONFIG_SET (one IO.wapp.<label> node per number).
