@@ -28,7 +28,7 @@ shared code is laid out in order from now.
 Layers, each depending only on the layers below it:
 
 | Layer | Crate | What it holds | What it never holds |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 0 | `fluxbee-sdk` | the node's runtime, the router, messages | anything of IO's |
 | 1 | `io-common` (`nodes/io/common`) | what every IO does: identity (the provision, the person it carries, an ED's own address), inbound and relay, the control plane and its config contract, blobs, reliability | a channel's or a provider's knowledge |
 | 2a | a family crate (`nodes/io/<family>`), such as `io-mail` | what one kind of channel shares, whatever carries it | a transport, a provider's API |

@@ -1149,3 +1149,43 @@ Options (b), a label over several agents, and (c), one node that does everything
   and at start the node reads what has no mark. The node keeps nothing; the loop bound counts in
   memory only, so a restart starts it again.
 - **Waiting:** the operator's call on the three things apart.
+
+## 47. Notes, 2026-11-28 (later): a connection's sheet, and the ED's creation flow
+
+- **The operator:** a sheet that tells Cloud what an IO node needs from the user besides its
+  credentials; they had thought each new node would take something built in Cloud. Can Cloud solve
+  everything from such a config? It must handle several credential kinds (not all are OAuth); the
+  credentials are Cloud's, and Fluxbee gets only the token; messaging handshakes too. It seems a lot
+  for a config: is it possible, or is Cloud's module programmed apart when an IO package is made?
+  `io.imap`: agreed.
+- **Answered: possible, in two parts.**
+  - **The sheet,** per IO type, in its package: the fields the user fills (their type, checks and
+    help), which of them are secret (to the vault), and how they fill the node's config.
+  - **Cloud's credential kinds,** each built once: a user and a password; a pasted key or token;
+    OAuth with a provider (one flow per provider). The sheet names its kind (for OAuth, the provider
+    and its scopes). A new IO type costs Cloud nothing, unless it brings a new OAuth provider, built
+    once for all that provider's nodes (Google's email and calendar).
+  - **The handshakes** with the provider are the node's own once it holds its credential (a
+    webhook's check, a watch, a subscription), as `io.wapp` answers Meta's today. Only what needs
+    the user's browser (an OAuth consent) is Cloud's.
+- **The token:** if Fluxbee gets only the access token, Cloud refreshes it before it expires (about
+  an hour) and writes it to the vault, and the node takes it on `VAULT_SECRET_CHANGED`, as the
+  vault_ref pattern already does. Consequence: Cloud unreachable for longer than a token's life
+  stops that mail. The other way (the refresh token and the OAuth client in the vault) spreads
+  Cloud's OAuth secret to every installation. To settle with Cloud.
+- **The creation flow (the operator):** Cloud registers the user (`register_human`, their ILK). The
+  ED's screen takes its data but no email, and its create button stays off. In the tree the ED is a
+  root; the user adds a contact IO (email, always, for now), chooses the mail server's type and
+  gives its credentials; for Google, Cloud runs OAuth and keeps the tokens. Cloud writes the
+  credentials to the vault and enables the button. One order to SY.deploy creates the ED and its
+  email IO: the IO first, then the ED.
+- **Read the same, with notes:**
+  - **The IO first is right:** the connection proves the email (its credentials show the user holds
+    that mailbox), and it fails on the most fragile part (the password, the servers, a certificate)
+    before any identity exists. An IO born before its ED only checks that it can enter its mailbox,
+    and processes nothing until it is assigned. If it fails, no ED is born, and Cloud shows why.
+  - **The ED's identifying email comes from that connection:** the address given for IMAP, proven
+    by its login, or the account signed in with for Google (Cloud passes it, and the node checks
+    with Gmail that it is the same).
+  - **Before anything,** SY.deploy checks that the address is free (no ED's, no Cloud login's).
+- **Waiting:** the operator's call on the token's refresh.
