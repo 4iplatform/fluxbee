@@ -593,7 +593,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-370 🔵 Purging a person leaves its document's files in `blob/people/` (low; identity; found 2026-11-27 building 0.1.159).
 - A-371 🔵 `ILK_SET_TENANT` does not check the relations that name the moved person: a node of the old tenant keeps working for someone of another tenant (low; identity; found 2026-11-27 building 0.1.159).
 - A-372 ✅ (io.wapp; io.slack waits for its revamp) io.wapp (and io.slack) provision a writer at their own hive's SY.identity, a replica on a worker, which answers NOT_PRIMARY: an IO on a worker gives a stranger no temporary ILK and forwards with a null src_ilk; io.api asks the primary (Digital Executive; found 2026-11-28 in gate0260; io.wapp fixed in 0.1.161).
-- A-373 ✅ A capability or a connection removed from an ED could not be added to it again; it revives its retired ILKs now (`restore_ilk`, then `run_node` on the same ILK; a door through `wf_rules_compile_apply`) (low; SY.deploy; found 2026-11-28 building 0.1.164; fixed in 0.1.169).
+- A-373 🟡 PARTIAL (0.1.169) A capability or a connection removed from an ED cannot be added to it again; 0.1.169's revive (`restore_ilk`, then `run_node` on the same ILK) failed live in gate0269: the orchestrator answers a retired node's status with `lifecycle_state: NOT_FOUND`, which SY.deploy reads as present, so it neither restores nor launches; and A-384 brings a retired ILK back (low; SY.deploy; found 2026-11-28 building 0.1.164; fix forward in 0.1.170).
 - A-374 🔵 A capability's WF definition is first compiled at its deployment's `wf_rules_compile_apply` step: a definition SY.wf-rules refuses leaves the deployment `failed`; the publish or Archi's release should check it first (`wf_rules_check`) (low; SY.deploy, Archi; found 2026-11-28 building 0.1.164).
 - A-375 🔵 Publishing a version older than the three SY.deploy keeps answers `kept: new` and the copy is pruned at once (low; SY.deploy; found 2026-11-28 building 0.1.164).
 - A-376 ✅ A registration in another tenant could set an ED's email as a person's vouched email; `ILK_REGISTER` answers `ADDRESS_TAKEN` in every tenant now (low; identity; found 2026-11-28 building 0.1.166; fixed in 0.1.169).
@@ -604,6 +604,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-381 🔵 A received mail whose message the router refuses is marked done without reaching the conscious: the inbound processor records its dedup key before the send, so io.imap's retry is dropped as a duplicate (low; IO/io-common, io.imap; found 2026-11-28 building A-380's fix).
 - A-382 ✅ A connection added to an ED was active before its IO confirmed its person; `check_person` waits for the confirmation before `record_active` now (low; SY.deploy, IO; found 2026-11-28 in gate0268; fixed in 0.1.169).
 - A-383 🔵 Two paths can still bind an ED's address to someone else: `ILK_ADD_CHANNEL` to a person checks only the exact key in its tenant (an IO could add an `email` channel with an ED's address, the relay a `cloud` one), and restoring a person checks its email within its tenant only (low; identity; found 2026-11-28 building 0.1.169).
+- A-384 🔵 A replica's push of its own node ILKs takes back the primary's mark: a node ILK the orchestrator retired (`node_retired`) comes back active on the primary when its hive's replica pushes its older copy (`with_primary_owned_fields` keeps the relation and the document, not the mark) (medium; identity; found 2026-11-28 in gate0269).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1681,6 +1682,21 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-384 [identity] 🔵 medium (found 2026-11-28 in gate0269, read in the code and the logs) — a replica's push takes back a retired ILK's mark
+
+- **What:** a replica pushes its own hive's node ILKs to the primary, which keeps only the fields it
+  alone owns (`with_primary_owned_fields`: whom it works for and its role, a person's document).
+  The mark (`deleted_at_ms`, `deleted_reason`) is not among them, so a push of the replica's older,
+  active copy clears a mark the primary holds.
+- **Seen:** in gate0269, worker1's orchestrator retired an ED's io.wapp at 01:11:22 (`KILL_NODE`,
+  `ilk_retire` ok); minutes later the primary held its ILK active, no node had run on it, and
+  SY.deploy refused the WhatsApp connection's re-add, since "an ILK identity holds active" held
+  the name.
+- **Effect:** a retired node's ILK comes back active; a removal no longer keeps its node retired,
+  and A-373's revive is refused.
+- **Status:** recorded; the mark is the primary's alone, so a replica-pushed record should keep the
+  primary's mark (fix forward in 0.1.170).
+
 ### A-383 [identity] 🔵 low (found 2026-11-28 by 0.1.169's builder, read in the code) — two more paths to an ED's address
 
 - **What:** an ED's email is guarded at its birth, at its own IO's add, at a Cloud signup, at a
@@ -1778,14 +1794,17 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; Archi's release, or SY.deploy's publish, should check each WF definition
   with `wf_rules_check` first.
 
-### A-373 [SY.deploy] ✅ FIXED IN 0.1.169 — low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
+### A-373 [SY.deploy] 🟡 PARTIAL IN 0.1.169 — low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
 
 - **What:** removing a capability retires its nodes: their ILKs are marked and keep holding the
   nodes' names, and SY.deploy's removed record keeps them too. Adding the same capability to the
   same ED again is refused (`INVALID_REQUEST`).
 - **Effect:** an operator who removes a capability by mistake cannot put it back on that ED.
-- **Status:** recorded; a re-add should restore the retired ILKs and launch the nodes with them, as
-  stage 2 §9's recreate does.
+- **Status:** partial in 0.1.169: the revive (`restore_ilk`, then `run_node` on the same ILK, a
+  door through `wf_rules_compile_apply`) failed live in gate0269. The orchestrator answers a
+  retired node's status with `lifecycle_state: NOT_FOUND` (a success, not the `NODE_NOT_FOUND`
+  error), which SY.deploy's observation reads as a node present, so it planned neither the restore
+  nor the launch; and A-384 brought a retired ILK back. Fix forward in 0.1.170.
 
 ### A-372 [IO/io.wapp, io.slack] 🔴 ✅ io.wapp fixed in 0.1.161 (found 2026-11-28 in gate0260, 0.1.160; seen in worker1's journal and SY.storage) — an IO on a worker provisions at its identity replica
 
