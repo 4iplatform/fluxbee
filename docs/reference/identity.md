@@ -1028,7 +1028,17 @@ The contract is `docs/io-cloud-api.md`. Cloud reaches identity through IO.cloud:
     `restore_tenant`;
   - `list_nodes` → `list_tenant_nodes`.
 - **Local to IO.cloud** (`CLOUD_LOCAL_OPS`): `register_human` (§2.6), and the fast `get_ilk` and
-  `list_ilks` reads from the identity SHM.
+  `list_ilks` reads from the identity SHM (`shm_read_answer` in `nodes/io/io-cloud/src/main.rs`).
+  - Their summary of an ILK carries `virtual`, the SHM's flag: `true` for an ED, `false` for anyone
+    else, always present (FINDINGS A-396).
+  - `get_ilk` by email looks for an ED's email first: an `email` channel in the installation-wide
+    scope held by a virtual person, whatever tenant the ED is charged to (`ed_by_email`). Then it
+    looks for the Fluxbee Cloud account: the `cloud` channel in the installation-wide scope, then in
+    the claimed tenant's scope. Without a tenant, the last step is the `cloud` channels in every
+    scope. So Cloud can ask before it sends a signup's proof code to an address (FINDINGS A-394).
+    Should an email ever be both an ED's and a login, which SY.identity refuses both ways (§2.6,
+    §2.10), the ED answers alone.
+  - `get_ilk_details` by email still names an account only.
 
 SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_relay_facts`):
 
