@@ -124,17 +124,21 @@ Identity is created in two steps:
    one (charged to the root tenant when no tenant is given) with the channel disabled. A marked
    ED or Cloud login answers `ILK_DELETED`. The Cloud relay's provision of an account (its `cloud`
    channel in the installation-wide scope) keeps its own path, which recharges an abandoned
-   signup.
+   signup, and first refuses an ED's email, its `email` channel or its vouched email, in any
+   letter case (`check_email_not_an_eds`, FINDINGS A-378): `ADDRESS_TAKEN`, naming the form,
+   never the address, or `ILK_DELETED` for a marked ED, with nothing made, so Cloud's proof code
+   never goes to the mailbox the ED's conscious reads. IO.cloud passes the code to Cloud.
 2. The router sends any message without an ILK, or with a `temporary` one, to the identity
    frontdesk (`frontdesk_route` in `policy/system.rego`, `apply_identity_pre_resolve` in
    `src/router/mod.rs`). The frontdesk, or the orchestrator for the nodes it launches, sends
    `ILK_REGISTER {ilk_id, ilk_type, tenant_id, identification}`, which makes the ILK `complete`
    (`register_ilk`). A registration whose `identification.email` another person of the same
-   tenant already holds merges into that person. That key carries only an email the channel
-   vouches for. An email the person only typed travels as `identification.claimed_email`: it is
-   stored and returned with the ILK, but never indexed, looked up or merged on, so the
-   registration completes whether or not someone holds that email
-   ([control-path hardening](../control-path-hardening-v1.md) §7).
+   tenant already holds merges into that person. One that an ED holds answers `ADDRESS_TAKEN` in
+   any tenant, the ED's own included (`ILK_DELETED` for a marked ED, FINDINGS A-376), and nothing
+   merges into the ED. That key carries only an email the channel vouches for. An email the
+   person only typed travels as `identification.claimed_email`: it is stored and returned with
+   the ILK, but never indexed, looked up or merged on, so the registration completes whether or
+   not someone holds that email ([control-path hardening](../control-path-hardening-v1.md) §7).
 
 ## The identity SHM region
 
@@ -340,7 +344,9 @@ sends no delta.
     tenant or an email channel of any tenant's scope, `ILK_DELETED` while a marked one keeps it.
     It is kept as the ED's `identification.email` and as its `email` channel in the
     installation-wide scope, enabled, with no owner, its id `stable_ich_id("email", email,
-    <the root tenant's id>)`, the one its IO derives.
+    <the root tenant's id>)`, the one its IO derives. It stays the ED's alone: no Fluxbee Cloud
+    signup and no registration in any tenant takes it (`ADDRESS_TAKEN`, above), and the ED is
+    restored only while its addresses are its alone (below).
 - **`ILK_SET_WORKS_FOR {ilk_id, works_for, work_role, change_reason?}`** (`set_ilk_works_for`):
   whom a node's ILK works for. `works_for` and `work_role` are always named: an `ilk:<uuid>` and
   `conscious`, `channel`, `agent`, `connector` or `capability` set the relation, two nulls clear
@@ -406,7 +412,11 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   refused (`SYSTEM_ILK_PROTECTED`).
 - `ILK_RESTORE` un-marks it (`ILK_NOT_DELETED` if it was not marked). A person comes back even
   while its tenant is marked; any other ILK waits for its tenant (`TENANT_DELETED`). System ILKs
-  are refused (`SYSTEM_ILK_PROTECTED`).
+  are refused (`SYSTEM_ILK_PROTECTED`). An ED's email and channels are checked first, as at its
+  birth and its IOs' adds (`check_address_free`, FINDINGS A-377): one that another ILK of any
+  tenant holds answers `ADDRESS_TAKEN`, naming the form, never the address, and one another
+  marked ILK keeps, `ILK_DELETED`; the ED stays marked. A key an active ILK holds otherwise
+  answers `ILK_KEY_CONFLICT`, a person's email only within its tenant.
 - `ILK_PURGE` removes a marked ILK and its aliases (`ILK_NOT_DELETED` if it is not marked).
 - **A system ILK is never deleted: it is retired** (FINDINGS A-191). Only two paths mark one, both
   with a reason that starts with `retired:` (`RETIRED_REASON_PREFIX`): the seed, for a node the

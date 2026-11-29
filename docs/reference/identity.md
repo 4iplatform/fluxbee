@@ -246,15 +246,27 @@ tenant moves no key.
    - Only a person's registration carries an email: a non-`human` one with `email` or
      `claimed_email` answers `INVALID_IDENTIFICATION`, so a node can neither hold an address nor
      learn which addresses are taken.
+   - An `identification.email` that a Digital Executive holds, as its `email` channel or its
+     vouched email, answers `ADDRESS_TAKEN` in any tenant, the ED's own included, in any letter
+     case, for a temporary and for a new ILK alike; a marked ED's answers `ILK_DELETED`
+     (`check_email_not_an_eds`, FINDINGS A-376). The detail names the form, never the address,
+     and nothing merges into the ED (§2.10). A person's email is unique within its tenant only.
    - An `identification.email` another person of the same tenant already holds triggers a merge
      (§2.7). A `claimed_email` never does: the registration completes, with the same answer
-     whether or not someone holds that email.
+     whether or not someone holds that email, an ED included.
 
 **Fluxbee Cloud's `register_human`** (`handle_register_human` in `nodes/io/io-cloud/src/main.rs`)
 runs the same steps without a conversation:
 
 1. IO.cloud provisions the person's `cloud` channel (the email) in the installation-wide scope,
    charged to the requesting tenant (`provision_ilk_in_scope`). One email is one account.
+   - **A Digital Executive's email is refused first** (`check_email_not_an_eds`, FINDINGS A-378):
+     the mailbox is read by the ED's conscious, where Cloud's proof code would go. An ED that
+     holds it, as its `email` channel or its vouched email, in any tenant and any letter case,
+     answers `ADDRESS_TAKEN`, whose detail names the form, never the address; a marked ED,
+     `ILK_DELETED` until it is purged. A signup that already holds the key is not answered either.
+     Nothing is made, and IO.cloud gives Cloud the code (`provision_error_reply`), with no
+     handoff to the frontdesk. A person's vouched email, in any tenant, is no ED's: it signs up.
 2. A complete account that already holds the email answers `existing: true`, and nothing is
    created (`existing_account_reply`).
 3. A temporary from an abandoned signup in another tenant is charged to the requesting tenant,
@@ -277,7 +289,8 @@ Only an email the channel vouches for joins two ILKs, and only within one tenant
   person nor reserve an address for a later merge. If the claimant is the same person, joining
   the two ILKs is the operator's explicit step; SY.admin has no merge action yet.
 - **`ILK_REGISTER` with a known email** (`merge_registration`): when another active `human` ILK
-  of the same tenant holds the email, the temporary being registered merges into it. Conditions:
+  of the same tenant holds the email, the temporary being registered merges into it. An ED's
+  email never gets here: the registration is refused first (`ADDRESS_TAKEN`, §2.6). Conditions:
   - the request says `human`;
   - the source is `temporary` and charged to the same tenant;
   - the holder is `human`.
@@ -324,7 +337,13 @@ Delete is a reversible mark. Purge is a separate, final step.
 
 - A person comes back even while their tenant is marked. Any other ILK waits for its tenant
   (`TENANT_DELETED`).
-- A key an active ILK holds now answers `ILK_KEY_CONFLICT` (`check_ilk_restorable`).
+- **A Digital Executive's addresses are checked first**, as its birth and its IOs' adds check them
+  (`check_ilk_restorable`, `check_address_free`, FINDINGS A-377): its email and each of its
+  channels must be its alone in the installation, in every form an address takes (§2.10). One
+  that another ILK of any tenant holds answers `ADDRESS_TAKEN`, whose detail names the form,
+  never the address; one that another marked ILK keeps, `ILK_DELETED`. The ED stays marked.
+- A key an active ILK holds now answers `ILK_KEY_CONFLICT` (`check_ilk_restorable`). A person's
+  email counts only within its tenant.
 - A restored person whose `cloud` channel stayed in an old scope moves it to the
   installation-wide scope when that key is free (`move_account_to_installation_scope`).
 - System ILKs answer `SYSTEM_ILK_PROTECTED`, a retired one included (§2.9).
@@ -415,11 +434,14 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
     (`identification.email`) in any tenant, or as an `email` channel in any tenant's scope. The
     detail names the form, never the address. A marked ILK that holds it keeps it reserved until
     it is purged (`ILK_DELETED`).
-  - It is kept twice: as the ED's `identification.email`, so the registration rules that guard a
-    vouched email guard it too (a registration with it merges nothing, `ILK_VIRTUAL`); and as its
-    `email` channel in the installation-wide scope, enabled, owned by no IO until the IO that works
-    for it takes it over (below). The channel's id is the one an IO derives for it:
+  - It is kept twice: as the ED's `identification.email`; and as its `email` channel in the
+    installation-wide scope, enabled, owned by no IO until the IO that works for it takes it over
+    (below). The channel's id is the one an IO derives for it:
     `stable_ich_id("email", email, <the root tenant's id>)`.
+  - It stays the ED's alone (FINDINGS A-376..A-378): neither a Fluxbee Cloud signup nor a
+    person's registration in any tenant takes it (`ADDRESS_TAKEN`, §2.6), so nothing merges into
+    the ED; and the ED comes back from a mark only while no other ILK holds one of its addresses
+    (§2.8). A marked ED keeps them reserved (`ILK_DELETED`) until it is purged.
 - With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and the call is idempotent: an
   active virtual person with that id, of the same tenant, with the same names (trimmed, a blank
   company being none) and the same email (none being the same as none) answers the same and
@@ -1006,7 +1028,7 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `HIVE_NOT_REMOVED` | `ILK_RETIRE_HIVE` of the primary's own hive; from SY.admin's `retire_hive_ilks`, the motherbee or a hive the registry still lists (§2.9). |
 | `INVALID_ILK_TYPE` | The ILK is not of the type the message writes: a definition or a relation on an ILK that is not a node's, a document on one that is not a person's, or a relation that names no person (§4, §2.10). |
 | `ILK_ID_TAKEN` | `ILK_CREATE_VIRTUAL` with an `ilk_id` another ILK holds or an alias names, or a virtual person's of another tenant, with other names or another email (§2.10). |
-| `ADDRESS_TAKEN` | A Digital Executive's address (its email at `ILK_CREATE_VIRTUAL`, or one its IO adds) that another ILK holds: an ED's address, a Fluxbee Cloud login, a vouched email or a channel of any tenant; the detail names the form (§2.10). |
+| `ADDRESS_TAKEN` | A Digital Executive's address (its email at `ILK_CREATE_VIRTUAL`, one its IO adds, or one of its addresses at `ILK_RESTORE`) that another ILK holds: an ED's address, a Fluxbee Cloud login, a vouched email or a channel of any tenant; or an ED's email that a Fluxbee Cloud signup or a person's `ILK_REGISTER`, in any tenant, asks for. The detail names the form, never the address (§2.6, §2.8, §2.10). |
 | `NOT_ITS_CHANNEL` | `ILK_ADD_CHANNEL` to a virtual person from a caller whose ILK does not work for it as its `channel` (§2.10). |
 | `PERSON_NOT_FOUND`, `TENANT_MISMATCH` | `ILK_SET_WORKS_FOR` naming no active person, or one of another tenant than the ILK's (§2.10). |
 | `DOCUMENT_WRITE_FAILED` | `ILK_SET_DOCUMENT` could not write the file to the people folder; nothing changed (§2.10). |
