@@ -212,11 +212,13 @@
     made.
   - **A-373 FAILED live:** the email connection removed and added again ran only
     `check_connection` and timed out (`CONNECTION_FAILED`, its IO retired, the ED as it was); the
-    WhatsApp one was refused (`INVALID_REQUEST`). Two causes, read in the logs and the code: the
-    orchestrator answers a retired node's status with `lifecycle_state: NOT_FOUND` (a success),
-    which SY.deploy's observation reads as present, so it planned neither `restore_ilk` nor
-    `run_node` (its tests modelled the `NODE_NOT_FOUND` error instead); and worker1's replica pushed
-    the retired io.wapp's older copy, which took the primary's mark back (A-384). Fix forward in
+    WhatsApp one was refused (`INVALID_REQUEST`). Two causes, read in the logs and the code: for
+    about 10 s after a retire, while the hive's router still lists the node, the orchestrator
+    answers its status as a success, `UNKNOWN`, with no config or state on disk (then the
+    `NODE_NOT_FOUND` error), which SY.deploy's observation read as present, so it planned neither
+    `restore_ilk` nor `run_node` (its fake answered only the error; the `NOT_FOUND` in its records
+    is its own word for that error, read after the failure); and worker1's replica pushed the
+    retired io.wapp's older copy, which took the primary's mark back (A-384). Fix forward in
     0.1.170.
   - **Cleaned:** the ED, its connections, the ILKs, the credentials, the mailboxes.
 - **Rollback:** snapshot `pre-a373-0-1-169`, or `apt install fluxbee=0.1.168` and its
