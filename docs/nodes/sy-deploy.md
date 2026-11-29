@@ -226,7 +226,9 @@ is one more section in the desired state and in the step builder.
 - **The step builder** (`steps.rs`, `build_steps`): from the desired state and what runs, the
   SY.admin actions still missing, in order, with their exact arguments; the record's step last. A
   connection's IO first, its key and its check, then its relation; an ED's birth one plan over its
-  deployments (`birth_steps`), each step naming the deployment it is of.
+  deployments (`birth_steps`), each step naming the deployment it is of; a node that takes back a
+  removed deployment's retired ILK has it restored before its launch (FINDINGS A-373); each IO
+  that carries a person is read until identity confirms it, before the records (FINDINGS A-382).
 - **The runner** (`runner.rs`): one run at a time, in the order they were taken, with a lock per
   grouping (a removal never crosses a deployment under way: `BUSY`).
 
@@ -352,8 +354,10 @@ A `connection` of the family `whatsapp`: io.wapp's node and config as plain-ed 1
 10. the ids: a new grouping's short id (and an ED's ILK), a deployment id for each deployment of
     the order, one ILK id for each `AI` and `IO`, none held by an SHM entry or a record, nor the
     node names, and no name twice in the order; in a grouping that is there already the names are
-    fixed, and one that is taken (by a node of another deployment, or by one a removed deployment
-    left) refuses the order (`INVALID_REQUEST`).
+    fixed: one that is taken refuses the order (`INVALID_REQUEST`), by a node of a deployment that
+    is not removed (a failed one too, until it is removed) or by an ILK the identity SHM holds
+    active; one that only removed deployments of the grouping left takes back the ILK of the
+    newest one's node (FINDINGS A-373, [below](#a-removed-deployments-nodes-taken-back)).
 
 Then it writes the records (`deploying`; an ED's birth's founding one first, each connection's a
 millisecond after it) and the journal's first line of each (the ids), answers *accepted*, and the
@@ -371,7 +375,8 @@ before stage 4 (no connections, its own WhatsApp channel), from nothing:
 | 7 | `run_node:channel` | `run_node` (the hive) `{node_name: IO.wapp.<short_id>@<hive>, runtime: io.wapp, ...}` |
 | 8 | `set_ilk_works_for:channel` | `set_ilk_works_for` (motherbee) `{ilk_id, works_for: <the ED>, work_role: channel}` |
 | 9 | `vault_assign:channel` | `vault_assign` (motherbee) `{key, tenant_id, assigned_ilks: [<the IO's ILK>]}` |
-| 10 | `record_active` | none: the record goes `active` |
+| 10 | `check_person:channel` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED ([the person's check](#the-persons-check)) |
+| 11 | `record_active` | none: the record goes `active` |
 
 Each call waits 40 s (`kill_node` 190 s, `wf_rules_compile_apply` and `wf_rules_delete` 90 s),
 longer than SY.admin's own wait on the orchestrator, on SY.identity and on SY.wf-rules (75 s), so
@@ -415,13 +420,15 @@ journal:
 | 8 | executive | `set_ilk_works_for:conscious` | `{ilk_id, works_for: <the ED>, work_role: conscious}` |
 | 9 | executive | `set_ilk_definition:conscious` | its definition's hashes |
 | 10 | mailbox | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
-| 11 | both | `record_active` | none: both records go `active` |
+| 11 | mailbox | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED ([below](#the-persons-check)) |
+| 12 | both | `record_active` | none: both records go `active` |
 
 Then the executive's own vault entries, if its package has any (plain-ed 2 has none), before the
-records. Within 10 s of step 10 the IO confirms its person, registers its address on the ED (taking
-over the email channel identity made at step 4, [io-imap](../io/io-imap.md) §3) and starts taking
-mail since `io.take_since`. The founding deployment's `cd_get` shows the birth's whole progress,
-each step with its `deployment_id`; the mailbox's shows its own.
+person's checks and the records. Within 10 s of step 10 the IO confirms its person (step 11 waits
+for its status to say so), registers its address on the ED (taking over the email channel identity
+made at step 4, [io-imap](../io/io-imap.md) §3) and starts taking mail since `io.take_since`. The
+founding deployment's `cd_get` shows the birth's whole progress, each step with its
+`deployment_id`; the mailbox's shows its own.
 
 **The check** (step 3) reads the IO's status until its connection's state answers, within 90 s:
 
@@ -437,6 +444,23 @@ each step with its `deployment_id`; the mailbox's shows its own.
   or a restart never checks again, and an IO launched again goes on to its relation.
 - An IO whose package says it reports no connection (`reports_connection: false`, io.wapp) is not
   checked.
+- Its pass is written into the connection's record (`connection_checked_at_ms`).
+
+#### The person's check
+
+Before the records go active (FINDINGS A-382), each IO that carries a person, an `IO` in the work
+role `channel` that works for its ED (a connection's at a birth or added later, plain-ed 1's own
+channel), has its status read (`get_node_status`) every 2 s until its
+`node_status.extensions.person_ilk` (io-common's `{ilk, confirmed, reason?}`) says `confirmed` for
+the ED, within 30 s (`check_person:<role>`). The IO checks its person every 10 s against its hive's
+identity SHM, and until it does its messages name no `dst_ilk`: io.wapp forwards them so, and
+io.imap takes nothing.
+
+- An IO whose status said so when the try began is not read again; no other node (a conscious,
+  an agent, a connector, a door) is read for a person.
+- Past the 30 s the step is tried again, as any step is (`PERSON_NOT_CONFIRMED`, with what the
+  status last said); after the last try the run fails with it, at `check_person:<role>`, its IO
+  running and working for the ED, and the same order resumes it.
 
 A failed birth with its connection (`failure.error_code` `CONNECTION_FAILED`):
 
@@ -474,13 +498,18 @@ active, as a capability of one ED: WhatsApp's into `ed4qm7k2xa`:
 | 2 | `vault_assign:channel` | its credential key, to the IO |
 | 3 | `check_connection:channel` | only for an IO that reports its connection (not io.wapp's) |
 | 4 | `set_ilk_works_for:channel` | `{ilk_id, works_for: <the ED>, work_role: channel}` |
-| 5 | `record_active` | none |
+| 5 | `check_person:channel` | `get_node_status`, until its status says identity confirms the ED ([the person's check](#the-persons-check)) |
+| 6 | `record_active` | none |
 
-Its check stands while the IO does not work for the ED. One that does not connect retires that IO
-alone and fails that deployment (`CONNECTION_FAILED`, "the ED is as it was"). An ED holds one email
-connection (`ONE_EMAIL_PER_ED`); one added after its removal carries the ED's email
-(`ADDRESS_NOT_THE_EDS`), of another package than the one removed, whose IO's name its retired node
-still holds (FINDINGS A-373).
+Its check stands until it passes (the record's `connection_checked_at_ms`) or the IO works for the
+ED; an IO that takes back a retired ILK works for the ED from its restore on, so for it only the
+pass counts. One that does not connect retires that IO alone and fails that deployment
+(`CONNECTION_FAILED`, "the ED is as it was"). An ED holds one email connection
+(`ONE_EMAIL_PER_ED`); one added after its removal carries the ED's email (`ADDRESS_NOT_THE_EDS`).
+The same package added again, its mail server changed for one, takes back its removed IO's ILK
+([below](#a-removed-deployments-nodes-taken-back)). A connection that did not connect is removed
+before it is added again: its record, failed, still holds its names (and the grouping runs its
+package, `INVALID_REQUEST`).
 
 ### A capability's steps
 
@@ -509,23 +538,80 @@ again (step 8) is part of the same try, and `cd_get`'s progress shows it with th
 runs and whose status names no ILK yet is tried again (`NODE_ILK_UNKNOWN`), and SY.wf-rules'
 `WF_NODE_NOT_DEPLOYED` (its definition current, its node not running it) is retryable. In the
 tenant's grouping the same capability's door goes with `works_for` null, and its agent and
-connector with no relation step.
+connector with no relation step. No node of a capability carries a person: none is read for one.
+The same capability added again after its removal takes back its nodes' ILKs, the door's among
+them ([below](#a-removed-deployments-nodes-taken-back)).
+
+### A removed deployment's nodes, taken back
+
+A deployment into a grouping that is there already (a capability or a connection into an ED's; an
+infrastructure or a capability of every ED into the tenant's, while it lives) whose node names
+only removed deployments of the grouping left takes back their nodes' ILKs (FINDINGS A-373): each
+node of the new record takes the ILK of the newest such deployment's node of its name, retired by
+its removal and still holding the name, and `revived_from` names that deployment. Identity refuses
+a node of a name a marked ILK holds (`ILK_DELETED`), so the ILK is restored before the node is
+launched on it:
+
+- **A node of its own** (`AI`, `IO`): `restore_ilk:<role>` (`restore_ilk` (motherbee) `{ilk_id,
+  tenant_id}`), right before its `run_node` with that `ilk_id`.
+- **A WF** (a capability's door): `restore_ilk:<role>` before its `wf_rules_compile_apply`.
+  SY.wf-rules launches its node naming no ILK, the orchestrator registers it on the active ILK that
+  holds its name (`ILK_REGISTER` by `identification.node_name`), the one restored, and `read_node`
+  reads it back as before. A WF's ILK its record never learned (a door whose run failed before its
+  read) is read from the SHM before its removal and written into its record, so its name is taken
+  back too.
+- **Then as from nothing:** its key's assignment (read from the vault: one the vault kept needs no
+  step), a connection's check, its relation, its definition, the person's check, the record. The
+  try that restores the ILK made its plan before it saw the ILK again, so it sends the relation and
+  the definition as for a new node, the same values; a later try, which sees the ILK restored with
+  what it kept, sends only what differs. A connection's check runs either way: its IO works for the
+  ED from its restore on, so the check stands until its pass is recorded.
+- **Its answers:** `ILK_NOT_DELETED` (an earlier try restored it) is done. `ILK_NOT_FOUND` is an ILK
+  the operator purged: the record's node takes a new one, as a deployment from nothing mints it (a
+  WF's left to the orchestrator), `revived_from` goes, the journal says `minted` `{role, ilk_id,
+  purged, revived_from}` and the history `ilk_minted`, and the plan is made again within the try.
+  SY.deploy cannot tell a purged ILK from a marked one before that step: the identity SHM shows
+  neither, and its row has no `get_ilk`. Whatever marked it (the retire's `node_retired`, or
+  SY.deploy's own `delete_ilk` after a retire whose mark failed), the restore takes it back.
+- **What still refuses** (`INVALID_REQUEST`): a name a deployment that is not removed holds, and a
+  name, or a taken-back ILK, the identity SHM holds active (restored by hand: its node might run).
+- **Convergence:** each try reads first: an ILK the SHM holds active is not restored again, and a
+  node that runs is not launched again; a restart between the restore and the launch launches it
+  once. The removed record stays as it was; the new record is a new deployment.
+
+The ED's mailbox added again on another mail server, into `ed4qm7k2xa`:
+
+| # | Step | SY.admin action and arguments |
+| --- | --- | --- |
+| 1 | `restore_ilk:mailbox` | `restore_ilk` (motherbee) `{ilk_id: <the removed IO's ILK>, tenant_id}` |
+| 2 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, ..., ilk_id: <the same ILK>, config}`, the config with the new blanks |
+| 3 | `check_connection:mailbox` | `get_node_status`, until its connection answers |
+| 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the same ILK>, works_for: <the ED>, work_role: channel}`, the relation it kept |
+| 5 | `check_person:mailbox` | `get_node_status`, until its status says identity confirms the ED |
+| 6 | `record_active` | none |
+
+Its key's assignment is read from the vault: the retire keeps it (`vault_secrets_kept`), so it
+needs no step unless the vault no longer lists the ILK; with a purged ILK the new one takes it
+(`vault_assign:mailbox`, after its launch). A capability's: each node's `restore_ilk:<role>` before
+its `run_node`, the door's before its `wf_rules_compile_apply` (its relation, which the read after
+the compile sees kept, is not sent again).
 
 ### A retry converges, it does not replay
 
 Every try first reads what runs (`observe`): the person's ILK and its document's hash, each node's
 ILK with its `works_for`, `work_role` and definition's hashes, in the identity SHM; the assets on
 disk; each node through `get_node_status` (`NODE_NOT_FOUND`: absent; `STOPPED`: started with
-`start_node`, never launched again; a WF's ILK from its status); each key's assignment through
-`vault_list`. It builds the steps from that and sends only what is missing; a `run_node` answered
-`NODE_ALREADY_EXISTS` is done, and a WF that runs is not compiled again. So a restart of SY.deploy
-in the middle, a step with no answer, and a `cd_deploy` that resumes a failed one, all converge on
-one ED and one ILK per node.
+`start_node`, never launched again; a WF's ILK from its status; an IO's `person_ilk`); each key's
+assignment through `vault_list`. It builds the steps from that and sends only what is missing; a
+`run_node` answered `NODE_ALREADY_EXISTS` and a `restore_ilk` answered `ILK_NOT_DELETED` are done,
+and a WF that runs is not compiled again. So a restart of SY.deploy in the middle, a step with no
+answer, and a `cd_deploy` that resumes a failed one, all converge on one ED and one ILK per node.
 
 A step with no answer, or one its answer says may pass again (`payload.retryable`, or `BUSY`,
 `NOT_TAKEN`, `TIMEOUT`, `UNREACHABLE`, `DB_NOT_READY`, `DOCUMENT_WRITE_FAILED`,
 `IDENTITY_UNAVAILABLE`, `RUNTIME_NOT_PRESENT`, `RUNTIME_MANIFEST_BUSY`, `NODE_STATUS_GET_FAILED`,
-`WF_NODE_NOT_DEPLOYED` ...), is tried again after 3, 10 and 30 s, each try reading the state first.
+`WF_NODE_NOT_DEPLOYED` ..., and the person's check's `PERSON_NOT_CONFIRMED`), is tried again after
+3, 10 and 30 s, each try reading the state first.
 A step that fails for good (a WF definition SY.wf-rules refuses, `COMPILE_ERROR`, among them), or
 still fails after the last try, leaves the deployment `failed` with
 `failure: {operation, step, error_code, error_detail, at_ms}`. Nothing is undone by itself.
@@ -555,8 +641,9 @@ still fails after the last try, leaves the deployment `failed` with
   `failed` (`operation: remove`), and `cd_remove` again resumes it.
 - **What stays:** the ILKs, marked, with their relations; the ED's document; the ED's email, held
   by its marked ILK until it is purged; the credentials, for Cloud to delete; pages until their
-  expiry; the removed deployments' node names, so the same capability or connection package is not
-  deployed again into the same ED in this release (FINDINGS A-373). Purging stays the operator's.
+  expiry; the removed deployments' records, with their nodes' names and ILKs, which a later
+  deployment of the same names into the grouping takes back
+  ([above](#a-removed-deployments-nodes-taken-back)). Purging stays the operator's.
 
 ## Its state
 
@@ -566,20 +653,23 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
   `deployment_id`, `grouping` `{kind, id, short_id, conscious?}`, `tenant_id`, `request_key`,
   `source` `{id, version, hash}`, `founding`, a founding deployment's `email` (its ED's, from its
   birth's email connection) and `connections` (its birth's connections' deployment ids), a birth's
-  connection's `birth` (its founding deployment), a connection's `connection` `{family, address}`,
-  `blanks`, `hive`, `nodes` (`role`, `node_name`, `ilk_id`, `runtime`, `runtime_version`,
-  `work_role`; a WF's ILK empty until learned, its runtime `wf.<workflow>`), `assets` (each agent's
-  hashes), `vault` (`key`, `resource_type`, `assigned_to`), `state`, `failure` (`operation`,
-  `step`, `error_code`, `error_detail`, `at_ms`, and `deployment_id` when the step was another
-  deployment's of the same birth, `connection` for a `CONNECTION_FAILED`), `removal`,
-  `requested_by`, the times and the `history` (`at_ms`, `what`, `by`). A record of before stage 4
-  reads with none of the new fields.
+  connection's `birth` (its founding deployment), a connection's `connection` `{family, address}`
+  and `connection_checked_at_ms` (when its check passed), `blanks`, `hive`, `nodes` (`role`,
+  `node_name`, `ilk_id`, `runtime`, `runtime_version`, `work_role`; a WF's ILK empty until
+  learned, its runtime `wf.<workflow>`; `revived_from`, the removed deployment whose node's ILK it
+  took back), `assets` (each agent's hashes), `vault` (`key`, `resource_type`, `assigned_to`),
+  `state`, `failure` (`operation`, `step`, `error_code`, `error_detail`, `at_ms`, and
+  `deployment_id` when the step was another deployment's of the same birth, `connection` for a
+  `CONNECTION_FAILED`), `removal`, `requested_by`, the times and the `history` (`at_ms`, `what`,
+  `by`; `ilk_minted` when an ILK to take back was purged). A record of before stage 4 reads with
+  none of the new fields.
 - `journal/<deployment_id>.jsonl`, appended and synced: `accepted` (with the ids, before step 1);
   each run (`run`, with its plan, the deployment's own steps of it; `continues: true` on a read
-  again within a try; `birth`, its founding deployment, in an ED's birth); each step's
-  `start` (its action, target and arguments) and its end (`done`, `retry` or `failed`, with
-  `duration_ms`; a connection that did not connect with its `connection`); a WF's ILK `learned`;
-  each state. `cd_get`'s `progress` is the last try's steps from it, the gate's timings; a birth's
+  again or a plan made again within a try; `birth`, its founding deployment, in an ED's birth);
+  each step's `start` (its action, target and arguments) and its end (`done`, `retry` or
+  `failed`, with `duration_ms`; a connection that did not connect with its `connection`; a
+  restore that found the ILK purged with `ilk_purged`); a WF's ILK `learned` (at its read, or at
+  its removal when its record had none); a purged ILK's new one `minted`; each state. `cd_get`'s `progress` is the last try's steps from it, the gate's timings; a birth's
   founding deployment's, its connections' steps among its own, each with its `deployment_id`.
 - `sources/<id>/<version>.json`: each package's copy, its canonical bytes, written once.
 - `published/<id>/<version>.json`: each kept version's publication: `published`, `origin`,
@@ -643,9 +733,11 @@ deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_wo
   starts again.
 - A connection that did not connect is logged (`a connection did not connect`, its deployment and
   state) before its deployments fail.
-- Left for later (stage 3 §10): upgrades of packages and waves, the same capability or connection
-  package deployed again into an ED after its removal or its failed connection (its node names stay
-  held, FINDINGS A-373), relations for the agents and connectors
-  of a capability of every ED, a WF's definition checked before the order is taken (it is checked
-  by SY.wf-rules at its step), the sections for routes, VPN rules and the user policy, and
-  SY.deploy's bounds in SY.admin.
+- A deployment that takes back a removed one's ILK logs each node (`a deployment takes back the
+  retired ILK a removed one's node left`, its node, ILK and the removed deployment); one whose ILK
+  was purged logs it (`a retired ILK to revive was purged`) and takes a new one.
+- Left for later (stage 3 §10): upgrades of packages and waves, the same connection package sent
+  again into an ED while its deployment that did not connect is not removed (remove it first; its
+  record holds its names), relations for the agents and connectors of a capability of every ED, a
+  WF's definition checked before the order is taken (it is checked by SY.wf-rules at its step),
+  the sections for routes, VPN rules and the user policy, and SY.deploy's bounds in SY.admin.

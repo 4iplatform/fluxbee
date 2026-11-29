@@ -192,9 +192,10 @@ WhatsApp is the first one: `cd_deploy` of the connection package into the ED's g
 ed, id}`), as for a capability of one ED. The IO comes first, then its works_for.
 
 In this stage an ED holds one email connection. A second answers `ONE_EMAIL_PER_ED`. An email
-connection added again after its removal must carry the ED's email (`ADDRESS_NOT_THE_EDS`). As
-built, it is of another package than the one removed: the removed IO's retired node keeps its name,
-as a removed capability's does (FINDINGS A-373).
+connection added again after its removal must carry the ED's email (`ADDRESS_NOT_THE_EDS`). Since
+FINDINGS A-373's fix, the same package added again (the mail server changed, for one) takes back
+its removed IO's retired ILK, restored before the IO is launched on it, as a removed capability's
+nodes do (docs/nodes/sy-deploy.md).
 
 ### 2.5 Removal
 
