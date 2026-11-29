@@ -21110,6 +21110,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         "restore_ilk" => vec![
             "Undoes delete_ilk: the ILK resolves again with the same keys.",
             "A person comes back even while their tenant is marked, still charged to it; any other ILK answers TENANT_DELETED until its tenant is restored. ILK_NOT_DELETED if it is not marked.",
+            "A virtual person comes back only while its email and channels are its alone in the installation: one another ILK of any tenant holds answers ADDRESS_TAKEN (409), the detail naming the form, never the address; one another marked ILK keeps, ILK_DELETED (409).",
             VIRTUAL_PERSON_CLOUD_NOTE,
         ],
         "set_ilk_works_for" => vec![
@@ -21136,7 +21137,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The answer is {status, ilk_id, tenant_id, virtual: true}, and the email when one was given; get_ilk and list_ilks show virtual.",
             "In this stage for the operator's tests: the operator's HTTP API and Archi, never Fluxbee Cloud. Remove one with delete_ilk, then purge_ilk.",
             "An optional ilk_id (ilk:<uuid>) names the person's ILK, minted by the caller (docs/digital-executive-v1-stage-2.md §1.3): with it the creation is idempotent, an active virtual person with that id, the same tenant, the same names and the same email (none being the same as none) answering ok with it, and any other holder of the id answers ILK_ID_TAKEN (409). The answer is the same whether SY.identity created the person or found it.",
-            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant and any merge into it: each answers ILK_VIRTUAL. Cloud's register_human with an email a virtual person holds answers ILK_VIRTUAL from SY.identity, and nothing is merged. It takes a channel only from an IO whose ILK works for it as its channel, in the installation's scope; any other caller's ILK_ADD_CHANNEL answers NOT_ITS_CHANNEL.",
+            "A virtual person refuses Fluxbee Cloud's delete_ilk, restore_ilk and set_ilk_tenant and any merge into it: each answers ILK_VIRTUAL. Its email is its alone: Cloud's register_human with it, and any person's registration with it in any tenant, answer ADDRESS_TAKEN from SY.identity, and nothing is made or merged. It takes a channel only from an IO whose ILK works for it as its channel, in the installation's scope; any other caller's ILK_ADD_CHANNEL answers NOT_ITS_CHANNEL.",
         ],
         "purge_ilk" => vec![
             "Final: removes the ILK row, its ICHs and aliases; replicas get IlkDelete deltas.",
@@ -52115,6 +52116,14 @@ mod tests {
                 "{words}: {notes:?}"
             );
         }
+        // An ED's email is its alone (FINDINGS A-376, A-378): Cloud's signup with it is refused.
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("register_human with it")
+                    && note.contains("ADDRESS_TAKEN")),
+            "{notes:?}"
+        );
         for action in ["delete_ilk", "restore_ilk", "set_ilk_tenant"] {
             assert!(
                 admin_action_request_notes(action)
@@ -52123,6 +52132,13 @@ mod tests {
                 "{action}"
             );
         }
+        // FINDINGS A-377: the operator's restore of an ED minds its addresses.
+        assert!(
+            admin_action_request_notes("restore_ilk")
+                .iter()
+                .any(|note| note.contains("virtual person") && note.contains("ADDRESS_TAKEN")),
+            "restore_ilk"
+        );
         assert!(executor_visible_action_specs(None)
             .iter()
             .any(|spec| spec.action == "create_virtual_person"));
