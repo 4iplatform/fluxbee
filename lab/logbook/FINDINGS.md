@@ -593,16 +593,17 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-370 🔵 Purging a person leaves its document's files in `blob/people/` (low; identity; found 2026-11-27 building 0.1.159).
 - A-371 🔵 `ILK_SET_TENANT` does not check the relations that name the moved person: a node of the old tenant keeps working for someone of another tenant (low; identity; found 2026-11-27 building 0.1.159).
 - A-372 ✅ (io.wapp; io.slack waits for its revamp) io.wapp (and io.slack) provision a writer at their own hive's SY.identity, a replica on a worker, which answers NOT_PRIMARY: an IO on a worker gives a stranger no temporary ILK and forwards with a null src_ilk; io.api asks the primary (Digital Executive; found 2026-11-28 in gate0260; io.wapp fixed in 0.1.161).
-- A-373 🔵 A capability removed from an ED cannot be added to it again: its retired nodes' ILKs keep holding the names, and SY.deploy's removed records too; a re-add should restore and reuse the retired ILKs (stage 2 §9's recreate) (low; SY.deploy; found 2026-11-28 building 0.1.164).
+- A-373 ✅ A capability or a connection removed from an ED could not be added to it again; it revives its retired ILKs now (`restore_ilk`, then `run_node` on the same ILK; a door through `wf_rules_compile_apply`) (low; SY.deploy; found 2026-11-28 building 0.1.164; fixed in 0.1.169).
 - A-374 🔵 A capability's WF definition is first compiled at its deployment's `wf_rules_compile_apply` step: a definition SY.wf-rules refuses leaves the deployment `failed`; the publish or Archi's release should check it first (`wf_rules_check`) (low; SY.deploy, Archi; found 2026-11-28 building 0.1.164).
 - A-375 🔵 Publishing a version older than the three SY.deploy keeps answers `kept: new` and the copy is pruned at once (low; SY.deploy; found 2026-11-28 building 0.1.164).
-- A-376 🔵 An ED's email is unique only when the ED is born and when its own IO adds it: an `ILK_REGISTER` in another tenant can still set it as a person's vouched email (low; identity; found 2026-11-28 building 0.1.166).
-- A-377 🔵 Restoring a marked ED checks its email within its own tenant only (low; identity; found 2026-11-28 building 0.1.166).
-- A-378 🔵 A Fluxbee Cloud signup with an ED's email makes a separate temporary person, and Cloud's proof code goes to the mailbox the ED's conscious reads (medium; identity, Cloud; found 2026-11-28 building 0.1.166).
+- A-376 ✅ A registration in another tenant could set an ED's email as a person's vouched email; `ILK_REGISTER` answers `ADDRESS_TAKEN` in every tenant now (low; identity; found 2026-11-28 building 0.1.166; fixed in 0.1.169).
+- A-377 ✅ Restoring a marked ED checked its email within its own tenant only; it checks its email and its channels in the whole installation now (low; identity; found 2026-11-28 building 0.1.166; fixed in 0.1.169).
+- A-378 ✅ A Fluxbee Cloud signup with an ED's email made a separate temporary person, Cloud's proof code going to the ED's mailbox; the relay's account provision answers `ADDRESS_TAKEN` now, and io.cloud passes the code to Cloud (medium; identity, Cloud; found 2026-11-28 building 0.1.166; fixed in 0.1.169).
 - A-379 🔵 A person's `ILK_ADD_CHANNEL` with a new channel id for a key it already holds adds a second record, which the database then refuses (low; identity; found 2026-11-28 building 0.1.166).
 - A-380 ✅ io.imap logged a recipient the SMTP server refuses at the send without telling the ED; each refused recipient is a `bounce` notice in the reply's thread now (low; IO/io.imap; found 2026-11-28 in gate0267; fixed in 0.1.168).
 - A-381 🔵 A received mail whose message the router refuses is marked done without reaching the conscious: the inbound processor records its dedup key before the send, so io.imap's retry is dropped as a duplicate (low; IO/io-common, io.imap; found 2026-11-28 building A-380's fix).
-- A-382 🔵 A connection added to an ED is active before its IO confirms its person: io.wapp forwards the messages of its first seconds (up to its 10 s check) with no `dst_ilk` (low; SY.deploy, IO; found 2026-11-28 in gate0268).
+- A-382 ✅ A connection added to an ED was active before its IO confirmed its person; `check_person` waits for the confirmation before `record_active` now (low; SY.deploy, IO; found 2026-11-28 in gate0268; fixed in 0.1.169).
+- A-383 🔵 Two paths can still bind an ED's address to someone else: `ILK_ADD_CHANNEL` to a person checks only the exact key in its tenant (an IO could add an `email` channel with an ED's address, the relay a `cloud` one), and restoring a person checks its email within its tenant only (low; identity; found 2026-11-28 building 0.1.169).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1680,7 +1681,18 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-382 [SY.deploy, IO] 🔵 low (found 2026-11-28 in gate0268) — a connection active before its IO confirms its person
+### A-383 [identity] 🔵 low (found 2026-11-28 by 0.1.169's builder, read in the code) — two more paths to an ED's address
+
+- **What:** an ED's email is guarded at its birth, at its own IO's add, at a Cloud signup, at a
+  registration and at its restore (0.1.169). Two paths still bind it to someone else:
+  `ILK_ADD_CHANNEL` to a person checks only the exact key in the person's tenant, so an IO could
+  add an `email` channel with an ED's address to a person, and the relay a `cloud` one; and
+  restoring a person checks its email within its tenant only.
+- **Effect:** the sender lookup still finds the ED first, so mail reaches the right ILK; the person
+  holds an address that is not theirs.
+- **Status:** recorded; both paths should run `check_email_not_an_eds`.
+
+### A-382 [SY.deploy, IO] ✅ FIXED IN 0.1.169 — low (found 2026-11-28 in gate0268) — a connection active before its IO confirms its person
 
 - **What:** SY.deploy marks a connection added to an ED `active` right after setting its IO's
   `works_for`; the IO confirms its person at its next check, up to 10 s later. io.wapp (not in the
@@ -1723,7 +1735,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   instead (0.1.166 replaces the row for a virtual ILK only).
 - **Status:** recorded; a person's add should take the key over as an ED's does, or refuse it first.
 
-### A-378 [identity, Cloud] 🔵 medium (found 2026-11-28 by 0.1.166's builder, read in the code) — a Cloud signup with an ED's email
+### A-378 [identity, Cloud] ✅ FIXED IN 0.1.169 — medium (found 2026-11-28 by 0.1.166's builder, read in the code) — a Cloud signup with an ED's email
 
 - **What:** Fluxbee Cloud's relay may still provision a signup whose email is an ED's identifying
   email (its account path is unchanged): identity makes a separate temporary person, and Cloud's
@@ -1733,7 +1745,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; to talk with the operator (security comes after the flow): the relay's
   signup could refuse an ED's address, as `ILK_CREATE_VIRTUAL` refuses a Cloud login's.
 
-### A-377 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — restoring an ED checks its email in its tenant only
+### A-377 [identity] ✅ FIXED IN 0.1.169 — low (found 2026-11-28 by 0.1.166's builder, read in the code) — restoring an ED checks its email in its tenant only
 
 - **What:** `ILK_RESTORE` of a marked ED checks its vouched email within its own tenant, not the
   installation-wide forms `ILK_CREATE_VIRTUAL` checks.
@@ -1741,7 +1753,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   twice.
 - **Status:** recorded; the restore should run the same check as the ED's birth.
 
-### A-376 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — an ED's email set as a vouched email in another tenant
+### A-376 [identity] ✅ FIXED IN 0.1.169 — low (found 2026-11-28 by 0.1.166's builder, read in the code) — an ED's email set as a vouched email in another tenant
 
 - **What:** an ED's email is checked installation-wide when the ED is born and when its own IO adds
   an address; `ILK_REGISTER` checks a vouched email within its own tenant only.
@@ -1766,7 +1778,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; Archi's release, or SY.deploy's publish, should check each WF definition
   with `wf_rules_check` first.
 
-### A-373 [SY.deploy] 🔵 low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
+### A-373 [SY.deploy] ✅ FIXED IN 0.1.169 — low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
 
 - **What:** removing a capability retires its nodes: their ILKs are marked and keep holding the
   nodes' names, and SY.deploy's removed record keeps them too. Adding the same capability to the
