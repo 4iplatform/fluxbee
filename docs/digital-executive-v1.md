@@ -1353,3 +1353,44 @@ Options (b), a label over several agents, and (c), one node that does everything
   code read on 2026-11-28, in five releases (4A identity, 4B shared, 4C the mail, 4D the
   connections, 4E Google), with six points for the operator's review (its §12). The profile moves
   to stage 5.
+
+## 53. Notes, 2026-11-29: the ED's own memory, agreed
+
+- **What cognition brings today (read for it, 2026-11-29):** everything is tied to one
+  conversation, a thread and an agent: its last 20 turns, the memories and feelings of the people
+  in it, and the news, those people's episodes that still rank
+  ([cognition-hands-v1.md](cognition-hands-v1.md) §12.4). What happens in another conversation does
+  not reach it.
+- **The gap, an example:** on Monday the ED is in `Cc` of a salesman's mail to a client (the price
+  list changes on the 1st); on Tuesday its boss asks it on WhatsApp whether there is anything about
+  prices, in another conversation, with no trace of the mail; on Wednesday it promises a client a
+  quote for Friday, and on Friday nothing wakes it, and another conversation does not know it
+  promised.
+- **Decided (the operator):**
+  - **Two files,** in the ED's own blob area: **EVENTS.md**, the short term (dated entries: what
+    happened that matters, what it promised and by when, what it waits for from others, each with
+    its origin and whether it is open or closed); **MEMORY.md**, the lasting (what it knows of its
+    work: how the company works, who is who, its people's preferences). Never what cognition brings
+    (turns, feelings, episodes), nor secrets.
+  - **MEMORY.md goes into every turn;** EVENTS.md is read on demand, when the ED has to decide
+    something (a tool), not in every turn.
+  - **The ED reads everything that reaches it,** a copy (`Cc`, `Bcc`) or anything not addressed to
+    it: in a company there may always be something to answer, so better proactive. Its model runs
+    on a copy; it notes what matters and may act. How proactive it should be is seen in use. This
+    replaces §50's decision (a copy runs no model and is never answered), built in 4B and 4C as a
+    notice.
+  - **The ED writes them itself,** with tools, in its personal blob area; it must know what to write
+    and what not, so as not to repeat what cognition's message brings.
+  - **Who reads them besides the ED:** its creator, from Archi, to consult them; process people or
+    reviewers, not its boss. Not complicated in this step, but tools to keep these data will be
+    needed: if something goes wrong, they must be reachable.
+  - **A promise with a date** also needs a timer, a WF that wakes the ED that day: reminders live in
+    WFs (2026-10-27).
+- **Raised, later:**
+  - **The ED's log (a bitácora):** what it did, date and time, described in full, so that one knows
+    how it acted and what it resolved. It belongs to Fluxbee's general log of every node (a stream
+    to storage, like the messages), a topic of its own.
+  - **The company's structures:** responsibility matrices, as companies usually have them. Where do
+    they live, in the ILK? Maybe to integrate. Left open, pending.
+- **Next:** the stage's build design (the files' place and format, the tools, the bounds, the copy
+  that runs the model, Archi's view), from the code, for the operator's review.
