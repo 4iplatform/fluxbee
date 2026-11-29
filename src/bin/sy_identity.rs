@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::time;
 use tokio_postgres::{error::SqlState, Config as PgConfig, NoTls};
 use tracing_subscriber::EnvFilter;
@@ -58,16 +58,23 @@ const SYNC_OP_DELTA_SUBSCRIBED: &str = "IDENTITY_DELTA_SUBSCRIBED";
 const SYNC_OP_DELTA: &str = "IDENTITY_DELTA";
 const SYNC_OP_DELTA_ACK: &str = "IDENTITY_DELTA_ACK";
 const SYNC_OP_HEARTBEAT: &str = "IDENTITY_SYNC_HEARTBEAT";
-// Upstream push (replica → primary): a replica publishes its own `@hive` ilks so
-// motherbee converges to the additive union of the whole mesh ("who exists").
-const SYNC_OP_DELTA_PUBLISH: &str = "IDENTITY_DELTA_PUBLISH";
+// Upstream push (replica → primary, FINDINGS A-385): a replica publishes its hive's SY nodes'
+// system ILKs, the only ILKs it writes, on a stream it opens with `IDENTITY_DELTA_PUBLISH`. The
+// stream's name is older than what it carries, and stays: a primary of 0.1.170 takes such a stream
+// and ends it at its first frame, which is none it knows, having applied nothing; with a stream
+// name of its own, that primary would refuse every connection and the replica would dial again
+// every second.
+const SYNC_OP_PUBLISH: &str = "IDENTITY_DELTA_PUBLISH";
 const SYNC_OP_PUBLISH_OK: &str = "IDENTITY_DELTA_PUBLISH_OK";
-const SYNC_OP_PUBLISH_SNAPSHOT: &str = "IDENTITY_PUBLISH_SNAPSHOT";
+// The publish stream's one frame. A primary ends a stream at any other, so at each frame of a
+// replica of 0.1.170: `IDENTITY_PUBLISH_SNAPSHOT`, every ILK of its hive, to which that primary
+// reconciled the hive, and `IDENTITY_DELTA`.
+const SYNC_OP_PUBLISH_SYSTEM_ILKS: &str = "IDENTITY_PUBLISH_SYSTEM_ILKS";
 const IDENTITY_DELTA_ACK_TIMEOUT_MS: u64 = 2_000;
 const IDENTITY_DELTA_MAX_RETRIES: u32 = 3;
-// How often a replica re-pushes its full self-owned ilk set so the primary
-// reconciles (recovers upserts AND hard-deletes lost on a reconnect gap).
-const IDENTITY_PUBLISH_RECONCILE_SECS: u64 = 30;
+// How often a replica publishes its hive's system ILKs. The primary takes what changed, so a frame
+// lost on a reconnect gap is made good by the next one.
+const IDENTITY_PUBLISH_SYSTEM_ILKS_SECS: u64 = 30;
 // Bound on the primary's ingest queue: a flooding/buggy replica applies
 // backpressure to its own publish connection instead of growing primary memory.
 const IDENTITY_INGEST_CHANNEL_CAP: usize = 4096;
@@ -726,7 +733,7 @@ struct IlkRecord {
     /// its file in the people folder (`person_document_file_name`). The identity SHM carries the
     /// hash's first 8 bytes. `None` for an ILK without one; absent on the wire when `None`, so a
     /// record or a delta from a binary that predates them reads as having none. Replicated from the
-    /// primary like any field, and never changed by a replica's push (`with_primary_document`).
+    /// primary like any field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     document: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -755,22 +762,20 @@ struct IdentityStore {
 #[derive(Debug, Serialize, Deserialize)]
 struct IdentitySyncRequest {
     operation: String,
-    /// Set on `DELTA_PUBLISH`: the publishing replica's hive_id, used by the
-    /// primary for the per-hive authority check (a replica may only push ilks it
-    /// owns, i.e. whose node_name ends with `@<hive_id>`).
+    /// Set on the publish stream's request (`SYNC_OP_PUBLISH`): the publishing replica's hive, the
+    /// one it authenticated as, whose system ILKs alone its frames may carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hive_id: Option<String>,
 }
 
-/// Full self-owned ilk set a replica pushes on connect + every
-/// `IDENTITY_PUBLISH_RECONCILE_SECS`. The primary reconciles its view of this
-/// hive to exactly this set (upsert present, hard-remove absent), so upserts and
-/// hard-deletes both converge even after a reconnect gap.
+/// The publish stream's frame (`SYNC_OP_PUBLISH_SYSTEM_ILKS`), every
+/// `IDENTITY_PUBLISH_SYSTEM_ILKS_SECS`: the replica's hive's SY nodes' system ILKs, active and
+/// retired, as its seed writes them (`IdentityStore::seeded_system_ilks`, FINDINGS A-385). The
+/// primary takes what changed and removes nothing because of one (`replica_system_ilks_to_take`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct IdentityPublishSnapshot {
+struct IdentityPublishSystemIlks {
     operation: String,
     seq: u64,
-    hive_id: String,
     ilks: Vec<IlkRecord>,
 }
 
@@ -1409,42 +1414,20 @@ impl IdentityStore {
     }
 
     /// Seeds the deterministic system ILK of each SY node this release runs on the hive
-    /// (`system_nodes_for_hive`), the root tenant first: a marked one comes back unmarked, so a
-    /// release that runs a node again un-marks its ILK. Then retires the ILKs of this hive's nodes
-    /// the release no longer runs there (`retire_dropped_system_ilks`, FINDINGS A-191). The
-    /// records it changed, which the primary persists and a replica pushes with its own.
+    /// (`system_nodes_for_hive`, `seeded_system_ilk`), the root tenant first: a marked one comes
+    /// back unmarked, so a release that runs a node again un-marks its ILK. Then retires the ILKs of
+    /// this hive's nodes the release no longer runs there (`retire_dropped_system_ilks`, FINDINGS
+    /// A-191). The records it changed, which the primary persists; a replica publishes its hive's
+    /// system ILKs to the primary on its own beat (`seeded_system_ilks`).
     fn ensure_system_ilks_from_hive(&mut self, hive: &HiveFile) -> Vec<IlkRecord> {
         self.ensure_default_root_tenant();
         let nodes = system_nodes_for_hive(hive);
         let mut changed = Vec::new();
         for base_name in &nodes {
-            let node_name = ensure_l2_name(base_name, &hive.hive_id);
-            let ilk_id = deterministic_system_ilk_id(&node_name);
-            let next = IlkRecord {
-                ilk_id: ilk_id.clone(),
-                ilk_type: "system".to_string(),
-                registration_status: "complete".to_string(),
-                tenant_id: DEFAULT_ROOT_TENANT_ID.to_string(),
-                identification: json!({
-                    "node_name": node_name,
-                    "system_node": base_name,
-                    "service": name_to_service(base_name),
-                    "hive_id": hive.hive_id.as_str(),
-                    "source": SYSTEM_ILK_SOURCE
-                }),
-                definition: json!({}),
-                channels: Vec::new(),
-                deleted_at_ms: None,
-                deleted_reason: None,
-                is_virtual: false,
-                works_for: None,
-                work_role: None,
-                document: None,
-                document_hash: None,
-            };
+            let next = seeded_system_ilk(base_name, &hive.hive_id);
             let needs_upsert = self
                 .ilks
-                .get(&ilk_id)
+                .get(&next.ilk_id)
                 .map(|existing| {
                     existing.ilk_type != next.ilk_type
                         || existing.registration_status != next.registration_status
@@ -1454,7 +1437,7 @@ impl IdentityStore {
                 })
                 .unwrap_or(true);
             if needs_upsert {
-                self.ilks.insert(ilk_id, next.clone());
+                self.ilks.insert(next.ilk_id.clone(), next.clone());
                 changed.push(next);
             }
         }
@@ -1897,6 +1880,16 @@ impl IdentityStore {
             return Err(lifecycle_error(
                 "INVALID_IDENTIFICATION",
                 "only a person's registration carries an email",
+            ));
+        }
+        // The seed's source is the seeded system ILKs' alone (FINDINGS A-386): a record that names
+        // it reads as one (`is_well_known_system_ilk`), which a delete, a restore, a purge and its
+        // tenant's purge then refuse. Refused before the registration changes anything, a merge's
+        // included, which would fill it into the holder's identification.
+        if identification_str(&req.identification, "source") == Some(SYSTEM_ILK_SOURCE) {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "identification.source names the seeded system ILKs: only SY.identity's seed writes it",
             ));
         }
         // Keys of a marked ilk stay reserved until purge, in the scope of their unique index:
@@ -3848,12 +3841,10 @@ impl IdentityStore {
                 self.ilks.insert(ilk_id, ilk);
             }
             IdentityDelta::IlkDelete { ilk_id } => {
-                // Never hard-remove a well-known system ilk — mirrors the
-                // delete_ilk handler's SYSTEM_ILK_PROTECTED guard, and closes the
-                // forged-snapshot DOS where a publish snapshot omitting
-                // SY.identity@<hive> would otherwise reconcile-delete it mesh-wide.
-                // Unless this copy is retired (FINDINGS A-191): the operator's purge of a
-                // retired one reaches every replica as this delta.
+                // Never hard-remove a well-known system ilk: mirrors the delete_ilk handler's
+                // SYSTEM_ILK_PROTECTED guard, a net under the primary's deltas. Unless this copy
+                // is retired (FINDINGS A-191): the operator's purge of a retired one reaches every
+                // replica as this delta.
                 if self
                     .ilks
                     .get(&ilk_id)
@@ -3885,101 +3876,34 @@ impl IdentityStore {
 
     /// A replica applies one of the primary's deltas, then seeds this hive's system ILKs again
     /// (FINDINGS A-191): a mark the primary put on the ILK of a node this release runs here (a
-    /// hive's retirement that crossed a join again under its name) comes off at once, here and at
-    /// the replica's next push, as the seed takes it off at every start. The records the seed
-    /// changed.
+    /// hive's retirement that crossed a join again under its name) comes off at once, here and in
+    /// the replica's next frame to the primary, as the seed takes it off at every start. The
+    /// records the seed changed.
     fn apply_primary_delta(&mut self, delta: IdentityDelta, hive: &HiveFile) -> Vec<IlkRecord> {
         self.apply_delta(delta);
         self.ensure_system_ilks_from_hive(hive)
     }
 
-    /// All ilks owned by `hive_id` (active **and** soft-deleted tombstones), for a
-    /// replica's reconciliation snapshot. Ownership is the `@<hive>` suffix of the
-    /// ilk's L2 `node_name` (the canonical, forge-proof owner — see
-    /// `ilk_owning_hive`).
-    fn self_owned_ilks(&self, hive_id: &str) -> Vec<IlkRecord> {
-        self.ilks
-            .values()
-            .filter(|ilk| ilk_owning_hive(ilk).as_deref() == Some(hive_id))
-            .cloned()
-            .collect()
-    }
-
-    /// Reconcile this store's view of `hive_id`'s ilks to exactly `incoming`
-    /// (a replica's authoritative self-owned set): upsert everything in
-    /// `incoming`, and hard-remove any ilk this store currently attributes to
-    /// `hive_id` that is absent from `incoming` (recovers hard-deletes). Only
-    /// touches ilks owned by `hive_id` — other hives' ilks are never affected
-    /// (additive union across hives). Returns the deltas applied, for broadcast.
-    fn reconcile_hive_ilks(
-        &mut self,
-        hive_id: &str,
-        incoming: Vec<IlkRecord>,
-    ) -> Vec<IdentityDelta> {
-        // Every id the replica pushed counts as present, even one refused below: a refused push
-        // leaves the primary's record as it is, never removes it.
-        let incoming_ids: HashSet<String> = incoming.iter().map(|ilk| ilk.ilk_id.clone()).collect();
-        // Only channels a replica may hold (see `replica_channels_acceptable`).
-        let incoming: Vec<IlkRecord> = incoming
-            .into_iter()
-            .filter(|ilk| {
-                let acceptable = replica_push_acceptable(ilk, self);
-                if !acceptable {
-                    tracing::warn!(
-                        ilk_id = %ilk.ilk_id,
-                        hive_id = %hive_id,
-                        "replica push ignored: an id in another spelling, a change of the ILK's tenant, a node channel that names another scope, a Fluxbee Cloud account, or a channel another ILK holds, or the mark of a system ILK the primary does not hold (purged), or a virtual flag other than the primary's"
-                    );
-                }
-                acceptable
-            })
-            .collect();
-        let stale: Vec<String> = self
+    /// What a replica publishes to the primary (FINDINGS A-385): its own hive's SY nodes' system
+    /// ILKs, active and retired, exactly as its seed writes them (`is_seed_record`), by id. A
+    /// replica writes no other ILK: every write answers NOT_PRIMARY there, so the rest of its store
+    /// is the primary's, and an echo of it could only be as new or older. So is a system ILK of
+    /// this hive in another shape (one another node gave a channel on the primary), which stays
+    /// out, as the primary holds it.
+    fn seeded_system_ilks(&self, hive_id: &str) -> Vec<IlkRecord> {
+        let mut ilks: Vec<IlkRecord> = self
             .ilks
             .values()
-            .filter(|ilk| {
-                ilk_owning_hive(ilk).as_deref() == Some(hive_id)
-                    && !incoming_ids.contains(&ilk.ilk_id)
-                    // Well-known system ilks are never reconcile-removed (a forged
-                    // snapshot that omits them must not delete them); apply_delta
-                    // enforces this too as a net.
-                    && !is_well_known_system_ilk(ilk)
-            })
-            .map(|ilk| ilk.ilk_id.clone())
+            .filter(|ilk| is_seed_record(ilk, hive_id))
+            .cloned()
             .collect();
-        let incoming: Vec<IlkRecord> = incoming
-            .into_iter()
-            .map(|ilk| with_primary_owned_fields(ilk, self))
-            .collect();
-        let mut deltas = Vec::new();
-        for ilk in incoming {
-            // Never overwrite an ilk_id that already belongs to a different hive
-            // (key-collision guard, mirrors delta_authorized_for_hive).
-            if let Some(existing) = self.ilks.get(&ilk.ilk_id) {
-                if ilk_owning_hive(existing).as_deref() != Some(hive_id) {
-                    continue;
-                }
-                // Skip a no-op upsert (already byte-identical) to avoid churn.
-                if existing == &ilk {
-                    continue;
-                }
-            }
-            self.apply_delta(IdentityDelta::IlkUpsert { ilk: ilk.clone() });
-            deltas.push(IdentityDelta::IlkUpsert { ilk });
-        }
-        for ilk_id in stale {
-            self.apply_delta(IdentityDelta::IlkDelete {
-                ilk_id: ilk_id.clone(),
-            });
-            deltas.push(IdentityDelta::IlkDelete { ilk_id });
-        }
-        deltas
+        ilks.sort_by(|a, b| a.ilk_id.cmp(&b.ilk_id));
+        ilks
     }
 }
 
-/// The hive that owns an ilk = the `@<hive>` suffix of its L2 `node_name`. This
-/// is the forge-proof owner used for the per-hive authority check: a replica may
-/// only push ilks whose node_name ends with `@<its-own-hive>`. Falls back to the
+/// The hive that owns an ilk: the `@<hive>` suffix of its L2 `node_name`. A hive's system ILK names
+/// its hive there and in its `identification.hive_id` (`is_system_ilk_of_hive`). Falls back to the
 /// explicit `identification.hive_id` only when the node_name carries no `@`.
 fn ilk_owning_hive(ilk: &IlkRecord) -> Option<String> {
     if let Some(node_name) = ilk.identification.get("node_name").and_then(|v| v.as_str()) {
@@ -3995,101 +3919,6 @@ fn ilk_owning_hive(ilk: &IlkRecord) -> Option<String> {
         .and_then(|v| v.as_str())
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
-}
-
-/// A replica-pushed ilk may assert `ilk_type = "system"` ONLY when it is a
-/// genuine deterministic SY.* system ilk of the publisher's own hive: node_name
-/// `SY.<svc>@<publisher_hive>` whose `ilk_id` is the deterministic system id.
-/// This stops a compromised/buggy worker from relabelling an arbitrary owned
-/// (agent/human) ilk as `system` — the exact type `sy_vault::authorize_read`
-/// treats as a root-tenant pool master key. Non-system types are always allowed
-/// for owned ilks (unknown strings fail safe to non-privileged in SHM).
-fn ingest_ilk_type_authorized(ilk: &IlkRecord, publisher_hive: &str) -> bool {
-    if ilk.ilk_type.trim() != "system" {
-        return true;
-    }
-    let Some(node_name) = ilk
-        .identification
-        .get("node_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    else {
-        return false;
-    };
-    if !node_name.starts_with("SY.") {
-        return false;
-    }
-    if ilk_owning_hive(ilk).as_deref() != Some(publisher_hive) {
-        return false;
-    }
-    ilk.ilk_id == deterministic_system_ilk_id(node_name)
-}
-
-/// A replica-pushed ilk carries the `virtual` flag exactly as the primary holds it: it may not set
-/// it on an ILK the primary holds without it, nor create an ILK with it, since a virtual person is
-/// born only by ILK_CREATE_VIRTUAL on the primary (docs/digital-executive-v1-stage-1.md §1). Nor
-/// clear it: a virtual person without it would take the merges it refuses. A replica only echoes
-/// what the primary told it, so a flag that differs is forged or from a binary that predates it,
-/// and the primary's record stands either way.
-fn ingest_virtual_flag_authorized(incoming: &IlkRecord, existing: Option<&IlkRecord>) -> bool {
-    incoming.is_virtual == existing.is_some_and(|existing| existing.is_virtual)
-}
-
-/// Whom an ILK works for is the primary's to change, by ILK_SET_WORKS_FOR alone
-/// (docs/digital-executive-v1-stage-2.md §1.1). A replica's push carries the relation as the replica
-/// last heard it, which can be older than the primary's: an ED's node lives on a worker, and its
-/// relation is set on the primary right after the node is born. So a replica-pushed record takes the
-/// primary's relation, or none for an ILK the primary does not hold yet, whatever it carries.
-fn with_primary_work_relation(mut incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
-    let existing = store.ilks.get(&incoming.ilk_id);
-    incoming.works_for = existing.and_then(|existing| existing.works_for.clone());
-    incoming.work_role = existing.and_then(|existing| existing.work_role.clone());
-    incoming
-}
-
-/// A person's document is the primary's to change, by ILK_SET_DOCUMENT alone
-/// (docs/digital-executive-v1-stage-2.md §1.2), as whom an ILK works for is
-/// (`with_primary_work_relation`): a replica-pushed record takes the primary's document and hash, or
-/// none for an ILK the primary does not hold yet, whatever it carries. A replica pushes only its own
-/// hive's ILKs, its nodes', which have no document, so this is a net.
-fn with_primary_document(mut incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
-    let existing = store.ilks.get(&incoming.ilk_id);
-    incoming.document = existing.and_then(|existing| existing.document.clone());
-    incoming.document_hash = existing.and_then(|existing| existing.document_hash.clone());
-    incoming
-}
-
-/// Whether a node's ILK is marked, since when and why (`deleted_at_ms`, `deleted_reason`), is the
-/// primary's to change, by ILK_DELETE, ILK_RESTORE and ILK_PURGE alone (FINDINGS A-384), as whom it
-/// works for is (`with_primary_work_relation`). A replica pushes its hive's node ILKs as it last
-/// heard them, which can be older than the primary's: an orchestrator retires a node on the primary
-/// (`node_retired`), and the replica's copy from before it would bring the ILK back active, its keys
-/// in the lookup and its entry in the identity SHM. So a replica-pushed record takes the mark of the
-/// ILK the primary holds, or none for one it holds active, whatever it carries; one the primary
-/// does not hold yet comes in as pushed. But for an SY node's system ILK (`is_seeded_system_ilk`),
-/// whose mark is its hive's seed's: the seed retires the ILK of a node its release no longer runs
-/// there and takes the mark off one it runs again, the ILKs of a hive joined again under its name
-/// included (FINDINGS A-191).
-fn with_primary_mark(mut incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
-    if let Some(existing) = store
-        .ilks
-        .get(&incoming.ilk_id)
-        .filter(|existing| !is_seeded_system_ilk(existing))
-    {
-        incoming.deleted_at_ms = existing.deleted_at_ms;
-        incoming.deleted_reason = existing.deleted_reason.clone();
-    }
-    incoming
-}
-
-/// Every field only the primary changes, kept on a replica-pushed record: whom it works for and its
-/// role, a person's document, and the mark of every ILK but an SY node's system one.
-fn with_primary_owned_fields(incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
-    with_primary_mark(
-        with_primary_document(with_primary_work_relation(incoming, store), store),
-        store,
-    )
 }
 
 /// A person's document as ILK_SET_DOCUMENT checked it (`IdentityStore::prepare_person_document`).
@@ -4294,87 +4123,6 @@ fn prune_person_documents(
         removed.push(name);
     }
     Ok(removed)
-}
-
-/// Per-hive authority: is `publisher_hive` allowed to push this delta? A replica
-/// may only upsert/delete ilks it owns (`@<publisher_hive>`). For `IlkDelete`
-/// (which carries only an ilk_id) ownership is resolved against the existing ilk
-/// in `store`; an unknown id is rejected, so a replica can neither forge a
-/// `@motherbee`/`@other-hive` ilk nor delete one it does not own. TenantUpsert
-/// is primary-only and never accepted from a replica. Every id a delta names
-/// must be in its canonical spelling (`parse_prefixed_uuid`).
-fn delta_authorized_for_hive(
-    delta: &IdentityDelta,
-    publisher_hive: &str,
-    store: &IdentityStore,
-) -> bool {
-    match delta {
-        IdentityDelta::IlkUpsert { ilk } => {
-            // Claimed owner (node_name `@hive`) must be the publisher, AND the
-            // ilk_id must not already belong to a different hive — otherwise a
-            // replica could overwrite another hive's ilk by reusing its ilk_id
-            // with a forged `@self` node_name (key-collision attack).
-            if ilk_owning_hive(ilk).as_deref() != Some(publisher_hive) {
-                return false;
-            }
-            // A replica must not mint a privileged `system` identity for an ilk
-            // it merely owns; `system` is bound to the deterministic SY.* shape.
-            if !ingest_ilk_type_authorized(ilk, publisher_hive) {
-                return false;
-            }
-            if !replica_push_acceptable(ilk, store) {
-                return false;
-            }
-            match store.ilks.get(&ilk.ilk_id) {
-                Some(existing) => ilk_owning_hive(existing).as_deref() == Some(publisher_hive),
-                None => true,
-            }
-        }
-        IdentityDelta::IlkDelete { ilk_id } => {
-            is_canonical_id(ilk_id, "ilk")
-                && store.ilks.get(ilk_id).is_some_and(|existing| {
-                    ilk_owning_hive(existing).as_deref() == Some(publisher_hive)
-                        // A system ILK leaves only by the operator's purge, on the primary, even
-                        // a retired one (FINDINGS A-191).
-                        && !is_well_known_system_ilk(existing)
-                })
-        }
-        // Tenant lifecycle is primary-only, like TenantUpsert.
-        IdentityDelta::TenantDelete { .. } => false,
-        IdentityDelta::AliasUpsert { alias } => {
-            // Both the redirected source id (`old_ilk_id`, the key the alias is
-            // stored under and the id whose resolution it hijacks) AND the
-            // canonical target must be owned by the publisher. Checking only the
-            // canonical let a replica shadow ANY ilk id — including other hives'
-            // system ilks — by aliasing it onto an ilk it owns. Never allow
-            // shadowing a well-known system ilk's id.
-            if store
-                .ilks
-                .get(&alias.old_ilk_id)
-                .map(is_well_known_system_ilk)
-                .unwrap_or(false)
-            {
-                return false;
-            }
-            let owned_by_publisher = |id: &str| {
-                is_canonical_id(id, "ilk")
-                    && store.ilks.get(id).and_then(ilk_owning_hive).as_deref()
-                        == Some(publisher_hive)
-            };
-            owned_by_publisher(&alias.old_ilk_id) && owned_by_publisher(&alias.canonical_ilk_id)
-        }
-        IdentityDelta::AliasDelete { old_ilk_id } => {
-            is_canonical_id(old_ilk_id, "ilk")
-                && store
-                    .ilks
-                    .get(old_ilk_id)
-                    .and_then(ilk_owning_hive)
-                    .as_deref()
-                    == Some(publisher_hive)
-        }
-        // Tenants are primary-authoritative; never accepted from a replica push.
-        IdentityDelta::TenantUpsert { .. } => false,
-    }
 }
 
 struct IdentityRuntime {
@@ -6025,11 +5773,12 @@ async fn main() -> Result<(), IdentityError> {
     } else {
         None
     };
-    // A replica's store only speaks for this hive once it holds the primary's state. Its periodic
-    // self-owned snapshot is AUTHORITATIVE upstream (the primary drops this hive's ILKs missing
-    // from it), so publishing before any baseline — a boot while the primary was unreachable,
-    // with only the seeded system ILKs in memory — deleted every node ILK of this hive on the
-    // primary (lab 2026-09-30). Set by the boot full sync or by the first subscription snapshot.
+    // A replica publishes its hive's system ILKs only once it holds the primary's state: before
+    // it, a boot while the primary was unreachable, its store is its own seed alone, which knows
+    // nothing of what the primary retired or purged meanwhile. (Before 0.1.171 it published every
+    // ILK of its hive and the primary removed the ones missing: such a publish before any baseline
+    // deleted every node ILK of this hive on the primary, lab 2026-09-30.) Set by the boot full
+    // sync or by the first subscription snapshot.
     let mut replica_has_baseline = is_primary;
     if !is_primary {
         if let Some(upstream) = sync_upstream.as_deref() {
@@ -6106,15 +5855,17 @@ async fn main() -> Result<(), IdentityError> {
     // waiting on the SHM read path it just populated.
     tracing::info!(self_ilk_id = %self_ilk_id, "resolved self system ILK");
     let (delta_event_tx, mut delta_event_rx) = mpsc::unbounded_channel::<ReplicaSyncEvent>();
-    // Upstream publish (replica → primary): local ilk deltas a replica pushes up.
-    let (upstream_tx, upstream_rx) = mpsc::unbounded_channel::<UpstreamFrame>();
+    // Upstream publish (replica → primary, FINDINGS A-385): the latest set of this hive's system
+    // ILKs, which the publish task sends as one frame. A watch holds the latest alone, so a set the
+    // stream could not send while it was down is replaced by the next, never queued behind it.
+    let (system_ilks_tx, system_ilks_rx) = watch::channel::<Vec<IlkRecord>>(Vec::new());
     // Ingest (primary): frames received from replicas' publish connections.
     // Bounded so a flooding replica backpressures its own connection instead of
     // growing primary memory unboundedly.
-    let (ingest_tx, mut ingest_rx) = mpsc::channel::<IngestFrame>(IDENTITY_INGEST_CHANNEL_CAP);
+    let (ingest_tx, mut ingest_rx) = mpsc::channel::<SystemIlksFrame>(IDENTITY_INGEST_CHANNEL_CAP);
     // Primary: the hives the motherbee joined, read at each handshake, each request and each
     // recheck of an open session (FINDINGS A-277, `SyncAdmission`), and at each replica frame
-    // (FINDINGS A-191, `ingest_replica_frame`). Only the primary has replicas, and only the
+    // (FINDINGS A-191, `replica_system_ilks_to_take`). Only the primary has replicas, and only the
     // motherbee a registry.
     let sync_admission = SyncAdmission::motherbee();
     if !is_primary {
@@ -6129,7 +5880,7 @@ async fn main() -> Result<(), IdentityError> {
             let publish_hive = hive.hive_id.clone();
             let pub_key = self_auth_key.clone();
             tokio::spawn(async move {
-                run_delta_publish_loop(upstream, publish_hive, upstream_rx, pub_key).await;
+                run_publish_loop(upstream, publish_hive, system_ilks_rx, pub_key).await;
             });
         }
     }
@@ -6146,11 +5897,11 @@ async fn main() -> Result<(), IdentityError> {
 
     let mut heartbeat = time::interval(Duration::from_secs(5));
     let mut alias_gc_tick = time::interval(Duration::from_secs(ALIAS_GC_INTERVAL_SECS));
-    // Replica reconciliation beat: re-push the full self-owned ilk set so the
-    // primary converges (recovers upserts AND hard-deletes after a reconnect gap).
-    // The first tick fires immediately, publishing the boot-seeded ilks.
-    let mut publish_reconcile_tick =
-        time::interval(Duration::from_secs(IDENTITY_PUBLISH_RECONCILE_SECS));
+    // Replica: the beat that publishes this hive's system ILKs (FINDINGS A-385). The first tick
+    // fires at once, so the primary learns the seed's changes of this start as soon as the
+    // replica holds a baseline.
+    let mut publish_system_ilks_tick =
+        time::interval(Duration::from_secs(IDENTITY_PUBLISH_SYSTEM_ILKS_SECS));
     let sync_listener = sync_listener;
     let mut delta_subscribers: Vec<mpsc::Sender<IdentityDeltaEnvelope>> = Vec::new();
     let mut next_delta_seq: u64 = 1;
@@ -6176,73 +5927,54 @@ async fn main() -> Result<(), IdentityError> {
                     writer.update_heartbeat();
                 }
             }
-            _ = publish_reconcile_tick.tick() => {
-                // Replica: push the full self-owned ilk set upstream so the
-                // primary reconciles to it (additive across hives; recovers
-                // upserts + hard-deletes). No-op on the primary.
+            _ = publish_system_ilks_tick.tick() => {
+                // Replica: hand the publish task this hive's system ILKs (FINDINGS A-385). No-op
+                // on the primary.
                 if !is_primary && replica_has_baseline {
-                    let snapshot = runtime.store.self_owned_ilks(&hive.hive_id);
-                    let _ = upstream_tx.send(UpstreamFrame::Snapshot(snapshot));
+                    system_ilks_tx.send_replace(runtime.store.seeded_system_ilks(&hive.hive_id));
                 } else if !is_primary {
-                    tracing::warn!("identity replica has no baseline from the primary yet; holding its self-owned snapshot");
+                    tracing::warn!("identity replica has no baseline from the primary yet; holding its system ILKs");
                 }
             }
             maybe_ingest = ingest_rx.recv() => {
-                // Primary: a replica published its ilks. Authority-check, apply
-                // (additive union / per-hive reconcile), update the SHM, and
-                // re-broadcast so every subscriber (the other replicas) converges.
+                // Primary: a replica published its hive's system ILKs. Take what changed
+                // (`replica_system_ilks_to_take`), written to the database first, so that a record
+                // the database refuses is not taken and the replica's next frame offers it again;
+                // then update the SHM and pass it on to every subscriber (the other replicas).
                 if let Some(frame) = maybe_ingest {
-                    let applied = ingest_replica_frame(
-                        &mut runtime.store,
+                    let taken = replica_system_ilks_to_take(
+                        &runtime.store,
                         frame,
                         &hive.hive_id,
                         &sync_admission.registry,
                     );
-                    if !applied.is_empty() {
-                        // F-06: persist replica-published ilks so they survive a
-                        // primary restart. Previously these were memory/SHM/
-                        // broadcast only, so a primary restart while the owning
-                        // worker was down dropped them from the global (DB-backed)
-                        // view. Best-effort: on failure the worker re-pushes its
-                        // full self-owned set on the next reconcile tick, so this
-                        // converges. (Aliases are TTL'd/regenerable, not persisted
-                        // on this path.)
-                        if is_primary {
-                            if let Some(cfg) = runtime.db_config.as_ref() {
-                                for delta in &applied {
-                                    let res = match delta {
-                                        IdentityDelta::IlkUpsert { ilk } => {
-                                            persist_ilk_state_in_db(cfg, ilk, None).await
-                                        }
-                                        IdentityDelta::IlkDelete { ilk_id } => {
-                                            persist_lifecycle_in_db(
-                                                cfg,
-                                                &LifecycleChanges {
-                                                    purged_ilks: vec![ilk_id.clone()],
-                                                    ..LifecycleChanges::default()
-                                                },
-                                            )
-                                            .await
-                                        }
-                                        _ => Ok(()),
-                                    };
-                                    if let Err(err) = res {
-                                        tracing::warn!(
-                                            error = %err,
-                                            "identity failed to persist replica-published ilk; \
-                                             will re-persist on the next reconcile tick"
-                                        );
-                                    }
-                                }
-                            }
+                    let persisted = match runtime.db_config.as_ref() {
+                        Some(cfg) if !taken.is_empty() => {
+                            persist_ilks_state_in_db(cfg, &taken, None, None).await
+                        }
+                        _ => Ok(()),
+                    };
+                    if let Err(err) = persisted {
+                        tracing::warn!(
+                            error = %err,
+                            count = taken.len(),
+                            "identity failed to persist a replica's system ILKs: none taken, its next frame offers them again"
+                        );
+                    } else if !taken.is_empty() {
+                        for ilk in &taken {
+                            runtime
+                                .store
+                                .apply_delta(IdentityDelta::IlkUpsert { ilk: ilk.clone() });
                         }
                         if let Some(writer) = identity_shm.as_mut() {
                             if let Err(err) = sync_identity_shm_mappings(writer, &runtime.store) {
                                 tracing::warn!(error = %err, "identity shm sync failed after replica ingest");
                             }
                         }
-                        let mut envelopes: Vec<IdentityDeltaEnvelope> =
-                            applied.into_iter().map(delta_envelope).collect();
+                        let mut envelopes: Vec<IdentityDeltaEnvelope> = taken
+                            .into_iter()
+                            .map(|ilk| delta_envelope(IdentityDelta::IlkUpsert { ilk }))
+                            .collect();
                         assign_delta_seqs(&mut envelopes, &mut next_delta_seq);
                         broadcast_deltas(&mut delta_subscribers, &envelopes);
                     }
@@ -6258,11 +5990,11 @@ async fn main() -> Result<(), IdentityError> {
                                 }
                             }
                         }
+                        // A replica's GC stays local: the primary runs its own on the same expiry
+                        // and passes on what it changed.
                         if is_primary && !deltas.is_empty() {
                             assign_delta_seqs(&mut deltas, &mut next_delta_seq);
                             broadcast_deltas(&mut delta_subscribers, &deltas);
-                        } else if !deltas.is_empty() {
-                            push_local_deltas_upstream(&deltas, &upstream_tx);
                         }
                     }
                     Err(err) => {
@@ -6289,7 +6021,7 @@ async fn main() -> Result<(), IdentityError> {
                             if !reseeded.is_empty() {
                                 tracing::warn!(
                                     count = reseeded.len(),
-                                    "the primary's delta changed this hive's system ILKs: seeded them again, pushed at the next reconcile"
+                                    "the primary's delta changed this hive's system ILKs: seeded them again, published with the next frame"
                                 );
                             }
                         }
@@ -6388,11 +6120,11 @@ async fn main() -> Result<(), IdentityError> {
                     .await
                 {
                     Ok(mut deltas) => {
+                        // A replica's answers make none: every write answers NOT_PRIMARY there
+                        // (`action_requires_primary`).
                         if is_primary && !deltas.is_empty() {
                             assign_delta_seqs(&mut deltas, &mut next_delta_seq);
                             broadcast_deltas(&mut delta_subscribers, &deltas);
-                        } else if !deltas.is_empty() {
-                            push_local_deltas_upstream(&deltas, &upstream_tx);
                         }
                     }
                     Err(err) => {
@@ -7635,7 +7367,7 @@ async fn handle_sync_connection(
     stream: TcpStream,
     chunks_req_tx: mpsc::UnboundedSender<oneshot::Sender<Arc<Vec<IdentityFullSyncChunk>>>>,
     new_sub_tx: mpsc::UnboundedSender<mpsc::Sender<IdentityDeltaEnvelope>>,
-    ingest_tx: mpsc::Sender<IngestFrame>,
+    ingest_tx: mpsc::Sender<SystemIlksFrame>,
     auth_required: bool,
     admission: SyncAdmission,
 ) -> Result<(), IdentityError> {
@@ -7659,7 +7391,7 @@ async fn handle_sync_connection(
         let what = match request.operation.as_str() {
             SYNC_OP_FULL_SYNC_REQUEST => "full sync",
             SYNC_OP_DELTA_SUBSCRIBE => "delta subscription",
-            SYNC_OP_DELTA_PUBLISH => "publish",
+            SYNC_OP_PUBLISH => "publish",
             _ => "request",
         };
         return Err(format!(
@@ -7725,9 +7457,9 @@ async fn handle_sync_connection(
             });
             Ok(())
         }
-        SYNC_OP_DELTA_PUBLISH => {
-            // A replica publishes its own `@hive` ilks upstream. Require the
-            // hive_id so the main loop can enforce per-hive authority.
+        SYNC_OP_PUBLISH => {
+            // A replica publishes its hive's system ILKs (FINDINGS A-385). Require the hive_id,
+            // the hive whose system ILKs alone its frames may carry.
             let Some(publisher_hive) = request
                 .hive_id
                 .as_deref()
@@ -7738,7 +7470,7 @@ async fn handle_sync_connection(
                 let payload = IdentitySyncError {
                     status: "error".to_string(),
                     error_code: "INVALID_REQUEST".to_string(),
-                    message: "DELTA_PUBLISH requires hive_id".to_string(),
+                    message: format!("{SYNC_OP_PUBLISH} requires hive_id"),
                 };
                 write_half
                     .write_all(serde_json::to_string(&payload)?.as_bytes())
@@ -7748,7 +7480,7 @@ async fn handle_sync_connection(
                 return Ok(());
             };
             // Bind the HMAC-authenticated identity to the published-as hive_id:
-            // a peer must not authenticate as one hive and push another's ilks.
+            // a peer must not authenticate as one hive and publish another's system ILKs.
             if let Some(ref authed) = authed_hive {
                 if authed != &publisher_hive {
                     let payload = IdentitySyncError {
@@ -7773,7 +7505,8 @@ async fn handle_sync_connection(
             write_half.write_all(b"\n").await?;
             write_half.flush().await?;
             // Read the publish stream until the replica disconnects, or until its hive leaves the
-            // registry (FINDINGS A-277); the main loop applies + re-broadcasts the ingested frames.
+            // registry (FINDINGS A-277); the main loop takes what it may of each frame
+            // (`replica_system_ilks_to_take`).
             tokio::spawn(async move {
                 let read = async {
                     if let Err(err) = run_publish_reader(
@@ -8003,23 +7736,6 @@ fn assign_delta_seqs(deltas: &mut [IdentityDeltaEnvelope], next_seq: &mut u64) {
     for delta in deltas.iter_mut() {
         delta.seq = *next_seq;
         *next_seq = next_seq.saturating_add(1);
-    }
-}
-
-/// Replica side: forward locally-originated deltas to the upstream publish task
-/// so the primary (motherbee) learns this hive's ilk changes. Tenants are
-/// primary-authoritative and skipped. Deltas received downstream are NOT routed
-/// here (they go through `delta_event_rx`, which only applies) — so a delta is
-/// never echoed back upstream and there is no loop.
-fn push_local_deltas_upstream(
-    deltas: &[IdentityDeltaEnvelope],
-    upstream_tx: &mpsc::UnboundedSender<UpstreamFrame>,
-) {
-    for envelope in deltas {
-        if matches!(envelope.delta, IdentityDelta::TenantUpsert { .. }) {
-            continue;
-        }
-        let _ = upstream_tx.send(UpstreamFrame::Delta(envelope.delta.clone()));
     }
 }
 
@@ -8285,40 +8001,29 @@ async fn send_delta_ack(
 }
 
 // ===========================================================================
-// Upstream push (replica → primary): bidirectional ilk sync. A replica publishes
-// its own `@hive` ilks so the primary (motherbee) converges to the additive
-// union of the whole mesh. See docs/history/onworking-coa/ilk-bidirectional-sync.md.
+// Upstream push (replica → primary, FINDINGS A-385): a replica publishes its hive's SY nodes'
+// system ILKs, the only ILKs it writes, so the primary learns them, their retirements and their
+// return (FINDINGS A-191). Every other ILK is written on the primary and reaches the replicas down
+// the delta stream; the primary takes none from a replica, and removes nothing because of a frame.
 // ===========================================================================
 
-/// A frame the replica's main loop hands to its publish task: an incremental
-/// local delta (low latency) or a full self-owned snapshot (periodic
-/// reconciliation that recovers upserts AND hard-deletes after a reconnect gap).
-enum UpstreamFrame {
-    Delta(IdentityDelta),
-    Snapshot(Vec<IlkRecord>),
+/// What a primary's publish reader hands its main loop: one frame of a replica's system ILKs,
+/// tagged with the hive its stream was opened for (the one it authenticated as, with
+/// `identity.sync.auth` on).
+struct SystemIlksFrame {
+    publisher_hive: String,
+    ilks: Vec<IlkRecord>,
 }
 
-/// A frame the primary's publish-connection reader hands to the main loop, tagged
-/// with the authenticated publishing hive for the authority check.
-enum IngestFrame {
-    Delta {
-        publisher_hive: String,
-        delta: IdentityDelta,
-    },
-    Snapshot {
-        publisher_hive: String,
-        ilks: Vec<IlkRecord>,
-    },
-}
-
-/// Primary: applies one frame a replica published and answers the deltas it applied, which the
-/// main loop persists, writes into the SHM and passes on to every subscriber. A delta is checked
-/// against the publisher's authority (`delta_authorized_for_hive`), and a snapshot reconciles that
-/// hive's ILKs (`reconcile_hive_ilks`); either way, a record it takes keeps what only the primary
-/// changes (`with_primary_owned_fields`): whom the ILK works for, a person's document, and the mark
-/// of any ILK but an SY node's system one (FINDINGS A-384). A frame is dropped whole, before either,
-/// when:
-/// - it claims the primary's own hive: the primary owns its ILKs and nobody publishes them upward;
+/// Primary: the records it takes from one frame of a replica's system ILKs, in the frame's order.
+/// The main loop writes them to the database, applies them, updates the SHM and passes them on to
+/// every subscriber. A replica writes no ILK but its hive's SY nodes' system ILKs, which it seeds
+/// (`ensure_system_ilks_from_hive`): every write answers NOT_PRIMARY there, so anything else it
+/// holds is the primary's, and its echo could only be as new or older. An older one did harm
+/// (FINDINGS A-385): it removed a node's ILK registered after it was taken, brought back one the
+/// primary purged, and undid the primary's writes. So the primary takes no node's ILK from a
+/// replica, and removes nothing because of a frame. The frame is dropped whole when:
+/// - it claims the primary's own hive: the primary seeds its own system ILKs;
 /// - its hive is no longer in the motherbee's registry (`HiveRegistry::lists`, the authority on
 ///   which hives exist, A-48; FINDINGS A-191): a hive SY.admin removed. Its SY.identity can outlive
 ///   the removal: for the moment before the hive's cleanup stops it, or, when the cleanup did not
@@ -8326,77 +8031,90 @@ enum IngestFrame {
 ///   orchestrator then restarts SY.identity, and within one registry recheck when it could not),
 ///   after which its handshakes are refused (`SyncAdmission`, FINDINGS A-277); with
 ///   `identity.sync.auth` off, for good. It seeds its hive's system ILKs again after each of the
-///   primary's deltas (`apply_primary_delta`), so its next push would take ILK_RETIRE_HIVE's marks
-///   off them, and an empty snapshot would remove its nodes' ILKs. The orchestrator deletes the
-///   hive's directory before it answers the removal, and SY.admin retires the ILKs only after that
-///   answer, or of a hive the registry no longer lists; a hive joined again is listed from the
-///   moment its join is accepted, before its SY.identity starts.
-fn ingest_replica_frame(
-    store: &mut IdentityStore,
-    frame: IngestFrame,
+///   primary's deltas (`apply_primary_delta`), so its next frame would take ILK_RETIRE_HIVE's
+///   marks off them. The orchestrator deletes the hive's directory before it answers the removal,
+///   and SY.admin retires the ILKs only after that answer, or of a hive the registry no longer
+///   lists; a hive joined again is listed from the moment its join is accepted, before its
+///   SY.identity starts;
+/// - any record in it is not one of its hive's SY nodes' system ILKs exactly as the seed writes it
+///   (`is_seed_record`): a node's ILK, another hive's, one that names the seed's source without
+///   being the seed's (FINDINGS A-386), or the seed's in any other shape or with another mark.
+///
+/// Of a frame it keeps, the primary takes each record that differs from the one it holds, but:
+/// - one whose id the primary holds as anything but a system ILK of that hive
+///   (`is_system_ilk_of_hive`), which stays as it is;
+/// - a retired one the primary does not hold (FINDINGS A-191): the operator purged it while the
+///   replica was cut off, and the replica's next full sync drops it.
+///
+/// So a hive's first frame brings its system ILKs, a release that runs a node there no more has
+/// its ILK retired, and a release that runs it again, or the hive joined again under its name,
+/// takes the mark off.
+fn replica_system_ilks_to_take(
+    store: &IdentityStore,
+    frame: SystemIlksFrame,
     own_hive: &str,
     registry: &HiveRegistry,
-) -> Vec<IdentityDelta> {
-    let claimed = match &frame {
-        IngestFrame::Delta { publisher_hive, .. }
-        | IngestFrame::Snapshot { publisher_hive, .. } => publisher_hive,
-    };
-    if claimed == own_hive {
-        tracing::warn!(hive = %claimed, "rejected identity publish impersonating the primary hive");
+) -> Vec<IlkRecord> {
+    let SystemIlksFrame {
+        publisher_hive,
+        ilks,
+    } = frame;
+    if publisher_hive == own_hive {
+        tracing::warn!(hive = %publisher_hive, "rejected identity publish impersonating the primary hive");
         return Vec::new();
     }
-    if !registry.lists(claimed) {
+    if !registry.lists(&publisher_hive) {
         // Debug-formatted: without the per-hive handshake (identity.sync.auth disabled) the name
         // is the publisher's own word, unchecked.
         tracing::warn!(
-            hive = ?claimed,
+            hive = ?publisher_hive,
             "dropped an identity publish of a hive the registry no longer lists (removed)"
         );
         return Vec::new();
     }
-    match frame {
-        IngestFrame::Delta {
-            publisher_hive,
-            delta,
-        } => {
-            if delta_authorized_for_hive(&delta, &publisher_hive, store) {
-                let delta = match delta {
-                    IdentityDelta::IlkUpsert { ilk } => IdentityDelta::IlkUpsert {
-                        ilk: with_primary_owned_fields(ilk, store),
-                    },
-                    other => other,
-                };
-                store.apply_delta(delta.clone());
-                vec![delta]
-            } else {
-                tracing::warn!(hive = %publisher_hive, "rejected unauthorized identity delta from replica");
-                Vec::new()
-            }
-        }
-        IngestFrame::Snapshot {
-            publisher_hive,
-            ilks,
-        } => {
-            if ilks.iter().all(|ilk| {
-                ilk_owning_hive(ilk).as_deref() == Some(publisher_hive.as_str())
-                    && ingest_ilk_type_authorized(ilk, publisher_hive.as_str())
-            }) {
-                store.reconcile_hive_ilks(&publisher_hive, ilks)
-            } else {
-                tracing::warn!(hive = %publisher_hive, "rejected publish snapshot containing foreign or unauthorized-system ilks");
-                Vec::new()
-            }
-        }
+    if let Some(stray) = ilks
+        .iter()
+        .find(|ilk| !is_seed_record(ilk, &publisher_hive))
+    {
+        // Debug-formatted: the id is the publisher's word.
+        tracing::warn!(
+            hive = %publisher_hive,
+            ilk_id = ?stray.ilk_id,
+            records = ilks.len(),
+            "refused a replica's system-ILK frame whole: it holds a record that is not one of its hive's SY nodes' system ILKs as the seed writes them"
+        );
+        return Vec::new();
     }
+    ilks.into_iter()
+        .filter(|ilk| match store.ilks.get(&ilk.ilk_id) {
+            Some(held) if held == ilk => false,
+            Some(held) if !is_system_ilk_of_hive(held, &publisher_hive) => {
+                tracing::warn!(
+                    hive = %publisher_hive,
+                    ilk_id = %ilk.ilk_id,
+                    "replica system ILK ignored: the primary holds its id as another ILK"
+                );
+                false
+            }
+            None if ilk.deleted_at_ms.is_some() => {
+                tracing::warn!(
+                    hive = %publisher_hive,
+                    ilk_id = %ilk.ilk_id,
+                    "replica system ILK ignored: retired, and the primary holds it no more (purged while the replica was cut off)"
+                );
+                false
+            }
+            _ => true,
+        })
+        .collect()
 }
 
-/// Replica side: keep an upstream publish connection to the primary alive,
-/// reconnecting on failure. Owns the receiver so the same backlog is drained
-/// across reconnects.
-async fn run_delta_publish_loop(
+/// Replica side: keep a publish stream to the primary open, opening it again a second after it
+/// ends. Owns the receiver, so a set handed over while the stream was down goes out on the next.
+async fn run_publish_loop(
     upstream: String,
     hive_id: String,
-    mut rx: mpsc::UnboundedReceiver<UpstreamFrame>,
+    mut rx: watch::Receiver<Vec<IlkRecord>>,
     auth_key: Option<json_router::mesh_hmac::MeshHmacKey>,
 ) {
     loop {
@@ -8412,18 +8130,19 @@ async fn run_delta_publish_loop(
     }
 }
 
-/// One publish-connection lifetime: handshake `DELTA_PUBLISH{hive_id}`, then
-/// drain frames, writing each + waiting for the primary's ACK. A frame consumed
-/// when the link drops is lost, but the periodic snapshot reconciles it.
+/// One publish stream's life: it opens it (`SYNC_OP_PUBLISH {hive_id}`), then sends each set of
+/// this hive's system ILKs the main loop hands over as one frame (`SYNC_OP_PUBLISH_SYSTEM_ILKS`)
+/// and waits for the primary's ack, tried again on a timeout. A set the stream drops is not sent
+/// again: the next one, `IDENTITY_PUBLISH_SYSTEM_ILKS_SECS` later, replaces it.
 async fn publish_to_primary(
     upstream: &str,
     hive_id: &str,
-    rx: &mut mpsc::UnboundedReceiver<UpstreamFrame>,
+    rx: &mut watch::Receiver<Vec<IlkRecord>>,
     auth_key: Option<&json_router::mesh_hmac::MeshHmacKey>,
 ) -> Result<(), IdentityError> {
     let (mut reader, mut write_half) = connect_and_auth(upstream, auth_key, hive_id).await?;
     let request = IdentitySyncRequest {
-        operation: SYNC_OP_DELTA_PUBLISH.to_string(),
+        operation: SYNC_OP_PUBLISH.to_string(),
         hive_id: Some(hive_id.to_string()),
     };
     write_half
@@ -8447,7 +8166,7 @@ async fn publish_to_primary(
     if let Ok(err_payload) = serde_json::from_str::<IdentitySyncError>(line.trim()) {
         if err_payload.status == "error" {
             return Err(format!(
-                "delta publish rejected: {} ({})",
+                "publish rejected: {} ({})",
                 err_payload.error_code, err_payload.message
             )
             .into());
@@ -8455,23 +8174,15 @@ async fn publish_to_primary(
     }
 
     let mut next_seq: u64 = 1;
-    while let Some(frame) = rx.recv().await {
+    while rx.changed().await.is_ok() {
+        let ilks = rx.borrow_and_update().clone();
         let seq = next_seq;
         next_seq = next_seq.saturating_add(1);
-        let encoded = match frame {
-            UpstreamFrame::Delta(delta) => serde_json::to_string(&IdentityDeltaEnvelope {
-                version: IDENTITY_SYNC_VERSION,
-                operation: SYNC_OP_DELTA.to_string(),
-                seq,
-                delta,
-            })?,
-            UpstreamFrame::Snapshot(ilks) => serde_json::to_string(&IdentityPublishSnapshot {
-                operation: SYNC_OP_PUBLISH_SNAPSHOT.to_string(),
-                seq,
-                hive_id: hive_id.to_string(),
-                ilks,
-            })?,
-        };
+        let encoded = serde_json::to_string(&IdentityPublishSystemIlks {
+            operation: SYNC_OP_PUBLISH_SYSTEM_ILKS.to_string(),
+            seq,
+            ilks,
+        })?;
         // Retry write+ack on ack timeout: the primary dedups by seq, so a
         // re-sent frame is idempotent. A write error (dead link) propagates
         // immediately to trigger a reconnect.
@@ -8497,22 +8208,24 @@ async fn publish_to_primary(
     Ok(())
 }
 
-/// Primary side: read a replica's publish stream (after the `DELTA_PUBLISH`
-/// handshake), forwarding each frame to the main loop via `ingest_tx` and ACKing
-/// it. Runs until the replica disconnects.
+/// Primary side: read a replica's publish stream (after its `SYNC_OP_PUBLISH` request), handing
+/// each frame of system ILKs to the main loop via `ingest_tx` and acking it. Runs until the replica
+/// disconnects, and ends the stream at any other frame, before anything of it reaches the main
+/// loop: a replica of 0.1.170's snapshot of every ILK of its hive and its deltas included (FINDINGS
+/// A-385).
 async fn run_publish_reader(
     reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
     write_half: &mut tokio::net::tcp::OwnedWriteHalf,
     publisher_hive: String,
-    ingest_tx: mpsc::Sender<IngestFrame>,
+    ingest_tx: mpsc::Sender<SystemIlksFrame>,
 ) -> Result<(), IdentityError> {
     let mut line = String::new();
     let mut last_seq: Option<u64> = None;
     loop {
         line.clear();
-        // Size-capped (G-4) but NO idle timeout: a replica's publish stream is a
-        // long-poll (reconcile snapshots + on-change deltas), sparse on a quiet
-        // mesh; a timeout would churn reconnects. The cap stops the OOM vector.
+        // Size-capped (G-4) but NO idle timeout: a replica's publish stream carries
+        // a frame every IDENTITY_PUBLISH_SYSTEM_ILKS_SECS and is quiet in between;
+        // a timeout would churn reconnects. The cap stops the OOM vector.
         let n = read_sync_line(reader, &mut line, MAX_SYNC_LINE_BYTES, None).await?;
         if n == 0 {
             return Ok(());
@@ -8543,20 +8256,17 @@ async fn run_publish_reader(
                 .into());
             }
         }
-        let frame = if operation == SYNC_OP_PUBLISH_SNAPSHOT {
-            let snapshot: IdentityPublishSnapshot = serde_json::from_value(value)?;
-            IngestFrame::Snapshot {
-                publisher_hive: publisher_hive.clone(),
-                ilks: snapshot.ilks,
-            }
-        } else if operation == SYNC_OP_DELTA {
-            let envelope: IdentityDeltaEnvelope = serde_json::from_value(value)?;
-            IngestFrame::Delta {
-                publisher_hive: publisher_hive.clone(),
-                delta: envelope.delta,
-            }
-        } else {
-            return Err(format!("unsupported publish frame operation '{operation}'").into());
+        if operation != SYNC_OP_PUBLISH_SYSTEM_ILKS {
+            return Err(format!(
+                "unsupported publish frame operation {operation:?}: a replica publishes only its \
+                 hive's system ILKs ({SYNC_OP_PUBLISH_SYSTEM_ILKS})"
+            )
+            .into());
+        }
+        let published: IdentityPublishSystemIlks = serde_json::from_value(value)?;
+        let frame = SystemIlksFrame {
+            publisher_hive: publisher_hive.clone(),
+            ilks: published.ilks,
         };
         // Bounded send: a full queue backpressures here (we stop reading + the
         // replica's writes block) instead of growing primary memory. We ACK only
@@ -8636,12 +8346,61 @@ fn seeded_system_node<'a>(ilk: &'a IlkRecord, hive_id: &str) -> Option<&'a str> 
     .then_some(node)
 }
 
-/// An SY node's system ILK as its hive's seed gives it (`seeded_system_node`, for the hive its node
-/// name carries): the only ILK whose mark a replica's push sets or takes off (FINDINGS A-191,
-/// `with_primary_mark`). Its id is its node name's deterministic one, so no node's ILK passes for it,
-/// whatever its identification says.
-fn is_seeded_system_ilk(ilk: &IlkRecord) -> bool {
-    ilk_owning_hive(ilk).is_some_and(|hive| seeded_system_node(ilk, &hive).is_some())
+/// The system ILK `ensure_system_ilks_from_hive` seeds for the SY node `base_name` on `hive_id`,
+/// active: its id is its node name's deterministic one, charged to the root tenant, `complete`,
+/// with no definition, channel, relation or document.
+fn seeded_system_ilk(base_name: &str, hive_id: &str) -> IlkRecord {
+    let node_name = ensure_l2_name(base_name, hive_id);
+    IlkRecord {
+        ilk_id: deterministic_system_ilk_id(&node_name),
+        ilk_type: "system".to_string(),
+        registration_status: "complete".to_string(),
+        tenant_id: DEFAULT_ROOT_TENANT_ID.to_string(),
+        identification: json!({
+            "node_name": node_name,
+            "system_node": base_name,
+            "service": name_to_service(base_name),
+            "hive_id": hive_id,
+            "source": SYSTEM_ILK_SOURCE
+        }),
+        definition: json!({}),
+        channels: Vec::new(),
+        deleted_at_ms: None,
+        deleted_reason: None,
+        is_virtual: false,
+        works_for: None,
+        work_role: None,
+        document: None,
+        document_hash: None,
+    }
+}
+
+/// A system ILK's mark as the retire paths give it (FINDINGS A-191), or none: active with no
+/// reason, or marked `retired: node` (a release that runs its node no more on its hive) or
+/// `retired: hive` (its hive's removal).
+fn is_system_ilk_mark(ilk: &IlkRecord) -> bool {
+    match ilk.deleted_at_ms {
+        None => ilk.deleted_reason.is_none(),
+        Some(_) => matches!(
+            ilk.deleted_reason.as_deref(),
+            Some(RETIRED_REASON_NODE | RETIRED_REASON_HIVE)
+        ),
+    }
+}
+
+/// Whether `ilk` is the system ILK of one of `hive_id`'s SY nodes exactly as that hive's seed
+/// writes it (`seeded_system_ilk`, `seeded_system_node`), with a system ILK's mark or none
+/// (`is_system_ilk_mark`): all a replica publishes, and all the primary takes from one (FINDINGS
+/// A-385). A node's ILK never passes for one, whatever its identification says (FINDINGS A-386):
+/// its id would have to be an SY node name's deterministic one.
+fn is_seed_record(ilk: &IlkRecord, hive_id: &str) -> bool {
+    let Some(node) = seeded_system_node(ilk, hive_id) else {
+        return false;
+    };
+    let mut seeded = seeded_system_ilk(node, hive_id);
+    seeded.deleted_at_ms = ilk.deleted_at_ms;
+    seeded.deleted_reason = ilk.deleted_reason.clone();
+    node.starts_with("SY.") && is_system_ilk_mark(ilk) && *ilk == seeded
 }
 
 /// The SY nodes this hive's system ILKs are seeded for: the release's list for the motherbee on
@@ -9215,49 +8974,6 @@ fn is_pending_signup(ilk: &IlkRecord) -> bool {
         && holds_installation_account(ilk)
 }
 
-/// What a replica may push for one of its ILKs: every id in its canonical spelling (another
-/// spelling would overwrite an existing row in the primary's database), never another tenant for
-/// an ILK the primary holds (a node is born and dies in its tenant, D6), only channels it may hold
-/// (see `replica_channels_acceptable`), and no channel another ILK holds or keeps reserved. Nor a
-/// marked system ILK the primary does not hold (FINDINGS A-191): that is the retired ILK the
-/// operator purged while the replica was cut off, which its next full sync drops. Nor a `virtual`
-/// flag other than the primary's (`ingest_virtual_flag_authorized`).
-fn replica_push_acceptable(incoming: &IlkRecord, store: &IdentityStore) -> bool {
-    let existing = store.ilks.get(&incoming.ilk_id);
-    ilk_record_ids_canonical(incoming)
-        && !(existing.is_none()
-            && incoming.deleted_at_ms.is_some()
-            && is_well_known_system_ilk(incoming))
-        && existing.is_none_or(|existing| existing.tenant_id == incoming.tenant_id)
-        && ingest_virtual_flag_authorized(incoming, existing)
-        && replica_channels_acceptable(incoming, existing)
-        && incoming.channels.iter().all(|channel| {
-            store
-                .check_channel_free(&channel_key(channel), &[incoming.ilk_id.as_str()])
-                .is_ok()
-        })
-}
-
-/// A replica's ILKs are its nodes': their channels live in their own tenant, and neither the
-/// installation-wide scope nor a `cloud` channel (a Fluxbee Cloud account) is ever theirs. A channel
-/// the primary already holds exactly as pushed passes as it is: the replica echoes what it was told.
-fn replica_channels_acceptable(incoming: &IlkRecord, existing: Option<&IlkRecord>) -> bool {
-    incoming.channels.iter().all(|channel| {
-        let key = channel_key(channel);
-        let known = existing.is_some_and(|existing| {
-            existing
-                .channels
-                .iter()
-                .any(|held| held.ich_id == channel.ich_id && channel_key(held) == key)
-        });
-        let scope = channel_scope(channel);
-        known
-            || (scope == incoming.tenant_id
-                && scope != INSTALLATION_SCOPE
-                && !is_cloud_account_channel(&channel.channel_type))
-    })
-}
-
 /// The scope a new channel gets, and who may name which. `default_scope` is the tenant the
 /// request or the target ILK carries (today's value). The installation-wide scope belongs to the
 /// Cloud relay, for the `cloud` channel only; and a `cloud` channel from anyone else is refused, so
@@ -9337,16 +9053,6 @@ fn parse_prefixed_uuid(value: &str, prefix: &str) -> Result<Uuid, String> {
 
 fn is_canonical_id(value: &str, prefix: &str) -> bool {
     parse_prefixed_uuid(value, prefix).is_ok()
-}
-
-/// Every id an ILK record carries in its canonical spelling: its own, its tenant's, and each
-/// channel's id and scope.
-fn ilk_record_ids_canonical(ilk: &IlkRecord) -> bool {
-    is_canonical_id(&ilk.ilk_id, "ilk")
-        && is_canonical_id(&ilk.tenant_id, "tnt")
-        && ilk.channels.iter().all(|channel| {
-            is_canonical_id(&channel.ich_id, "ich") && is_canonical_id(&channel.scope, "tnt")
-        })
 }
 
 /// Validator for `ilk_type` arriving via ILK_REGISTER (frontdesk/orchestrator).
@@ -12915,245 +12621,6 @@ mod tests {
         assert_eq!(ilk_owning_hive(&ilk).as_deref(), Some("motherbee"));
     }
 
-    #[test]
-    fn delta_authority_blocks_foreign_forge_and_tenants() {
-        let store = IdentityStore::default();
-        // A replica may push its own `@hive` ilk.
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: ilk_for("SY.storage@worker1", &t_ilk("w"))
-            },
-            "worker1",
-            &store
-        ));
-        // It may NOT forge a `@motherbee` or another hive's ilk.
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: ilk_for("SY.storage@motherbee", &t_ilk("m"))
-            },
-            "worker1",
-            &store
-        ));
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: ilk_for("SY.x@worker2", &t_ilk("w2"))
-            },
-            "worker1",
-            &store
-        ));
-        // Tenants are primary-authoritative — never accepted from a replica.
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::TenantUpsert {
-                tenant: TenantRecord {
-                    deleted_at_ms: None,
-                    tenant_id: "tnt:x".into(),
-                    name: "x".into(),
-                    domain: None,
-                    status: "active".into(),
-                    settings: json!({}),
-                    sponsor_tenant_id: None,
-                }
-            },
-            "worker1",
-            &store
-        ));
-        // IlkDelete authority resolves against the existing ilk's owner; an
-        // unknown id is rejected (cannot verify ownership).
-        let mut store2 = IdentityStore::default();
-        store2
-            .ilks
-            .insert(t_ilk("w"), ilk_for("SY.storage@worker1", &t_ilk("w")));
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkDelete { ilk_id: t_ilk("w") },
-            "worker1",
-            &store2
-        ));
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkDelete { ilk_id: t_ilk("w") },
-            "worker2",
-            &store2
-        ));
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkDelete {
-                ilk_id: t_ilk("unknown")
-            },
-            "worker1",
-            &store2
-        ));
-    }
-
-    #[test]
-    fn authority_rejects_ilk_id_collision_with_other_hive() {
-        let mut store = IdentityStore::default();
-        // motherbee owns the ilk_id t_ilk("shared").
-        store.ilks.insert(
-            t_ilk("shared"),
-            ilk_for("SY.storage@motherbee", &t_ilk("shared")),
-        );
-        // worker1 tries to hijack that ilk_id with a forged `@worker1` node_name.
-        let collide = IdentityDelta::IlkUpsert {
-            ilk: ilk_for("SY.evil@worker1", &t_ilk("shared")),
-        };
-        assert!(
-            !delta_authorized_for_hive(&collide, "worker1", &store),
-            "delta path must reject ilk_id collision"
-        );
-        // The snapshot/reconcile path must also skip it, leaving motherbee intact.
-        let deltas = store.reconcile_hive_ilks(
-            "worker1",
-            vec![ilk_for("SY.evil@worker1", &t_ilk("shared"))],
-        );
-        assert!(
-            deltas.is_empty(),
-            "reconcile must not overwrite foreign ilk_id"
-        );
-        assert_eq!(
-            ilk_owning_hive(store.ilks.get(&t_ilk("shared")).unwrap()).as_deref(),
-            Some("motherbee")
-        );
-    }
-
-    #[test]
-    fn reconcile_and_apply_never_delete_well_known_system_ilk() {
-        let mut store = IdentityStore::default();
-        // worker1's well-known system ilk (source = hive.system_nodes).
-        let mut sys = ilk_for("SY.identity@worker1", &t_ilk("sys"));
-        sys.identification = json!({
-            "node_name": "SY.identity@worker1", "hive_id": "worker1", "source": "hive.system_nodes"
-        });
-        store.ilks.insert(t_ilk("sys"), sys);
-        // A forged snapshot that OMITS the system ilk must NOT reconcile-delete it
-        // (the mesh-DOS the reviewer flagged).
-        let deltas = store.reconcile_hive_ilks(
-            "worker1",
-            vec![ilk_for("SY.other@worker1", &t_ilk("other"))],
-        );
-        assert!(
-            store.ilks.contains_key(&t_ilk("sys")),
-            "system ilk must survive reconcile"
-        );
-        assert!(store.ilks.contains_key(&t_ilk("other")));
-        assert!(!deltas
-            .iter()
-            .any(|d| matches!(d, IdentityDelta::IlkDelete { ilk_id } if *ilk_id == t_ilk("sys"))));
-        // apply_delta is the net: a direct IlkDelete of a well-known ilk is a no-op.
-        store.apply_delta(IdentityDelta::IlkDelete {
-            ilk_id: t_ilk("sys"),
-        });
-        assert!(
-            store.ilks.contains_key(&t_ilk("sys")),
-            "apply_delta must not remove a system ilk"
-        );
-    }
-
-    /// A replica's push, a stale one or a forged one, never changes whom an ILK works for: the
-    /// primary's relation stands, and an ILK the primary does not hold yet comes in with none.
-    #[test]
-    fn a_replica_push_never_changes_whom_an_ilk_works_for() {
-        let mut store = IdentityStore::default();
-        let mut conscious = ilk_for("AI.ed4qm7k2xa@worker1", &t_ilk("w1a"));
-        conscious.works_for = Some(t_ilk("ed"));
-        conscious.work_role = Some("conscious".to_string());
-        store.ilks.insert(t_ilk("w1a"), conscious);
-        // The replica's view is older than the primary's, and a new ILK claims a relation.
-        let stale = ilk_for("AI.ed4qm7k2xa@worker1", &t_ilk("w1a"));
-        let mut forged = ilk_for("AI.other@worker1", &t_ilk("w1b"));
-        forged.works_for = Some(t_ilk("ed"));
-        forged.work_role = Some("conscious".to_string());
-        store.reconcile_hive_ilks("worker1", vec![stale.clone(), forged.clone()]);
-        assert_eq!(store.ilks[&t_ilk("w1a")].works_for, Some(t_ilk("ed")));
-        assert_eq!(
-            store.ilks[&t_ilk("w1a")].work_role.as_deref(),
-            Some("conscious")
-        );
-        assert_eq!(store.ilks[&t_ilk("w1b")].works_for, None);
-        assert_eq!(store.ilks[&t_ilk("w1b")].work_role, None);
-        // The delta path takes the same relation.
-        assert_eq!(
-            with_primary_work_relation(stale, &store).works_for,
-            Some(t_ilk("ed"))
-        );
-        let mut forged_again = forged;
-        forged_again.works_for = Some(t_ilk("other"));
-        assert_eq!(
-            with_primary_work_relation(forged_again, &store).works_for,
-            None
-        );
-    }
-
-    #[test]
-    fn reconcile_hive_ilks_is_additive_and_handles_hard_delete() {
-        let mut store = IdentityStore::default();
-        // motherbee's own ilk must survive a worker1 reconcile untouched.
-        store
-            .ilks
-            .insert(t_ilk("mb"), ilk_for("SY.storage@motherbee", &t_ilk("mb")));
-        // worker1 had two; now publishes one unchanged + one new (the other was
-        // hard-deleted on the replica).
-        store
-            .ilks
-            .insert(t_ilk("w1a"), ilk_for("SY.a@worker1", &t_ilk("w1a")));
-        store
-            .ilks
-            .insert(t_ilk("w1b"), ilk_for("SY.b@worker1", &t_ilk("w1b")));
-        let incoming = vec![
-            ilk_for("SY.a@worker1", &t_ilk("w1a")),
-            ilk_for("SY.c@worker1", &t_ilk("w1c")),
-        ];
-        let deltas = store.reconcile_hive_ilks("worker1", incoming);
-
-        assert!(
-            store.ilks.contains_key(&t_ilk("mb")),
-            "other hive untouched"
-        );
-        assert!(store.ilks.contains_key(&t_ilk("w1a")));
-        assert!(store.ilks.contains_key(&t_ilk("w1c")), "new ilk added");
-        assert!(
-            !store.ilks.contains_key(&t_ilk("w1b")),
-            "absent ilk hard-removed"
-        );
-        // w1a is byte-identical -> no-op skipped; only w1c upsert + w1b delete.
-        let upserts = deltas
-            .iter()
-            .filter(|d| matches!(d, IdentityDelta::IlkUpsert { .. }))
-            .count();
-        let deletes = deltas
-            .iter()
-            .filter(|d| matches!(d, IdentityDelta::IlkDelete { .. }))
-            .count();
-        assert_eq!(upserts, 1);
-        assert_eq!(deletes, 1);
-        // A second identical reconcile is a pure no-op (no churn).
-        let again = store.reconcile_hive_ilks(
-            "worker1",
-            vec![
-                ilk_for("SY.a@worker1", &t_ilk("w1a")),
-                ilk_for("SY.c@worker1", &t_ilk("w1c")),
-            ],
-        );
-        assert!(again.is_empty(), "stable state produces no deltas");
-    }
-
-    #[test]
-    fn self_owned_ilks_includes_tombstones_and_excludes_other_hives() {
-        let mut store = IdentityStore::default();
-        store
-            .ilks
-            .insert(t_ilk("mb"), ilk_for("SY.storage@motherbee", &t_ilk("mb")));
-        store
-            .ilks
-            .insert(t_ilk("w"), ilk_for("SY.a@worker1", &t_ilk("w")));
-        let mut tomb = ilk_for("SY.b@worker1", &t_ilk("wt"));
-        tomb.deleted_at_ms = Some(123);
-        store.ilks.insert(t_ilk("wt"), tomb);
-
-        let owned = store.self_owned_ilks("worker1");
-        assert_eq!(owned.len(), 2, "active + tombstone, both @worker1");
-        assert!(owned
-            .iter()
-            .all(|i| ilk_owning_hive(i).as_deref() == Some("worker1")));
-    }
-
     // ---- F-01: fail-closed identity.sync.auth ----
     #[test]
     fn auth_mode_required_is_fail_closed() {
@@ -13186,121 +12653,6 @@ mod tests {
         assert_eq!(parse_ilk_type_for_shm(""), SHM_ILK_TYPE_HUMAN);
         assert_eq!(parse_ilk_type_for_shm("System"), SHM_ILK_TYPE_HUMAN);
         assert_eq!(parse_ilk_type_for_shm("worker"), SHM_ILK_TYPE_HUMAN);
-    }
-
-    // ---- G-1: replica may assert ilk_type=system only for its deterministic SY ilk ----
-    #[test]
-    fn ingest_system_ilk_type_bound_to_deterministic_shape() {
-        // Non-system types are always allowed for an owned ilk.
-        assert!(ingest_ilk_type_authorized(
-            &ilk_for("AI.bot@worker1", &t_ilk("a")),
-            "worker1"
-        ));
-        // A genuine deterministic SY.* system ilk of the publisher is allowed.
-        let node = "SY.vault@worker1";
-        let mut sys = ilk_for(node, &deterministic_system_ilk_id(node));
-        sys.ilk_type = "system".to_string();
-        assert!(ingest_ilk_type_authorized(&sys, "worker1"));
-        // Relabelling an arbitrary owned (non-SY) ilk as system is rejected.
-        let mut evil = ilk_for("AI.evil@worker1", &t_ilk("evil"));
-        evil.ilk_type = "system".to_string();
-        assert!(!ingest_ilk_type_authorized(&evil, "worker1"));
-        // SY-named but non-deterministic ilk_id is rejected (id must match shape).
-        let mut fake = ilk_for("SY.vault@worker1", &t_ilk("not-the-real-id"));
-        fake.ilk_type = "system".to_string();
-        assert!(!ingest_ilk_type_authorized(&fake, "worker1"));
-        // Ownership still required: a deterministic system ilk of ANOTHER hive.
-        let node2 = "SY.vault@worker2";
-        let mut other = ilk_for(node2, &deterministic_system_ilk_id(node2));
-        other.ilk_type = "system".to_string();
-        assert!(!ingest_ilk_type_authorized(&other, "worker1"));
-    }
-
-    #[test]
-    fn delta_authority_rejects_forged_system_ilk_type() {
-        let store = IdentityStore::default();
-        // A replica cannot mint a system-typed identity for an arbitrary owned ilk.
-        let mut evil = ilk_for("AI.evil@worker1", &t_ilk("evil"));
-        evil.ilk_type = "system".to_string();
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: evil },
-            "worker1",
-            &store
-        ));
-        // It CAN push its own agent ilk and its genuine deterministic system ilk.
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: ilk_for("AI.ok@worker1", &t_ilk("ok"))
-            },
-            "worker1",
-            &store
-        ));
-        let node = "SY.vault@worker1";
-        let mut sys = ilk_for(node, &deterministic_system_ilk_id(node));
-        sys.ilk_type = "system".to_string();
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: sys },
-            "worker1",
-            &store
-        ));
-    }
-
-    // ---- G-2: AliasUpsert authority must own BOTH endpoints, never shadow system ----
-    #[test]
-    fn alias_upsert_authority_requires_both_endpoints_owned() {
-        let mut store = IdentityStore::default();
-        store
-            .ilks
-            .insert(t_ilk("mb"), ilk_for("SY.vault@motherbee", &t_ilk("mb")));
-        store
-            .ilks
-            .insert(t_ilk("w-old"), ilk_for("AI.old@worker1", &t_ilk("w-old")));
-        store.ilks.insert(
-            t_ilk("w-canon"),
-            ilk_for("AI.canon@worker1", &t_ilk("w-canon")),
-        );
-        let alias = |old: &str, canon: &str| IdentityDelta::AliasUpsert {
-            alias: AliasSnapshotRecord {
-                old_ilk_id: old.to_string(),
-                canonical_ilk_id: canon.to_string(),
-                expires_at_ms: 9_999_999_999_999,
-            },
-        };
-        // Legit merge: both endpoints owned by worker1.
-        assert!(delta_authorized_for_hive(
-            &alias(&t_ilk("w-old"), &t_ilk("w-canon")),
-            "worker1",
-            &store
-        ));
-        // Hijack: redirect motherbee's ilk onto a worker1 ilk — old_ilk_id not
-        // owned by worker1 => rejected (G-2 core).
-        assert!(!delta_authorized_for_hive(
-            &alias(&t_ilk("mb"), &t_ilk("w-canon")),
-            "worker1",
-            &store
-        ));
-        // Unknown source, and canonical-not-owned, both rejected.
-        assert!(!delta_authorized_for_hive(
-            &alias(&t_ilk("nope"), &t_ilk("w-canon")),
-            "worker1",
-            &store
-        ));
-        assert!(!delta_authorized_for_hive(
-            &alias(&t_ilk("w-old"), &t_ilk("mb")),
-            "worker1",
-            &store
-        ));
-        // Even an OWNED well-known system ilk may not be an alias source.
-        let mut wk = ilk_for("SY.identity@worker1", &t_ilk("wk"));
-        wk.identification = json!({
-            "node_name": "SY.identity@worker1", "hive_id": "worker1", "source": "hive.system_nodes"
-        });
-        store.ilks.insert(t_ilk("wk"), wk);
-        assert!(!delta_authorized_for_hive(
-            &alias(&t_ilk("wk"), &t_ilk("w-canon")),
-            "worker1",
-            &store
-        ));
     }
 
     // ---- F-07: privileged SY roles are same-hive-only; IO/orchestrator cross-hive ----
@@ -13683,12 +13035,11 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_tenant_delete_delta_is_primary_only_and_applies_on_replicas() {
+    fn lifecycle_tenant_delete_delta_applies_on_replicas() {
         let mut store = lc_store_with_tenant();
         let delta = IdentityDelta::TenantDelete {
             tenant_id: LC_TENANT.to_string(),
         };
-        assert!(!delta_authorized_for_hive(&delta, "worker1", &store));
         store.apply_delta(delta);
         assert!(!store.tenants.contains_key(LC_TENANT));
     }
@@ -14658,59 +14009,6 @@ mod tests {
         assert_eq!(store.ilks, before);
     }
 
-    #[test]
-    fn a_replica_push_with_an_id_in_another_spelling_is_refused() {
-        let (mut store, ana) = os_store();
-        let before = store.ilks.clone();
-        for victim in [ana.as_str(), OS_W2_NODE] {
-            for spelling in other_spellings(victim) {
-                // worker1 pushes "its" node under the other spelling of someone else's id.
-                let mut forged = store.ilks[OS_W1_NODE].clone();
-                forged.ilk_id = spelling.clone();
-                let delta = IdentityDelta::IlkUpsert {
-                    ilk: forged.clone(),
-                };
-                assert!(
-                    !delta_authorized_for_hive(&delta, "worker1", &store),
-                    "{spelling}"
-                );
-                // A snapshot is the hive's whole set: the honest node rides along.
-                let snapshot = vec![store.ilks[OS_W1_NODE].clone(), forged];
-                assert!(store.reconcile_hive_ilks("worker1", snapshot).is_empty());
-                for delta in [
-                    IdentityDelta::IlkDelete {
-                        ilk_id: spelling.clone(),
-                    },
-                    IdentityDelta::AliasDelete {
-                        old_ilk_id: spelling.clone(),
-                    },
-                    IdentityDelta::AliasUpsert {
-                        alias: AliasSnapshotRecord {
-                            old_ilk_id: spelling.clone(),
-                            canonical_ilk_id: OS_W1_NODE.to_string(),
-                            expires_at_ms: u64::MAX,
-                        },
-                    },
-                ] {
-                    assert!(!delta_authorized_for_hive(&delta, "worker1", &store));
-                }
-            }
-        }
-        // A channel id in another spelling.
-        let mut node = store.ilks[OS_W1_NODE].clone();
-        node.channels.push(ChannelRecord {
-            ich_id: "ich:C1C1C1C1-C1C1-4C1C-8C1C-C1C1C1C1C1C1".to_string(),
-            channel_type: "slack".to_string(),
-            address: "UBOT".to_string(),
-            owner_l2_name: None,
-            enabled: false,
-            scope: LC_TENANT.to_string(),
-        });
-        let delta = IdentityDelta::IlkUpsert { ilk: node };
-        assert!(!delta_authorized_for_hive(&delta, "worker1", &store));
-        assert_eq!(store.ilks, before);
-    }
-
     // ---- a channel names one ILK: nothing takes it over ----
 
     /// A complete person of LC_TENANT holding (slack, `address`).
@@ -14768,23 +14066,6 @@ mod tests {
             )
             .expect_err("held");
         assert_eq!(err, "ICH_CONFLICT");
-        // A replica pushes it as its node's.
-        let mut pushed = store.ilks[OS_W1_NODE].clone();
-        pushed.channels.push(ChannelRecord {
-            ich_id: format!("ich:{}", Uuid::new_v4()),
-            channel_type: "slack".to_string(),
-            address: "U_ANA".to_string(),
-            owner_l2_name: None,
-            enabled: false,
-            scope: LC_TENANT.to_string(),
-        });
-        let delta = IdentityDelta::IlkUpsert {
-            ilk: pushed.clone(),
-        };
-        assert!(!delta_authorized_for_hive(&delta, "worker1", &store));
-        assert!(store
-            .reconcile_hive_ilks("worker1", vec![pushed])
-            .is_empty());
         // Provisioning finds the holder, as always.
         let found = store
             .provision_temporary_ilk(
@@ -14824,17 +14105,6 @@ mod tests {
             change_reason: None,
         };
         store.update_ilk(again).expect("again");
-        let mut pushed = store.ilks[OS_W1_NODE].clone();
-        pushed.channels.push(ChannelRecord {
-            ich_id: format!("ich:{}", Uuid::new_v4()),
-            channel_type: "slack".to_string(),
-            address: "UBOT2".to_string(),
-            owner_l2_name: None,
-            enabled: false,
-            scope: LC_TENANT.to_string(),
-        });
-        let delta = IdentityDelta::IlkUpsert { ilk: pushed };
-        assert!(delta_authorized_for_hive(&delta, "worker1", &store));
         // The merge of a temporary into a person: the channel the temporary holds moves.
         let temp = rg_provision(&mut store, LC_TENANT, "whatsapp", "+5491100000003");
         let held = store.ilks[&temp].channels[0].clone();
@@ -15762,8 +15032,8 @@ mod tests {
         assert_eq!(lc_code(err), "ILK_KEY_CONFLICT");
     }
 
-    /// Every record carries its channels' scopes: one without them is refused, by the parser or by
-    /// the replica's push, and is never given its ILK's current tenant.
+    /// Every record carries its channels' scopes: one without them is refused by the parser, and
+    /// is never given its ILK's current tenant.
     #[test]
     fn a_record_without_a_channel_scope_is_refused() {
         let ilk_id = "ilk:77777777-7777-4777-8777-777777777777".to_string();
@@ -15798,44 +15068,6 @@ mod tests {
             .expect("a channel")
             .remove("scope");
         assert!(serde_json::from_value::<IdentityDelta>(delta).is_err());
-    }
-
-    #[test]
-    fn a_replica_push_keeps_node_channels_in_their_own_tenant() {
-        let mut store = sc_store();
-        let mut node = ilk_for(
-            "IO.slack@worker1",
-            "ilk:99999999-9999-4999-8999-999999999999",
-        );
-        node.tenant_id = LC_TENANT.to_string();
-        node.channels = vec![ChannelRecord {
-            ich_id: "ich:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
-            channel_type: "slack".to_string(),
-            address: "ws-1".to_string(),
-            owner_l2_name: None,
-            enabled: true,
-            scope: INSTALLATION_SCOPE.to_string(),
-        }];
-        // A node channel naming another scope (the installation-wide one) is not taken, nor one
-        // naming none.
-        for scope in [INSTALLATION_SCOPE, ""] {
-            node.channels[0].scope = scope.to_string();
-            assert!(store
-                .reconcile_hive_ilks("worker1", vec![node.clone()])
-                .is_empty());
-            assert!(!store.ilks.contains_key(&node.ilk_id));
-        }
-        // Its own tenant's: taken.
-        node.channels[0].scope = LC_TENANT.to_string();
-        assert_eq!(
-            store
-                .reconcile_hive_ilks("worker1", vec![node.clone()])
-                .len(),
-            1
-        );
-        assert_eq!(store.ilks[&node.ilk_id].channels[0].scope, LC_TENANT);
-        // And the same push again is not a change.
-        assert!(store.reconcile_hive_ilks("worker1", vec![node]).is_empty());
     }
 
     #[test]
@@ -15914,63 +15146,6 @@ mod tests {
         assert_eq!(changes.trimmed_ilks.len(), 1);
         assert_eq!(changes.trimmed_ilks[0], store.ilks[&ana]);
         assert_eq!(changes.purged_tenants, vec![LC_TENANT.to_string()]);
-    }
-
-    #[test]
-    fn a_refused_replica_push_leaves_the_record_as_it_is() {
-        let mut store = sc_store();
-        let mut node = ilk_for(
-            "IO.slack@worker1",
-            "ilk:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        );
-        node.tenant_id = LC_TENANT.to_string();
-        node.channels = vec![sc_channel(
-            "ich:cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-            "slack",
-            "ws-2",
-            LC_TENANT,
-        )];
-        assert_eq!(
-            store
-                .reconcile_hive_ilks("worker1", vec![node.clone()])
-                .len(),
-            1
-        );
-        // The same node pushed with a Fluxbee Cloud account on it: refused, and not taken for a
-        // removal either.
-        let mut squat = node.clone();
-        squat.channels.push(sc_channel(
-            "ich:dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-            "cloud",
-            "victim@acme.com",
-            LC_TENANT,
-        ));
-        assert!(store
-            .reconcile_hive_ilks("worker1", vec![squat.clone()])
-            .is_empty());
-        assert_eq!(store.ilks[&node.ilk_id], node);
-        // The delta path refuses it too, in the node's own scope or the installation-wide one.
-        for scope in [LC_TENANT, INSTALLATION_SCOPE] {
-            squat.channels[1].scope = scope.to_string();
-            assert!(
-                !delta_authorized_for_hive(
-                    &IdentityDelta::IlkUpsert { ilk: squat.clone() },
-                    "worker1",
-                    &store
-                ),
-                "{scope}"
-            );
-        }
-        // A channel the primary already holds in another scope is echoed back as it is.
-        store.ilks.get_mut(&node.ilk_id).unwrap().channels[0].scope = SC_OTHER.to_string();
-        let mut echo = store.ilks[&node.ilk_id].clone();
-        echo.definition = json!({"note": "changed on the worker"});
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: echo.clone() },
-            "worker1",
-            &store
-        ));
-        assert_eq!(store.reconcile_hive_ilks("worker1", vec![echo]).len(), 1);
     }
 
     #[test]
@@ -16324,27 +15499,6 @@ mod tests {
         );
         assert_eq!(store.ilks[&temp].tenant_id, LC_TENANT);
         register(&mut store, LC_TENANT).expect("its own tenant");
-        // A replica cannot move one either.
-        let mut node = ilk_for(
-            "IO.slack@worker1",
-            "ilk:abababab-abab-4bab-8bab-abababababab",
-        );
-        node.tenant_id = LC_TENANT.to_string();
-        assert_eq!(
-            store
-                .reconcile_hive_ilks("worker1", vec![node.clone()])
-                .len(),
-            1
-        );
-        let mut moved = node.clone();
-        moved.tenant_id = SC_OTHER.to_string();
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: moved.clone() },
-            "worker1",
-            &store
-        ));
-        assert!(store.reconcile_hive_ilks("worker1", vec![moved]).is_empty());
-        assert_eq!(store.ilks[&node.ilk_id].tenant_id, LC_TENANT);
     }
 
     // ---- FINDINGS A-191: a removed hive's and a retired node's system ILKs are retired ----
@@ -16553,14 +15707,16 @@ mod tests {
     }
 
     /// A replica's start retires its own hive's dropped nodes only, never another hive's, and the
-    /// primary takes its push of the mark, as a delta and in its snapshot. A push of another hive's
-    /// ILK marked is refused both ways.
+    /// primary takes the mark from its frame, the one change in it. A frame that carries another
+    /// hive's ILK marked is refused whole: its own hive's mark is not taken either.
     #[test]
     fn a_replica_retires_its_own_hive_s_only_and_the_primary_takes_the_mark() {
         let mut primary = rt_prod_store();
+        let before = primary.clone();
         let mut replica = primary.clone();
         let worker1 = rt_hive("worker1", "worker");
         let policy = rt_id("SY.policy@worker1");
+        let registry = rt_registry(&["worker1", "worker2"]);
 
         let changed = replica.ensure_system_ilks_from_hive(&worker1);
         let ids: Vec<&str> = changed.iter().map(|ilk| ilk.ilk_id.as_str()).collect();
@@ -16576,34 +15732,25 @@ mod tests {
             );
         }
 
-        let pushed = replica.ilks[&policy].clone();
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: pushed.clone()
-            },
+        let taken = rt_take(
+            &mut primary,
             "worker1",
-            &primary
-        ));
-        let deltas = primary.reconcile_hive_ilks("worker1", replica.self_owned_ilks("worker1"));
-        assert_eq!(deltas.len(), 1, "the mark only");
-        assert_eq!(primary.ilks[&policy], pushed);
+            replica.seeded_system_ilks("worker1"),
+            &registry,
+        );
+        assert_eq!(taken, vec![replica.ilks[&policy].clone()], "the mark only");
+        assert_eq!(primary.ilks[&policy], replica.ilks[&policy]);
 
+        let mut primary = before;
         let mut forged = primary.ilks[&rt_id("SY.policy@worker2")].clone();
         forged.deleted_at_ms = Some(1);
         forged.deleted_reason = Some(RETIRED_REASON_NODE.to_string());
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: forged.clone()
-            },
-            "worker1",
-            &primary
-        ));
-        let mut snapshot = replica.self_owned_ilks("worker1");
-        snapshot.push(forged);
-        assert!(primary.reconcile_hive_ilks("worker1", snapshot).is_empty());
-        assert!(primary.ilks[&rt_id("SY.policy@worker2")]
-            .deleted_at_ms
-            .is_none());
+        let mut frame = replica.seeded_system_ilks("worker1");
+        frame.push(forged);
+        let unchanged = primary.ilks.clone();
+        assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
+        assert_eq!(primary.ilks, unchanged);
+        let _ = fs::remove_dir_all(registry.root());
     }
 
     /// ILK_RETIRE_HIVE marks exactly the removed hive's system ILKs, gate0217's six and worker2's
@@ -16822,9 +15969,7 @@ mod tests {
     }
 
     /// The purge reaches every replica: its IlkDelete drops the replica's copy of a retired system
-    /// ILK. An unmarked one stays (the forged-snapshot guard), and so does one marked without the
-    /// retire prefix. A replica never sends one: its IlkDelete of a system ILK of its own hive is
-    /// refused, retired or not.
+    /// ILK. An unmarked one stays, and so does one marked without the retire prefix.
     #[test]
     fn a_replica_drops_a_retired_system_ilk_on_the_purge_s_delta() {
         let mut replica = rt_prod_store();
@@ -16851,37 +15996,25 @@ mod tests {
             ilk_id: direct.clone(),
         });
         assert!(replica.ilks.contains_key(&direct));
-
-        let mut primary = rt_prod_store();
-        primary.ensure_system_ilks_from_hive(&rt_hive("worker1", "worker"));
-        for ilk_id in [rt_id("SY.policy@worker1"), rt_id("SY.timer@worker1")] {
-            assert!(!delta_authorized_for_hive(
-                &IdentityDelta::IlkDelete {
-                    ilk_id: ilk_id.clone()
-                },
-                "worker1",
-                &primary
-            ));
-        }
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkDelete {
-                ilk_id: t_ilk("pruebas")
-            },
-            "worker1",
-            &primary
-        ));
     }
 
-    /// A replica cut off while the operator purged its retired ILK: its stale push does not bring
-    /// it back on the primary, as a snapshot or as a delta, and its next sync with the primary (a
-    /// full snapshot and the seed on top, as every subscription starts) drops it.
+    /// A replica cut off while the operator purged its retired ILK: its stale frame does not bring
+    /// it back on the primary, nor keeps the rest of the frame from being taken, and its next sync
+    /// with the primary (a full snapshot and the seed on top, as every subscription starts) drops
+    /// it.
     #[test]
     fn a_replica_that_missed_the_purge_drops_it_at_its_next_sync() {
         let worker1 = rt_hive("worker1", "worker");
+        let registry = rt_registry(&["worker1"]);
         let mut primary = rt_prod_store();
         let mut replica = primary.clone();
         replica.ensure_system_ilks_from_hive(&worker1);
-        primary.reconcile_hive_ilks("worker1", replica.self_owned_ilks("worker1"));
+        rt_take(
+            &mut primary,
+            "worker1",
+            replica.seeded_system_ilks("worker1"),
+            &registry,
+        );
         let policy = rt_id("SY.policy@worker1");
         assert_eq!(primary.ilks[&policy], replica.ilks[&policy]);
 
@@ -16889,16 +16022,18 @@ mod tests {
             .purge_ilk(lc_ilk(&policy))
             .expect("the operator's purge");
 
-        let stale = replica.self_owned_ilks("worker1");
+        // The primary holds SY.timer in another shape than the seed's (another service name, as
+        // no release writes it): the same frame takes it, and leaves the purged one out alone.
+        let timer = rt_id("SY.timer@worker1");
+        primary
+            .ilks
+            .get_mut(&timer)
+            .expect("worker1's timer")
+            .identification["service"] = json!("sy-timer-old");
+        let stale = replica.seeded_system_ilks("worker1");
         assert!(stale.iter().any(|ilk| ilk.ilk_id == policy));
-        assert!(primary.reconcile_hive_ilks("worker1", stale).is_empty());
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: replica.ilks[&policy].clone()
-            },
-            "worker1",
-            &primary
-        ));
+        let taken = rt_take(&mut primary, "worker1", stale, &registry);
+        assert_eq!(taken, vec![replica.ilks[&timer].clone()]);
         assert!(!primary.ilks.contains_key(&policy));
 
         let mut synced = IdentityStore::from_full_sync_chunks(&primary.build_full_sync_chunks(8))
@@ -16906,15 +16041,21 @@ mod tests {
         synced.ensure_system_ilks_from_hive(&worker1);
         assert!(!synced.ilks.contains_key(&policy));
         assert!(!rt_in_shm(&synced, &policy));
-        assert!(synced.ilks.contains_key(&rt_id("SY.timer@worker1")));
+        assert!(synced.ilks.contains_key(&timer));
+        assert!(synced
+            .seeded_system_ilks("worker1")
+            .iter()
+            .all(|ilk| ilk.ilk_id != policy));
+        let _ = fs::remove_dir_all(registry.root());
     }
 
     /// The primary's mark on a node this replica runs (a retirement of its hive that crossed a join
     /// again under its name) comes off at once: the replica seeds again after the delta, and its
-    /// push takes the mark off on the primary too.
+    /// frame takes the mark off on the primary too.
     #[test]
     fn a_replica_takes_the_primary_s_mark_off_a_node_it_runs() {
         let worker1 = rt_hive("worker1", "worker");
+        let registry = rt_registry(&["worker1"]);
         let mut primary = rt_prod_store();
         primary.ensure_system_ilks_from_hive(&worker1);
         let mut replica = primary.clone();
@@ -16931,12 +16072,20 @@ mod tests {
         assert!(replica.ilks[&timer].deleted_at_ms.is_none());
         assert!(rt_in_shm(&replica, &timer));
 
-        primary.reconcile_hive_ilks("worker1", replica.self_owned_ilks("worker1"));
+        let taken = rt_take(
+            &mut primary,
+            "worker1",
+            replica.seeded_system_ilks("worker1"),
+            &registry,
+        );
+        assert!(taken.iter().any(|ilk| ilk.ilk_id == timer));
         assert!(primary.ilks[&timer].deleted_at_ms.is_none());
+        assert!(rt_in_shm(&primary, &timer));
         // Its retired SY.policy stays retired.
         assert!(replica.ilks[&rt_id("SY.policy@worker1")]
             .deleted_at_ms
             .is_some());
+        let _ = fs::remove_dir_all(registry.root());
     }
 
     /// A hive registry in a temporary directory that lists `hives`, one directory each, as the
@@ -16950,13 +16099,32 @@ mod tests {
         HiveRegistry::new(root)
     }
 
+    /// The primary takes a frame of `hive`'s system ILKs as its main loop does, with no database:
+    /// what `replica_system_ilks_to_take` answers, each record applied. The records it took.
+    fn rt_take(
+        primary: &mut IdentityStore,
+        hive: &str,
+        ilks: Vec<IlkRecord>,
+        registry: &HiveRegistry,
+    ) -> Vec<IlkRecord> {
+        let frame = SystemIlksFrame {
+            publisher_hive: hive.to_string(),
+            ilks,
+        };
+        let taken = replica_system_ilks_to_take(primary, frame, "motherbee", registry);
+        for ilk in &taken {
+            primary.apply_delta(IdentityDelta::IlkUpsert { ilk: ilk.clone() });
+        }
+        taken
+    }
+
     /// A removed hive's SY.identity, still up after the removal (its cleanup has not stopped it
     /// yet, or never reached it and its key survived), cannot undo ILK_RETIRE_HIVE: the primary's
-    /// marks reach it as deltas and it seeds its six again, but the primary drops its pushes whole,
-    /// snapshots and deltas alike, since the registry no longer lists its hive; nor does an empty
-    /// snapshot of it remove its nodes' ILKs. A listed hive's push goes on as before, a publish as
-    /// the primary's own hive stays refused, and the hive joined again under the same name takes
-    /// the marks off from the moment the registry lists it.
+    /// marks reach it as deltas and it seeds its six again, but the primary drops its frames whole,
+    /// an empty one included, since the registry no longer lists its hive, and its nodes' ILKs stay
+    /// as the primary holds them. A listed hive's frame goes on as before, a publish as the
+    /// primary's own hive stays refused, and the hive joined again under the same name takes the
+    /// marks off from the moment the registry lists it.
     #[test]
     fn a_removed_hive_s_identity_cannot_undo_its_retirement() {
         let gate = rt_hive("gate0217", "worker");
@@ -16966,7 +16134,6 @@ mod tests {
         // The removed hive's replica holds the primary's state, as its last sync left it.
         let mut replica = primary.clone();
         let registry = rt_registry(&["worker1"]);
-        let from = |hive: &str| hive.to_string();
 
         let (_, retired) = primary
             .retire_hive_system_ilks("gate0217", "motherbee", 7)
@@ -16981,30 +16148,8 @@ mod tests {
             );
         }
         let after_retire = primary.ilks.clone();
-        let timer = rt_id("SY.timer@gate0217");
-        for frame in [
-            IngestFrame::Snapshot {
-                publisher_hive: from("gate0217"),
-                ilks: replica.self_owned_ilks("gate0217"),
-            },
-            IngestFrame::Delta {
-                publisher_hive: from("gate0217"),
-                delta: IdentityDelta::IlkUpsert {
-                    ilk: replica.ilks[&timer].clone(),
-                },
-            },
-            IngestFrame::Snapshot {
-                publisher_hive: from("gate0217"),
-                ilks: Vec::new(),
-            },
-            IngestFrame::Delta {
-                publisher_hive: from("gate0217"),
-                delta: IdentityDelta::IlkDelete {
-                    ilk_id: agent.ilk_id.clone(),
-                },
-            },
-        ] {
-            assert!(ingest_replica_frame(&mut primary, frame, "motherbee", &registry).is_empty());
+        for frame in [replica.seeded_system_ilks("gate0217"), Vec::new()] {
+            assert!(rt_take(&mut primary, "gate0217", frame, &registry).is_empty());
         }
         assert_eq!(primary.ilks, after_retire);
         assert!(retired
@@ -17012,19 +16157,16 @@ mod tests {
             .iter()
             .all(|ilk| !rt_in_shm(&primary, &ilk.ilk_id)));
 
-        // worker1 is listed: its push goes on, the mark of its retired SY.policy included.
+        // worker1 is listed: its frame goes on, the mark of its retired SY.policy included.
         let mut worker1 = primary.clone();
         worker1.ensure_system_ilks_from_hive(&rt_hive("worker1", "worker"));
-        let applied = ingest_replica_frame(
+        let taken = rt_take(
             &mut primary,
-            IngestFrame::Snapshot {
-                publisher_hive: from("worker1"),
-                ilks: worker1.self_owned_ilks("worker1"),
-            },
-            "motherbee",
+            "worker1",
+            worker1.seeded_system_ilks("worker1"),
             &registry,
         );
-        assert_eq!(applied.len(), 1, "{applied:?}");
+        assert_eq!(taken.len(), 1, "{taken:?}");
         assert!(primary.ilks[&rt_id("SY.policy@worker1")]
             .deleted_at_ms
             .is_some());
@@ -17032,29 +16174,23 @@ mod tests {
         let mut forged = rt_seeded("SY.timer", "motherbee");
         forged.deleted_at_ms = Some(9);
         forged.deleted_reason = Some(RETIRED_REASON_NODE.to_string());
-        let own = IngestFrame::Delta {
-            publisher_hive: from("motherbee"),
-            delta: IdentityDelta::IlkUpsert { ilk: forged },
-        };
-        assert!(ingest_replica_frame(&mut primary, own, "motherbee", &registry).is_empty());
+        assert!(rt_take(&mut primary, "motherbee", vec![forged], &registry).is_empty());
         assert_eq!(primary.ilks, before);
 
         // gate0217 joined again: listed from its join's accept, before its SY.identity starts.
         fs::create_dir_all(registry.root().join("gate0217")).expect("joined again");
-        let applied = ingest_replica_frame(
+        let taken = rt_take(
             &mut primary,
-            IngestFrame::Snapshot {
-                publisher_hive: from("gate0217"),
-                ilks: replica.self_owned_ilks("gate0217"),
-            },
-            "motherbee",
+            "gate0217",
+            replica.seeded_system_ilks("gate0217"),
             &registry,
         );
-        assert_eq!(applied.len(), 6, "{applied:?}");
+        assert_eq!(taken.len(), 6, "{taken:?}");
         for ilk in &retired.ilks {
             assert!(primary.ilks[&ilk.ilk_id].deleted_at_ms.is_none());
             assert!(rt_in_shm(&primary, &ilk.ilk_id));
         }
+        assert_eq!(primary.ilks[&agent.ilk_id], agent);
         let _ = fs::remove_dir_all(registry.root());
     }
 
@@ -17338,19 +16474,28 @@ mod tests {
     /// The publish stream still takes a frame: the primary queues it as `hive`'s and acks it.
     async fn ad_takes(
         publish: &mut SyncHalves,
-        ingest: &mut mpsc::Receiver<IngestFrame>,
+        ingest: &mut mpsc::Receiver<SystemIlksFrame>,
         hive: &str,
         seq: u64,
     ) {
-        let frame = serde_json::to_string(&ilk_delete_envelope(seq)).expect("a frame");
+        let frame = serde_json::to_string(&IdentityPublishSystemIlks {
+            operation: SYNC_OP_PUBLISH_SYSTEM_ILKS.to_string(),
+            seq,
+            ilks: vec![rt_seeded("SY.timer", hive)],
+        })
+        .expect("a frame");
         publish
             .1
             .write_all(format!("{frame}\n").as_bytes())
             .await
             .expect("the frame");
         match time::timeout(Duration::from_secs(5), ingest.recv()).await {
-            Ok(Some(IngestFrame::Delta { publisher_hive, .. })) => {
-                assert_eq!(publisher_hive, hive)
+            Ok(Some(SystemIlksFrame {
+                publisher_hive,
+                ilks,
+            })) => {
+                assert_eq!(publisher_hive, hive);
+                assert_eq!(ilks, vec![rt_seeded("SY.timer", hive)]);
             }
             _ => panic!("{hive}: the frame was not queued"),
         }
@@ -17383,7 +16528,7 @@ mod tests {
         /// Delta subscribers to register.
         subscribers: mpsc::UnboundedReceiver<mpsc::Sender<IdentityDeltaEnvelope>>,
         /// Published frames.
-        ingest: mpsc::Receiver<IngestFrame>,
+        ingest: mpsc::Receiver<SystemIlksFrame>,
     }
 
     async fn ad_primary(admission: &SyncAdmission) -> AdPrimary {
@@ -17433,7 +16578,7 @@ mod tests {
             hive_id: None,
         };
         let publish = |hive: &str| IdentitySyncRequest {
-            operation: SYNC_OP_DELTA_PUBLISH.to_string(),
+            operation: SYNC_OP_PUBLISH.to_string(),
             hive_id: Some(hive.to_string()),
         };
 
@@ -17510,7 +16655,7 @@ mod tests {
         for (operation, hive_id) in [
             (SYNC_OP_FULL_SYNC_REQUEST, None),
             (SYNC_OP_DELTA_SUBSCRIBE, None),
-            (SYNC_OP_DELTA_PUBLISH, Some("worker1".to_string())),
+            (SYNC_OP_PUBLISH, Some("worker1".to_string())),
         ] {
             fs::create_dir_all(&entry).expect("listed at the handshake");
             let mut session =
@@ -18106,75 +17251,6 @@ mod tests {
             .expect("recharge");
         assert_eq!(store.ilks[&laura].tenant_id, SC_OTHER);
         assert!(store.ilks[&laura].is_virtual);
-    }
-
-    #[test]
-    fn a_replica_never_sets_creates_or_clears_the_virtual_flag() {
-        let mut store = sc_store();
-        let mut node = ilk_for(
-            "IO.slack@worker1",
-            "ilk:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-        );
-        node.tenant_id = LC_TENANT.to_string();
-        assert_eq!(
-            store
-                .reconcile_hive_ilks("worker1", vec![node.clone()])
-                .len(),
-            1
-        );
-
-        // Setting it on an ILK the primary holds without it: refused by both paths, and the
-        // record stays as it is.
-        let mut flagged = node.clone();
-        flagged.is_virtual = true;
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert {
-                ilk: flagged.clone()
-            },
-            "worker1",
-            &store
-        ));
-        assert!(store
-            .reconcile_hive_ilks("worker1", vec![flagged])
-            .is_empty());
-        assert_eq!(store.ilks[&node.ilk_id], node);
-
-        // Creating one with it.
-        let mut born = ilk_for(
-            "IO.mail@worker1",
-            "ilk:ffffffff-ffff-4fff-8fff-ffffffffffff",
-        );
-        born.tenant_id = LC_TENANT.to_string();
-        born.is_virtual = true;
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: born.clone() },
-            "worker1",
-            &store
-        ));
-        // A snapshot is the replica's whole set, so it carries the node as well.
-        assert!(store
-            .reconcile_hive_ilks("worker1", vec![node.clone(), born.clone()])
-            .is_empty());
-        assert!(!store.ilks.contains_key(&born.ilk_id));
-        assert_eq!(store.ilks[&node.ilk_id], node);
-
-        // Clearing it on one the primary holds with it; its echo with the flag passes.
-        store.ilks.get_mut(&node.ilk_id).unwrap().is_virtual = true;
-        let held = store.ilks[&node.ilk_id].clone();
-        let mut cleared = held.clone();
-        cleared.is_virtual = false;
-        assert!(!delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: cleared },
-            "worker1",
-            &store
-        ));
-        let mut echo = held.clone();
-        echo.definition = json!({"note": "changed on the worker"});
-        assert!(delta_authorized_for_hive(
-            &IdentityDelta::IlkUpsert { ilk: echo },
-            "worker1",
-            &store
-        ));
     }
 
     #[test]
@@ -19439,41 +18515,6 @@ mod tests {
         assert!(row(&ana).get("document_hash").is_none());
     }
 
-    /// A replica's push never changes a document: the primary's stands on a delta and on a
-    /// snapshot, and an ILK the primary does not hold comes in with none.
-    #[test]
-    fn a_replica_push_never_changes_a_persons_document() {
-        let mut store = IdentityStore::with_default_tenant();
-        let held_id = t_ilk("w1-held");
-        let mut held = ilk_for("AI.held@worker1", &held_id);
-        held.document = Some(json!({"schema": 1}));
-        held.document_hash = Some("a".repeat(64));
-        store.ilks.insert(held_id.clone(), held.clone());
-
-        let mut forged = held.clone();
-        forged.document = Some(json!({"schema": 1, "public": "forged"}));
-        forged.document_hash = Some("b".repeat(64));
-        let kept = with_primary_owned_fields(forged.clone(), &store);
-        assert_eq!(kept.document, held.document);
-        assert_eq!(kept.document_hash, held.document_hash);
-        let mut stripped = held.clone();
-        stripped.document = None;
-        stripped.document_hash = None;
-        assert_eq!(with_primary_document(stripped, &store), held);
-        let new_id = t_ilk("w1-new");
-        let mut newcomer = ilk_for("AI.new@worker1", &new_id);
-        newcomer.document_hash = Some("c".repeat(64));
-        newcomer.document = Some(json!({"schema": 1}));
-        let came = with_primary_owned_fields(newcomer.clone(), &store);
-        assert_eq!((came.document, came.document_hash), (None, None));
-
-        // A snapshot with both: the held one keeps the primary's, the new one has none.
-        store.reconcile_hive_ilks("worker1", vec![forged, newcomer]);
-        assert_eq!(store.ilks[&held_id], held);
-        assert_eq!(store.ilks[&new_id].document_hash, None);
-        assert_eq!(store.ilks[&new_id].document, None);
-    }
-
     /// ILK_SET_WORKS_FOR and ILK_SET_DOCUMENT are the motherbee's SY.admin's alone, on the primary
     /// only: any other caller is refused before anything else, a replica answers NOT_PRIMARY, and a
     /// primary without its database DB_NOT_READY.
@@ -19774,7 +18815,9 @@ mod tests {
         );
     }
 
-    // ---- FINDINGS A-384: the mark is the primary's, and a replica's push never changes it ----
+    // ---- FINDINGS A-385: a replica publishes its hive's system ILKs alone, and the primary takes
+    // nothing else from it and removes nothing because of a frame; FINDINGS A-386: nothing but the
+    // seed names the seed's source ----
 
     /// An ED's IO on worker1, and another node of that hive.
     const PM_IO: &str = "ilk:e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4";
@@ -19788,7 +18831,8 @@ mod tests {
     }
 
     /// The primary as worker1's orchestrator left it: both nodes registered in LC_TENANT, each
-    /// holding a channel of its own (`U_ED_IO`, `U_OPS_IO`).
+    /// holding a channel of its own (`U_ED_IO`, `U_OPS_IO`); and worker1's system ILKs, as its
+    /// first frame brought them.
     fn pm_primary() -> IdentityStore {
         let mut store = rg_store();
         for (ilk_id, node_name, address) in [
@@ -19801,6 +18845,10 @@ mod tests {
             store
                 .update_ilk(ic_add(ilk_id, address))
                 .expect("its channel");
+        }
+        for node in HiveRole::Worker.settings().system_nodes.nodes {
+            let ilk = rt_seeded(node, "worker1");
+            store.ilks.insert(ilk.ilk_id.clone(), ilk);
         }
         store
     }
@@ -19817,271 +18865,622 @@ mod tests {
             .any(|entry| entry.ilk_id == uuid)
     }
 
-    fn pm_snapshot(replica: &IdentityStore) -> IngestFrame {
-        IngestFrame::Snapshot {
-            publisher_hive: "worker1".to_string(),
-            ilks: replica.self_owned_ilks("worker1"),
-        }
-    }
-
-    fn pm_delta(ilk: &IlkRecord) -> IngestFrame {
-        IngestFrame::Delta {
-            publisher_hive: "worker1".to_string(),
-            delta: IdentityDelta::IlkUpsert { ilk: ilk.clone() },
-        }
-    }
-
-    /// gate0269's case: worker1's orchestrator retired an ED's IO on the primary (`node_retired`),
-    /// and worker1's copy from before it, pushed as a snapshot or as a delta, leaves the primary's
-    /// mark as it is, its time and its reason. The ILK stays out of the lookup and the SHM, its
-    /// channel and its node name stay reserved, and what the delta passes on to every replica
-    /// carries the mark. The hive's other node, pushed along, stays as it was.
+    /// What a replica publishes: its own hive's SY nodes' system ILKs as its seed keeps them,
+    /// active and retired, by id. Not its nodes' ILKs, marked or not, nor a person, nor another
+    /// hive's system ILK, nor one of its own in another shape than the seed's (a channel the
+    /// primary let another node add), which stays as the primary holds it.
     #[test]
-    fn a_replica_push_never_takes_off_the_primarys_mark() {
+    fn the_replica_s_frame_holds_only_its_seeded_system_ilks() {
+        let worker1 = rt_hive("worker1", "worker");
+        let mut replica = rt_prod_store();
+        replica.ensure_system_ilks_from_hive(&worker1);
+        let mut tomb = ilk_for("AI.tomb@worker1", &t_ilk("tomb"));
+        tomb.deleted_at_ms = Some(3);
+        tomb.deleted_reason = Some(DELETED_REASON_NODE_RETIRED.to_string());
+        replica.ilks.insert(tomb.ilk_id.clone(), tomb);
+        let cognition = rt_id("SY.cognition@worker1");
+        replica
+            .ilks
+            .get_mut(&cognition)
+            .expect("worker1's cognition")
+            .channels
+            .push(sc_channel(
+                "ich:c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
+                "slack",
+                "U_SYSTEM",
+                DEFAULT_ROOT_TENANT_ID,
+            ));
+
+        let frame = replica.seeded_system_ilks("worker1");
+        let mut expected: Vec<String> = HiveRole::Worker
+            .settings()
+            .system_nodes
+            .nodes
+            .iter()
+            .filter(|node| **node != "SY.cognition")
+            .map(|node| rt_id(&format!("{node}@worker1")))
+            .chain([rt_id("SY.policy@worker1")])
+            .collect();
+        expected.sort_unstable();
+        let ids: Vec<String> = frame.iter().map(|ilk| ilk.ilk_id.clone()).collect();
+        assert_eq!(ids, expected);
+        assert!(frame.iter().all(|ilk| is_seed_record(ilk, "worker1")));
+        assert_eq!(
+            frame
+                .iter()
+                .filter(|ilk| ilk.deleted_reason.as_deref() == Some(RETIRED_REASON_NODE))
+                .count(),
+            1,
+            "SY.policy, which the release no longer runs there"
+        );
+    }
+
+    /// The race of FINDINGS A-385: a replica's store from before it heard a node's ILK_REGISTER
+    /// lacks the node, and until 0.1.171 its snapshot deleted the fresh ILK on the primary and on
+    /// every replica. Its frame carries no node's ILK at all, and the primary removes nothing
+    /// because of a frame, an empty one included: the fresh node stays, in the lookup and the SHM.
+    #[test]
+    fn a_node_ilk_the_primary_registered_survives_a_frame_that_lacks_it() {
         let mut primary = pm_primary();
-        // worker1 holds both nodes active, as the primary last told it.
-        let replica = primary.clone();
-        primary
-            .delete_ilk(nr_delete(PM_IO, Some(DELETED_REASON_NODE_RETIRED)), 7)
-            .expect("the orchestrator's retire mark");
-        let retired = primary.ilks[PM_IO].clone();
-        assert_eq!(retired.deleted_at_ms, Some(7));
-        assert_eq!(
-            retired.deleted_reason.as_deref(),
-            Some(DELETED_REASON_NODE_RETIRED)
-        );
         let registry = rt_registry(&["worker1"]);
+        // worker1's store, from before its orchestrator registered a new node on the primary.
+        let replica = primary.clone();
+        let fresh = "ilk:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6";
+        primary
+            .register_ilk(os_node_request(fresh, "AI.fresh@worker1"), MERGE_TTL_SECS)
+            .expect("the new node");
+        primary
+            .update_ilk(ic_add(fresh, "U_FRESH"))
+            .expect("its channel");
+        let before = primary.ilks.clone();
 
-        // The snapshot: with the primary's mark, its copy is the primary's record, so nothing
-        // changes and nothing goes out.
-        let applied =
-            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry);
-        assert!(applied.is_empty(), "{applied:?}");
-        assert_eq!(primary.ilks[PM_IO], retired);
-
-        // The delta: applied with the primary's mark, the record the primary persists and passes on.
-        let applied = ingest_replica_frame(
-            &mut primary,
-            pm_delta(&replica.ilks[PM_IO]),
-            "motherbee",
-            &registry,
-        );
-        let [IdentityDelta::IlkUpsert { ilk }] = applied.as_slice() else {
-            panic!("one upsert: {applied:?}");
-        };
-        assert_eq!(ilk, &retired);
-        assert_eq!(primary.ilks[PM_IO], retired);
-
-        // Out of the lookup and the SHM; its channel and its node name still reserved.
-        let io_key = pm_key("U_ED_IO");
-        assert!(!primary.ich_lookup.contains_key(&io_key));
+        let frame = replica.seeded_system_ilks("worker1");
         assert_eq!(
-            primary.check_channel_free(&io_key, &[]),
-            Err("ILK_DELETED".to_string())
+            frame.len(),
+            HiveRole::Worker.settings().system_nodes.nodes.len()
         );
-        assert!(!rt_in_shm(&primary, PM_IO));
-        assert!(!pm_ich_in_shm(&primary, PM_IO));
-        assert_eq!(
-            primary.find_active_ilk_by_identification_key("node_name", PM_IO_NAME),
-            None
-        );
-        assert_eq!(
-            primary
-                .deleted_ilk_holding_identification("node_name", PM_IO_NAME)
-                .as_deref(),
-            Some(PM_IO)
-        );
-        // The other node stays active, in the lookup and the SHM.
-        assert_eq!(primary.ilks[PM_OTHER], replica.ilks[PM_OTHER]);
+        assert!(frame.iter().all(|ilk| ilk.ilk_id != fresh));
+        assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
+        assert!(rt_take(&mut primary, "worker1", Vec::new(), &registry).is_empty());
+        assert_eq!(primary.ilks, before);
+        assert!(rt_in_shm(&primary, fresh));
+        assert!(pm_ich_in_shm(&primary, fresh));
         assert_eq!(
             primary
                 .ich_lookup
-                .get(&pm_key("U_OPS_IO"))
+                .get(&pm_key("U_FRESH"))
                 .map(String::as_str),
-            Some(PM_OTHER)
+            Some(fresh)
         );
-        assert!(rt_in_shm(&primary, PM_OTHER));
-        assert!(pm_ich_in_shm(&primary, PM_OTHER));
         let _ = fs::remove_dir_all(registry.root());
     }
 
-    /// The other way: a pushed copy that carries a mark the primary does not hold marks nothing.
-    /// The operator restored the retired IO, and worker1's copy from before the restore, marked as
-    /// the retire's delta left it, comes back; and a mark only worker1 holds rides on the hive's
-    /// other node. As a snapshot or as a delta, both stay active, in the lookup and the SHM.
+    /// A frame that carries a node's ILK is refused whole (FINDINGS A-385), an exact echo of the
+    /// primary's included: an older copy can no longer undo the primary's writes. worker1's copy
+    /// of the ED's IO is from before the primary gave it a definition and a second channel, enabled
+    /// its first, and the orchestrator retired it (gate0269's case, FINDINGS A-384). Pushed with the
+    /// hive's system ILKs or alone, it changes nothing, not even the retirement of a system ILK the
+    /// same frame carries; that frame without it is taken.
     #[test]
-    fn a_replica_push_never_marks_an_ilk_the_primary_holds_active() {
+    fn a_stale_copy_of_a_node_ilk_changes_nothing_on_the_primary() {
         let mut primary = pm_primary();
+        let registry = rt_registry(&["worker1"]);
+        let replica = primary.clone();
+        let first_ich = primary.ilks[PM_IO].channels[0].ich_id.clone();
+        primary
+            .set_ilk_definition(IlkSetDefinitionRequest {
+                ilk_id: PM_IO.to_string(),
+                definition: json!({"personality_hash": "9".repeat(64)}),
+            })
+            .expect("its definition");
+        primary
+            .update_ilk(ic_add(PM_IO, "U_ED_IO_2"))
+            .expect("a second channel");
+        primary
+            .set_ich_enabled(&first_ich, true)
+            .expect("its first channel enabled");
         primary
             .delete_ilk(nr_delete(PM_IO, Some(DELETED_REASON_NODE_RETIRED)), 7)
             .expect("the orchestrator's retire mark");
-        // worker1 heard the retire, and not yet the restore.
-        let mut replica = primary.clone();
-        primary
-            .restore_ilk(nr_delete(PM_IO, None))
-            .expect("the operator's restore");
-        replica
-            .mark_ilk_unchecked(PM_OTHER, DELETED_REASON_DIRECT, 9)
-            .expect("a mark only worker1 holds");
-        let before = primary.ilks.clone();
-        let registry = rt_registry(&["worker1"]);
+        let held = primary.ilks[PM_IO].clone();
+        let stale = replica.ilks[PM_IO].clone();
+        assert_ne!(held.definition, stale.definition);
+        assert_eq!((held.channels.len(), stale.channels.len()), (2, 1));
+        assert!(held.channels[0].enabled && !stale.channels[0].enabled);
+        assert!(stale.deleted_at_ms.is_none());
 
-        assert!(
-            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry)
-                .is_empty()
-        );
-        assert_eq!(primary.ilks, before);
-        for ilk_id in [PM_IO, PM_OTHER] {
-            assert!(replica.ilks[ilk_id].deleted_at_ms.is_some(), "{ilk_id}");
-            let applied = ingest_replica_frame(
-                &mut primary,
-                pm_delta(&replica.ilks[ilk_id]),
-                "motherbee",
-                &registry,
-            );
-            let [IdentityDelta::IlkUpsert { ilk }] = applied.as_slice() else {
-                panic!("one upsert: {applied:?}");
-            };
-            assert_eq!(ilk, &before[ilk_id]);
+        // worker1's release no longer runs SY.wf-rules: a change of its own in the same frame.
+        let mut seeded = replica.clone();
+        let wf = rt_id("SY.wf-rules@worker1");
+        seeded
+            .mark_ilk_unchecked(&wf, RETIRED_REASON_NODE, 5)
+            .expect("the seed's retirement");
+        let before = primary.ilks.clone();
+        let mut with_node = seeded.seeded_system_ilks("worker1");
+        with_node.push(stale.clone());
+        for frame in [with_node, vec![stale], vec![primary.ilks[PM_OTHER].clone()]] {
+            assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
             assert_eq!(primary.ilks, before);
         }
-        for (ilk_id, address) in [(PM_IO, "U_ED_IO"), (PM_OTHER, "U_OPS_IO")] {
-            assert_eq!(
-                primary.ich_lookup.get(&pm_key(address)).map(String::as_str),
-                Some(ilk_id)
-            );
-            assert!(rt_in_shm(&primary, ilk_id));
-            assert!(pm_ich_in_shm(&primary, ilk_id));
-        }
-        let _ = fs::remove_dir_all(registry.root());
-    }
+        assert_eq!(primary.ilks[PM_IO], held);
+        assert_eq!(primary.ilks[PM_IO].deleted_at_ms, Some(7));
+        assert!(!rt_in_shm(&primary, PM_IO));
+        assert!(!pm_ich_in_shm(&primary, PM_IO));
+        assert!(!primary.ich_lookup.contains_key(&pm_key("U_ED_IO")));
+        assert_eq!(
+            primary.check_channel_free(&pm_key("U_ED_IO"), &[]),
+            Err("ILK_DELETED".to_string())
+        );
 
-    /// A node ILK the primary does not hold yet comes in as pushed, as before: active, into the
-    /// lookup and the SHM, or marked, out of both; on a snapshot and on a delta.
-    #[test]
-    fn a_node_ilk_the_primary_does_not_hold_comes_in_as_pushed() {
-        let mut primary = rg_store();
-        let registry = rt_registry(&["worker1"]);
-        let node = |ilk_id: &str, node_name: &str, ich_id: &str, address: &str| {
-            let mut ilk = ilk_for(node_name, ilk_id);
-            ilk.tenant_id = LC_TENANT.to_string();
-            ilk.channels = vec![sc_channel(ich_id, "slack", address, LC_TENANT)];
-            ilk
-        };
-        let born = node(
-            "ilk:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
-            "AI.born@worker1",
-            "ich:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
-            "U_BORN",
-        );
-        let mut tomb = node(
-            "ilk:e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7",
-            "AI.tomb@worker1",
-            "ich:e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7",
-            "U_TOMB",
-        );
-        tomb.deleted_at_ms = Some(3);
-        tomb.deleted_reason = Some(DELETED_REASON_NODE_RETIRED.to_string());
-        let late = node(
-            "ilk:e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
-            "AI.late@worker1",
-            "ich:e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
-            "U_LATE",
-        );
-        let mut late_tomb = node(
-            "ilk:e9e9e9e9-e9e9-4e9e-8e9e-e9e9e9e9e9e9",
-            "AI.late-tomb@worker1",
-            "ich:e9e9e9e9-e9e9-4e9e-8e9e-e9e9e9e9e9e9",
-            "U_LATE_TOMB",
-        );
-        late_tomb.deleted_at_ms = Some(4);
-        late_tomb.deleted_reason = Some(DELETED_REASON_DIRECT.to_string());
-
-        let applied = ingest_replica_frame(
+        let taken = rt_take(
             &mut primary,
-            IngestFrame::Snapshot {
-                publisher_hive: "worker1".to_string(),
-                ilks: vec![born.clone(), tomb.clone()],
-            },
-            "motherbee",
+            "worker1",
+            seeded.seeded_system_ilks("worker1"),
             &registry,
         );
-        assert_eq!(applied.len(), 2, "{applied:?}");
-        for ilk in [&late, &late_tomb] {
-            let applied = ingest_replica_frame(&mut primary, pm_delta(ilk), "motherbee", &registry);
-            assert_eq!(applied.len(), 1, "{applied:?}");
-        }
-        for (ilk, address) in [
-            (&born, "U_BORN"),
-            (&tomb, "U_TOMB"),
-            (&late, "U_LATE"),
-            (&late_tomb, "U_LATE_TOMB"),
-        ] {
-            assert_eq!(&primary.ilks[&ilk.ilk_id], ilk);
-            let active = ilk.deleted_at_ms.is_none();
-            assert_eq!(
-                primary.ich_lookup.get(&pm_key(address)) == Some(&ilk.ilk_id),
-                active,
-                "{address}"
-            );
-            assert_eq!(rt_in_shm(&primary, &ilk.ilk_id), active, "{address}");
-            assert_eq!(pm_ich_in_shm(&primary, &ilk.ilk_id), active, "{address}");
-        }
+        assert_eq!(taken, vec![seeded.ilks[&wf].clone()]);
+        assert!(!rt_in_shm(&primary, &wf));
+        assert_eq!(primary.ilks[PM_IO], held);
         let _ = fs::remove_dir_all(registry.root());
     }
 
-    /// The rule spares only an SY node's system ILK, whose mark its hive's seed sets and takes off
-    /// (FINDINGS A-191): in the one snapshot of worker1's that carries its seed's retirement of
-    /// SY.policy and its copy of a node the orchestrator retired since, the primary takes the
-    /// first and keeps its own mark on the second. And a node's ILK pushed with the seed's source
-    /// is still a node's: its id is no node name's deterministic one, so the primary's mark stays,
-    /// push after push.
+    /// A node's ILK the primary purged stays purged (FINDINGS A-385): a frame that still carries
+    /// worker1's copy, active or marked, is refused whole, and the ILK's channel and node name stay
+    /// free.
     #[test]
-    fn only_an_sy_nodes_system_ilk_takes_its_mark_from_a_replica() {
-        let worker1 = rt_hive("worker1", "worker");
-        let mut primary = rt_prod_store();
-        let agent = t_ilk("pruebas");
-        let policy = rt_id("SY.policy@worker1");
-        // worker1, from before the orchestrator retired its agent: its seed retires SY.policy,
-        // which this release no longer runs there.
-        let mut replica = primary.clone();
-        replica.ensure_system_ilks_from_hive(&worker1);
-        primary
-            .delete_ilk(nr_delete(&agent, Some(DELETED_REASON_NODE_RETIRED)), 7)
-            .expect("the orchestrator's retire mark");
-        let retired = primary.ilks[&agent].clone();
+    fn a_node_ilk_the_primary_purged_does_not_come_back() {
+        let mut primary = pm_primary();
         let registry = rt_registry(&["worker1"]);
+        let replica = primary.clone();
+        primary
+            .delete_ilk(nr_delete(PM_OTHER, None), 3)
+            .expect("the mark");
+        let marked = primary.ilks[PM_OTHER].clone();
+        primary.purge_ilk(lc_ilk(PM_OTHER)).expect("the purge");
+        let before = primary.ilks.clone();
 
-        let applied =
-            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry);
-        assert_eq!(applied.len(), 1, "the seed's mark only: {applied:?}");
-        assert_eq!(primary.ilks[&policy], replica.ilks[&policy]);
+        let mut frame = replica.seeded_system_ilks("worker1");
+        frame.push(replica.ilks[PM_OTHER].clone());
+        assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
+        assert!(rt_take(&mut primary, "worker1", vec![marked], &registry).is_empty());
+        assert_eq!(primary.ilks, before);
+        assert!(!primary.ilks.contains_key(PM_OTHER));
+        assert_eq!(primary.check_channel_free(&pm_key("U_OPS_IO"), &[]), Ok(()));
+        assert!(primary
+            .find_active_ilk_by_identification_key("node_name", PM_OTHER_NAME)
+            .is_none());
+        assert!(primary
+            .deleted_ilk_holding_identification("node_name", PM_OTHER_NAME)
+            .is_none());
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// The primary seeds no other hive's system ILKs: it learns a worker's from the worker's first
+    /// frame, all of them, into the SHM (FINDINGS A-385, A-191). The same frame again takes
+    /// nothing; after a release that runs SY.wf-rules there no more, the next frame retires that
+    /// one alone.
+    #[test]
+    fn a_hive_s_first_frame_brings_its_system_ilks() {
+        let worker3 = rt_hive("worker3", "worker");
+        let registry = rt_registry(&["worker3"]);
+        let mut primary = rt_prod_store();
+        // The new worker's store: the primary's full sync, and its seed on top.
+        let mut replica = primary.clone();
+        replica.ensure_system_ilks_from_hive(&worker3);
+        let nodes = HiveRole::Worker.settings().system_nodes.nodes;
+        let frame = replica.seeded_system_ilks("worker3");
+        assert_eq!(frame.len(), nodes.len());
+
+        let taken = rt_take(&mut primary, "worker3", frame.clone(), &registry);
+        assert_eq!(taken, frame);
+        for node in nodes {
+            let ilk_id = rt_id(&format!("{node}@worker3"));
+            assert_eq!(primary.ilks[&ilk_id], rt_seeded(node, "worker3"), "{node}");
+            assert!(rt_in_shm(&primary, &ilk_id), "{node}");
+        }
+        assert!(rt_take(&mut primary, "worker3", frame, &registry).is_empty());
+
+        let runs: Vec<String> = nodes
+            .iter()
+            .filter(|node| **node != "SY.wf-rules")
+            .map(|node| node.to_string())
+            .collect();
         assert_eq!(
-            primary.ilks[&policy].deleted_reason.as_deref(),
+            replica
+                .retire_dropped_system_ilks("worker3", &runs, 11)
+                .len(),
+            1
+        );
+        let wf = rt_id("SY.wf-rules@worker3");
+        let taken = rt_take(
+            &mut primary,
+            "worker3",
+            replica.seeded_system_ilks("worker3"),
+            &registry,
+        );
+        assert_eq!(taken, vec![replica.ilks[&wf].clone()]);
+        assert_eq!(
+            primary.ilks[&wf].deleted_reason.as_deref(),
             Some(RETIRED_REASON_NODE)
         );
-        assert!(!rt_in_shm(&primary, &policy));
-        assert_eq!(primary.ilks[&agent], retired);
-        assert!(!rt_in_shm(&primary, &agent));
-
-        let mut forged = replica.ilks[&agent].clone();
-        forged.identification["source"] = json!(SYSTEM_ILK_SOURCE);
-        forged.identification["system_node"] = json!("AI.pruebas");
-        assert!(!is_seeded_system_ilk(&forged));
-        for _ in 0..2 {
-            ingest_replica_frame(&mut primary, pm_delta(&forged), "motherbee", &registry);
-            assert_eq!(primary.ilks[&agent].deleted_at_ms, retired.deleted_at_ms);
-            assert_eq!(primary.ilks[&agent].deleted_reason, retired.deleted_reason);
-        }
-        assert!(!rt_in_shm(&primary, &agent));
-        for node in [
-            "SY.policy@worker1",
-            "SY.timer@worker1",
-            "SY.identity@motherbee",
-        ] {
-            assert!(is_seeded_system_ilk(&primary.ilks[&rt_id(node)]), "{node}");
-        }
+        assert!(!rt_in_shm(&primary, &wf));
         let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// What `is_seed_record` takes: an SY node's system ILK of the publisher's hive exactly as the
+    /// seed writes it, active, `retired: node` or `retired: hive`. Any other record, however close,
+    /// gets the whole frame refused, and the record beside it, which the primary would take alone,
+    /// is not taken either.
+    #[test]
+    fn the_primary_takes_only_the_seed_s_records() {
+        let registry = rt_registry(&["worker1"]);
+        let seeded = rt_seeded("SY.timer", "worker1");
+        let retired = |reason: &str| {
+            let mut ilk = seeded.clone();
+            ilk.deleted_at_ms = Some(5);
+            ilk.deleted_reason = Some(reason.to_string());
+            ilk
+        };
+        for ilk in [
+            seeded.clone(),
+            retired(RETIRED_REASON_NODE),
+            retired(RETIRED_REASON_HIVE),
+        ] {
+            assert!(is_seed_record(&ilk, "worker1"), "{ilk:?}");
+            assert!(!is_seed_record(&ilk, "worker2"), "{ilk:?}");
+        }
+        let changed = |change: &dyn Fn(&mut IlkRecord)| {
+            let mut ilk = seeded.clone();
+            change(&mut ilk);
+            ilk
+        };
+        let mut strays = vec![
+            changed(&|ilk| ilk.ilk_type = "agent".to_string()),
+            changed(&|ilk| ilk.registration_status = "temporary".to_string()),
+            changed(&|ilk| ilk.tenant_id = LC_TENANT.to_string()),
+            changed(&|ilk| ilk.identification["service"] = json!("sy-other")),
+            changed(&|ilk| ilk.identification["extra"] = json!("x")),
+            changed(&|ilk| {
+                ilk.identification
+                    .as_object_mut()
+                    .expect("an object")
+                    .remove("service");
+            }),
+            changed(&|ilk| ilk.identification["source"] = json!("forged")),
+            changed(&|ilk| ilk.identification["hive_id"] = json!("worker2")),
+            changed(&|ilk| ilk.definition = json!({"personality_hash": "9".repeat(64)})),
+            changed(&|ilk| {
+                ilk.channels.push(sc_channel(
+                    "ich:c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2",
+                    "slack",
+                    "U_SYSTEM",
+                    DEFAULT_ROOT_TENANT_ID,
+                ))
+            }),
+            changed(&|ilk| ilk.is_virtual = true),
+            changed(&|ilk| ilk.works_for = Some(t_ilk("ed"))),
+            changed(&|ilk| ilk.work_role = Some("channel".to_string())),
+            changed(&|ilk| ilk.document = Some(json!({"schema": 1}))),
+            changed(&|ilk| ilk.document_hash = Some("a".repeat(64))),
+            changed(&|ilk| ilk.deleted_at_ms = Some(5)),
+            changed(&|ilk| ilk.deleted_reason = Some(RETIRED_REASON_NODE.to_string())),
+            changed(&|ilk| ilk.ilk_id = t_ilk("SY.timer@worker1")),
+            retired(DELETED_REASON_DIRECT),
+            retired(DELETED_REASON_NODE_RETIRED),
+            retired("retired: forged"),
+            rt_seeded("SY.timer", "worker2"),
+            rt_seeded("AI.timer", "worker1"),
+            ilk_for("AI.bot@worker1", &t_ilk("bot")),
+        ];
+        for spelling in other_spellings(&seeded.ilk_id) {
+            strays.push(changed(&|ilk| ilk.ilk_id = spelling.clone()));
+        }
+
+        // The primary lacks worker1's SY.cognition, which each frame also carries.
+        let mut primary = rt_prod_store();
+        let cognition = rt_seeded("SY.cognition", "worker1");
+        primary.ilks.remove(&cognition.ilk_id);
+        let before = primary.ilks.clone();
+        for stray in strays {
+            assert!(!is_seed_record(&stray, "worker1"), "{stray:?}");
+            let frame = vec![cognition.clone(), stray];
+            assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
+            assert_eq!(primary.ilks, before);
+        }
+        assert_eq!(
+            rt_take(&mut primary, "worker1", vec![cognition.clone()], &registry),
+            vec![cognition]
+        );
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// The primary takes a record only where it holds a system ILK of that hive, or nothing: a
+    /// node's ILK it holds under an SY node's deterministic id (one a registration chose before the
+    /// worker's first frame) stays as it is, and the rest of the frame is taken.
+    #[test]
+    fn a_frame_takes_no_id_the_primary_holds_as_another_ilk() {
+        let registry = rt_registry(&["worker1"]);
+        let mut primary = rt_prod_store();
+        let timer = rt_seeded("SY.timer", "worker1");
+        let squatter = ilk_for("AI.squat@worker1", &timer.ilk_id);
+        primary
+            .ilks
+            .insert(squatter.ilk_id.clone(), squatter.clone());
+        let cognition = rt_seeded("SY.cognition", "worker1");
+        primary.ilks.remove(&cognition.ilk_id);
+
+        let taken = rt_take(
+            &mut primary,
+            "worker1",
+            vec![timer.clone(), cognition.clone()],
+            &registry,
+        );
+        assert_eq!(taken, vec![cognition]);
+        assert_eq!(primary.ilks[&timer.ilk_id], squatter);
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// FINDINGS A-386: a frame that carries a node's ILK under the seed's source, as a forged push
+    /// would to make it read as a system ILK (which a delete, a restore and its tenant's purge then
+    /// refuse), is refused whole, with a system ILK's type and tenant too: the primary's record
+    /// keeps its own identification and stays a node's ILK, which a delete takes.
+    #[test]
+    fn a_node_ilk_under_the_seed_s_source_is_refused_whole() {
+        let mut primary = pm_primary();
+        let registry = rt_registry(&["worker1"]);
+        let held = primary.ilks[PM_OTHER].clone();
+        let mut forged = held.clone();
+        forged.identification["source"] = json!(SYSTEM_ILK_SOURCE);
+        forged.identification["system_node"] = json!("IO.slack.ops");
+        forged.identification["hive_id"] = json!("worker1");
+        assert!(is_well_known_system_ilk(&forged));
+        let mut typed = forged.clone();
+        typed.ilk_type = "system".to_string();
+        typed.tenant_id = DEFAULT_ROOT_TENANT_ID.to_string();
+        let before = primary.ilks.clone();
+        for ilk in [forged, typed] {
+            let mut frame = primary.seeded_system_ilks("worker1");
+            frame.push(ilk);
+            assert!(rt_take(&mut primary, "worker1", frame, &registry).is_empty());
+            assert_eq!(primary.ilks, before);
+        }
+        assert_eq!(primary.ilks[PM_OTHER].identification, held.identification);
+        assert!(!is_well_known_system_ilk(&primary.ilks[PM_OTHER]));
+        primary
+            .delete_ilk(nr_delete(PM_OTHER, None), 4)
+            .expect("a node's ILK, which a delete takes");
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// FINDINGS A-386 on the write path: ILK_REGISTER refuses an identification that names the
+    /// seed's source (padded or not), for a new node, a node registered again and a person whose
+    /// registration would merge into the email's holder, with INVALID_REQUEST naming the field,
+    /// never the value; nothing changes. Another source is plain data.
+    #[test]
+    fn a_registration_never_names_the_seed_s_source() {
+        let mut store = rg_store();
+        store
+            .register_ilk(
+                os_node_request(OS_W1_NODE, "AI.bot@worker1"),
+                MERGE_TTL_SECS,
+            )
+            .expect("a node");
+        let holder = rg_provision(&mut store, LC_TENANT, "slack", "U_ANA");
+        rg_register(
+            &mut store,
+            &holder,
+            LC_TENANT,
+            json!({"email": "ana@acme.com"}),
+        )
+        .expect("a person");
+        let temp = rg_provision(&mut store, LC_TENANT, "slack", "U_ANA_2");
+        let with_source = |mut request: IlkRegisterRequest, source: &str| {
+            request.identification["source"] = json!(source);
+            request
+        };
+        let before = store.ilks.clone();
+        for request in [
+            with_source(
+                os_node_request(OS_NEW_ILK, "AI.new@worker1"),
+                SYSTEM_ILK_SOURCE,
+            ),
+            with_source(
+                os_node_request(OS_W1_NODE, "AI.bot@worker1"),
+                SYSTEM_ILK_SOURCE,
+            ),
+            with_source(
+                os_node_request(OS_NEW_ILK, "AI.new@worker1"),
+                " hive.system_nodes ",
+            ),
+            IlkRegisterRequest {
+                ilk_id: temp.clone(),
+                ilk_type: "human".to_string(),
+                tenant_id: LC_TENANT.to_string(),
+                identification: json!({"email": "ana@acme.com", "source": SYSTEM_ILK_SOURCE}),
+            },
+        ] {
+            let err = store
+                .register_ilk(request, MERGE_TTL_SECS)
+                .expect_err("the seed's source");
+            assert_eq!(lc_code(err.clone()), "INVALID_REQUEST");
+            let reply = op_error_payload(&err, "failed to register ilk");
+            assert_eq!(reply["error_code"], "INVALID_REQUEST");
+            let message = reply["message"].as_str().expect("a message");
+            assert!(message.contains("identification.source"), "{message}");
+            assert!(!message.contains(SYSTEM_ILK_SOURCE), "{message}");
+            assert_eq!(store.ilks, before);
+        }
+        assert!(store
+            .ilks
+            .values()
+            .all(|ilk| !is_well_known_system_ilk(ilk)));
+        store
+            .register_ilk(
+                with_source(os_node_request(OS_NEW_ILK, "AI.new@worker1"), "crm"),
+                MERGE_TTL_SECS,
+            )
+            .expect("another source");
+        assert_eq!(store.ilks[OS_NEW_ILK].identification["source"], "crm");
+    }
+
+    /// The 0.1.171 primary and a replica of 0.1.170, between the motherbee's update and the
+    /// worker's: that replica's frames, its snapshot of every ILK of its hive
+    /// (`IDENTITY_PUBLISH_SNAPSHOT`) and its deltas (`IDENTITY_DELTA`), each end the publish stream
+    /// unacked, before anything of them reaches the main loop. The primary already holds the hive's
+    /// system ILKs, so nothing is lost; the replica dials again a second later, and its next frame
+    /// is refused the same way.
+    #[tokio::test]
+    async fn the_primary_ends_a_publish_stream_at_a_replica_s_old_frames() {
+        let node = ilk_for("AI.bot@worker1", &t_ilk("bot"));
+        let snapshot = json!({
+            "operation": "IDENTITY_PUBLISH_SNAPSHOT",
+            "seq": 1,
+            "hive_id": "worker1",
+            "ilks": [node.clone()],
+        });
+        let upsert = serde_json::to_value(IdentityDeltaEnvelope {
+            version: IDENTITY_SYNC_VERSION,
+            operation: SYNC_OP_DELTA.to_string(),
+            seq: 1,
+            delta: IdentityDelta::IlkUpsert { ilk: node },
+        })
+        .expect("an upsert");
+        let delete = serde_json::to_value(ilk_delete_envelope(1)).expect("a delete");
+        for frame in [snapshot, upsert, delete] {
+            let ((mut p_reader, mut p_writer), (mut r_reader, mut r_writer)) = sync_link().await;
+            let (ingest_tx, mut ingest_rx) = mpsc::channel::<SystemIlksFrame>(4);
+            let primary = tokio::spawn(async move {
+                run_publish_reader(
+                    &mut p_reader,
+                    &mut p_writer,
+                    "worker1".to_string(),
+                    ingest_tx,
+                )
+                .await
+            });
+            r_writer
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .expect("the old frame");
+            let ended = time::timeout(Duration::from_secs(5), primary)
+                .await
+                .expect("the stream ends at once")
+                .expect("no panic");
+            let err = ended.expect_err("an old frame").to_string();
+            assert!(err.contains("unsupported publish frame operation"), "{err}");
+            assert!(
+                ingest_rx.try_recv().is_err(),
+                "nothing reached the main loop"
+            );
+            let mut line = String::new();
+            let read = time::timeout(
+                Duration::from_secs(5),
+                read_capped_line(&mut r_reader, &mut line, MAX_SYNC_LINE_BYTES),
+            )
+            .await
+            .expect("the end of the stream");
+            assert!(matches!(read, Ok(0) | Err(_)), "no ack: {line}");
+        }
+    }
+
+    /// A replica of 0.1.171 and its primary, over the wire: each set of the hive's system ILKs the
+    /// main loop hands over goes out as one frame, reaches the primary's main loop as that hive's,
+    /// and is acked; the stream ends when the main loop does.
+    #[tokio::test]
+    async fn a_replica_s_system_ilks_reach_the_primary_s_main_loop() {
+        let (admission, keys) = ad_admission(&["worker1"], &["worker1"]);
+        let mut primary = ad_primary(&admission).await;
+        let (tx, mut rx) = watch::channel::<Vec<IlkRecord>>(Vec::new());
+        let upstream = primary.upstream.clone();
+        let key = keys["worker1"].clone();
+        let replica = tokio::spawn(async move {
+            publish_to_primary(&upstream, "worker1", &mut rx, Some(&key)).await
+        });
+        for set in [
+            vec![
+                rt_seeded("SY.cognition", "worker1"),
+                rt_seeded("SY.timer", "worker1"),
+            ],
+            Vec::new(),
+        ] {
+            tx.send_replace(set.clone());
+            let frame = time::timeout(Duration::from_secs(5), primary.ingest.recv())
+                .await
+                .expect("a frame within 5 s")
+                .expect("the stream is up");
+            assert_eq!(frame.publisher_hive, "worker1");
+            assert_eq!(frame.ilks, set);
+        }
+        drop(tx);
+        let ended = time::timeout(Duration::from_secs(5), replica)
+            .await
+            .expect("the stream ends with the main loop")
+            .expect("no panic");
+        assert!(ended.is_ok(), "{ended:?}");
+        ad_cleanup(&admission);
+    }
+
+    /// A primary of 0.1.170 and a replica of 0.1.171 (the motherbee rolled back alone): that
+    /// primary opens a publish stream for `IDENTITY_DELTA_PUBLISH` and takes on it only
+    /// `IDENTITY_PUBLISH_SNAPSHOT`, to which it reconciles the hive, removing every ILK of the hive
+    /// the snapshot lacks, and `IDENTITY_DELTA`; at any other frame it ends the stream before its
+    /// main loop sees anything. So the replica keeps that request and names its frame otherwise:
+    /// the old primary refuses each frame, one every 30 s, and keeps the worker's node ILKs. Under a
+    /// request of its own name that primary would refuse every connection, and the replica would
+    /// dial again every second. Here, a primary that answers the request and ends the stream at the
+    /// frame as that one does: the replica's stream fails once the frame finds no ack, and the set
+    /// it sent waits for the next.
+    #[tokio::test]
+    async fn a_primary_of_0_1_170_takes_the_stream_and_refuses_its_frames() {
+        assert_eq!(SYNC_OP_PUBLISH, "IDENTITY_DELTA_PUBLISH");
+        assert_eq!(SYNC_OP_PUBLISH_OK, "IDENTITY_DELTA_PUBLISH_OK");
+        assert_eq!(SYNC_OP_DELTA, "IDENTITY_DELTA");
+        for taken_by_0_1_170 in ["IDENTITY_PUBLISH_SNAPSHOT", SYNC_OP_DELTA] {
+            assert_ne!(SYNC_OP_PUBLISH_SYSTEM_ILKS, taken_by_0_1_170);
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let upstream = listener.local_addr().expect("local addr").to_string();
+        let old_primary = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("the replica");
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut lines = Vec::new();
+            for answer in [
+                Some(json!({"status": "ok", "operation": SYNC_OP_PUBLISH_OK})),
+                None,
+            ] {
+                let mut line = String::new();
+                read_capped_line(&mut reader, &mut line, MAX_SYNC_LINE_BYTES)
+                    .await
+                    .expect("a line");
+                lines.push(serde_json::from_str::<Value>(line.trim()).expect("JSON"));
+                if let Some(answer) = answer {
+                    write_half
+                        .write_all(format!("{answer}\n").as_bytes())
+                        .await
+                        .expect("the answer");
+                }
+            }
+            lines
+        });
+        let (tx, mut rx) = watch::channel::<Vec<IlkRecord>>(Vec::new());
+        tx.send_replace(vec![rt_seeded("SY.timer", "worker1")]);
+        let ended = time::timeout(
+            Duration::from_secs(20),
+            publish_to_primary(&upstream, "worker1", &mut rx, None),
+        )
+        .await
+        .expect("the stream ends");
+        assert!(ended.is_err(), "no ack");
+        let lines = old_primary.await.expect("no panic");
+        assert_eq!(lines[0]["operation"], "IDENTITY_DELTA_PUBLISH");
+        assert_eq!(lines[0]["hive_id"], "worker1");
+        assert_eq!(lines[1]["operation"], "IDENTITY_PUBLISH_SYSTEM_ILKS");
+        assert_eq!(lines[1]["ilks"][0]["ilk_id"], rt_id("SY.timer@worker1"));
+        assert!(!rx.has_changed().expect("the sender is up"), "sent once");
     }
 
     // ---- The Digital Executive's stage 4, release 4A: the ED's addresses in identity
