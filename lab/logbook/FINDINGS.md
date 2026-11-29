@@ -605,8 +605,11 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-382 ✅ A connection added to an ED was active before its IO confirmed its person; `check_person` waits for the confirmation before `record_active` now (low; SY.deploy, IO; found 2026-11-28 in gate0268; fixed in 0.1.169).
 - A-383 🔵 Two paths can still bind an ED's address to someone else: `ILK_ADD_CHANNEL` to a person checks only the exact key in its tenant (an IO could add an `email` channel with an ED's address, the relay a `cloud` one), and restoring a person checks its email within its tenant only (low; identity; found 2026-11-28 building 0.1.169).
 - A-384 ✅ A replica's push of its own node ILKs took back the primary's mark; the primary keeps its mark now (a seeded SY node's system ILK still takes its hive's, A-191) (medium; identity; found 2026-11-28 in gate0269; fixed in 0.1.170).
-- A-385 🔵 A replica's stale push of its node ILKs can do more than A-384's mark: a snapshot taken before the replica heard a node's `ILK_REGISTER` deletes that fresh ILK on the primary (`reconcile_hive_ilks`), a stale one brings back a purged node ILK, and it reverts the primary's other writes (definition, channels, a channel's enabled flag); the window is milliseconds every 30 s, wider with a backlog. A direction for the operator: the primary takes no node ILK from a push, only the seed's system ILKs (medium; identity; found 2026-11-29 building A-384's fix).
-- A-386 🔵 A forged push can set `identification.source = "hive.system_nodes"` on its node's ILK, which then reads as a well-known system ILK (delete and restore answer `SYSTEM_ILK_PROTECTED`, never reconcile-removed) (low; identity; found 2026-11-29 building A-384's fix).
+- A-385 ✅ A replica's stale push of its node ILKs could delete a fresh node ILK on the primary, bring back a purged one and revert the primary's writes; a replica publishes only its hive's SY nodes' system ILKs now, and the primary takes nothing else from it and removes nothing because of a frame (medium; identity; found 2026-11-29 building A-384's fix; fixed in 0.1.171).
+- A-386 ✅ A forged push could set `identification.source = "hive.system_nodes"` on its node's ILK, which then read as a well-known system ILK; the frame takes only the seed's records, and `ILK_REGISTER` refuses that source (low; identity; found 2026-11-29 building A-384's fix; fixed in 0.1.171).
+- A-387 🔵 `ILK_UPDATE` and `ILK_ADD_CHANNEL` take an SY node's system ILK as their target: an orchestrator of its hive may update it (`is_node_of` passes a system ILK), and an IO may add a channel to it; such a record is no longer the seed's, so its replica leaves it out of its frames and a release's retirement of that node never reaches the primary (low; identity; found 2026-11-29 building A-385's fix).
+- A-388 🔵 `ILK_REGISTER` can create an ILK at an SY node's deterministic id before the primary holds that node's system ILK (the frontdesk with any id, an orchestrator for its own hive); the primary then never takes the seed's record over it and warns at each of the replica's frames (low; identity; found 2026-11-29 building A-385's fix).
+- A-389 🔵 The primary's "identity publish reader ended" warning prints the publishing hive's name in Display form, which with `identity.sync.auth` off is the peer's unchecked word (the registry-drop warning prints it in Debug form on purpose) (low; identity; found 2026-11-29 building A-385's fix).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1684,15 +1687,57 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-386 [identity] 🔵 low (found 2026-11-29 by A-384's builder, read in the code) — a forged push makes a node ILK a system one
+### A-389 [identity] 🔵 low (found 2026-11-29 by A-385's builder, read in the code) — a publisher's unchecked hive name in a warning
+
+- **What:** the primary's publish reader logs `identity publish reader ended` with
+  `hive = %publisher_hive` (`src/bin/sy_identity.rs`, `handle_sync_connection`'s publish arm),
+  the Display form. With `identity.sync.auth` off that name is the peer's own word, unchecked; the
+  warning for a hive the registry no longer lists prints it in Debug form for that reason.
+- **Effect:** a peer could put line breaks or look-alike text in the primary's journal. Only with
+  the per-hive handshake off.
+- **Status:** recorded.
+
+### A-388 [identity] 🔵 low (found 2026-11-29 by A-385's builder, read in the code) — a squatted system ILK id
+
+- **What:** `ILK_REGISTER` takes a requested `ilk_id` for a new ILK. Before the primary holds an SY
+  node's system ILK (a hive's first frame), the frontdesk with any id, or an orchestrator for its
+  own hive's node names (`authorize_orchestrator_ilk_scope`), can register an ILK at that node's
+  deterministic id (`deterministic_system_ilk_id`).
+- **Effect:** since 0.1.171 the primary takes no frame's record over an id it holds as another ILK
+  (`replica_system_ilks_to_take`): it keeps the squatter's record and warns at each of the
+  replica's frames, every 30 s. The old reconcile overwrote it when it named the same hive. It
+  needs a misbehaving SY node.
+- **Status:** recorded; a possible rule: `ILK_REGISTER` refuses a requested id that is an SY node
+  name's deterministic id.
+
+### A-387 [identity] 🔵 low (found 2026-11-29 by A-385's builder, read in the code) — a system ILK as a write target
+
+- **What:** `update_ilk` and `add_channel` (`src/bin/sy_identity.rs`) do not refuse a system ILK as
+  their target, and `authorize_orchestrator_ilk_scope` lets an orchestrator `ILK_UPDATE` any ILK
+  of its hive that is not a person (`is_node_of`), the hive's SY nodes' system ILKs included. An
+  IO's `ILK_ADD_CHANNEL` may name one as well.
+- **Effect:** a system ILK changed that way is no longer the seed's record (`is_seed_record`): its
+  replica leaves it out of its frames (0.1.171, FINDINGS A-385), so a release that runs its node
+  there no more does not retire it on the primary. A hive joined again still takes the mark off,
+  since its seed writes the record anew. It needs a misbehaving orchestrator or IO.
+- **Status:** recorded; a possible rule: both refuse a system ILK as their target
+  (`SYSTEM_ILK_PROTECTED`), as the delete and restore paths do.
+
+### A-386 [identity] ✅ FIXED IN 0.1.171 — low (found 2026-11-29 by A-384's builder, read in the code) — a forged push makes a node ILK a system one
 
 - **What:** a replica's push can set `identification.source = "hive.system_nodes"` on its own
   node's ILK; the primary then reads it as a well-known system ILK.
 - **Effect:** delete and restore answer `SYSTEM_ILK_PROTECTED`, and reconcile never removes it.
   It needs a forged push; A-384's rule does not depend on that field.
-- **Status:** recorded.
+- **Status:** fixed in 0.1.171. The push path closed with A-385's rule: a frame holding a record
+  that is not one of its hive's SY nodes' system ILKs exactly as the seed writes it
+  (`is_seed_record`, whose id must be its node name's deterministic one) is refused whole. The only
+  other path was `ILK_REGISTER`, whose free identification a frontdesk or an orchestrator could
+  fill: it refuses that source now (`INVALID_REQUEST`), before anything changes, merges included.
+  No other code writes the source. Unit-tested; the gate's ED steps register people and nodes as
+  before.
 
-### A-385 [identity] 🔵 medium (found 2026-11-29 by A-384's builder, read in the code) — a replica's stale push beyond the mark
+### A-385 [identity] ✅ FIXED IN 0.1.171 — medium (found 2026-11-29 by A-384's builder, read in the code) — a replica's stale push beyond the mark
 
 - **What:** a replica writes nothing to node ILKs (every write answers `NOT_PRIMARY` there), so
   its push of them is an echo, equal to the primary's or older. A stale one still acts:
@@ -1703,8 +1748,20 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - it reverts the primary's other writes: definition, channels, a channel's enabled flag.
 - **Effect:** the window is milliseconds every 30 s, wider with a backlog; A-384 (0.1.170) keeps
   only the mark.
-- **Status:** recorded; a direction for the operator: the primary takes no node ILK from a push,
-  only the seed's system ILKs.
+- **Status:** fixed in 0.1.171, the operator's direction (2026-11-29): the primary takes no node
+  ILK from a push, only the seed's system ILKs.
+  - A replica publishes, every 30 s, only its hive's SY nodes' system ILKs exactly as its seed
+    writes them, in a new frame (`IDENTITY_PUBLISH_SYSTEM_ILKS`); no upstream delta any more.
+  - The primary takes each such record that differs from its own, takes no id it holds as another
+    ILK, refuses a frame holding anything else whole, and removes nothing because of a frame. It
+    writes what it takes to the database before applying it.
+  - Mixed versions: either side ends the other's frame at the reader, applying nothing, so a
+    rollback of the motherbee alone deletes no worker's node ILKs.
+  - A-384's `with_primary_mark` went with the reconcile: no node ILK comes from a push.
+  - gate0271 (51 PASS): through the deploy no ILK left the primary and none changed its mark
+    (worker1's old replica's one snapshot frame ended at the reader); worker1's ILKs unchanged
+    across two push cycles and a restart of its SY.identity; a node's ILK kept, retired kept
+    marked, purged not back; the ED's steps as in 0.1.170.
 
 ### A-384 [identity] ✅ FIXED IN 0.1.170 — medium (found 2026-11-28 in gate0269, read in the code and the logs) — a replica's push takes back a retired ILK's mark
 
@@ -1721,7 +1778,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** fixed in 0.1.170: a replica-pushed record keeps the primary's `deleted_at_ms` and
   `deleted_reason` for an ILK the primary holds (`with_primary_mark`), on both the delta and the
   snapshot paths; a seeded SY node's system ILK still takes its hive's mark (A-191's retirements).
-  gate0270: a retired io.wapp's ILK still marked after 45 s.
+  gate0270: a retired io.wapp's ILK still marked after 45 s. Since 0.1.171 (A-385) no node ILK
+  comes from a push at all, and `with_primary_mark` is gone; gate0271 checked the same.
 
 ### A-383 [identity] 🔵 low (found 2026-11-28 by 0.1.169's builder, read in the code) — two more paths to an ED's address
 

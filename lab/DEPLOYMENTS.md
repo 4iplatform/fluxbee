@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.170** | 2026-11-28 | `3197dddf` | motherbee + spokes (core): FINDINGS A-373 fixed forward (SY.deploy reads a node retired a moment ago as absent) and A-384 (SY.identity keeps the primary's mark on a replica's push) | ✅ live, gate0270 33 PASS | snapshot `pre-a384-0-1-170` · `apt install fluxbee=0.1.169` |
+| **0.1.171** | 2026-11-29 | `88378d97` | motherbee + spokes (core): FINDINGS A-385 and A-386 (SY.identity: a replica publishes its hive's SY nodes' system ILKs alone, the primary takes nothing else from it and removes nothing because of a frame; a registration never names the seed's source) | ✅ live, gate0271 51 PASS | snapshot `pre-a385-0-1-171` · `apt install fluxbee=0.1.170` |
+| **0.1.170** | 2026-11-28 | `3197dddf` | motherbee + spokes (core): FINDINGS A-373 fixed forward (SY.deploy reads a node retired a moment ago as absent) and A-384 (SY.identity keeps the primary's mark on a replica's push) | ✅ replaced by 0.1.171 | snapshot `pre-a384-0-1-170` (deleted 2026-11-29) · `apt install fluxbee=0.1.169` |
 | **0.1.169** | 2026-11-28 | `d663a0a1` | motherbee + spokes (core): FINDINGS A-373 and A-382 (SY.deploy: a removed deployment's nodes revived on their ILKs; a connection active only once its IO confirmed its ED), A-376, A-377, A-378 (SY.identity: an ED's email its alone at a Cloud signup, a registration and a restore; io.cloud passes `ADDRESS_TAKEN` to Cloud), SY.admin's help | ✅ replaced by 0.1.170 | snapshot `pre-a373-0-1-169` (deleted 2026-11-29) · `apt install fluxbee=0.1.168` |
 | **0.1.168** | 2026-11-28 | `1793ae71` | motherbee + spokes (core): the Digital Executive's stage 4, release 4D ([stage 4](../docs/digital-executive-v1-stage-4.md) §2, §5, §6): the package kind `connection` with its sheet; SY.deploy's birth of an ED with its email connection, the IO first (`CONNECTION_FAILED`, no ED born), the identifying email, `ADDRESS_TAKEN` at once, connections added later (`ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS`); plain-ed 2, email-imap 1, whatsapp 1; SY.admin's help and codes; Cloud's cd_deploy takes `connections` (the Rust SDK's list); io.imap's A-380 | ✅ replaced by 0.1.169 | snapshot `pre-ed4d-0-1-168` (deleted 2026-11-29) · `apt install fluxbee=0.1.167` |
 | **0.1.167** | 2026-11-28 | `b9828d0f` | motherbee + spokes (core), the IO nodes' workspace: the Digital Executive's stage 4, release 4C ([stage 4](../docs/digital-executive-v1-stage-4.md) §3, §8): the mail family crate (`nodes/io/mail`) and `io.imap`, a base runtime (IMAP to read and SMTP to send, its marks and its Sent copy on the mail server, the certificate pinned, `take_since`, nothing taken until its ED is confirmed); io-common's `process_inbound_with_context` (additive) | ✅ replaced by 0.1.168 | snapshot `pre-ed4c-0-1-167` (deleted 2026-11-28) · `apt install fluxbee=0.1.166` |
@@ -179,6 +180,57 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.171 — a replica publishes only what it writes (FINDINGS A-385, A-386)
+
+- **Date:** 2026-11-29 (ART) · **Previous version:** 0.1.170 · **Commit:** `88378d97`.
+- **Scope:** motherbee and the three spokes; SY.identity alone. One branch:
+  `coa/a385-identity-push`.
+- **Why:** the operator's call on A-385. A replica writes no node ILK (every write answers
+  `NOT_PRIMARY` there), so its push of them could only be as new as the primary's or older; an
+  older one deleted a node's ILK registered after it was taken, brought back a purged one, and
+  undid the primary's writes. A-384 was that mechanism for the mark.
+- **What changed (SY.identity):**
+  - **The replica** publishes, every 30 s once it holds the primary's baseline, only its hive's SY
+    nodes' system ILKs, exactly as its seed writes them (`is_seed_record`), in a new frame
+    (`IDENTITY_PUBLISH_SYSTEM_ILKS`) on the same publish stream. No upstream delta any more.
+  - **The primary** takes only those records, each that differs from its own; it refuses a frame
+    holding anything else whole, takes no id it holds as another ILK, and removes nothing because
+    of a frame. It writes what it takes to the database first, then applies and passes it on.
+  - **Mixed versions:** a 0.1.171 primary ends a 0.1.170 replica's stream at its old snapshot or
+    delta frame, applying nothing; a 0.1.170 primary (a rollback of the motherbee alone) ends the
+    new frame the same way, so no reconcile deletes a worker's node ILKs.
+  - **A-386:** `ILK_REGISTER` refuses `identification.source = "hive.system_nodes"`
+    (`INVALID_REQUEST`); the frame's shape check closes the push path.
+  - **Removed:** the reconcile (`reconcile_hive_ilks`), the replica's delta publish, and A-384's
+    `with_primary_mark` with the other per-field nets, which the rule makes dead.
+- **Review:** mine of the builder's diff and report. CI green on the branch's head. Recorded from
+  the builder's report, verified in the code: A-387 (a system ILK as a write target), A-388 (a
+  squatted system ILK id), A-389 (a publisher's unchecked hive name in a warning).
+- **Build:** on fb-build 21:42:19–21:52:21Z (10.0 min); published in 16 s.
+- **The deploy:** the primary's ILKs recorded first (gate0271's baseline: 54, worker1's 18); the
+  mark at 21:53:25Z; `ops deploy 0.1.171 --snapshot pre-a385-0-1-171 --drop pre-a384-0-1-170` in
+  274 s (apt install on the motherbee 151.8 s; worker1 on target 25.6 s after the update call);
+  health clean.
+- **Checked on 8.x (the gate, gate0271, 21:58–22:10Z; `scratchpad/gate-tools/r171_gate.py`,
+  git-ignored; 51 PASS; the conscious's answers):**
+  - **The update's window:** the new primary from 21:56:58Z, worker1's new SY.identity from
+    21:57:45Z; worker1's old replica sent one snapshot frame (21:57:25Z), ended at the reader,
+    nothing applied. After the deploy no ILK was gone and none had changed its mark; worker1's 18
+    records byte-identical to the baseline's.
+  - **Since:** both hives' SY system ILKs active as the release names them (SY.policy retired);
+    worker1's ILKs unchanged across two push cycles and across a restart of its SY.identity (full
+    sync in 1 s); the primary refused or ignored no frame and worker1's publish never failed.
+  - **A node's ILK:** one born on worker1 kept its ILK, unchanged, over two push cycles; retired,
+    it stayed marked `node_retired`; purged by the operator, it did not come back.
+  - **The ED's steps (0.1.170's, the regression):** a birth from Cloud's door with the lab's
+    mailbox (active in 15.6 s); WhatsApp added (15.3 s) and answered; the email connection removed
+    and added again at once on the same ILK (4.3 s), a client answered; the WhatsApp connection
+    removed, still marked after a push cycle, added again on the same ILK (8.6 s) and answered; a
+    Cloud signup with the ED's email refused; the ED removed; all cleaned, and a retired WhatsApp
+    IO's ILK an earlier gate left behind purged.
+- **Rollback:** snapshot `pre-a385-0-1-171`, or `apt install fluxbee=0.1.170` and its
+  `update_installation`.
 
 ## 0.1.170 — a connection added again, for real (FINDINGS A-373 fixed forward, A-384)
 
