@@ -71,6 +71,12 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   tenant they are refused (`INVALID_REQUEST`); SY.admin never forwards them from Cloud.
 - **A null is an absent field,** at every depth (SY.admin drops the top-level ones).
 - **A field an order does not take** is refused (`INVALID_REQUEST`), never dropped.
+- **Each node's `status`** (`cd_get`, `cd_list`, `cd_tree`'s parts) is what `get_node_status`
+  says of it: `lifecycle_state`, `health_state`, `runtime_version`, and its `extensions`,
+  `last_error` and `launched_by` when it says them. A node its hive holds no instance of, as the
+  runs read it ([below](#a-retry-converges-it-does-not-replay)), shows `{"lifecycle_state":
+  "NOT_FOUND"}`: SY.deploy's word, which no orchestrator answers. A read that failed, or did not
+  come within the answer's time, shows `lifecycle_state` null and its error.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `NUMBER_TAKEN`, `HIVE_UNAVAILABLE`
   (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`, `CATALOG_NOT_READY` (retryable);
@@ -440,6 +446,9 @@ founding deployment's `cd_get` shows the birth's whole progress, each step with 
   `CONNECTION_FAILED`, at `check_connection:mailbox`, and what the IO said: `failure.connection`
   `{state, detail?, fingerprint?, subject?, issuer?}`. No ED is born: the check comes before its
   person.
+- An IO its hive holds no instance of (absent, as a try reads it,
+  [below](#a-retry-converges-it-does-not-replay)) is no connection that failed: the step is tried
+  again at once (`NODE_ABSENT`), the next try launching the IO, and nothing is retired.
 - It stands while the ED's person is not in the identity SHM: once the person is there, a retry
   or a restart never checks again, and an IO launched again goes on to its relation.
 - An IO whose package says it reports no connection (`reports_connection: false`, io.wapp) is not
@@ -461,6 +470,8 @@ io.imap takes nothing.
 - Past the 30 s the step is tried again, as any step is (`PERSON_NOT_CONFIRMED`, with what the
   status last said); after the last try the run fails with it, at `check_person:<role>`, its IO
   running and working for the ED, and the same order resumes it.
+- An IO read absent is not waited for: the step is tried again at once (`NODE_ABSENT`), and the
+  next try launches it.
 
 A failed birth with its connection (`failure.error_code` `CONNECTION_FAILED`):
 
@@ -600,18 +611,28 @@ the compile sees kept, is not sent again).
 
 Every try first reads what runs (`observe`): the person's ILK and its document's hash, each node's
 ILK with its `works_for`, `work_role` and definition's hashes, in the identity SHM; the assets on
-disk; each node through `get_node_status` (`NODE_NOT_FOUND`: absent; `STOPPED`: started with
+disk; each node through `get_node_status` (absent, below, and launched; `STOPPED`: started with
 `start_node`, never launched again; a WF's ILK from its status; an IO's `person_ilk`); each key's
 assignment through `vault_list`. It builds the steps from that and sends only what is missing; a
 `run_node` answered `NODE_ALREADY_EXISTS` and a `restore_ilk` answered `ILK_NOT_DELETED` are done,
 and a WF that runs is not compiled again. So a restart of SY.deploy in the middle, a step with no
 answer, and a `cd_deploy` that resumes a failed one, all converge on one ED and one ILK per node.
 
+A node is **absent** when its hive holds no instance of it (FINDINGS A-373): its status is refused
+`NODE_NOT_FOUND`, or answered `ok` with neither its config nor its state on disk
+(`config.exists` and `state.exists` false) and its unit not running (any `lifecycle_state` but
+`RUNNING` and `STARTING`). The orchestrator answers `NODE_NOT_FOUND` only once nothing of a managed
+node is left, its router's view included, and a router rewrites its own hive's link state at its
+hello, every 10 s: a node retired or purged a moment ago reads `ok`, `UNKNOWN`, with neither file,
+until then (and so does any managed node while systemctl gives no answer for its unit). Its
+`run_node` makes its instance, so a capability or a connection added again right after its removal
+is restored and launched (0.1.169 read that answer as a node there, and launched nothing).
+
 A step with no answer, or one its answer says may pass again (`payload.retryable`, or `BUSY`,
 `NOT_TAKEN`, `TIMEOUT`, `UNREACHABLE`, `DB_NOT_READY`, `DOCUMENT_WRITE_FAILED`,
 `IDENTITY_UNAVAILABLE`, `RUNTIME_NOT_PRESENT`, `RUNTIME_MANIFEST_BUSY`, `NODE_STATUS_GET_FAILED`,
-`WF_NODE_NOT_DEPLOYED` ..., and the person's check's `PERSON_NOT_CONFIRMED`), is tried again after
-3, 10 and 30 s, each try reading the state first.
+`WF_NODE_NOT_DEPLOYED` ..., the person's check's `PERSON_NOT_CONFIRMED`, and a check's
+`NODE_ABSENT`), is tried again after 3, 10 and 30 s, each try reading the state first.
 A step that fails for good (a WF definition SY.wf-rules refuses, `COMPILE_ERROR`, among them), or
 still fails after the last try, leaves the deployment `failed` with
 `failure: {operation, step, error_code, error_detail, at_ms}`. Nothing is undone by itself.
