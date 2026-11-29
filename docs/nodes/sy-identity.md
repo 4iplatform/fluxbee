@@ -80,8 +80,8 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
    warning, when the list is empty or lacks SY.identity. The list depends on the hive's role
    alone (motherbee or worker, from `hive.yaml`) and on the release's table, compiled into the
    binary: no configuration changes it. The primary writes the records it changed to its database;
-   a replica pushes them with its own ILKs (below), and the primary takes a replica's mark of its
-   own hive's system ILKs only: a node's mark is the primary's (FINDINGS A-384).
+   a replica publishes its hive's system ILKs to the primary every 30 s, the only ILKs it sends
+   it (below).
 7. Opens or creates the SHM region and rebuilds it from the store (next section). Limits in
    `hive.yaml` lowered below what the store holds stop the start here. If the region cannot be
    opened, it logs `identity shm unavailable` and goes on.
@@ -100,7 +100,7 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
   channel type (`resolve_channel_scope`). A Digital Executive's addresses live there too, of any
   type: its identifying email, and what the IOs that work for it add (below). A key names one ILK
   and nothing takes it over:
-  `ILK_UPDATE`, `ILK_ADD_CHANNEL` and a replica's push answer `ICH_CONFLICT` for a key another
+  `ILK_UPDATE` and `ILK_ADD_CHANNEL` answer `ICH_CONFLICT` for a key another
   ILK holds and `ILK_DELETED` for one a marked ILK keeps reserved (`check_channel_free`); the
   temporary an `ILK_ADD_CHANNEL` merges may hold it, and provisioning answers its holder.
 - **Ids** (`ilk:`, `tnt:`, `ich:`) have one spelling: the uuid lowercase and hyphenated, nothing
@@ -210,39 +210,59 @@ Identity is created in two steps:
   store and seeds its hive's system ILKs on top, so what the primary purged while the replica was
   cut off is gone after it. After each delta it seeds them again (`apply_primary_delta`): a mark
   the primary puts on a node this release runs here (a hive's retirement that crossed a join
-  again under its name) comes off at once and goes back with its next push. A delta's
+  again under its name) comes off at once and goes to the primary with its next frame. A delta's
   `IlkDelete` never removes a well-known system ILK, but one this replica holds retired: that is
   the operator's purge.
-- **Replica to primary:** with `IDENTITY_DELTA_PUBLISH` a replica sends its own hive's ILKs
-  (`node_name` ending in `@<its hive>`), as a full snapshot every 30 s
-  (`IDENTITY_PUBLISH_RECONCILE_SECS`, `push_local_deltas_upstream`), and only once it holds a
-  baseline from the primary. The primary accepts a publish only for the authenticated hive and
-  only ILKs that hive owns (`delta_authorized_for_hive`), with every id in its canonical spelling
-  and no channel another ILK holds (`replica_push_acceptable`), stores them and passes them on. It
-  never takes a replica's `IlkDelete` of a well-known system ILK, nor a marked system ILK it does
-  not hold: that is a purge the replica missed, which its next full snapshot drops (FINDINGS
-  A-191).
-- **A record the primary takes keeps what only the primary changes** (`with_primary_owned_fields`):
-  whom the ILK works for, a person's document, and its mark (`deleted_at_ms`, `deleted_reason`,
-  `with_primary_mark`, FINDINGS A-384). A replica pushes what it last heard, which can be older
-  than the primary's: its copy of a node the orchestrator retired since (`node_retired`) leaves the
-  ILK marked, out of the lookups and the SHM, and a copy marked where the primary's is active, as
-  one from before a restore, marks nothing. Only `ILK_DELETE`, `ILK_RESTORE` and `ILK_PURGE` change
-  a node's mark on the primary. An ILK the primary does not hold yet comes in as pushed. An SY
-  node's system ILK, as its hive's seed gives it (`is_seeded_system_ilk`: its id is its node name's
-  deterministic one), takes the push's mark: the seed retires it and takes the mark off (above).
-- **A removed hive publishes nothing** (FINDINGS A-191, `ingest_replica_frame`): the primary drops
-  whole, before the authority checks, each frame of a hive the motherbee's registry no longer lists
+- **Replica to primary: its hive's system ILKs alone** (FINDINGS A-385, since 0.1.171). A
+  replica writes no other ILK: every write answers `NOT_PRIMARY` there, so the rest of its store
+  is the primary's, and its echo of it could only be as new or older. It opens a publish stream
+  with `IDENTITY_DELTA_PUBLISH {hive_id}` (answered `IDENTITY_DELTA_PUBLISH_OK`) and sends one
+  `IDENTITY_PUBLISH_SYSTEM_ILKS {seq, ilks}` frame every 30 s (`IDENTITY_PUBLISH_SYSTEM_ILKS_SECS`),
+  each acknowledged with `IDENTITY_DELTA_ACK` (2 s, 3 tries), and only once it holds a baseline
+  from the primary. The frame holds its hive's SY nodes' system ILKs, active and retired, exactly
+  as its seed writes them (`seeded_system_ilks`, `is_seed_record`); one of them in another shape
+  (a channel another node gave it on the primary) stays out, as the primary holds it. The publish
+  task keeps the latest set only, so a stream that was down sends the newest set, never a backlog.
+  The replica's alias GC stays local: the primary runs its own on the same expiry.
+- **What the primary takes** (`replica_system_ilks_to_take`), on a stream of the authenticated
+  hive only. It refuses a frame whole, with the warning `refused a replica's system-ILK frame
+  whole`, when any record in it is not one of that hive's SY nodes' system ILKs exactly as the
+  seed writes it: type `system`, `complete`, the root tenant, the seed's identification
+  (`node_name` `<SY node>@<hive>`, `system_node`, `service`, `hive_id`, `source:
+  hive.system_nodes`), its id the node name's deterministic one, no definition, channel,
+  `virtual` flag, relation or document, and no mark or a retirement (`retired: node`, `retired:
+  hive`). So no node's ILK comes from a replica, nor one under the seed's source (FINDINGS A-386).
+  Of a frame it keeps, it takes each record that differs from the one it holds, but one whose id
+  it holds as anything other than that hive's system ILK, and a retired one it does not hold: a
+  purge the replica missed, which its next full snapshot drops (FINDINGS A-191). It removes
+  nothing because of a frame. It writes what it takes to its database first (a failure takes
+  none, and the next frame offers them again), then rebuilds the SHM and passes them on to every
+  replica as `IlkUpsert` deltas. So a worker's first frame brings its system ILKs, a release that
+  runs a node there no more retires that node's ILK, and a release that runs it again, or the hive
+  joined again under its name, takes the mark off.
+- **Until 0.1.171** a replica pushed every ILK of its hive (`node_name` ending in `@<its hive>`)
+  every 30 s, and its local deltas, and the primary reconciled the hive to the snapshot: it took
+  each record and removed the hive's ILKs the snapshot lacked. A stale snapshot removed a node's
+  ILK registered after it was taken, brought back one the primary had purged, and undid the
+  primary's writes (FINDINGS A-385; A-384 was its mark). The stream keeps its name and the frame
+  has a new one, so mixed versions apply nothing: a primary of 0.1.171 ends the stream at a
+  0.1.170 replica's frames (`IDENTITY_PUBLISH_SNAPSHOT`, `IDENTITY_DELTA`) before its main loop
+  sees them (`identity publish reader ended`, `unsupported publish frame operation`), and a
+  primary of 0.1.170 (a motherbee rolled back alone) ends it at a 0.1.171 replica's frame the
+  same way, so it removes none of that worker's node ILKs. Either way the replica dials again a
+  second later and is refused at its next frame, once every 30 s, until both run the same release.
+- **A removed hive publishes nothing** (FINDINGS A-191, `replica_system_ilks_to_take`): the primary
+  drops whole, before anything else, each frame of a hive the motherbee's registry no longer lists
   (`HiveRegistry::lists`, `/var/lib/fluxbee/hives/<hive>`, the authority on which hives exist), with
   the warning `dropped an identity publish of a hive the registry no longer lists (removed)`. A
   removed hive's SY.identity can outlive its removal: for the moment before the hive's cleanup
   stops it, or, when the cleanup did not reach it, until its sessions end, at once when the
   removal deleted its key and within a recheck when it could not (FINDINGS A-277, under Failure
   behavior); with `identity.sync.auth` off, for good. Until then the primary's deltas still reach
-  it, and it seeds its ILKs again after each one, so its next push would take the removal's
-  retire marks off them, and an empty snapshot would remove its nodes' ILKs. The registry drops
-  the hive before the removal answers, so before SY.admin retires its ILKs, and lists a hive
-  joined again from the moment its join is accepted, before its SY.identity starts.
+  it, and it seeds its ILKs again after each one, so its next frame would take the removal's
+  retire marks off them. The registry drops the hive before the removal answers, so before
+  SY.admin retires its ILKs, and lists a hive joined again from the moment its join is accepted,
+  before its SY.identity starts.
 - Limits: 64 concurrent sync connections, 256 delta subscribers, 1024 queued frames per
   subscriber (a slow one is dropped and resyncs).
 
@@ -291,6 +311,11 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 - **Only a person's registration carries an email:** a non-`human` `ILK_REGISTER` with `email`
   or `claimed_email` answers `INVALID_IDENTIFICATION`, so a node can neither hold an address nor
   learn which are taken.
+- **Nothing but the seed names the seed's source** (FINDINGS A-386, since 0.1.171): an
+  `ILK_REGISTER` whose `identification.source` is `hive.system_nodes`, padded or not, answers
+  `INVALID_REQUEST`, naming the field and not the value, before anything changes, a merge's
+  included. A record under that source reads as a seeded system ILK (`is_well_known_system_ilk`),
+  which a delete, a restore, a purge and its tenant's purge refuse.
 - A replica answers every primary-only message with `NOT_PRIMARY`; it does not forward it
   (`action_requires_primary`). A primary without a database answers `DB_NOT_READY`.
 - Because `SY.admin@` counts only from the same hive, a worker's replica refuses SY.admin's
@@ -366,8 +391,8 @@ sends no delta.
   (`PERSON_NOT_FOUND`, `INVALID_ILK_TYPE`, `TENANT_MISMATCH`); a person without a role, any other
   role without a person or an unknown role is `INVALID_REQUEST`.
   `change_reason` goes to the log (`identity set whom an ILK works for`). Answers `{ilk_id,
-  works_for, work_role}`. A replica's push never changes the relation: the primary's stands
-  (`with_primary_work_relation`).
+  works_for, work_role}`. No replica changes it: a replica publishes its hive's system ILKs alone
+  (FINDINGS A-385).
 - **`ILK_SET_DOCUMENT {ilk_id, document}`** (`prepare_person_document`,
   `commit_person_document`): a person's document, layer 2 now. The ILK is an active `human`, real
   or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
@@ -390,8 +415,7 @@ sends no delta.
   - The same document again (the same hash, whatever its keys' order) is no new version; it
     writes its file again only when the file is missing. Answers `{ilk_id, document_hash, file}`.
   - `ILK_GET` returns the document and its hash with the record; an `ILK_LIST` row carries only
-    `document_hash`, and only for a person who has one. A replica's push never changes a document
-    (`with_primary_document`).
+    `document_hash`, and only for a person who has one. No replica changes a document.
 
 **An ED's channels come from the IOs that work for it**
 ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.2). `ILK_ADD_CHANNEL` to a
@@ -418,8 +442,8 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   answers `INVALID_REQUEST` (`authorize_delete_reason`, `delete_ilk`). It is a mark like any other.
   Its rows stay, so its channel keys, node name and email stay reserved (`ILK_DELETED` for anyone
   who tries to take them). A second delete answers `already_deleted: true`. System ILKs are
-  refused (`SYSTEM_ILK_PROTECTED`). A replica's push never takes the mark off, nor marks an ILK
-  the primary holds active (`with_primary_mark`, FINDINGS A-384).
+  refused (`SYSTEM_ILK_PROTECTED`). No replica changes a node's mark: it publishes its hive's
+  system ILKs alone (FINDINGS A-384, A-385).
 - `ILK_RESTORE` un-marks it (`ILK_NOT_DELETED` if it was not marked). A person comes back even
   while its tenant is marked; any other ILK waits for its tenant (`TENANT_DELETED`). System ILKs
   are refused (`SYSTEM_ILK_PROTECTED`). An ED's email and channels are checked first, as at its
@@ -482,7 +506,7 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
 - It reads, never writes, the motherbee's hive registry, `/var/lib/fluxbee/hives/<hive>/`, which
   SY.orchestrator keeps: the primary admits a hive on :9100 only while it is listed there
   (`SyncAdmission`, FINDINGS A-277), and takes a replica's publish only while its hive is listed
-  (`ingest_replica_frame`, FINDINGS A-191).
+  (`replica_system_ilks_to_take`, FINDINGS A-191).
 
 ## Failure behavior
 
@@ -493,7 +517,7 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
 - **Postgres down later:** a write fails with `DB_WRITE_FAILED` (or a `DUPLICATE_*` code for a
   constraint) and the in-memory store is rolled back; reads keep working.
 - **Replica cut off:** the sync tasks retry every second; a replica without a baseline does not
-  publish its ILKs (publishing an empty view would delete them on the primary).
+  publish its system ILKs: its store is its own seed alone until it holds the primary's.
 - **HMAC failure:** the primary logs `identity sync request failed`; the replica logs the failure
   and reconnects.
 - **A removed hive still connected:** for a moment after a removal it is the hive's SY.identity
@@ -507,8 +531,8 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   it publishes and applies none. From then on, for as long as it runs, each of its reconnects is
   refused: `identity sync request failed` with `auth: hive '<hive>' is not in the hive registry
   (removed or never joined)`, whether or not the removal deleted its key. That is about one a
-  second from the cut (its subscription's), and two once its next reconcile push, within 30 s
-  (`IDENTITY_PUBLISH_RECONCILE_SECS`), finds its publish stream closed: its publish loop reads
+  second from the cut (its subscription's), and two once its next frame, within 30 s
+  (`IDENTITY_PUBLISH_SYSTEM_ILKS_SECS`), finds its publish stream closed: its publish loop reads
   nothing between frames. A request that arrives after the removal on a connection authenticated
   before it is refused too: `auth: hive '<hive>' is no longer in the hive registry (removed after
   its handshake): its <full sync|delta subscription|publish> is refused`. The restart stays

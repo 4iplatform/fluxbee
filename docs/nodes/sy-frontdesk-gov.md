@@ -261,10 +261,10 @@ if ilk_tenant == fluxbee_sdk::DEFAULT_ROOT_TENANT_ID {
     without active DB backend` or `continuing with in-memory bootstrap` in its journal; SY.vault not
     answering within the 60 s SY.identity waits for it at its start does it, until SY.vault's
     secret broadcast restarts SY.identity): it writes the region from its bootstrap store, the root
-    tenant and the system ILKs (and the ILKs its replicas push), with no person in it. With no
-    database at all it answers a provision and a registration `DB_NOT_READY`, so what meets this is
-    a case provisioned before that start: an io.api handoff for a subject io.api keeps in its cache,
-    or a conversation's turn, which closes its case as `completed_error`.
+    tenant and the system ILKs (its own, and those its replicas publish), with no person in it.
+    With no database at all it answers a provision and a registration `DB_NOT_READY`, so what
+    meets this is a case provisioned before that start: an io.api handoff for a subject io.api
+    keeps in its cache, or a conversation's turn, which closes its case as `completed_error`.
 - The frontdesk never creates a tenant and takes none from the person, the LLM or its config
   (doc comment of `resolve_case_tenant`).
 

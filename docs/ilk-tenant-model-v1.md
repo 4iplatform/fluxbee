@@ -114,7 +114,9 @@ minor findings, all folded in below). PROD had nothing to migrate that day: no p
   own tenant, and never be a `cloud` channel or in the installation-wide scope. A channel the
   primary already holds passes as it is (the replica echoes what it was told). Both the snapshot and
   the delta path check this. A refused push leaves the primary's record as it is: it is never taken
-  for a removal. That invariant holds until stage 2.
+  for a removal. That invariant holds until stage 2. (Since 0.1.171 a replica pushes no node ILK,
+  only its hive's SY nodes' system ILKs, with no channel, and the primary removes nothing because
+  of a push: FINDINGS A-385, [SY.identity](nodes/sy-identity.md).)
 - **No SHM layout change:** the channel entries already carry their own tenant field. No reader
   joins a channel entry to its ILK entry by tenant.
 

@@ -450,7 +450,8 @@ actions (`prepare_local_delivery`, `src_via_hub`).
 SY.identity on the motherbee is the primary, backed by PostgreSQL, and listens on `0.0.0.0:9100`
 (`identity.sync.port`, `DEFAULT_IDENTITY_SYNC_PORT` in `src/bin/sy_identity.rs`). A worker's
 SY.identity is a replica: it dials `identity.sync.upstream`, takes a full sync at boot, then
-subscribes to deltas and pushes its own (`main` in `src/bin/sy_identity.rs`). Ingress and egress
+subscribes to deltas and publishes its hive's SY nodes' system ILKs, the only ILKs a replica writes
+(`main` in `src/bin/sy_identity.rs`, FINDINGS A-385). Ingress and egress
 hives run no SY.identity.
 
 The channel is authenticated per hive (`src/mesh_hmac.rs`). The motherbee generates a 256-bit key for
