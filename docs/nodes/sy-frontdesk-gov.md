@@ -190,7 +190,9 @@ SY.admin (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). IO.cloud:
 
 1. validates the request; the root tenant is refused (`TENANT_ROOT_NOT_REGISTRABLE`);
 2. provisions a temporary human ILK in the tenant Cloud named (`provision_ilk_in_scope`); an
-   account that is already complete is answered at once (`existing_account_reply`);
+   account that is already complete is answered at once (`existing_account_reply`), and a
+   Digital Executive's email is refused there by SY.identity (`ADDRESS_TAKEN`, passed to Cloud
+   by `provision_error_reply`), so the frontdesk never sees it;
 3. sends the handoff as a `user` message to `SY.frontdesk.gov@motherbee`
    (`DEFAULT_FRONTDESK_TARGET`) with the temporary ILK as `src_ilk`, asks for a structured reply,
    and waits 20 s (`FRONTDESK_UNAVAILABLE`, `FRONTDESK_REJECTED`, `INVALID_FRONTDESK_RESPONSE` on
@@ -307,7 +309,7 @@ The email goes in exactly one of the two keys (`person_identification`, with the
 
 | Path | Key |
 | --- | --- |
-| A handoff's own `subject.email` (io.api, IO.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity merges it into a person of the tenant who already has it. |
+| A handoff's own `subject.email` (io.api, IO.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity merges it into a person of the tenant who already has it, and refuses a Digital Executive's, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
 | An email typed in the conversation, or one a handoff takes from the thread state, when it is not the vouched one | `claimed_email`: stored and shown, never indexed, looked up or merged. |
 
 On the identity side `ILK_REGISTER` is accepted only from names starting with

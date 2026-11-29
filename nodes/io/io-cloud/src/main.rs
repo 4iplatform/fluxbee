@@ -2290,7 +2290,8 @@ fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
 }
 
 /// A provision SY.identity refused keeps its code (an ambiguous email, a reserved channel, a
-/// deleted person); anything else is the identity service being unreachable.
+/// deleted person, a Digital Executive's email: FINDINGS A-378); anything else is the identity
+/// service being unreachable.
 fn provision_error_reply(err: &io_common::identity::IdentityError) -> Value {
     const PASSED_THROUGH: &[&str] = &[
         "ACCOUNT_AMBIGUOUS",
@@ -2298,6 +2299,7 @@ fn provision_error_reply(err: &io_common::identity::IdentityError) -> Value {
         "TENANT_DELETED",
         "CLOUD_CHANNEL_RESERVED",
         "INVALID_SCOPE",
+        "ADDRESS_TAKEN",
     ];
     let refused = match err {
         io_common::identity::IdentityError::Other(message) => message
@@ -4514,10 +4516,11 @@ mod tests {
     #[test]
     fn a_refused_account_keeps_its_code() {
         use io_common::identity::IdentityError;
-        let reply = provision_error_reply(&IdentityError::Other(
-            "provision rejected: ACCOUNT_AMBIGUOUS".to_string(),
-        ));
-        assert_eq!(reply["error_code"], "ACCOUNT_AMBIGUOUS");
+        for code in ["ACCOUNT_AMBIGUOUS", "ADDRESS_TAKEN"] {
+            let reply =
+                provision_error_reply(&IdentityError::Other(format!("provision rejected: {code}")));
+            assert_eq!(reply["error_code"], code);
+        }
         let reply = provision_error_reply(&IdentityError::Other(
             "provision rejected: SOMETHING_ELSE".to_string(),
         ));
@@ -4644,12 +4647,9 @@ mod tests {
         .await
     }
 
-    /// The same, with the handoff answered by the message `answer` makes of it: the frontdesk's,
-    /// or the router's in its place.
-    async fn register_human_answered_with(answer: impl FnOnce(&Message) -> Message) -> Value {
-        let (state, mut router) = io_cloud_on_a_test_router();
-        let sender = state.dispatcher.sender_snapshot();
-        let request = Message {
+    /// Cloud's `register_human` of one person, as the edge hands it to io.cloud.
+    fn register_human_request() -> Message {
+        Message {
             routing: Routing {
                 src: "uuid-of-the-edge".to_string(),
                 src_l2_name: Some("SY.edge@ingress1".to_string()),
@@ -4669,7 +4669,15 @@ mod tests {
                     "subject": {"display_name": "Juan Perez", "email": "juan@acme.com"}
                 }
             }),
-        };
+        }
+    }
+
+    /// The same, with the handoff answered by the message `answer` makes of it: the frontdesk's,
+    /// or the router's in its place.
+    async fn register_human_answered_with(answer: impl FnOnce(&Message) -> Message) -> Value {
+        let (state, mut router) = io_cloud_on_a_test_router();
+        let sender = state.dispatcher.sender_snapshot();
+        let request = register_human_request();
         let peers = async {
             let provision = router
                 .next_outgoing_within(Duration::from_secs(5))
@@ -4718,6 +4726,47 @@ mod tests {
         };
         let (answer, ()) = tokio::join!(handle_register_human(&sender, &state, &request), peers);
         answer
+    }
+
+    /// FINDINGS A-378, through the handler: SY.identity refuses the signup of a Digital
+    /// Executive's email with ADDRESS_TAKEN, and Cloud gets that code, where it got
+    /// IDENTITY_UNAVAILABLE, a code it sends the request again on. Nobody is handed to the
+    /// frontdesk.
+    #[tokio::test]
+    async fn an_eds_email_reaches_cloud_as_address_taken() {
+        let (state, mut router) = io_cloud_on_a_test_router();
+        let sender = state.dispatcher.sender_snapshot();
+        let request = register_human_request();
+        let identity = async {
+            let provision = router
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("io.cloud provisions the person first");
+            assert_eq!(
+                provision.meta.msg.as_deref(),
+                Some(fluxbee_sdk::MSG_ILK_PROVISION)
+            );
+            router
+                .inject(answer_to(
+                    &provision,
+                    SYSTEM_KIND,
+                    Some(fluxbee_sdk::MSG_ILK_PROVISION_RESPONSE),
+                    json!({"status": "error", "error_code": "ADDRESS_TAKEN",
+                           "message": "another ILK holds the address in the installation's scope: an ED's address"}),
+                ))
+                .await
+                .expect("SY.identity refuses");
+        };
+        let (answer, ()) = tokio::join!(handle_register_human(&sender, &state, &request), identity);
+        assert_eq!(answer["status"], "error");
+        assert_eq!(answer["error_code"], "ADDRESS_TAKEN");
+        assert!(
+            router
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "no handoff to the frontdesk"
+        );
     }
 
     /// FINDINGS A-293, through the handler: an error the frontdesk sends in place of its verdict

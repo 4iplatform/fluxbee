@@ -431,6 +431,10 @@ anyone. Send only emails Cloud has verified.
   - `INVALID_SCOPE`: the hive refused the account's scope, a fault on its side: give the operator
     the `request_id`.
   - `CLOUD_CHANNEL_RESERVED`: the email is the address of a node's own channel, not a person's.
+  - `ADDRESS_TAKEN`: the email is a Digital Executive's (§5.9), the mailbox its conscious reads,
+    where a proof code would reach it. Nothing is created and nothing is handed to the frontdesk.
+    It is final: the person signs up with another email. A removed Digital Executive's email
+    answers `ILK_DELETED` until the operator purges it.
   - `ACCOUNT_IN_ROOT_TENANT`: the account is charged to the root tenant (registered before 0.1.54);
     the operator reassigns it.
   - `TENANT_ROOT_NOT_REGISTRABLE`, `INVALID_REQUEST` (the handoff shape), `ILK_DELETED` (that
