@@ -593,7 +593,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-370 🔵 Purging a person leaves its document's files in `blob/people/` (low; identity; found 2026-11-27 building 0.1.159).
 - A-371 🔵 `ILK_SET_TENANT` does not check the relations that name the moved person: a node of the old tenant keeps working for someone of another tenant (low; identity; found 2026-11-27 building 0.1.159).
 - A-372 ✅ (io.wapp; io.slack waits for its revamp) io.wapp (and io.slack) provision a writer at their own hive's SY.identity, a replica on a worker, which answers NOT_PRIMARY: an IO on a worker gives a stranger no temporary ILK and forwards with a null src_ilk; io.api asks the primary (Digital Executive; found 2026-11-28 in gate0260; io.wapp fixed in 0.1.161).
-- A-373 🟡 PARTIAL (0.1.169) A capability or a connection removed from an ED cannot be added to it again; 0.1.169's revive (`restore_ilk`, then `run_node` on the same ILK) failed live in gate0269: for about 10 s after a retire, while the hive's router still lists the node, the orchestrator answers its status as a success, `UNKNOWN`, with no config or state on disk, which SY.deploy read as present, so it neither restored nor launched; and A-384 brings a retired ILK back (low; SY.deploy; found 2026-11-28 building 0.1.164; fix forward in 0.1.170).
+- A-373 ✅ A capability or a connection removed from an ED could not be added to it again; it revives its retired ILKs (`restore_ilk`, then `run_node` on the same ILK; a door through `wf_rules_compile_apply`), and a node retired a moment ago reads absent (low; SY.deploy; found 2026-11-28 building 0.1.164; partial in 0.1.169, fixed in 0.1.170).
 - A-374 🔵 A capability's WF definition is first compiled at its deployment's `wf_rules_compile_apply` step: a definition SY.wf-rules refuses leaves the deployment `failed`; the publish or Archi's release should check it first (`wf_rules_check`) (low; SY.deploy, Archi; found 2026-11-28 building 0.1.164).
 - A-375 🔵 Publishing a version older than the three SY.deploy keeps answers `kept: new` and the copy is pruned at once (low; SY.deploy; found 2026-11-28 building 0.1.164).
 - A-376 ✅ A registration in another tenant could set an ED's email as a person's vouched email; `ILK_REGISTER` answers `ADDRESS_TAKEN` in every tenant now (low; identity; found 2026-11-28 building 0.1.166; fixed in 0.1.169).
@@ -604,7 +604,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-381 🔵 A received mail whose message the router refuses is marked done without reaching the conscious: the inbound processor records its dedup key before the send, so io.imap's retry is dropped as a duplicate (low; IO/io-common, io.imap; found 2026-11-28 building A-380's fix).
 - A-382 ✅ A connection added to an ED was active before its IO confirmed its person; `check_person` waits for the confirmation before `record_active` now (low; SY.deploy, IO; found 2026-11-28 in gate0268; fixed in 0.1.169).
 - A-383 🔵 Two paths can still bind an ED's address to someone else: `ILK_ADD_CHANNEL` to a person checks only the exact key in its tenant (an IO could add an `email` channel with an ED's address, the relay a `cloud` one), and restoring a person checks its email within its tenant only (low; identity; found 2026-11-28 building 0.1.169).
-- A-384 🔵 A replica's push of its own node ILKs takes back the primary's mark: a node ILK the orchestrator retired (`node_retired`) comes back active on the primary when its hive's replica pushes its older copy (`with_primary_owned_fields` keeps the relation and the document, not the mark) (medium; identity; found 2026-11-28 in gate0269).
+- A-384 ✅ A replica's push of its own node ILKs took back the primary's mark; the primary keeps its mark now (a seeded SY node's system ILK still takes its hive's, A-191) (medium; identity; found 2026-11-28 in gate0269; fixed in 0.1.170).
 - A-385 🔵 A replica's stale push of its node ILKs can do more than A-384's mark: a snapshot taken before the replica heard a node's `ILK_REGISTER` deletes that fresh ILK on the primary (`reconcile_hive_ilks`), a stale one brings back a purged node ILK, and it reverts the primary's other writes (definition, channels, a channel's enabled flag); the window is milliseconds every 30 s, wider with a backlog. A direction for the operator: the primary takes no node ILK from a push, only the seed's system ILKs (medium; identity; found 2026-11-29 building A-384's fix).
 - A-386 🔵 A forged push can set `identification.source = "hive.system_nodes"` on its node's ILK, which then reads as a well-known system ILK (delete and restore answer `SYSTEM_ILK_PROTECTED`, never reconcile-removed) (low; identity; found 2026-11-29 building A-384's fix).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
@@ -1706,7 +1706,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; a direction for the operator: the primary takes no node ILK from a push,
   only the seed's system ILKs.
 
-### A-384 [identity] 🔵 medium (found 2026-11-28 in gate0269, read in the code and the logs) — a replica's push takes back a retired ILK's mark
+### A-384 [identity] ✅ FIXED IN 0.1.170 — medium (found 2026-11-28 in gate0269, read in the code and the logs) — a replica's push takes back a retired ILK's mark
 
 - **What:** a replica pushes its own hive's node ILKs to the primary, which keeps only the fields it
   alone owns (`with_primary_owned_fields`: whom it works for and its role, a person's document).
@@ -1718,8 +1718,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the name.
 - **Effect:** a retired node's ILK comes back active; a removal no longer keeps its node retired,
   and A-373's revive is refused.
-- **Status:** recorded; the mark is the primary's alone, so a replica-pushed record should keep the
-  primary's mark (fix forward in 0.1.170).
+- **Status:** fixed in 0.1.170: a replica-pushed record keeps the primary's `deleted_at_ms` and
+  `deleted_reason` for an ILK the primary holds (`with_primary_mark`), on both the delta and the
+  snapshot paths; a seeded SY node's system ILK still takes its hive's mark (A-191's retirements).
+  gate0270: a retired io.wapp's ILK still marked after 45 s.
 
 ### A-383 [identity] 🔵 low (found 2026-11-28 by 0.1.169's builder, read in the code) — two more paths to an ED's address
 
@@ -1818,7 +1820,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Status:** recorded; Archi's release, or SY.deploy's publish, should check each WF definition
   with `wf_rules_check` first.
 
-### A-373 [SY.deploy] 🟡 PARTIAL IN 0.1.169 — low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
+### A-373 [SY.deploy] ✅ FIXED IN 0.1.170 — low (found 2026-11-28 by 0.1.164's builder, read in the code) — a capability cannot be added again to an ED it was removed from
 
 - **What:** removing a capability retires its nodes: their ILKs are marked and keep holding the
   nodes' names, and SY.deploy's removed record keeps them too. Adding the same capability to the
@@ -1831,7 +1833,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   or state on disk, and only then the `NODE_NOT_FOUND` error. SY.deploy's observation read that
   success as a node present, so it planned neither the restore nor the launch (the
   `"lifecycle_state": "NOT_FOUND"` in its records is its own word for `NODE_NOT_FOUND`, read after
-  the failure). And A-384 brought a retired ILK back. Fix forward in 0.1.170.
+  the failure). And A-384 brought a retired ILK back. Fix forward in 0.1.170. Fixed in 0.1.170: a node is absent when
+  its status is refused `NODE_NOT_FOUND`, or answered with neither config nor state on disk and
+  not running; a connection's checks retry at once on an absent IO (`NODE_ABSENT`). gate0270: the
+  email connection added again at once revived on its ILK in 6.9 s; WhatsApp too.
 
 ### A-372 [IO/io.wapp, io.slack] 🔴 ✅ io.wapp fixed in 0.1.161 (found 2026-11-28 in gate0260, 0.1.160; seen in worker1's journal and SY.storage) — an IO on a worker provisions at its identity replica
 

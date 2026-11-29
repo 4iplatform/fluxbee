@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.169** | 2026-11-28 | `d663a0a1` | motherbee + spokes (core): FINDINGS A-373 and A-382 (SY.deploy: a removed deployment's nodes revived on their ILKs; a connection active only once its IO confirmed its ED), A-376, A-377, A-378 (SY.identity: an ED's email its alone at a Cloud signup, a registration and a restore; io.cloud passes `ADDRESS_TAKEN` to Cloud), SY.admin's help | ✅ live, gate0269 23 PASS, 7 FAIL (A-373's revive failed live: fix forward in 0.1.170, with A-384) | snapshot `pre-a373-0-1-169` · `apt install fluxbee=0.1.168` |
+| **0.1.170** | 2026-11-28 | `3197dddf` | motherbee + spokes (core): FINDINGS A-373 fixed forward (SY.deploy reads a node retired a moment ago as absent) and A-384 (SY.identity keeps the primary's mark on a replica's push) | ✅ live, gate0270 33 PASS | snapshot `pre-a384-0-1-170` · `apt install fluxbee=0.1.169` |
+| **0.1.169** | 2026-11-28 | `d663a0a1` | motherbee + spokes (core): FINDINGS A-373 and A-382 (SY.deploy: a removed deployment's nodes revived on their ILKs; a connection active only once its IO confirmed its ED), A-376, A-377, A-378 (SY.identity: an ED's email its alone at a Cloud signup, a registration and a restore; io.cloud passes `ADDRESS_TAKEN` to Cloud), SY.admin's help | ✅ replaced by 0.1.170 | snapshot `pre-a373-0-1-169` (deleted 2026-11-29) · `apt install fluxbee=0.1.168` |
 | **0.1.168** | 2026-11-28 | `1793ae71` | motherbee + spokes (core): the Digital Executive's stage 4, release 4D ([stage 4](../docs/digital-executive-v1-stage-4.md) §2, §5, §6): the package kind `connection` with its sheet; SY.deploy's birth of an ED with its email connection, the IO first (`CONNECTION_FAILED`, no ED born), the identifying email, `ADDRESS_TAKEN` at once, connections added later (`ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS`); plain-ed 2, email-imap 1, whatsapp 1; SY.admin's help and codes; Cloud's cd_deploy takes `connections` (the Rust SDK's list); io.imap's A-380 | ✅ replaced by 0.1.169 | snapshot `pre-ed4d-0-1-168` (deleted 2026-11-29) · `apt install fluxbee=0.1.167` |
 | **0.1.167** | 2026-11-28 | `b9828d0f` | motherbee + spokes (core), the IO nodes' workspace: the Digital Executive's stage 4, release 4C ([stage 4](../docs/digital-executive-v1-stage-4.md) §3, §8): the mail family crate (`nodes/io/mail`) and `io.imap`, a base runtime (IMAP to read and SMTP to send, its marks and its Sent copy on the mail server, the certificate pinned, `take_since`, nothing taken until its ED is confirmed); io-common's `process_inbound_with_context` (additive) | ✅ replaced by 0.1.168 | snapshot `pre-ed4c-0-1-167` (deleted 2026-11-28) · `apt install fluxbee=0.1.166` |
 | **0.1.166** | 2026-11-28 | `eed8d042` | motherbee + spokes (core), SY.identity, SY.admin and an Archi test: the Digital Executive's stage 4, release 4A ([stage 4](../docs/digital-executive-v1-stage-4.md) §1): an ED born with the email that identifies it (its vouched email and its channel in the installation's scope, unique: `ADDRESS_TAKEN`, `ILK_DELETED`); a channel on an ED only from its own channel IO (`NOT_ITS_CHANNEL`), taken over, never a second record; a sender looked up in order (an ED's address, a Cloud login's email, the tenant's key, a vouched email, someone new) | ✅ replaced by 0.1.167 | snapshot `pre-ed4a-0-1-166` (deleted 2026-11-28) · `apt install fluxbee=0.1.165` |
@@ -178,6 +179,44 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.170 — a connection added again, for real (FINDINGS A-373 fixed forward, A-384)
+
+- **Date:** 2026-11-28 (ART) · **Previous version:** 0.1.169 · **Commit:** `3197dddf`.
+- **Scope:** motherbee and the three spokes. Two branches: `coa/a-373b` (SY.deploy) and
+  `coa/a-384` (SY.identity).
+- **Why:** 0.1.169's gate: A-373's revive failed live, for two causes.
+- **What changed:**
+  - **SY.deploy (A-373):** a node is absent when its status is refused `NODE_NOT_FOUND`, or answered
+    with neither config nor state on disk and not running: for about 10 s after a retire, while
+    its hive's router still lists it, the orchestrator answers a retired node's status as an
+    `UNKNOWN` success. The plan, the connection's checks (they retry at once on an absent IO,
+    `NODE_ABSENT`) and the answers use that reading. The fake answers as the orchestrator does in
+    each case; with the old reading, its revive tests fail as gate0269 did.
+  - **SY.identity (A-384):** a replica-pushed record keeps the primary's mark for an ILK the primary
+    holds, on the delta and the snapshot paths; a seeded SY node's system ILK still takes its
+    hive's mark (A-191's retirements).
+- **Review:** mine of the builders' reports. The first diagnosis was corrected by the builder (the
+  `NOT_FOUND` lifecycle in SY.deploy's records is its own word for `NODE_NOT_FOUND`); FINDINGS, the
+  0.1.169 entry and the logbook carry the right cause. CI: both branches and the integrated head
+  green. Recorded: A-385 (a replica's stale push beyond the mark, a direction for the operator),
+  A-386 (a forged system source).
+- **Build:** on fb-build 02:06:44–02:17:24Z (10.7 min).
+- **The deploy:** the mark at 02:18Z; `ops deploy 0.1.170 --snapshot pre-a384-0-1-170 --drop
+  pre-a373-0-1-169` in 269 s; health clean.
+- **Checked on 8.x (the gate, gate0270, 02:22–02:40Z; `scratchpad/gate-tools/r170_gate.py`,
+  git-ignored; 33 PASS; the conscious's answers):**
+  - **A birth** from Cloud's door with the lab's pin, active in 13.6 s; **WhatsApp** added, a
+    webhook at once to the ED.
+  - **The email connection removed and added again at once,** inside the router's window:
+    `restore_ilk`, `run_node` on the same ILK, `check_connection`, its relation, `check_person`;
+    active in 6.9 s, connected, its ED confirmed; a client answered.
+  - **A-384:** the WhatsApp connection removed; 45 s later (a replica's push cycle) its IO's ILK
+    still marked `node_retired` on the primary; added again on the same ILK in 9.8 s and answered.
+  - **A-378:** a Cloud signup with the ED's email refused, no person made.
+  - **The ED removed;** all cleaned.
+- **Rollback:** snapshot `pre-a384-0-1-170`, or `apt install fluxbee=0.1.169` and its
+  `update_installation`.
 
 ## 0.1.169 — the operator's three calls: a connection again, active when confirmed, an ED's email its alone (FINDINGS A-373, A-382, A-376..A-378)
 
