@@ -324,7 +324,8 @@ Delete is a reversible mark. Purge is a separate, final step.
   §9). Only a `SY.orchestrator@<hive>` may name `reason` (`authorize_delete_reason`), and only with
   that value (`delete_ilk`); anything else answers `INVALID_REQUEST`. `ILK_RESTORE` and `ILK_PURGE`
   take no reason. The mark is the same as any other: the ILK keeps holding its node's name, and the
-  mark replicates as an `IlkUpsert`.
+  mark replicates as an `IlkUpsert`. Its hive's replica may push its copy from before the mark: the
+  primary keeps its own (`with_primary_mark`, §5.4, FINDINGS A-384).
 
 - The ILK leaves the lookup and the SHM at once (`mark_ilk_unchecked`; `sync_identity_shm_mappings`
   skips marked ILKs).
@@ -378,7 +379,8 @@ leaves every lookup and the SHM, its row stays, and its node name stays reserved
   (`system_nodes_for_hive`, by the hive's role alone) no longer names. A list that is empty or lacks
   SY.identity retires nothing, with a warning. The primary writes the marks to its database; a
   replica pushes them with its own ILKs, and the primary takes a replica's mark of its own hive's
-  ILK only (§5.4). SY.policy's, which 0.1.79 dropped, are the first.
+  system ILKs only: a node's mark is the primary's (§5.4, FINDINGS A-384). SY.policy's, which
+  0.1.79 dropped, are the first.
 - **A removed hive** (`ILK_RETIRE_HIVE {hive_id}`, `retire_hive_system_ilks`, reason
   `retired: hive`): SY.admin sends it after a successful `remove_hive`, and for its
   `retire_hive_ilks`, which refuses the motherbee and a hive the registry still lists. SY.identity
@@ -814,9 +816,22 @@ converges to the union of the mesh.
   system ILKs are never removed this way, nor by a replica's `IlkDelete`, retired or not; and a
   marked system ILK the primary does not hold is not taken (`replica_push_acceptable`): it is a
   purge the replica missed (§2.9).
+- **A record the primary takes, on a delta or a snapshot, keeps what only the primary changes**
+  (`with_primary_owned_fields`): whom the ILK works for and its role (`with_primary_work_relation`,
+  §2.10), a person's document (`with_primary_document`), and its mark, `deleted_at_ms` and
+  `deleted_reason` (`with_primary_mark`, FINDINGS A-384). Only `ILK_DELETE`, `ILK_RESTORE` and
+  `ILK_PURGE` change a node's mark on the primary, and a replica pushes what it last heard, which
+  can be older: its copy of a node the orchestrator retired since (`node_retired`) leaves the ILK
+  marked, out of the lookups and the SHM, its keys and node name reserved; a copy marked where the
+  primary's is active, as one from before a restore, marks nothing. An ILK the primary does not
+  hold yet comes in as pushed. An SY node's system ILK, as its hive's seed gives it
+  (`is_seeded_system_ilk`: its id is its node name's deterministic one, so no node's ILK passes
+  for one), takes the push's mark: its hive's seed retires it and takes the mark off (§2.9).
 - A replica seeds its hive's system ILKs again after each full snapshot and each delta of the
-  primary's, so its own nodes' ILKs are never left marked (`apply_primary_delta`). It applies the
-  `IlkDelete` of a well-known system ILK only to a copy it holds retired, the operator's purge.
+  primary's, so the ILKs of the SY nodes it runs are never left marked (`apply_primary_delta`). It
+  applies the `IlkDelete` of a well-known system ILK only to a copy it holds retired, the
+  operator's purge. A node's mark reaches it as the primary's `IlkUpsert`, and as part of every
+  full snapshot.
 - The primary persists the ILK changes it applied, updates its SHM, and broadcasts them to its
   delta subscribers.
 

@@ -81,7 +81,7 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
    alone (motherbee or worker, from `hive.yaml`) and on the release's table, compiled into the
    binary: no configuration changes it. The primary writes the records it changed to its database;
    a replica pushes them with its own ILKs (below), and the primary takes a replica's mark of its
-   own hive's ILK only.
+   own hive's system ILKs only: a node's mark is the primary's (FINDINGS A-384).
 7. Opens or creates the SHM region and rebuilds it from the store (next section). Limits in
    `hive.yaml` lowered below what the store holds stop the start here. If the region cannot be
    opened, it logs `identity shm unavailable` and goes on.
@@ -222,6 +222,15 @@ Identity is created in two steps:
   never takes a replica's `IlkDelete` of a well-known system ILK, nor a marked system ILK it does
   not hold: that is a purge the replica missed, which its next full snapshot drops (FINDINGS
   A-191).
+- **A record the primary takes keeps what only the primary changes** (`with_primary_owned_fields`):
+  whom the ILK works for, a person's document, and its mark (`deleted_at_ms`, `deleted_reason`,
+  `with_primary_mark`, FINDINGS A-384). A replica pushes what it last heard, which can be older
+  than the primary's: its copy of a node the orchestrator retired since (`node_retired`) leaves the
+  ILK marked, out of the lookups and the SHM, and a copy marked where the primary's is active, as
+  one from before a restore, marks nothing. Only `ILK_DELETE`, `ILK_RESTORE` and `ILK_PURGE` change
+  a node's mark on the primary. An ILK the primary does not hold yet comes in as pushed. An SY
+  node's system ILK, as its hive's seed gives it (`is_seeded_system_ilk`: its id is its node name's
+  deterministic one), takes the push's mark: the seed retires it and takes the mark off (above).
 - **A removed hive publishes nothing** (FINDINGS A-191, `ingest_replica_frame`): the primary drops
   whole, before the authority checks, each frame of a hive the motherbee's registry no longer lists
   (`HiveRegistry::lists`, `/var/lib/fluxbee/hives/<hive>`, the authority on which hives exist), with
@@ -409,7 +418,8 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   answers `INVALID_REQUEST` (`authorize_delete_reason`, `delete_ilk`). It is a mark like any other.
   Its rows stay, so its channel keys, node name and email stay reserved (`ILK_DELETED` for anyone
   who tries to take them). A second delete answers `already_deleted: true`. System ILKs are
-  refused (`SYSTEM_ILK_PROTECTED`).
+  refused (`SYSTEM_ILK_PROTECTED`). A replica's push never takes the mark off, nor marks an ILK
+  the primary holds active (`with_primary_mark`, FINDINGS A-384).
 - `ILK_RESTORE` un-marks it (`ILK_NOT_DELETED` if it was not marked). A person comes back even
   while its tenant is marked; any other ILK waits for its tenant (`TENANT_DELETED`). System ILKs
   are refused (`SYSTEM_ILK_PROTECTED`). An ED's email and channels are checked first, as at its
