@@ -17,9 +17,9 @@ use json_router::agent_assets::{
 
 use json_router::solution_package::{
     asset_ref, canonical_bytes, connection_address, node_ilk_ref, node_name_ref, resolve_template,
-    resolve_workflow, rfc3339_utc, ParsedPackage, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
+    resolve_workflow, rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
     REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK, REF_GROUPING_SHORT_ID,
-    REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY,
+    REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
 };
 
 use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordVault};
@@ -61,6 +61,8 @@ pub struct DesiredConnection {
     pub reports_connection: bool,
     /// The role of its IO.
     pub role: String,
+    /// Whether its check passed already (the record's `connection_checked_at_ms`).
+    pub checked: bool,
 }
 
 impl DesiredPerson {
@@ -88,11 +90,34 @@ pub struct DesiredNode {
     /// Whom it works for, and as what (`set_ilk_works_for`); `None` for a node that carries no
     /// relation (an infrastructure's, an agent's or a connector's of every ED).
     pub relation: Option<Relation>,
+    /// Whether it takes back the retired ILK a removed deployment's node of its name left
+    /// (FINDINGS A-373): its ILK is restored before its launch.
+    pub revived: bool,
 }
 
 impl DesiredNode {
     pub fn is_wf(&self) -> bool {
         self.kind == NODE_WF
+    }
+
+    /// Whether it carries a person (FINDINGS A-382): an IO that is a channel of the person it
+    /// works for, its config assigning it that person (`io.person_ilk`), whose status says when
+    /// identity confirms it (`extensions.person_ilk`).
+    pub fn carries_person(&self) -> bool {
+        self.person().is_some()
+    }
+
+    /// The person it carries, when it carries one.
+    pub fn person(&self) -> Option<&str> {
+        if self.kind != NODE_IO || self.work_role != WORK_ROLE_CHANNEL {
+            return None;
+        }
+        let works_for = self.relation.as_ref()?.works_for.as_deref()?;
+        let assigned = self.config["io"]["person_ilk"].as_str()?;
+        assigned
+            .trim()
+            .eq_ignore_ascii_case(works_for)
+            .then_some(works_for)
     }
 
     pub fn hive(&self) -> &str {
@@ -306,6 +331,7 @@ pub fn desired_state(
                 .ok_or("the connection's address blank has no value")?,
             reports_connection: spec.reports_connection,
             role: node.role.clone(),
+            checked: record.connection_checked_at_ms.is_some(),
         }),
         _ => None,
     };
@@ -344,6 +370,7 @@ pub fn desired_state(
             definition: definitions.remove(&node.role),
             workflow,
             relation,
+            revived: made.revived_from.is_some(),
         });
     }
     let mut vault = Vec::with_capacity(package.vault.len());
@@ -437,6 +464,7 @@ pub mod tests {
             connections: Vec::new(),
             birth: None,
             connection: None,
+            connection_checked_at_ms: None,
             blanks: plain_blanks(),
             hive: "worker1".to_string(),
             nodes: vec![
@@ -447,6 +475,7 @@ pub mod tests {
                     runtime: "ai.generic".to_string(),
                     runtime_version: "0.1.159".to_string(),
                     work_role: "conscious".to_string(),
+                    revived_from: None,
                 },
                 RecordNode {
                     role: "channel".to_string(),
@@ -455,6 +484,7 @@ pub mod tests {
                     runtime: "io.wapp".to_string(),
                     runtime_version: "0.1.159".to_string(),
                     work_role: "channel".to_string(),
+                    revived_from: None,
                 },
             ],
             assets: BTreeMap::new(),
@@ -593,6 +623,7 @@ pub mod tests {
                 runtime: "ai.generic".to_string(),
                 runtime_version: "0.1.159".to_string(),
                 work_role: "agent".to_string(),
+                revived_from: None,
             },
             RecordNode {
                 role: "crm".to_string(),
@@ -601,6 +632,7 @@ pub mod tests {
                 runtime: "io.api".to_string(),
                 runtime_version: "0.1.159".to_string(),
                 work_role: "connector".to_string(),
+                revived_from: None,
             },
             RecordNode {
                 role: "door".to_string(),
@@ -609,6 +641,7 @@ pub mod tests {
                 runtime: "wf.billing.ed4qm7k2xa".to_string(),
                 runtime_version: String::new(),
                 work_role: "capability".to_string(),
+                revived_from: None,
             },
         ];
         record
@@ -735,6 +768,7 @@ pub mod tests {
             runtime: "io.imap".to_string(),
             runtime_version: "0.1.167".to_string(),
             work_role: "channel".to_string(),
+            revived_from: None,
         }];
         record
     }
@@ -771,6 +805,7 @@ pub mod tests {
                 address: "laura@lab.test".to_string(),
                 reports_connection: true,
                 role: "mailbox".to_string(),
+                checked: false,
             })
         );
         let [io] = &desired.nodes[..] else {
@@ -807,6 +842,43 @@ pub mod tests {
         assert_eq!(
             desired_state(&crate::fixtures::email_imap(), &mailbox_record()).expect("again"),
             desired
+        );
+        // It carries the ED its config assigns and it works for (FINDINGS A-382); it revives
+        // nothing, its check not passed yet.
+        assert_eq!(io.person(), Some(PERSON));
+        assert!(!io.revived);
+        let mut record = mailbox_record();
+        record.nodes[0].revived_from = Some("dp6rrrrrrr".to_string());
+        record.connection_checked_at_ms = Some(1_795_874_532_000);
+        let revived = desired_state(&crate::fixtures::email_imap(), &record).expect("revived");
+        assert!(revived.nodes[0].revived);
+        assert!(revived.connection.as_ref().is_some_and(|c| c.checked));
+    }
+
+    #[test]
+    fn only_a_channel_io_its_config_assigning_it_the_ed_carries_a_person() {
+        let desired = desired_state(&plain_ed(), &plain_record()).expect("desired");
+        let [conscious, channel] = &desired.nodes[..] else {
+            panic!("two nodes: {:?}", desired.nodes)
+        };
+        assert_eq!(channel.person(), Some(PERSON));
+        assert!(conscious.person().is_none(), "an AI carries none");
+        let mut unassigned = channel.clone();
+        unassigned.config["io"]
+            .as_object_mut()
+            .expect("io")
+            .remove("person_ilk");
+        assert!(!unassigned.carries_person(), "its config assigns none");
+        let mut other = channel.clone();
+        other.relation = Some(Relation {
+            works_for: Some(AGENT.to_string()),
+            work_role: "channel".to_string(),
+        });
+        assert!(!other.carries_person(), "it works for another person");
+        let capability = desired_state(&billing(), &billing_record()).expect("desired");
+        assert!(
+            !capability.nodes.iter().any(DesiredNode::carries_person),
+            "an agent, a connector and a door carry none"
         );
     }
 

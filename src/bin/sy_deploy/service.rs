@@ -9,6 +9,10 @@
 //! one for each connection, recorded together and run as one; a connection added later goes into
 //! an ED's grouping as a capability of one ED does (§2.4). Each connection's address is checked
 //! before anything: in identity's shared memory and in SY.deploy's own deployments.
+//!
+//! A deployment into a grouping that is there already whose node names only removed deployments
+//! of the grouping left (a capability or a connection removed and added again, FINDINGS A-373)
+//! takes back their nodes' retired ILKs, which its steps restore before the nodes are launched.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -134,6 +138,11 @@ pub struct Timings {
     pub connection_wait: Duration,
     /// How often the check reads the IO's status.
     pub connection_poll: Duration,
+    /// How long a person's check waits for an IO's status to say identity confirms the person it
+    /// carries (FINDINGS A-382: 30 s; the IO checks every 10 s); past it, the step is tried again.
+    pub person_wait: Duration,
+    /// How often the person's check reads the IO's status.
+    pub person_poll: Duration,
 }
 
 impl Timings {
@@ -149,6 +158,8 @@ impl Timings {
             check_call: Duration::from_secs(3),
             connection_wait: Duration::from_secs(90),
             connection_poll: Duration::from_secs(2),
+            person_wait: Duration::from_secs(30),
+            person_poll: Duration::from_secs(2),
         }
     }
 }
@@ -1193,6 +1204,7 @@ impl Deployer {
                 connections: Vec::new(),
                 birth,
                 connection,
+                connection_checked_at_ms: None,
                 blanks: part.blanks.clone(),
                 hive: hive.clone(),
                 nodes,
@@ -1248,6 +1260,11 @@ impl Deployer {
                 accepted["connections"] = json!(record.connections);
             }
             self.journal(&record.deployment_id, accepted);
+            for node in &record.nodes {
+                if let Some(from) = &node.revived_from {
+                    tracing::info!(deployment_id = %record.deployment_id, node_name = %node.node_name, ilk_id = %node.ilk_id, revived_from = %from, "a deployment takes back the retired ILK a removed one's node left");
+                }
+            }
         }
         let lead = records[0].clone();
         {
@@ -1797,7 +1814,10 @@ impl Deployer {
     /// their grouping's (for a new ED's: its short id and its person's ILK; for a new tenant's: its
     /// short id), and each node's name and ILK (a WF's is the orchestrator's), none held by an SHM
     /// entry or a record, and no name twice in the order. In a grouping that is there already the
-    /// names are fixed: one that is taken refuses the deployment.
+    /// names are fixed: one that is taken refuses the deployment (`INVALID_REQUEST`): by an ILK the
+    /// identity SHM holds active, or by a node of a deployment that is not removed. A name only
+    /// removed deployments of the grouping left (FINDINGS A-373) takes back the ILK of the newest
+    /// one's node: retired, it is restored at its step; purged, a new one is minted then.
     fn mint_ids(
         &self,
         parts: &[Part],
@@ -1839,6 +1859,38 @@ impl Deployer {
             .values()
             .flat_map(|record| record.nodes.iter().map(|node| node.node_name.clone()))
             .collect();
+        // The names a deployment that is not removed holds.
+        let live_names: BTreeSet<String> = inner
+            .records
+            .values()
+            .filter(|record| record.state != DeploymentState::Removed)
+            .flat_map(|record| record.nodes.iter().map(|node| node.node_name.clone()))
+            .collect();
+        // In a grouping that is there already, each name its removed deployments left, with the
+        // ILK and the deployment of the newest that had it (FINDINGS A-373).
+        let mut revivable: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
+        if let Some(grouping) = &grouping {
+            for record in inner.records.values().filter(|record| {
+                record.state == DeploymentState::Removed
+                    && record.grouping.short_id == grouping.short_id
+            }) {
+                for node in &record.nodes {
+                    let newer = revivable
+                        .get(&node.node_name)
+                        .is_none_or(|(at, _, _)| record.created_at_ms > *at);
+                    if newer {
+                        revivable.insert(
+                            node.node_name.clone(),
+                            (
+                                record.created_at_ms,
+                                node.ilk_id.clone(),
+                                record.deployment_id.clone(),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let recorded_ilks: BTreeSet<String> = inner
             .records
             .values()
@@ -1911,40 +1963,64 @@ impl Deployer {
                                 &grouping.short_id,
                                 hive,
                             );
+                            // A name only removed deployments of the grouping left takes back the
+                            // ILK of the newest one's node (FINDINGS A-373); a WF's whose ILK was
+                            // never known has none to take back.
+                            let (ilk_id, revived_from) = match revivable.get(&node_name) {
+                                Some((_, ilk, from)) if fixed && !ilk.is_empty() => {
+                                    (ilk.clone(), Some(from.clone()))
+                                }
+                                _ if node.is_wf() => (String::new(), None),
+                                _ => (ids::mint_ilk_id(), None),
+                            };
                             match ids::workflow_name(&node_name).map(str::to_string) {
                                 Some(workflow) if node.is_wf() => RecordNode {
                                     role: node.role.clone(),
                                     node_name,
-                                    ilk_id: String::new(),
+                                    ilk_id,
                                     runtime: format!("wf.{workflow}"),
                                     runtime_version: String::new(),
                                     work_role: node.work_role.clone(),
+                                    revived_from,
                                 },
                                 _ => RecordNode {
                                     role: node.role.clone(),
                                     node_name,
-                                    ilk_id: ids::mint_ilk_id(),
+                                    ilk_id,
                                     runtime: node.runtime.clone(),
                                     runtime_version: versions
                                         .get(&node.role)
                                         .cloned()
                                         .unwrap_or_default(),
                                     work_role: node.work_role.clone(),
+                                    revived_from,
                                 },
                             }
                         })
                         .collect()
                 })
                 .collect();
+            // Taken: a name an active ILK of the SHM holds (a revived ILK included, whatever name
+            // it holds), and in a grouping there already one a deployment that is not removed
+            // holds; in a new grouping, any recorded name.
             let taken = nodes.iter().flatten().find(|node| {
-                held_names.contains(&node.node_name) || recorded_names.contains(&node.node_name)
+                held_names.contains(&node.node_name)
+                    || (node.revived_from.is_some()
+                        && held_ilks.contains(&node.ilk_id.to_ascii_lowercase()))
+                    || if fixed {
+                        live_names.contains(&node.node_name)
+                            || (recorded_names.contains(&node.node_name)
+                                && !revivable.contains_key(&node.node_name))
+                    } else {
+                        recorded_names.contains(&node.node_name)
+                    }
             });
             if let Some(taken) = taken {
                 if fixed {
                     return Err(error_answer(
                         INVALID_REQUEST,
                         format!(
-                            "the node name {} is taken in the grouping: by a node of another deployment, or by one a removed deployment left marked",
+                            "the node name {} is taken in the grouping: by a node of a deployment that is not removed, or by an ILK identity holds active",
                             taken.node_name
                         ),
                     ));
@@ -1954,18 +2030,53 @@ impl Deployer {
             let minted: Vec<&String> = nodes
                 .iter()
                 .flatten()
+                .filter(|node| node.revived_from.is_none())
                 .map(|node| &node.ilk_id)
                 .filter(|ilk| !ilk.is_empty())
                 .collect();
-            let distinct: BTreeSet<&String> = minted.iter().copied().collect();
-            if distinct.len() == minted.len()
+            let every: Vec<&String> = nodes
+                .iter()
+                .flatten()
+                .map(|node| &node.ilk_id)
+                .filter(|ilk| !ilk.is_empty())
+                .collect();
+            let distinct: BTreeSet<&String> = every.iter().copied().collect();
+            if distinct.len() == every.len()
                 && minted.iter().all(|ilk| ilk_free(ilk))
-                && minted.iter().all(|ilk| **ilk != grouping.id)
+                && every.iter().all(|ilk| **ilk != grouping.id)
             {
                 return Ok((deployment_ids, grouping, nodes));
             }
         }
         Err(error_answer(BUSY, "no free names were minted: ask again"))
+    }
+
+    /// A new ILK id no ILK of the identity SHM and no record holds: for a revived node whose
+    /// retired ILK was purged (FINDINGS A-373). An error is a code and its detail, for a retry.
+    pub fn mint_free_ilk(&self) -> Result<String, (String, String)> {
+        let ilks = self
+            .world
+            .identity()
+            .map_err(|err| ("IDENTITY_UNAVAILABLE".to_string(), err))?;
+        let held: BTreeSet<String> = ilks
+            .iter()
+            .map(|ilk| ilk.ilk_id.to_ascii_lowercase())
+            .collect();
+        let recorded: BTreeSet<String> = lock(&self.inner)
+            .records
+            .values()
+            .flat_map(|record| {
+                record
+                    .nodes
+                    .iter()
+                    .map(|node| node.ilk_id.to_ascii_lowercase())
+                    .chain(std::iter::once(record.grouping.id.to_ascii_lowercase()))
+            })
+            .collect();
+        (0..MINT_TRIES)
+            .map(|_| ids::mint_ilk_id())
+            .find(|ilk| !held.contains(ilk) && !recorded.contains(ilk))
+            .ok_or_else(|| (BUSY.to_string(), "no free ILK was minted".to_string()))
     }
 
     // --- cd_remove (§9) ------------------------------------------------------------------------

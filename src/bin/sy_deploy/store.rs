@@ -39,6 +39,11 @@ pub struct SourceRef {
 /// A node a deployment made, with its ILK and its pinned runtime version (§3.2). A WF node's ILK
 /// is the orchestrator's: empty until SY.deploy reads it from the node's status, after its
 /// `wf_rules_compile_apply`; its runtime is `wf.<workflow>`, which SY.wf-rules versions.
+///
+/// A node whose name a removed deployment of the same grouping left (FINDINGS A-373) takes back
+/// that node's ILK, retired and not purged: `revived_from` names the removed deployment, and its
+/// steps restore the ILK (`restore_ilk`) before the node is launched on it. An ILK found purged is
+/// replaced by a new one, and `revived_from` goes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordNode {
     pub role: String,
@@ -47,6 +52,8 @@ pub struct RecordNode {
     pub runtime: String,
     pub runtime_version: String,
     pub work_role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revived_from: Option<String>,
 }
 
 impl RecordNode {
@@ -184,6 +191,11 @@ pub struct DeploymentRecord {
     /// A connection's: its family and its address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<RecordConnection>,
+    /// A connection's: when its check passed (`check_connection`), so a retry or a restart does
+    /// not check it again. An IO that revives a retired ILK keeps that ILK's relation to the ED
+    /// (FINDINGS A-373), so the relation alone no longer says the check passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_checked_at_ms: Option<u64>,
     pub blanks: Value,
     pub hive: String,
     pub nodes: Vec<RecordNode>,

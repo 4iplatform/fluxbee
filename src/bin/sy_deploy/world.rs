@@ -155,7 +155,11 @@ pub mod fake {
 
     #[derive(Debug, Default)]
     pub struct FakeState {
+        /// The active ILKs, as the SHM holds them.
         pub ilks: BTreeMap<String, IlkView>,
+        /// The ILKs identity holds marked (a retire's, a delete's): out of the SHM, keeping their
+        /// names and relations until a restore takes them back; a purge removes them.
+        pub marked: BTreeMap<String, IlkView>,
         /// The channels identity holds, as its SHM shows them.
         pub channels: Vec<FakeChannel>,
         pub tenants: BTreeMap<String, String>,
@@ -168,6 +172,9 @@ pub mod fake {
         /// after read: each read takes the first while more than one is left. A runtime with none
         /// reports no connection.
         pub connection_script: BTreeMap<String, Vec<Value>>,
+        /// By runtime: how many more status reads of an IO whose person identity confirms still
+        /// say it is not confirmed (its next check has not come yet, FINDINGS A-382).
+        pub person_lag: BTreeMap<String, usize>,
         /// key -> (tenant, resource_type, owner ILK, assigned ILKs)
         pub secrets: BTreeMap<String, (String, String, Option<String>, Vec<String>)>,
         /// SY.wf-rules' workflows, by hive and name: their definition.
@@ -181,6 +188,69 @@ pub mod fake {
         /// Whether a retire marks the node's ILK (`ilk_retired`).
         pub retire_marks: bool,
         pub now_ms: u64,
+    }
+
+    impl FakeState {
+        /// The ILK identity registers a node on (the orchestrator's ILK_REGISTER, by the node's
+        /// name): the active ILK that holds the name; else `requested`, unless a marked ILK holds
+        /// the name (`None`: identity answers ILK_DELETED).
+        fn register_node(&self, node_name: &str, requested: &str) -> Option<String> {
+            if let Some(ilk) = self
+                .ilks
+                .values()
+                .find(|ilk| ilk.handler_node.as_deref() == Some(node_name))
+            {
+                return Some(ilk.ilk_id.clone());
+            }
+            if self
+                .marked
+                .values()
+                .any(|ilk| ilk.handler_node.as_deref() == Some(node_name))
+            {
+                return None;
+            }
+            Some(requested.to_string())
+        }
+
+        /// Marks an active ILK, as a retire or a delete does.
+        fn mark(&mut self, ilk_id: &str) -> bool {
+            match self.ilks.remove(ilk_id) {
+                Some(ilk) => {
+                    self.marked.insert(ilk_id.to_string(), ilk);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        /// What an IO's status says of the person its config assigns (`extensions.person_ilk`),
+        /// as io-common's check does: confirmed while its ILK works for that person as its
+        /// channel, once its next check comes (`person_lag`).
+        fn person_status(&mut self, node: &FakeNode) -> Option<Value> {
+            let person = node.config["io"]["person_ilk"].as_str()?.to_string();
+            let confirms = self.ilks.contains_key(&person)
+                && self.ilks.get(&node.ilk_id).is_some_and(|ilk| {
+                    ilk.works_for
+                        .as_deref()
+                        .is_some_and(|works_for| works_for.eq_ignore_ascii_case(&person))
+                        && ilk.work_role.as_deref() == Some("channel")
+                });
+            let lagging = confirms
+                && match self.person_lag.get_mut(&node.runtime) {
+                    Some(left) if *left > 0 => {
+                        *left -= 1;
+                        true
+                    }
+                    _ => false,
+                };
+            Some(if confirms && !lagging {
+                json!({"ilk": person, "confirmed": true})
+            } else if lagging {
+                json!({"ilk": person, "confirmed": false, "reason": "not checked against identity again yet"})
+            } else {
+                json!({"ilk": person, "confirmed": false, "reason": "identity does not confirm it"})
+            })
+        }
     }
 
     pub const TENANT: &str = "tnt:43d576a3-d712-4d91-9245-5d5463dd693e";
@@ -280,6 +350,11 @@ pub mod fake {
             self.state.lock().expect("fake").calls.clear();
         }
 
+        /// The operator's purge of a marked ILK: identity holds it no more.
+        pub fn purge(&self, ilk_id: &str) {
+            self.state.lock().expect("fake").marked.remove(ilk_id);
+        }
+
         fn answer(&self, call: &AdminCall) -> AdminOutcome {
             let mut state = self.state.lock().expect("fake");
             state.calls.push(call.clone());
@@ -374,12 +449,23 @@ pub mod fake {
                         json!({"status": "ok", "ilk_id": ilk_id, "document_hash": hash}),
                     )
                 }
+                // As the orchestrator's ILK_REGISTER to identity: the active ILK that holds the
+                // node's name is its ILK, whatever the request names, and keeps its relation and
+                // definition; a name only a marked ILK holds is refused (ILK_DELETED); else the
+                // request's ILK, new.
                 "run_node" => {
                     let node_name = text("node_name");
                     if state.nodes.contains_key(&node_name) {
                         return refused("NODE_ALREADY_EXISTS");
                     }
-                    let ilk_id = text("ilk_id");
+                    let Some(ilk_id) = state.register_node(&node_name, &text("ilk_id")) else {
+                        return AdminOutcome::Refused {
+                            code: "IDENTITY_REGISTER_FAILED".to_string(),
+                            detail: "identity register failed code=ILK_DELETED".to_string(),
+                            retryable: false,
+                            payload: Value::Null,
+                        };
+                    };
                     state.nodes.insert(
                         node_name.clone(),
                         FakeNode {
@@ -391,17 +477,35 @@ pub mod fake {
                             config: params["config"].clone(),
                         },
                     );
-                    state.ilks.insert(
-                        ilk_id.clone(),
-                        IlkView {
+                    let tenant_id = text("tenant_id");
+                    state
+                        .ilks
+                        .entry(ilk_id.clone())
+                        .or_insert_with(|| IlkView {
                             ilk_id,
                             ilk_type: "agent".to_string(),
-                            tenant_id: text("tenant_id"),
-                            handler_node: Some(node_name.clone()),
+                            tenant_id,
                             ..IlkView::default()
-                        },
-                    );
+                        })
+                        .handler_node = Some(node_name.clone());
                     AdminOutcome::Ok(json!({"status": "ok", "node_name": node_name}))
+                }
+                // As SY.identity's ILK_RESTORE: a marked ILK back, with its name and relations;
+                // an active one ILK_NOT_DELETED; one identity holds no more ILK_NOT_FOUND.
+                "restore_ilk" => {
+                    let ilk_id = text("ilk_id");
+                    if state.ilks.contains_key(&ilk_id) {
+                        return refused("ILK_NOT_DELETED");
+                    }
+                    match state.marked.remove(&ilk_id) {
+                        Some(ilk) => {
+                            state.ilks.insert(ilk_id.clone(), ilk);
+                            AdminOutcome::Ok(
+                                json!({"status": "ok", "ilk_id": ilk_id, "state": "active"}),
+                            )
+                        }
+                        None => refused("ILK_NOT_FOUND"),
+                    }
                 }
                 "start_node" => {
                     let node_name = text("node_name");
@@ -423,6 +527,7 @@ pub mod fake {
                         "health_state": "HEALTHY",
                         "identity": {"ilk_id": node.ilk_id, "tenant_id": node.tenant_id}
                     });
+                    let mut extensions = serde_json::Map::new();
                     if let Some(script) = state.connection_script.get_mut(&node.runtime) {
                         let connection = if script.len() > 1 {
                             script.remove(0)
@@ -430,8 +535,14 @@ pub mod fake {
                             script.first().cloned().unwrap_or(Value::Null)
                         };
                         if !connection.is_null() {
-                            status["extensions"] = json!({"connection": connection});
+                            extensions.insert("connection".to_string(), connection);
                         }
+                    }
+                    if let Some(person) = state.person_status(&node) {
+                        extensions.insert("person_ilk".to_string(), person);
+                    }
+                    if !extensions.is_empty() {
+                        status["extensions"] = Value::Object(extensions);
                     }
                     AdminOutcome::Ok(json!({
                         "status": "ok",
@@ -536,7 +647,7 @@ pub mod fake {
                     };
                     let marks = state.retire_marks;
                     if marks {
-                        state.ilks.remove(&node.ilk_id);
+                        state.mark(&node.ilk_id);
                     }
                     AdminOutcome::Ok(json!({
                         "status": "ok",
@@ -545,7 +656,10 @@ pub mod fake {
                         "vault_secrets_kept": true
                     }))
                 }
-                // SY.wf-rules makes the WF node from its definition, and the orchestrator its ILK.
+                // SY.wf-rules makes the WF node from its definition, and the orchestrator its ILK:
+                // it names none, so identity registers the node on the active ILK that holds its
+                // name, or a new one; a name only a marked ILK holds leaves the node not running
+                // the definition (WF_NODE_NOT_DEPLOYED).
                 "wf_rules_compile_apply" => {
                     let workflow = text("workflow_name");
                     let node_name = format!("WF.{workflow}@{}", call.target);
@@ -554,7 +668,10 @@ pub mod fake {
                         params["definition"].clone(),
                     );
                     if !state.nodes.contains_key(&node_name) {
-                        let ilk_id = format!("ilk:{}", uuid::Uuid::new_v4());
+                        let minted = format!("ilk:{}", uuid::Uuid::new_v4());
+                        let Some(ilk_id) = state.register_node(&node_name, &minted) else {
+                            return refused("WF_NODE_NOT_DEPLOYED");
+                        };
                         state.nodes.insert(
                             node_name.clone(),
                             FakeNode {
@@ -566,16 +683,17 @@ pub mod fake {
                                 config: json!({}),
                             },
                         );
-                        state.ilks.insert(
-                            ilk_id.clone(),
-                            IlkView {
+                        let tenant_id = text("tenant_id");
+                        state
+                            .ilks
+                            .entry(ilk_id.clone())
+                            .or_insert_with(|| IlkView {
                                 ilk_id,
                                 ilk_type: "agent".to_string(),
-                                tenant_id: text("tenant_id"),
-                                handler_node: Some(node_name.clone()),
+                                tenant_id,
                                 ..IlkView::default()
-                            },
-                        );
+                            })
+                            .handler_node = Some(node_name.clone());
                     }
                     AdminOutcome::Ok(json!({
                         "ok": true,
@@ -598,7 +716,7 @@ pub mod fake {
                     let marks = state.retire_marks && params["retire"] == json!(true);
                     if let Some(node) = state.nodes.remove(&node_name) {
                         if marks {
-                            state.ilks.remove(&node.ilk_id);
+                            state.mark(&node.ilk_id);
                         }
                     }
                     AdminOutcome::Ok(json!({
@@ -610,11 +728,12 @@ pub mod fake {
                 }
                 "delete_ilk" => {
                     let ilk_id = text("ilk_id");
-                    match state.ilks.remove(&ilk_id) {
-                        Some(_) => {
-                            AdminOutcome::Ok(json!({"status": "ok", "already_deleted": false}))
-                        }
-                        None => refused("ILK_NOT_FOUND"),
+                    if state.mark(&ilk_id) {
+                        AdminOutcome::Ok(json!({"status": "ok", "already_deleted": false}))
+                    } else if state.marked.contains_key(&ilk_id) {
+                        AdminOutcome::Ok(json!({"status": "ok", "already_deleted": true}))
+                    } else {
+                        refused("ILK_NOT_FOUND")
                     }
                 }
                 other => refused(&format!("UNEXPECTED_{other}")),

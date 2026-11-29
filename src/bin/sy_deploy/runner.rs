@@ -14,7 +14,15 @@
 //! all, the records going `active` together. A connection's check (`check_connection`) reads its
 //! IO's status until it says its connection's state, within `Timings::connection_wait`: one that
 //! did not connect is the one thing undone, its IO retired as a removal retires it, and the run's
-//! deployments fail with `CONNECTION_FAILED` and what the IO said; no ED is born.
+//! deployments fail with `CONNECTION_FAILED` and what the IO said; no ED is born. Its pass is
+//! written into the connection's record, so it is not checked again.
+//!
+//! A node that takes back a removed deployment's retired ILK (FINDINGS A-373) has it restored
+//! (`restore_ilk`) before its launch; an ILK identity no longer holds (purged) is replaced in the
+//! record by a new one (a WF's left to the orchestrator), and the plan is made again within the
+//! try. Before the records go active, each IO that carries a person has its status read until it
+//! says identity confirms that person (`check_person`, FINDINGS A-382), within
+//! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again.
 
 use std::time::Instant;
 
@@ -30,6 +38,19 @@ use crate::steps::{
 };
 use crate::store::{DeploymentRecord, DeploymentState, Failure, RecordNode, CONNECTION_FAILED};
 use crate::world::{AdminCall, AdminOutcome};
+
+/// A run's failure when an IO's status never said identity confirms the person it carries within
+/// `Timings::person_wait`, on every try (FINDINGS A-382). Each try's is retryable.
+pub const PERSON_NOT_CONFIRMED: &str = "PERSON_NOT_CONFIRMED";
+
+/// Whether an IO's `extensions.person_ilk` says identity confirms `person`: `confirmed`, for that
+/// person (io-common's `PersonAssignmentStatus`, `{ilk, confirmed, reason?}`).
+pub fn person_confirmed(said: &Value, person: &str) -> bool {
+    said["confirmed"] == json!(true)
+        && said["ilk"]
+            .as_str()
+            .is_some_and(|ilk| ilk.trim().eq_ignore_ascii_case(person))
+}
 
 /// The codes of an answer that changed nothing and may pass when asked again, beside the answers
 /// that say so (`payload.retryable`).
@@ -79,6 +100,9 @@ pub enum StepOutcome {
     ConnectionFailed {
         connection: Value,
     },
+    /// A retired ILK to restore that identity no longer holds (`ILK_NOT_FOUND`): it was purged,
+    /// and the node takes a new one (FINDINGS A-373).
+    IlkPurged,
 }
 
 fn outcome_of(outcome: AdminOutcome) -> StepOutcome {
@@ -276,6 +300,10 @@ impl Deployer {
                 "event": "step", "phase": "failed", "step": label, "duration_ms": duration_ms,
                 "error_code": CONNECTION_FAILED, "connection": connection,
             }),
+            StepOutcome::IlkPurged => json!({
+                "event": "step", "phase": "done", "step": label, "duration_ms": duration_ms,
+                "answer": {"ilk_purged": true},
+            }),
         };
         self.journal(deployment_id, end);
         outcome
@@ -430,16 +458,20 @@ impl Deployer {
                     .iter()
                     .find(|desired| desired.deployment_id == step.deployment_id)
                     .unwrap_or(&members[0]);
-                match self
+                let outcome = self
                     .journaled(
                         &step.deployment_id,
                         &step.label,
                         step.call.as_ref(),
                         self.execute(desired, step),
                     )
-                    .await
-                {
-                    StepOutcome::Done(_) => {}
+                    .await;
+                match outcome {
+                    StepOutcome::Done(_) => {
+                        if let StepKind::CheckConnection { .. } = step.kind {
+                            self.connection_checked(&step.deployment_id, &mut members);
+                        }
+                    }
                     StepOutcome::Retry { code, detail } => {
                         retry =
                             Some((step.deployment_id.clone(), step.label.clone(), code, detail));
@@ -454,12 +486,49 @@ impl Deployer {
                             .await;
                         return;
                     }
+                    StepOutcome::IlkPurged => {
+                        let StepKind::RestoreIlk { role } = &step.kind else {
+                            self.fail_run(
+                                &ids,
+                                &step.deployment_id,
+                                &step.label,
+                                "UNEXPECTED",
+                                "an ILK found purged at a step that restores none",
+                                None,
+                            );
+                            return;
+                        };
+                        match self.replace_purged_ilk(&step.deployment_id, role) {
+                            Ok(Some(minted)) => {
+                                if let Some(member) = members
+                                    .iter_mut()
+                                    .find(|member| member.deployment_id == minted.deployment_id)
+                                {
+                                    *member = minted;
+                                }
+                                // The plan again, with the new ILK: part of this try.
+                                read_again = Some((step.deployment_id.clone(), step.label.clone()));
+                            }
+                            Ok(None) => return,
+                            Err((code, detail)) => {
+                                retry = Some((
+                                    step.deployment_id.clone(),
+                                    step.label.clone(),
+                                    code,
+                                    detail,
+                                ));
+                            }
+                        }
+                        break;
+                    }
                 }
             }
             if let Some((owner, label)) = read_again {
                 reads_again += 1;
                 let nodes: usize = members.iter().map(|desired| desired.nodes.len()).sum();
-                if reads_again <= nodes + 1 {
+                // A WF's read again after its compile, and a revived node's plan again after its
+                // ILK was found purged: at most one of each per node.
+                if reads_again <= 2 * nodes + 1 {
                     // A read again is part of this try, not another one.
                     attempt -= 1;
                     continues = true;
@@ -469,7 +538,7 @@ impl Deployer {
                     owner,
                     label,
                     "NODE_NOT_READY".to_string(),
-                    "a WF's node is not read as running after its compile".to_string(),
+                    "the plan was made again more often than the run has nodes: a WF's node is not read as running after its compile".to_string(),
                 ));
             }
             let Some((owner, label, code, detail)) = retry else {
@@ -564,6 +633,86 @@ impl Deployer {
         );
     }
 
+    /// A connection's check passed: written into its record (`connection_checked_at_ms`), and its
+    /// desired state's, so a retry or a restart does not check it again.
+    fn connection_checked(&self, deployment_id: &str, members: &mut [DesiredState]) {
+        let at_ms = self.world.now_ms();
+        let recorded = self.update_record(deployment_id, |record| {
+            record.connection_checked_at_ms.get_or_insert(at_ms);
+        });
+        if recorded.is_none() {
+            return;
+        }
+        if let Some(connection) = members
+            .iter_mut()
+            .find(|member| member.deployment_id == deployment_id)
+            .and_then(|member| member.connection.as_mut())
+        {
+            connection.checked = true;
+        }
+    }
+
+    /// A revived node whose retired ILK identity no longer holds (FINDINGS A-373: it was purged):
+    /// the record takes a new ILK for it, as a deployment from nothing mints one (a WF's left to
+    /// the orchestrator, which mints its own), and it revives nothing any more. Journaled
+    /// (`minted`) and in the record's history. The desired state again; `None` when the record is
+    /// gone; an error, a code and its detail for a retry, when no free ILK could be minted.
+    fn replace_purged_ilk(
+        &self,
+        deployment_id: &str,
+        role: &str,
+    ) -> Result<Option<DesiredState>, (String, String)> {
+        let Some(record) = self.record(deployment_id) else {
+            return Ok(None);
+        };
+        let Some(node) = record.node(role) else {
+            return Err((
+                "UNEXPECTED".to_string(),
+                format!("the record holds no node of the role {role}"),
+            ));
+        };
+        let fresh = if node.is_wf() {
+            String::new()
+        } else {
+            self.mint_free_ilk()?
+        };
+        let purged = node.ilk_id.clone();
+        let revived_from = node.revived_from.clone();
+        let at_ms = self.world.now_ms();
+        let updated = self.update_record(deployment_id, |record| {
+            if let Some(node) = record.nodes.iter_mut().find(|node| node.role == role) {
+                node.ilk_id = fresh.clone();
+                node.revived_from = None;
+            }
+            record.note(
+                at_ms,
+                "ilk_minted",
+                "SY.deploy",
+                Some(format!(
+                    "{role}: the retired ILK {purged} was purged, so the node takes a new one"
+                )),
+            );
+        });
+        self.journal(
+            deployment_id,
+            json!({
+                "event": "minted",
+                "role": role,
+                "ilk_id": fresh,
+                "purged": purged,
+                "revived_from": revived_from,
+            }),
+        );
+        tracing::info!(deployment_id = %deployment_id, role, purged = %purged, "a retired ILK to revive was purged: the node takes a new one");
+        match updated {
+            Some(record) => self
+                .desired_for(&record)
+                .map(Some)
+                .map_err(|err| ("SOURCE_NOT_FOUND".to_string(), err)),
+            None => Ok(None),
+        }
+    }
+
     /// A WF's ILK, which its status names once its node runs, written into its record (stage 3
     /// §4); a node made again (compiled again after it was gone) names its new one. The desired
     /// state again when one was learned.
@@ -610,8 +759,8 @@ impl Deployer {
 
     /// What runs of `desired` (§5.2): the ILKs, the document's hash, the relations and the
     /// definitions in the SHM; the assets on disk; each node through `get_node_status` (a WF's
-    /// ILK from it); each key's assignment through `vault_list`. An error is a code and its detail,
-    /// for a retry.
+    /// ILK from it, and whether an IO that carries a person says identity confirms it); each key's
+    /// assignment through `vault_list`. An error is a code and its detail, for a retry.
     pub async fn observe(&self, desired: &DesiredState) -> Result<Observed, (String, String)> {
         let ilks = self
             .world
@@ -636,7 +785,7 @@ impl Deployer {
                 params: json!({"node_name": node.node_name}),
                 timeout: ACTION_WAIT,
             };
-            let (presence, status_ilk) = match self.admin.call(&call).await {
+            let (presence, status_ilk, person) = match self.admin.call(&call).await {
                 AdminOutcome::Ok(payload) => (
                     NodePresence::Present(
                         payload["node_status"]["lifecycle_state"]
@@ -648,9 +797,15 @@ impl Deployer {
                         .as_str()
                         .filter(|ilk| crate::ids::is_ilk_id(ilk))
                         .map(str::to_string),
+                    node.person().is_some_and(|person| {
+                        person_confirmed(
+                            &payload["node_status"]["extensions"]["person_ilk"],
+                            person,
+                        )
+                    }),
                 ),
                 AdminOutcome::Refused { code, .. } if code == "NODE_NOT_FOUND" => {
-                    (NodePresence::Absent, None)
+                    (NodePresence::Absent, None, false)
                 }
                 AdminOutcome::Refused { code, detail, .. } => return Err((code, detail)),
                 AdminOutcome::Unanswered(why) => return Err(("NO_ANSWER".to_string(), why)),
@@ -666,6 +821,7 @@ impl Deployer {
                     presence,
                     ilk: find(ilk_id),
                     status_ilk,
+                    person_confirmed: person,
                 },
             );
             if let Some(definition) = &node.definition {
@@ -710,6 +866,9 @@ impl Deployer {
         }
         if let StepKind::CheckConnection { role } = &step.kind {
             return self.await_connection(desired, role).await;
+        }
+        if let StepKind::CheckPerson { role } = &step.kind {
+            return self.await_person(desired, role).await;
         }
         if let StepKind::WriteAssets { role, hashes } = &step.kind {
             let Some(definition) = desired
@@ -756,7 +915,71 @@ impl Deployer {
             {
                 StepOutcome::Done(json!({"already_exists": true}))
             }
+            // An ILK an earlier try restored, which the SHM did not show yet: it is active.
+            (AdminOutcome::Refused { code, .. }, StepKind::RestoreIlk { .. })
+                if code == "ILK_NOT_DELETED" =>
+            {
+                StepOutcome::Done(json!({"already_active": true}))
+            }
+            // Identity holds the ILK no more: it was purged, and the node takes a new one.
+            (AdminOutcome::Refused { code, .. }, StepKind::RestoreIlk { .. })
+                if code == "ILK_NOT_FOUND" =>
+            {
+                StepOutcome::IlkPurged
+            }
             (outcome, _) => outcome_of(outcome),
+        }
+    }
+
+    /// An IO's person (FINDINGS A-382): its status read (`get_node_status`) every
+    /// `Timings::person_poll` until its `extensions.person_ilk` says identity confirms the person
+    /// its relation names. A status that does not say so yet (the IO checks every 10 s, and its
+    /// hive's identity SHM follows the primary's) is read again, within `Timings::person_wait`,
+    /// past which the step is tried again (`PERSON_NOT_CONFIRMED`, with what it last said).
+    async fn await_person(&self, desired: &DesiredState, role: &str) -> StepOutcome {
+        let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
+            return StepOutcome::Fail {
+                code: "PERSON_UNKNOWN".to_string(),
+                detail: format!("the role {role} has no node"),
+            };
+        };
+        let Some(person) = node.person() else {
+            return StepOutcome::Done(json!({"carries_no_person": true}));
+        };
+        let wait = self.timings.person_wait;
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut last = "no status".to_string();
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let call = AdminCall {
+                action: "get_node_status".to_string(),
+                target: node.hive().to_string(),
+                params: json!({"node_name": node.node_name}),
+                timeout: left.clamp(std::time::Duration::from_secs(1), ACTION_WAIT),
+            };
+            if let AdminOutcome::Ok(payload) = self.admin.call(&call).await {
+                let said = &payload["node_status"]["extensions"]["person_ilk"];
+                if person_confirmed(said, person) {
+                    return StepOutcome::Done(json!({"person_ilk": said}));
+                }
+                last = match said {
+                    Value::Object(_) => match said["reason"].as_str() {
+                        Some(reason) => format!("not confirmed: {reason}"),
+                        None => "not confirmed".to_string(),
+                    },
+                    _ => "no person_ilk in its status".to_string(),
+                };
+            }
+            if tokio::time::Instant::now() + self.timings.person_poll >= deadline {
+                return StepOutcome::Retry {
+                    code: PERSON_NOT_CONFIRMED.to_string(),
+                    detail: format!(
+                        "the IO's status did not say identity confirms its person within {} s; it last said {last}",
+                        wait.as_secs()
+                    ),
+                };
+            }
+            tokio::time::sleep(self.timings.person_poll).await;
         }
     }
 
@@ -911,6 +1134,30 @@ impl Deployer {
         node: &RecordNode,
         tenant_id: &str,
     ) -> Result<(), (String, String, String, bool)> {
+        // A WF's ILK is the one its record learned, else the one the SHM holds for its node, read
+        // before its removal marks it: the record then keeps it, so a later deployment of the name
+        // revives it (FINDINGS A-373).
+        let ilk_id = if node.ilk_id.is_empty() {
+            let held = self.ilk_of_node(&node.node_name).unwrap_or_default();
+            if !held.is_empty() {
+                self.update_record(deployment_id, |record| {
+                    if let Some(made) = record
+                        .nodes
+                        .iter_mut()
+                        .find(|made| made.role == node.role && made.ilk_id.is_empty())
+                    {
+                        made.ilk_id = held.clone();
+                    }
+                });
+                self.journal(
+                    deployment_id,
+                    json!({"event": "learned", "role": node.role, "ilk_id": held}),
+                );
+            }
+            held
+        } else {
+            node.ilk_id.clone()
+        };
         let (label, call) = removal_call(hive, node);
         let gone = if node.is_wf() {
             "WORKFLOW_NOT_FOUND"
@@ -927,12 +1174,6 @@ impl Deployer {
                 }
             })
             .await;
-        // A WF's ILK is the one its record learned, else the one the SHM holds for its node.
-        let ilk_id = if node.ilk_id.is_empty() {
-            self.ilk_of_node(&node.node_name).unwrap_or_default()
-        } else {
-            node.ilk_id.clone()
-        };
         let mark = match outcome {
             // A workflow's delete retires its node, as a kill_node's retire does: an ILK the SHM
             // still holds as active, its mark failed or unknown, is SY.deploy's to mark.
@@ -945,7 +1186,7 @@ impl Deployer {
             StepOutcome::Done(answer) => answer["ilk_retired"] != json!(true),
             StepOutcome::Retry { code, detail } => return Err((label, code, detail, true)),
             StepOutcome::Fail { code, detail } => return Err((label, code, detail, false)),
-            StepOutcome::ConnectionFailed { .. } => {
+            StepOutcome::ConnectionFailed { .. } | StepOutcome::IlkPurged => {
                 return Err((label, "UNEXPECTED".to_string(), String::new(), false))
             }
         };
@@ -1038,8 +1279,8 @@ impl Deployer {
             StepOutcome::Done(_) => Ok(()),
             StepOutcome::Retry { code, detail } => Err((code, detail, true)),
             StepOutcome::Fail { code, detail } => Err((code, detail, false)),
-            // A mark's answer is an admin call's: never a connection's.
-            StepOutcome::ConnectionFailed { .. } => {
+            // A mark's answer is an admin call's: never a connection's, nor a restore's.
+            StepOutcome::ConnectionFailed { .. } | StepOutcome::IlkPurged => {
                 Err(("UNEXPECTED".to_string(), String::new(), false))
             }
         }

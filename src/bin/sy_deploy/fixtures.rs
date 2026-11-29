@@ -42,8 +42,8 @@ pub fn whatsapp_value() -> Value {
     serde_json::from_str(WHATSAPP).expect("whatsapp is JSON")
 }
 
-/// A second email connection, of another package and IO name part: what an ED that removed its
-/// email connection may take again (the same package's IO name stays held, FINDINGS A-373).
+/// A second email connection, of another package and IO name part (`IO.mail.`): an ED holds one
+/// email connection, and one added after its removal carries the ED's email.
 pub fn email_other_value() -> Value {
     let mut value = email_imap_value();
     value["id"] = json!("email-other");

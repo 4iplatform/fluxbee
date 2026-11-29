@@ -35,6 +35,8 @@ fn timings() -> Timings {
         check_call: Duration::from_secs(1),
         connection_wait: Duration::from_millis(200),
         connection_poll: Duration::from_millis(1),
+        person_wait: Duration::from_millis(100),
+        person_poll: Duration::from_millis(1),
     }
 }
 
@@ -366,9 +368,19 @@ async fn a_birth_brings_its_mailbox_first_then_the_ed_and_ends_with_both_active(
                 "set_ilk_definition:conscious".to_string()
             ),
             (mailbox_id.clone(), "set_ilk_works_for:mailbox".to_string()),
+            (mailbox_id.clone(), "check_person:mailbox".to_string()),
             (founding_id.clone(), "record_active".to_string()),
             (mailbox_id.clone(), "record_active".to_string()),
         ],
+        "{got}"
+    );
+    // The mailbox's check passed, recorded in its record.
+    assert!(
+        deployer
+            .record(&mailbox_id)
+            .expect("record")
+            .connection_checked_at_ms
+            .is_some(),
         "{got}"
     );
     assert_eq!(got["deployment"]["connections"], json!([mailbox_id]));
@@ -382,7 +394,7 @@ async fn a_birth_brings_its_mailbox_first_then_the_ed_and_ends_with_both_active(
     assert_eq!(got["deployment"]["birth"], json!(founding_id));
     assert_eq!(
         got["deployment"]["progress"].as_array().map(Vec::len),
-        Some(5),
+        Some(6),
         "{got}"
     );
     assert_eq!(
@@ -1239,7 +1251,8 @@ async fn whatsapp_added_later_runs_its_io_and_its_key_then_works_for_the_ed() {
         deployer.record(&id).expect("record").state,
         DeploymentState::Active
     );
-    // The IO first, its key, then its relation; io.wapp reports no connection to wait for.
+    // The IO first, its key, then its relation; io.wapp reports no connection to wait for. Its
+    // person is read until identity confirms it, right before the record (FINDINGS A-382).
     assert_writes(
         &fake,
         &[
@@ -1247,6 +1260,37 @@ async fn whatsapp_added_later_runs_its_io_and_its_key_then_works_for_the_ed() {
             "vault_assign acme-laura-wapp",
             "set_ilk_works_for",
         ],
+    );
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    let steps: Vec<&str> = got["deployment"]["progress"]
+        .as_array()
+        .expect("progress")
+        .iter()
+        .filter_map(|step| step["step"].as_str())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "run_node:channel",
+            "vault_assign:channel",
+            "set_ilk_works_for:channel",
+            "check_person:channel",
+            "record_active"
+        ],
+        "{got}"
+    );
+    let works_for_at = fake
+        .calls()
+        .iter()
+        .rposition(|call| call.action == "set_ilk_works_for")
+        .expect("the relation");
+    assert!(
+        fake.calls()[works_for_at..]
+            .iter()
+            .any(|call| call.action == "get_node_status"),
+        "the IO's status is read after its relation"
     );
     {
         let state = fake.state.lock().expect("fake");
@@ -1360,16 +1404,8 @@ async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email(
         )
         .await;
     assert_eq!(code(&another), "ADDRESS_NOT_THE_EDS", "{another}");
-    // The same package's IO name stays held by its retired node (FINDINGS A-373).
-    let same_package = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            connection_order("mail-3", &mailbox(LAURA), &person),
-        )
-        .await;
-    assert_eq!(code(&same_package), "INVALID_REQUEST", "{same_package}");
-    // Another email package, with the ED's email: its own holding is no other ILK's.
+    // Another email package, with the ED's email: its own holding is no other ILK's. (The same
+    // package again takes back its removed IO's ILK: the revive's tests, FINDINGS A-373.)
     fake.clear_calls();
     let again = deployer
         .handle(
@@ -2450,6 +2486,11 @@ async fn a_capability_goes_into_its_ed_its_door_last_and_leaves_first() {
         .collect();
     assert_eq!(steps.first(), Some(&"write_assets:billing"), "{steps:?}");
     assert!(steps.contains(&"read_node:door") && steps.last() == Some(&"record_active"));
+    // No node of a capability carries a person (its connector is no channel): none is read for one.
+    assert!(
+        !steps.iter().any(|step| step.starts_with("check_person")),
+        "{steps:?}"
+    );
     // The tree shows the ED's parts: its conscious, its mailbox, and the capability's three.
     let tree = deployer
         .handle("query", "cd_tree", json!({"tenant_id": TENANT}))
@@ -2763,5 +2804,876 @@ async fn a_door_whose_retire_left_its_ilk_active_is_marked_by_sy_deploy() {
             format!("delete_ilk {}", record.nodes[0].ilk_id),
         ]
     );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+// --- FINDINGS A-373: a removed deployment's nodes taken back ---------------------------------------
+
+/// A deployment's last try's steps, as cd_get's progress shows them.
+async fn progress_steps(deployer: &Deployer, id: &str) -> Vec<String> {
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    got["deployment"]["progress"]
+        .as_array()
+        .expect("progress")
+        .iter()
+        .filter_map(|step| step["step"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The ED's mailbox on another mail server: the same package, the ED's email, other hosts.
+fn moved_mailbox() -> Value {
+    let mut blanks = mailbox_blanks(LAURA);
+    blanks["imap_host"] = json!("imap.lab.test");
+    blanks["smtp_host"] = json!("smtp.lab.test");
+    json!({"source": {"id": "email-imap", "version": "1"}, "blanks": blanks})
+}
+
+/// The ED born with its mailbox, and the mailbox removed: the ED's answer and the removed record.
+async fn mailbox_removed(
+    deployer: &Deployer,
+    rx: &mut mpsc::UnboundedReceiver<Job>,
+    key: &str,
+) -> (Value, DeploymentRecord) {
+    let ed = born(deployer, rx, key).await;
+    let (_, mailbox_record) = birth_records(deployer, &ed);
+    let removing = deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"deployment_id": mailbox_record.deployment_id}),
+        )
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(deployer, rx).await;
+    let removed = deployer
+        .record(&mailbox_record.deployment_id)
+        .expect("the removed record");
+    assert_eq!(removed.state, DeploymentState::Removed);
+    (ed, removed)
+}
+
+/// Moves an ILK between the fake identity's active and marked ones.
+fn set_marked(fake: &Fake, ilk_id: &str, marked: bool) {
+    let mut state = fake.state.lock().expect("fake");
+    if marked {
+        let ilk = state.ilks.remove(ilk_id).expect("an active ILK");
+        state.marked.insert(ilk_id.to_string(), ilk);
+    } else {
+        let ilk = state.marked.remove(ilk_id).expect("a marked ILK");
+        state.ilks.insert(ilk_id.to_string(), ilk);
+    }
+}
+
+#[tokio::test]
+async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_checked_again() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rv").await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let old = removed.nodes[0].clone();
+    // Its IO retired: its ILK marked, out of the SHM, keeping its name and its relation.
+    {
+        let state = fake.state.lock().expect("fake");
+        assert!(!state.ilks.contains_key(&old.ilk_id));
+        let marked = &state.marked[&old.ilk_id];
+        assert_eq!(marked.handler_node.as_deref(), Some(old.node_name.as_str()));
+        assert_eq!(marked.works_for.as_deref(), Some(person.as_str()));
+    }
+    // Its mail server changed: the same package again, into the same ED, with the ED's email.
+    fake.clear_calls();
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-moved", &moved_mailbox(), &short_id),
+        )
+        .await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    assert_ne!(id, removed.deployment_id, "a new deployment");
+    let record = deployer.record(&id).expect("record");
+    let node = &record.nodes[0];
+    assert_eq!(
+        (node.node_name.as_str(), node.ilk_id.as_str()),
+        (old.node_name.as_str(), old.ilk_id.as_str())
+    );
+    assert_eq!(
+        node.revived_from.as_deref(),
+        Some(removed.deployment_id.as_str())
+    );
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    // The ILK restored first, then the IO launched on it with its new server, then its relation,
+    // as from nothing (the try's plan was made before the ILK was seen again: the same values);
+    // the key's assignment the vault kept needs no step.
+    let restore = format!("restore_ilk {}", old.ilk_id);
+    let relation = format!("set_ilk_works_for {}", old.ilk_id);
+    assert_writes(
+        &fake,
+        &[restore.as_str(), "run_node IO.imap.", relation.as_str()],
+    );
+    let calls = fake.calls();
+    let run = calls
+        .iter()
+        .find(|call| call.action == "run_node")
+        .expect("the launch");
+    assert_eq!(run.params["ilk_id"], json!(old.ilk_id));
+    assert_eq!(run.params["config"]["imap"]["host"], json!("imap.lab.test"));
+    assert_eq!(run.params["config"]["io"]["person_ilk"], json!(person));
+    let restored = calls
+        .iter()
+        .find(|call| call.action == "restore_ilk")
+        .expect("the restore");
+    assert_eq!(
+        (restored.target.as_str(), restored.params.clone()),
+        (
+            "motherbee",
+            json!({"ilk_id": old.ilk_id, "tenant_id": TENANT})
+        )
+    );
+    // Its connection checked (the IO works for the ED from its restore on, so a later try would
+    // check it all the same until its pass is recorded), and its person read before the record.
+    assert_eq!(
+        progress_steps(&deployer, &id).await,
+        [
+            "restore_ilk:mailbox",
+            "run_node:mailbox",
+            "check_connection:mailbox",
+            "set_ilk_works_for:mailbox",
+            "check_person:mailbox",
+            "record_active"
+        ]
+    );
+    assert!(record.connection_checked_at_ms.is_some());
+    {
+        let state = fake.state.lock().expect("fake");
+        let ilk = &state.ilks[&old.ilk_id];
+        assert_eq!(
+            (ilk.works_for.as_deref(), ilk.work_role.as_deref()),
+            (Some(person.as_str()), Some("channel"))
+        );
+        assert_eq!(state.nodes[&old.node_name].ilk_id, old.ilk_id);
+    }
+    // The removed record stays as it was, its history; the ED holds its email connection again.
+    assert_eq!(
+        deployer
+            .record(&removed.deployment_id)
+            .expect("removed")
+            .state,
+        DeploymentState::Removed
+    );
+    let second = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-second", &mailbox(LAURA), &short_id),
+        )
+        .await;
+    assert_eq!(code(&second), "ONE_EMAIL_PER_ED", "{second}");
+    // An email connection added again still carries the ED's email.
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    let elsewhere = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-ana", &mailbox("ana@lab.test"), &short_id),
+        )
+        .await;
+    assert_eq!(code(&elsewhere), "ADDRESS_NOT_THE_EDS", "{elsewhere}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_removed_is_added_again()
+{
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rf").await;
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let old = removed.nodes[0].clone();
+    fake.state.lock().expect("fake").connection_script.insert(
+        "io.imap".to_string(),
+        vec![json!({"state": "auth_failed", "detail": "IMAP: LOGIN refused"})],
+    );
+    fake.clear_calls();
+    let failed = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-wrong", &moved_mailbox(), &short_id),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let failed_id = failed["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&failed_id).expect("record");
+    assert_eq!(
+        record.failure.as_ref().map(|f| f.error_code.as_str()),
+        Some("CONNECTION_FAILED")
+    );
+    // Restored, launched, checked, and retired again: its ILK marked again; the ED as it was.
+    let restore = format!("restore_ilk {}", old.ilk_id);
+    let kill = format!("kill_node {}", old.node_name);
+    assert_writes(
+        &fake,
+        &[restore.as_str(), "run_node IO.imap.", kill.as_str()],
+    );
+    assert!(fake
+        .state
+        .lock()
+        .expect("fake")
+        .marked
+        .contains_key(&old.ilk_id));
+    assert_eq!(
+        deployer
+            .record(ed["deployment_id"].as_str().expect("id"))
+            .expect("founding")
+            .state,
+        DeploymentState::Active
+    );
+    // Not removed, the failed deployment still holds its names; removed, the next one takes the
+    // ILK back from it.
+    fake.state
+        .lock()
+        .expect("fake")
+        .connection_script
+        .insert("io.imap".to_string(), vec![json!({"state": "connected"})]);
+    let held = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-right", &moved_mailbox(), &short_id),
+        )
+        .await;
+    assert_eq!(code(&held), "INVALID_REQUEST", "{held}");
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": failed_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    let again = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-right", &moved_mailbox(), &short_id),
+        )
+        .await;
+    assert_eq!(again["accepted"], json!(true), "{again}");
+    let id = again["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.nodes[0].ilk_id, old.ilk_id);
+    assert_eq!(
+        record.nodes[0].revived_from.as_deref(),
+        Some(failed_id.as_str())
+    );
+    drain(&deployer, &mut rx).await;
+    assert_eq!(
+        deployer.record(&id).expect("record").state,
+        DeploymentState::Active
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_capability_removed_and_added_again_takes_back_its_agent_s_connector_s_and_door_s_ilks() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, billing_value()).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-rc").await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let grouping = json!({"kind": "ed", "id": short_id});
+    let first = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("cap-a", "billing", grouping.clone()),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let first_id = first["deployment_id"].as_str().expect("id").to_string();
+    let first = deployer.record(&first_id).expect("record");
+    assert_eq!(first.state, DeploymentState::Active);
+    let olds: Vec<String> = first.nodes.iter().map(|node| node.ilk_id.clone()).collect();
+    assert!(
+        olds.iter().all(|ilk| crate::ids::is_ilk_id(ilk)),
+        "{olds:?}"
+    );
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": first_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    assert!(olds
+        .iter()
+        .all(|ilk| fake.state.lock().expect("fake").marked.contains_key(ilk)));
+    // Added again: each node takes back its retired ILK; its door's was learned from its status.
+    fake.clear_calls();
+    let again = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("cap-b", "billing", grouping.clone()),
+        )
+        .await;
+    assert_eq!(again["accepted"], json!(true), "{again}");
+    let id = again["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&id).expect("record");
+    let ilks: Vec<String> = record
+        .nodes
+        .iter()
+        .map(|node| node.ilk_id.clone())
+        .collect();
+    assert_eq!(ilks, olds);
+    assert!(record
+        .nodes
+        .iter()
+        .all(|node| node.revived_from.as_deref() == Some(first_id.as_str())));
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    // Each restored before its launch, then its relation and the agent's definition as from
+    // nothing (the try's plan was made before the ILKs were seen again: the same values); the
+    // door's before its compile, and its relation, which the read after the compile sees kept, is
+    // not sent; the connector's key the vault kept and the assets on disk need no step.
+    let restores: Vec<String> = olds
+        .iter()
+        .map(|ilk| format!("restore_ilk {ilk}"))
+        .collect();
+    let relations: Vec<String> = olds
+        .iter()
+        .map(|ilk| format!("set_ilk_works_for {ilk}"))
+        .collect();
+    let definition = format!("set_ilk_definition {}", olds[0]);
+    let compile = format!("wf_rules_compile_apply billing.{short_id}");
+    assert_writes(
+        &fake,
+        &[
+            restores[0].as_str(),
+            "run_node AI.billing.",
+            relations[0].as_str(),
+            definition.as_str(),
+            restores[1].as_str(),
+            "run_node IO.crm.",
+            relations[1].as_str(),
+            restores[2].as_str(),
+            compile.as_str(),
+        ],
+    );
+    // The WF engine took the door's ILK back: SY.wf-rules launched its node with none, and
+    // identity registered it on the active ILK that holds its name.
+    {
+        let state = fake.state.lock().expect("fake");
+        assert_eq!(
+            state.nodes[&format!("WF.billing.{short_id}@worker1")].ilk_id,
+            olds[2]
+        );
+        for (ilk, role) in olds.iter().zip(["agent", "connector", "capability"]) {
+            let ilk = &state.ilks[ilk];
+            assert_eq!(
+                (ilk.works_for.as_deref(), ilk.work_role.as_deref()),
+                (Some(person.as_str()), Some(role))
+            );
+        }
+    }
+    let steps = progress_steps(&deployer, &id).await;
+    assert!(
+        !steps.iter().any(|step| step.starts_with("check_person")),
+        "{steps:?}"
+    );
+    // Its door's ILK purged meanwhile: compiled anew, its new ILK learned from its status; the
+    // agent and the connector take theirs back.
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    fake.purge(&olds[2]);
+    fake.clear_calls();
+    let third = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("cap-c", "billing", grouping),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let third_id = third["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&third_id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(record.nodes[0].ilk_id, olds[0]);
+    assert_eq!(record.nodes[1].ilk_id, olds[1]);
+    let door = &record.nodes[2];
+    assert!(
+        crate::ids::is_ilk_id(&door.ilk_id) && door.ilk_id != olds[2],
+        "{door:?}"
+    );
+    assert!(door.revived_from.is_none());
+    let journal = store.read_journal(&third_id);
+    assert!(
+        journal.iter().any(|entry| entry["event"] == "minted"
+            && entry["role"] == "door"
+            && entry["purged"] == json!(olds[2])
+            && entry["ilk_id"] == json!("")),
+        "{journal:#?}"
+    );
+    assert!(
+        journal
+            .iter()
+            .any(|entry| entry["event"] == "learned" && entry["ilk_id"] == json!(door.ilk_id)),
+        "{journal:#?}"
+    );
+    // Its new ILK carries the relation a door's always does.
+    let state = fake.state.lock().expect("fake");
+    let ilk = &state.ilks[&door.ilk_id];
+    assert_eq!(
+        (ilk.works_for.as_deref(), ilk.work_role.as_deref()),
+        (Some(person.as_str()), Some("capability"))
+    );
+    drop(state);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_name_a_deployment_not_removed_or_an_active_ilk_holds_is_still_refused() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, billing_value()).await;
+    // Another capability whose nodes have billing's names.
+    let mut copy = billing_value();
+    copy["id"] = json!("billing-copy");
+    assert_eq!(publish(&deployer, copy).await["kept"], json!("new"));
+    let ed = born(&deployer, &mut rx, "cloud-ed-rn").await;
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let grouping = json!({"kind": "ed", "id": short_id});
+    let billing = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("cap-n", "billing", grouping.clone()),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let billing_id = billing["deployment_id"].as_str().expect("id").to_string();
+    let agent = deployer.record(&billing_id).expect("record").nodes[0]
+        .ilk_id
+        .clone();
+    // While billing runs, its names are its own.
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("copy-1", "billing-copy", grouping.clone()),
+        )
+        .await;
+    assert_eq!(code(&taken), "INVALID_REQUEST", "{taken}");
+    assert!(
+        taken["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("is taken") && message.contains("not removed")),
+        "{taken}"
+    );
+    // Removed, its names are free to take back, but not while identity holds one of their ILKs
+    // active (restored by hand): its node might run on it.
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": billing_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    set_marked(&fake, &agent, false);
+    let active = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("copy-2", "billing-copy", grouping.clone()),
+        )
+        .await;
+    assert_eq!(code(&active), "INVALID_REQUEST", "{active}");
+    assert_eq!(lock_records(&deployer), 3);
+    // Marked again, another package of the same names takes billing's ILKs back.
+    set_marked(&fake, &agent, true);
+    let copy = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("copy-3", "billing-copy", grouping),
+        )
+        .await;
+    assert_eq!(copy["accepted"], json!(true), "{copy}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer
+        .record(copy["deployment_id"].as_str().expect("id"))
+        .expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(record.nodes[0].ilk_id, agent);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_purged_ilk_is_not_taken_back_the_node_takes_a_new_one() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rp").await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let old = removed.nodes[0].clone();
+    // The operator purged the retired ILK: identity holds it no more, nor the node's name.
+    fake.purge(&old.ilk_id);
+    fake.clear_calls();
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-purged", &mailbox(LAURA), &short_id),
+        )
+        .await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    // The order cannot tell a purge: the record names the ILK to take back, until its step.
+    assert_eq!(
+        deployer.record(&id).expect("record").nodes[0].ilk_id,
+        old.ilk_id
+    );
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let node = &record.nodes[0];
+    assert!(
+        crate::ids::is_ilk_id(&node.ilk_id) && node.ilk_id != old.ilk_id,
+        "{node:?}"
+    );
+    assert!(node.revived_from.is_none());
+    assert!(record
+        .history
+        .iter()
+        .any(|entry| entry.what == "ilk_minted"));
+    // The restore found nothing: the plan made again on the new ILK, as a deployment from
+    // nothing goes: its launch, its key, its check, its relation, its person.
+    let restore = format!("restore_ilk {}", old.ilk_id);
+    let launch = format!("run_node {}", old.node_name);
+    let relation = format!("set_ilk_works_for {}", node.ilk_id);
+    assert_writes(
+        &fake,
+        &[
+            restore.as_str(),
+            launch.as_str(),
+            "vault_assign acme-laura-imap",
+            relation.as_str(),
+        ],
+    );
+    let run = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "run_node")
+        .expect("the launch");
+    assert_eq!(run.params["ilk_id"], json!(node.ilk_id));
+    let journal = store.read_journal(&id);
+    assert!(
+        journal.iter().any(|entry| entry["event"] == "minted"
+            && entry["purged"] == json!(old.ilk_id)
+            && entry["ilk_id"] == json!(node.ilk_id)
+            && entry["revived_from"] == json!(removed.deployment_id)),
+        "{journal:#?}"
+    );
+    assert_eq!(
+        progress_steps(&deployer, &id).await,
+        [
+            "restore_ilk:mailbox",
+            "run_node:mailbox",
+            "vault_assign:mailbox",
+            "check_connection:mailbox",
+            "set_ilk_works_for:mailbox",
+            "check_person:mailbox",
+            "record_active"
+        ]
+    );
+    let state = fake.state.lock().expect("fake");
+    assert_eq!(
+        state.ilks[&node.ilk_id].works_for.as_deref(),
+        Some(person.as_str())
+    );
+    drop(state);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_of_a_revive_converges_on_the_same_ilk() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rr").await;
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let old = removed.nodes[0].clone();
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-restart", &moved_mailbox(), &short_id),
+        )
+        .await;
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    assert_eq!(rx.try_recv().ok(), Some(Job::Deploy(id.clone())));
+    // The first SY.deploy restored the ILK, then stopped.
+    let desired = deployer
+        .desired_for(&deployer.record(&id).expect("record"))
+        .expect("desired");
+    let steps = crate::steps::build_steps(&desired, &crate::steps::Observed::default());
+    assert_eq!(steps[0].label, "restore_ilk:mailbox");
+    fake.call(steps[0].call.as_ref().expect("the restore"))
+        .await;
+    drop(deployer);
+    drop(rx);
+    fake.clear_calls();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    assert_eq!(rx.try_recv().ok(), Some(Job::Deploy(id.clone())));
+    deployer.run_job(Job::Deploy(id.clone())).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    // The ILK active already is not restored again: the IO is launched on it, once; its relation,
+    // which the restored ILK kept and the try saw, is not sent.
+    assert_writes(&fake, &["run_node IO.imap."]);
+    assert_eq!(record.nodes[0].ilk_id, old.ilk_id);
+    {
+        let state = fake.state.lock().expect("fake");
+        assert_eq!(state.nodes[&old.node_name].ilk_id, old.ilk_id);
+        assert!(!state.marked.contains_key(&old.ilk_id));
+    }
+    // A restore with no answer is tried again after reading the state: one ILK, one launch.
+    let fake = Arc::new(Fake::installation());
+    let store2 = temp_store();
+    let (deployer, mut rx) = open(&fake, &store2).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rr2").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short");
+    fake.state
+        .lock()
+        .expect("fake")
+        .unanswered
+        .insert("restore_ilk".to_string(), 1);
+    fake.clear_calls();
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-unanswered", &moved_mailbox(), short_id),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let record = deployer
+        .record(answer["deployment_id"].as_str().expect("id"))
+        .expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let restore = format!("restore_ilk {}", removed.nodes[0].ilk_id);
+    let relation = format!("set_ilk_works_for {}", removed.nodes[0].ilk_id);
+    assert_writes(
+        &fake,
+        &[
+            restore.as_str(),
+            restore.as_str(),
+            "run_node IO.imap.",
+            relation.as_str(),
+        ],
+    );
+    assert_eq!(fake.state.lock().expect("fake").nodes.len(), 2);
+    let _ = std::fs::remove_dir_all(store.root());
+    let _ = std::fs::remove_dir_all(store2.root());
+}
+
+#[tokio::test]
+async fn an_infrastructure_removed_from_a_living_tenant_grouping_takes_back_its_ilks() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, every_ed_value()).await;
+    let mut infrastructure = billing_value();
+    infrastructure["id"] = json!("crm-sync");
+    infrastructure["kind"] = json!("infrastructure");
+    infrastructure["offered_to"] = json!({"tenants": "all"});
+    infrastructure["nodes"].as_array_mut().expect("nodes").pop();
+    infrastructure["nodes"][0]["middle"] = json!("sync");
+    infrastructure["nodes"][1]["middle"] = json!("sync");
+    publish(&deployer, infrastructure).await;
+    let all = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("all-r", "billing-all", json!({"kind": "tenant"})),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let short_id = all["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let sync = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("sync-1", "crm-sync", json!({"kind": "tenant"})),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let sync_id = sync["deployment_id"].as_str().expect("id").to_string();
+    let olds: Vec<String> = deployer
+        .record(&sync_id)
+        .expect("record")
+        .nodes
+        .iter()
+        .map(|node| node.ilk_id.clone())
+        .collect();
+    // The infrastructure alone removed: the tenant's grouping lives on with the capability.
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": sync_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    fake.clear_calls();
+    let again = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("sync-2", "crm-sync", json!({"kind": "tenant"})),
+        )
+        .await;
+    assert_eq!(again["grouping"]["short_id"], json!(short_id), "{again}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer
+        .record(again["deployment_id"].as_str().expect("id"))
+        .expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let ilks: Vec<String> = record
+        .nodes
+        .iter()
+        .map(|node| node.ilk_id.clone())
+        .collect();
+    assert_eq!(ilks, olds);
+    // Restored and launched, the agent's definition as from nothing, and no relation: an
+    // infrastructure's nodes carry none.
+    let restores: Vec<String> = olds
+        .iter()
+        .map(|ilk| format!("restore_ilk {ilk}"))
+        .collect();
+    let definition = format!("set_ilk_definition {}", olds[0]);
+    assert_writes(
+        &fake,
+        &[
+            restores[0].as_str(),
+            "run_node AI.sync.",
+            definition.as_str(),
+            restores[1].as_str(),
+            "run_node IO.sync.",
+        ],
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+// --- FINDINGS A-382: the records go active once each IO that carries the ED says it does ----------
+
+#[tokio::test]
+async fn a_birth_goes_active_once_its_mailbox_says_identity_confirms_the_ed() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    // The mailbox's next check of its person comes three status reads after its relation.
+    fake.state
+        .lock()
+        .expect("fake")
+        .person_lag
+        .insert("io.imap".to_string(), 3);
+    let ed = born(&deployer, &mut rx, "cloud-ed-pc").await;
+    let (_, mailbox_record) = birth_records(&deployer, &ed);
+    let mailbox = &mailbox_record.nodes[0];
+    let calls = fake.calls();
+    let related_at = calls
+        .iter()
+        .position(|call| {
+            call.action == "set_ilk_works_for" && call.params["ilk_id"] == json!(mailbox.ilk_id)
+        })
+        .expect("the mailbox's relation");
+    let reads = calls[related_at..]
+        .iter()
+        .filter(|call| {
+            call.action == "get_node_status" && call.params["node_name"] == json!(mailbox.node_name)
+        })
+        .count();
+    assert_eq!(reads, 4, "three that said not yet, one that said confirmed");
+    assert_eq!(fake.state.lock().expect("fake").person_lag["io.imap"], 0);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn an_io_whose_person_is_never_confirmed_fails_with_person_not_confirmed_after_its_tries() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-pn").await;
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    fake.state
+        .lock()
+        .expect("fake")
+        .person_lag
+        .insert("io.wapp".to_string(), usize::MAX);
+    let order = connection_order("wapp-pn", &whatsapp("5550003"), &short_id);
+    let answer = deployer.handle("command", "cd_deploy", order.clone()).await;
+    drain(&deployer, &mut rx).await;
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Failed, "{record:#?}");
+    let failure = record.failure.expect("its failure");
+    assert_eq!(
+        (failure.step.as_str(), failure.error_code.as_str()),
+        ("check_person:channel", "PERSON_NOT_CONFIRMED")
+    );
+    assert!(
+        failure
+            .error_detail
+            .contains("not checked against identity"),
+        "{}",
+        failure.error_detail
+    );
+    // Retryable: tried on every try, each journaled as a retry.
+    let retries = store
+        .read_journal(&id)
+        .iter()
+        .filter(|entry| entry["step"] == "check_person:channel" && entry["phase"] == "retry")
+        .count();
+    assert_eq!(retries, 4);
+    // The IO runs, working for the ED; the same order resumes it once its status says so.
+    fake.state.lock().expect("fake").person_lag.clear();
+    fake.clear_calls();
+    let resumed = deployer.handle("command", "cd_deploy", order).await;
+    assert_eq!(resumed["accepted"], json!(true), "{resumed}");
+    drain(&deployer, &mut rx).await;
+    assert_eq!(
+        deployer.record(&id).expect("record").state,
+        DeploymentState::Active
+    );
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
     let _ = std::fs::remove_dir_all(store.root());
 }
