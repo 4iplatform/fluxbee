@@ -49,10 +49,11 @@ pub const WF_WAIT: Duration = Duration::from_secs(90);
 /// SY.admin's own hive, where every identity and vault action goes.
 pub const MOTHERBEE: &str = "motherbee";
 
-/// A node as SY.admin's `get_node_status` sees it.
+/// A node as SY.admin's `get_node_status` sees it (`runner::node_absent`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum NodePresence {
-    /// `NODE_NOT_FOUND`: no such node on its hive.
+    /// Its hive holds no instance of it: `NODE_NOT_FOUND`, or a status with neither its config nor
+    /// its state on disk and its unit not running (a node retired a moment ago, FINDINGS A-373).
     #[default]
     Absent,
     /// The node is there, in this lifecycle state (`RUNNING`, `STOPPED`, ...).

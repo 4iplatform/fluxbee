@@ -450,8 +450,13 @@ fn summary_view(record: &DeploymentRecord) -> Value {
 }
 
 /// A node's status as an answer shows it: what `get_node_status` says of its lifecycle, its health,
-/// its runtime and its extensions (the conscious's `speaks_as`, the IO's `person_ilk`).
+/// its runtime and its extensions (the conscious's `speaks_as`, the IO's `person_ilk`). A node its
+/// hive holds no instance of, as the runs read it (`runner::node_absent`), shows
+/// `lifecycle_state` `NOT_FOUND`: SY.deploy's word, which no orchestrator answers.
 fn status_view(outcome: &AdminOutcome) -> Value {
+    if crate::runner::node_absent(outcome) {
+        return json!({"lifecycle_state": "NOT_FOUND"});
+    }
     match outcome {
         AdminOutcome::Ok(payload) => {
             let status = &payload["node_status"];
@@ -466,9 +471,6 @@ fn status_view(outcome: &AdminOutcome) -> Value {
                 }
             }
             view
-        }
-        AdminOutcome::Refused { code, .. } if code == "NODE_NOT_FOUND" => {
-            json!({"lifecycle_state": "NOT_FOUND"})
         }
         AdminOutcome::Refused { code, detail, .. } => {
             json!({"lifecycle_state": null, "error_code": code, "error": detail})

@@ -23,6 +23,12 @@
 //! try. Before the records go active, each IO that carries a person has its status read until it
 //! says identity confirms that person (`check_person`, FINDINGS A-382), within
 //! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again.
+//!
+//! A node is absent when its hive holds no instance of it (`node_absent`): `NODE_NOT_FOUND`, or a
+//! status that says neither its config nor its state is on disk and its unit does not run, which
+//! is how the orchestrator answers for a node retired a moment ago (FINDINGS A-373). The plan
+//! launches it, and a check that reads its node absent does not wait for it: `NODE_ABSENT`, which
+//! the tries take again.
 
 use std::time::Instant;
 
@@ -30,7 +36,7 @@ use serde_json::{json, Map, Value};
 
 use json_router::mesh_reply::bounded_value;
 
-use crate::desired::DesiredState;
+use crate::desired::{DesiredNode, DesiredState};
 use crate::service::{secrets_of, vault_list_call, Deployer, Job};
 use crate::steps::{
     birth_steps, build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT,
@@ -43,6 +49,11 @@ use crate::world::{AdminCall, AdminOutcome};
 /// `Timings::person_wait`, on every try (FINDINGS A-382). Each try's is retryable.
 pub const PERSON_NOT_CONFIRMED: &str = "PERSON_NOT_CONFIRMED";
 
+/// A check's retry when it reads its node absent (FINDINGS A-373): no status of a node its hive
+/// holds no instance of says what the check waits for, so it does not wait; the next try reads
+/// the nodes first and launches it.
+pub const NODE_ABSENT: &str = "NODE_ABSENT";
+
 /// Whether an IO's `extensions.person_ilk` says identity confirms `person`: `confirmed`, for that
 /// person (io-common's `PersonAssignmentStatus`, `{ilk, confirmed, reason?}`).
 pub fn person_confirmed(said: &Value, person: &str) -> bool {
@@ -50,6 +61,54 @@ pub fn person_confirmed(said: &Value, person: &str) -> bool {
         && said["ilk"]
             .as_str()
             .is_some_and(|ilk| ilk.trim().eq_ignore_ascii_case(person))
+}
+
+/// Whether a node's status, as `get_node_status` answers it `ok` (`node_status`), says its hive
+/// holds no instance of it (FINDINGS A-373): a managed node with neither its config nor its state
+/// on disk, whose unit does not run. The orchestrator answers `NODE_NOT_FOUND` only once nothing
+/// of the node is left, the router's view of it included (`local_node_view`), and a router
+/// rewrites its own hive's link state at its hello, every 10 s: until then a node retired or
+/// purged a moment ago reads `ok`, `lifecycle_state` `UNKNOWN`, `config.exists` and `state.exists`
+/// false; so does any managed node while systemctl gives no answer for its unit. Its `run_node`
+/// makes its instance; one whose unit runs after all is answered `already_running`.
+pub fn holds_no_instance(status: &Value) -> bool {
+    !matches!(
+        status["lifecycle_state"].as_str(),
+        Some("RUNNING" | "STARTING")
+    ) && status["config"]["exists"] == json!(false)
+        && status["state"]["exists"] == json!(false)
+}
+
+/// Whether a `get_node_status` answer says the node is not on its hive: `NODE_NOT_FOUND`, or an
+/// `ok` whose status says its hive holds no instance of it (`holds_no_instance`).
+pub fn node_absent(outcome: &AdminOutcome) -> bool {
+    match outcome {
+        AdminOutcome::Ok(payload) => holds_no_instance(&payload["node_status"]),
+        AdminOutcome::Refused { code, .. } => code == "NODE_NOT_FOUND",
+        AdminOutcome::Unanswered(_) => false,
+    }
+}
+
+/// A check that read its node absent (`node_absent`), tried again at once (`NODE_ABSENT`), with
+/// what the status said.
+fn absent_retry(node: &DesiredNode, outcome: &AdminOutcome) -> StepOutcome {
+    let said = match outcome {
+        AdminOutcome::Ok(payload) => format!(
+            "its status reads {} with neither its config nor its state",
+            payload["node_status"]["lifecycle_state"]
+                .as_str()
+                .unwrap_or("no lifecycle")
+        ),
+        _ => "NODE_NOT_FOUND".to_string(),
+    };
+    StepOutcome::Retry {
+        code: NODE_ABSENT.to_string(),
+        detail: format!(
+            "{} is not on {} ({said}): the next try launches it",
+            node.node_name,
+            node.hive()
+        ),
+    }
 }
 
 /// The codes of an answer that changed nothing and may pass when asked again, beside the answers
@@ -758,9 +817,10 @@ impl Deployer {
     }
 
     /// What runs of `desired` (§5.2): the ILKs, the document's hash, the relations and the
-    /// definitions in the SHM; the assets on disk; each node through `get_node_status` (a WF's
-    /// ILK from it, and whether an IO that carries a person says identity confirms it); each key's
-    /// assignment through `vault_list`. An error is a code and its detail, for a retry.
+    /// definitions in the SHM; the assets on disk; each node through `get_node_status` (absent
+    /// when its hive holds no instance of it, `node_absent`; a WF's ILK from it, and whether an IO
+    /// that carries a person says identity confirms it); each key's assignment through
+    /// `vault_list`. An error is a code and its detail, for a retry.
     pub async fn observe(&self, desired: &DesiredState) -> Result<Observed, (String, String)> {
         let ilks = self
             .world
@@ -785,7 +845,10 @@ impl Deployer {
                 params: json!({"node_name": node.node_name}),
                 timeout: ACTION_WAIT,
             };
-            let (presence, status_ilk, person) = match self.admin.call(&call).await {
+            let outcome = self.admin.call(&call).await;
+            let (presence, status_ilk, person) = match outcome {
+                // A node retired a moment ago reads `ok` with no instance (FINDINGS A-373).
+                ref absent if node_absent(absent) => (NodePresence::Absent, None, false),
                 AdminOutcome::Ok(payload) => (
                     NodePresence::Present(
                         payload["node_status"]["lifecycle_state"]
@@ -804,9 +867,6 @@ impl Deployer {
                         )
                     }),
                 ),
-                AdminOutcome::Refused { code, .. } if code == "NODE_NOT_FOUND" => {
-                    (NodePresence::Absent, None, false)
-                }
                 AdminOutcome::Refused { code, detail, .. } => return Err((code, detail)),
                 AdminOutcome::Unanswered(why) => return Err(("NO_ANSWER".to_string(), why)),
             };
@@ -935,7 +995,9 @@ impl Deployer {
     /// `Timings::person_poll` until its `extensions.person_ilk` says identity confirms the person
     /// its relation names. A status that does not say so yet (the IO checks every 10 s, and its
     /// hive's identity SHM follows the primary's) is read again, within `Timings::person_wait`,
-    /// past which the step is tried again (`PERSON_NOT_CONFIRMED`, with what it last said).
+    /// past which the step is tried again (`PERSON_NOT_CONFIRMED`, with what it last said). An IO
+    /// read absent (`node_absent`) is not waited for: the step is tried again at once
+    /// (`NODE_ABSENT`).
     async fn await_person(&self, desired: &DesiredState, role: &str) -> StepOutcome {
         let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
             return StepOutcome::Fail {
@@ -957,7 +1019,11 @@ impl Deployer {
                 params: json!({"node_name": node.node_name}),
                 timeout: left.clamp(std::time::Duration::from_secs(1), ACTION_WAIT),
             };
-            if let AdminOutcome::Ok(payload) = self.admin.call(&call).await {
+            let outcome = self.admin.call(&call).await;
+            if node_absent(&outcome) {
+                return absent_retry(node, &outcome);
+            }
+            if let AdminOutcome::Ok(payload) = outcome {
                 let said = &payload["node_status"]["extensions"]["person_ilk"];
                 if person_confirmed(said, person) {
                     return StepOutcome::Done(json!({"person_ilk": said}));
@@ -988,7 +1054,8 @@ impl Deployer {
     /// goes on; `auth_failed`, `untrusted_certificate` or `unreachable` is a connection that did
     /// not connect, with what its IO said. A status that says nothing of it yet (`connecting`, no
     /// extension, a node not answering) is read again, within `Timings::connection_wait`, past
-    /// which the connection is `unreachable`.
+    /// which the connection is `unreachable`. An IO read absent (`node_absent`) is no connection
+    /// that failed: the step is tried again at once (`NODE_ABSENT`), and nothing is retired.
     async fn await_connection(&self, desired: &DesiredState, role: &str) -> StepOutcome {
         let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
             return StepOutcome::Fail {
@@ -1007,7 +1074,11 @@ impl Deployer {
                 params: json!({"node_name": node.node_name}),
                 timeout: left.clamp(std::time::Duration::from_secs(1), ACTION_WAIT),
             };
-            if let AdminOutcome::Ok(payload) = self.admin.call(&call).await {
+            let outcome = self.admin.call(&call).await;
+            if node_absent(&outcome) {
+                return absent_retry(node, &outcome);
+            }
+            if let AdminOutcome::Ok(payload) = outcome {
                 if let Some(connection) =
                     payload["node_status"]["extensions"]["connection"].as_object()
                 {
@@ -1322,5 +1393,137 @@ fn removal_call(hive: &str, node: &RecordNode) -> (String, AdminCall) {
                 timeout: KILL_WAIT,
             },
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::desired::desired_state;
+    use crate::desired::tests::mailbox_record;
+    use crate::fixtures::email_imap;
+    use crate::service::Timings;
+    use crate::store::tests::temp_store;
+    use crate::world::fake::Fake;
+    use crate::world::{AdminApi, World};
+
+    /// The orchestrator's `ok` answer to NODE_STATUS_GET (`get_node_status_flow`) as SY.admin
+    /// passes it: a managed node's lifecycle, and whether its config and its state are on disk.
+    fn status(lifecycle: &str, config: bool, state: bool) -> AdminOutcome {
+        AdminOutcome::Ok(json!({
+            "status": "ok",
+            "node_name": "IO.imap.ed4qm7k2xa@worker1",
+            "node_status": {
+                "lifecycle_state": lifecycle,
+                "config": {"exists": config, "valid": config},
+                "state": {"exists": state},
+            }
+        }))
+    }
+
+    fn refused(code: &str) -> AdminOutcome {
+        AdminOutcome::Refused {
+            code: code.to_string(),
+            detail: String::new(),
+            retryable: false,
+            payload: Value::Null,
+        }
+    }
+
+    #[test]
+    fn a_node_is_absent_when_its_hive_holds_no_instance_of_it() {
+        // Its config or its state on disk: there, whatever its lifecycle (UNKNOWN: systemctl gave
+        // no answer for its unit, which may run).
+        for lifecycle in ["RUNNING", "STARTING", "STOPPED", "FAILED", "UNKNOWN"] {
+            assert!(!node_absent(&status(lifecycle, true, false)), "{lifecycle}");
+            assert!(!node_absent(&status(lifecycle, false, true)), "{lifecycle}");
+        }
+        // Neither, its unit not running: retired a moment ago (its router still lists it), or a
+        // unit systemctl says nothing of.
+        assert!(node_absent(&status("UNKNOWN", false, false)));
+        assert!(node_absent(&status("FAILED", false, false)));
+        // Its unit runs: there, whatever its files.
+        assert!(!node_absent(&status("RUNNING", false, false)));
+        assert!(!node_absent(&status("STARTING", false, false)));
+        // A core node's status names no managed files: never read absent from them.
+        let core = AdminOutcome::Ok(json!({
+            "status": "ok",
+            "node_status": {
+                "lifecycle_state": "UNKNOWN",
+                "config": {"managed": false},
+                "state": {"managed": false},
+            }
+        }));
+        assert!(!node_absent(&core));
+        // NODE_NOT_FOUND is absent; any other refusal, or no answer, says nothing of the node.
+        assert!(node_absent(&refused("NODE_NOT_FOUND")));
+        assert!(!node_absent(&refused("NODE_STATUS_GET_FAILED")));
+        assert!(!node_absent(&AdminOutcome::Unanswered(
+            "timed out".to_string()
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_check_that_reads_its_io_absent_is_tried_again_at_once() {
+        let fake = Arc::new(Fake::installation());
+        let store = temp_store();
+        let (jobs, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let admin: Arc<dyn AdminApi> = fake.clone();
+        let world: Arc<dyn World> = fake.clone();
+        // Waits a check that waited for an absent IO would sit through.
+        let timings = Timings {
+            retry_backoff: Vec::new(),
+            status_budget: Duration::from_secs(1),
+            status_call: Duration::from_secs(1),
+            check_call: Duration::from_secs(1),
+            connection_wait: Duration::from_secs(5),
+            connection_poll: Duration::from_millis(10),
+            person_wait: Duration::from_secs(5),
+            person_poll: Duration::from_millis(10),
+        };
+        let deployer = Deployer::open(admin, world, store.clone(), timings, jobs).expect("opened");
+        let desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
+        let node = desired.nodes[0].node_name.clone();
+        assert!(desired.nodes[0].carries_person());
+        // Never on its hive (NODE_NOT_FOUND), then retired a moment ago (`ok`, UNKNOWN, with
+        // neither config nor state): each check reads it once and is tried again.
+        for listed in [false, true] {
+            if listed {
+                fake.state
+                    .lock()
+                    .expect("fake")
+                    .listed_gone
+                    .insert(node.clone());
+            }
+            for outcome in [
+                deployer.await_connection(&desired, "mailbox").await,
+                deployer.await_person(&desired, "mailbox").await,
+            ] {
+                let StepOutcome::Retry { code, detail } = outcome else {
+                    panic!("{outcome:?}")
+                };
+                assert_eq!(code, NODE_ABSENT);
+                assert!(
+                    detail.contains(&node) && detail.contains("the next try launches it"),
+                    "{detail}"
+                );
+                let said = if listed {
+                    "its status reads UNKNOWN with neither its config nor its state"
+                } else {
+                    "NODE_NOT_FOUND"
+                };
+                assert!(detail.contains(said), "{detail}");
+            }
+        }
+        let reads = fake
+            .calls()
+            .iter()
+            .filter(|call| call.action == "get_node_status")
+            .count();
+        assert_eq!(reads, 4, "one read for each check");
+        let _ = std::fs::remove_dir_all(store.root());
     }
 }

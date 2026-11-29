@@ -22,10 +22,11 @@ use crate::fixtures::{
     plain_ed_value, whatsapp_blanks, whatsapp_value,
 };
 use crate::service::{Deployer, Job, Timings};
+use crate::steps::NodePresence;
 use crate::store::tests::temp_store;
 use crate::store::{DeploymentRecord, DeploymentState, Store};
 use crate::world::fake::{Fake, FakeChannel, OTHER_TENANT, TENANT};
-use crate::world::{AdminApi, World};
+use crate::world::{AdminApi, AdminCall, AdminOutcome, World};
 
 fn timings() -> Timings {
     Timings {
@@ -2854,6 +2855,56 @@ async fn mailbox_removed(
     (ed, removed)
 }
 
+/// A node's status, as SY.deploy asks for it (`get_node_status` on the node's hive) and the
+/// orchestrator answers it.
+async fn status_of(fake: &Fake, node_name: &str) -> AdminOutcome {
+    let hive = node_name
+        .rsplit_once('@')
+        .map(|(_, hive)| hive)
+        .expect("a node's hive");
+    fake.call(&AdminCall {
+        action: "get_node_status".to_string(),
+        target: hive.to_string(),
+        params: json!({"node_name": node_name}),
+        timeout: Duration::from_secs(1),
+    })
+    .await
+}
+
+/// The status of a node a retire removed while its router's link state still lists it (the
+/// router rewrites it at its hello, every 10 s): `ok`, `UNKNOWN`, with neither config nor state,
+/// as the orchestrator answers it (FINDINGS A-373; gate0269 read this answer as a node there).
+async fn assert_reads_retired_and_still_listed(fake: &Fake, node_name: &str) {
+    let AdminOutcome::Ok(answer) = status_of(fake, node_name).await else {
+        panic!("{node_name}'s status is answered ok while its router lists it")
+    };
+    let status = &answer["node_status"];
+    assert_eq!(status["lifecycle_state"], json!("UNKNOWN"), "{answer}");
+    assert_eq!(
+        (&status["config"]["exists"], &status["state"]["exists"]),
+        (&json!(false), &json!(false)),
+        "{answer}"
+    );
+}
+
+/// A node's stop or its retire, as `kill_node` asks for it on its hive.
+fn kill_call(node_name: &str, retire: bool) -> AdminCall {
+    let hive = node_name
+        .rsplit_once('@')
+        .map(|(_, hive)| hive)
+        .expect("a node's hive");
+    let mut params = json!({"node_name": node_name});
+    if retire {
+        params["retire_instance"] = json!(true);
+    }
+    AdminCall {
+        action: "kill_node".to_string(),
+        target: hive.to_string(),
+        params,
+        timeout: Duration::from_secs(1),
+    }
+}
+
 /// Moves an ILK between the fake identity's active and marked ones.
 fn set_marked(fake: &Fake, ilk_id: &str, marked: bool) {
     let mut state = fake.state.lock().expect("fake");
@@ -2995,6 +3046,211 @@ async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_che
 }
 
 #[tokio::test]
+async fn the_observation_reads_each_node_as_its_hive_holds_it_and_a_retired_one_absent() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-ob").await;
+    let (_, mailbox_record) = birth_records(&deployer, &ed);
+    let mailbox = mailbox_record.nodes[0].node_name.clone();
+    let desired = deployer.desired_for(&mailbox_record).expect("desired");
+    let presence = |seen: &crate::steps::Observed| seen.nodes["mailbox"].presence.clone();
+    let plan = |seen: &crate::steps::Observed| -> Vec<String> {
+        crate::steps::build_steps(&desired, seen)
+            .into_iter()
+            .map(|step| step.label)
+            .collect()
+    };
+    // Running: there, and nothing to launch.
+    let seen = deployer.observe(&desired).await.expect("observed");
+    assert_eq!(
+        presence(&seen),
+        NodePresence::Present("RUNNING".to_string())
+    );
+    assert_eq!(plan(&seen), ["record_active"]);
+    // Stopped by hand (a kill_node with no retire keeps its files): there, STOPPED, and started.
+    let stopped = fake.call(&kill_call(&mailbox, false)).await;
+    assert!(matches!(stopped, AdminOutcome::Ok(_)), "{stopped:?}");
+    let AdminOutcome::Ok(answer) = status_of(&fake, &mailbox).await else {
+        panic!("a stopped node's status is answered ok")
+    };
+    assert_eq!(answer["node_status"]["lifecycle_state"], json!("STOPPED"));
+    assert_eq!(answer["node_status"]["config"]["exists"], json!(true));
+    let seen = deployer.observe(&desired).await.expect("observed");
+    assert_eq!(
+        presence(&seen),
+        NodePresence::Present("STOPPED".to_string())
+    );
+    assert_eq!(plan(&seen)[0], "start_node:mailbox");
+    // Retired: absent while its router's link state still lists it (the orchestrator's `ok`,
+    // `UNKNOWN`, with neither config nor state) and after the router's hello (NODE_NOT_FOUND);
+    // launched either way.
+    let retired = fake.call(&kill_call(&mailbox, true)).await;
+    assert!(matches!(retired, AdminOutcome::Ok(_)), "{retired:?}");
+    assert_reads_retired_and_still_listed(&fake, &mailbox).await;
+    let seen = deployer.observe(&desired).await.expect("observed");
+    assert_eq!(presence(&seen), NodePresence::Absent);
+    assert!(seen.nodes["mailbox"].status_ilk.is_none());
+    assert_eq!(plan(&seen)[0], "run_node:mailbox");
+    // cd_get shows it as the runs read it.
+    let got = deployer
+        .handle(
+            "query",
+            "cd_get",
+            json!({"deployment_id": mailbox_record.deployment_id}),
+        )
+        .await;
+    assert_eq!(
+        got["deployment"]["nodes"][0]["status"],
+        json!({"lifecycle_state": "NOT_FOUND"}),
+        "{got}"
+    );
+    fake.router_hello();
+    let gone = status_of(&fake, &mailbox).await;
+    assert!(
+        matches!(&gone, AdminOutcome::Refused { code, .. } if code == "NODE_NOT_FOUND"),
+        "{gone:?}"
+    );
+    let seen = deployer.observe(&desired).await.expect("observed");
+    assert_eq!(presence(&seen), NodePresence::Absent);
+    assert_eq!(plan(&seen)[0], "run_node:mailbox");
+    // A name its hive never held: NODE_NOT_FOUND, absent, and launched.
+    let mut never = mailbox_record.clone();
+    never.nodes[0].node_name = "IO.imap.zz9zz9zz9z@worker1".to_string();
+    let elsewhere =
+        crate::desired::desired_state(&crate::fixtures::email_imap(), &never).expect("desired");
+    let seen = deployer.observe(&elsewhere).await.expect("observed");
+    assert_eq!(presence(&seen), NodePresence::Absent);
+    assert_eq!(
+        crate::steps::build_steps(&elsewhere, &seen)[0].label,
+        "run_node:mailbox"
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_connection_added_again_revives_on_its_ilk_while_its_router_lists_its_io_and_after() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, removed) = mailbox_removed(&deployer, &mut rx, "cloud-ed-rh").await;
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    let old = removed.nodes[0].clone();
+    let restore = format!("restore_ilk {}", old.ilk_id);
+    let relation = format!("set_ilk_works_for {}", old.ilk_id);
+    let mut previous = removed.deployment_id.clone();
+    // Added again at once, as gate0269 did, while the IO's router still lists it; then removed,
+    // and added again after the router's hello, when its status reads NODE_NOT_FOUND.
+    for (key, hello) in [("mail-listed", false), ("mail-hello", true)] {
+        if hello {
+            fake.router_hello();
+            let gone = status_of(&fake, &old.node_name).await;
+            assert!(
+                matches!(&gone, AdminOutcome::Refused { code, .. } if code == "NODE_NOT_FOUND"),
+                "{gone:?}"
+            );
+        } else {
+            assert_reads_retired_and_still_listed(&fake, &old.node_name).await;
+        }
+        fake.clear_calls();
+        let answer = deployer
+            .handle(
+                "command",
+                "cd_deploy",
+                connection_order(key, &moved_mailbox(), &short_id),
+            )
+            .await;
+        assert_eq!(answer["accepted"], json!(true), "{answer}");
+        let id = answer["deployment_id"].as_str().expect("id").to_string();
+        drain(&deployer, &mut rx).await;
+        let record = deployer.record(&id).expect("record");
+        assert_eq!(record.state, DeploymentState::Active, "{key}: {record:#?}");
+        assert_eq!(record.nodes[0].ilk_id, old.ilk_id);
+        assert_eq!(
+            record.nodes[0].revived_from.as_deref(),
+            Some(previous.as_str())
+        );
+        // Its ILK restored, the IO launched on it, then the rest.
+        assert_writes(
+            &fake,
+            &[restore.as_str(), "run_node IO.imap.", relation.as_str()],
+        );
+        let run = fake
+            .calls()
+            .into_iter()
+            .find(|call| call.action == "run_node")
+            .expect("the launch");
+        assert_eq!(run.params["ilk_id"], json!(old.ilk_id));
+        assert_eq!(
+            progress_steps(&deployer, &id).await,
+            [
+                "restore_ilk:mailbox",
+                "run_node:mailbox",
+                "check_connection:mailbox",
+                "set_ilk_works_for:mailbox",
+                "check_person:mailbox",
+                "record_active"
+            ],
+            "{key}"
+        );
+        assert_eq!(
+            fake.state.lock().expect("fake").nodes[&old.node_name].ilk_id,
+            old.ilk_id
+        );
+        deployer
+            .handle("command", "cd_remove", json!({"deployment_id": id}))
+            .await;
+        drain(&deployer, &mut rx).await;
+        previous = id;
+    }
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_stopped_io_is_started_when_its_birth_resumes_never_launched_again() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    fake.state.lock().expect("fake").refused.insert(
+        "set_ilk_definition".to_string(),
+        "INVALID_DEFINITION".to_string(),
+    );
+    let answer = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-st"))
+        .await;
+    drain(&deployer, &mut rx).await;
+    let (founding, connection) = birth_records(&deployer, &answer);
+    assert_eq!(founding.state, DeploymentState::Failed, "{founding:#?}");
+    // The mailbox stopped by hand meanwhile: a stop keeps its files, so it reads STOPPED.
+    let mailbox = connection.nodes[0].node_name.clone();
+    fake.call(&kill_call(&mailbox, false)).await;
+    fake.state.lock().expect("fake").refused.clear();
+    fake.clear_calls();
+    let resumed = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-st"))
+        .await;
+    assert_eq!(resumed["accepted"], json!(true), "{resumed}");
+    drain(&deployer, &mut rx).await;
+    let (founding, connection) = birth_records(&deployer, &answer);
+    assert_eq!(founding.state, DeploymentState::Active, "{founding:#?}");
+    assert_eq!(connection.state, DeploymentState::Active, "{connection:#?}");
+    // Started, not launched again; then what the failure left.
+    let start = format!("start_node {mailbox}");
+    assert_writes(
+        &fake,
+        &[start.as_str(), "set_ilk_definition", "set_ilk_works_for"],
+    );
+    assert_eq!(
+        fake.state.lock().expect("fake").nodes[&mailbox].lifecycle,
+        "RUNNING"
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
 async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_removed_is_added_again()
 {
     let fake = Arc::new(Fake::installation());
@@ -3123,7 +3379,12 @@ async fn a_capability_removed_and_added_again_takes_back_its_agent_s_connector_s
     assert!(olds
         .iter()
         .all(|ilk| fake.state.lock().expect("fake").marked.contains_key(ilk)));
-    // Added again: each node takes back its retired ILK; its door's was learned from its status.
+    // Added again at once: each node's status still reads as the orchestrator answers it while
+    // its router lists it (FINDINGS A-373), and each takes back its retired ILK; its door's was
+    // learned from its status.
+    for node in &first.nodes {
+        assert_reads_retired_and_still_listed(&fake, &node.node_name).await;
+    }
     fake.clear_calls();
     let again = deployer
         .handle(
@@ -3197,13 +3458,15 @@ async fn a_capability_removed_and_added_again_takes_back_its_agent_s_connector_s
         !steps.iter().any(|step| step.starts_with("check_person")),
         "{steps:?}"
     );
-    // Its door's ILK purged meanwhile: compiled anew, its new ILK learned from its status; the
+    // Its door's ILK purged meanwhile, and added again after the routers' hello (each node's
+    // status NODE_NOT_FOUND): the door compiled anew, its new ILK learned from its status; the
     // agent and the connector take theirs back.
     deployer
         .handle("command", "cd_remove", json!({"deployment_id": id}))
         .await;
     drain(&deployer, &mut rx).await;
     fake.purge(&olds[2]);
+    fake.router_hello();
     fake.clear_calls();
     let third = deployer
         .handle(

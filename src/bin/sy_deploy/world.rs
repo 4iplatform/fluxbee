@@ -128,7 +128,7 @@ pub mod fake {
     //! identity's and the orchestrator's would, so a deployment can be run end to end.
 
     use super::*;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
     use json_router::agent_assets::prepare_agent_asset;
@@ -168,6 +168,11 @@ pub mod fake {
         pub assets: BTreeMap<String, Value>,
         pub documents: BTreeMap<String, Value>,
         pub nodes: BTreeMap<String, FakeNode>,
+        /// The nodes a retire removed whose names their router's link state still lists: a router
+        /// rewrites its own hive's link state at its hello, every 10 s, and until then the
+        /// orchestrator answers their status `ok`, `UNKNOWN`, with neither config nor state
+        /// (`Fake::router_hello` ends it).
+        pub listed_gone: BTreeSet<String>,
         /// What a node of each runtime says of its connection (`extensions.connection`), read
         /// after read: each read takes the first while more than one is left. A runtime with none
         /// reports no connection.
@@ -355,6 +360,12 @@ pub mod fake {
             self.state.lock().expect("fake").marked.remove(ilk_id);
         }
 
+        /// The routers' next hello: each rewrites its own hive's link state, which lists the nodes
+        /// a retire removed no more, so their status reads NODE_NOT_FOUND.
+        pub fn router_hello(&self) {
+            self.state.lock().expect("fake").listed_gone.clear();
+        }
+
         fn answer(&self, call: &AdminCall) -> AdminOutcome {
             let mut state = self.state.lock().expect("fake");
             state.calls.push(call.clone());
@@ -477,6 +488,7 @@ pub mod fake {
                             config: params["config"].clone(),
                         },
                     );
+                    state.listed_gone.remove(&node_name);
                     let tenant_id = text("tenant_id");
                     state
                         .ilks
@@ -517,16 +529,45 @@ pub mod fake {
                         None => refused("NODE_NOT_FOUND"),
                     }
                 }
+                // As the orchestrator's NODE_STATUS_GET (`get_node_status_flow`): a node with its
+                // lifecycle, its config on disk and its identity from it, and a running node's
+                // own extensions (only a running node is asked). A node a retire removed reads
+                // `ok`, `UNKNOWN`, with neither config nor state, while its router's link state
+                // still lists it; a name of which nothing is left is NODE_NOT_FOUND.
                 "get_node_status" => {
                     let node_name = text("node_name");
                     let Some(node) = state.nodes.get(&node_name).cloned() else {
-                        return refused("NODE_NOT_FOUND");
+                        if !state.listed_gone.contains(&node_name) {
+                            return refused("NODE_NOT_FOUND");
+                        }
+                        return AdminOutcome::Ok(json!({
+                            "status": "ok",
+                            "node_name": node_name,
+                            "node_status": {
+                                "lifecycle_state": "UNKNOWN",
+                                "health_state": "UNKNOWN",
+                                "health_source": "UNKNOWN",
+                                "config": {"exists": false, "valid": false},
+                                "state": {"exists": false},
+                                "identity": {"ilk_id": null, "tenant_id": null}
+                            }
+                        }));
                     };
+                    let running = node.lifecycle == "RUNNING";
                     let mut status = json!({
                         "lifecycle_state": node.lifecycle,
-                        "health_state": "HEALTHY",
+                        "health_state": if running { "HEALTHY" } else { "UNKNOWN" },
+                        "config": {"exists": true, "valid": true},
+                        "state": {"exists": false},
                         "identity": {"ilk_id": node.ilk_id, "tenant_id": node.tenant_id}
                     });
+                    if !running {
+                        return AdminOutcome::Ok(json!({
+                            "status": "ok",
+                            "node_name": node_name,
+                            "node_status": status
+                        }));
+                    }
                     let mut extensions = serde_json::Map::new();
                     if let Some(script) = state.connection_script.get_mut(&node.runtime) {
                         let connection = if script.len() > 1 {
@@ -640,11 +681,29 @@ pub mod fake {
                         None => refused("KEY_NOT_FOUND"),
                     }
                 }
+                // As the orchestrator's KILL_NODE: a stop keeps the node's files (it reads STOPPED;
+                // a node that is not there is answered `not_found`, which SY.admin passes as a
+                // success); a retire removes its instance and marks its ILK, and its name stays in
+                // its router's link state until the router's next hello.
                 "kill_node" => {
                     let node_name = text("node_name");
+                    if params["retire_instance"] != json!(true) {
+                        return match state.nodes.get_mut(&node_name) {
+                            Some(node) => {
+                                node.lifecycle = "STOPPED".to_string();
+                                AdminOutcome::Ok(
+                                    json!({"status": "ok", "state": "stopped", "node_name": node_name}),
+                                )
+                            }
+                            None => AdminOutcome::Ok(
+                                json!({"status": "not_found", "state": "not_found", "node_name": node_name}),
+                            ),
+                        };
+                    }
                     let Some(node) = state.nodes.remove(&node_name) else {
                         return refused("NODE_NOT_FOUND");
                     };
+                    state.listed_gone.insert(node_name.clone());
                     let marks = state.retire_marks;
                     if marks {
                         state.mark(&node.ilk_id);
@@ -683,6 +742,7 @@ pub mod fake {
                                 config: json!({}),
                             },
                         );
+                        state.listed_gone.remove(&node_name);
                         let tenant_id = text("tenant_id");
                         state
                             .ilks
@@ -702,7 +762,8 @@ pub mod fake {
                     }))
                 }
                 // The workflow's delete, in its retire mode, removes its node and marks its ILK
-                // (no longer active in the SHM), as a kill_node's retire does when it marks.
+                // (no longer active in the SHM), as a kill_node's retire does when it marks; its
+                // name stays in its router's link state until the router's next hello.
                 "wf_rules_delete" => {
                     let workflow = text("workflow_name");
                     if state
@@ -715,6 +776,7 @@ pub mod fake {
                     let node_name = format!("WF.{workflow}@{}", call.target);
                     let marks = state.retire_marks && params["retire"] == json!(true);
                     if let Some(node) = state.nodes.remove(&node_name) {
+                        state.listed_gone.insert(node_name.clone());
                         if marks {
                             state.mark(&node.ilk_id);
                         }
