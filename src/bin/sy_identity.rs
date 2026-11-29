@@ -4060,10 +4060,36 @@ fn with_primary_document(mut incoming: IlkRecord, store: &IdentityStore) -> IlkR
     incoming
 }
 
+/// Whether a node's ILK is marked, since when and why (`deleted_at_ms`, `deleted_reason`), is the
+/// primary's to change, by ILK_DELETE, ILK_RESTORE and ILK_PURGE alone (FINDINGS A-384), as whom it
+/// works for is (`with_primary_work_relation`). A replica pushes its hive's node ILKs as it last
+/// heard them, which can be older than the primary's: an orchestrator retires a node on the primary
+/// (`node_retired`), and the replica's copy from before it would bring the ILK back active, its keys
+/// in the lookup and its entry in the identity SHM. So a replica-pushed record takes the mark of the
+/// ILK the primary holds, or none for one it holds active, whatever it carries; one the primary
+/// does not hold yet comes in as pushed. But for an SY node's system ILK (`is_seeded_system_ilk`),
+/// whose mark is its hive's seed's: the seed retires the ILK of a node its release no longer runs
+/// there and takes the mark off one it runs again, the ILKs of a hive joined again under its name
+/// included (FINDINGS A-191).
+fn with_primary_mark(mut incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
+    if let Some(existing) = store
+        .ilks
+        .get(&incoming.ilk_id)
+        .filter(|existing| !is_seeded_system_ilk(existing))
+    {
+        incoming.deleted_at_ms = existing.deleted_at_ms;
+        incoming.deleted_reason = existing.deleted_reason.clone();
+    }
+    incoming
+}
+
 /// Every field only the primary changes, kept on a replica-pushed record: whom it works for and its
-/// role, and a person's document.
+/// role, a person's document, and the mark of every ILK but an SY node's system one.
 fn with_primary_owned_fields(incoming: IlkRecord, store: &IdentityStore) -> IlkRecord {
-    with_primary_document(with_primary_work_relation(incoming, store), store)
+    with_primary_mark(
+        with_primary_document(with_primary_work_relation(incoming, store), store),
+        store,
+    )
 }
 
 /// A person's document as ILK_SET_DOCUMENT checked it (`IdentityStore::prepare_person_document`).
@@ -8288,7 +8314,10 @@ enum IngestFrame {
 /// Primary: applies one frame a replica published and answers the deltas it applied, which the
 /// main loop persists, writes into the SHM and passes on to every subscriber. A delta is checked
 /// against the publisher's authority (`delta_authorized_for_hive`), and a snapshot reconciles that
-/// hive's ILKs (`reconcile_hive_ilks`). A frame is dropped whole, before either, when:
+/// hive's ILKs (`reconcile_hive_ilks`); either way, a record it takes keeps what only the primary
+/// changes (`with_primary_owned_fields`): whom the ILK works for, a person's document, and the mark
+/// of any ILK but an SY node's system one (FINDINGS A-384). A frame is dropped whole, before either,
+/// when:
 /// - it claims the primary's own hive: the primary owns its ILKs and nobody publishes them upward;
 /// - its hive is no longer in the motherbee's registry (`HiveRegistry::lists`, the authority on
 ///   which hives exist, A-48; FINDINGS A-191): a hive SY.admin removed. Its SY.identity can outlive
@@ -8605,6 +8634,14 @@ fn seeded_system_node<'a>(ilk: &'a IlkRecord, hive_id: &str) -> Option<&'a str> 
     (node_name == format!("{node}@{hive_id}")
         && ilk.ilk_id == deterministic_system_ilk_id(node_name))
     .then_some(node)
+}
+
+/// An SY node's system ILK as its hive's seed gives it (`seeded_system_node`, for the hive its node
+/// name carries): the only ILK whose mark a replica's push sets or takes off (FINDINGS A-191,
+/// `with_primary_mark`). Its id is its node name's deterministic one, so no node's ILK passes for it,
+/// whatever its identification says.
+fn is_seeded_system_ilk(ilk: &IlkRecord) -> bool {
+    ilk_owning_hive(ilk).is_some_and(|hive| seeded_system_node(ilk, &hive).is_some())
 }
 
 /// The SY nodes this hive's system ILKs are seeded for: the release's list for the motherbee on
@@ -19735,6 +19772,316 @@ mod tests {
         assert!(
             authorize_delete_reason(MSG_ILK_RESTORE, &retire, Some("SY.admin@motherbee")).is_ok()
         );
+    }
+
+    // ---- FINDINGS A-384: the mark is the primary's, and a replica's push never changes it ----
+
+    /// An ED's IO on worker1, and another node of that hive.
+    const PM_IO: &str = "ilk:e4e4e4e4-e4e4-4e4e-8e4e-e4e4e4e4e4e4";
+    const PM_IO_NAME: &str = "IO.slack.ed4qm7k2xa@worker1";
+    const PM_OTHER: &str = "ilk:e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5";
+    const PM_OTHER_NAME: &str = "IO.slack.ops@worker1";
+
+    /// The key of a Slack channel of LC_TENANT.
+    fn pm_key(address: &str) -> (String, String, String) {
+        canonical_ich_key("slack", address, LC_TENANT)
+    }
+
+    /// The primary as worker1's orchestrator left it: both nodes registered in LC_TENANT, each
+    /// holding a channel of its own (`U_ED_IO`, `U_OPS_IO`).
+    fn pm_primary() -> IdentityStore {
+        let mut store = rg_store();
+        for (ilk_id, node_name, address) in [
+            (PM_IO, PM_IO_NAME, "U_ED_IO"),
+            (PM_OTHER, PM_OTHER_NAME, "U_OPS_IO"),
+        ] {
+            store
+                .register_ilk(os_node_request(ilk_id, node_name), MERGE_TTL_SECS)
+                .expect("the node");
+            store
+                .update_ilk(ic_add(ilk_id, address))
+                .expect("its channel");
+        }
+        store
+    }
+
+    /// Whether the identity SHM `store` writes holds a channel of the ILK `ilk_id`.
+    fn pm_ich_in_shm(store: &IdentityStore, ilk_id: &str) -> bool {
+        let uuid = *parse_prefixed_uuid(ilk_id, "ilk")
+            .expect("an ilk id")
+            .as_bytes();
+        identity_shm_entries(store)
+            .expect("the SHM entries")
+            .ichs
+            .iter()
+            .any(|entry| entry.ilk_id == uuid)
+    }
+
+    fn pm_snapshot(replica: &IdentityStore) -> IngestFrame {
+        IngestFrame::Snapshot {
+            publisher_hive: "worker1".to_string(),
+            ilks: replica.self_owned_ilks("worker1"),
+        }
+    }
+
+    fn pm_delta(ilk: &IlkRecord) -> IngestFrame {
+        IngestFrame::Delta {
+            publisher_hive: "worker1".to_string(),
+            delta: IdentityDelta::IlkUpsert { ilk: ilk.clone() },
+        }
+    }
+
+    /// gate0269's case: worker1's orchestrator retired an ED's IO on the primary (`node_retired`),
+    /// and worker1's copy from before it, pushed as a snapshot or as a delta, leaves the primary's
+    /// mark as it is, its time and its reason. The ILK stays out of the lookup and the SHM, its
+    /// channel and its node name stay reserved, and what the delta passes on to every replica
+    /// carries the mark. The hive's other node, pushed along, stays as it was.
+    #[test]
+    fn a_replica_push_never_takes_off_the_primarys_mark() {
+        let mut primary = pm_primary();
+        // worker1 holds both nodes active, as the primary last told it.
+        let replica = primary.clone();
+        primary
+            .delete_ilk(nr_delete(PM_IO, Some(DELETED_REASON_NODE_RETIRED)), 7)
+            .expect("the orchestrator's retire mark");
+        let retired = primary.ilks[PM_IO].clone();
+        assert_eq!(retired.deleted_at_ms, Some(7));
+        assert_eq!(
+            retired.deleted_reason.as_deref(),
+            Some(DELETED_REASON_NODE_RETIRED)
+        );
+        let registry = rt_registry(&["worker1"]);
+
+        // The snapshot: with the primary's mark, its copy is the primary's record, so nothing
+        // changes and nothing goes out.
+        let applied =
+            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry);
+        assert!(applied.is_empty(), "{applied:?}");
+        assert_eq!(primary.ilks[PM_IO], retired);
+
+        // The delta: applied with the primary's mark, the record the primary persists and passes on.
+        let applied = ingest_replica_frame(
+            &mut primary,
+            pm_delta(&replica.ilks[PM_IO]),
+            "motherbee",
+            &registry,
+        );
+        let [IdentityDelta::IlkUpsert { ilk }] = applied.as_slice() else {
+            panic!("one upsert: {applied:?}");
+        };
+        assert_eq!(ilk, &retired);
+        assert_eq!(primary.ilks[PM_IO], retired);
+
+        // Out of the lookup and the SHM; its channel and its node name still reserved.
+        let io_key = pm_key("U_ED_IO");
+        assert!(!primary.ich_lookup.contains_key(&io_key));
+        assert_eq!(
+            primary.check_channel_free(&io_key, &[]),
+            Err("ILK_DELETED".to_string())
+        );
+        assert!(!rt_in_shm(&primary, PM_IO));
+        assert!(!pm_ich_in_shm(&primary, PM_IO));
+        assert_eq!(
+            primary.find_active_ilk_by_identification_key("node_name", PM_IO_NAME),
+            None
+        );
+        assert_eq!(
+            primary
+                .deleted_ilk_holding_identification("node_name", PM_IO_NAME)
+                .as_deref(),
+            Some(PM_IO)
+        );
+        // The other node stays active, in the lookup and the SHM.
+        assert_eq!(primary.ilks[PM_OTHER], replica.ilks[PM_OTHER]);
+        assert_eq!(
+            primary
+                .ich_lookup
+                .get(&pm_key("U_OPS_IO"))
+                .map(String::as_str),
+            Some(PM_OTHER)
+        );
+        assert!(rt_in_shm(&primary, PM_OTHER));
+        assert!(pm_ich_in_shm(&primary, PM_OTHER));
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// The other way: a pushed copy that carries a mark the primary does not hold marks nothing.
+    /// The operator restored the retired IO, and worker1's copy from before the restore, marked as
+    /// the retire's delta left it, comes back; and a mark only worker1 holds rides on the hive's
+    /// other node. As a snapshot or as a delta, both stay active, in the lookup and the SHM.
+    #[test]
+    fn a_replica_push_never_marks_an_ilk_the_primary_holds_active() {
+        let mut primary = pm_primary();
+        primary
+            .delete_ilk(nr_delete(PM_IO, Some(DELETED_REASON_NODE_RETIRED)), 7)
+            .expect("the orchestrator's retire mark");
+        // worker1 heard the retire, and not yet the restore.
+        let mut replica = primary.clone();
+        primary
+            .restore_ilk(nr_delete(PM_IO, None))
+            .expect("the operator's restore");
+        replica
+            .mark_ilk_unchecked(PM_OTHER, DELETED_REASON_DIRECT, 9)
+            .expect("a mark only worker1 holds");
+        let before = primary.ilks.clone();
+        let registry = rt_registry(&["worker1"]);
+
+        assert!(
+            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry)
+                .is_empty()
+        );
+        assert_eq!(primary.ilks, before);
+        for ilk_id in [PM_IO, PM_OTHER] {
+            assert!(replica.ilks[ilk_id].deleted_at_ms.is_some(), "{ilk_id}");
+            let applied = ingest_replica_frame(
+                &mut primary,
+                pm_delta(&replica.ilks[ilk_id]),
+                "motherbee",
+                &registry,
+            );
+            let [IdentityDelta::IlkUpsert { ilk }] = applied.as_slice() else {
+                panic!("one upsert: {applied:?}");
+            };
+            assert_eq!(ilk, &before[ilk_id]);
+            assert_eq!(primary.ilks, before);
+        }
+        for (ilk_id, address) in [(PM_IO, "U_ED_IO"), (PM_OTHER, "U_OPS_IO")] {
+            assert_eq!(
+                primary.ich_lookup.get(&pm_key(address)).map(String::as_str),
+                Some(ilk_id)
+            );
+            assert!(rt_in_shm(&primary, ilk_id));
+            assert!(pm_ich_in_shm(&primary, ilk_id));
+        }
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// A node ILK the primary does not hold yet comes in as pushed, as before: active, into the
+    /// lookup and the SHM, or marked, out of both; on a snapshot and on a delta.
+    #[test]
+    fn a_node_ilk_the_primary_does_not_hold_comes_in_as_pushed() {
+        let mut primary = rg_store();
+        let registry = rt_registry(&["worker1"]);
+        let node = |ilk_id: &str, node_name: &str, ich_id: &str, address: &str| {
+            let mut ilk = ilk_for(node_name, ilk_id);
+            ilk.tenant_id = LC_TENANT.to_string();
+            ilk.channels = vec![sc_channel(ich_id, "slack", address, LC_TENANT)];
+            ilk
+        };
+        let born = node(
+            "ilk:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
+            "AI.born@worker1",
+            "ich:e6e6e6e6-e6e6-4e6e-8e6e-e6e6e6e6e6e6",
+            "U_BORN",
+        );
+        let mut tomb = node(
+            "ilk:e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7",
+            "AI.tomb@worker1",
+            "ich:e7e7e7e7-e7e7-4e7e-8e7e-e7e7e7e7e7e7",
+            "U_TOMB",
+        );
+        tomb.deleted_at_ms = Some(3);
+        tomb.deleted_reason = Some(DELETED_REASON_NODE_RETIRED.to_string());
+        let late = node(
+            "ilk:e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
+            "AI.late@worker1",
+            "ich:e8e8e8e8-e8e8-4e8e-8e8e-e8e8e8e8e8e8",
+            "U_LATE",
+        );
+        let mut late_tomb = node(
+            "ilk:e9e9e9e9-e9e9-4e9e-8e9e-e9e9e9e9e9e9",
+            "AI.late-tomb@worker1",
+            "ich:e9e9e9e9-e9e9-4e9e-8e9e-e9e9e9e9e9e9",
+            "U_LATE_TOMB",
+        );
+        late_tomb.deleted_at_ms = Some(4);
+        late_tomb.deleted_reason = Some(DELETED_REASON_DIRECT.to_string());
+
+        let applied = ingest_replica_frame(
+            &mut primary,
+            IngestFrame::Snapshot {
+                publisher_hive: "worker1".to_string(),
+                ilks: vec![born.clone(), tomb.clone()],
+            },
+            "motherbee",
+            &registry,
+        );
+        assert_eq!(applied.len(), 2, "{applied:?}");
+        for ilk in [&late, &late_tomb] {
+            let applied = ingest_replica_frame(&mut primary, pm_delta(ilk), "motherbee", &registry);
+            assert_eq!(applied.len(), 1, "{applied:?}");
+        }
+        for (ilk, address) in [
+            (&born, "U_BORN"),
+            (&tomb, "U_TOMB"),
+            (&late, "U_LATE"),
+            (&late_tomb, "U_LATE_TOMB"),
+        ] {
+            assert_eq!(&primary.ilks[&ilk.ilk_id], ilk);
+            let active = ilk.deleted_at_ms.is_none();
+            assert_eq!(
+                primary.ich_lookup.get(&pm_key(address)) == Some(&ilk.ilk_id),
+                active,
+                "{address}"
+            );
+            assert_eq!(rt_in_shm(&primary, &ilk.ilk_id), active, "{address}");
+            assert_eq!(pm_ich_in_shm(&primary, &ilk.ilk_id), active, "{address}");
+        }
+        let _ = fs::remove_dir_all(registry.root());
+    }
+
+    /// The rule spares only an SY node's system ILK, whose mark its hive's seed sets and takes off
+    /// (FINDINGS A-191): in the one snapshot of worker1's that carries its seed's retirement of
+    /// SY.policy and its copy of a node the orchestrator retired since, the primary takes the
+    /// first and keeps its own mark on the second. And a node's ILK pushed with the seed's source
+    /// is still a node's: its id is no node name's deterministic one, so the primary's mark stays,
+    /// push after push.
+    #[test]
+    fn only_an_sy_nodes_system_ilk_takes_its_mark_from_a_replica() {
+        let worker1 = rt_hive("worker1", "worker");
+        let mut primary = rt_prod_store();
+        let agent = t_ilk("pruebas");
+        let policy = rt_id("SY.policy@worker1");
+        // worker1, from before the orchestrator retired its agent: its seed retires SY.policy,
+        // which this release no longer runs there.
+        let mut replica = primary.clone();
+        replica.ensure_system_ilks_from_hive(&worker1);
+        primary
+            .delete_ilk(nr_delete(&agent, Some(DELETED_REASON_NODE_RETIRED)), 7)
+            .expect("the orchestrator's retire mark");
+        let retired = primary.ilks[&agent].clone();
+        let registry = rt_registry(&["worker1"]);
+
+        let applied =
+            ingest_replica_frame(&mut primary, pm_snapshot(&replica), "motherbee", &registry);
+        assert_eq!(applied.len(), 1, "the seed's mark only: {applied:?}");
+        assert_eq!(primary.ilks[&policy], replica.ilks[&policy]);
+        assert_eq!(
+            primary.ilks[&policy].deleted_reason.as_deref(),
+            Some(RETIRED_REASON_NODE)
+        );
+        assert!(!rt_in_shm(&primary, &policy));
+        assert_eq!(primary.ilks[&agent], retired);
+        assert!(!rt_in_shm(&primary, &agent));
+
+        let mut forged = replica.ilks[&agent].clone();
+        forged.identification["source"] = json!(SYSTEM_ILK_SOURCE);
+        forged.identification["system_node"] = json!("AI.pruebas");
+        assert!(!is_seeded_system_ilk(&forged));
+        for _ in 0..2 {
+            ingest_replica_frame(&mut primary, pm_delta(&forged), "motherbee", &registry);
+            assert_eq!(primary.ilks[&agent].deleted_at_ms, retired.deleted_at_ms);
+            assert_eq!(primary.ilks[&agent].deleted_reason, retired.deleted_reason);
+        }
+        assert!(!rt_in_shm(&primary, &agent));
+        for node in [
+            "SY.policy@worker1",
+            "SY.timer@worker1",
+            "SY.identity@motherbee",
+        ] {
+            assert!(is_seeded_system_ilk(&primary.ilks[&rt_id(node)]), "{node}");
+        }
+        let _ = fs::remove_dir_all(registry.root());
     }
 
     // ---- The Digital Executive's stage 4, release 4A: the ED's addresses in identity
