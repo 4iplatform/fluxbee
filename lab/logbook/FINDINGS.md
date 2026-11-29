@@ -610,6 +610,14 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-387 🔵 `ILK_UPDATE` and `ILK_ADD_CHANNEL` take an SY node's system ILK as their target: an orchestrator of its hive may update it (`is_node_of` passes a system ILK), and an IO may add a channel to it; such a record is no longer the seed's, so its replica leaves it out of its frames and a release's retirement of that node never reaches the primary (low; identity; found 2026-11-29 building A-385's fix).
 - A-388 🔵 `ILK_REGISTER` can create an ILK at an SY node's deterministic id before the primary holds that node's system ILK (the frontdesk with any id, an orchestrator for its own hive); the primary then never takes the seed's record over it and warns at each of the replica's frames (low; identity; found 2026-11-29 building A-385's fix).
 - A-389 🔵 The primary's "identity publish reader ended" warning prints the publishing hive's name in Display form, which with `identity.sync.auth` off is the peer's unchecked word (the registry-drop warning prints it in Debug form on purpose) (low; identity; found 2026-11-29 building A-385's fix).
+- A-390 🔵 An order that failed at its connection, sent again through Cloud's door, answers `CONNECTION_FAILED` with its failure as text only: IO.cloud keeps `error_detail` and drops the payload that carries `failure.connection` (the fingerprint); Cloud has to read `cd_get` (low; IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-391 🔵 Cloud cannot page `cd_list`: SY.deploy takes `limit` and `cursor`, but the Rust SDK's `CLOUD_DEPLOY_OP_PARAMS` names only the two filters, so IO.cloud refuses them, while SY.deploy's `REPLY_TOO_LARGE` hint tells to pass a limit (low; Rust SDK, IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-392 🔵 `list_cloud_actions`' summaries of `cd_deploy`, `cd_catalog` and `cd_tree` predate stage 4 (no `connections`, no `connection` kind, "a new ED is the source plain-ed") (low; Rust SDK; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-393 🔵 A connection added later that failed its check cannot be sent again under a new `request_key`, as its failure's text says: `cd_deploy` answers `INVALID_REQUEST` "the grouping runs the package … already", counting the failed record; it has to be removed first (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-394 🔵 A-378 holds in Fluxbee only: Cloud sends its proof code to the address before `register_human`, so a signup with an ED's email still puts Cloud's code in the ED's mailbox, which its conscious reads; and Cloud cannot ask first whether an address is an ED's (`get_ilk` by email finds only the `cloud` channel) (medium; Cloud, IO/io.cloud, identity; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-395 🔵 One credential key named by two connections is taken from the first in silence: `vault_assign` replaces the key's assigned ILKs, and `cd_deploy` does not refuse a key another live deployment holds (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-396 🔵 `list_ilks` and `get_ilk` show an ED as an ordinary `human`, with nothing that marks it virtual; Cloud tells it only through `cd_tree` (low; IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-397 🔵 `plain-ed` 1 is still shipped, published by Archi and deployable with an email connection: such an ED keeps WhatsApp inside its executive, with channels in its document, against stage 4 §2.7, and its description still names io.wapp (low; packaging, SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1686,6 +1694,82 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-397 [packaging, SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — plain-ed 1 still offered
+
+- **What:** `packaging/solutions/plain-ed/1.json` still ships beside 2, Archi publishes every
+  shipped version (`src/bin/sy_architect/package_ci.rs`, `packaging/build-deb.sh`), and
+  `cd_deploy` takes it with an email connection.
+- **Effect:** such an ED keeps WhatsApp inside its executive, with channels in its document,
+  against stage 4 §2.7; its description still names io.wapp. The Cloud contract says to use 2.
+- **Status:** recorded; a possible rule: stop shipping 1, or offer it to no tenant.
+
+### A-396 [IO/io.cloud] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — an ED looks like a person to Cloud
+
+- **What:** IO.cloud's `list_ilks` and `get_ilk` (`nodes/io/io-cloud/src/main.rs`) show an ED as a
+  `human`, with no field that marks it virtual.
+- **Effect:** Cloud tells an ED only through `cd_tree`.
+- **Status:** recorded.
+
+### A-395 [SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — one key for two connections
+
+- **What:** a connection's `vault_assign` step (`src/bin/sy_deploy/steps.rs`) sets the key's
+  assigned ILKs to its own IO alone, and SY.vault replaces the list (`src/bin/sy_vault.rs`,
+  `assigned_ilks`). `cd_deploy` does not refuse a credential key another live deployment holds.
+- **Effect:** a second connection that names the first one's key takes it: the first IO can no
+  longer read its password or token, and fails at its next read.
+- **Status:** recorded; a possible rule: `cd_deploy` refuses a key a live deployment holds
+  (`CREDENTIAL_IN_USE`). The Cloud contract asks for a key per connection.
+
+### A-394 [Cloud, IO/io.cloud, identity] 🔵 medium (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a signup with an ED's email, before Fluxbee sees it
+
+- **What:** A-378 (0.1.169) refuses `register_human` with an ED's email (`ADDRESS_TAKEN`), but
+  Cloud sends its proof code to the address before it calls `register_human`. And Cloud cannot ask
+  first: IO.cloud's `get_ilk` by email (`account_by_email`, `nodes/io/io-cloud/src/main.rs`) looks
+  only at the `cloud` channel, never at an ED's `email` channel in the installation's scope.
+- **Effect:** a signup with an ED's email still puts Cloud's code in the ED's mailbox, which its
+  conscious reads (and, since the operator's call of 2026-11-29, reads with its model).
+- **Status:** recorded; for the operator: a way for Cloud to check an address before it sends a
+  code (`get_ilk` by email finding an ED's address, or an op of its own), and Cloud checking first.
+
+### A-393 [SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a failed later connection cannot be sent again
+
+- **What:** an order that failed at its connection answers, sent again, "send the order again
+  under a new request_key" (`src/bin/sy_deploy/service.rs`, the replay's `CONNECTION_FAILED`), as
+  stage 4 §2.3 says. For a connection added to an existing ED, the new order answers
+  `INVALID_REQUEST` "the grouping runs the package … already": the check counts every record not
+  `removed`, the failed one included (`holds()` already leaves failed records out).
+- **Effect:** the certificate pin and a new password on a connection added later need a
+  `cd_remove` of the failed deployment first; `docs/nodes/sy-deploy.md` says so, the answer does
+  not. A birth's failure is not affected.
+- **Status:** recorded; a possible rule: the check leaves out a deployment that failed at its
+  connection.
+
+### A-392 [Rust SDK] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — the op summaries Cloud reads are stage 3's
+
+- **What:** `crates/fluxbee_sdk/src/cloud.rs`'s summaries of `cd_deploy`, `cd_catalog` and `cd_tree`
+  (what `list_cloud_actions` answers) name no `connections` and no `connection` kind, and say a new
+  ED is the source `plain-ed`.
+- **Status:** recorded; at the next Rust SDK release.
+
+### A-391 [Rust SDK, IO/io.cloud] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — `cd_list` without pages through Cloud's door
+
+- **What:** SY.deploy's `cd_list` takes `limit` (100 by default, 200 at most) and `cursor`
+  (`src/bin/sy_deploy/service.rs`), but `CLOUD_DEPLOY_OP_PARAMS` names only `grouping_kind` and
+  `grouping_id` (`crates/fluxbee_sdk/src/cloud.rs`), so IO.cloud refuses them; SY.deploy's
+  `REPLY_TOO_LARGE` hint (`src/bin/sy_deploy/mesh.rs`) tells to pass a limit.
+- **Effect:** a tenant with more deployments than one answer holds cannot list them all.
+- **Status:** recorded; at the next Rust SDK release.
+
+### A-390 [IO/io.cloud] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a failure's fingerprint lost at the door
+
+- **What:** IO.cloud's error reply keeps `error_detail` when there is one and drops the payload
+  (`res.error_detail.unwrap_or(res.payload)`, `nodes/io/io-cloud/src/main.rs`). SY.deploy's answer
+  to an order sent again after a connection failure carries `failure.connection` (with the
+  fingerprint) in the payload, and SY.admin's help promises it.
+- **Effect:** through Cloud's door that answer is text only; the fingerprint is read from
+  `cd_get`, as the Cloud contract says.
+- **Status:** recorded.
 
 ### A-389 [identity] 🔵 low (found 2026-11-29 by A-385's builder, read in the code) — a publisher's unchecked hive name in a warning
 
