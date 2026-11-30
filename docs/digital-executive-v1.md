@@ -1394,3 +1394,14 @@ Options (b), a label over several agents, and (c), one node that does everything
     they live, in the ILK? Maybe to integrate. Left open, pending.
 - **Next:** the stage's build design (the files' place and format, the tools, the bounds, the copy
   that runs the model, Archi's view), from the code, for the operator's review.
+
+## 54. Notes, 2026-11-29 (later): the ED's memory, its build design
+
+- **The design:** [docs/digital-executive-v1-memory.md](digital-executive-v1-memory.md), from the
+  code read on 2026-11-29. Three releases: M1 the store, M2 the ED, M3 reminders. Seven points
+  for the operator's review (its §13).
+- **What the code changed in §53's words:** no "personal blob area" exists. Blobs are immutable,
+  named by their content, and have no owner, so the two files are kept on the motherbee, in
+  SY.storage, every version. The ED writes them through SY.admin and keeps its own working copy.
+  A copy still runs no model in the code (stage 4's §4); the design replaces it for an ED's
+  conscious.
