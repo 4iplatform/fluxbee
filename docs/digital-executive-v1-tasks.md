@@ -3,7 +3,7 @@
 **Status:** LIVE in 0.1.176 (gate0276, 2026-11-30; [the ledger](../lab/DEPLOYMENTS.md)), from the
 operator's calls of 2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1),
 reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408. A-406 and
-A-407 fixed in 0.1.177; A-408's fix, §3.7, is being built on `coa/a408-pending`.
+A-407 fixed in 0.1.177; A-408's fix, §3.7, LIVE in 0.1.178 (gate0278).
 
 **What it builds:**
 
