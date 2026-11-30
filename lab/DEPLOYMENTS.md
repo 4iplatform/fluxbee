@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.176** | 2026-11-30 | `aaa82996` | motherbee + spokes (core): the ED's tasks and its time (docs/digital-executive-v1-tasks.md; notes §58): `EVENTS.md` dated in the ED's zone with the zone written, "Now:" in every turn, tasks as SY.timer one-shots of the conscious marked as tasks (`task_add`, `task_list`, `task_close`, `task_move`), a due task's turn answered into the conversation it was set in, `NOT_TAKEN` while busy or unconfirmed, a promise not kept a WARN | ✅ live, gate0276 28 PASS (5 FAILs: 3 of the tool, A-406 and A-408 found) | snapshot `pre-tasks-0-1-176` · `apt install fluxbee=0.1.175` |
 | **0.1.175** | 2026-11-30 | `6ba19fd8` | motherbee + spokes (core): FINDINGS A-405 (the software dates EVENTS.md: each line an ED adds starts with the node's clock in UTC to the minute, an undated `[closed: …]` takes it too, the card's example names no date) and A-404 (ai.generic's `tools.json` packaged compact, 45 KiB of the 96 `get_runtime` carries; the build stops past 96 KiB, CI fails past 80%) | ✅ live, gate0275 20 PASS | snapshot `pre-a405-0-1-175` · `apt install fluxbee=0.1.174` |
 | **0.1.174** | 2026-11-30 | `a11579a5` | motherbee + spokes (core): the ED's own memory and the copies (docs/digital-executive-v1-memory.md; notes §55, §56): `MEMORY.md` and `EVENTS.md` beside a confirmed ED's conscious's `config.json`, its tools `own_file_read` and `own_file_edit` (changes under one lock), `MEMORY.md` first in every turn with the 80% notes, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s `own_file` on the hash read; a copy, a machine's mail and a bounce run that conscious's model with nothing sent, the loop bound never | ✅ live, gate0274 45 PASS (5 FAILs re-run PASS: 4 of the tool, 1 of the test's fact) | snapshot `pre-edmem-0-1-174` · `apt install fluxbee=0.1.173` |
 | **0.1.173** | 2026-11-29 | `ce9d2d54` | motherbee + spokes (core): FINDINGS A-402 with A-400 and A-401 (packages: a vault entry gives one node one blank's key, of the blank's `resource_type`, never an AI provider's; a literal or `$ref` key, or a blank given twice, refuses the package) | ✅ live, gate0273 15 PASS (5 tool FAILs, re-run PASS) | snapshot `pre-a402-0-1-173` · `apt install fluxbee=0.1.172` |
@@ -184,6 +185,59 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.176 — the ED's tasks, and its time
+
+- **Date:** 2026-11-30 (ART) · **Previous version:** 0.1.175 · **Commit:** `aaa82996`.
+- **Scope:** motherbee and the three spokes; the AI SDK (`ed_time.rs`, `tasks.rs`, `tasks_tools.rs`,
+  the store's zone, the runtime's task fire; `chrono-tz`), ai.generic, the tool catalog, Archi's
+  handbook, the memory and tasks designs. One branch: `coa/ed-tasks` (the AI SDK is shared, so
+  alone). SY.timer, the router and SY.admin unchanged.
+- **Why:** the operator's design of 2026-11-30 (notes §58,
+  [docs/digital-executive-v1-tasks.md](../docs/digital-executive-v1-tasks.md)): a task is the agent's
+  own timer, through no WF, in a fixed template; the software writes the ED's dates in its zone.
+- **What changed:**
+  - **The ED's time:** `EVENTS.md` lines and closes dated in the ED's zone, the zone written
+    (`- 2026-11-30 16:27 (America/Argentina/Buenos_Aires) · …`); the MEMORY.md block opens with
+    "Now: Monday 2026-11-30 16:26 (…)". The zone is the personality's `timezone`.
+  - **Tasks:** one SY.timer one-shot per task, the conscious its owner, `client_ref` `task:t<5>`,
+    metadata `{"kind":"task","schema":1}`, the task and its conversation in the payload,
+    `missed_policy: fire`. Four tools on a confirmed ED's conscious: `task_add`, `task_list`,
+    `task_close`, `task_move` (in a task's own due turn it sets it again under its id).
+  - **Due:** a `TIMER_FIRED` from its hive's SY.timer marked as a task runs as an LLM turn; its
+    answer goes into the conversation it was set in (as a capability's result's). Busy or not yet
+    confirmed: `NOT_TAKEN` retryable. With no conversation: INFO; a promise to a person not kept
+    (no `reply_target`, no answer, lost at a stop): a WARN naming the task.
+- **Review:** mine (the fire's recognition, `NOT_TAKEN`, the answer's path, the lost-task WARNs).
+  The branch's first CI failed: the design's example id `t7k2q` was one character short, the
+  builder copied it into tests, and a test's fire was no task's; the example became `t7k2qm`
+  everywhere, CI green on the branch and on the head.
+- **Build:** on fb-build 18:52:08–19:16:32Z (24.4 min); published in 15 s.
+- **The deploy:** the mark at 19:17:07Z; `ops deploy 0.1.176 --snapshot pre-tasks-0-1-176 --drop
+  pre-a405-0-1-175` in 298 s; health clean; the live ED (Pedro Live) running across it.
+- **Checked on 8.x (the gate, gate0276, 19:18–19:43Z; `scratchpad/gate-tools/r176_gate.py`,
+  git-ignored; 28 PASS, 5 FAILs; model calls: the conscious's turns):**
+  - **The smoke:** a throwaway node RUNNING in 8.4 s on 0.1.176.
+  - **The time:** an `EVENTS.md` line `- 2026-11-30 16:27 (America/Argentina/Buenos_Aires) ·
+    [open] promised · Ana …, on Friday 2026-12-04`. Asked the date, the ED answered "lunes 30 de
+    noviembre de 2026, 16:26 (hora de Buenos Aires)".
+  - **A task by mail** ("en 3 minutos mandame un recordatorio"): set in 50 ms, pending in SY.admin's
+    list with its mark, payload and conversation; it fired 0.6 s after its time, and the reminder
+    reached the person in her thread 1.4 s later.
+  - **`task_list`** answered the pending ones; **`task_close`** canceled them.
+  - **A task set in a copy's turn:** at its time the turn ran, its answer kept with a WARN, nothing
+    sent.
+  - **The conscious stopped across a task's time:** SY.timer kept trying; 17 s after the restart the
+    fire came in (75 s late) and the reminder reached the person.
+  - **SY.timer restarted before a task's time:** it fired at its time.
+  - **The ED removed:** its timers and its directory gone.
+  - **The FAILs:** an ED that did not note an unasked promise (re-run asking it, PASS); one model
+    call expected for the date, two made (A-406); a log pattern with an apostrophe (the tool;
+    checked by hand, PASS); a move asked, a second task set instead (A-408); the node help read as
+    the node's offer, while it is the runtime's whole catalog (the tool).
+  - **Found:** A-406, A-407 (a false WARN of no zone at each start), A-408.
+- **Rollback:** snapshot `pre-tasks-0-1-176`, or `apt install fluxbee=0.1.175` and its
+  `update_installation`.
 
 ## 0.1.175 — the software dates EVENTS.md, and the tool catalog compact (FINDINGS A-405, A-404)
 

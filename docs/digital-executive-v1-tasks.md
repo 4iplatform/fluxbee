@@ -1,9 +1,8 @@
 # The Digital Executive v1: its tasks, and its time
 
-**Status:** built on `coa/ed-tasks` for 0.1.176. The design comes from the operator's calls of
-2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1), reviewed by the
-operator the same day (§9); what the build settled is written in §3 (the AI SDK's `ed_time`, `tasks`,
-`tasks_tools` and runtime, and ai.generic).
+**Status:** LIVE in 0.1.176 (gate0276, 2026-11-30; [the ledger](../lab/DEPLOYMENTS.md)), from the
+operator's calls of 2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1),
+reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408.
 
 **What it builds:**
 
