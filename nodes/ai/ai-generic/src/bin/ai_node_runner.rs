@@ -2531,9 +2531,10 @@ async fn cognitive_definition_poll_loop(
 }
 
 /// Hands the ED's zone, its definition's personality `timezone`, to the node's own files once the
-/// agent has a definition, after each poll (docs/digital-executive-v1-tasks.md §2.1): so the store
-/// gets it as the definition loads and again as it changes, and logs only a change
-/// (`OwnFiles::set_zone`). A node with no own files, no ED's conscious, hands nothing.
+/// agent has a definition that names a personality, after each poll
+/// (docs/digital-executive-v1-tasks.md §2.1): so the store gets it as the definition loads and again
+/// as it changes, and logs only a change (`OwnFiles::set_zone`). A node with no own files, no ED's
+/// conscious, hands nothing; nor does a definition with no personality yet (FINDINGS A-407).
 async fn hand_zone_to_store(
     node_name: &str,
     state: &RwLock<CognitiveDefinitionRuntimeState>,
@@ -2542,11 +2543,18 @@ async fn hand_zone_to_store(
     let Some(files) = files else {
         return;
     };
-    let (resolved, timezone) = {
+    let (resolved, has_personality, timezone) = {
         let state = state.read().await;
-        (state.is_resolved(), state.timezone.clone())
+        (
+            state.is_resolved(),
+            state.last_hashes.personality_hash.is_some(),
+            state.timezone.clone(),
+        )
     };
-    if resolved {
+    // A conscious runs before SY.deploy sets its definition, so a first poll finds its ILK with no
+    // personality: nothing is handed then, and no zone is said missing until a personality is
+    // named (FINDINGS A-407).
+    if resolved && has_personality {
         files.set_zone(node_name, timezone.as_deref());
     }
 }
@@ -5529,8 +5537,10 @@ impl AgentTool for GetCurrentTimeTool {
             name: "get_current_time".to_string(),
             summary: "Get the current date and time, in UTC and in a time zone.".to_string(),
             when_to_use: "Whenever the answer depends on today's date or the time of day: what \
-                day it is, how long until a date, whether something is due or open now. You do \
-                not know the date: never guess it."
+                day it is, how long until a date, whether something is due or open now. A \
+                `Now:` line at the top of your turn is the date and time now in your zone: use \
+                it, and call this only for another zone (FINDINGS A-406). Without that line you \
+                do not know the date: never guess it."
                 .to_string(),
             limits: [
                 "`timezone` is an IANA zone name, such as `America/Argentina/Buenos_Aires` or \
@@ -14844,6 +14854,14 @@ mod tests {
         );
 
         state.write().await.last_identity_seq = Some(7);
+        hand_zone_to_store(&node.node_name, &state, Some(&files)).await;
+        assert_eq!(
+            files.zone(),
+            fluxbee_ai_sdk::EdZone::UTC,
+            "a definition with no personality yet hands nothing (FINDINGS A-407)"
+        );
+
+        state.write().await.last_hashes.personality_hash = Some("sha256:personality".to_string());
         hand_zone_to_store(&node.node_name, &state, Some(&files)).await;
         assert_eq!(files.zone().name(), "America/Argentina/Buenos_Aires");
         // A node with no own files hands nothing, and a definition with no zone dates in UTC.

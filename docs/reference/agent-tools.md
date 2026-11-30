@@ -1307,7 +1307,7 @@ Output:
 
 Get the current date and time, in UTC and in a time zone.
 
-- **When to use:** Whenever the answer depends on today's date or the time of day: what day it is, how long until a date, whether something is due or open now. You do not know the date: never guess it.
+- **When to use:** Whenever the answer depends on today's date or the time of day: what day it is, how long until a date, whether something is due or open now. A `Now:` line at the top of your turn is the date and time now in your zone: use it, and call this only for another zone (FINDINGS A-406). Without that line you do not know the date: never guess it.
 - **Present when:** always: SY.timer of the agent's hive answers it, and SY.timer runs on the motherbee and on every worker
 - **Limits:**
   - `timezone` is an IANA zone name, such as `America/Argentina/Buenos_Aires` or `Europe/Madrid`; without it, UTC. Use the user's zone when you know it.
@@ -2081,7 +2081,7 @@ Output:
 
 Set yourself a task: something to do at a date and time, kept in a fixed template.
 
-- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it.
+- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it (FINDINGS A-408).
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` up to 200.
@@ -2278,7 +2278,7 @@ Output:
 
 Move a pending task of yours to another date and time.
 
-- **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later.
+- **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later. Its id is in task_list or in the due task's block: list first when you do not have it, and never set a second task instead (FINDINGS A-408).
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `task` is its id, such as `t7k2qm`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.

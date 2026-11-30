@@ -73,7 +73,9 @@ const ADD_SUMMARY: &str =
 
 const ADD_WHEN: &str = "When you promise something or wait for something by a date: set it then, \
     so it comes back to you when due, even if no one writes. Write in `what` all you will need \
-    then (the facts, names and numbers): the conversation's memory does not come back with it.";
+    then (the facts, names and numbers): the conversation's memory does not come back with it. To \
+    change a pending task's time, move it (task_move, its id from task_list): never set a second \
+    task for it (FINDINGS A-408).";
 
 const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it was set in, and \
     your answer goes to that person; one set where there is no one to answer runs and sends \
@@ -108,7 +110,8 @@ const CLOSE_RETURNS: &str = "`{status: \"ok\", id, task, outcome}`: the task clo
 const MOVE_SUMMARY: &str = "Move a pending task of yours to another date and time.";
 
 const MOVE_WHEN: &str = "When what it waits for comes later, or someone asks for another day; in \
-    the turn a task is due in, to do it later.";
+    the turn a task is due in, to do it later. Its id is in task_list or in the due task's block: \
+    list first when you do not have it, and never set a second task instead (FINDINGS A-408).";
 
 const MOVE_KEEPS_LIMIT: &str = "Only its time changes: what, for whom and its conversation stay.";
 
