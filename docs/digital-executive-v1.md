@@ -1498,3 +1498,15 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **Its owner can list, cancel and move its pending timers.**
 - **The earlier decision this touches (2026-10-27, docs/agent-tools-v1.md §6.2):** the AI node is a
   pure responder, and its timers live in a WF; the reminders left the AI node in 0.1.89.
+- **Decided (the operator):**
+  - **The zone:** the software dates `EVENTS.md` in the ED's own zone, by itself, and writes the
+    zone beside the date, so the agent does not get confused.
+  - **The owner of a task:** a task (a to-do with a due date) is the AI agent's own timer. It goes
+    through no WF, so there are two kinds of timers: a WF's and an agent's tasks.
+  - **Who reaches them:** an agent like the ED has functions to reach its list. Not every agent
+    does, and those functions reach that kind of timer alone.
+  - **Its form:** the ED writes a task in a template with a fixed format, as fixed as possible: a
+    to-do or task template.
+- **Read for it:** the Rust SDK's `TimerClient` (`crates/fluxbee_sdk/src/timer.rs`) can already
+  schedule a timer with a payload, metadata and a `client_ref`, read it, list its owner's timers,
+  cancel it and move it. ai.generic does nothing with a `TIMER_FIRED` today.
