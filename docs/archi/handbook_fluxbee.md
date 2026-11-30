@@ -2066,8 +2066,9 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
 - **A correction goes through the ED:** tell it, in a conversation with it, to move, close or set a
   task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
 - **A task not done is logged:** a fire SY.timer could not deliver within its hour is its
-  `timer_fire_lost`, and an answer that cannot reach its person (its conversation has no
-  `reply_target`, as a task set in a copy's turn) is a WARN of the conscious.
+  `timer_fire_lost`. A task the conscious loses is its WARN, naming the ED, the task and its due
+  time: an answer that cannot reach its person (its conversation has no `reply_target`, as a task
+  set in a copy's turn), and a fire it could not take or run as it stopped.
 
 ### 4.5 Secrets and vault (Model D')
 

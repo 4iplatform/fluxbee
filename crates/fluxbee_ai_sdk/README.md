@@ -635,8 +635,10 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
 - **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation
   (`CapabilityConversation::of_turn`) and `from`, its channel (`meta.context.io.channel`, else the
   conversation's IO node) with the conversation's subject (`email, "Cotización"`), or `none`. On a
-  task's own turn, `TaskOrigin::of_task(task)`. A conversation its answer goes into names a thread
-  and an IO node; any other reads as none (`TaskPayload::read`).
+  task's own turn, `TaskOrigin::of_task(task)`, which carries the task too (`due`). A conversation
+  its answer goes into names a thread and an IO node; any other reads as none (`TaskPayload::read`).
+  `Task::answer_can_go` says whether the answer can reach a person: such a conversation, with a
+  `reply_target`.
 - **The tools** (`TaskToolsProvider::new(timers, ed, zone, origin)`, their cards in [the tool
   catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, for?}`, `task_list {}`,
   `task_close {task, outcome}` and `task_move {task, due}`. The node keeps one
@@ -645,12 +647,15 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   tools, with the ED its runtime confirms then (None: `not_confirmed`), the store's zone and the
   turn's origin. They reach only timers marked as tasks. Refusals: `invalid_due`, `too_soon`,
   `too_far`, `too_long`, `limit`, `not_found` and `timer_unavailable` (SY.timer did not answer;
-  `retryable` when asking again may help). An id a pending timer holds is drawn again.
+  `retryable` when asking again may help). An id a pending timer holds is drawn again. In the turn a
+  task is due in, its timer has fired: `task_move` of that task (the origin's `due`) sets it again,
+  a new one-shot under its id, its payload as it was.
 - **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
   the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
-  zone, now)` is the task's block in its turn (the template, how late past a minute, and where the
-  answer goes); `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
-  fire's trace, which the runtime sends into the task's conversation (below).
+  zone, now)` is the task's block in its turn (the template, how late past a minute, and whether the
+  answer goes to that conversation, by `answer_can_go`); `build_task_answer(fire, payload)` is the
+  turn's answer, a `user` message on the fire's trace, which the runtime sends into the task's
+  conversation (below).
 
 ## Writing an AI node
 
@@ -728,8 +733,11 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
     a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable) on its trace, to SY.timer, from
     the direct lane, and never run: SY.timer sends the fire again after 5, 10, 20 and 40 s, then
     each minute, for up to an hour (`timer_fire_lost` past it). Past the full queue it counts as a
-    refused turn (`turns_refused`). With every place of the direct lane taken the `NOT_TAKEN` is
-    not sent, and a WARN says the task is lost.
+    refused turn (`turns_refused`).
+  - **A task lost** is a WARN that names the ED, the task, its due time, its trace and why: a
+    `NOT_TAKEN` the full direct lane could not send (SY.timer then takes the fire as delivered), a
+    fire still waiting for a worker when the runtime stops, and an answer that cannot reach its
+    person.
   - **Any other `TIMER_FIRED`,** and a task's fire on any other node, is control traffic, as
     before (`runs_without_model` does not see the exception, which depends on the node's config).
 - **Run it:** `NodeRuntime::new(dispatcher, node).run_with_config(RuntimeConfig::default())`;

@@ -333,9 +333,10 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
   which the AI runtime runs only on a confirmed ED's conscious (with the queue full, or the ED not
   confirmed yet, it answers SY.timer `NOT_TAKEN`, `node_busy`, retryable, so the fire comes again).
   Its blocks are the MEMORY.md block, then the task's: `A task of yours is due now:` (with how
-  late, past a minute: `due now, 12 min late:`), the task in its template, and `Your answer goes to
-  that conversation. Do the task now, or move it (task_move).`, or, for a task set in no
-  conversation, that nothing written there is sent to anyone. Nothing of the conversation's memory
+  late, past a minute by the node's clock: `due now, 12 min late:`), the task in its template, and
+  `Your answer goes to that conversation. Do the task now, or move it (task_move).` when the answer
+  can reach a person (the conversation names an IO node and carries a `reply_target`), or else that
+  nothing written there is sent to anyone. Nothing of the conversation's memory
   comes with it: a fire has no thread for the router, so `what` holds what the ED needs then. Its
   tools are any turn's, in the task's conversation. Its answer is a `user` message on the fire's
   trace (the AI SDK's `build_task_answer`), which the runtime sends into the task's conversation as
@@ -343,8 +344,10 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
   conversation sends nothing (an INFO line); one whose conversation has no `reply_target`, as one
   set in a copy's turn, sends nothing either, with a WARN: a promise not kept. A turn that cannot
   run (the node not configured, no engine) or fails answers nothing, with a WARN: a task's turn
-  never sends an error, which would reach a person who did not write. On any other node a
-  `TIMER_FIRED` is control traffic, as before.
+  never sends an error, which would reach a person who did not write. A task the runtime loses (a
+  fire still queued when it stops, a `NOT_TAKEN` the full direct lane could not send) is a WARN that
+  names the ED, the task and its due time. On any other node a `TIMER_FIRED` is control traffic, as
+  before.
 - **Memory:** the router attaches the communication's `meta.memory_package`
   ([docs/reference/cognition.md §7](../../../docs/reference/cognition.md#7-the-memory-region-and-the-memory-package)),
   and the node puts it in front of the user input as a text block, "Conversation memory":
@@ -597,8 +600,10 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     pending tasks in their template, the 50 soonest and a line that counts the rest.
     `task_close {task, outcome}` cancels a task's timer, the outcome up to 200 characters, in the
     log and the answer; its card asks the ED to close its `EVENTS.md` line too. `task_move {task,
-    due}` moves the timer alone, on `task_add`'s checks. A task that is due, closed or never set is
-    `not_found`; SY.timer not answering is `timer_unavailable`, `retryable`. While identity does
+    due}` moves the timer alone, on `task_add`'s checks; in the turn a task is due in, whose timer
+    has fired, it sets that task again under its id, as it was (`limit` when SY.timer keeps no
+    more). A task closed, never set, or fired outside its own turn is `not_found`; SY.timer not
+    answering is `timer_unavailable`, `retryable`. While identity does
     not confirm the person they answer `not_confirmed`. The AI SDK's `tasks_tools` module holds
     them; each logs its time (`latency_ms`).
 - **The journal holds no permission to read:** the "incoming user message" line previews the

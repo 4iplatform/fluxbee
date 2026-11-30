@@ -1,8 +1,9 @@
 # The Digital Executive v1: its tasks, and its time
 
-**Status:** the build design, from the operator's calls of 2026-11-30
-([notes](digital-executive-v1.md) §58) and the code read for it (§1). Reviewed by the operator the
-same day (§9), and being built on `coa/ed-tasks`.
+**Status:** built on `coa/ed-tasks` for 0.1.176. The design comes from the operator's calls of
+2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1), reviewed by the
+operator the same day (§9); what the build settled is written in §3 (the AI SDK's `ed_time`, `tasks`,
+`tasks_tools` and runtime, and ai.generic).
 
 **What it builds:**
 
@@ -157,6 +158,8 @@ One SY.timer one-shot per task:
 - **`missed_policy`: `fire`.** A task due while SY.timer was down fires when SY.timer starts again.
 - **Its due time is the timer's own** (`fire_at_utc_ms`), shown in the zone. So `task_move` changes
   the timer only, and the payload never repeats the time.
+- **The zone shown** is the ED's zone now, the one the node handed its store: a task set before a
+  change of zone reads in the new one. The payload's `zone` is a record of the one it was set in.
 
 ### 3.2 The template
 
@@ -168,12 +171,21 @@ One SY.timer one-shot per task:
 | `what` | what to do, with what it will need then | 1,000 characters |
 | `for` | whom it concerns, as the ED knows them; optional | 200 characters |
 
+- **`due` is exactly `YYYY-MM-DD HH:MM`**, on the ED's clock. A time the clock skips at a change of
+  time is `invalid_due`; one it passes twice, as it turns back, is its first.
+- **`what` and `for` are kept on one line,** each run of whitespace or control characters one space,
+  so the template stays three lines. The bounds count characters.
+
 **The software writes the rest:**
 
 - the id;
 - when it was set, and the zone;
-- `from`: the channel and the subject of the conversation it was set in, or `none`;
-- the conversation (§1), never from the model.
+- `from`: the channel and the subject of the conversation it was set in, or `none`: the turn's
+  `meta.context.io.channel` (else the conversation's IO node) with its conversation's subject,
+  `email, "Cotización"`;
+- the conversation (§1), never from the model. On a task's own turn, the task's. A conversation that
+  names no IO node, or no thread, reads as none when the task is read, as a capability's result's
+  does: a task set in a WF's turn answers no one.
 
 **It always reads the same,** listed or due:
 
@@ -194,14 +206,20 @@ timers marked as tasks.
     `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and `timer_unavailable` (SY.timer
     did not answer, retryable).
 - **`task_list {}`:** the pending tasks in the template, the soonest first. It shows at most 50,
-  with a line that counts the rest.
-- **`task_close {task, outcome}`:** cancels the task's timer. `outcome` is at most 200 characters,
-  such as "done: sent" or "dropped: Pedro got it elsewhere".
+  with a line that counts the rest. The count is exact: it reads every pending timer of the
+  conscious, up to 1,000 at a time, and counts those marked as tasks.
+- **`task_close {task, outcome}`:** cancels the task's timer. `outcome` is at most 200 characters on
+  one line, such as "done: sent" or "dropped: Pedro got it elsewhere".
   - It goes to the node's log and to the answer.
   - The card asks the ED to close its line in `EVENTS.md` too, if it has one. Nothing does it on
     its own.
 - **`task_move {task, due}`:** moves the timer, with the same checks as `task_add`.
-- **`not_found`:** no pending task has that id, as when it already fired or was closed.
+  - **In the turn a task is due in,** its timer has already fired: SY.timer saves a one-shot as
+    fired before it sends it. `task_move` of that task sets it again: a new one-shot under its id
+    (a `client_ref` is unique among the pending only), its payload as it was, when it was set
+    included, with the mark. A second move in that turn moves the new timer.
+- **`not_found`:** no pending task has that id, as when it already fired or was closed. A fired task
+  outside its own turn is one.
 
 **The cards say:**
 
@@ -218,6 +236,10 @@ timers marked as tasks.
 - **How:** as an LLM turn, on a worker or in the queue, like any turn.
 - **With the queue full, or with the ED not yet confirmed** (the seconds after a restart): it answers
   `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the fire again (§1, §9).
+- **A task lost** is a WARN of the conscious that names the ED, the task and its due time:
+  - a `NOT_TAKEN` that finds every place of the runtime's direct lane taken is not sent, and
+    SY.timer takes no answer within 30 s as the fire delivered;
+  - a fire still waiting for a model worker when the runtime stops is not run.
 - **Any other `TIMER_FIRED`** is handled as today.
 
 **The turn's blocks:** the `MEMORY.md` block with its time (§2.2), then the task's:
@@ -230,8 +252,10 @@ For: Pedro (pedro@client.example) · from: email, "Cotización"
 Your answer goes to that conversation. Do the task now, or move it (task_move).
 ```
 
-- **A late fire** says by how much, past a minute late.
-- **With no conversation to answer,** the last line says that nothing written here is sent.
+- **A late fire** says by how much, past a minute late, by the node's clock at the turn's start.
+- **The last line** says the answer goes to that conversation only when it can reach a person there:
+  the conversation names an IO node and carries a `reply_target`. Otherwise it says that nothing
+  written here is sent.
 
 **Its answer** goes into the task's conversation, as a capability's result's does
 (`address_to_conversation`): to the IO node, for the person, in the thread, with its
@@ -244,6 +268,9 @@ Your answer goes to that conversation. Do the task now, or move it (task_move).
   a copy no `reply_target`.
 - **WhatsApp:** within 24 hours of the person's last message. Past that, Meta wants a template,
   which is left for later (stage 3 §10).
+- **A task's turn never sends an error:** a turn that cannot run (the node not configured, no
+  engine) or fails answers nothing, with a WARN, since an error would reach a person who did not
+  write. The runtime sends only a `user` answer that is no error.
 
 **After it fires,** the one-shot is `fired`, so it leaves the list by itself. The ED notes in
 `EVENTS.md` whatever it sees fit.
