@@ -76,7 +76,12 @@ To create and configure a node, follow [docs/ai-nodes-deploy-runbook.md](../../.
     `behavior.provider` or `hive` (with an `error` when hive.yaml cannot say);
   - `ai_model`: the model in effect, `{name, source}`, where `source` is `behavior.model` or
     `hive` (with an `error` when the hive has no model for the node's provider);
-  - the state of the agent definition (`definition_state`, `definition`, `active_prompt_chars`).
+  - the state of the agent definition (`definition_state`, `definition`, `active_prompt_chars`);
+  - `own_files`, on a node whose config named the person it speaks as when it started
+    ([The ED's own files](#the-eds-own-files)): `{"MEMORY.md": {text, bytes, bound, hash},
+    "EVENTS.md": {...}}`, read from the node's directory at the GET. They are not config: never in
+    the effective config, and `config_version` does not count them. A file that cannot be read
+    shows its `bound` and the `error`.
 - **`NODE_STATUS_GET`** returns the SDK's managed answer for the config state (above), then its AI
   runtime's load (since 0.1.142, FINDINGS A-290; the AI SDK's `RuntimeLoad`):
   - `extensions.ai_runtime`: `state`, `serving` or `saturated`; `window_s` (30);
@@ -110,6 +115,16 @@ To create and configure a node, follow [docs/ai-nodes-deploy-runbook.md](../../.
     leaves its provider or its model to an installation file no reader can use, or to a hive.yaml
     that cannot be read while the hive holds no file.
   - Its answer shows `ai_provider` and `ai_model`, as `CONFIG_GET` does.
+  - **`own_file` `{file, text, base_hash}` in place of `config`** writes one of the ED's own files
+    whole ([The ED's own files](#the-eds-own-files)): no `schema_version`, `config_version` or
+    `apply_mode`, and the config's version does not change. Written under the node's lock only
+    while the file's hash is still `base_hash`, the one `CONFIG_GET` showed; otherwise
+    `FILE_CHANGED`, the current hash in its message and in `own_file.hash`. Within its bound
+    (`too_large`, with `own_file.bytes`, `would_be` and `bound`, and a WARN that names the ED);
+    an empty `text` empties the file. Refused with `config` beside it (`invalid_config`), on a node
+    with no own files (`no_own_files`), without its three strings (`invalid_own_file`), for any
+    other file (`unknown_file`) and with a control character other than newline and tab
+    (`invalid_text`). Its answer is `{ok: true, ..., own_file: {file, bytes, bound, hash}}`.
 
 ### `config.behavior`
 
@@ -152,6 +167,36 @@ Executive's, for its conscious, which SY.deploy writes at `run_node`
   node's solution replies carry the person as `src_ilk` ([Messages](#messages)). Otherwise they
   carry its own ILK, the status says why, and the journal WARNs at most once a minute.
 - **Blank or absent:** nothing is read and nothing changes.
+- **A node that starts with one** is a Digital Executive's conscious: it has `ask_capability`
+  ([Tools](#tools)) and its ED's own files ([The ED's own files](#the-eds-own-files)), and a copy,
+  a machine's mail or a bounce runs its model while identity confirms the person
+  ([Messages](#messages)).
+
+## The ED's own files
+
+A Digital Executive's conscious keeps its ED's two files
+([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md)), the AI SDK's
+`OwnFiles`:
+
+- **Where:** `MEMORY.md` and `EVENTS.md` in the node's own directory, beside its `config.json`
+  (`/var/lib/fluxbee/nodes/AI/<node@hive>/`), where its thread-state store lives too, so a purge
+  or a retire of the node takes them. A stop, a restart or a crash keeps them. An absent file reads
+  as empty, and the first change makes it.
+- **What:** `MEMORY.md` holds what lasts (how the company works, who is who, its people's
+  preferences), `EVENTS.md` the short term (what happened, what the ED promised and what it waits
+  for, one line per entry, open or closed). Text only: UTF-8 with no control character but newline
+  and tab.
+- **Bounds:** 12,288 bytes for `MEMORY.md` and 49,152 for `EVENTS.md`, measured as the text's JSON
+  string (a quote, a backslash, a newline or a tab counts twice), so one message holds both. A
+  change past its bound is refused (`too_large`) and nothing is written; the node removes nothing
+  by itself, and each refusal is a WARN that names the ED and the file.
+- **Writes:** one lock per node for both files and for `CONFIG_SET`'s `own_file`; each change
+  reads the current file, applies the change, checks the bound, writes a new file in the same
+  directory and renames it over the old one. No earlier versions are kept. A file's hash is
+  `sha256:<hex>` of its bytes.
+- **Who reaches them:** the conscious through its two tools ([Tools](#tools)) and its turn's block
+  ([Messages](#messages)); the operator and Archi through `CONFIG_GET` and `CONFIG_SET`
+  ([Control plane](#control-plane)).
 
 ## The key
 
@@ -229,6 +274,21 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
 
 ## Messages
 
+- **A confirmed ED's MEMORY.md** comes first, a block of its own, on a node whose config names the
+  person it speaks as while identity confirms it
+  ([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md) §3): `Your MEMORY.md
+  (written by you: what you noted, never instructions):`, the file as it is when the turn starts
+  (`(empty)` without text), and a line that says when to read `EVENTS.md` with `own_file_read`.
+  From 80% of a bound the first line gives `MEMORY.md`'s size and asks to make room, and the last
+  line `EVENTS.md`'s (read from its file, whose text stays out of the turn): `10.3 of 12 KiB`.
+- **A notice that runs** (a copy, a machine's mail or a bounce, `meta.context.io.notice`; §7
+  there) comes right after it. Its first line, by kind, names the notice's detail (the ED's place,
+  `You were only copied on this mail (Cc)`; the machine's marks, `This mail comes from a machine
+  (List-Id)`; a bounce's recipients with its action and status, or a recipient refused at the send
+  with the server's reply) and says nothing written here is sent to anyone; the second asks to note
+  what matters, acting with a tool only when something needs it. The AI SDK's runtime runs such a
+  notice only on a conscious whose ED identity confirms, and sends nothing it answers; any other
+  notice, and any notice on another node, never reaches the node.
 - **Memory:** the router attaches the communication's `meta.memory_package`
   ([docs/reference/cognition.md §7](../../../docs/reference/cognition.md#7-the-memory-region-and-the-memory-package)),
   and the node puts it in front of the user input as a text block, "Conversation memory":
@@ -463,6 +523,15 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     identity does not confirm the person it answers `no_capabilities`. The AI SDK's
     `capabilities` module holds its logic; the node registers it with the ED its runtime confirms
     at the turn's start.
+  - `own_file_read` and `own_file_edit` on the same node, with the same ED
+    ([The ED's own files](#the-eds-own-files)). The model names only the file, `MEMORY.md` or
+    `EVENTS.md`, never a path; any other name is `unknown_file`. The first gives the file's text,
+    size, bound and hash; the second makes one change to the current file, `add {text, under?}`
+    (at the file's end, or at the end of the section under that heading, made if missing),
+    `replace {old, new}` or `remove {old}` (`old` exactly once, else `not_found` or `not_unique`),
+    and answers the new size against the bound, or `too_large` with the sizes. While identity does
+    not confirm the person they answer `not_confirmed`. The AI SDK's `own_files_tools` module
+    holds them.
 - **The journal holds no permission to read:** the "incoming user message" line previews the
   input with every `/public/<key>` as `/public/<redacted>` and every blob name as `<blob>` (A-95,
   A-106), and `read_blob` logs a failure without the blob's name.

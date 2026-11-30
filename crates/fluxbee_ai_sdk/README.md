@@ -12,6 +12,7 @@ It provides:
   agent's tool is declared by (`AgentTool`, `ToolCard`, `ToolCatalog`);
 - immediate conversation memory and a helper that refreshes its summary;
 - thread-state tools and their LanceDB store;
+- a Digital Executive's own files (`MEMORY.md`, `EVENTS.md`) and its two tools over them;
 - the AI node runtime (`AiNode`, `NodeRuntime`), reply builders, and helpers for `text/v1` input
   (attachments) and output (artifacts).
 
@@ -564,6 +565,46 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
     renders it for the model, its result's JSON cut at 8 KiB.
 
+## A Digital Executive's own files
+
+The conscious of a Digital Executive keeps two files of its ED's, on its own node's disk
+(docs/digital-executive-v1-memory.md §2, §4, §5, §6; `src/own_files.rs`, `src/own_files_tools.rs`).
+
+- **`OwnFiles::new(dir)`** over the node's own directory, the one that holds its `config.json`: the
+  node keeps one, with its one lock for both files, and shares it with its tools and its
+  `CONFIG_SET`.
+  - **The names are fixed** (`OwnFile`: `MEMORY.md`, what lasts; `EVENTS.md`, the short term), and
+    the store builds the path. An absent file reads as empty, and the first change makes it.
+  - **Bounds** (`MEMORY_FILE_BOUND`, 12 KiB; `EVENTS_FILE_BOUND`, 48 KiB), measured as a message
+    carries the text (`own_file_size`: its JSON string without the quotes, so a quote, a
+    backslash, a newline or a tab counts twice); together within half a frame. From
+    `OWN_FILE_NEAR_BOUND_PERCENT` (80) of its bound, `OwnFile::near_bound` says a turn's block
+    should give the file's size.
+  - **`read(file)`** gives an `OwnFileState`: its text, its size, its bound and its hash
+    (`own_file_hash`, `sha256:<hex>` of its bytes); `to_json()` is `{text, bytes, bound, hash}`.
+    A read takes no lock: a write renames a whole new file over the old one.
+  - **`change(file, &OwnFileChange)`**, under the lock, on the file as it is then: `Add {text,
+    under}` (at the file's end, or at the end of the section under that heading, after its last
+    line that is not blank; a missing heading is made at the file's end), `Replace {old, new}` or
+    `Remove {old}` (`old` exactly once, overlaps counted; a removed whole line takes its line end).
+    It gives the file as written, or an `OwnFileRefusal` with nothing written: `too_large` (the
+    sizes; a change that leaves a file past its bound no larger than it was is let through, so a
+    file written past it by hand can still shrink), `not_found`, `not_unique`, `invalid_text` (a
+    control character other than newline and tab). An `add` with no text or an empty `old` is an
+    error.
+  - **`write_whole(file, text, base_hash)`**, under the lock, only while the file's hash is still
+    `base_hash` (`FILE_CHANGED` with the current hash otherwise), within its bound.
+  - **Each write** goes to a new file in the same directory, synced, and renamed over the old one:
+    a crash leaves the old file or the new one. No earlier versions are kept.
+- **The tools** (`OwnFilesToolsProvider::new(files, node_name, ed)`, their cards in [the tool
+  catalog](../../docs/reference/agent-tools.md)): `own_file_read {file}` and `own_file_edit {file,
+  change}`, the change `{"add": {text, under?}}`, `{"replace": {old, new}}` or `{"remove":
+  {old}}`. The node makes them per turn as it makes `ask_capability`, with the ED its runtime
+  confirms then (`RuntimeLoad::speaks_as_person`); with None they answer `not_confirmed`. The model
+  names only the file, `MEMORY.md` or `EVENTS.md`; any other name is `unknown_file`, and no answer
+  carries a path. Each `too_large`, from a tool or from a node's `CONFIG_SET`, is a WARN that names
+  the ED and the file (`warn_own_file_too_large`).
+
 ## Writing an AI node
 
 - **Implement `AiNode`:** `on_message(&self, msg) -> Result<Option<Message>>`. Return the reply built
@@ -606,16 +647,26 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   `tap_copies_ignored`, in the runtime's periodic `ai runtime metrics` line (every 30 s by
   default), which shows at info. A copy is another node's message, which a router sends a tap's
   target to be observed: it keeps the original sender, so an answer would go to that sender.
-- **Nor does a notice** (docs/digital-executive-v1-stage-4.md §4): a `user` message whose
-  `meta.context.io.notice` is an object with a non-empty string `kind` (`copy`, `machine`,
-  `bounce`, `loop_bound`, or any other) and an optional `detail`, which an IO node sets on what
-  the agent is to keep and not answer: a mail its ED was only copied on, a machine's, a bounce, one
-  past the loop bound. The runtime takes it to no lane (`kept_notice`, checked after the tap copy
-  and before a capability's result is screened): no handler, no model, no reply, no
-  `ai_runtime_busy`, no worker and no place in the queue; an INFO line names its kind and its
-  thread. The router copied it to cognition as it delivered it, as every turn with a thread, so the
-  agent finds it in the thread's history when someone asks it there later. `notice: null`, or none,
-  runs as before; so does a `notice` of another shape, with a WARN.
+- **Nor does a notice** (docs/digital-executive-v1-stage-4.md §4), but on a confirmed ED's
+  conscious: a `user` message whose `meta.context.io.notice` is an object with a non-empty string
+  `kind` (`copy`, `machine`, `bounce`, `loop_bound`, or any other) and an optional `detail`, which
+  an IO node sets on what the agent is to keep and not answer: a mail its ED was only copied on, a
+  machine's, a bounce, one past the loop bound. It is checked after the tap copy and before a
+  capability's result is screened (`kept_notice`), and nothing ever answers it, not even
+  `ai_runtime_busy`; an INFO line names its kind and its thread. The router copied it to cognition
+  as it delivered it, as every turn with a thread, so the agent finds it in the thread's history
+  when someone asks it there later. `notice: null`, or none, runs as before; so does a `notice` of
+  another shape, with a WARN.
+  - **Run, its answer dropped:** a `copy`, a `machine` or a `bounce` while the person the config
+    names (`RuntimeConfig::speaks_as`) is confirmed by identity
+    (docs/digital-executive-v1-memory.md §7): an LLM turn, so the ED notes what matters, on a
+    worker or in the queue like any turn. With the queue full it is dropped with an INFO line,
+    never refused `ai_runtime_busy`. `process_one` drops whatever the handler answers, an error
+    too, with an INFO line that names the kind, the thread and the answer's size: nothing is sent,
+    so no trace has an entry of it, and cognition never gets it as said.
+  - **Kept, never run:** a `loop_bound` (the bound is there to stop a loop), a kind the runtime
+    does not know, and every notice on any other node or while the person is not confirmed: no
+    handler, no model, no worker and no place in the queue.
 - **Run it:** `NodeRuntime::new(dispatcher, node).run_with_config(RuntimeConfig::default())`;
   `.with_load(load)` before `run_with_config` hands it a `RuntimeLoad` the node keeps for its
   status (below).

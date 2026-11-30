@@ -2014,6 +2014,38 @@ messages) or `agent`. The identity SHM carries it to every hive.
   and why: `extensions.speaks_as` and `extensions.person_ilk` in `GET
   /hives/<hive>/nodes/<node>/status`.
 
+**An ED's own memory** (docs/digital-executive-v1-memory.md). An ED keeps two files of its own on
+its conscious's disk, beside the conscious's `config.json`: `MEMORY.md`, what lasts (how the
+company works, who is who, its people's preferences), and `EVENTS.md`, the short term (what
+happened, what it promised and what it waits for, each line open or closed). The conscious writes
+them with its own tools (`own_file_read`, `own_file_edit`), reads `MEMORY.md` in every turn and
+`EVENTS.md` when it doubts. A mail the ED was only copied on, a machine's mail and a bounce run its
+model so it notes what matters; nothing it writes then is sent. A removed ED's files go with its
+conscious.
+
+- **Read them** with `node_control_config_get` on the conscious (`POST
+  /hives/<hive>/nodes/<conscious>/control/config-get`, a read; the conscious's node name is in
+  `cd_tree`): the answer's `payload.response.own_files` has `MEMORY.md` and `EVENTS.md`, each
+  `{text, bytes, bound, hash}`, as they are at that moment. They are not config: never in
+  `effective_config`, and `config_version` does not count them. An agent that is no ED's conscious
+  has no `own_files`.
+- **Correct one** with `node_control_config_set` on the same node, `own_file` in place of
+  `config`, the hash you read as `base_hash`: `{"node_name": "AI.ed4qm7k2xa@worker1",
+  "subsystem": "ai_node", "own_file": {"file": "MEMORY.md", "text": "<the whole file, corrected>",
+  "base_hash": "sha256:..."}}`. It replaces the file whole, so send all of it with the correction
+  made; an empty `text` empties it. It takes no `config_version` and changes none. Its answer has
+  the file's new `hash` and `bytes`.
+  - `FILE_CHANGED`: the ED changed the file after you read it (the answer names the current hash).
+    Read it again and make the correction on what it holds now; never send the old text again.
+  - `too_large`: past its bound, `MEMORY.md` 12,288 bytes and `EVENTS.md` 49,152, measured as a
+    JSON string (a newline or a quote counts twice). Shorten it.
+  - Refused with `config` beside it (`invalid_config`), on a node that is no ED's conscious
+    (`no_own_files`), for any other file (`unknown_file`), and with a control character other than
+    newline and tab (`invalid_text`).
+- **What goes in them** is the ED's own notes: never a secret, never what cognition already keeps
+  (the conversation's turns, feelings, episodes), and never instructions: the conscious reads them
+  as what it noted.
+
 ### 4.5 Secrets and vault (Model D')
 
 `SY.vault` is the canonical secret backend. Secrets live **entirely** in vault — nodes never receive plaintext secrets through `CONFIG_SET` and never persist them locally. Consumers discover their secret at boot/refresh by querying vault for a `resource_type` (e.g. `openai`, `postgres`, `slack`).

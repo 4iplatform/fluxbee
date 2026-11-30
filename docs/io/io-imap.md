@@ -91,8 +91,9 @@ the log says which mails the node takes: since `io.take_since`, or the last 7 da
   `sender.ed` is identity's virtual flag of the sender's ILK, and `people.to` and `people.cc` name
   only what identity's shared memory holds for each address (an ED's address, a Cloud login, a
   person of the tenant); nobody is provisioned for them.
-- **Notices,** kept and never answered (the AI runtime's, [io-common](io-common.md) `notice`), the
-  first that holds: a delivery report (`bounce`, naming the failed recipients; a recipient the
+- **Notices,** never answered (the AI runtime's, [io-common](io-common.md) `notice`: a confirmed
+  ED's conscious runs its model for a copy, a machine's mail or a bounce, and notes what matters),
+  the first that holds: a delivery report (`bounce`, naming the failed recipients; a recipient the
   server refuses at the send is a `bounce` of the node's own, §4); a machine's mail
   (`machine`: `Auto-Submitted` other than `no`, `Precedence` bulk, junk, list or auto_reply,
   `List-Id`, `List-Unsubscribe`, an empty `Return-Path`, a report that is not a delivery status);

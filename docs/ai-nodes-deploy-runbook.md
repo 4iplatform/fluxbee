@@ -132,7 +132,10 @@ EOF
     person as `src_ilk` while identity confirms it (the node's ILK works for the person as its
     `conscious`), its own ILK otherwise; its status's `extensions.speaks_as` says which and why. It
     is read at start: a change takes effect at the next start
-    ([digital-executive-v1-stage-2](digital-executive-v1-stage-2.md) §6.1).
+    ([digital-executive-v1-stage-2](digital-executive-v1-stage-2.md) §6.1). A node started with it
+    keeps its ED's own files, `MEMORY.md` and `EVENTS.md`, beside this `config.json`;
+    `CONFIG_GET` shows them as `own_files`, never as config
+    ([digital-executive-v1-memory](digital-executive-v1-memory.md)).
 
   Each field is described in `nodes/ai/ai-generic/README.md`.
 - **Leave `temperature` out:** current models reject it (gpt-5.5, Claude 5; FINDINGS A-69).

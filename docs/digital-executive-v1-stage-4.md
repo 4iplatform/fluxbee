@@ -320,11 +320,18 @@ It then sends the mail and keeps its copy in Sent.
 
 A message with `meta.context.io.notice` (an object whose `kind` is `copy`, `machine`, `bounce` or
 `loop_bound`, with an optional `detail`) is delivered, kept by cognition (the router's copy at
-delivery), and neither run nor answered. This lives in the AI SDK's runtime, checked after a tap's
-copy and before a capability result's screening, for every AI node and every IO: the conscious
-spends no model on a copy, a machine's mail, a bounce or a bound loop, and finds them in its
-thread's history when someone later asks it in that thread. The runtime logs each notice with its
-kind.
+delivery), and never answered. This lives in the AI SDK's runtime, checked after a tap's copy and
+before a capability result's screening, for every AI node and every IO. The runtime logs each
+notice with its kind.
+
+- **On a conscious whose ED identity confirms,** a `copy`, a `machine` and a `bounce` run its
+  model, so the ED notes what matters in its own files, and nothing it writes is sent
+  ([the ED's memory](digital-executive-v1-memory.md) §7, since that release): the turn takes a
+  worker or waits in the queue like any turn (with the queue full it is dropped, never answered
+  `ai_runtime_busy`), its blocks say which notice it is, and the runtime drops its answer.
+- **A `loop_bound` never runs the model,** nor does a kind the runtime does not know.
+- **Every other node, and a conscious whose ED is not confirmed yet,** runs none of them: no model
+  is spent, and the agent finds them in its thread's history when someone later asks it there.
 
 ---
 

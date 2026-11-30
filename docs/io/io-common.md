@@ -494,10 +494,14 @@ An IO may mark a `user` message as one its agent is to keep and not answer
   non-empty string: `copy` (the ED was only copied: `Cc`, `Bcc`, a list), `machine` (an automatic
   mail), `bounce` (a delivery report, or a recipient the ED's own server refused at the send) or
   `loop_bound` (one past the loop bound). Any other kind counts too.
-- **What the agent does:** the AI SDK's runtime takes it to no handler: no model, no reply, no
-  `ai_runtime_busy`, and an INFO line names its kind and its thread. The router copied it to
-  cognition as it delivered it, as every turn with a thread, so the agent finds it in the thread's
-  history when someone asks it there later.
+- **What the agent does:** the AI SDK's runtime never answers it, not even `ai_runtime_busy`, and
+  an INFO line names its kind and its thread. The router copied it to cognition as it delivered
+  it, as every turn with a thread, so the agent finds it in the thread's history when someone asks
+  it there later.
+  - On a conscious whose ED identity confirms, a `copy`, a `machine` and a `bounce` run its model,
+    so the ED notes what matters in its own files, and the runtime drops the answer
+    ([digital-executive-v1-memory](../digital-executive-v1-memory.md) §7).
+  - Anywhere else, and for a `loop_bound` or any other kind, it goes to no handler: no model.
 - **`null` or absent:** an ordinary message, answered as before. A `notice` of another shape (not
   an object, or without a non-empty `kind`) is no notice: the message runs, and the runtime WARNs.
 
