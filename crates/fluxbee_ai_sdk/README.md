@@ -12,7 +12,8 @@ It provides:
   agent's tool is declared by (`AgentTool`, `ToolCard`, `ToolCatalog`);
 - immediate conversation memory and a helper that refreshes its summary;
 - thread-state tools and their LanceDB store;
-- a Digital Executive's own files (`MEMORY.md`, `EVENTS.md`) and its two tools over them;
+- a Digital Executive's own files (`MEMORY.md`, `EVENTS.md`) and its two tools over them, its
+  zone (`EdZone`), and its tasks with their four tools;
 - the AI node runtime (`AiNode`, `NodeRuntime`), reply builders, and helpers for `text/v1` input
   (attachments) and output (artifacts).
 
@@ -596,6 +597,17 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
     `base_hash` (`FILE_CHANGED` with the current hash otherwise), within its bound.
   - **Each write** goes to a new file in the same directory, synced, and renamed over the old one:
     a crash leaves the old file or the new one. No earlier versions are kept.
+  - **The ED's zone** (docs/digital-executive-v1-tasks.md §2.1; `src/ed_time.rs`): the node hands
+    the store its personality's `timezone` with `set_zone(node_name, timezone)`, as its definition
+    loads and again as it changes; the same one again changes nothing. `EVENTS.md` is dated in it,
+    the zone written beside each date (`events_stamp`: `2026-11-30 12:25
+    (America/Argentina/Buenos_Aires)`), and `zone()` gives it to the node for the turn's time and
+    the tasks. `EdZone::named` takes an IANA name as the database spells it (`chrono-tz`, compiled
+    into the binary, so no call is made per turn); none, or one that is no IANA name, is
+    `EdZone::UTC`, written `(UTC)`, with a WARN. The store dates in UTC until the node hands a zone.
+    `EdZone::now_line` is the turn's `Now: Monday 2026-11-30 12:25
+    (America/Argentina/Buenos_Aires).`, and `instant_of` reads `YYYY-MM-DD HH:MM` on the zone's
+    clock: a time the clock passes twice is its first, one it skips is `LocalTimeError::Skipped`.
 - **The tools** (`OwnFilesToolsProvider::new(files, node_name, ed)`, their cards in [the tool
   catalog](../../docs/reference/agent-tools.md)): `own_file_read {file}` and `own_file_edit {file,
   change}`, the change `{"add": {text, under?}}`, `{"replace": {old, new}}` or `{"remove":
@@ -604,6 +616,41 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
   names only the file, `MEMORY.md` or `EVENTS.md`; any other name is `unknown_file`, and no answer
   carries a path. Each `too_large`, from a tool or from a node's `CONFIG_SET`, is a WARN that names
   the ED and the file (`warn_own_file_too_large`).
+
+## A Digital Executive's tasks
+
+The conscious of a Digital Executive keeps a to-do of its own, each task a SY.timer one-shot of the
+conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_tools.rs`).
+
+- **A task** (`Task`): its id (`TaskId`, `t` and five of a-z and 2-7, drawn at random), its due time
+  (its timer's `fire_at_utc_ms`) and its payload (`TaskPayload`: `what`, `for`, `set_at_utc_ms`,
+  `zone`, `from`, `conversation`). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
+  `{"kind": "task", "schema": 1}` (`task_mark`, `is_task_mark`), its missed policy `fire`. Bounds:
+  `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS` and `TASK_OUTCOME_MAX_CHARS` (200),
+  `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days), `TASK_PENDING_MAX` (10,000, SY.timer's per
+  owner), `TASK_LIST_SHOWN` (50).
+- **Its template** (`Task::render(zone)`), listed or due: `Task t7k2q · due Fri 2026-12-04 09:00
+  (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: … · from: …`, each
+  value on one line, `none` for a `for` or a `from` there is none of.
+- **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation
+  (`CapabilityConversation::of_turn`) and `from`, its channel (`meta.context.io.channel`, else the
+  conversation's IO node) with the conversation's subject (`email, "Cotización"`), or `none`. On a
+  task's own turn, `TaskOrigin::of_task(task)`. A conversation its answer goes into names a thread
+  and an IO node; any other reads as none (`TaskPayload::read`).
+- **The tools** (`TaskToolsProvider::new(timers, ed, zone, origin)`, their cards in [the tool
+  catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, for?}`, `task_list {}`,
+  `task_close {task, outcome}` and `task_move {task, due}`. The node keeps one
+  `TaskTimers::new(router, node_name)`, which reaches SY.timer of its hive with fluxbee-sdk's
+  `TimerClient` over the node's dispatcher, and makes the tools per turn as it makes the own-file
+  tools, with the ED its runtime confirms then (None: `not_confirmed`), the store's zone and the
+  turn's origin. They reach only timers marked as tasks. Refusals: `invalid_due`, `too_soon`,
+  `too_far`, `too_long`, `limit`, `not_found` and `timer_unavailable` (SY.timer did not answer;
+  `retryable` when asking again may help). An id a pending timer holds is drawn again.
+- **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
+  the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
+  zone, now)` is the task's block in its turn (the template, how late past a minute, and where the
+  answer goes); `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
+  fire's trace, which the runtime sends into the task's conversation (below).
 
 ## Writing an AI node
 
@@ -667,6 +714,24 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
   - **Kept, never run:** a `loop_bound` (the bound is there to stop a loop), a kind the runtime
     does not know, and every notice on any other node or while the person is not confirmed: no
     handler, no model, no worker and no place in the queue.
+- **A task's fire** (docs/digital-executive-v1-tasks.md §3.4, §9) is the one `system` message that
+  may be an LLM turn: a `TIMER_FIRED` from SY.timer of the node's hive marked as a task
+  (`task_fire_of`), to a node whose config names the person it speaks as
+  (`RuntimeConfig::speaks_as`). It is checked after the notices and before a capability's result.
+  - **While identity confirms the person,** it takes a worker or waits in the queue like any turn.
+    `process_one` sends the handler's answer into the task's conversation, as a capability's
+    result's (`address_to_conversation`), stamped as the ED. A task set in no conversation sends
+    nothing (an INFO line); one whose conversation has no `reply_target`, or whose turn gave no
+    `user` answer that is no error, sends nothing either, with a WARN: a promise to a person not
+    kept.
+  - **With the queue full, or while identity does not confirm the person yet** (the seconds after
+    a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable) on its trace, to SY.timer, from
+    the direct lane, and never run: SY.timer sends the fire again after 5, 10, 20 and 40 s, then
+    each minute, for up to an hour (`timer_fire_lost` past it). Past the full queue it counts as a
+    refused turn (`turns_refused`). With every place of the direct lane taken the `NOT_TAKEN` is
+    not sent, and a WARN says the task is lost.
+  - **Any other `TIMER_FIRED`,** and a task's fire on any other node, is control traffic, as
+    before (`runs_without_model` does not see the exception, which depends on the node's config).
 - **Run it:** `NodeRuntime::new(dispatcher, node).run_with_config(RuntimeConfig::default())`;
   `.with_load(load)` before `run_with_config` hands it a `RuntimeLoad` the node keeps for its
   status (below).

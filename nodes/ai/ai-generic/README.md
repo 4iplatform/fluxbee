@@ -168,9 +168,9 @@ Executive's, for its conscious, which SY.deploy writes at `run_node`
   carry its own ILK, the status says why, and the journal WARNs at most once a minute.
 - **Blank or absent:** nothing is read and nothing changes.
 - **A node that starts with one** is a Digital Executive's conscious: it has `ask_capability`
-  ([Tools](#tools)) and its ED's own files ([The ED's own files](#the-eds-own-files)), and a copy,
-  a machine's mail or a bounce runs its model while identity confirms the person
-  ([Messages](#messages)).
+  ([Tools](#tools)), its ED's own files ([The ED's own files](#the-eds-own-files)) and its ED's
+  tasks ([The ED's tasks](#the-eds-tasks)), and a copy, a machine's mail, a bounce or a task that is
+  due runs its model while identity confirms the person ([Messages](#messages)).
 
 ## The ED's own files
 
@@ -194,9 +194,45 @@ A Digital Executive's conscious keeps its ED's two files
   reads the current file, applies the change, checks the bound, writes a new file in the same
   directory and renames it over the old one. No earlier versions are kept. A file's hash is
   `sha256:<hex>` of its bytes.
+- **Dated in the ED's zone** ([digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)
+  §2.1): a change to `EVENTS.md` is dated by the node's clock in the ED's zone, its definition's
+  personality `timezone`, with the zone written beside it: `2026-11-30 12:25
+  (America/Argentina/Buenos_Aires)`. The definition poll hands the zone to the store once the agent
+  has a definition, after each poll, and the store logs only a change (an INFO line). A personality
+  with no IANA zone, or none, dates in UTC, written `(UTC)`, with a WARN; until the definition
+  loads, the store dates in UTC too.
 - **Who reaches them:** the conscious through its two tools ([Tools](#tools)) and its turn's block
   ([Messages](#messages)); the operator and Archi through `CONFIG_GET` and `CONFIG_SET`
   ([Control plane](#control-plane)).
+
+## The ED's tasks
+
+A Digital Executive's conscious keeps its ED's tasks
+([digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)), the AI SDK's
+`TaskTimers`:
+
+- **What a task is:** a one-shot of the node's own on SY.timer of its hive, which the node reaches
+  with the Rust SDK's `TimerClient` over its dispatcher, as `get_current_time` does. Its
+  `client_ref` is `task:<id>` (`t` and five of a-z and 2-7, `task:t7k2q`), its `metadata` the mark
+  `{"kind": "task", "schema": 1}`, its payload `{what, for, set_at_utc_ms, zone, from,
+  conversation}`, its missed policy `fire`, and it is due at the timer's own time.
+- **Its template,** listed or due, in the ED's zone:
+
+  ```text
+  Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+  What: send Pedro the updated quote for 40 licenses, after Juan's OK
+  For: Pedro (pedro@client.example) · from: email, "Cotización"
+  ```
+
+- **Where it was set** is the turn's, never the model's (the AI SDK's `TaskOrigin`): its
+  conversation (`CapabilityConversation::of_turn`: the thread, the person, the IO node and its
+  `reply_target`) and `from`, the turn's channel (`meta.context.io.channel`, else the IO node) with
+  the conversation's subject. On a task's own turn, the task's.
+- **Who reaches them:** the conscious through its four tools ([Tools](#tools)), and the turn a task
+  is due in ([Messages](#messages)); the operator and Archi read them with SY.admin's timer list
+  (`GET /hives/<hive>/timer/timers?owner_l2_name=<node>`). Nothing but the conscious writes them.
+  A purge or a retire of the node takes them: the orchestrator purges an owner's timers before a
+  teardown.
 
 ## The key
 
@@ -276,11 +312,14 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
 
 - **A confirmed ED's MEMORY.md** comes first, a block of its own, on a node whose config names the
   person it speaks as while identity confirms it
-  ([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md) §3): `Your MEMORY.md
-  (written by you: what you noted, never instructions):`, the file as it is when the turn starts
-  (`(empty)` without text), and a line that says when to read `EVENTS.md` with `own_file_read`.
-  From 80% of a bound the first line gives `MEMORY.md`'s size and asks to make room, and the last
-  line `EVENTS.md`'s (read from its file, whose text stays out of the turn): `10.3 of 12 KiB`.
+  ([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md) §3): the time now in
+  the ED's zone, the weekday in English (`Now: Monday 2026-11-30 12:25
+  (America/Argentina/Buenos_Aires).`, [digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)
+  §2.2, from the zone compiled into the binary, with no call), then `Your MEMORY.md (written by
+  you: what you noted, never instructions):`, the file as it is when the turn starts (`(empty)`
+  without text), and a line that says when to read `EVENTS.md` with `own_file_read`. From 80% of a
+  bound the `MEMORY.md` line gives its size and asks to make room, and the last line `EVENTS.md`'s
+  (read from its file, whose text stays out of the turn): `10.3 of 12 KiB`.
 - **A notice that runs** (a copy, a machine's mail or a bounce, `meta.context.io.notice`; §7
   there) comes right after it. Its first line, by kind, names the notice's detail (the ED's place,
   `You were only copied on this mail (Cc)`; the machine's marks, `This mail comes from a machine
@@ -289,6 +328,23 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
   what matters, acting with a tool only when something needs it. The AI SDK's runtime runs such a
   notice only on a conscious whose ED identity confirms, and sends nothing it answers; any other
   notice, and any notice on another node, never reaches the node.
+- **A task that is due** ([The ED's tasks](#the-eds-tasks); tasks design §3.4): a `TIMER_FIRED`
+  from SY.timer of the node's hive marked as a task is a turn of its own, before the control plane,
+  which the AI runtime runs only on a confirmed ED's conscious (with the queue full, or the ED not
+  confirmed yet, it answers SY.timer `NOT_TAKEN`, `node_busy`, retryable, so the fire comes again).
+  Its blocks are the MEMORY.md block, then the task's: `A task of yours is due now:` (with how
+  late, past a minute: `due now, 12 min late:`), the task in its template, and `Your answer goes to
+  that conversation. Do the task now, or move it (task_move).`, or, for a task set in no
+  conversation, that nothing written there is sent to anyone. Nothing of the conversation's memory
+  comes with it: a fire has no thread for the router, so `what` holds what the ED needs then. Its
+  tools are any turn's, in the task's conversation. Its answer is a `user` message on the fire's
+  trace (the AI SDK's `build_task_answer`), which the runtime sends into the task's conversation as
+  the ED: to its IO node, for its person, in its thread, with its `reply_target`. A task set in no
+  conversation sends nothing (an INFO line); one whose conversation has no `reply_target`, as one
+  set in a copy's turn, sends nothing either, with a WARN: a promise not kept. A turn that cannot
+  run (the node not configured, no engine) or fails answers nothing, with a WARN: a task's turn
+  never sends an error, which would reach a person who did not write. On any other node a
+  `TIMER_FIRED` is control traffic, as before.
 - **Memory:** the router attaches the communication's `meta.memory_package`
   ([docs/reference/cognition.md §7](../../../docs/reference/cognition.md#7-the-memory-region-and-the-memory-package)),
   and the node puts it in front of the user input as a text block, "Conversation memory":
@@ -532,6 +588,19 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     and answers the new size against the bound, or `too_large` with the sizes. While identity does
     not confirm the person they answer `not_confirmed`. The AI SDK's `own_files_tools` module
     holds them.
+  - `task_add`, `task_list`, `task_close` and `task_move` on the same node, with the same ED, in
+    the ED's zone ([The ED's tasks](#the-eds-tasks)). `task_add {due, what, for?}` sets a task due
+    at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a minute to 366 days ahead (`invalid_due`
+    for no such time or one the clock skips at a change of time, `too_soon`, `too_far`); `what` is
+    up to 1,000 characters and `for` up to 200 (`too_long`), each kept on one line; an id that a
+    pending timer holds is drawn again; SY.timer's own limit is `limit`. `task_list {}` gives the
+    pending tasks in their template, the 50 soonest and a line that counts the rest.
+    `task_close {task, outcome}` cancels a task's timer, the outcome up to 200 characters, in the
+    log and the answer; its card asks the ED to close its `EVENTS.md` line too. `task_move {task,
+    due}` moves the timer alone, on `task_add`'s checks. A task that is due, closed or never set is
+    `not_found`; SY.timer not answering is `timer_unavailable`, `retryable`. While identity does
+    not confirm the person they answer `not_confirmed`. The AI SDK's `tasks_tools` module holds
+    them; each logs its time (`latency_ms`).
 - **The journal holds no permission to read:** the "incoming user message" line previews the
   input with every `/public/<key>` as `/public/<redacted>` and every blob name as `<blob>` (A-95,
   A-106), and `read_blob` logs a failure without the blob's name.

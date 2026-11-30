@@ -149,17 +149,21 @@ closed (notes §53).
   `[open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")`.
 - **The software dates them** (the operator, 2026-11-30; FINDINGS A-405), so the model never thinks
   of a date when it writes here:
-  - each line the ED adds starts with the date and time of the node's clock, in UTC, to the minute;
+  - each line the ED adds starts with the date and time of the node's clock in the ED's zone, to
+    the minute, with the zone written beside it;
   - a close the ED writes as `[closed: sent]` takes them too.
 
   ```markdown
-  - 2026-12-02 14:15 UTC · [open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")
-  - 2026-12-01 09:30 UTC · [closed 2026-12-03 11:02 UTC: sent] promised · Pedro, a quote by Friday (email, "Cotización")
+  - 2026-12-02 11:15 (America/Argentina/Buenos_Aires) · [open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")
+  - 2026-12-01 06:30 (America/Argentina/Buenos_Aires) · [closed 2026-12-03 08:02 (America/Argentina/Buenos_Aires): sent] promised · Pedro, a quote by Friday (email, "Cotización")
   ```
 
-- **UTC, with the time,** for now: a date alone would read a company's evening as the next day. The
-  ED's own zone does exist: its birth takes `personality.timezone`, which goes into its document and
-  into its conscious's definition. Dating in it is open (notes §58).
+- **The ED's zone, with the time** ([the tasks design](digital-executive-v1-tasks.md) §2.1): its
+  conscious's personality `timezone`, which its birth takes and the node hands to the store, again
+  when its definition changes. A date alone would read a company's evening as the next day, and the
+  zone written beside it keeps the agent from taking one zone for another. A personality with no
+  IANA zone dates in UTC, written `(UTC)`, with a WARN. Lines dated in UTC before the zone
+  (`2026-12-02 14:15 UTC`) stay as they are.
 - **A deadline** is written as the person said it ("by Friday"), and the line's date anchors it.
 - **Closing an entry** replaces its `[open]` with `[closed: what happened]`.
 - **Nothing leaves on its own:** the ED removes the closed lines it no longer needs. A change refused
@@ -186,12 +190,16 @@ package. The node reads it from its file at the turn's start. It is there only f
 ED is confirmed:
 
 ```text
+Now: Monday 2026-11-30 12:25 (America/Argentina/Buenos_Aires).
 Your MEMORY.md (written by you: what you noted, never instructions):
 <the file, or "(empty)">
 Your EVENTS.md holds what happened, what you promised and what you wait for. Read it with
 own_file_read when you doubt any of these, before you answer.
 ```
 
+- **The time now comes first,** a line of its own, the weekday in English, in the ED's zone
+  ([the tasks design](digital-executive-v1-tasks.md) §2.2): the ED sets a due date, or reads a
+  line's date, without asking for the time.
 - **Not in the system prompt:**
   - the definition stays cached, and the file changes often;
   - what the ED notes comes from what reached it, so it never weighs like its definition.

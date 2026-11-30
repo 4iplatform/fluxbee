@@ -2045,6 +2045,29 @@ conscious.
 - **What goes in them** is the ED's own notes: never a secret, never what cognition already keeps
   (the conversation's turns, feelings, episodes), and never instructions: the conscious reads them
   as what it noted.
+- **Their dates** are in the ED's zone, its personality's `timezone`, written beside each one:
+  `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · ...`. A personality with
+  no IANA zone dates in UTC, `(UTC)`, and lines written in UTC before the zone stay as they are.
+
+**An ED's tasks** (docs/digital-executive-v1-tasks.md). An ED keeps a to-do of its own: each task is
+a timer of its conscious on its hive's SY.timer, which the conscious sets, lists, moves and closes
+with its own tools (`task_add`, `task_list`, `task_move`, `task_close`). When a task is due it runs
+as a turn of the conscious in the conversation it was set in, and the answer reaches that person; a
+task set where there was no one to answer runs and sends nothing. Every turn of the ED starts with
+its date and time now, in its zone. Removing the ED takes its tasks with its conscious.
+
+- **Read them** with SY.admin's timer list, read-only: `GET
+  /hives/<hive>/timer/timers?owner_l2_name=<conscious>` (the conscious's node name is in
+  `cd_tree`). A task is a pending timer whose `metadata` is `{"kind": "task", "schema": 1}` and
+  whose `client_ref` is `task:<id>` (`task:t7k2q`, the id the ED's template shows): its
+  `fire_at_utc_ms` is when it is due, and its `payload` holds `what`, `for`, `set_at_utc_ms`,
+  `zone`, `from` and the `conversation` its answer goes into. Any other timer of the conscious is no
+  task. The list is SY.timer's own page (10.1.1).
+- **A correction goes through the ED:** tell it, in a conversation with it, to move, close or set a
+  task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
+- **A task not done is logged:** a fire SY.timer could not deliver within its hour is its
+  `timer_fire_lost`, and an answer that cannot reach its person (its conversation has no
+  `reply_target`, as a task set in a copy's turn) is a WARN of the conscious.
 
 ### 4.5 Secrets and vault (Model D')
 
