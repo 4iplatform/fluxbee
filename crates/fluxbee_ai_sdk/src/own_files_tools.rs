@@ -692,13 +692,14 @@ mod tests {
         let read_back = AgentTool::call(&read, json!({"file": "EVENTS.md"}))
             .await
             .expect("answer");
-        // FINDINGS A-405: the tool dated the line, `- <YYYY-MM-DD HH:MM> UTC · <the line>`.
+        // FINDINGS A-405: the tool dated the line, `- <YYYY-MM-DD HH:MM> (<zone>) · <the line>`, in
+        // UTC while the node has handed the store no zone (docs/digital-executive-v1-tasks.md §2.1).
         let text = read_back["text"].as_str().expect("text").to_string();
         let (stamp, entry) = text
             .strip_prefix("- ")
             .and_then(|rest| rest.split_once(" · "))
             .expect("a dated line");
-        assert!(stamp.ends_with(" UTC"), "{stamp}");
+        assert!(stamp.ends_with(" (UTC)"), "{stamp}");
         assert_eq!(entry, format!("{line}\n"));
         assert_eq!(
             answer,

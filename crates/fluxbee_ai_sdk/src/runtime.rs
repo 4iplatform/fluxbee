@@ -7,7 +7,10 @@ use async_trait::async_trait;
 use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::message_writer::{self, Writer};
 use fluxbee_sdk::node_client::NodeError;
-use fluxbee_sdk::protocol::{is_solution_kind, is_system_kind};
+use fluxbee_sdk::protocol::{
+    is_solution_kind, is_system_kind, Destination, Meta, Routing, MSG_NOT_TAKEN,
+    NOT_TAKEN_REASON_NODE_BUSY, SYSTEM_KIND,
+};
 use fluxbee_sdk::{NodeSender, RouterDispatcher, RpcCommandReceiver, RpcError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -35,6 +38,7 @@ use crate::speaks_as::{
     configured_person, confirm_speaks_as, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus,
     SPEAKS_AS_CHECK_INTERVAL,
 };
+use crate::tasks::{is_task_answer, task_fire_of, Task};
 
 /// The code of the error that goes in place of a reply over the frame limit (FINDINGS A-294,
 /// `reply_too_large_stand_in`), and the word its trace entry adds.
@@ -729,6 +733,10 @@ impl<N: AiNode + 'static> NodeRuntime<N> {
 /// and the few `user` messages a node answers in code that the runtime cannot tell apart (the
 /// frontdesk's case of the root tenant, a turn to an agent that is not configured, a handoff the
 /// frontdesk refuses because no IO node sent it).
+///
+/// One `system` message is the exception, which this function does not see, since it depends on
+/// the node: a task's fire to a node whose config names the person it speaks as, an LLM turn
+/// (`task_fire_taken`, docs/digital-executive-v1-tasks.md §3.4).
 pub fn runs_without_model(msg: &Message) -> bool {
     is_control_traffic(msg) || is_frontdesk_handoff(msg)
 }
@@ -951,7 +959,9 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// the queue full, nowhere but its answer `ai_runtime_busy`. A notice that runs (a copy, a
     /// machine's mail or a bounce, to a conscious whose ED identity confirms) is an LLM turn whose
     /// answer is never sent (`process_one`), and with the queue full it is dropped with an INFO
-    /// line, never answered (docs/digital-executive-v1-memory.md §7). A message that carries a
+    /// line, never answered (docs/digital-executive-v1-memory.md §7). A task's fire to a node whose
+    /// config names the person it speaks as is an LLM turn too, or answered `NOT_TAKEN`
+    /// (`take_task_fire`, docs/digital-executive-v1-tasks.md §3.4). A message that carries a
     /// capability's result is screened first (`screen_capability`). A task that ended first gives
     /// back its place.
     fn take(&mut self, mut msg: Message) -> Result<()> {
@@ -961,6 +971,11 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         }
         let ed_confirmed = self.metrics.speaks_as.confirmed().is_some();
         if kept_notice(&msg, ed_confirmed) {
+            return Ok(());
+        }
+        if let Some(task) = task_fire_taken(&msg, &self.config, &self.writer.full_name()) {
+            self.take_task_fire(msg, &task, ed_confirmed);
+            self.note_load();
             return Ok(());
         }
         if !is_control_traffic(&msg) && !self.screen_capability(&mut msg) {
@@ -1051,6 +1066,88 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                 false
             }
         }
+    }
+
+    /// Places a task's fire (docs/digital-executive-v1-tasks.md §3.4), on a node whose config names
+    /// the person it speaks as: on a confirmed ED's conscious it is an LLM turn, on a free worker
+    /// or at the end of the queue like any turn, and its answer goes into the task's conversation
+    /// (`process_one`). With the queue full, or with the ED not confirmed yet (as in the seconds
+    /// after a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable), so SY.timer sends the
+    /// fire again: after 5, 10, 20 and 40 s, then each minute, for up to an hour.
+    fn take_task_fire(&mut self, msg: Message, task: &Task, ed_confirmed: bool) {
+        if !ed_confirmed {
+            tracing::info!(
+                trace_id = %msg.routing.trace_id,
+                task = %task.id,
+                "a task is due while identity does not confirm the ED this agent speaks as: not \
+                 taken, and SY.timer sends it again"
+            );
+            self.answer_not_taken(
+                &msg,
+                "identity does not confirm yet the executive this agent speaks as",
+            );
+        } else if self.waiting.is_empty() && self.workers.len() < self.config.worker_pool_size {
+            tracing::info!(
+                trace_id = %msg.routing.trace_id,
+                task = %task.id,
+                conversation = task.payload.conversation.is_some(),
+                "a task is due: its turn runs"
+            );
+            self.start_turn(msg);
+        } else if self.waiting.len() < self.config.queue_capacity {
+            tracing::info!(
+                trace_id = %msg.routing.trace_id,
+                task = %task.id,
+                conversation = task.payload.conversation.is_some(),
+                waiting = self.waiting.len() + 1,
+                "a task is due: its turn waits for a model worker"
+            );
+            self.waiting.push_back(msg);
+            self.metrics.turns_queued.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let refused_total = self.metrics.turns_refused.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(refused) = self.metrics.note_refusal(Refusal::Turn) {
+                tracing::warn!(
+                    trace_id = %msg.routing.trace_id,
+                    task = %task.id,
+                    worker_pool_size = self.config.worker_pool_size,
+                    queue_capacity = self.config.queue_capacity,
+                    refused,
+                    turns_refused = refused_total,
+                    "ai runtime did not take a task that is due: every model worker is busy and \
+                     the queue for them is full; SY.timer sends it again"
+                );
+            }
+            self.answer_not_taken(
+                &msg,
+                "every model worker is busy and the queue for them is full",
+            );
+        }
+    }
+
+    /// Answers `fire`, a task's fire not taken, `NOT_TAKEN` (`node_busy`, retryable) on its trace,
+    /// from the direct lane, so SY.timer sends it again. With every place of the lane taken it is
+    /// not sent, and SY.timer, which takes no answer within 30 s as the fire delivered, loses the
+    /// task: a WARN says so.
+    fn answer_not_taken(&mut self, fire: &Message, detail: &str) {
+        if !self.has_direct_place(DirectPlace::Control) {
+            tracing::warn!(
+                trace_id = %fire.routing.trace_id,
+                direct_capacity = self.config.direct_capacity,
+                detail = %detail,
+                "ai runtime could not answer NOT_TAKEN to a task that is due: every place of the \
+                 direct lane is taken; SY.timer takes the fire as delivered, and the task is lost"
+            );
+            return;
+        }
+        let task = send_reply(
+            self.writer.clone(),
+            fire.routing.src_l2_name.clone(),
+            not_taken_node_busy(fire, detail),
+            self.config.clone(),
+            self.metrics.clone(),
+        );
+        self.spawn_direct(DirectPlace::Control, task);
     }
 
     /// The next task of either lane to end, once one does; None when none runs.
@@ -1383,7 +1480,7 @@ fn with_jitter(base: Duration) -> Duration {
 /// into the person's conversation it carries, never to its door (docs/digital-executive-v1-stage-3.md
 /// §6.1). A notice that runs sends nothing (docs/digital-executive-v1-memory.md §7): its answer, an
 /// error one too, is dropped with an INFO line, so it reaches no one and no trace has an entry of
-/// it.
+/// it. A task's answer goes into the task's conversation, or nowhere (`send_task_answer`).
 async fn process_one<N: AiNode, W: ReplyWriter>(
     node: Arc<N>,
     writer: W,
@@ -1392,6 +1489,13 @@ async fn process_one<N: AiNode, W: ReplyWriter>(
     config: RuntimeConfig,
     metrics: Arc<RuntimeMetrics>,
 ) -> Result<()> {
+    if let Some(task) = task_fire_taken(&msg, &config, &writer.full_name()) {
+        let trace_id = msg.routing.trace_id.clone();
+        let answer = run_handler(node.as_ref(), msg, handler_timeout, &metrics).await;
+        send_task_answer(writer, &trace_id, task, answer, config, metrics.clone()).await?;
+        metrics.processed_messages.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
     // The reply goes to the requester's UUID: its entry in the cycle's trace names the requester by
     // the name the router stamped on the request. A capability's result is answered to the
     // person's IO node, which the entry names.
@@ -1430,6 +1534,109 @@ async fn process_one<N: AiNode, W: ReplyWriter>(
 
     metrics.processed_messages.fetch_add(1, Ordering::Relaxed);
     Ok(())
+}
+
+/// The task `msg` brings due, when the runtime takes it as a task's fire
+/// (docs/digital-executive-v1-tasks.md §3.4): one from SY.timer of the node's own hive, marked as a
+/// task (`task_fire_of`), to a node whose config names the person it speaks as, a Digital
+/// Executive's conscious. Any other `TIMER_FIRED`, and this one on any other node, is control
+/// traffic, as before.
+fn task_fire_taken(msg: &Message, config: &RuntimeConfig, node_name: &str) -> Option<Task> {
+    configured_person(config.speaks_as.as_deref())?;
+    task_fire_of(msg, node_name)
+}
+
+/// The `NOT_TAKEN` that tells SY.timer a task's fire was not taken (docs/digital-executive-v1-
+/// tasks.md §3.4, §9): a `system` message to the fire's sender (`routing.src`) on its `trace_id`,
+/// `ttl` 16, reason `node_busy` and `retryable`, as the SDKs answer a message a full channel
+/// refuses (fluxbee-sdk's `not_taken_node_busy`, the Go SDK's `BuildNotTaken`). SY.timer takes it
+/// from the fire's target alone, by the name its router stamps, and sends the fire again.
+fn not_taken_node_busy(fire: &Message, detail: &str) -> Message {
+    Message {
+        routing: Routing {
+            src: String::new(),
+            src_l2_name: None,
+            dst: Destination::Unicast(fire.routing.src.clone()),
+            ttl: 16,
+            trace_id: fire.routing.trace_id.clone(),
+        },
+        meta: Meta {
+            msg_type: SYSTEM_KIND.to_string(),
+            msg: Some(MSG_NOT_TAKEN.to_string()),
+            thread_id: fire.meta.thread_id.clone(),
+            ..Meta::default()
+        },
+        payload: json!({
+            "ok": false,
+            "error": "not_taken",
+            "reason": NOT_TAKEN_REASON_NODE_BUSY,
+            "retryable": true,
+            "detail": detail,
+        }),
+    }
+}
+
+/// Sends `answer`, the handler's answer to a task's fire, into the task's conversation
+/// (docs/digital-executive-v1-tasks.md §3.4, §9), as a capability's result's
+/// (`address_to_conversation`): to its IO node, for its person, in its thread, with its
+/// `reply_target`, stamped as the ED. A task that names no conversation was the ED's own: its
+/// answer is dropped with an INFO line. One whose conversation has no `reply_target`, or whose turn
+/// gave no answer to send (none, one that is no `user` message, an error), is a promise to a person
+/// not kept: dropped with a WARN.
+async fn send_task_answer<W: ReplyWriter>(
+    writer: W,
+    trace_id: &str,
+    task: Task,
+    answer: Option<Message>,
+    config: RuntimeConfig,
+    metrics: Arc<RuntimeMetrics>,
+) -> Result<()> {
+    let answer_bytes = answer
+        .as_ref()
+        .map(|answer| serde_json::to_vec(&answer.payload).map_or(0, |payload| payload.len()));
+    let Some(conversation) = task.payload.conversation else {
+        tracing::info!(
+            trace_id = %trace_id,
+            task = %task.id,
+            answer_bytes = answer_bytes.unwrap_or(0),
+            answered = answer_bytes.is_some(),
+            "a task's turn ran; it was set in no conversation, so its answer is sent to no one"
+        );
+        return Ok(());
+    };
+    if conversation.reply_target.is_none() {
+        tracing::warn!(
+            trace_id = %trace_id,
+            task = %task.id,
+            io_node = %conversation.io_node,
+            thread_id = %conversation.thread_id,
+            answer_bytes = answer_bytes.unwrap_or(0),
+            "a task's answer cannot reach its person: its conversation has no reply_target, so \
+             nothing is sent, and a promise is not kept"
+        );
+        return Ok(());
+    }
+    let Some(mut answer) = answer.filter(is_task_answer) else {
+        tracing::warn!(
+            trace_id = %trace_id,
+            task = %task.id,
+            io_node = %conversation.io_node,
+            thread_id = %conversation.thread_id,
+            "a task's turn gave no answer to send: nothing reaches its person, and a promise is \
+             not kept"
+        );
+        return Ok(());
+    };
+    address_to_conversation(&mut answer, &conversation);
+    tracing::info!(
+        trace_id = %trace_id,
+        task = %task.id,
+        io_node = %conversation.io_node,
+        thread_id = %conversation.thread_id,
+        answer_bytes = answer_bytes.unwrap_or(0),
+        "a task's answer goes into its conversation"
+    );
+    send_reply(writer, Some(conversation.io_node), answer, config, metrics).await
 }
 
 /// Sends an answer to `requester`, the name the router stamped on the request: stamped as this
@@ -2425,6 +2632,12 @@ mod tests {
     /// `MAX_FRAME_SIZE` (128 KiB), it refuses a reply that serializes to more, before it goes.
     const TEST_FRAME_MAX: usize = 4_096;
 
+    /// The name the runtime's node goes by in the tests (`TestWriter::full_name`).
+    const TEST_NODE_NAME: &str = "SY.frontdesk.gov@motherbee";
+
+    /// SY.timer of the test node's hive.
+    const TEST_TIMER: &str = "SY.timer@motherbee";
+
     /// The answers the runtime sends, handed to the test, with the trace note each went with. A
     /// reply over `max_frame` is refused as the SDK refuses a frame too large
     /// (`NodeError::MessageTooLarge`), and nothing goes.
@@ -2452,7 +2665,7 @@ mod tests {
         }
 
         fn full_name(&self) -> Arc<str> {
-            Arc::from("SY.frontdesk.gov@motherbee")
+            Arc::from(TEST_NODE_NAME)
         }
 
         async fn send_traced(
@@ -2481,11 +2694,15 @@ mod tests {
     /// its trace id starts with `held`: that one holds its place until the test lets it go
     /// (`let_held_go`). An answer to a message whose trace id starts with `big` is larger than a
     /// frame (`TEST_FRAME_MAX`), and a turn whose trace id starts with `panic` panics. It notes the
-    /// order its handler starts each message in, by trace id.
+    /// order its handler starts each message in, by trace id. On a node whose config names the
+    /// person it speaks as (`conscious`), as on ai.generic, a task's fire is a turn whose answer
+    /// (`build_task_answer`) is its trace id, or an error for one whose trace id starts with
+    /// `error`.
     struct GatedNode {
         started: std::sync::Mutex<Vec<String>>,
         turns: tokio::sync::Semaphore,
         held: tokio::sync::Semaphore,
+        conscious: bool,
     }
 
     impl GatedNode {
@@ -2494,6 +2711,16 @@ mod tests {
                 started: std::sync::Mutex::new(Vec::new()),
                 turns: tokio::sync::Semaphore::new(0),
                 held: tokio::sync::Semaphore::new(0),
+                conscious: false,
+            }
+        }
+
+        /// The node a runtime on `config` runs: a conscious when the config names the person it
+        /// speaks as.
+        fn for_config(config: &RuntimeConfig) -> Self {
+            Self {
+                conscious: configured_person(config.speaks_as.as_deref()).is_some(),
+                ..Self::new()
             }
         }
 
@@ -2511,6 +2738,15 @@ mod tests {
                 .push(msg.routing.trace_id.clone());
             let held = msg.routing.trace_id.starts_with("held");
             let big = msg.routing.trace_id.starts_with("big");
+            if self.conscious && task_fire_of(&msg, TEST_NODE_NAME).is_some() {
+                self.turns.acquire().await.unwrap().forget();
+                let payload = if msg.routing.trace_id.starts_with("error") {
+                    json!({"type": "error", "code": "ai_runtime_error", "retryable": false})
+                } else {
+                    json!({"type": "text", "content": msg.routing.trace_id})
+                };
+                return Ok(Some(crate::tasks::build_task_answer(&msg, payload)));
+            }
             if is_system_kind(&msg.meta.msg_type) {
                 if held {
                     self.held.acquire().await.unwrap().forget();
@@ -2572,7 +2808,7 @@ mod tests {
 
         /// `start`, with `identity` as the node's hive's identity in place of its SHM.
         fn start_with_identity(config: RuntimeConfig, identity: Option<IdentityRead>) -> Self {
-            let node = Arc::new(GatedNode::new());
+            let node = Arc::new(GatedNode::for_config(&config));
             let metrics = Arc::new(RuntimeMetrics::default());
             let (sent, answers) = mpsc::unbounded_channel();
             let (to_runtime, mut rx) = mpsc::channel(DISPATCH_CHANNEL_CAPACITY);
@@ -4029,5 +4265,283 @@ mod tests {
             None
         );
         assert_eq!(running_notice_kind(&turn("plain")), None);
+    }
+
+    // docs/digital-executive-v1-tasks.md §3.4: a task's fire.
+
+    const TASK_IO: &str = "IO.imap.ed4qm7k2xa@worker1";
+
+    /// A task's conversation, with `reply_target`.
+    fn task_conversation(reply_target: Option<Value>) -> Value {
+        json!({
+            "thread_id": "thread-of-pedro",
+            "person_ilk": PERSON,
+            "io_node": TASK_IO,
+            "reply_target": reply_target
+        })
+    }
+
+    fn mail_reply_target() -> Value {
+        json!({"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}})
+    }
+
+    /// SY.timer's fire of the task t7k2q under the trace `id`, as the router delivers it from
+    /// `sender`, the task set in `conversation`.
+    fn task_fire(id: &str, sender: &str, conversation: Value) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-of-sy-timer".to_string(),
+                src_l2_name: Some(sender.to_string()),
+                dst: Destination::Unicast("uuid-of-the-frontdesk".to_string()),
+                ttl: 16,
+                trace_id: id.to_string(),
+            },
+            meta: Meta {
+                msg_type: "system".to_string(),
+                msg: Some("TIMER_FIRED".to_string()),
+                ..Meta::default()
+            },
+            payload: json!({
+                "timer_uuid": format!("uuid-of-timer-{id}"),
+                "owner_l2_name": TEST_NODE_NAME,
+                "client_ref": "task:t7k2q",
+                "kind": "oneshot",
+                "scheduled_fire_at_utc_ms": 1_796_385_600_000_i64,
+                "actual_fire_at_utc_ms": 1_796_385_600_120_i64,
+                "fire_count": 1,
+                "is_last_fire": true,
+                "user_payload": {
+                    "what": "send Pedro the updated quote for 40 licenses",
+                    "for": "Pedro (pedro@client.example)",
+                    "set_at_utc_ms": 1_796_052_300_000_i64,
+                    "zone": "America/Argentina/Buenos_Aires",
+                    "from": "email, \"Quote\"",
+                    "conversation": conversation
+                },
+                "metadata": {"kind": "task", "schema": 1}
+            }),
+        }
+    }
+
+    /// `answer` is the NOT_TAKEN of the fire under `trace_id`: to SY.timer's uuid, on the fire's
+    /// trace, `node_busy` and retryable, from this node.
+    fn assert_not_taken(answer: &Message, trace_id: &str) {
+        assert_eq!(answer.routing.trace_id, trace_id);
+        assert!(
+            matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == "uuid-of-sy-timer"),
+            "{:?}",
+            answer.routing.dst
+        );
+        assert_eq!(answer.routing.src, "uuid-of-the-frontdesk");
+        assert_eq!(answer.routing.ttl, 16);
+        assert_eq!(answer.meta.msg_type, "system");
+        assert_eq!(answer.meta.msg.as_deref(), Some("NOT_TAKEN"));
+        assert_eq!(answer.payload["ok"], json!(false));
+        assert_eq!(answer.payload["error"], json!("not_taken"));
+        assert_eq!(answer.payload["reason"], json!("node_busy"));
+        assert_eq!(answer.payload["retryable"], json!(true));
+        assert!(answer.payload["detail"]
+            .as_str()
+            .is_some_and(|detail| !detail.is_empty()));
+    }
+
+    /// §3.4: on a confirmed ED's conscious a task's fire runs as an LLM turn, and its answer goes
+    /// into the task's conversation, as a capability's result's does: a `user` message on the
+    /// fire's trace, to the conversation's IO node, for its person, in its thread, with its
+    /// reply_target, as the ED.
+    #[tokio::test(start_paused = true)]
+    async fn a_tasks_fire_on_a_confirmed_ed_runs_a_turn_answered_in_its_conversation() {
+        let mut runtime = confirmed_ed(RuntimeConfig::default());
+        runtime
+            .send(task_fire(
+                "fire-1",
+                TEST_TIMER,
+                task_conversation(Some(mail_reply_target())),
+            ))
+            .await;
+        assert_eq!(runtime.started(1).await, ["fire-1"]);
+        runtime.let_turns_go(1);
+        let answer = runtime.answer().await;
+        assert_eq!(answer.routing.trace_id, "fire-1");
+        assert_eq!(answer.routing.src, "uuid-of-the-frontdesk");
+        assert!(
+            matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == TASK_IO),
+            "{:?}",
+            answer.routing.dst
+        );
+        assert_eq!(answer.meta.msg_type, "user");
+        assert_eq!(answer.meta.msg, None);
+        assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
+        assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON));
+        assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-pedro"));
+        assert_eq!(
+            answer.meta.context.as_ref().expect("a context")["io"]["reply_target"],
+            mail_reply_target()
+        );
+        assert_eq!(answer.payload["content"], json!("fire-1"));
+        assert_eq!(runtime.note_of("fire-1").to.as_deref(), Some(TASK_IO));
+        assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 0);
+        runtime.no_answer().await;
+    }
+
+    /// §3.4, §9: while identity does not confirm the ED, as in the seconds after a restart, a
+    /// task's fire is answered NOT_TAKEN (node_busy, retryable) and never run, so SY.timer sends it
+    /// again; once identity confirms the ED, the fire sent again runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_tasks_fire_before_the_ed_is_confirmed_is_not_taken_then_runs() {
+        let mut runtime = Harness::start(RuntimeConfig {
+            self_ilk_id: Some(CONSCIOUS.to_string()),
+            speaks_as: Some(ED.to_string()),
+            ..RuntimeConfig::default()
+        });
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Err("identity names no person this node's ILK works for".to_string()),
+            Instant::now(),
+        );
+        let conversation = task_conversation(Some(mail_reply_target()));
+        runtime
+            .send(task_fire("fire-early", TEST_TIMER, conversation.clone()))
+            .await;
+        assert_not_taken(&runtime.answer().await, "fire-early");
+        assert!(runtime.node.started().is_empty());
+        assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 0);
+
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        runtime
+            .send(task_fire("fire-again", TEST_TIMER, conversation))
+            .await;
+        assert_eq!(runtime.started(1).await, ["fire-again"]);
+        runtime.let_turns_go(1);
+        let answer = runtime.answer().await;
+        assert_eq!(answer.routing.trace_id, "fire-again");
+        assert_eq!(answer.meta.msg_type, "user");
+    }
+
+    /// §3.4: a task's fire takes a worker or waits in the queue like any turn; past the full queue
+    /// it is answered NOT_TAKEN, counted as a refused turn, and never run.
+    #[tokio::test(start_paused = true)]
+    async fn a_tasks_fire_past_the_full_queue_is_not_taken() {
+        let mut runtime = confirmed_ed(RuntimeConfig {
+            worker_pool_size: 1,
+            queue_capacity: 1,
+            ..RuntimeConfig::default()
+        });
+        let conversation = task_conversation(Some(mail_reply_target()));
+        runtime.send(turn("turn-1")).await;
+        assert_eq!(runtime.started(1).await, ["turn-1"]);
+        runtime
+            .send(task_fire("fire-waits", TEST_TIMER, conversation.clone()))
+            .await;
+        runtime
+            .send(task_fire("fire-refused", TEST_TIMER, conversation))
+            .await;
+        assert_not_taken(&runtime.answer().await, "fire-refused");
+        assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 1);
+        assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 1);
+
+        runtime.let_turns_go(2);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+        let answer = runtime.answer().await;
+        assert_eq!(answer.routing.trace_id, "fire-waits");
+        assert!(matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == TASK_IO));
+        assert_eq!(runtime.node.started(), ["turn-1", "fire-waits"]);
+    }
+
+    /// §3.4: any other TIMER_FIRED is control traffic, as before, answered at once on the direct
+    /// lane: one with no task's mark, one from SY.timer of another hive, and a task's fire to a node
+    /// whose config names no person it speaks as.
+    #[tokio::test(start_paused = true)]
+    async fn a_timer_fired_that_is_no_tasks_fire_runs_as_before() {
+        let mut runtime = confirmed_ed(RuntimeConfig {
+            worker_pool_size: 1,
+            queue_capacity: 0,
+            ..RuntimeConfig::default()
+        });
+        runtime.send(turn("turn-1")).await;
+        assert_eq!(runtime.started(1).await, ["turn-1"]);
+        let conversation = task_conversation(Some(mail_reply_target()));
+        let mut unmarked = task_fire("unmarked", TEST_TIMER, conversation.clone());
+        unmarked.payload["metadata"] = json!({"kind": "wf"});
+        let elsewhere = task_fire("elsewhere", "SY.timer@worker1", conversation.clone());
+        for fire in [unmarked, elsewhere] {
+            runtime.send(fire).await;
+        }
+        let answers = [runtime.answer().await, runtime.answer().await];
+        let mut answered = ids(&answers);
+        answered.sort_unstable();
+        assert_eq!(answered, ["elsewhere", "unmarked"]);
+        for answer in &answers {
+            assert_eq!(answer.meta.msg.as_deref(), Some("NODE_STATUS_GET_RESPONSE"));
+            assert!(matches!(
+                &answer.routing.dst,
+                Destination::Unicast(dst) if dst == "uuid-of-sy-timer"
+            ));
+        }
+        assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 0);
+        runtime.let_turns_go(1);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+
+        let mut plain = Harness::start(RuntimeConfig::default());
+        plain
+            .send(task_fire("no-person", TEST_TIMER, conversation))
+            .await;
+        let answer = plain.answer().await;
+        assert_eq!(answer.routing.trace_id, "no-person");
+        assert_eq!(answer.meta.msg.as_deref(), Some("NODE_STATUS_GET_RESPONSE"));
+    }
+
+    /// §3.4, §9: a task set in no conversation runs its turn and its answer is sent to no one; one
+    /// whose conversation has no reply_target (a copy's) runs too, and its answer is dropped, a
+    /// promise not kept; so is a turn that ends in an error. No trace has an entry of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_tasks_answer_with_nowhere_to_go_is_not_sent() {
+        let mut runtime = confirmed_ed(RuntimeConfig::default());
+        for (id, conversation) in [
+            ("own", Value::Null),
+            ("copy", task_conversation(None)),
+            ("error", task_conversation(Some(mail_reply_target()))),
+        ] {
+            runtime.send(task_fire(id, TEST_TIMER, conversation)).await;
+        }
+        let mut started = runtime.started(3).await;
+        started.sort_unstable();
+        assert_eq!(started, ["copy", "error", "own"]);
+        runtime.let_turns_go(3);
+        runtime.no_answer().await;
+        assert_eq!(
+            runtime.metrics.processed_messages.load(Ordering::Relaxed),
+            3
+        );
+        assert_eq!(runtime.metrics.responses_sent.load(Ordering::Relaxed), 0);
+        assert!(runtime.notes.lock().unwrap().is_empty(), "no trace entry");
+    }
+
+    #[test]
+    fn a_tasks_fire_is_taken_only_on_a_node_that_speaks_as_a_person() {
+        let fire = task_fire("fire", TEST_TIMER, task_conversation(None));
+        let conscious = RuntimeConfig {
+            speaks_as: Some(ED.to_string()),
+            ..RuntimeConfig::default()
+        };
+        assert!(task_fire_taken(&fire, &conscious, TEST_NODE_NAME).is_some());
+        assert!(task_fire_taken(&fire, &conscious, "AI.other@worker1").is_none());
+        for speaks_as in [None, Some("  ".to_string())] {
+            let config = RuntimeConfig {
+                speaks_as,
+                ..RuntimeConfig::default()
+            };
+            assert!(task_fire_taken(&fire, &config, TEST_NODE_NAME).is_none());
+        }
+        let not_taken = not_taken_node_busy(&fire, "busy");
+        assert_eq!(not_taken.routing.src, "");
+        assert_eq!(not_taken.meta.thread_id, None);
+        assert_eq!(not_taken.payload["detail"], json!("busy"));
     }
 }

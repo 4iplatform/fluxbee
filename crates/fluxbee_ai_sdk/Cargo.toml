@@ -18,6 +18,10 @@ thiserror = "1.0"
 tokio = { version = "1.37", features = ["rt", "macros", "time", "sync"] }
 tracing = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The IANA zone database, compiled into the binary: a Digital Executive's zone, which its
+# EVENTS.md, its turn's time and its tasks are written in (docs/digital-executive-v1-tasks.md §2.3).
+# The version the workspace already locks through arrow.
+chrono-tz = "0.10"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 

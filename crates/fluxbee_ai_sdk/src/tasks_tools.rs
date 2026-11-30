@@ -1,0 +1,1911 @@
+//! The ED's four functions over its tasks (docs/digital-executive-v1-tasks.md §3.3): `task_add`,
+//! `task_list`, `task_close` and `task_move`, over the conscious's own timers on its hive's
+//! SY.timer (`TaskTimers`).
+//!
+//! - **Offered like the own-file tools:** to a node whose config names the person it speaks as
+//!   (`speaks_as`), a Digital Executive's conscious; the node makes them per turn with the ED its
+//!   runtime confirms then, the ED's zone and the turn's origin (`TaskOrigin`, never the model's).
+//!   While identity does not confirm the ED they answer `not_confirmed`.
+//! - **They reach only the timers marked as tasks** (`crate::tasks::is_task_mark`), by their
+//!   `task:` `client_ref`, through the SDK's `TimerClient` over the node's dispatcher.
+//! - **The bounds** (§4): `due` from a minute to 366 days ahead, `what` 1,000 characters, `for` and
+//!   `outcome` 200, 10,000 pending tasks (SY.timer's), `task_list` the 50 soonest.
+//! - **A refusal names what to do;** `timer_unavailable`, SY.timer not answering, says whether to
+//!   try again (`retryable`).
+//! - **Their cards** say when to set a task, that `what` holds what the ED will need then, and that
+//!   a due task runs as a turn in the conversation it was set in.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use fluxbee_sdk::{
+    timer_node_name, MissedPolicy, RouterDispatcher, TimerClient, TimerClientConfig,
+    TimerClientError, TimerListFilter, TimerSchedulePayload, TimerStatus, TimerStatusFilter,
+    TIMER_LIST_MAX_LIMIT,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::ed_time::EdZone;
+use crate::function_calling::{
+    AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
+};
+use crate::tasks::{
+    one_line, task_mark, Task, TaskId, TaskOrigin, TaskPayload, TASK_DUE_MAX, TASK_DUE_MIN,
+    TASK_FOR_MAX_CHARS, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX,
+    TASK_WHAT_MAX_CHARS,
+};
+use crate::{AiSdkError, Result};
+
+/// The tools' names.
+pub const TASK_ADD_TOOL: &str = "task_add";
+pub const TASK_LIST_TOOL: &str = "task_list";
+pub const TASK_CLOSE_TOOL: &str = "task_close";
+pub const TASK_MOVE_TOOL: &str = "task_move";
+
+/// What the tools name their refusals with (their cards' `errors`).
+const NOT_CONFIRMED: &str = "not_confirmed";
+const INVALID_DUE: &str = "invalid_due";
+const TOO_SOON: &str = "too_soon";
+const TOO_FAR: &str = "too_far";
+const TOO_LONG: &str = "too_long";
+const LIMIT: &str = "limit";
+const NOT_FOUND: &str = "not_found";
+const TIMER_UNAVAILABLE: &str = "timer_unavailable";
+
+/// How many ids `task_add` draws before it gives up: each clash with a pending timer of the
+/// conscious is drawn again, and one in 33 million clashes.
+const TASK_ID_DRAWS: usize = 8;
+
+/// How many lists of up to `TIMER_LIST_MAX_LIMIT` timers `task_list` reads at most: the conscious
+/// holds at most `TASK_PENDING_MAX` pending ones.
+const TASK_LIST_READS_MAX: usize = TASK_PENDING_MAX / TIMER_LIST_MAX_LIMIT as usize + 1;
+
+/// When a message gets the tools: as the own-file tools.
+const TASKS_PRESENT_WHEN: &str = "the agent's config names the person it speaks as \
+    (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity \
+    confirms that person";
+
+const ADD_SUMMARY: &str =
+    "Set yourself a task: something to do at a date and time, kept in a fixed template.";
+
+const ADD_WHEN: &str = "When you promise something or wait for something by a date: set it then, \
+    so it comes back to you when due, even if no one writes. Write in `what` all you will need \
+    then (the facts, names and numbers): the conversation's memory does not come back with it.";
+
+const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it was set in, and \
+    your answer goes to that person; one set where there is no one to answer runs and sends \
+    nothing.";
+
+const ADD_WRITTEN_LIMIT: &str = "The id, when it was set and its conversation are written for you.";
+
+const ADD_RETURNS: &str = "`{status: \"ok\", id, task}`: the task in its template.";
+
+const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
+
+const LIST_WHEN: &str = "When you doubt what you have to do and when, before you set a task that \
+    may be set already, or to find the id of one to move or close.";
+
+const LIST_PENDING_LIMIT: &str =
+    "Only tasks still pending: one that was due or was closed is gone.";
+
+const LIST_RETURNS: &str =
+    "`{status: \"ok\", count, tasks}`: how many are pending, and the tasks as text.";
+
+const CLOSE_SUMMARY: &str =
+    "Close a pending task of yours: done, or no longer needed, with what came of it.";
+
+const CLOSE_WHEN: &str = "When a task is done before it is due, or dropped. Close its line in \
+    EVENTS.md too, if it has one: nothing does that on its own.";
+
+const CLOSE_DUE_LIMIT: &str =
+    "A task that was due ran once and left the list by itself: there is nothing to close then.";
+
+const CLOSE_RETURNS: &str = "`{status: \"ok\", id, task, outcome}`: the task closed.";
+
+const MOVE_SUMMARY: &str = "Move a pending task of yours to another date and time.";
+
+const MOVE_WHEN: &str = "When what it waits for comes later, or someone asks for another day.";
+
+const MOVE_KEEPS_LIMIT: &str = "Only its time changes: what, for whom and its conversation stay.";
+
+const MOVE_RETURNS: &str = "`{status: \"ok\", id, task}`: the task at its new time.";
+
+const DUE_INPUT: &str = "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.";
+
+const WHAT_INPUT: &str = "What to do, with all you will need then.";
+
+const FOR_INPUT: &str = "Whom it concerns, as you know them: a name, an address. Leave it out for \
+    a task of your own.";
+
+const TASK_INPUT: &str = "Its id, as its template writes it: `t7k2q`.";
+
+const OUTCOME_INPUT: &str = "What came of it: `done: sent`, `dropped: Pedro got it elsewhere`.";
+
+const NOT_CONFIRMED_MEANING: &str =
+    "You speak as no executive that identity confirms now, so your \
+    tasks cannot be reached: answer without them.";
+
+const INVALID_DUE_MEANING: &str = "`due` is no date and time on your clock: not `YYYY-MM-DD \
+    HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.";
+
+const TOO_SOON_MEANING: &str =
+    "`due` is less than a minute ahead: do it now instead, or set a later time.";
+
+const LIMIT_MEANING: &str = "You hold as many pending tasks as SY.timer keeps for you, or your \
+    hive's timers are full: close those done or no longer needed first.";
+
+const NOT_FOUND_MEANING: &str = "No pending task has that id: it was due already, was closed, or \
+    never was. task_list shows yours.";
+
+const TIMER_UNAVAILABLE_MEANING: &str = "SY.timer did not answer, or failed: nothing was changed. \
+    `retryable` says whether trying again may help.";
+
+/// How many days `TASK_DUE_MAX` is, as the cards say it.
+fn due_max_days() -> u64 {
+    TASK_DUE_MAX.as_secs() / (24 * 60 * 60)
+}
+
+/// The bounds of `due`, as the cards say them.
+fn due_limit() -> String {
+    format!(
+        "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from {} \
+         minute to {} days ahead.",
+        TASK_DUE_MIN.as_secs() / 60,
+        due_max_days()
+    )
+}
+
+fn too_far_meaning() -> String {
+    format!("`due` is more than {} days ahead.", due_max_days())
+}
+
+fn too_long_meaning() -> String {
+    format!(
+        "`what` is over {TASK_WHAT_MAX_CHARS} characters, or `for` or `outcome` over \
+         {TASK_FOR_MAX_CHARS}: the message names which. Shorten it."
+    )
+}
+
+/// How SY.timer failed a call, as the functions read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TimerFailure {
+    /// No pending timer of the conscious has that `client_ref`: it fired, was canceled, or never
+    /// was.
+    NotFound,
+    /// `TIMER_BELOW_MINIMUM`: less than a minute ahead when SY.timer took it.
+    BelowMinimum,
+    /// `TIMER_ABOVE_MAXIMUM`.
+    AboveMaximum,
+    /// `TIMER_LIMIT_EXCEEDED`: the conscious's pending timers, or the hive's, are full.
+    Limit,
+    /// It did not answer, or failed: whether asking again may help, and what happened.
+    Unavailable { retryable: bool, detail: String },
+}
+
+/// What a `TimerClient` error says to the functions.
+fn timer_failure(err: &TimerClientError) -> TimerFailure {
+    let unavailable = |retryable: bool| TimerFailure::Unavailable {
+        retryable,
+        detail: err.to_string(),
+    };
+    match err {
+        TimerClientError::ServiceError { code, .. } => match code.as_str() {
+            "TIMER_NOT_FOUND" | "TIMER_ALREADY_FIRED" => TimerFailure::NotFound,
+            "TIMER_BELOW_MINIMUM" => TimerFailure::BelowMinimum,
+            "TIMER_ABOVE_MAXIMUM" => TimerFailure::AboveMaximum,
+            "TIMER_LIMIT_EXCEEDED" => TimerFailure::Limit,
+            "TIMER_UNREACHABLE"
+            | "TIMER_TTL_EXCEEDED"
+            | "TIMER_RPC_ERROR"
+            | "TIMER_STORAGE_ERROR"
+            | "TIMER_INTERNAL" => unavailable(true),
+            _ => unavailable(false),
+        },
+        TimerClientError::Timeout { .. }
+        | TimerClientError::Unreachable { .. }
+        | TimerClientError::TtlExceeded { .. }
+        | TimerClientError::Node(_) => unavailable(true),
+        _ => unavailable(false),
+    }
+}
+
+/// The ED's tasks as SY.timer keeps them (§3.1): the conscious's own one-shots marked as tasks, on
+/// the SY.timer of its hive, reached with the SDK's `TimerClient` over the node's dispatcher, as
+/// `get_current_time` reaches it. The node keeps one, and makes the tools with it per turn.
+pub struct TaskTimers {
+    router: Arc<RouterDispatcher>,
+    node_name: String,
+    /// `SY.timer@<the node's hive>`.
+    timer: String,
+}
+
+impl TaskTimers {
+    /// The tasks of the node named `node_name` (`AI.ed4qm7k2xa@worker1`), its own timers on
+    /// SY.timer of its hive, asked over `router`. None for a name without a hive.
+    pub fn new(router: Arc<RouterDispatcher>, node_name: impl Into<String>) -> Option<Self> {
+        let node_name = node_name.into();
+        let hive = node_name
+            .rsplit_once('@')
+            .map(|(_, hive)| hive.trim())
+            .filter(|hive| !hive.is_empty())?;
+        let timer = timer_node_name(hive).ok()?;
+        Some(Self {
+            router,
+            node_name,
+            timer,
+        })
+    }
+
+    /// The node whose tasks they are.
+    pub fn node_name(&self) -> &str {
+        &self.node_name
+    }
+
+    fn client(&self) -> std::result::Result<TimerClient<'static>, TimerFailure> {
+        TimerClient::new_with_dispatcher(
+            self.router.clone(),
+            TimerClientConfig {
+                timer_target: Some(self.timer.clone()),
+                ..TimerClientConfig::default()
+            },
+        )
+        .map_err(|err| timer_failure(&err))
+    }
+
+    /// Whether a pending timer of the conscious, a task or not, holds the `client_ref` of `id`: a
+    /// drawn id is taken then.
+    async fn taken(
+        client: &mut TimerClient<'static>,
+        id: &TaskId,
+    ) -> std::result::Result<bool, TimerFailure> {
+        match client.get_by_client_ref(id.client_ref()).await {
+            Ok(_) => Ok(true),
+            Err(err) => match timer_failure(&err) {
+                TimerFailure::NotFound => Ok(false),
+                failure => Err(failure),
+            },
+        }
+    }
+
+    /// The pending task `id` names: its timer, while it is pending and marked as a task.
+    async fn pending(
+        client: &mut TimerClient<'static>,
+        id: &TaskId,
+    ) -> std::result::Result<Option<Task>, TimerFailure> {
+        match client.get_by_client_ref(id.client_ref()).await {
+            Ok(timer) if timer.status == TimerStatus::Pending => Ok(Task::of_timer(&timer)),
+            Ok(_) => Ok(None),
+            Err(err) => match timer_failure(&err) {
+                TimerFailure::NotFound => Ok(None),
+                failure => Err(failure),
+            },
+        }
+    }
+
+    /// Schedules a task due at `due_utc_ms` (§3.1): a one-shot of the conscious, with a new id as
+    /// its `client_ref` (one a pending timer holds is drawn again), the mark as its `metadata`,
+    /// `payload`, and the missed policy `fire`, so a task due while SY.timer was down fires when it
+    /// starts again.
+    async fn add(
+        &self,
+        due_utc_ms: i64,
+        payload: TaskPayload,
+    ) -> std::result::Result<Task, TimerFailure> {
+        let mut client = self.client()?;
+        let mut drawn = None;
+        for _ in 0..TASK_ID_DRAWS {
+            let id = TaskId::draw();
+            if !Self::taken(&mut client, &id).await? {
+                drawn = Some(id);
+                break;
+            }
+        }
+        let Some(id) = drawn else {
+            return Err(TimerFailure::Unavailable {
+                retryable: true,
+                detail: format!("every one of {TASK_ID_DRAWS} ids drawn was taken"),
+            });
+        };
+        let user_payload =
+            serde_json::to_value(&payload).map_err(|err| TimerFailure::Unavailable {
+                retryable: false,
+                detail: format!("the task could not be written: {err}"),
+            })?;
+        client
+            .schedule(TimerSchedulePayload {
+                fire_at_utc_ms: Some(due_utc_ms),
+                client_ref: Some(id.client_ref()),
+                payload: user_payload,
+                missed_policy: Some(MissedPolicy::Fire),
+                metadata: task_mark(),
+                ..TimerSchedulePayload::default()
+            })
+            .await
+            .map_err(|err| timer_failure(&err))?;
+        Ok(Task {
+            id,
+            due_utc_ms,
+            payload,
+        })
+    }
+
+    /// The pending tasks, the soonest first: at most `TASK_LIST_SHOWN` of them, and how many there
+    /// are. It reads every pending timer of the conscious, a list of up to `TIMER_LIST_MAX_LIMIT`
+    /// at a time, in SY.timer's order (by fire time), and counts those marked as tasks.
+    async fn list(&self) -> std::result::Result<(Vec<Task>, usize), TimerFailure> {
+        let mut client = self.client()?;
+        let (mut shown, mut count, mut cursor) = (Vec::new(), 0, None);
+        for _ in 0..TASK_LIST_READS_MAX {
+            let listed = client
+                .list_mine(TimerListFilter {
+                    status_filter: Some(TimerStatusFilter::Pending),
+                    limit: Some(TIMER_LIST_MAX_LIMIT),
+                    cursor: cursor.take(),
+                    ..TimerListFilter::default()
+                })
+                .await
+                .map_err(|err| timer_failure(&err))?;
+            for task in listed.timers.iter().filter_map(Task::of_timer) {
+                count += 1;
+                if shown.len() < TASK_LIST_SHOWN {
+                    shown.push(task);
+                }
+            }
+            match listed.next_cursor {
+                Some(next) if !listed.timers.is_empty() => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok((shown, count))
+    }
+
+    /// Cancels the pending task `id` names, and gives it; None when no pending task has that id.
+    async fn close(&self, id: &TaskId) -> std::result::Result<Option<Task>, TimerFailure> {
+        let mut client = self.client()?;
+        let Some(task) = Self::pending(&mut client, id).await? else {
+            return Ok(None);
+        };
+        match client.cancel_by_client_ref(id.client_ref()).await {
+            Ok(response) if response.found == Some(false) => Ok(None),
+            Ok(_) => Ok(Some(task)),
+            Err(err) => match timer_failure(&err) {
+                TimerFailure::NotFound => Ok(None),
+                failure => Err(failure),
+            },
+        }
+    }
+
+    /// Moves the pending task `id` names to `due_utc_ms`: its timer alone, so its payload stays.
+    /// None when no pending task has that id.
+    async fn move_to(
+        &self,
+        id: &TaskId,
+        due_utc_ms: i64,
+    ) -> std::result::Result<Option<Task>, TimerFailure> {
+        let mut client = self.client()?;
+        let Some(mut task) = Self::pending(&mut client, id).await? else {
+            return Ok(None);
+        };
+        match client
+            .reschedule_by_client_ref(id.client_ref(), due_utc_ms)
+            .await
+        {
+            Ok(_) => {
+                task.due_utc_ms = due_utc_ms;
+                Ok(Some(task))
+            }
+            Err(err) => match timer_failure(&err) {
+                TimerFailure::NotFound => Ok(None),
+                failure => Err(failure),
+            },
+        }
+    }
+}
+
+/// A refusal of one of the tools, in the shape every tool's has.
+fn tool_error(tool: &str, code: &str, message: &str, retryable: bool) -> Value {
+    json!({
+        "status": "error",
+        "error_code": code,
+        "message": format!("{tool}: {message}"),
+        "retryable": retryable
+    })
+}
+
+/// `not_found`, naming the id as the model wrote it.
+fn not_found(tool: &str, task: &str) -> Value {
+    let mut error = tool_error(
+        tool,
+        NOT_FOUND,
+        &format!(
+            "no pending task is {:?}: it was due already, was closed, or never was. task_list \
+             shows your pending tasks; to do later a task that was due, set it again with \
+             task_add.",
+            task.trim()
+        ),
+        false,
+    );
+    error["task"] = json!(task.trim());
+    error
+}
+
+/// `too_long` when `text`, the field `field`, is past `bound` characters.
+fn within(tool: &str, field: &str, text: &str, bound: usize) -> std::result::Result<(), Value> {
+    let chars = text.chars().count();
+    if chars <= bound {
+        return Ok(());
+    }
+    let mut error = tool_error(
+        tool,
+        TOO_LONG,
+        &format!(
+            "`{field}` has {chars} characters, past its bound of {bound}: nothing was changed. \
+             Shorten it, keeping what you will need."
+        ),
+        false,
+    );
+    error["field"] = json!(field);
+    error["chars"] = json!(chars);
+    error["bound"] = json!(bound);
+    Err(error)
+}
+
+/// `due`, written on the ED's clock in `zone`, as the time a task is due at, from a minute to 366
+/// days after `now`; or the refusal.
+fn due_at(
+    tool: &str,
+    zone: EdZone,
+    due: &str,
+    now: DateTime<Utc>,
+) -> std::result::Result<i64, Value> {
+    let at = zone.instant_of(due).map_err(|err| {
+        tool_error(
+            tool,
+            INVALID_DUE,
+            &format!(
+                "{:?} is no date and time on your clock ({}): {err}. Write `YYYY-MM-DD HH:MM`; \
+                 it is now {}.",
+                due.trim(),
+                zone.name(),
+                zone.date_time(now)
+            ),
+            false,
+        )
+    })?;
+    let ahead_ms = at.timestamp_millis().saturating_sub(now.timestamp_millis());
+    if ahead_ms < TASK_DUE_MIN.as_millis() as i64 {
+        return Err(tool_error(
+            tool,
+            TOO_SOON,
+            &format!(
+                "{} is less than a minute after now, {}: do it now instead, or set a later time.",
+                zone.stamp(at),
+                zone.date_time(now)
+            ),
+            false,
+        ));
+    }
+    if ahead_ms > TASK_DUE_MAX.as_millis() as i64 {
+        return Err(tool_error(
+            tool,
+            TOO_FAR,
+            &format!(
+                "{} is more than {} days ahead: a task is due within {} days.",
+                zone.stamp(at),
+                due_max_days(),
+                due_max_days()
+            ),
+            false,
+        ));
+    }
+    Ok(at.timestamp_millis())
+}
+
+/// A failure of SY.timer, as `tool` answers it: `not_found` for `task`, `too_soon`, `too_far`,
+/// `limit` or `timer_unavailable`.
+fn failure_error(tool: &str, failure: &TimerFailure, task: Option<&str>) -> Value {
+    match failure {
+        TimerFailure::NotFound => not_found(tool, task.unwrap_or_default()),
+        TimerFailure::BelowMinimum => tool_error(
+            tool,
+            TOO_SOON,
+            "SY.timer took the time as less than a minute ahead: do it now instead, or set a later \
+             time.",
+            false,
+        ),
+        TimerFailure::AboveMaximum => tool_error(
+            tool,
+            TOO_FAR,
+            &format!(
+                "SY.timer took the time as more than {} days ahead.",
+                due_max_days()
+            ),
+            false,
+        ),
+        TimerFailure::Limit => tool_error(
+            tool,
+            LIMIT,
+            &format!(
+                "SY.timer keeps no more of your timers: you hold {TASK_PENDING_MAX} pending, or \
+                 your hive's timers are full. Close the tasks done or no longer needed first."
+            ),
+            false,
+        ),
+        TimerFailure::Unavailable { retryable, detail } => tool_error(
+            tool,
+            TIMER_UNAVAILABLE,
+            &format!("SY.timer did not answer, or failed, and nothing was changed: {detail}"),
+            *retryable,
+        ),
+    }
+}
+
+/// The tasks of one turn: the node's `TaskTimers`, the ED it speaks as when the turn starts (None
+/// while identity does not confirm it), the ED's zone, and where a task set now comes from.
+#[derive(Clone)]
+struct TaskAccess {
+    timers: Arc<TaskTimers>,
+    ed: Option<String>,
+    zone: EdZone,
+    origin: TaskOrigin,
+}
+
+impl TaskAccess {
+    /// Whether the tools reach the tasks, or the tool's `not_confirmed`.
+    fn confirmed(&self, tool: &str) -> std::result::Result<(), Value> {
+        match &self.ed {
+            Some(_) => Ok(()),
+            None => Err(tool_error(
+                tool,
+                NOT_CONFIRMED,
+                "you speak as no executive that identity confirms now, so your tasks cannot be \
+                 reached",
+                false,
+            )),
+        }
+    }
+
+    fn node_name(&self) -> &str {
+        self.timers.node_name()
+    }
+}
+
+/// `task_add`: sets a task.
+#[derive(Clone)]
+pub struct TaskAddTool {
+    access: TaskAccess,
+}
+
+/// `task_list`: the pending tasks.
+#[derive(Clone)]
+pub struct TaskListTool {
+    access: TaskAccess,
+}
+
+/// `task_close`: closes a pending task.
+#[derive(Clone)]
+pub struct TaskCloseTool {
+    access: TaskAccess,
+}
+
+/// `task_move`: moves a pending task.
+#[derive(Clone)]
+pub struct TaskMoveTool {
+    access: TaskAccess,
+}
+
+/// The four tools over the node's tasks, for one turn: `ed` is the ED the agent speaks as when the
+/// turn starts, None while identity does not confirm it; `zone` the ED's (the store's,
+/// `OwnFiles::zone`); `origin` the turn's (`TaskOrigin::of_turn`, or on a task's own turn
+/// `TaskOrigin::of_task`).
+#[derive(Clone)]
+pub struct TaskToolsProvider {
+    access: TaskAccess,
+}
+
+impl TaskToolsProvider {
+    pub fn new(
+        timers: Arc<TaskTimers>,
+        ed: Option<String>,
+        zone: EdZone,
+        origin: TaskOrigin,
+    ) -> Self {
+        Self {
+            access: TaskAccess {
+                timers,
+                ed: ed
+                    .map(|ed| ed.trim().to_string())
+                    .filter(|ed| !ed.is_empty()),
+                zone,
+                origin,
+            },
+        }
+    }
+}
+
+impl FunctionToolProvider for TaskToolsProvider {
+    fn register_tools(&self, registry: &mut FunctionToolRegistry) -> Result<()> {
+        let access = || self.access.clone();
+        registry.register(Arc::new(TaskAddTool { access: access() }))?;
+        registry.register(Arc::new(TaskListTool { access: access() }))?;
+        registry.register(Arc::new(TaskCloseTool { access: access() }))?;
+        registry.register(Arc::new(TaskMoveTool { access: access() }))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskAddArgs {
+    due: String,
+    what: String,
+    #[serde(rename = "for", default)]
+    for_whom: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskListArgs {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskCloseArgs {
+    task: String,
+    outcome: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskMoveArgs {
+    task: String,
+    due: String,
+}
+
+/// The arguments of `tool`, or the error result a call whose arguments do not fit its input is.
+fn arguments<T: serde::de::DeserializeOwned>(
+    tool: &str,
+    expected: &str,
+    value: Value,
+) -> Result<T> {
+    let value = if value.is_null() { json!({}) } else { value };
+    serde_json::from_value(value).map_err(|err| {
+        AiSdkError::Protocol(format!(
+            "{tool}: invalid arguments (expected {expected}): {err}"
+        ))
+    })
+}
+
+fn not_confirmed_error() -> ToolErrorCode {
+    ToolErrorCode::new(NOT_CONFIRMED, NOT_CONFIRMED_MEANING)
+}
+
+fn timer_unavailable_error() -> ToolErrorCode {
+    ToolErrorCode::new(TIMER_UNAVAILABLE, TIMER_UNAVAILABLE_MEANING)
+}
+
+fn due_input() -> Value {
+    json!({"type": "string", "description": DUE_INPUT})
+}
+
+fn task_input() -> Value {
+    json!({"type": "string", "minLength": 1, "description": TASK_INPUT})
+}
+
+/// The output of a function that answers one task.
+fn one_task_output(returns: &str, with_outcome: bool) -> Value {
+    let mut properties = json!({
+        "status": { "const": "ok" },
+        "id": { "type": "string" },
+        "task": { "type": "string", "description": "The task in its template." }
+    });
+    let mut required = vec!["status", "id", "task"];
+    if with_outcome {
+        properties["outcome"] = json!({ "type": "string" });
+        required.push("outcome");
+    }
+    json!({
+        "description": returns,
+        "type": "object",
+        "properties": properties,
+        "required": required
+    })
+}
+
+#[async_trait]
+impl AgentTool for TaskAddTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: TASK_ADD_TOOL.to_string(),
+            summary: ADD_SUMMARY.to_string(),
+            when_to_use: ADD_WHEN.to_string(),
+            limits: vec![
+                format!(
+                    "{} `what` up to {TASK_WHAT_MAX_CHARS} characters, `for` up to \
+                     {TASK_FOR_MAX_CHARS}.",
+                    due_limit()
+                ),
+                ADD_RUNS_LIMIT.to_string(),
+                ADD_WRITTEN_LIMIT.to_string(),
+            ],
+            present_when: TASKS_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "due": due_input(),
+                    "what": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": TASK_WHAT_MAX_CHARS,
+                        "description": WHAT_INPUT
+                    },
+                    "for": {
+                        "type": "string",
+                        "maxLength": TASK_FOR_MAX_CHARS,
+                        "description": FOR_INPUT
+                    }
+                },
+                "required": ["due", "what"],
+                "additionalProperties": false
+            }),
+            output: one_task_output(ADD_RETURNS, false),
+            errors: vec![
+                not_confirmed_error(),
+                ToolErrorCode::new(INVALID_DUE, INVALID_DUE_MEANING),
+                ToolErrorCode::new(TOO_SOON, TOO_SOON_MEANING),
+                ToolErrorCode::new(TOO_FAR, too_far_meaning()),
+                ToolErrorCode::new(TOO_LONG, too_long_meaning()),
+                ToolErrorCode::new(LIMIT, LIMIT_MEANING),
+                timer_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let args: TaskAddArgs = arguments(TASK_ADD_TOOL, "{due, what, for?}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(TASK_ADD_TOOL) {
+            return Ok(error);
+        }
+        let what = one_line(&args.what);
+        if what.is_empty() {
+            return Err(AiSdkError::Protocol(format!(
+                "{TASK_ADD_TOOL}: `what` is empty: say what to do"
+            )));
+        }
+        let for_whom = args
+            .for_whom
+            .as_deref()
+            .map(one_line)
+            .filter(|for_whom| !for_whom.is_empty());
+        let checked = within(TASK_ADD_TOOL, "what", &what, TASK_WHAT_MAX_CHARS).and_then(|()| {
+            within(
+                TASK_ADD_TOOL,
+                "for",
+                for_whom.as_deref().unwrap_or_default(),
+                TASK_FOR_MAX_CHARS,
+            )
+        });
+        let now = Utc::now();
+        let due = match checked.and_then(|()| due_at(TASK_ADD_TOOL, access.zone, &args.due, now)) {
+            Ok(due) => due,
+            Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
+        };
+        let payload = TaskPayload {
+            what,
+            for_whom,
+            set_at_utc_ms: now.timestamp_millis(),
+            zone: access.zone.name().to_string(),
+            from: access.origin.from.clone(),
+            conversation: access.origin.conversation.clone(),
+        };
+        match access.timers.add(due, payload).await {
+            Ok(task) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = TASK_ADD_TOOL,
+                    task = %task.id,
+                    due = %access.zone.stamp(DateTime::<Utc>::from_timestamp_millis(due).unwrap_or_default()),
+                    conversation = task.payload.conversation.is_some(),
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "a task set"
+                );
+                Ok(json!({
+                    "status": "ok",
+                    "id": task.id.as_str(),
+                    "task": task.render(access.zone),
+                }))
+            }
+            Err(failure) => {
+                let error = failure_error(TASK_ADD_TOOL, &failure, None);
+                Ok(refused(access, TASK_ADD_TOOL, None, error, started))
+            }
+        }
+    }
+}
+
+/// A refusal's line in the log, and the refusal.
+fn refused(
+    access: &TaskAccess,
+    tool: &str,
+    task: Option<&str>,
+    error: Value,
+    started: Instant,
+) -> Value {
+    tracing::info!(
+        node_name = %access.node_name(),
+        op = tool,
+        task = ?task,
+        refused = %error["error_code"].as_str().unwrap_or_default(),
+        latency_ms = started.elapsed().as_millis() as u64,
+        "a task function was refused"
+    );
+    error
+}
+
+#[async_trait]
+impl AgentTool for TaskListTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: TASK_LIST_TOOL.to_string(),
+            summary: LIST_SUMMARY.to_string(),
+            when_to_use: LIST_WHEN.to_string(),
+            limits: vec![
+                format!("The {TASK_LIST_SHOWN} soonest, then a line that counts the rest."),
+                LIST_PENDING_LIMIT.to_string(),
+            ],
+            present_when: TASKS_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output: json!({
+                "description": LIST_RETURNS,
+                "type": "object",
+                "properties": {
+                    "status": { "const": "ok" },
+                    "count": { "type": "integer" },
+                    "tasks": { "type": "string" }
+                },
+                "required": ["status", "count", "tasks"]
+            }),
+            errors: vec![not_confirmed_error(), timer_unavailable_error()],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let _: TaskListArgs = arguments(TASK_LIST_TOOL, "{}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(TASK_LIST_TOOL) {
+            return Ok(error);
+        }
+        match access.timers.list().await {
+            Ok((tasks, count)) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = TASK_LIST_TOOL,
+                    count,
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "the tasks listed"
+                );
+                Ok(json!({
+                    "status": "ok",
+                    "count": count,
+                    "tasks": tasks_text(&tasks, count, access.zone),
+                }))
+            }
+            Err(failure) => {
+                let error = failure_error(TASK_LIST_TOOL, &failure, None);
+                Ok(refused(access, TASK_LIST_TOOL, None, error, started))
+            }
+        }
+    }
+}
+
+/// The tasks `task_list` shows, each in its template, a blank line between two, and a line that
+/// counts the ones of `count` not shown.
+fn tasks_text(tasks: &[Task], count: usize, zone: EdZone) -> String {
+    if tasks.is_empty() {
+        return "You have no pending tasks.".to_string();
+    }
+    let mut text = tasks
+        .iter()
+        .map(|task| task.render(zone))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let rest = count.saturating_sub(tasks.len());
+    if rest > 0 {
+        text.push_str(&format!(
+            "\n\n{rest} more pending tasks, due later, are not shown."
+        ));
+    }
+    text
+}
+
+#[async_trait]
+impl AgentTool for TaskCloseTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: TASK_CLOSE_TOOL.to_string(),
+            summary: CLOSE_SUMMARY.to_string(),
+            when_to_use: CLOSE_WHEN.to_string(),
+            limits: vec![
+                format!(
+                    "`task` is its id, such as `t7k2q`; `outcome` up to {TASK_OUTCOME_MAX_CHARS} \
+                     characters, such as \"done: sent\" or \"dropped: Pedro got it elsewhere\"."
+                ),
+                CLOSE_DUE_LIMIT.to_string(),
+            ],
+            present_when: TASKS_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "task": task_input(),
+                    "outcome": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": TASK_OUTCOME_MAX_CHARS,
+                        "description": OUTCOME_INPUT
+                    }
+                },
+                "required": ["task", "outcome"],
+                "additionalProperties": false
+            }),
+            output: one_task_output(CLOSE_RETURNS, true),
+            errors: vec![
+                not_confirmed_error(),
+                ToolErrorCode::new(NOT_FOUND, NOT_FOUND_MEANING),
+                ToolErrorCode::new(TOO_LONG, too_long_meaning()),
+                timer_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let args: TaskCloseArgs = arguments(TASK_CLOSE_TOOL, "{task, outcome}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(TASK_CLOSE_TOOL) {
+            return Ok(error);
+        }
+        let outcome = one_line(&args.outcome);
+        if outcome.is_empty() {
+            return Err(AiSdkError::Protocol(format!(
+                "{TASK_CLOSE_TOOL}: `outcome` is empty: say what came of it"
+            )));
+        }
+        let task = args.task.trim();
+        if let Err(error) = within(TASK_CLOSE_TOOL, "outcome", &outcome, TASK_OUTCOME_MAX_CHARS) {
+            return Ok(refused(access, TASK_CLOSE_TOOL, Some(task), error, started));
+        }
+        let Some(id) = TaskId::parse(task) else {
+            let error = not_found(TASK_CLOSE_TOOL, task);
+            return Ok(refused(access, TASK_CLOSE_TOOL, Some(task), error, started));
+        };
+        match access.timers.close(&id).await {
+            Ok(Some(closed)) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = TASK_CLOSE_TOOL,
+                    task = %id,
+                    outcome = %outcome,
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "a task closed: its timer canceled"
+                );
+                Ok(json!({
+                    "status": "ok",
+                    "id": id.as_str(),
+                    "task": closed.render(access.zone),
+                    "outcome": outcome,
+                }))
+            }
+            Ok(None) => {
+                let error = not_found(TASK_CLOSE_TOOL, task);
+                Ok(refused(access, TASK_CLOSE_TOOL, Some(task), error, started))
+            }
+            Err(failure) => {
+                let error = failure_error(TASK_CLOSE_TOOL, &failure, Some(task));
+                Ok(refused(access, TASK_CLOSE_TOOL, Some(task), error, started))
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl AgentTool for TaskMoveTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: TASK_MOVE_TOOL.to_string(),
+            summary: MOVE_SUMMARY.to_string(),
+            when_to_use: MOVE_WHEN.to_string(),
+            limits: vec![
+                format!("`task` is its id, such as `t7k2q`. {}", due_limit()),
+                MOVE_KEEPS_LIMIT.to_string(),
+            ],
+            present_when: TASKS_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "task": task_input(),
+                    "due": due_input()
+                },
+                "required": ["task", "due"],
+                "additionalProperties": false
+            }),
+            output: one_task_output(MOVE_RETURNS, false),
+            errors: vec![
+                not_confirmed_error(),
+                ToolErrorCode::new(NOT_FOUND, NOT_FOUND_MEANING),
+                ToolErrorCode::new(INVALID_DUE, INVALID_DUE_MEANING),
+                ToolErrorCode::new(TOO_SOON, TOO_SOON_MEANING),
+                ToolErrorCode::new(TOO_FAR, too_far_meaning()),
+                timer_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let args: TaskMoveArgs = arguments(TASK_MOVE_TOOL, "{task, due}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(TASK_MOVE_TOOL) {
+            return Ok(error);
+        }
+        let task = args.task.trim();
+        let Some(id) = TaskId::parse(task) else {
+            let error = not_found(TASK_MOVE_TOOL, task);
+            return Ok(refused(access, TASK_MOVE_TOOL, Some(task), error, started));
+        };
+        let due = match due_at(TASK_MOVE_TOOL, access.zone, &args.due, Utc::now()) {
+            Ok(due) => due,
+            Err(error) => return Ok(refused(access, TASK_MOVE_TOOL, Some(task), error, started)),
+        };
+        match access.timers.move_to(&id, due).await {
+            Ok(Some(moved)) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = TASK_MOVE_TOOL,
+                    task = %id,
+                    due = %access.zone.stamp(DateTime::<Utc>::from_timestamp_millis(due).unwrap_or_default()),
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "a task moved"
+                );
+                Ok(json!({
+                    "status": "ok",
+                    "id": id.as_str(),
+                    "task": moved.render(access.zone),
+                }))
+            }
+            Ok(None) => {
+                let error = not_found(TASK_MOVE_TOOL, task);
+                Ok(refused(access, TASK_MOVE_TOOL, Some(task), error, started))
+            }
+            Err(failure) => {
+                let error = failure_error(TASK_MOVE_TOOL, &failure, Some(task));
+                Ok(refused(access, TASK_MOVE_TOOL, Some(task), error, started))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
+    use fluxbee_sdk::{
+        OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcherTestHarness, TimerId,
+        TimerInfo, TimerKind, MSG_TIMER_RESPONSE,
+    };
+
+    use super::*;
+    use crate::capabilities::CapabilityConversation;
+    use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
+
+    const NODE: &str = "AI.ed4qm7k2xa@worker1";
+    const ED: &str = "ilk:7a1f0c3e-1111-4c2b-9d3e-0123456789ab";
+    const BUENOS_AIRES: &str = "America/Argentina/Buenos_Aires";
+
+    fn zone() -> EdZone {
+        EdZone::named(Some(BUENOS_AIRES)).expect("a zone")
+    }
+
+    fn profile() -> OperationalRouteProfile {
+        OperationalRouteProfile::builder()
+            .command_channel("incoming")
+            .post_pending_rule(RouteMatch::Any, RouteTarget::Command("incoming"))
+            .build()
+            .expect("profile")
+    }
+
+    /// What the scripted SY.timer holds and is told to do.
+    #[derive(Default)]
+    struct SyTimerState {
+        /// The timers of the conscious.
+        timers: Vec<TimerInfo>,
+        /// Every request it got, in order.
+        requests: Vec<Message>,
+        /// A verb it refuses, and the code it refuses it with.
+        refuse: Option<(String, String)>,
+        /// It answers nothing itself: the router answers UNREACHABLE.
+        unreachable: bool,
+        /// How many `TIMER_GET`s it answers with a pending timer of another kind, whatever their
+        /// `client_ref`: a drawn id that clashes.
+        clashes: usize,
+        /// How many timers a list page holds at most, as a frame cuts one.
+        page: usize,
+    }
+
+    /// SY.timer as the tests script it (docs/nodes/sy-timer.md, "Messages"): the timers of the
+    /// conscious, answered as SY.timer answers `TIMER_*` over the node's dispatcher. A pending
+    /// `client_ref` is unique, a list goes by fire time a page at a time with a cursor, a cancel of
+    /// no pending timer is `found: false`, a get or a move of none `TIMER_NOT_FOUND`.
+    #[derive(Clone)]
+    struct SyTimer(Arc<Mutex<SyTimerState>>);
+
+    impl SyTimer {
+        fn new() -> Self {
+            Self(Arc::new(Mutex::new(SyTimerState {
+                page: 1_000,
+                ..SyTimerState::default()
+            })))
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, SyTimerState> {
+            self.0.lock().unwrap()
+        }
+
+        /// The tools of a turn whose ED is `ed`, from `origin`, over a dispatcher this SY.timer
+        /// answers.
+        fn tools(&self, ed: Option<&str>, zone: EdZone, origin: TaskOrigin) -> TaskAccess {
+            let (router, mut harness) = RouterDispatcherTestHarness::new(NODE, profile());
+            let sy_timer = self.clone();
+            tokio::spawn(async move {
+                while let Some(request) = harness.next_outgoing().await {
+                    let answer = sy_timer.answer(&request);
+                    if harness.inject(answer).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let timers = Arc::new(TaskTimers::new(router, NODE).expect("timers"));
+            TaskToolsProvider::new(timers, ed.map(str::to_string), zone, origin).access
+        }
+
+        fn requests(&self, verb: &str) -> Vec<Message> {
+            self.state()
+                .requests
+                .iter()
+                .filter(|request| request.meta.msg.as_deref() == Some(verb))
+                .cloned()
+                .collect()
+        }
+
+        fn answer(&self, request: &Message) -> Message {
+            let mut state = self.state();
+            state.requests.push(request.clone());
+            let verb = request.meta.msg.clone().unwrap_or_default();
+            if state.unreachable {
+                return unreachable(request);
+            }
+            let refused = |code: &str| json!({"ok": false, "verb": verb, "error": {"code": code, "message": "scripted"}});
+            if let Some((_, code)) = state.refuse.clone().filter(|(refused, _)| *refused == verb) {
+                return timer_response(request, refused(&code));
+            }
+            let payload = &request.payload;
+            let client_ref = payload["client_ref"].as_str().map(str::to_string);
+            let pending = |state: &SyTimerState| {
+                state.timers.iter().position(|timer| {
+                    timer.status == TimerStatus::Pending && timer.client_ref == client_ref
+                })
+            };
+            let answer = match verb.as_str() {
+                "TIMER_GET" if state.clashes > 0 => {
+                    state.clashes -= 1;
+                    let mut other = timer(client_ref.as_deref().unwrap_or("x"), 0, "");
+                    other.metadata = json!({"kind": "wf"});
+                    json!({"ok": true, "verb": verb, "timer": other})
+                }
+                "TIMER_GET" => match pending(&state) {
+                    Some(at) => json!({"ok": true, "verb": verb, "timer": state.timers[at]}),
+                    None => refused("TIMER_NOT_FOUND"),
+                },
+                "TIMER_SCHEDULE" => match pending(&state) {
+                    Some(at) => json!({"ok": true, "verb": verb,
+                        "timer_uuid": state.timers[at].uuid, "already_existed": true}),
+                    None => {
+                        let mut new = timer(
+                            client_ref.as_deref().unwrap_or_default(),
+                            payload["fire_at_utc_ms"].as_i64().unwrap_or_default(),
+                            "",
+                        );
+                        new.uuid = TimerId::new(format!("timer-{}", state.timers.len() + 1));
+                        new.payload = payload["payload"].clone();
+                        new.metadata = payload["metadata"].clone();
+                        new.missed_policy =
+                            serde_json::from_value(payload["missed_policy"].clone())
+                                .unwrap_or(MissedPolicy::Drop);
+                        let answer = json!({"ok": true, "verb": verb, "timer_uuid": new.uuid,
+                            "fire_at_utc_ms": new.fire_at_utc_ms});
+                        state.timers.push(new);
+                        answer
+                    }
+                },
+                "TIMER_LIST" => {
+                    let mut listed = state
+                        .timers
+                        .iter()
+                        .filter(|timer| timer.status == TimerStatus::Pending)
+                        .filter(|timer| {
+                            payload["owner_l2_name"].as_str() == Some(&timer.owner_l2_name)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    listed.sort_by(|a, b| {
+                        (a.fire_at_utc_ms, a.uuid.as_str())
+                            .cmp(&(b.fire_at_utc_ms, b.uuid.as_str()))
+                    });
+                    let from = payload["cursor"]
+                        .as_str()
+                        .and_then(|cursor| cursor.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let limit = payload["limit"].as_u64().unwrap_or(100) as usize;
+                    let page = listed
+                        .iter()
+                        .skip(from)
+                        .take(limit.min(state.page))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let next = from + page.len();
+                    let next_cursor = (next < listed.len()).then(|| next.to_string());
+                    json!({"ok": true, "verb": verb, "count": page.len(), "timers": page,
+                        "next_cursor": next_cursor})
+                }
+                "TIMER_CANCEL" => match pending(&state) {
+                    Some(at) => {
+                        state.timers[at].status = TimerStatus::Canceled;
+                        json!({"ok": true, "verb": verb, "timer_uuid": state.timers[at].uuid,
+                            "status": "canceled"})
+                    }
+                    None => json!({"ok": true, "verb": verb, "found": false}),
+                },
+                "TIMER_RESCHEDULE" => match pending(&state) {
+                    Some(at) => {
+                        let due = payload["new_fire_at_utc_ms"].as_i64().unwrap_or_default();
+                        state.timers[at].fire_at_utc_ms = due;
+                        json!({"ok": true, "verb": verb, "timer_uuid": state.timers[at].uuid,
+                            "fire_at_utc_ms": due})
+                    }
+                    None => refused("TIMER_NOT_FOUND"),
+                },
+                _ => refused("TIMER_UNKNOWN_VERB"),
+            };
+            timer_response(request, answer)
+        }
+    }
+
+    fn timer_response(request: &Message, payload: Value) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-of-sy-timer".to_string(),
+                src_l2_name: Some("SY.timer@worker1".to_string()),
+                dst: Destination::Unicast(request.routing.src.clone()),
+                ttl: 16,
+                trace_id: request.routing.trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: "system".to_string(),
+                msg: Some(MSG_TIMER_RESPONSE.to_string()),
+                action: Some(MSG_TIMER_RESPONSE.to_string()),
+                ..Meta::default()
+            },
+            payload,
+        }
+    }
+
+    /// The router's UNREACHABLE for `request`: SY.timer is not there.
+    fn unreachable(request: &Message) -> Message {
+        Message {
+            routing: Routing {
+                src: "router".to_string(),
+                src_l2_name: None,
+                dst: Destination::Unicast(request.routing.src.clone()),
+                ttl: 1,
+                trace_id: request.routing.trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: "system".to_string(),
+                msg: Some("UNREACHABLE".to_string()),
+                ..Meta::default()
+            },
+            payload: json!({"original_dst": "SY.timer@worker1", "reason": "NODE_NOT_FOUND"}),
+        }
+    }
+
+    /// A pending one-shot of the conscious with `client_ref`, due at `due_utc_ms`, holding a
+    /// task's payload whose `what` is `what`, marked as a task.
+    fn timer(client_ref: &str, due_utc_ms: i64, what: &str) -> TimerInfo {
+        TimerInfo {
+            uuid: TimerId::new(format!("uuid-{client_ref}")),
+            owner_l2_name: NODE.to_string(),
+            target_l2_name: NODE.to_string(),
+            client_ref: Some(client_ref.to_string()),
+            kind: TimerKind::Oneshot,
+            fire_at_utc_ms: due_utc_ms,
+            missed_policy: MissedPolicy::Fire,
+            status: TimerStatus::Pending,
+            payload: json!({
+                "what": what, "for": null, "set_at_utc_ms": 1_796_052_300_000_i64,
+                "zone": BUENOS_AIRES, "from": "none", "conversation": null
+            }),
+            metadata: task_mark(),
+            ..TimerInfo::default()
+        }
+    }
+
+    fn conversation() -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: "thread:sha256:cotizacion".to_string(),
+            person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
+            io_node: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
+        }
+    }
+
+    fn mail_origin() -> TaskOrigin {
+        TaskOrigin {
+            conversation: Some(conversation()),
+            from: "email, \"Cotización\"".to_string(),
+        }
+    }
+
+    /// The ED's wall clock in `zone`, `ahead` from now, as the model writes a due time.
+    fn due_ahead(zone: EdZone, ahead: chrono::Duration) -> String {
+        zone.date_time(Utc::now() + ahead)
+    }
+
+    async fn call<T: AgentTool>(tool: &T, arguments: Value) -> Value {
+        AgentTool::call(tool, arguments).await.expect("a result")
+    }
+
+    #[test]
+    fn the_cards_are_complete_and_fit_the_model_apis() {
+        for card in [
+            TaskAddTool::card(),
+            TaskListTool::card(),
+            TaskCloseTool::card(),
+            TaskMoveTool::card(),
+        ] {
+            assert_eq!(card.validate(), Ok(()), "{}", card.name);
+            assert!(
+                card.model_definition().description.chars().count() <= TOOL_DESCRIPTION_MAX_CHARS
+            );
+            assert_eq!(card.present_when, TASKS_PRESENT_WHEN);
+            assert_eq!(card.errors[0].code, NOT_CONFIRMED);
+        }
+        let codes = |card: ToolCard| {
+            card.errors
+                .into_iter()
+                .map(|error| error.code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            codes(TaskAddTool::card()),
+            [
+                NOT_CONFIRMED,
+                INVALID_DUE,
+                TOO_SOON,
+                TOO_FAR,
+                TOO_LONG,
+                LIMIT,
+                TIMER_UNAVAILABLE
+            ]
+        );
+        assert_eq!(
+            codes(TaskListTool::card()),
+            [NOT_CONFIRMED, TIMER_UNAVAILABLE]
+        );
+        assert_eq!(
+            codes(TaskCloseTool::card()),
+            [NOT_CONFIRMED, NOT_FOUND, TOO_LONG, TIMER_UNAVAILABLE]
+        );
+        assert_eq!(
+            codes(TaskMoveTool::card()),
+            [
+                NOT_CONFIRMED,
+                NOT_FOUND,
+                INVALID_DUE,
+                TOO_SOON,
+                TOO_FAR,
+                TIMER_UNAVAILABLE
+            ]
+        );
+    }
+
+    /// §3.3: the cards say when to set a task, that `what` holds what the ED will need then, that
+    /// a due task runs in the conversation it was set in, its bounds from the code's, and that
+    /// closing a task asks to close its EVENTS.md line too.
+    #[test]
+    fn the_cards_say_when_to_set_a_task_and_where_it_runs() {
+        let add = TaskAddTool::card().model_definition().description;
+        for said in [
+            "When you promise something or wait for something by a date",
+            "Write in `what` all you will need then",
+            "it runs as a turn in the conversation it was set in",
+            "`YYYY-MM-DD HH:MM` on your clock",
+            "from 1 minute to 366 days ahead",
+            "`what` up to 1000 characters, `for` up to 200",
+        ] {
+            assert!(add.contains(said), "{said}: {add}");
+        }
+        let close = TaskCloseTool::card().model_definition().description;
+        assert!(close.contains("Close its line in EVENTS.md too"), "{close}");
+        assert!(close.contains("`outcome` up to 200 characters"), "{close}");
+        let list = TaskListTool::card().model_definition().description;
+        assert!(list.contains("The 50 soonest"), "{list}");
+    }
+
+    /// §3.3: until identity confirms the ED, nothing reaches SY.timer.
+    #[tokio::test]
+    async fn the_tools_answer_not_confirmed_until_identity_confirms_the_ed() {
+        let sy_timer = SyTimer::new();
+        let access = sy_timer.tools(Some("  "), zone(), mail_origin());
+        let due = due_ahead(zone(), chrono::Duration::days(2));
+        for answer in [
+            call(
+                &TaskAddTool {
+                    access: access.clone(),
+                },
+                json!({"due": due, "what": "send the quote"}),
+            )
+            .await,
+            call(
+                &TaskListTool {
+                    access: access.clone(),
+                },
+                json!({}),
+            )
+            .await,
+            call(
+                &TaskCloseTool {
+                    access: access.clone(),
+                },
+                json!({"task": "t7k2q", "outcome": "done"}),
+            )
+            .await,
+            call(
+                &TaskMoveTool { access },
+                json!({"task": "t7k2q", "due": due}),
+            )
+            .await,
+        ] {
+            assert_eq!(answer["status"], json!("error"));
+            assert_eq!(answer["error_code"], json!(NOT_CONFIRMED));
+            assert_eq!(answer["retryable"], json!(false));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(sy_timer.state().requests.is_empty());
+    }
+
+    /// §3.1: a task is a one-shot of the conscious, its `client_ref` `task:t<5>`, the mark as its
+    /// metadata, missed policy `fire`, due at `due` on the ED's clock, holding what the ED wrote and
+    /// the turn's conversation; the answer is the task in its template.
+    #[tokio::test]
+    async fn a_task_is_a_marked_one_shot_of_the_conscious_with_the_turns_conversation() {
+        let sy_timer = SyTimer::new();
+        let access = sy_timer.tools(Some(ED), zone(), mail_origin());
+        let due = due_ahead(zone(), chrono::Duration::days(4));
+        let before = Utc::now().timestamp_millis();
+        let answer = call(
+            &TaskAddTool { access },
+            json!({
+                "due": due,
+                "what": "send Pedro the updated quote\nfor 40 licenses, after Juan's OK",
+                "for": " Pedro (pedro@client.example) "
+            }),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let id = answer["id"].as_str().expect("an id").to_string();
+        assert!(
+            TaskId::parse(&id).is_some_and(|parsed| parsed.as_str() == id),
+            "{id}"
+        );
+
+        let scheduled = sy_timer.requests("TIMER_SCHEDULE");
+        assert_eq!(scheduled.len(), 1);
+        let request = &scheduled[0].payload;
+        assert!(matches!(
+            &scheduled[0].routing.dst,
+            Destination::Unicast(dst) if dst == "SY.timer@worker1"
+        ));
+        assert_eq!(request["client_ref"], json!(format!("task:{id}")));
+        assert_eq!(request["metadata"], json!({"kind": "task", "schema": 1}));
+        assert_eq!(request["missed_policy"], json!("fire"));
+        assert_eq!(
+            request.get("target_l2_name"),
+            None,
+            "a node schedules for itself"
+        );
+        let due_ms = zone().instant_of(&due).unwrap().timestamp_millis();
+        assert_eq!(request["fire_at_utc_ms"], json!(due_ms));
+        let payload = &request["payload"];
+        assert_eq!(
+            payload["what"],
+            json!("send Pedro the updated quote for 40 licenses, after Juan's OK")
+        );
+        assert_eq!(payload["for"], json!("Pedro (pedro@client.example)"));
+        assert_eq!(payload["zone"], json!(BUENOS_AIRES));
+        assert_eq!(payload["from"], json!("email, \"Cotización\""));
+        assert_eq!(
+            payload["conversation"],
+            serde_json::to_value(conversation()).unwrap()
+        );
+        let set_at = payload["set_at_utc_ms"].as_i64().expect("set_at");
+        assert!(set_at >= before && set_at <= Utc::now().timestamp_millis());
+
+        let task = Task::of_timer(&sy_timer.state().timers[0]).expect("a task");
+        assert_eq!(answer["task"], json!(task.render(zone())));
+        let template = answer["task"].as_str().unwrap();
+        assert!(
+            template.starts_with(&format!("Task {id} · due ")),
+            "{template}"
+        );
+        assert!(
+            template.contains(&format!("{due} (America/Argentina/Buenos_Aires) · set ")),
+            "{template}"
+        );
+        assert!(template.ends_with(
+            "\nWhat: send Pedro the updated quote for 40 licenses, after Juan's OK\n\
+             For: Pedro (pedro@client.example) · from: email, \"Cotización\""
+        ));
+    }
+
+    /// A task of the ED's own: set where there is no conversation, `for` left out.
+    #[tokio::test]
+    async fn a_task_of_the_eds_own_has_no_conversation() {
+        let sy_timer = SyTimer::new();
+        let access = sy_timer.tools(
+            Some(ED),
+            EdZone::UTC,
+            TaskOrigin {
+                conversation: None,
+                from: "none".to_string(),
+            },
+        );
+        let answer = call(
+            &TaskAddTool { access },
+            json!({"due": due_ahead(EdZone::UTC, chrono::Duration::hours(3)), "what": "check the stock"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let payload = &sy_timer.requests("TIMER_SCHEDULE")[0].payload["payload"];
+        assert_eq!(payload["for"], Value::Null);
+        assert_eq!(payload["conversation"], Value::Null);
+        assert_eq!(payload["zone"], json!("UTC"));
+        assert!(answer["task"]
+            .as_str()
+            .unwrap()
+            .ends_with("\nWhat: check the stock\nFor: none · from: none"));
+    }
+
+    /// §3.3, §4: a due time that is no date and time on the ED's clock, one the clock skips, one
+    /// less than a minute ahead or more than 366 days, and a `what` or a `for` past its bound are
+    /// refused before SY.timer is asked; an empty `what` is an argument error.
+    #[tokio::test]
+    async fn task_add_refuses_a_due_out_of_bounds_and_a_text_too_long() {
+        let sy_timer = SyTimer::new();
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let good_due = due_ahead(zone(), chrono::Duration::days(2));
+        for (arguments, code) in [
+            (json!({"due": "tomorrow at 9", "what": "x"}), INVALID_DUE),
+            (json!({"due": "2026-02-30 09:00", "what": "x"}), INVALID_DUE),
+            (json!({"due": "2026-12-04T09:00", "what": "x"}), INVALID_DUE),
+            (
+                json!({"due": due_ahead(zone(), chrono::Duration::seconds(20)), "what": "x"}),
+                TOO_SOON,
+            ),
+            (
+                json!({"due": due_ahead(zone(), -chrono::Duration::days(1)), "what": "x"}),
+                TOO_SOON,
+            ),
+            (
+                json!({"due": due_ahead(zone(), chrono::Duration::days(367)), "what": "x"}),
+                TOO_FAR,
+            ),
+            (
+                json!({"due": good_due, "what": "x".repeat(TASK_WHAT_MAX_CHARS + 1)}),
+                TOO_LONG,
+            ),
+            (
+                json!({"due": good_due, "what": "x", "for": "y".repeat(TASK_FOR_MAX_CHARS + 1)}),
+                TOO_LONG,
+            ),
+        ] {
+            let answer = call(&add, arguments.clone()).await;
+            assert_eq!(answer["error_code"], json!(code), "{arguments}: {answer}");
+            assert_eq!(answer["retryable"], json!(false));
+        }
+        let answer = call(
+            &add,
+            json!({"due": good_due, "what": "é".repeat(TASK_WHAT_MAX_CHARS)}),
+        )
+        .await;
+        assert_eq!(
+            answer["status"],
+            json!("ok"),
+            "characters, not bytes: {answer}"
+        );
+
+        // A time New York's clock skips when it moves forward (2027-03-14, 02:00 to 03:00).
+        let new_york = TaskAddTool {
+            access: sy_timer.tools(
+                Some(ED),
+                EdZone::named(Some("America/New_York")).unwrap(),
+                mail_origin(),
+            ),
+        };
+        let answer = call(&new_york, json!({"due": "2027-03-14 02:30", "what": "x"})).await;
+        assert_eq!(answer["error_code"], json!(INVALID_DUE), "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("the zone's clock skips that time"),
+            "{answer}"
+        );
+        let too_long = call(
+            &add,
+            json!({"due": good_due, "what": "x".repeat(TASK_WHAT_MAX_CHARS + 1)}),
+        )
+        .await;
+        assert_eq!(too_long["field"], json!("what"));
+        assert_eq!(too_long["chars"], json!(TASK_WHAT_MAX_CHARS + 1));
+        assert_eq!(too_long["bound"], json!(TASK_WHAT_MAX_CHARS));
+        assert_eq!(
+            sy_timer.requests("TIMER_SCHEDULE").len(),
+            1,
+            "only the valid one"
+        );
+
+        for wrong in [
+            json!({"due": good_due, "what": " \n "}),
+            json!({"due": good_due}),
+            json!({"due": good_due, "what": "x", "when": "now"}),
+        ] {
+            assert!(
+                AgentTool::call(&add, wrong.clone()).await.is_err(),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// §3.1: an id a pending timer of the conscious holds is drawn again.
+    #[tokio::test]
+    async fn task_add_draws_again_an_id_a_pending_timer_holds() {
+        let sy_timer = SyTimer::new();
+        sy_timer.state().clashes = 2;
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let answer = call(
+            &add,
+            json!({"due": due_ahead(zone(), chrono::Duration::days(1)), "what": "x"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let gets = sy_timer
+            .requests("TIMER_GET")
+            .iter()
+            .map(|get| get.payload["client_ref"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(gets.len(), 3);
+        let scheduled = sy_timer.requests("TIMER_SCHEDULE");
+        assert_eq!(scheduled.len(), 1);
+        assert_eq!(scheduled[0].payload["client_ref"], json!(gets[2]));
+        assert_eq!(answer["id"], json!(gets[2].trim_start_matches("task:")));
+    }
+
+    /// §3.3: SY.timer's limit is `limit`; a SY.timer that does not answer is `timer_unavailable`,
+    /// retryable, and one that fails for another reason too, not retryable.
+    #[tokio::test]
+    async fn task_add_says_the_limit_and_a_sy_timer_that_does_not_answer() {
+        let arguments = json!({"due": due_ahead(zone(), chrono::Duration::days(1)), "what": "x"});
+        for (refuse, unreachable, code, retryable) in [
+            (Some("TIMER_LIMIT_EXCEEDED"), false, LIMIT, false),
+            (Some("TIMER_BELOW_MINIMUM"), false, TOO_SOON, false),
+            (Some("TIMER_ABOVE_MAXIMUM"), false, TOO_FAR, false),
+            (Some("TIMER_STORAGE_ERROR"), false, TIMER_UNAVAILABLE, true),
+            (
+                Some("TIMER_INVALID_PAYLOAD"),
+                false,
+                TIMER_UNAVAILABLE,
+                false,
+            ),
+            (None, true, TIMER_UNAVAILABLE, true),
+        ] {
+            let sy_timer = SyTimer::new();
+            {
+                let mut state = sy_timer.state();
+                state.refuse = refuse.map(|code| ("TIMER_SCHEDULE".to_string(), code.to_string()));
+                state.unreachable = unreachable;
+            }
+            let add = TaskAddTool {
+                access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+            };
+            let answer = call(&add, arguments.clone()).await;
+            assert_eq!(answer["error_code"], json!(code), "{refuse:?}: {answer}");
+            assert_eq!(
+                answer["retryable"],
+                json!(retryable),
+                "{refuse:?}: {answer}"
+            );
+            assert!(sy_timer.state().timers.is_empty());
+        }
+    }
+
+    /// §3.3, §4: the pending tasks, the soonest first, at most 50 and a line that counts the rest;
+    /// a timer that is no task is neither shown nor counted, nor is a task no longer pending.
+    #[tokio::test]
+    async fn task_list_shows_the_50_soonest_and_counts_the_rest() {
+        let sy_timer = SyTimer::new();
+        let empty = call(
+            &TaskListTool {
+                access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+            },
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            empty,
+            json!({"status": "ok", "count": 0, "tasks": "You have no pending tasks."})
+        );
+
+        let base = Utc::now().timestamp_millis() + 86_400_000;
+        {
+            let mut state = sy_timer.state();
+            state.page = 7;
+            // Set in reverse: SY.timer lists them by fire time.
+            for index in (0..53_usize).rev() {
+                // `task:t` and the index in base 26, in a-z.
+                let id = (0..5)
+                    .map(|place| char::from(b'a' + (index / 26_usize.pow(place) % 26) as u8))
+                    .collect::<String>();
+                state.timers.push(timer(
+                    &format!("task:t{id}"),
+                    base + index as i64 * 60_000,
+                    &format!("task number {index}"),
+                ));
+            }
+            let mut wf = timer("wf:instance::idle", base - 1, "");
+            wf.metadata = json!({"kind": "wf"});
+            state.timers.push(wf);
+            let mut closed = timer("task:tzzzzz", base - 2, "closed");
+            closed.status = TimerStatus::Canceled;
+            state.timers.push(closed);
+        }
+        let listed = call(
+            &TaskListTool {
+                access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+            },
+            json!(null),
+        )
+        .await;
+        assert_eq!(listed["status"], json!("ok"), "{listed}");
+        assert_eq!(listed["count"], json!(53));
+        let text = listed["tasks"].as_str().unwrap();
+        let shown = text.matches("\nWhat: task number ").count();
+        assert_eq!(shown, TASK_LIST_SHOWN);
+        assert!(
+            text.contains("\nWhat: task number 0\n"),
+            "the soonest first"
+        );
+        assert!(text.contains("\nWhat: task number 49\n"));
+        assert!(!text.contains("task number 50"));
+        assert!(text.ends_with("\n\n3 more pending tasks, due later, are not shown."));
+        assert!(!text.contains("closed") && !text.contains("wf:"));
+        let first = text.find("task number 0\n").unwrap();
+        let second = text.find("task number 1\n").unwrap();
+        assert!(first < second);
+    }
+
+    /// §3.3: `task_close` cancels a pending task's timer and answers the task with its outcome;
+    /// any other id, a timer of the conscious that is no task among them, is `not_found`.
+    #[tokio::test]
+    async fn task_close_cancels_a_pending_task_and_says_its_outcome() {
+        let sy_timer = SyTimer::new();
+        let due = Utc::now().timestamp_millis() + 86_400_000;
+        {
+            let mut state = sy_timer.state();
+            state
+                .timers
+                .push(timer("task:t7k2q", due, "send Pedro the quote"));
+            let mut unmarked = timer("task:tqqqqq", due, "a timer with no mark");
+            unmarked.metadata = json!({"kind": "wf"});
+            state.timers.push(unmarked);
+        }
+        let close = TaskCloseTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let answer = call(&close, json!({"task": " T7K2Q ", "outcome": "done:\nsent"})).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer["id"], json!("t7k2q"));
+        assert_eq!(answer["outcome"], json!("done: sent"));
+        assert!(answer["task"]
+            .as_str()
+            .unwrap()
+            .contains("\nWhat: send Pedro the quote\n"));
+        assert_eq!(sy_timer.state().timers[0].status, TimerStatus::Canceled);
+        assert_eq!(sy_timer.requests("TIMER_CANCEL").len(), 1);
+
+        for task in ["t7k2q", "tqqqqq", "t2222", "not an id", ""] {
+            let answer = call(&close, json!({"task": task, "outcome": "done"})).await;
+            assert_eq!(answer["error_code"], json!(NOT_FOUND), "{task}: {answer}");
+            assert_eq!(answer["task"], json!(task));
+        }
+        assert_eq!(sy_timer.state().timers[1].status, TimerStatus::Pending);
+        let answer = call(
+            &close,
+            json!({"task": "tqqqqq", "outcome": "x".repeat(TASK_OUTCOME_MAX_CHARS + 1)}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(TOO_LONG));
+        assert_eq!(answer["field"], json!("outcome"));
+        assert!(
+            AgentTool::call(&close, json!({"task": "t7k2q", "outcome": " "}))
+                .await
+                .is_err()
+        );
+        assert_eq!(sy_timer.requests("TIMER_CANCEL").len(), 1);
+    }
+
+    /// §3.3: `task_move` moves the timer alone, on the same checks as `task_add`; a task no longer
+    /// pending is `not_found`.
+    #[tokio::test]
+    async fn task_move_moves_only_the_timer() {
+        let sy_timer = SyTimer::new();
+        sy_timer.state().timers.push(timer(
+            "task:t7k2q",
+            Utc::now().timestamp_millis() + 86_400_000,
+            "send Pedro the quote",
+        ));
+        let payload_before = sy_timer.state().timers[0].payload.clone();
+        let move_tool = TaskMoveTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let due = due_ahead(zone(), chrono::Duration::days(6));
+        let answer = call(&move_tool, json!({"task": "t7k2q", "due": due})).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let due_ms = zone().instant_of(&due).unwrap().timestamp_millis();
+        assert_eq!(sy_timer.state().timers[0].fire_at_utc_ms, due_ms);
+        assert_eq!(sy_timer.state().timers[0].payload, payload_before);
+        assert_eq!(
+            sy_timer.requests("TIMER_RESCHEDULE")[0].payload["new_fire_at_utc_ms"],
+            json!(due_ms)
+        );
+        assert!(answer["task"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{due} (America/Argentina/Buenos_Aires)")));
+
+        for (arguments, code) in [
+            (json!({"task": "t2222", "due": due}), NOT_FOUND),
+            (
+                json!({"task": "t7k2q", "due": due_ahead(zone(), chrono::Duration::seconds(10))}),
+                TOO_SOON,
+            ),
+            (json!({"task": "t7k2q", "due": "Friday"}), INVALID_DUE),
+        ] {
+            let answer = call(&move_tool, arguments.clone()).await;
+            assert_eq!(answer["error_code"], json!(code), "{arguments}: {answer}");
+        }
+        assert_eq!(sy_timer.requests("TIMER_RESCHEDULE").len(), 1);
+    }
+}

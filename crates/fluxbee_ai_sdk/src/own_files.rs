@@ -15,15 +15,19 @@
 //!   file or the new one, never half of one.
 //! - **No earlier versions are kept:** a file is its current text. Its hash (`sha256:<hex>` of its
 //!   bytes) is what a whole-file write is conditioned on (`OwnFiles::write_whole`, §5).
+//! - **EVENTS.md is dated in the ED's zone** (docs/digital-executive-v1-tasks.md §2.1), which the
+//!   node hands the store (`OwnFiles::set_zone`), with the zone written beside each date.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 
-use chrono::{DateTime, Datelike as _, Timelike as _, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
+use crate::ed_time::EdZone;
 use crate::installation::sha256_hex;
 use crate::{AiSdkError, Result};
 
@@ -414,18 +418,13 @@ fn remove_at(text: &str, at: usize, len: usize) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
-/// The date and time the tool writes on an EVENTS.md entry (§2, FINDINGS A-405): the node's clock
-/// in UTC, to the minute. The software dates what happens, so a turn's model writes no date of its
-/// own, and a company's evening is never read as the next day.
-pub fn events_stamp(now: DateTime<Utc>) -> String {
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-        now.year(),
-        now.month(),
-        now.day(),
-        now.hour(),
-        now.minute()
-    )
+/// The date and time the tool writes on an EVENTS.md entry (§2, FINDINGS A-405;
+/// docs/digital-executive-v1-tasks.md §2.1): the node's clock in the ED's zone, to the minute, with
+/// the zone beside it, `2026-11-30 12:25 (America/Argentina/Buenos_Aires)`. The software dates what
+/// happens, so a turn's model writes no date of its own, and the zone written beside it keeps the
+/// agent from taking one zone for another.
+pub fn events_stamp(zone: EdZone, now: DateTime<Utc>) -> String {
+    zone.stamp(now)
 }
 
 /// The mark that closes an entry, `[closed: what happened]` or `[closed]`, as the model writes it:
@@ -544,27 +543,92 @@ fn write_atomically(dir: &Path, path: &Path, temp_name: &str, text: &str) -> std
     written
 }
 
+/// The ED's zone as the node last handed it to the store (`OwnFiles::set_zone`).
+#[derive(Debug, Default)]
+struct HandedZone {
+    /// The personality's `timezone` as handed, trimmed, None for none; None until the node hands
+    /// one.
+    handed: Option<Option<String>>,
+    /// The zone EVENTS.md is dated in: the handed one, or UTC.
+    zone: EdZone,
+}
+
 /// An ED's two files, in its conscious node's own directory, and the node's one lock for them.
-/// The node keeps one and shares it with its tools and its `CONFIG_SET` (§4, §5).
+/// The node keeps one and shares it with its tools and its `CONFIG_SET` (§4, §5). It holds the
+/// ED's zone too, which EVENTS.md is dated in and the node reads the ED's time in
+/// (docs/digital-executive-v1-tasks.md §2).
 #[derive(Debug)]
 pub struct OwnFiles {
     dir: PathBuf,
     /// Every write takes it: a change, or a whole file from `CONFIG_SET`.
     lock: Mutex<()>,
+    zone: std::sync::Mutex<HandedZone>,
 }
 
 impl OwnFiles {
     /// The files of the node whose own directory is `dir`: the one that holds its `config.json`.
+    /// They are dated in UTC until the node hands the ED's zone (`set_zone`).
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             lock: Mutex::new(()),
+            zone: std::sync::Mutex::default(),
         }
     }
 
     /// The node's directory, where both files are.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Hands the store the ED's zone, its conscious's personality `timezone`
+    /// (docs/digital-executive-v1-tasks.md §2.1): EVENTS.md is dated in it from now on. The node
+    /// hands it as its definition loads and again as it changes; the same one again changes
+    /// nothing and logs nothing. A zone that is no IANA name, or none, dates in UTC, written
+    /// `(UTC)`, with a WARN that names the node and why; a new zone is an INFO line. Gives the zone
+    /// it dates in now.
+    pub fn set_zone(&self, node_name: &str, timezone: Option<&str>) -> EdZone {
+        let timezone = timezone
+            .map(str::trim)
+            .filter(|timezone| !timezone.is_empty())
+            .map(str::to_string);
+        let mut current = self.zone.lock().unwrap_or_else(PoisonError::into_inner);
+        if current.handed.as_ref() == Some(&timezone) {
+            return current.zone;
+        }
+        let zone = match EdZone::named(timezone.as_deref()) {
+            Ok(zone) => {
+                tracing::info!(
+                    node_name = %node_name,
+                    zone = zone.name(),
+                    "the ED's zone: EVENTS.md, the turn's time and the tasks are written in it"
+                );
+                zone
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    node_name = %node_name,
+                    timezone = ?timezone,
+                    reason = %reason,
+                    "the ED's personality names no IANA zone: its EVENTS.md, its turn's time and \
+                     its tasks are written in UTC, (UTC)"
+                );
+                EdZone::UTC
+            }
+        };
+        *current = HandedZone {
+            handed: Some(timezone),
+            zone,
+        };
+        zone
+    }
+
+    /// The ED's zone the store dates EVENTS.md in now: the one the node last handed, or UTC.
+    pub fn zone(&self) -> EdZone {
+        self.zone
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .zone
     }
 
     fn path(&self, file: OwnFile) -> PathBuf {
@@ -590,7 +654,7 @@ impl OwnFiles {
     /// Makes `change` to the file as it is now, under the node's lock, and gives the file as
     /// written; or the refusal, with nothing written. Arguments that make no change (an `add` with
     /// no text, an empty `old`) are an error. A change to EVENTS.md is dated first, by the node's
-    /// clock (`dated_events_change`, FINDINGS A-405).
+    /// clock in the ED's zone (`dated_events_change`, FINDINGS A-405, `set_zone`).
     pub async fn change(
         &self,
         file: OwnFile,
@@ -603,7 +667,7 @@ impl OwnFiles {
         let dated;
         let change = match file {
             OwnFile::Events => {
-                dated = dated_events_change(change, &events_stamp(Utc::now()));
+                dated = dated_events_change(change, &events_stamp(self.zone(), Utc::now()));
                 &dated
             }
             OwnFile::Memory => change,
@@ -1198,20 +1262,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// FINDINGS A-405: the stamp is the node's clock in UTC, to the minute, so an evening in Buenos
-    /// Aires is dated as UTC says.
+    const BUENOS_AIRES: &str = "America/Argentina/Buenos_Aires";
+
+    /// docs/digital-executive-v1-tasks.md §2.1: the stamp is the node's clock in the ED's zone, to
+    /// the minute, with the zone beside it, so an evening in Buenos Aires is dated as Buenos Aires
+    /// lives it; without a zone, UTC, written `(UTC)`.
     #[test]
-    fn the_events_stamp_is_utc_to_the_minute() {
+    fn the_events_stamp_is_the_eds_zone_to_the_minute() {
         use chrono::TimeZone as _;
         let now = Utc.with_ymd_and_hms(2026, 12, 1, 2, 59, 59).unwrap();
-        assert_eq!(events_stamp(now), "2026-12-01 02:59 UTC");
+        let zone = EdZone::named(Some(BUENOS_AIRES)).expect("a zone");
+        assert_eq!(
+            events_stamp(zone, now),
+            "2026-11-30 23:59 (America/Argentina/Buenos_Aires)"
+        );
+        assert_eq!(events_stamp(EdZone::UTC, now), "2026-12-01 02:59 (UTC)");
     }
 
     /// FINDINGS A-405: each line an `add` brings to EVENTS.md is dated by the tool, its own bullet
     /// dropped and a blank line left out, and an undated close takes the date too.
     #[test]
     fn an_events_add_dates_each_line_and_an_undated_close() {
-        let stamp = "2026-11-30 14:15 UTC";
+        let stamp = "2026-11-30 12:25 (America/Argentina/Buenos_Aires)";
         let change = add(
             "- [open] promised · Pedro, a quote by Friday\n\n* [closed: sent] waiting · Juan's OK\n  [open] waiting · Ana's number",
             Some("## Open"),
@@ -1219,37 +1291,40 @@ mod tests {
         assert_eq!(
             dated_events_change(&change, stamp),
             add(
-                "- 2026-11-30 14:15 UTC · [open] promised · Pedro, a quote by Friday\n\
-                 - 2026-11-30 14:15 UTC · [closed 2026-11-30 14:15 UTC: sent] waiting · Juan's OK\n\
-                 - 2026-11-30 14:15 UTC · [open] waiting · Ana's number",
+                "- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · Pedro, a quote by Friday\n\
+                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [closed 2026-11-30 12:25 (America/Argentina/Buenos_Aires): sent] waiting · Juan's OK\n\
+                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · Ana's number",
                 Some("## Open"),
             )
         );
     }
 
     /// FINDINGS A-405: closing an entry dates its close; `old`, a dated close and a `remove` are as
-    /// they came.
+    /// they came, a line dated in UTC before the zone (0.1.175) among them.
     #[test]
     fn an_events_close_is_dated_and_old_and_a_remove_are_not() {
-        let stamp = "2026-12-04 10:02 UTC";
+        let stamp = "2026-12-04 09:02 (America/Argentina/Buenos_Aires)";
         assert_eq!(
             dated_events_change(
-                &replace("[open] promised · Pedro", "[closed: sent] promised · Pedro"),
+                &replace(
+                    "- 2026-11-30 15:25 UTC · [open] promised · Pedro",
+                    "- 2026-11-30 15:25 UTC · [closed: sent] promised · Pedro"
+                ),
                 stamp
             ),
             replace(
-                "[open] promised · Pedro",
-                "[closed 2026-12-04 10:02 UTC: sent] promised · Pedro"
+                "- 2026-11-30 15:25 UTC · [open] promised · Pedro",
+                "- 2026-11-30 15:25 UTC · [closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires): sent] promised · Pedro"
             )
         );
         assert_eq!(
             dated_events_change(
-                &replace("[closed: a]", "[closed 2026-12-01: x] and [closed]"),
+                &replace("[closed: a]", "[closed 2026-12-01 10:00 UTC: x] and [closed]"),
                 stamp
             ),
             replace(
                 "[closed: a]",
-                "[closed 2026-12-01: x] and [closed 2026-12-04 10:02 UTC]"
+                "[closed 2026-12-01 10:00 UTC: x] and [closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires)]"
             )
         );
         assert_eq!(
@@ -1258,24 +1333,29 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-405: the store dates what EVENTS.md takes, never MEMORY.md.
+    /// The date of the store's EVENTS.md line, and the rest of it.
+    fn dated_line(text: &str) -> (&str, &str) {
+        text.strip_prefix("- ")
+            .and_then(|rest| rest.split_once(" · "))
+            .expect("a dated line")
+    }
+
+    /// FINDINGS A-405: the store dates what EVENTS.md takes, never MEMORY.md; in UTC, written
+    /// `(UTC)`, until the node hands it the ED's zone.
     #[tokio::test]
     async fn the_store_dates_events_and_never_memory() {
         let dir = temp_dir("dated");
         let files = OwnFiles::new(&dir);
+        assert_eq!(files.zone(), EdZone::UTC);
         let events = files
             .change(OwnFile::Events, &add("[open] waiting · Juan's OK", None))
             .await
             .expect("change")
             .expect("written");
-        let (stamp, entry) = events
-            .text
-            .strip_prefix("- ")
-            .and_then(|rest| rest.split_once(" · "))
-            .expect("a dated line");
-        assert_eq!(stamp.len(), "2026-11-30 14:15 UTC".len(), "{stamp}");
+        let (stamp, entry) = dated_line(&events.text);
+        assert_eq!(stamp.len(), "2026-11-30 15:25 (UTC)".len(), "{stamp}");
         assert!(
-            stamp.ends_with(" UTC") && stamp.as_bytes()[4] == b'-',
+            stamp.ends_with(" (UTC)") && stamp.as_bytes()[4] == b'-',
             "{stamp}"
         );
         assert_eq!(entry, "[open] waiting · Juan's OK\n");
@@ -1285,6 +1365,58 @@ mod tests {
             .expect("change")
             .expect("written");
         assert_eq!(memory.text, "- [closed: kept] as written\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// docs/digital-executive-v1-tasks.md §2.1: the store dates in the zone the node hands it, the
+    /// zone beside each date, and the lines written before stay as they are; a zone that is no IANA
+    /// name, or none, dates in UTC.
+    #[tokio::test]
+    async fn the_store_dates_events_in_the_zone_the_node_hands_it() {
+        let dir = temp_dir("zone");
+        let files = OwnFiles::new(&dir);
+        files
+            .change(OwnFile::Events, &add("[open] before the zone", None))
+            .await
+            .expect("change")
+            .expect("written");
+        let zone = files.set_zone("AI.ed4qm7k2xa@worker1", Some(&format!(" {BUENOS_AIRES} ")));
+        assert_eq!(zone.name(), BUENOS_AIRES);
+        assert_eq!(files.zone(), zone);
+        // The same zone again changes nothing.
+        assert_eq!(
+            files.set_zone("AI.ed4qm7k2xa@worker1", Some(BUENOS_AIRES)),
+            zone
+        );
+        let events = files
+            .change(OwnFile::Events, &add("[open] in the zone", None))
+            .await
+            .expect("change")
+            .expect("written");
+        let lines = events.text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        assert!(dated_line(lines[0]).0.ends_with(" (UTC)"), "{}", lines[0]);
+        let (stamp, entry) = dated_line(lines[1]);
+        assert!(
+            stamp.ends_with(" (America/Argentina/Buenos_Aires)"),
+            "{stamp}"
+        );
+        assert_eq!(entry, "[open] in the zone");
+
+        for no_zone in [Some("Mars/Olympus"), Some("  "), None] {
+            assert_eq!(
+                files.set_zone("AI.ed4qm7k2xa@worker1", no_zone),
+                EdZone::UTC,
+                "{no_zone:?}"
+            );
+            assert_eq!(files.zone(), EdZone::UTC);
+        }
+        assert_eq!(
+            files
+                .set_zone("AI.ed4qm7k2xa@worker1", Some("Europe/Madrid"))
+                .name(),
+            "Europe/Madrid"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

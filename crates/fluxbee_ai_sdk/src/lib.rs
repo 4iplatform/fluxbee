@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod capabilities;
 pub mod control_plane;
+pub mod ed_time;
 pub mod errors;
 pub mod function_calling;
 pub mod immediate_memory;
@@ -15,6 +16,8 @@ mod refusal_log;
 pub mod runtime;
 pub mod speaks_as;
 pub mod summary_refresh;
+pub mod tasks;
+pub mod tasks_tools;
 pub mod text_payload;
 pub mod thread_state;
 pub mod thread_state_tools;
@@ -31,6 +34,7 @@ pub use control_plane::{
     control_caller_authorized, control_request, is_infrastructure_message, is_vault_secret_changed,
     note_infrastructure_message, ControlRequest, MSG_PING, MSG_STATUS,
 };
+pub use ed_time::{EdZone, LocalTimeError};
 pub use errors::{AiSdkError, ProviderError, ProviderErrorKind, Result, PROVIDER_FAILURE_TEXT};
 pub use fluxbee_sdk::{TenantSource, UsageWork};
 pub use function_calling::{
@@ -92,6 +96,16 @@ pub use speaks_as::{
 };
 pub use summary_refresh::{
     refresh_conversation_summary, SummaryRefreshConfig, SummaryRefreshInput,
+};
+pub use tasks::{
+    build_task_answer, is_task_mark, task_due_prompt_block, task_fire_of, task_mark, Task, TaskId,
+    TaskOrigin, TaskPayload, TASK_CLIENT_REF_PREFIX, TASK_DUE_MAX, TASK_DUE_MIN,
+    TASK_FOR_MAX_CHARS, TASK_KIND, TASK_LATE_AFTER, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS,
+    TASK_PENDING_MAX, TASK_SCHEMA, TASK_WHAT_MAX_CHARS,
+};
+pub use tasks_tools::{
+    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
+    TASK_ADD_TOOL, TASK_CLOSE_TOOL, TASK_LIST_TOOL, TASK_MOVE_TOOL,
 };
 pub use text_payload::{
     build_model_input_from_payload, build_model_input_from_payload_with_options,
