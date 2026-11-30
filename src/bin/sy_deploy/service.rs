@@ -10,9 +10,15 @@
 //! an ED's grouping as a capability of one ED does (§2.4). Each connection's address is checked
 //! before anything: in identity's shared memory and in SY.deploy's own deployments.
 //!
-//! A deployment into a grouping that is there already whose node names only removed deployments
-//! of the grouping left (a capability or a connection removed and added again, FINDINGS A-373)
-//! takes back their nodes' retired ILKs, which its steps restore before the nodes are launched.
+//! A deployment into a grouping that is there already whose node names only deployments of the
+//! grouping that hold nothing left (a capability or a connection removed and added again,
+//! FINDINGS A-373; a connection that did not connect sent again, A-393) takes back their nodes'
+//! retired ILKs, which its steps restore before the nodes are launched.
+//!
+//! A credential key the blanks give a node is that node's alone (FINDINGS A-395): SY.vault's
+//! assignment names the node and replaces the one before it, so a key another deployment of the
+//! tenant holds, or two blanks of one order name, is refused before anything
+//! (`CREDENTIAL_IN_USE`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +31,7 @@ use tokio::sync::mpsc;
 use json_router::agent_assets::sha256_hex;
 
 use json_router::solution_package::{
-    agent_providers, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
+    agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
     compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
     versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind, ParsedPackage, Reading,
     FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES, WORK_ROLE_CONSCIOUS,
@@ -51,6 +57,9 @@ pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
 pub const BLANK_INVALID: &str = "BLANK_INVALID";
 pub const AI_KEY_MISSING: &str = "AI_KEY_MISSING";
 pub const CREDENTIAL_MISSING: &str = "CREDENTIAL_MISSING";
+/// A credential key the blanks give a node that another deployment of the tenant holds, or that
+/// two blanks of the order name (FINDINGS A-395): a key is one node's.
+pub const CREDENTIAL_IN_USE: &str = "CREDENTIAL_IN_USE";
 pub const NUMBER_TAKEN: &str = "NUMBER_TAKEN";
 pub const HIVE_UNAVAILABLE: &str = "HIVE_UNAVAILABLE";
 pub const BUSY: &str = "BUSY";
@@ -254,11 +263,13 @@ impl ConnectionAsk {
 }
 
 /// One package of an order, with its blanks: the order's own, or one of a birth's connections,
-/// named so in a refusal (`connections[0] (email-imap)`).
+/// named so in a refusal (`connections[0] (email-imap)`); its blanks' place in the order
+/// (`blanks`, `connections[0].blanks`), which a refusal's `blank` starts with.
 struct Part {
     parsed: ParsedPackage,
     blanks: Value,
     name: Option<String>,
+    blanks_path: String,
 }
 
 impl Part {
@@ -268,6 +279,29 @@ impl Part {
             Some(name) => format!("{name}: {message}"),
             None => message.to_string(),
         }
+    }
+
+    /// The credential keys its deployment gives its nodes that its blanks name (FINDINGS A-395):
+    /// each vault entry whose key is a `$blank`, with that blank's path (`credential_key`,
+    /// `whatsapp.credential_key`) and the key, as its record keeps it; a blank once.
+    fn credential_blanks(&self) -> Vec<(String, String)> {
+        let mut named: Vec<(String, String)> = Vec::new();
+        for entry in &self.parsed.package.vault {
+            let Some(path) = entry.key.get("$blank").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(key) = blank_value(&self.blanks, path)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            else {
+                continue;
+            };
+            if !named.iter().any(|(blank, _)| blank == path) {
+                named.push((path.to_string(), key.to_string()));
+            }
+        }
+        named
     }
 }
 
@@ -991,6 +1025,7 @@ impl Deployer {
             parsed: parsed.clone(),
             blanks,
             name: None,
+            blanks_path: "blanks".to_string(),
         }];
         let mut hive_of_grouping = None;
         let mut ed_email = None;
@@ -1030,6 +1065,9 @@ impl Deployer {
                         ));
                     }
                     let inner = lock(&self.inner);
+                    // The grouping's deployments that hold what they were given: never one
+                    // removed, nor one that failed at its connection (FINDINGS A-393), whose order
+                    // goes again under a new request key.
                     let held = |record: &&DeploymentRecord| {
                         record.grouping_key() == existing.grouping.short_id && record.holds()
                     };
@@ -1053,10 +1091,7 @@ impl Deployer {
                     if let Some(running) = inner
                         .records
                         .values()
-                        .filter(|record| {
-                            record.grouping_key() == existing.grouping.short_id
-                                && record.state != DeploymentState::Removed
-                        })
+                        .filter(held)
                         .find(|record| record.source.id == package.id)
                     {
                         return Err(error_answer(
@@ -1100,6 +1135,9 @@ impl Deployer {
                 }
             }
         }
+        // The credential keys: each one the blanks give a node, that node's alone (FINDINGS
+        // A-395).
+        self.check_credentials(&tenant_id, &parts)?;
 
         // The hive: a live worker with room under the router's 1024.
         let node_count: usize = parts
@@ -1264,7 +1302,7 @@ impl Deployer {
             self.journal(&record.deployment_id, accepted);
             for node in &record.nodes {
                 if let Some(from) = &node.revived_from {
-                    tracing::info!(deployment_id = %record.deployment_id, node_name = %node.node_name, ilk_id = %node.ilk_id, revived_from = %from, "a deployment takes back the retired ILK a removed one's node left");
+                    tracing::info!(deployment_id = %record.deployment_id, node_name = %node.node_name, ilk_id = %node.ilk_id, revived_from = %from, "a deployment takes back the retired ILK a node of one that holds nothing left");
                 }
             }
         }
@@ -1363,6 +1401,7 @@ impl Deployer {
                 parsed,
                 blanks: ask.blanks,
                 name: Some(name),
+                blanks_path: format!("connections[{index}].blanks"),
             });
         }
         let emails = parts
@@ -1738,6 +1777,54 @@ impl Deployer {
         Ok(hive)
     }
 
+    /// The credential keys the order's blanks give its nodes (FINDINGS A-395), before anything: a
+    /// key is one node's, since SY.vault's assignment names the node and replaces the one before
+    /// it. So none is held by another deployment of the tenant that holds what its blanks gave it
+    /// (not removed, and not failed at its connection: a connection removed and added again, and
+    /// one that did not connect sent again, take their key back), and no two blanks of the order
+    /// name one. The refusal (`CREDENTIAL_IN_USE`) names the blank, by its place in the order
+    /// (`blank`), and the deployment that holds the key (`held_by`) or the other blank
+    /// (`same_key_as`); never the key. The replay of an order is no new one, and the tenant's
+    /// general AI key is no blank's.
+    fn check_credentials(&self, tenant_id: &str, parts: &[Part]) -> Result<(), Value> {
+        let inner = lock(&self.inner);
+        let mut named: BTreeMap<String, String> = BTreeMap::new();
+        for part in parts {
+            for (blank, key) in part.credential_blanks() {
+                let path = format!("{}.{blank}", part.blanks_path);
+                if let Some(holder) = inner.records.values().find(|record| {
+                    record.tenant_id == tenant_id
+                        && record.holds()
+                        && record.vault.iter().any(|entry| entry.key == key)
+                }) {
+                    let mut answer = error_answer(
+                        CREDENTIAL_IN_USE,
+                        part.about(format!(
+                            "the blank '{blank}' names a key the deployment {} holds: a key goes to one node, so this credential needs a key of its own",
+                            holder.deployment_id
+                        )),
+                    );
+                    answer["blank"] = json!(path);
+                    answer["held_by"] = json!(holder.deployment_id);
+                    return Err(answer);
+                }
+                if let Some(first) = named.get(&key) {
+                    let mut answer = error_answer(
+                        CREDENTIAL_IN_USE,
+                        part.about(format!(
+                            "the blank '{blank}' names the key {first} names too: a key goes to one node, so each credential needs a key of its own"
+                        )),
+                    );
+                    answer["blank"] = json!(path);
+                    answer["same_key_as"] = json!(first);
+                    return Err(answer);
+                }
+                named.insert(key, path);
+            }
+        }
+        Ok(())
+    }
+
     /// §5.1's key checks, through SY.admin's `vault_list` (metadata only), for every package of
     /// the order: for each agent, a general key of its provider in the tenant (`AI_KEY_MISSING`);
     /// each credential the blanks name, of its resource type, in the tenant
@@ -1817,9 +1904,11 @@ impl Deployer {
     /// short id), and each node's name and ILK (a WF's is the orchestrator's), none held by an SHM
     /// entry or a record, and no name twice in the order. In a grouping that is there already the
     /// names are fixed: one that is taken refuses the deployment (`INVALID_REQUEST`): by an ILK the
-    /// identity SHM holds active, or by a node of a deployment that is not removed. A name only
-    /// removed deployments of the grouping left (FINDINGS A-373) takes back the ILK of the newest
-    /// one's node: retired, it is restored at its step; purged, a new one is minted then.
+    /// identity SHM holds active, or by a node of a deployment that holds its names (not removed,
+    /// and not failed at its connection). A name only deployments of the grouping that hold
+    /// nothing left (removed ones, FINDINGS A-373; ones that failed at their connection, whose IO
+    /// was retired, A-393) takes back the ILK of the newest one's node: retired, it is restored at
+    /// its step; purged, a new one is minted then.
     fn mint_ids(
         &self,
         parts: &[Part],
@@ -1861,21 +1950,24 @@ impl Deployer {
             .values()
             .flat_map(|record| record.nodes.iter().map(|node| node.node_name.clone()))
             .collect();
-        // The names a deployment that is not removed holds.
+        // The names the deployments that hold their names hold: not removed, and not failed at
+        // their connection.
         let live_names: BTreeSet<String> = inner
             .records
             .values()
-            .filter(|record| record.state != DeploymentState::Removed)
+            .filter(|record| record.holds())
             .flat_map(|record| record.nodes.iter().map(|node| node.node_name.clone()))
             .collect();
-        // In a grouping that is there already, each name its removed deployments left, with the
-        // ILK and the deployment of the newest that had it (FINDINGS A-373).
+        // In a grouping that is there already, each name its deployments that hold nothing left
+        // (removed ones, FINDINGS A-373; ones that failed at their connection, their IO retired,
+        // A-393), with the ILK and the deployment of the newest that had it.
         let mut revivable: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
         if let Some(grouping) = &grouping {
-            for record in inner.records.values().filter(|record| {
-                record.state == DeploymentState::Removed
-                    && record.grouping.short_id == grouping.short_id
-            }) {
+            for record in inner
+                .records
+                .values()
+                .filter(|record| !record.holds() && record.grouping.short_id == grouping.short_id)
+            {
                 for node in &record.nodes {
                     let newer = revivable
                         .get(&node.node_name)
@@ -1965,9 +2057,9 @@ impl Deployer {
                                 &grouping.short_id,
                                 hive,
                             );
-                            // A name only removed deployments of the grouping left takes back the
-                            // ILK of the newest one's node (FINDINGS A-373); a WF's whose ILK was
-                            // never known has none to take back.
+                            // A name only deployments of the grouping that hold nothing left takes
+                            // back the ILK of the newest one's node (FINDINGS A-373, A-393); a
+                            // WF's whose ILK was never known has none to take back.
                             let (ilk_id, revived_from) = match revivable.get(&node_name) {
                                 Some((_, ilk, from)) if fixed && !ilk.is_empty() => {
                                     (ilk.clone(), Some(from.clone()))
@@ -2003,8 +2095,9 @@ impl Deployer {
                 })
                 .collect();
             // Taken: a name an active ILK of the SHM holds (a revived ILK included, whatever name
-            // it holds), and in a grouping there already one a deployment that is not removed
-            // holds; in a new grouping, any recorded name.
+            // it holds: a failed connection's IO whose retire did not end among them), and in a
+            // grouping there already one a deployment that holds its names holds; in a new
+            // grouping, any recorded name.
             let taken = nodes.iter().flatten().find(|node| {
                 held_names.contains(&node.node_name)
                     || (node.revived_from.is_some()
@@ -2022,7 +2115,7 @@ impl Deployer {
                     return Err(error_answer(
                         INVALID_REQUEST,
                         format!(
-                            "the node name {} is taken in the grouping: by a node of a deployment that is not removed, or by an ILK identity holds active",
+                            "the node name {} is taken in the grouping: by a node of a deployment that holds its names (not removed, and not failed at its connection), or by an ILK identity holds active",
                             taken.node_name
                         ),
                     ));
@@ -2281,17 +2374,36 @@ impl Deployer {
         out
     }
 
-    fn with_statuses(view: &mut Value, statuses: &BTreeMap<String, Value>) {
+    /// Each node's status in a deployment's view, for the nodes whose status it shows
+    /// (`shown_nodes`).
+    fn with_statuses(
+        view: &mut Value,
+        statuses: &BTreeMap<String, Value>,
+        shown: &BTreeSet<String>,
+    ) {
         if let Some(nodes) = view["nodes"].as_array_mut() {
             for node in nodes {
                 if let Some(status) = node["node_name"]
                     .as_str()
+                    .filter(|name| shown.contains(*name))
                     .and_then(|name| statuses.get(name))
                 {
                     node["status"] = status.clone();
                 }
             }
         }
+    }
+
+    /// The nodes of `record` a later deployment of its grouping holds now, each with that
+    /// deployment, out of `leaving` (FINDINGS A-393): a connection's that did not connect, whose
+    /// IO's name and ILK the order sent again took back. A removal of the first leaves them to
+    /// the second, and a read shows their status under the second alone.
+    pub fn nodes_taken_over(
+        &self,
+        record: &DeploymentRecord,
+        leaving: &[String],
+    ) -> BTreeMap<String, String> {
+        taken_over(&lock(&self.inner).records, record, leaving)
     }
 
     /// A deployment's steps as its journal's last run shows them: when each started, how long it
@@ -2358,17 +2470,17 @@ impl Deployer {
             })
             .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))?;
         let mut view = record_view(&record);
-        if record.state != DeploymentState::Removed {
+        let shown = shown_nodes(&lock(&self.inner).records, &record);
+        if !shown.is_empty() {
             let statuses = self
                 .node_statuses(
-                    record
-                        .nodes
+                    shown
                         .iter()
-                        .map(|node| (record.hive.clone(), node.node_name.clone()))
+                        .map(|name| (record.hive.clone(), name.clone()))
                         .collect(),
                 )
                 .await;
-            Self::with_statuses(&mut view, &statuses);
+            Self::with_statuses(&mut view, &statuses, &shown);
         }
         view["progress"] = self.progress_of(&record);
         Ok(json!({"status": "ok", "deployment": view}))
@@ -2443,22 +2555,27 @@ impl Deployer {
         }
         let more = records.len() > limit;
         records.truncate(limit);
-        let nodes: Vec<(String, String)> = records
+        let shown: Vec<BTreeSet<String>> = {
+            let inner = lock(&self.inner);
+            records
+                .iter()
+                .map(|record| shown_nodes(&inner.records, record))
+                .collect()
+        };
+        let nodes: BTreeSet<(String, String)> = records
             .iter()
-            .filter(|record| record.state != DeploymentState::Removed)
-            .flat_map(|record| {
-                record
-                    .nodes
-                    .iter()
-                    .map(|node| (record.hive.clone(), node.node_name.clone()))
+            .zip(&shown)
+            .flat_map(|(record, names)| {
+                names.iter().map(|name| (record.hive.clone(), name.clone()))
             })
             .collect();
-        let statuses = self.node_statuses(nodes).await;
+        let statuses = self.node_statuses(nodes.into_iter().collect()).await;
         let deployments: Vec<Value> = records
             .iter()
-            .map(|record| {
+            .zip(&shown)
+            .map(|(record, names)| {
                 let mut view = summary_view(record);
-                Self::with_statuses(&mut view, &statuses);
+                Self::with_statuses(&mut view, &statuses, names);
                 view
             })
             .collect();
@@ -2786,6 +2903,57 @@ fn with_connection_sheet(entry: &mut Value, package: &json_router::solution_pack
             entry[field] = value;
         }
     }
+}
+
+/// The nodes of `record` a later deployment of its grouping holds (`holds`), out of `leaving`,
+/// each with that deployment: a node of a deployment that holds nothing whose name and ILK the
+/// later one took back (a connection that did not connect, sent again, FINDINGS A-393; a removed
+/// one, A-373). Two deployments that hold their names share none; the later is the one that took
+/// them back, so the earlier's removal under way (`removing`, which holds) leaves the later's
+/// alone.
+fn taken_over(
+    records: &BTreeMap<String, DeploymentRecord>,
+    record: &DeploymentRecord,
+    leaving: &[String],
+) -> BTreeMap<String, String> {
+    let names: BTreeSet<&str> = record
+        .nodes
+        .iter()
+        .map(|node| node.node_name.as_str())
+        .collect();
+    let mut taken = BTreeMap::new();
+    for other in records.values().filter(|other| {
+        other.deployment_id != record.deployment_id
+            && other.grouping_key() == record.grouping_key()
+            && other.created_at_ms > record.created_at_ms
+            && other.holds()
+            && !leaving.contains(&other.deployment_id)
+    }) {
+        for node in &other.nodes {
+            if names.contains(node.node_name.as_str()) {
+                taken.insert(node.node_name.clone(), other.deployment_id.clone());
+            }
+        }
+    }
+    taken
+}
+
+/// The nodes whose status a deployment's view shows: none of a removed one, and none another
+/// deployment took back from it (`taken_over`), whose status that deployment's view shows.
+fn shown_nodes(
+    records: &BTreeMap<String, DeploymentRecord>,
+    record: &DeploymentRecord,
+) -> BTreeSet<String> {
+    if record.state == DeploymentState::Removed {
+        return BTreeSet::new();
+    }
+    let taken = taken_over(records, record, &[]);
+    record
+        .nodes
+        .iter()
+        .map(|node| node.node_name.clone())
+        .filter(|name| !taken.contains_key(name))
+        .collect()
 }
 
 /// The WhatsApp numbers a deployment holds: its blanks' of its package's number type, or, for a

@@ -4,7 +4,8 @@
 //! refusals, the catalog and the tree; stage 3's: the publish and its withdraw, the catalog's
 //! offer, the copy kept before stage 3, the tenant's grouping, and a capability's deployment and
 //! removal; and stage 4's connections: an address another holds, a connection that does not
-//! connect, a connection added later, one email per ED.
+//! connect, a connection added later, one email per ED, one added later that did not connect sent
+//! again (FINDINGS A-393), and a credential key that is one node's (A-395).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,6 +102,31 @@ const LAURA: &str = "laura@lab.test";
 /// An email-imap connection with its mailbox at `address`.
 fn mailbox(address: &str) -> Value {
     json!({"source": {"id": "email-imap", "version": "1"}, "blanks": mailbox_blanks(address)})
+}
+
+/// Another ED's mailbox password's key, in the tenant's vault (`add_secret`): each connection's
+/// credential goes under a key of its own (FINDINGS A-395).
+const ANA_KEY: &str = "acme-ana-imap";
+
+/// An email-imap connection with its mailbox at `address`, its password under `key`.
+fn mailbox_keyed(address: &str, key: &str) -> Value {
+    let mut connection = mailbox(address);
+    connection["blanks"]["credential_key"] = json!(key);
+    connection
+}
+
+/// A key of the tenant's vault, of its resource type, assigned to no node, as Cloud's put_token
+/// writes one.
+fn add_secret(fake: &Fake, key: &str, resource_type: &str) {
+    fake.state.lock().expect("fake").secrets.insert(
+        key.to_string(),
+        (
+            TENANT.to_string(),
+            resource_type.to_string(),
+            None,
+            Vec::new(),
+        ),
+    );
 }
 
 /// A whatsapp connection with its number.
@@ -670,12 +696,17 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     born(&deployer, &mut rx, "cloud-ed-a").await;
+    // Every other ED's mailbox with a key of its own: the first's holds its own (FINDINGS A-395).
+    add_secret(&fake, ANA_KEY, "imap");
     // Another ED with the same address, in another case: SY.deploy's records hold it.
     let second = deployer
         .handle(
             "command",
             "cd_deploy",
-            birth("cloud-ed-b", json!([mailbox("Laura@Lab.Test")])),
+            birth(
+                "cloud-ed-b",
+                json!([mailbox_keyed("Laura@Lab.Test", ANA_KEY)]),
+            ),
         )
         .await;
     assert_eq!(code(&second), "ADDRESS_TAKEN", "{second}");
@@ -735,7 +766,7 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
                     &format!("cloud-ed-{form}")
                         .replace(' ', "-")
                         .replace('\'', ""),
-                    json!([mailbox(address)]),
+                    json!([mailbox_keyed(address, ANA_KEY)]),
                 ),
             )
             .await;
@@ -752,7 +783,10 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
         .handle(
             "command",
             "cd_deploy",
-            birth("cloud-ed-m", json!([mailbox("marta@lab.test")])),
+            birth(
+                "cloud-ed-m",
+                json!([mailbox_keyed("marta@lab.test", ANA_KEY)]),
+            ),
         )
         .await;
     assert_eq!(answer["accepted"], json!(true), "{answer}");
@@ -787,6 +821,209 @@ async fn a_number_is_held_by_one_deployment() {
         )
         .await;
     assert_eq!(code(&second), "NUMBER_TAKEN", "{second}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+// --- FINDINGS A-395: one credential key, one node -------------------------------------------------
+
+#[tokio::test]
+async fn a_credential_key_another_deployment_holds_or_two_blanks_name_is_refused_before_anything() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    add_secret(&fake, ANA_KEY, "imap");
+    let first = born(&deployer, &mut rx, "cloud-ed-k1").await;
+    let (_, first_mailbox) = birth_records(&deployer, &first);
+    let first_io = first_mailbox.nodes[0].ilk_id.clone();
+    let assigned = |key: &str| fake.state.lock().expect("fake").secrets[key].3.clone();
+    assert_eq!(assigned("acme-laura-imap"), vec![first_io.clone()]);
+    fake.clear_calls();
+    // A second ED whose mailbox names the first's key: refused before anything, the blank and the
+    // deployment that holds the key named, never the key; the first's assignment untouched.
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            birth("cloud-ed-k2", json!([mailbox("ana@lab.test")])),
+        )
+        .await;
+    assert_eq!(code(&taken), "CREDENTIAL_IN_USE", "{taken}");
+    assert_eq!(
+        taken["blank"],
+        json!("connections[0].blanks.credential_key")
+    );
+    assert_eq!(taken["held_by"], json!(first_mailbox.deployment_id));
+    assert!(taken.get("retryable").is_none(), "{taken}");
+    let message = taken["message"].as_str().expect("its message");
+    assert!(
+        message.starts_with("connections[0] (email-imap): the blank 'credential_key'")
+            && message.contains(&first_mailbox.deployment_id),
+        "{message}"
+    );
+    assert!(
+        !message.contains("acme-laura-imap") && !message.contains("ana@lab.test"),
+        "{message}"
+    );
+    assert_eq!(lock_records(&deployer), 2);
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    assert_eq!(assigned("acme-laura-imap"), vec![first_io.clone()]);
+    // One order whose two connections name one key.
+    let mut wapp = whatsapp("5550009");
+    wapp["blanks"]["whatsapp"]["credential_key"] = json!(ANA_KEY);
+    let twice = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            birth(
+                "cloud-ed-k3",
+                json!([mailbox_keyed("ana@lab.test", ANA_KEY), wapp]),
+            ),
+        )
+        .await;
+    assert_eq!(code(&twice), "CREDENTIAL_IN_USE", "{twice}");
+    assert_eq!(
+        twice["blank"],
+        json!("connections[1].blanks.whatsapp.credential_key")
+    );
+    assert_eq!(
+        twice["same_key_as"],
+        json!("connections[0].blanks.credential_key")
+    );
+    assert!(twice.get("held_by").is_none(), "{twice}");
+    assert!(
+        twice["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("connections[1] (whatsapp)")),
+        "{twice}"
+    );
+    assert_eq!(lock_records(&deployer), 2);
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    // The first's own order again is its replay, never refused for its own key.
+    let replay = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-k1"))
+        .await;
+    assert_eq!(replay["deployment_id"], first["deployment_id"], "{replay}");
+    assert_eq!(replay["accepted"], json!(false));
+    // With a key of its own the second ED is born. Both consciouses read the tenant's general AI
+    // key, which is no blank's.
+    let second = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            birth(
+                "cloud-ed-k4",
+                json!([mailbox_keyed("ana@lab.test", ANA_KEY)]),
+            ),
+        )
+        .await;
+    assert_eq!(second["accepted"], json!(true), "{second}");
+    drain(&deployer, &mut rx).await;
+    let (second_founding, second_mailbox) = birth_records(&deployer, &second);
+    assert_eq!(second_founding.state, DeploymentState::Active);
+    assert_eq!(second_mailbox.state, DeploymentState::Active);
+    assert_eq!(
+        assigned(ANA_KEY),
+        vec![second_mailbox.nodes[0].ilk_id.clone()]
+    );
+    assert_eq!(assigned("acme-laura-imap"), vec![first_io.clone()]);
+    // The first's mailbox removed holds its key no more: added again, it takes it back, on its
+    // ILK (FINDINGS A-373).
+    let removing = deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"deployment_id": first_mailbox.deployment_id}),
+        )
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
+    let first_short = first["grouping"]["short_id"].as_str().expect("short id");
+    let back = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-back", &mailbox(LAURA), first_short),
+        )
+        .await;
+    assert_eq!(back["accepted"], json!(true), "{back}");
+    drain(&deployer, &mut rx).await;
+    let back = deployer
+        .record(back["deployment_id"].as_str().expect("id"))
+        .expect("record");
+    assert_eq!(back.state, DeploymentState::Active, "{back:#?}");
+    assert_eq!(back.nodes[0].ilk_id, first_io);
+    assert_eq!(assigned("acme-laura-imap"), vec![first_io.clone()]);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// The billing capability with a second connector, to an ERP, whose key a blank of its own names.
+fn billing_erp_value() -> Value {
+    let mut value = billing_value();
+    value["id"] = json!("billing-erp");
+    value["blanks"].as_array_mut().expect("blanks").push(json!({
+        "name": "erp_key",
+        "type": "vault_key",
+        "resource_type": "api_key",
+        "description": "The ERP's key, by its name in the tenant's vault."
+    }));
+    value["nodes"].as_array_mut().expect("nodes").insert(
+        2,
+        json!({
+            "role": "erp",
+            "kind": "IO",
+            "middle": "erp",
+            "runtime": "io.api",
+            "work_role": "connector",
+            "config": {
+                "auth": {"type": "vault_ref", "resource_type": "api_key", "key": {"$blank": "erp_key"}},
+                "dst_node": {"$ref": "nodes.billing.node_name"}
+            }
+        }),
+    );
+    value["vault"].as_array_mut().expect("vault").push(json!({
+        "key": {"$blank": "erp_key"},
+        "resource_type": "api_key",
+        "to": "erp"
+    }));
+    value
+}
+
+#[tokio::test]
+async fn a_package_whose_two_blanks_name_one_key_is_refused_and_each_key_goes_to_its_node() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let published = publish(&deployer, billing_erp_value()).await;
+    assert_eq!(published["kept"], json!("new"), "{published}");
+    let ed = born(&deployer, &mut rx, "cloud-ed-erp").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let grouping = json!({"kind": "ed", "id": short_id});
+    fake.clear_calls();
+    // Its CRM's and its ERP's blanks name one key: refused before anything.
+    let mut shared = capability_order("cap-erp-1", "billing-erp", grouping.clone());
+    shared["blanks"]["erp_key"] = json!("acme-crm");
+    let refused = deployer.handle("command", "cd_deploy", shared).await;
+    assert_eq!(code(&refused), "CREDENTIAL_IN_USE", "{refused}");
+    assert_eq!(refused["blank"], json!("blanks.erp_key"));
+    assert_eq!(refused["same_key_as"], json!("blanks.crm_key"));
+    assert_eq!(lock_records(&deployer), 2);
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    // A key each: each connector is given its own.
+    add_secret(&fake, "acme-erp", "api_key");
+    let mut own = capability_order("cap-erp-2", "billing-erp", grouping);
+    own["blanks"]["erp_key"] = json!("acme-erp");
+    let answer = deployer.handle("command", "cd_deploy", own).await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer
+        .record(answer["deployment_id"].as_str().expect("id"))
+        .expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let ilk_of = |role: &str| record.node(role).expect("node").ilk_id.clone();
+    let state = fake.state.lock().expect("fake");
+    assert_eq!(state.secrets["acme-crm"].3, vec![ilk_of("crm")]);
+    assert_eq!(state.secrets["acme-erp"].3, vec![ilk_of("erp")]);
+    drop(state);
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -1103,6 +1340,23 @@ async fn a_mailbox_that_refuses_its_password_fails_the_birth_retires_its_io_and_
     assert_eq!(again["deployment_id"], json!(founding.deployment_id));
     assert_eq!(again["failure"]["connection"], expected);
     assert!(rx.try_recv().is_err(), "it does not resume");
+    // No ED was born, so nothing goes into its grouping: a connection sent again is one added
+    // later's (FINDINGS A-393), never a birth's.
+    let short_id = answer["grouping"]["short_id"].as_str().expect("short id");
+    let into = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-unborn", &mailbox(LAURA), short_id),
+        )
+        .await;
+    assert_eq!(code(&into), "INVALID_REQUEST", "{into}");
+    assert!(
+        into["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not active")),
+        "{into}"
+    );
     // The password fixed, the order goes again under a new key: the failed ones hold nothing.
     fake.state
         .lock()
@@ -2320,12 +2574,15 @@ async fn the_plain_ed_s_copy_kept_before_stage_3_serves_its_deployments_and_take
     let catalog = deployer.handle("query", "cd_catalog", json!({})).await;
     assert_eq!(catalog["sources"][0]["kind"], json!("executive"));
     assert_eq!(catalog["sources"][0]["origin"], json!("system"));
-    // A new ED of plain-ed 1 is born with its email too, and pins the same copy.
+    // A new ED of plain-ed 1 is born with its email too, and pins the same copy; its own number's
+    // credential under a key of its own (FINDINGS A-395).
     publish(&deployer, email_imap_value()).await;
+    add_secret(&fake, "acme-ana-wapp", "whatsapp");
     let mut other = birth("cloud-ed-k", json!([mailbox(LAURA)]));
     other["source"] = json!({"id": "plain-ed", "version": "1"});
     other["blanks"] = plain_blanks();
     other["blanks"]["whatsapp"]["phone_number_id"] = json!("5550001");
+    other["blanks"]["whatsapp"]["credential_key"] = json!("acme-ana-wapp");
     let answer = deployer.handle("command", "cd_deploy", other).await;
     assert_eq!(answer["source"]["hash"], json!(kept_hash), "{answer}");
     drain(&deployer, &mut rx).await;
@@ -2713,18 +2970,31 @@ async fn the_tenant_s_grouping_is_made_by_the_first_deployment_that_needs_it() {
         relations,
         [json!({"ilk_id": record.nodes[2].ilk_id, "works_for": null, "work_role": "capability"})]
     );
-    // The infrastructure goes into the same grouping, named or not.
-    let second = deployer
+    // The capability's connector holds its CRM key (FINDINGS A-395): an infrastructure that names
+    // it too is refused, its vault_key blank named.
+    let shared = deployer
         .handle(
             "command",
             "cd_deploy",
             capability_order(
-                "infra-1",
+                "infra-0",
                 "crm-sync",
                 json!({"kind": "tenant", "id": short_id}),
             ),
         )
         .await;
+    assert_eq!(code(&shared), "CREDENTIAL_IN_USE", "{shared}");
+    assert_eq!(shared["blank"], json!("blanks.crm_key"));
+    assert_eq!(shared["held_by"], first["deployment_id"]);
+    // The infrastructure goes into the same grouping, named or not, with a key of its own.
+    add_secret(&fake, "acme-crm-sync", "api_key");
+    let mut infra = capability_order(
+        "infra-1",
+        "crm-sync",
+        json!({"kind": "tenant", "id": short_id}),
+    );
+    infra["blanks"]["crm_key"] = json!("acme-crm-sync");
+    let second = deployer.handle("command", "cd_deploy", infra).await;
     assert_eq!(second["grouping"]["short_id"], json!(short_id), "{second}");
     drain(&deployer, &mut rx).await;
     // The tree shows the tenant's grouping's deployments as its infra.
@@ -3250,9 +3520,29 @@ async fn a_stopped_io_is_started_when_its_birth_resumes_never_launched_again() {
     let _ = std::fs::remove_dir_all(store.root());
 }
 
+// --- FINDINGS A-393: a connection added later that did not connect, sent again ---------------------
+
+/// Each deployment of a package in the tree of `TENANT`'s ED: its id and its state.
+async fn tree_states(deployer: &Deployer, source: &str) -> Vec<(String, String)> {
+    let tree = deployer
+        .handle("query", "cd_tree", json!({"tenant_id": TENANT}))
+        .await;
+    tree["eds"][0]["deployments"]
+        .as_array()
+        .expect("deployments")
+        .iter()
+        .filter(|leaf| leaf["source"]["id"] == json!(source))
+        .map(|leaf| {
+            (
+                leaf["deployment_id"].as_str().unwrap_or("").to_string(),
+                leaf["state"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_removed_is_added_again()
-{
+async fn a_mailbox_added_again_that_refused_its_password_is_sent_again_with_the_right_one() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
@@ -3267,6 +3557,7 @@ async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_remov
         vec![json!({"state": "auth_failed", "detail": "IMAP: LOGIN refused"})],
     );
     fake.clear_calls();
+    // Added again after its removal, with its key (FINDINGS A-373), and a wrong password.
     let failed = deployer
         .handle(
             "command",
@@ -3274,13 +3565,12 @@ async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_remov
             connection_order("mail-wrong", &moved_mailbox(), &short_id),
         )
         .await;
+    assert_eq!(failed["accepted"], json!(true), "{failed}");
     drain(&deployer, &mut rx).await;
     let failed_id = failed["deployment_id"].as_str().expect("id").to_string();
     let record = deployer.record(&failed_id).expect("record");
-    assert_eq!(
-        record.failure.as_ref().map(|f| f.error_code.as_str()),
-        Some("CONNECTION_FAILED")
-    );
+    assert!(record.failed_at_connection(), "{record:#?}");
+    assert_eq!(record.nodes[0].ilk_id, old.ilk_id);
     // Restored, launched, checked, and retired again: its ILK marked again; the ED as it was.
     let restore = format!("restore_ilk {}", old.ilk_id);
     let kill = format!("kill_node {}", old.node_name);
@@ -3301,36 +3591,261 @@ async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_remov
             .state,
         DeploymentState::Active
     );
-    // Not removed, the failed deployment still holds its names; removed, the next one takes the
-    // ILK back from it.
+    // The same order again answers its failure, for good.
+    let again = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-wrong", &moved_mailbox(), &short_id),
+        )
+        .await;
+    assert_eq!(code(&again), "CONNECTION_FAILED", "{again}");
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("new request_key")),
+        "{again}"
+    );
+    // The failed deployment holds nothing: sent again under a new request_key, the connection
+    // still carries the ED's email.
+    let mut elsewhere = moved_mailbox();
+    elsewhere["blanks"]["address"] = json!("ana@lab.test");
+    let elsewhere = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-ana", &elsewhere, &short_id),
+        )
+        .await;
+    assert_eq!(code(&elsewhere), "ADDRESS_NOT_THE_EDS", "{elsewhere}");
+    // With the right password (Cloud's put_token on the same key) it is taken at once, with the
+    // same key, and its IO revived on its ILK, the failed deployment's.
     fake.state
         .lock()
         .expect("fake")
         .connection_script
         .insert("io.imap".to_string(), vec![json!({"state": "connected"})]);
-    let held = deployer
+    fake.clear_calls();
+    let right = deployer
         .handle(
             "command",
             "cd_deploy",
             connection_order("mail-right", &moved_mailbox(), &short_id),
         )
         .await;
-    assert_eq!(code(&held), "INVALID_REQUEST", "{held}");
-    deployer
-        .handle("command", "cd_remove", json!({"deployment_id": failed_id}))
-        .await;
-    drain(&deployer, &mut rx).await;
-    let again = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            connection_order("mail-right", &moved_mailbox(), &short_id),
-        )
-        .await;
-    assert_eq!(again["accepted"], json!(true), "{again}");
-    let id = again["deployment_id"].as_str().expect("id").to_string();
+    assert_eq!(right["accepted"], json!(true), "{right}");
+    let id = right["deployment_id"].as_str().expect("id").to_string();
     let record = deployer.record(&id).expect("record");
     assert_eq!(record.nodes[0].ilk_id, old.ilk_id);
+    assert_eq!(
+        record.nodes[0].revived_from.as_deref(),
+        Some(failed_id.as_str())
+    );
+    assert_eq!(record.vault[0].key, "acme-laura-imap");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    let relation = format!("set_ilk_works_for {}", old.ilk_id);
+    assert_writes(
+        &fake,
+        &[restore.as_str(), "run_node IO.imap.", relation.as_str()],
+    );
+    let run = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "run_node")
+        .expect("the launch");
+    assert_eq!(run.params["ilk_id"], json!(old.ilk_id));
+    assert_eq!(
+        progress_steps(&deployer, &id).await,
+        [
+            "restore_ilk:mailbox",
+            "run_node:mailbox",
+            "check_connection:mailbox",
+            "set_ilk_works_for:mailbox",
+            "check_person:mailbox",
+            "record_active"
+        ]
+    );
+    // The failed deployment stays failed beside it: the listing and the tree show both, the IO's
+    // status under the deployment that holds it.
+    assert!(deployer
+        .record(&failed_id)
+        .expect("failed")
+        .failed_at_connection());
+    let listed = deployer
+        .handle("query", "cd_list", json!({"grouping_id": short_id}))
+        .await;
+    let listed_one = |id: &str| -> Value {
+        listed["deployments"]
+            .as_array()
+            .expect("deployments")
+            .iter()
+            .find(|deployment| deployment["deployment_id"] == json!(id))
+            .cloned()
+            .expect("listed")
+    };
+    let failed_view = listed_one(&failed_id);
+    assert_eq!(failed_view["state"], json!("failed"), "{listed}");
+    assert_eq!(
+        failed_view["failure"]["error_code"],
+        json!("CONNECTION_FAILED")
+    );
+    assert!(failed_view["nodes"][0].get("status").is_none(), "{listed}");
+    let active_view = listed_one(&id);
+    assert_eq!(active_view["state"], json!("active"));
+    assert_eq!(
+        active_view["nodes"][0]["status"]["lifecycle_state"],
+        json!("RUNNING"),
+        "{listed}"
+    );
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": failed_id}))
+        .await;
+    assert!(
+        got["deployment"]["nodes"][0].get("status").is_none(),
+        "{got}"
+    );
+    assert_eq!(
+        tree_states(&deployer, "email-imap").await,
+        [
+            (removed.deployment_id.clone(), "removed".to_string()),
+            (failed_id.clone(), "failed".to_string()),
+            (id.clone(), "active".to_string()),
+        ]
+    );
+    // While it runs, the ED holds its email connection again.
+    let second = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-second", &mailbox(LAURA), &short_id),
+        )
+        .await;
+    assert_eq!(code(&second), "ONE_EMAIL_PER_ED", "{second}");
+    // The failed deployment removed: nothing of it is retired, its IO is the new one's.
+    fake.clear_calls();
+    let removing = deployer
+        .handle("command", "cd_remove", json!({"deployment_id": failed_id}))
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
+    assert_eq!(
+        deployer.record(&failed_id).expect("failed").state,
+        DeploymentState::Removed
+    );
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    {
+        let state = fake.state.lock().expect("fake");
+        assert_eq!(state.nodes[&old.node_name].lifecycle, "RUNNING");
+        assert_eq!(state.nodes[&old.node_name].ilk_id, old.ilk_id);
+        assert!(state.ilks.contains_key(&old.ilk_id));
+    }
+    let journal = store.read_journal(&failed_id);
+    assert!(
+        journal.iter().any(|entry| {
+            entry["event"] == "left"
+                && entry["node_name"] == json!(old.node_name)
+                && entry["to"] == json!(id)
+        }),
+        "{journal:#?}"
+    );
+    assert_eq!(
+        deployer.record(&id).expect("record").state,
+        DeploymentState::Active
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_connection_added_later_that_meets_an_untrusted_certificate_is_sent_again_with_its_pin() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, email_other_value()).await;
+    let (ed, _) = mailbox_removed(&deployer, &mut rx, "cloud-ed-pin").await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let short_id = ed["grouping"]["short_id"]
+        .as_str()
+        .expect("short")
+        .to_string();
+    // A mail server whose certificate no public authority signed.
+    let fingerprint = "9f0c3c1b6a4e0b8f2c7d5e1a3b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c";
+    fake.state.lock().expect("fake").connection_script.insert(
+        "io.imap".to_string(),
+        vec![json!({
+            "state": "untrusted_certificate",
+            "detail": "IMAP: the certificate is signed by no public authority",
+            "fingerprint": fingerprint,
+            "subject": "CN=mail.lab.test",
+            "issuer": "CN=Lab Authority"
+        })],
+    );
+    let mut unpinned = mailbox_blanks(LAURA);
+    unpinned
+        .as_object_mut()
+        .expect("o")
+        .remove("tls_fingerprint");
+    let other = |blanks: &Value| json!({"source": {"id": "email-other"}, "blanks": blanks});
+    fake.clear_calls();
+    let failed = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-cert", &other(&unpinned), &short_id),
+        )
+        .await;
+    assert_eq!(failed["accepted"], json!(true), "{failed}");
+    drain(&deployer, &mut rx).await;
+    let failed_id = failed["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&failed_id).expect("record");
+    assert!(record.failed_at_connection(), "{record:#?}");
+    let said = record
+        .failure
+        .as_ref()
+        .and_then(|failure| failure.connection.clone())
+        .expect("what the IO said");
+    assert_eq!(said["fingerprint"], json!(fingerprint));
+    // A first IO of its name, on a new ILK, given its key, and retired.
+    let io = record.nodes[0].clone();
+    assert!(io.revived_from.is_none(), "{io:?}");
+    assert!(io.node_name.starts_with("IO.mail."), "{io:?}");
+    let kill = format!("kill_node {}", io.node_name);
+    assert_writes(
+        &fake,
+        &[
+            "run_node IO.mail.",
+            "vault_assign acme-laura-imap",
+            kill.as_str(),
+        ],
+    );
+    assert!(fake
+        .state
+        .lock()
+        .expect("fake")
+        .marked
+        .contains_key(&io.ilk_id));
+    // The user accepts the certificate: the order again under a new request_key, with its pin. It
+    // takes back the failed deployment's IO on its ILK, the key still given to it.
+    fake.state
+        .lock()
+        .expect("fake")
+        .connection_script
+        .insert("io.imap".to_string(), vec![json!({"state": "connected"})]);
+    fake.clear_calls();
+    let mut pinned = unpinned.clone();
+    pinned["tls_fingerprint"] = json!(fingerprint);
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            connection_order("mail-cert-pinned", &other(&pinned), &short_id),
+        )
+        .await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.nodes[0].ilk_id, io.ilk_id);
     assert_eq!(
         record.nodes[0].revived_from.as_deref(),
         Some(failed_id.as_str())
@@ -3339,6 +3854,36 @@ async fn a_revived_mailbox_that_does_not_connect_is_retired_again_and_once_remov
     assert_eq!(
         deployer.record(&id).expect("record").state,
         DeploymentState::Active
+    );
+    let restore = format!("restore_ilk {}", io.ilk_id);
+    let relation = format!("set_ilk_works_for {}", io.ilk_id);
+    assert_writes(
+        &fake,
+        &[restore.as_str(), "run_node IO.mail.", relation.as_str()],
+    );
+    {
+        let state = fake.state.lock().expect("fake");
+        let node = &state.nodes[&io.node_name];
+        assert_eq!(node.ilk_id, io.ilk_id);
+        assert_eq!(node.config["tls_fingerprint"], json!(fingerprint));
+        let ilk = &state.ilks[&io.ilk_id];
+        assert_eq!(
+            (ilk.works_for.as_deref(), ilk.work_role.as_deref()),
+            (Some(person.as_str()), Some("channel"))
+        );
+        assert_eq!(state.secrets["acme-laura-imap"].3, vec![io.ilk_id.clone()]);
+    }
+    // The failed one stays failed, beside it.
+    assert!(deployer
+        .record(&failed_id)
+        .expect("failed")
+        .failed_at_connection());
+    assert_eq!(
+        tree_states(&deployer, "email-other").await,
+        [
+            (failed_id.clone(), "failed".to_string()),
+            (id.clone(), "active".to_string()),
+        ]
     );
     let _ = std::fs::remove_dir_all(store.root());
 }
@@ -3540,14 +4085,12 @@ async fn a_name_a_deployment_not_removed_or_an_active_ilk_holds_is_still_refused
     let agent = deployer.record(&billing_id).expect("record").nodes[0]
         .ilk_id
         .clone();
-    // While billing runs, its names are its own.
-    let taken = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            capability_order("copy-1", "billing-copy", grouping.clone()),
-        )
-        .await;
+    // While billing runs, its names are its own (its CRM key too: the copy names another,
+    // FINDINGS A-395).
+    add_secret(&fake, "acme-crm-copy", "api_key");
+    let mut copy = capability_order("copy-1", "billing-copy", grouping.clone());
+    copy["blanks"]["crm_key"] = json!("acme-crm-copy");
+    let taken = deployer.handle("command", "cd_deploy", copy).await;
     assert_eq!(code(&taken), "INVALID_REQUEST", "{taken}");
     assert!(
         taken["message"]
@@ -3792,12 +4335,16 @@ async fn an_infrastructure_removed_from_a_living_tenant_grouping_takes_back_its_
         .as_str()
         .expect("short")
         .to_string();
+    // The infrastructure's connector with a key of its own: the capability's holds its own
+    // (FINDINGS A-395); added again after its removal, it takes its key back.
+    add_secret(&fake, "acme-crm-sync", "api_key");
+    let sync_order = |request_key: &str| {
+        let mut order = capability_order(request_key, "crm-sync", json!({"kind": "tenant"}));
+        order["blanks"]["crm_key"] = json!("acme-crm-sync");
+        order
+    };
     let sync = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            capability_order("sync-1", "crm-sync", json!({"kind": "tenant"})),
-        )
+        .handle("command", "cd_deploy", sync_order("sync-1"))
         .await;
     drain(&deployer, &mut rx).await;
     let sync_id = sync["deployment_id"].as_str().expect("id").to_string();
@@ -3815,11 +4362,7 @@ async fn an_infrastructure_removed_from_a_living_tenant_grouping_takes_back_its_
     drain(&deployer, &mut rx).await;
     fake.clear_calls();
     let again = deployer
-        .handle(
-            "command",
-            "cd_deploy",
-            capability_order("sync-2", "crm-sync", json!({"kind": "tenant"})),
-        )
+        .handle("command", "cd_deploy", sync_order("sync-2"))
         .await;
     assert_eq!(again["grouping"]["short_id"], json!(short_id), "{again}");
     drain(&deployer, &mut rx).await;

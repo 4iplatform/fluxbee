@@ -17,10 +17,12 @@
 //! deployments fail with `CONNECTION_FAILED` and what the IO said; no ED is born. Its pass is
 //! written into the connection's record, so it is not checked again.
 //!
-//! A node that takes back a removed deployment's retired ILK (FINDINGS A-373) has it restored
-//! (`restore_ilk`) before its launch; an ILK identity no longer holds (purged) is replaced in the
-//! record by a new one (a WF's left to the orchestrator), and the plan is made again within the
-//! try. Before the records go active, each IO that carries a person has its status read until it
+//! A node that takes back the retired ILK of a deployment that holds nothing (a removed one,
+//! FINDINGS A-373; one that failed at its connection, A-393) has it restored (`restore_ilk`)
+//! before its launch; an ILK identity no longer holds (purged) is replaced in the record by a new
+//! one (a WF's left to the orchestrator), and the plan is made again within the try. The removal
+//! of a deployment whose node a later one took back leaves that node to it, neither retired nor
+//! marked. Before the records go active, each IO that carries a person has its status read until it
 //! says identity confirms that person (`check_person`, FINDINGS A-382), within
 //! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again.
 //!
@@ -1118,7 +1120,9 @@ impl Deployer {
 
     /// Retires each deployment's nodes, newest deployment first and each one's nodes in the
     /// source's reverse order (for the plain ED the IO first, so nothing more comes in, then the
-    /// conscious); marks the person when the whole grouping goes; then the records go `removed`.
+    /// conscious), but a node a later deployment of the grouping, not removed with it, took back
+    /// (FINDINGS A-393), which is left to it; marks the person when the whole grouping goes; then
+    /// the records go `removed`.
     async fn run_remove(&self, deployment_ids: &[String], person: Option<&str>, tenant_id: &str) {
         let tries = self.tries();
         // The person's mark goes in the founding deployment's journal: the oldest, the list's last.
@@ -1137,7 +1141,14 @@ impl Deployer {
                     deployment_id,
                     json!({"event": "run", "operation": "remove", "attempt": attempt}),
                 );
+                // A node a later deployment of the grouping took back (a connection that did not
+                // connect, sent again, FINDINGS A-393) is that deployment's now: left to it.
+                let taken = self.nodes_taken_over(&record, deployment_ids);
                 for node in record.nodes.iter().rev() {
+                    if let Some(holder) = taken.get(&node.node_name) {
+                        self.leave_node(deployment_id, node, holder);
+                        continue;
+                    }
                     if let Err((label, code, detail, retry)) = self
                         .retire_one(deployment_id, &record.hive, node, tenant_id)
                         .await
@@ -1192,6 +1203,22 @@ impl Deployer {
             self.journal(deployment_id, json!({"event": "state", "state": "removed"}));
         }
         tracing::info!(deployments = ?deployment_ids, "a removal is done");
+    }
+
+    /// A node a removal leaves to the deployment that took it back (FINDINGS A-393): neither
+    /// retired nor marked, journaled (`left`, with the deployment it is left `to`).
+    fn leave_node(&self, deployment_id: &str, node: &RecordNode, holder: &str) {
+        tracing::info!(deployment_id = %deployment_id, node_name = %node.node_name, to = %holder, "a removal leaves a node to the deployment that took it back");
+        self.journal(
+            deployment_id,
+            json!({
+                "event": "left",
+                "role": node.role,
+                "node_name": node.node_name,
+                "ilk_id": node.ilk_id,
+                "to": holder,
+            }),
+        );
     }
 
     /// One node retired, journaled in its deployment's journal: a WF by its workflow's delete, any

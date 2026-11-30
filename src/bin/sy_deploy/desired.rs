@@ -90,8 +90,9 @@ pub struct DesiredNode {
     /// Whom it works for, and as what (`set_ilk_works_for`); `None` for a node that carries no
     /// relation (an infrastructure's, an agent's or a connector's of every ED).
     pub relation: Option<Relation>,
-    /// Whether it takes back the retired ILK a removed deployment's node of its name left
-    /// (FINDINGS A-373): its ILK is restored before its launch.
+    /// Whether it takes back the retired ILK a node of its name left, of a deployment that holds
+    /// nothing (removed, FINDINGS A-373; failed at its connection, A-393): its ILK is restored
+    /// before its launch.
     pub revived: bool,
 }
 

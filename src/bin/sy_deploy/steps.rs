@@ -19,8 +19,9 @@
 //! added later, the IO's relation or, for an IO that revives a retired ILK (which keeps its
 //! relation), the check's pass in the record; once it is, a retry never checks again.
 //!
-//! A node whose name a removed deployment of its grouping left takes back that node's retired ILK
-//! (FINDINGS A-373): `restore_ilk` right before its launch (`run_node` on that ILK) or, for a WF,
+//! A node whose name a deployment of its grouping that holds nothing left (a removed one, FINDINGS
+//! A-373; a connection's that did not connect, A-393) takes back that node's retired ILK:
+//! `restore_ilk` right before its launch (`run_node` on that ILK) or, for a WF,
 //! before its compile (the orchestrator registers the WF's node on the active ILK that holds its
 //! name), unless the identity SHM holds the ILK active already.
 //!
@@ -97,9 +98,9 @@ pub enum StepKind {
     RunNode {
         role: String,
     },
-    /// A retired ILK a removed deployment's node left, taken back (`restore_ilk`, FINDINGS A-373)
-    /// before its node is launched on it. One identity no longer holds (purged) is replaced by a
-    /// new one, and the plan is made again.
+    /// A retired ILK a node of a deployment that holds nothing left, taken back (`restore_ilk`,
+    /// FINDINGS A-373, A-393) before its node is launched on it. One identity no longer holds
+    /// (purged) is replaced by a new one, and the plan is made again.
     RestoreIlk {
         role: String,
     },

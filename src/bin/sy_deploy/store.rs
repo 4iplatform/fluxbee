@@ -40,10 +40,11 @@ pub struct SourceRef {
 /// is the orchestrator's: empty until SY.deploy reads it from the node's status, after its
 /// `wf_rules_compile_apply`; its runtime is `wf.<workflow>`, which SY.wf-rules versions.
 ///
-/// A node whose name a removed deployment of the same grouping left (FINDINGS A-373) takes back
-/// that node's ILK, retired and not purged: `revived_from` names the removed deployment, and its
-/// steps restore the ILK (`restore_ilk`) before the node is launched on it. An ILK found purged is
-/// replaced by a new one, and `revived_from` goes.
+/// A node whose name a deployment of the same grouping that holds nothing left (a removed one,
+/// FINDINGS A-373, or one that failed at its connection, A-393) takes back that node's ILK,
+/// retired and not purged: `revived_from` names that deployment, and its steps restore the ILK
+/// (`restore_ilk`) before the node is launched on it. An ILK found purged is replaced by a new
+/// one, and `revived_from` goes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordNode {
     pub role: String,
@@ -128,7 +129,8 @@ pub struct Failure {
 
 impl Failure {
     /// Whether it is a connection's that did not connect: its IO retired, nothing else made, so
-    /// it holds nothing and resumes never (a new order goes under a new request key).
+    /// it holds nothing and resumes never. A new order goes under a new request key, and takes
+    /// back its IO's ILK (FINDINGS A-393).
     pub fn at_connection(&self) -> bool {
         self.error_code == CONNECTION_FAILED
     }
@@ -238,7 +240,8 @@ impl DeploymentRecord {
     }
 
     /// Whether it holds what its blanks gave it (a WhatsApp number, a connection's address, its
-    /// ED's email): every deployment that is not removed, but one that failed at its connection.
+    /// ED's email, a credential key), its package in its grouping and its nodes' names: every
+    /// deployment that is not removed, but one that failed at its connection.
     pub fn holds(&self) -> bool {
         self.state != DeploymentState::Removed && !self.failed_at_connection()
     }
