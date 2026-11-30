@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.172** | 2026-11-29 | `a1d3d39b` | motherbee + spokes (core): FINDINGS A-394 and A-396 (IO.cloud: `get_ilk` by email finds an ED's email, every summary marks an ED `virtual`), A-393 and A-395 (SY.deploy: a connection added later that did not connect is sent again, `CREDENTIAL_IN_USE`; SY.admin's help and 409) | ✅ live, gate0272 33 PASS (1 tool FAIL, re-run PASS) | snapshot `pre-a393-0-1-172` · `apt install fluxbee=0.1.171` |
+| **0.1.173** | 2026-11-29 | `ce9d2d54` | motherbee + spokes (core): FINDINGS A-402 with A-400 and A-401 (packages: a vault entry gives one node one blank's key, of the blank's `resource_type`, never an AI provider's; a literal or `$ref` key, or a blank given twice, refuses the package) | ✅ live, gate0273 15 PASS (5 tool FAILs, re-run PASS) | snapshot `pre-a402-0-1-173` · `apt install fluxbee=0.1.172` |
+| **0.1.172** | 2026-11-29 | `a1d3d39b` | motherbee + spokes (core): FINDINGS A-394 and A-396 (IO.cloud: `get_ilk` by email finds an ED's email, every summary marks an ED `virtual`), A-393 and A-395 (SY.deploy: a connection added later that did not connect is sent again, `CREDENTIAL_IN_USE`; SY.admin's help and 409) | ✅ replaced by 0.1.173 | snapshot `pre-a393-0-1-172` (deleted 2026-11-30) · `apt install fluxbee=0.1.171` |
 | **0.1.171** | 2026-11-29 | `88378d97` | motherbee + spokes (core): FINDINGS A-385 and A-386 (SY.identity: a replica publishes its hive's SY nodes' system ILKs alone, the primary takes nothing else from it and removes nothing because of a frame; a registration never names the seed's source) | ✅ replaced by 0.1.172 | snapshot `pre-a385-0-1-171` (deleted 2026-11-30) · `apt install fluxbee=0.1.170` |
 | **0.1.170** | 2026-11-28 | `3197dddf` | motherbee + spokes (core): FINDINGS A-373 fixed forward (SY.deploy reads a node retired a moment ago as absent) and A-384 (SY.identity keeps the primary's mark on a replica's push) | ✅ replaced by 0.1.171 | snapshot `pre-a384-0-1-170` (deleted 2026-11-29) · `apt install fluxbee=0.1.169` |
 | **0.1.169** | 2026-11-28 | `d663a0a1` | motherbee + spokes (core): FINDINGS A-373 and A-382 (SY.deploy: a removed deployment's nodes revived on their ILKs; a connection active only once its IO confirmed its ED), A-376, A-377, A-378 (SY.identity: an ED's email its alone at a Cloud signup, a registration and a restore; io.cloud passes `ADDRESS_TAKEN` to Cloud), SY.admin's help | ✅ replaced by 0.1.170 | snapshot `pre-a373-0-1-169` (deleted 2026-11-29) · `apt install fluxbee=0.1.168` |
@@ -181,6 +182,47 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.173 — a vault entry is one blank's key, never the tenant's AI key (FINDINGS A-402, A-400, A-401)
+
+- **Date:** 2026-11-29 (ART) · **Previous version:** 0.1.172 · **Commit:** `ce9d2d54`.
+- **Scope:** motherbee and the three spokes; the package's check (`src/solution_package.rs`), which
+  SY.deploy reads every package with (a publish and each copy it keeps), SY.deploy's doc comments,
+  SY.deploy's page and Archi's handbook. One branch: `coa/a402-vault`.
+- **Why:** the operator's call (2026-11-29): A-402 fixed now. A `vault_key` blank of an AI
+  provider's resource type could name the tenant's general AI key, and the deployment's
+  `vault_assign` would make it one node's, so every other agent of the tenant would lose it. Its
+  fix is the package's rule, which closes A-400 and A-401 too (the same mechanism).
+- **What changed:** a package's vault entry gives one node the key of one blank
+  (`check_vault_entry`):
+  - its key is exactly `{"$blank": ...}` naming a `vault_key` blank or a `whatsapp_channel`'s
+    `credential_key`: never a literal or a `$ref` (A-401: each order names its own key);
+  - it is of its blank's `resource_type`, the one SY.deploy checks the key by
+    (`CREDENTIAL_MISSING`), and never an AI provider's (`anthropic`, `openai`; A-402);
+  - a blank goes to one entry (A-400: SY.vault keeps one assignment of a key).
+  Anything else refuses the package (`PACKAGE_INVALID`, naming what is wrong), a kept copy too.
+  Cloud's flow is unchanged: a credential saved general is the IO's once its deployment assigns it.
+- **Before the deploy:** SY.deploy's five kept copies on 8.x read (plain-ed 1 and 2, email-imap 1,
+  whatsapp 1, gate-billing 1): all by blanks of their own type, none left out by the rule.
+- **Review:** mine; CI green on the branch (rust-tests with fmt and clippy, posture-guards,
+  router-dispatcher-guards).
+- **Build:** on fb-build 02:15:58–02:36:20Z (20.4 min: the change is in the library every binary
+  links); published in 15 s.
+- **The deploy:** the mark at 02:37:11Z; `ops deploy 0.1.173 --snapshot pre-a402-0-1-173 --drop
+  pre-a393-0-1-172` in 278 s; health clean.
+- **Checked on 8.x (the gate, gate0273, 02:41–02:42Z; `scratchpad/gate-tools/r173_gate.py`,
+  git-ignored; 15 PASS, 5 FAILs of the tool re-run PASS; no model calls):**
+  - **The smoke:** a throwaway node RUNNING in 9.2 s on 0.1.173, stopped, a stopped node read;
+    purged after.
+  - **The kept copies** read by the new rule after SY.deploy's restart: Cloud's `cd_catalog` lists
+    plain-ed 2, email-imap 1 and whatsapp 1; SY.deploy's journal since the mark leaves no copy out.
+  - **Five publishes refused** at once (1.2–1.3 s), `PACKAGE_INVALID` with their reasons: an AI
+    provider's key, one blank given twice, an entry of another type than its blank, a literal key,
+    a `$ref` key; nothing kept.
+  - **The tool's FAILs:** its first run sent the publishes to `POST /packages`, which SY.admin
+    does not route (`UNKNOWN_ROUTE`); the route is `/cd/packages`. Re-run, PASS.
+- **Rollback:** snapshot `pre-a402-0-1-173`, or `apt install fluxbee=0.1.172` and its
+  `update_installation`.
 
 ## 0.1.172 — Cloud's ED screens without detours (FINDINGS A-393..A-396)
 

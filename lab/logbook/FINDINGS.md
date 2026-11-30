@@ -620,9 +620,9 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-397 🔵 `plain-ed` 1 is still shipped, published by Archi and deployable with an email connection: such an ED keeps WhatsApp inside its executive, with channels in its document, against stage 4 §2.7, and its description still names io.wapp (low; packaging, SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
 - A-398 🔵 A marked ED leaves the identity SHM at once, so IO.cloud's `get_ilk` by its email answers `exists: false` while `register_human` answers `ILK_DELETED`; Cloud cannot mark an ED and `cd_remove` stops its nodes first, so it takes an operator's or Archi's delete while its email IO still runs (low; IO/io.cloud, identity; found 2026-11-29 building A-394).
 - A-399 🔵 IO.cloud's email-only `get_ilk` scan groups and re-probes by the tenant an ILK is charged to, but the SHM index keys a channel by its scope; after a `set_ilk_tenant` the two differ, and the scan can answer otherwise than a tenant-scoped call (low; IO/io.cloud; found 2026-11-29 building A-394, older than it).
-- A-400 🔵 A package can give one `$blank` key to two of its nodes through two vault entries; SY.vault keeps the last assignment, so one node never reads it. Better refused at publish (`check_package`, `src/solution_package.rs`) (low; packages, SY.deploy; found 2026-11-29 building A-395).
-- A-401 🔵 `CREDENTIAL_IN_USE` checks only the keys a blank names: a package whose vault entry names a literal or `$ref` key takes it from the previous deployment of that package (low; SY.deploy; found 2026-11-29 building A-395).
-- A-402 🔵 A `vault_key` blank of a provider's resource type can name the tenant's general AI key: `check_keys` checks only that it exists, and the deployment's `vault_assign` makes it one node's, so every other agent of the tenant loses it (`is_general_secret`, `src/bin/sy_vault.rs`). No shipped package has such a blank (medium; SY.deploy, SY.vault; found 2026-11-29 building A-395).
+- A-400 ✅ A package could give one `$blank` key to two of its nodes through two vault entries, SY.vault keeping the last assignment; a blank goes to one entry now, refused at publish (low; packages, SY.deploy; found 2026-11-29 building A-395; fixed in 0.1.173).
+- A-401 ✅ `CREDENTIAL_IN_USE` checked only the keys a blank names, and a vault entry could name a literal or `$ref` key, taken from the previous deployment of its package; every vault entry's key is a blank's now, so the check covers them all (low; SY.deploy; found 2026-11-29 building A-395; fixed in 0.1.173).
+- A-402 ✅ A `vault_key` blank of an AI provider's resource type could name the tenant's general AI key, which the deployment's `vault_assign` would make one node's; no vault entry is of an AI provider's resource type now, nor of another type than its blank's (medium; packages, SY.deploy; found 2026-11-29 building A-395; fixed in 0.1.173).
 - A-403 🔵 `cd_catalog`'s and `cd_unpublish`'s deployment counts, and `refresh_catalog`'s kept versions, count deployments that failed at their connection (`state != Removed`), which run nothing (low; SY.deploy; found 2026-11-29 building A-395).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
@@ -1700,6 +1700,28 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-402 [packages, SY.deploy] ✅ FIXED IN 0.1.173 — medium (found 2026-11-29 building A-395, read in the code) — a blank that names the tenant's AI key
+
+- **What:** a `vault_key` blank's key was checked only to exist, of the blank's resource type
+  (`check_keys`, `src/bin/sy_deploy/service.rs`), and the deployment's `vault_assign` replaces the
+  key's assigned nodes with its own node; a general secret is one with no owner and no assigned
+  node (`is_general_secret`, `src/bin/sy_vault.rs`). A vault entry could also name a literal or a
+  `$ref` key, which nothing checked (A-401), and one blank could go to two entries (A-400).
+- **Effect:** a blank of resource type `anthropic` or `openai` naming the tenant's general AI key
+  would make it one node's: every other agent of the tenant would read no key of its provider. No
+  shipped package had such a blank; Archi could write one.
+- **Status:** fixed in 0.1.173, the operator's call (2026-11-29). The package's check
+  (`check_vault_entry`, `src/solution_package.rs`) now takes a vault entry only:
+  - as `{"$blank": ...}` of a `vault_key` blank or a `whatsapp_channel`'s `credential_key`;
+  - of its blank's resource type, and never an AI provider's;
+  - with a blank in one entry.
+
+  Anything else is `PACKAGE_INVALID`, a kept copy too. Cloud's flow is unchanged: a credential
+  saved general is the IO's once its deployment assigns it.
+- **gate0273:**
+  - five bad publishes refused at once with their reasons, nothing kept;
+  - the kept copies on 8.x read by the new rule.
 
 ### A-397 [packaging, SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — plain-ed 1 still offered
 
