@@ -1,7 +1,7 @@
 # The Digital Executive v1: its own memory
 
-**Status:** LIVE in 0.1.174 (gate0274, 2026-11-30;
-[the ledger](../lab/DEPLOYMENTS.md)). The design was decided with the operator on 2026-11-30
+**Status:** LIVE in 0.1.174 (gate0274, 2026-11-30), with `EVENTS.md` dated by the software
+since 0.1.175 (gate0275; [the ledger](../lab/DEPLOYMENTS.md)). The design was decided with the operator on 2026-11-30
 ([notes](digital-executive-v1.md) §55, §56), from the code read for it (§1). It replaces the build
 design of 2026-11-29, which kept the files on the motherbee (withdrawn, §10).
 

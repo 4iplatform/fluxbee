@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.175** | 2026-11-30 | `6ba19fd8` | motherbee + spokes (core): FINDINGS A-405 (the software dates EVENTS.md: each line an ED adds starts with the node's clock in UTC to the minute, an undated `[closed: …]` takes it too, the card's example names no date) and A-404 (ai.generic's `tools.json` packaged compact, 45 KiB of the 96 `get_runtime` carries; the build stops past 96 KiB, CI fails past 80%) | ✅ live, gate0275 20 PASS | snapshot `pre-a405-0-1-175` · `apt install fluxbee=0.1.174` |
 | **0.1.174** | 2026-11-30 | `a11579a5` | motherbee + spokes (core): the ED's own memory and the copies (docs/digital-executive-v1-memory.md; notes §55, §56): `MEMORY.md` and `EVENTS.md` beside a confirmed ED's conscious's `config.json`, its tools `own_file_read` and `own_file_edit` (changes under one lock), `MEMORY.md` first in every turn with the 80% notes, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s `own_file` on the hash read; a copy, a machine's mail and a bounce run that conscious's model with nothing sent, the loop bound never | ✅ live, gate0274 45 PASS (5 FAILs re-run PASS: 4 of the tool, 1 of the test's fact) | snapshot `pre-edmem-0-1-174` · `apt install fluxbee=0.1.173` |
 | **0.1.173** | 2026-11-29 | `ce9d2d54` | motherbee + spokes (core): FINDINGS A-402 with A-400 and A-401 (packages: a vault entry gives one node one blank's key, of the blank's `resource_type`, never an AI provider's; a literal or `$ref` key, or a blank given twice, refuses the package) | ✅ live, gate0273 15 PASS (5 tool FAILs, re-run PASS) | snapshot `pre-a402-0-1-173` · `apt install fluxbee=0.1.172` |
 | **0.1.172** | 2026-11-29 | `a1d3d39b` | motherbee + spokes (core): FINDINGS A-394 and A-396 (IO.cloud: `get_ilk` by email finds an ED's email, every summary marks an ED `virtual`), A-393 and A-395 (SY.deploy: a connection added later that did not connect is sent again, `CREDENTIAL_IN_USE`; SY.admin's help and 409) | ✅ replaced by 0.1.173 | snapshot `pre-a393-0-1-172` (deleted 2026-11-30) · `apt install fluxbee=0.1.171` |
@@ -183,6 +184,39 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.175 — the software dates EVENTS.md, and the tool catalog compact (FINDINGS A-405, A-404)
+
+- **Date:** 2026-11-30 (ART) · **Previous version:** 0.1.174 · **Commit:** `6ba19fd8`.
+- **Scope:** motherbee and the three spokes; the AI SDK's own-file store and `own_file_edit`'s card,
+  ai.generic's catalog (`docs/reference/agent-tools.{json,md}`) and a test of its size, and the
+  package's script (`packaging/build-deb.sh`). One branch: `coa/a405-dates`.
+- **Why:** the operator's calls after gate0274 (notes §57). The model should not have to ask for
+  the date each time: the software writes it when an entry is written (A-405). The tool catalog's
+  room is the message's, so it is written compact (A-404).
+- **What changed:**
+  - **EVENTS.md's dates:** each line an `add` brings is written `- <stamp> · <its text>`, the
+    stamp being the node's clock in UTC to the minute (`2026-11-30 15:25 UTC`). An undated
+    `[closed: …]` or `[closed]` takes it too. MEMORY.md and the operator's `CONFIG_SET` are never
+    dated. The card's example names no date and says the tool dates both.
+  - **The catalog:** `tools.json` is packaged compact (45,319 bytes of the 98,304 `get_runtime`
+    carries); the build stops past 96 KiB, and a test fails CI past 80% of it.
+- **Review:** mine; the branch's first CI failed on the card test that still read the old example
+  (fixed in the branch); CI green on the branch and on the integrated head.
+- **Build:** on fb-build 14:55:48–15:19:53Z (24.1 min); published in 14 s.
+- **The deploy:** the mark at 15:20:21Z; `ops deploy 0.1.175 --snapshot pre-a405-0-1-175 --drop
+  pre-edmem-0-1-174` in 259 s; health clean.
+- **Checked on 8.x (the gate, gate0275, 15:21–15:26Z; `scratchpad/gate-tools/r175_gate.py`,
+  git-ignored; 20 PASS; model calls: the conscious's turns):**
+  - **The smoke:** a throwaway node RUNNING in 8.1 s on 0.1.175, stopped, a stopped node read.
+  - **The catalog:** `get_runtime` carries 0.1.175's (20 tools, 3.4 s), its `own_file_edit` line
+    naming no date; `tools.json` one line of 45,319 bytes on the motherbee and on worker1.
+  - **An ED born from Cloud's door** with its mailbox. A promise asked by mail: its line written
+    `- 2026-11-30 15:25 UTC · [open] asked · Ana …`, the model's text with no date. The promise
+    called off: `[closed 2026-11-30 15:26 UTC: no longer needed, Ana got the quote elsewhere]`.
+  - **The ED removed.**
+- **Rollback:** snapshot `pre-a405-0-1-175`, or `apt install fluxbee=0.1.174` and its
+  `update_installation`.
 
 ## 0.1.174 — the ED's own memory, and a copy that runs its model with nothing sent
 
