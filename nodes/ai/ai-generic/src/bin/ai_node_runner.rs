@@ -2052,8 +2052,7 @@ impl GenericAiNode {
                     "The prompt is the agent ILK's definition; while it has none (no hashes, no asset loaded, ILK not found) the model runs a fixed unconfigured prompt.",
                     "config.runtime.cognitive_definition (poll_interval_secs, blob_root) applies at the next start.",
                     "config.speaks_as (an ilk:<uuid>) names the person this agent speaks as, a Digital Executive's for its conscious: its solution replies carry that person as src_ilk while identity confirms it (this node's ILK works for the person, in the role conscious), and its own ILK otherwise; NODE_STATUS_GET's extensions.speaks_as says which and why. It applies at the next start.",
-                    "config.runtime.immediate_memory is refused: the agent's memory is the cognition package of its conversation, which the router attaches to its messages; ai.generic keeps none of its own.",
-                    "own_files, on a node whose config named speaks_as when it started (a Digital Executive's conscious): its ED's MEMORY.md and EVENTS.md, read from the node's own directory at the GET, each {text, bytes, bound, hash}, bytes measured as the text's JSON string against bounds of 12288 and 49152. They are not config: never in config.json, effective_config or config_version. CONFIG_SET with own_file {file, text, base_hash} in place of config replaces one of them whole while its hash is still base_hash (FILE_CHANGED with the current hash otherwise; read it again), within its bound (too_large); it needs no config_version and changes none."
+                    "config.runtime.immediate_memory is refused: the agent's memory is the cognition package of its conversation, which the router attaches to its messages; ai.generic keeps none of its own."
                 ]
             },
             "effective_config": state.effective_config.as_ref().map(redact_secrets),
@@ -2063,10 +2062,17 @@ impl GenericAiNode {
             "active_prompt_chars": active_prompt_chars,
             "error": error,
         });
-        // A Digital Executive's conscious shows its ED's own files beside its config, never in it
-        // (docs/digital-executive-v1-memory.md §5).
+        // A Digital Executive's conscious shows its ED's own files beside its config, never in it,
+        // and its contract says how to correct one (docs/digital-executive-v1-memory.md §5). Any
+        // other node's answer is as before.
         if let Some(files) = &self.own_files {
             response["own_files"] = own_files_view(files, &self.node_name).await;
+            if let Some(notes) = response
+                .pointer_mut("/contract/notes")
+                .and_then(Value::as_array_mut)
+            {
+                notes.push(json!(OWN_FILES_CONTRACT_NOTE));
+            }
         }
         response
     }
@@ -2127,6 +2133,17 @@ impl GenericAiNode {
         })
     }
 }
+
+/// What a conscious's `CONFIG_GET` contract says of its own files (docs/digital-executive-v1-memory.md
+/// §5).
+const OWN_FILES_CONTRACT_NOTE: &str = "own_files (this node's config named speaks_as when it \
+    started: it is a Digital Executive's conscious): its ED's MEMORY.md and EVENTS.md, read from \
+    the node's own directory at the GET, each {text, bytes, bound, hash}, bytes measured as the \
+    text's JSON string against bounds of 12288 and 49152. They are not config: never in \
+    config.json, effective_config or config_version. CONFIG_SET with own_file {file, text, \
+    base_hash} in place of config replaces one of them whole while its hash is still base_hash \
+    (FILE_CHANGED with the current hash otherwise: read it again), within its bound (too_large); \
+    it needs no config_version and changes none.";
 
 /// `CONFIG_GET`'s `own_files` (docs/digital-executive-v1-memory.md §5): both of the ED's files as
 /// they are at the GET, by name, each `{text, bytes, bound, hash}`. One that cannot be read shows
@@ -14677,6 +14694,10 @@ mod tests {
     async fn config_get_shows_the_own_files_of_a_conscious_beside_its_config() {
         let plain = config_answer(&test_node(), admin_request(MSG_CONFIG_GET)).await;
         assert!(plain.get("own_files").is_none(), "{plain}");
+        assert!(
+            !plain["contract"]["notes"].to_string().contains("own_files"),
+            "any other node's CONFIG_GET is as before"
+        );
 
         let (node, files) = conscious_node("get");
         {
@@ -14686,6 +14707,10 @@ mod tests {
             state.config_version = 7;
         }
         let empty = config_answer(&node, admin_request(MSG_CONFIG_GET)).await;
+        assert!(empty["contract"]["notes"]
+            .as_array()
+            .expect("notes")
+            .contains(&json!(OWN_FILES_CONTRACT_NOTE)));
         let empty_hash = fluxbee_ai_sdk::own_file_hash(b"");
         assert_eq!(
             empty["own_files"],
