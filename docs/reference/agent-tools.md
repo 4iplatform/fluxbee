@@ -2278,11 +2278,12 @@ Output:
 
 Move a pending task of yours to another date and time.
 
-- **When to use:** When what it waits for comes later, or someone asks for another day.
+- **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `task` is its id, such as `t7k2q`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.
   - Only its time changes: what, for whom and its conversation stay.
+  - In the turn a task is due in, its timer has fired: the task is set again at the new time, as it was.
 - **Returns:** `{status: "ok", id, task}`: the task at its new time.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
@@ -2290,6 +2291,7 @@ Move a pending task of yours to another date and time.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
   - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
   - `too_far`: `due` is more than 366 days ahead.
+  - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
 
 Input:

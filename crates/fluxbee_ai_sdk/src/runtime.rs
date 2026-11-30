@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use crate::capabilities::{
     address_to_conversation, identity_of_node, result_conversation, screen_capability_result,
-    IdentityRead, ResultScreen,
+    CapabilityConversation, IdentityRead, ResultScreen,
 };
 use crate::errors::AiSdkError;
 use crate::errors::Result;
@@ -1084,6 +1084,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             );
             self.answer_not_taken(
                 &msg,
+                task,
                 "identity does not confirm yet the executive this agent speaks as",
             );
         } else if self.waiting.is_empty() && self.workers.len() < self.config.worker_pool_size {
@@ -1120,23 +1121,29 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             }
             self.answer_not_taken(
                 &msg,
+                task,
                 "every model worker is busy and the queue for them is full",
             );
         }
     }
 
-    /// Answers `fire`, a task's fire not taken, `NOT_TAKEN` (`node_busy`, retryable) on its trace,
-    /// from the direct lane, so SY.timer sends it again. With every place of the lane taken it is
-    /// not sent, and SY.timer, which takes no answer within 30 s as the fire delivered, loses the
-    /// task: a WARN says so.
-    fn answer_not_taken(&mut self, fire: &Message, detail: &str) {
+    /// Answers `fire`, the fire of `task` not taken, `NOT_TAKEN` (`node_busy`, retryable) on its
+    /// trace, from the direct lane, so SY.timer sends it again. With every place of the lane taken
+    /// it is not sent, and SY.timer, which takes no answer within 30 s as the fire delivered, loses
+    /// the task: a promise not kept, which a WARN names (`warn_task_lost`).
+    fn answer_not_taken(&mut self, fire: &Message, task: &Task, detail: &str) {
         if !self.has_direct_place(DirectPlace::Control) {
-            tracing::warn!(
-                trace_id = %fire.routing.trace_id,
-                direct_capacity = self.config.direct_capacity,
-                detail = %detail,
-                "ai runtime could not answer NOT_TAKEN to a task that is due: every place of the \
-                 direct lane is taken; SY.timer takes the fire as delivered, and the task is lost"
+            warn_task_lost(
+                configured_person(self.config.speaks_as.as_deref()),
+                &fire.routing.trace_id,
+                task,
+                None,
+                &format!(
+                    "it was not taken ({detail}), and its NOT_TAKEN could not be sent: every one of \
+                     the {} places of the direct lane was taken, so SY.timer takes the fire as \
+                     delivered",
+                    self.config.direct_capacity
+                ),
             );
             return;
         }
@@ -1361,6 +1368,20 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// were before, and the tasks that run end first.
     async fn finish(&mut self) -> Result<()> {
         if !self.waiting.is_empty() {
+            // A task's fire among them is a promise lost: SY.timer took it as delivered.
+            let node_name = self.writer.full_name();
+            for msg in &self.waiting {
+                if let Some(task) = task_fire_taken(msg, &self.config, &node_name) {
+                    warn_task_lost(
+                        configured_person(self.config.speaks_as.as_deref()),
+                        &msg.routing.trace_id,
+                        &task,
+                        task.payload.conversation.as_ref(),
+                        "the AI runtime stopped while its turn waited for a model worker: it is \
+                         not run, and SY.timer took its fire as delivered",
+                    );
+                }
+            }
             tracing::warn!(
                 turns = self.waiting.len(),
                 "ai runtime stopped with LLM turns waiting for a worker; they are not run"
@@ -1576,6 +1597,32 @@ fn not_taken_node_busy(fire: &Message, detail: &str) -> Message {
     }
 }
 
+/// A task of the ED's lost, a promise not kept, logged (docs/digital-executive-v1-tasks.md §9: "it
+/// loses a promise, and that is logged"): a WARN that names the ED the config names, the task, its
+/// due time, its fire's trace, its conversation when it has one, and why.
+fn warn_task_lost(
+    ed: Option<&str>,
+    trace_id: &str,
+    task: &Task,
+    conversation: Option<&CapabilityConversation>,
+    why: &str,
+) {
+    let due = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(task.due_utc_ms)
+        .map(|due| due.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default();
+    tracing::warn!(
+        ed = ?ed,
+        task = %task.id,
+        due = %due,
+        due_utc_ms = task.due_utc_ms,
+        trace_id = %trace_id,
+        io_node = ?conversation.map(|conversation| conversation.io_node.as_str()),
+        thread_id = ?conversation.map(|conversation| conversation.thread_id.as_str()),
+        why = %why,
+        "a task of the ED is lost: a promise not kept"
+    );
+}
+
 /// Sends `answer`, the handler's answer to a task's fire, into the task's conversation
 /// (docs/digital-executive-v1-tasks.md §3.4, §9), as a capability's result's
 /// (`address_to_conversation`): to its IO node, for its person, in its thread, with its
@@ -1594,7 +1641,7 @@ async fn send_task_answer<W: ReplyWriter>(
     let answer_bytes = answer
         .as_ref()
         .map(|answer| serde_json::to_vec(&answer.payload).map_or(0, |payload| payload.len()));
-    let Some(conversation) = task.payload.conversation else {
+    let Some(conversation) = task.payload.conversation.clone() else {
         tracing::info!(
             trace_id = %trace_id,
             task = %task.id,
@@ -1604,26 +1651,25 @@ async fn send_task_answer<W: ReplyWriter>(
         );
         return Ok(());
     };
+    let ed = configured_person(config.speaks_as.as_deref());
     if conversation.reply_target.is_none() {
-        tracing::warn!(
-            trace_id = %trace_id,
-            task = %task.id,
-            io_node = %conversation.io_node,
-            thread_id = %conversation.thread_id,
-            answer_bytes = answer_bytes.unwrap_or(0),
-            "a task's answer cannot reach its person: its conversation has no reply_target, so \
-             nothing is sent, and a promise is not kept"
+        warn_task_lost(
+            ed,
+            trace_id,
+            &task,
+            Some(&conversation),
+            "its turn ran, and its answer cannot reach its person: its conversation has no \
+             reply_target (a copy's has none), so nothing is sent",
         );
         return Ok(());
     }
     let Some(mut answer) = answer.filter(is_task_answer) else {
-        tracing::warn!(
-            trace_id = %trace_id,
-            task = %task.id,
-            io_node = %conversation.io_node,
-            thread_id = %conversation.thread_id,
-            "a task's turn gave no answer to send: nothing reaches its person, and a promise is \
-             not kept"
+        warn_task_lost(
+            ed,
+            trace_id,
+            &task,
+            Some(&conversation),
+            "its turn gave no answer to send (none, or an error): nothing reaches its person",
         );
         return Ok(());
     };
@@ -4543,5 +4589,86 @@ mod tests {
         assert_eq!(not_taken.routing.src, "");
         assert_eq!(not_taken.meta.thread_id, None);
         assert_eq!(not_taken.payload["detail"], json!("busy"));
+    }
+
+    /// §9 (the operator: a task not done loses its promise, and that is logged): a task's fire
+    /// still waiting for a model worker when the runtime stops is never run nor answered, as any
+    /// waiting turn, and a WARN names the ED, the task and its due time; the turn that ran ends as
+    /// ever.
+    #[tokio::test]
+    async fn a_tasks_fire_waiting_when_the_runtime_stops_is_dropped() {
+        let config = RuntimeConfig {
+            worker_pool_size: 1,
+            self_ilk_id: Some(CONSCIOUS.to_string()),
+            speaks_as: Some(ED.to_string()),
+            ..RuntimeConfig::default()
+        };
+        let node = Arc::new(GatedNode::for_config(&config));
+        let metrics = Arc::new(RuntimeMetrics::default());
+        metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        let (sent, mut answers) = mpsc::unbounded_channel();
+        let mut lanes = Lanes::new(node.clone(), TestWriter::new(sent), config, metrics);
+        lanes.take(turn("turn-1")).unwrap();
+        lanes
+            .take(task_fire(
+                "fire-waits",
+                TEST_TIMER,
+                task_conversation(Some(mail_reply_target())),
+            ))
+            .unwrap();
+        assert_eq!(lanes.waiting.len(), 1);
+
+        node.turns.add_permits(1);
+        lanes.finish().await.expect("the runtime stops");
+        assert!(lanes.waiting.is_empty());
+        assert_eq!(node.started(), ["turn-1"]);
+        assert_eq!(
+            answers
+                .recv()
+                .await
+                .expect("turn-1's answer")
+                .routing
+                .trace_id,
+            "turn-1"
+        );
+        assert!(answers.try_recv().is_err(), "nothing for the fire");
+    }
+
+    /// §9: a NOT_TAKEN that finds every place of the direct lane taken is not sent, so SY.timer
+    /// takes the fire as delivered and the task is lost: a WARN names it, and nothing runs it.
+    #[tokio::test(start_paused = true)]
+    async fn a_not_taken_with_the_direct_lane_full_is_not_sent() {
+        let mut runtime = Harness::start(RuntimeConfig {
+            direct_capacity: 1,
+            direct_user_capacity: 1,
+            self_ilk_id: Some(CONSCIOUS.to_string()),
+            speaks_as: Some(ED.to_string()),
+            ..RuntimeConfig::default()
+        });
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Err("identity names no person this node's ILK works for".to_string()),
+            Instant::now(),
+        );
+        runtime.send(status_request("held")).await;
+        assert_eq!(runtime.started(1).await, ["held"]);
+        runtime
+            .send(task_fire(
+                "fire-lost",
+                TEST_TIMER,
+                task_conversation(Some(mail_reply_target())),
+            ))
+            .await;
+        runtime.no_answer().await;
+        assert_eq!(runtime.node.started(), ["held"]);
+        runtime.let_held_go(1);
+        assert_eq!(runtime.answer().await.routing.trace_id, "held");
+        runtime.no_answer().await;
     }
 }

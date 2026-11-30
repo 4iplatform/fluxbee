@@ -502,9 +502,10 @@ struct BehaviorContext {
     /// The conversation `ask_capability` carries (`CapabilityConversation::of_turn`), never the
     /// model's, and a task set in this turn keeps.
     conversation: Option<CapabilityConversation>,
-    /// Where a task set in this turn comes from, its conversation's channel and subject
-    /// (`TaskOrigin`, docs/digital-executive-v1-tasks.md §3.2), never the model's.
-    task_from: Option<String>,
+    /// Where a task set in this turn comes from (`TaskOrigin`, docs/digital-executive-v1-tasks.md
+    /// §3.2), never the model's: the turn's conversation, its channel and subject, and, on the turn
+    /// a task is due in, that task, which `task_move` sets again (§3.3).
+    task_origin: TaskOrigin,
     /// Whether a tool has run in this message's tool loop (`ToolRunWatch`): a failure after that
     /// is never answered as retryable, since sending the message again would run the tool again.
     tool_ran: AtomicBool,
@@ -523,24 +524,29 @@ impl BehaviorContext {
                 None => extract_src_ilk(msg),
             },
             trace_id: Some(msg.routing.trace_id.clone()),
-            conversation: origin.conversation,
-            task_from: Some(origin.from),
+            conversation: origin.conversation.clone(),
+            task_origin: origin,
             tool_ran: AtomicBool::new(false),
         }
     }
 
     /// The context of the turn `task` is due in, on its fire's trace
     /// (docs/digital-executive-v1-tasks.md §3.4): the task's conversation, its thread and its
-    /// person, so a capability asked or a task set then belongs to that conversation too.
+    /// person, so a capability asked or a task set then belongs to that conversation too; and the
+    /// task, which `task_move` sets again in this turn (§3.3).
     fn of_task(fire: &Message, task: &Task) -> Self {
         let origin = TaskOrigin::of_task(task);
-        let conversation = origin.conversation.as_ref();
+        let conversation = origin.conversation.clone();
         Self {
-            thread_id: conversation.map(|conversation| conversation.thread_id.clone()),
-            src_ilk: conversation.and_then(|conversation| conversation.person_ilk.clone()),
+            thread_id: conversation
+                .as_ref()
+                .map(|conversation| conversation.thread_id.clone()),
+            src_ilk: conversation
+                .as_ref()
+                .and_then(|conversation| conversation.person_ilk.clone()),
             trace_id: Some(fire.routing.trace_id.clone()),
-            conversation: origin.conversation,
-            task_from: Some(origin.from),
+            conversation,
+            task_origin: origin,
             tool_ran: AtomicBool::new(false),
         }
     }
@@ -1519,16 +1525,13 @@ impl GenericAiNode {
             .register_tools(registry)?;
         }
         // And keeps its ED's tasks, on the same terms, in the ED's zone, set from this turn's
-        // conversation (docs/digital-executive-v1-tasks.md §3.3).
+        // conversation, the task it is due for among them (docs/digital-executive-v1-tasks.md §3.3).
         if let (Some(timers), Some(files)) = (&self.tasks, &self.own_files) {
             TaskToolsProvider::new(
                 timers.clone(),
                 self.runtime_load.speaks_as_person(),
                 files.zone(),
-                TaskOrigin {
-                    conversation: ctx.conversation.clone(),
-                    from: ctx.task_from.clone().unwrap_or_else(|| "none".to_string()),
-                },
+                ctx.task_origin.clone(),
             )
             .register_tools(registry)?;
         }
@@ -14942,16 +14945,44 @@ mod tests {
         );
         assert!(!content.contains("Your MEMORY.md"), "{content}");
 
-        // A task of the ED's own: nothing it writes is sent.
-        let own = node
-            .on_message(task_fire_message(Value::Null))
-            .await
-            .expect("on_message")
-            .expect("an answer");
-        assert!(own.payload["content"]
-            .as_str()
-            .expect("its text")
-            .contains("nothing you write here is sent to anyone"));
+        // A task of the ED's own, or one set in a copy's turn (no reply_target): nothing it writes
+        // is sent, and its block says so.
+        for conversation in [
+            Value::Null,
+            json!({
+                "thread_id": "thread:sha256:quote",
+                "io_node": "IO.imap.laura@motherbee",
+                "reply_target": null
+            }),
+        ] {
+            let answer = node
+                .on_message(task_fire_message(conversation.clone()))
+                .await
+                .expect("on_message")
+                .expect("an answer");
+            assert!(
+                answer.payload["content"]
+                    .as_str()
+                    .expect("its text")
+                    .ends_with(
+                        "\nNothing you write here is sent to anyone: this task has no \
+                         conversation an answer can reach. Do the task now, or move it \
+                         (task_move)."
+                    ),
+                "{conversation}: {answer:?}"
+            );
+        }
+
+        // The turn's context carries the task, which task_move sets again in it.
+        let task = fluxbee_ai_sdk::task_fire_of(&fire, &node.node_name).expect("a task's fire");
+        let ctx = BehaviorContext::of_task(&fire, &task);
+        assert_eq!(ctx.task_origin.due.as_ref(), Some(&task));
+        assert_eq!(ctx.thread_id.as_deref(), Some("thread:sha256:quote"));
+        assert_eq!(
+            ctx.src_ilk.as_deref(),
+            Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab")
+        );
+        assert_eq!(ctx.conversation, ctx.task_origin.conversation);
 
         node.control_plane.write().await.current_state = NodeLifecycleState::Unconfigured;
         assert!(node.on_message(fire).await.expect("on_message").is_none());

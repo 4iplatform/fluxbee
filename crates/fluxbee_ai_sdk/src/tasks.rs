@@ -177,7 +177,7 @@ impl TaskPayload {
             .and_then(|conversation| {
                 serde_json::from_value::<CapabilityConversation>(conversation.clone()).ok()
             })
-            .filter(answerable);
+            .filter(names_an_io_node);
         Self {
             what: text("what").unwrap_or_default(),
             for_whom: text("for"),
@@ -192,8 +192,8 @@ impl TaskPayload {
     }
 }
 
-/// Whether a task's answer can go into `conversation`: it names a thread and an IO node.
-fn answerable(conversation: &CapabilityConversation) -> bool {
+/// Whether `conversation` is one a task's answer may go into: it names a thread and an IO node.
+fn names_an_io_node(conversation: &CapabilityConversation) -> bool {
     let io_node = conversation.io_node.trim();
     !conversation.thread_id.trim().is_empty() && io_node.starts_with("IO.") && io_node.contains('@')
 }
@@ -232,6 +232,17 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 impl Task {
+    /// Whether the answer of the turn it is due in can reach a person (§3.4): it was set in a
+    /// conversation that names an IO node and carries that IO's `reply_target`.
+    pub fn answer_can_go(&self) -> bool {
+        self.payload
+            .conversation
+            .as_ref()
+            .is_some_and(|conversation| {
+                names_an_io_node(conversation) && conversation.reply_target.is_some()
+            })
+    }
+
     /// The task a timer of the conscious holds: one marked as a task, whose `client_ref` names
     /// its id. None for any other timer.
     pub fn of_timer(timer: &TimerInfo) -> Option<Self> {
@@ -272,11 +283,14 @@ impl Task {
 }
 
 /// Where a task is set (§3.2): the conversation of the turn, never the model's, and `from`, that
-/// conversation's channel and subject (`email, "Cotización"`), or `none`.
+/// conversation's channel and subject (`email, "Cotización"`), or `none`; and, on the turn a task is
+/// due in, that task (`due`), which `task_move` sets again, its timer having fired (§3.3).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TaskOrigin {
     pub conversation: Option<CapabilityConversation>,
     pub from: String,
+    /// The task this turn is due for, on its own turn (`of_task`); None on any other turn.
+    pub due: Option<Task>,
 }
 
 impl TaskOrigin {
@@ -309,15 +323,21 @@ impl TaskOrigin {
             (Some(channel), None) => channel,
             (None, _) => NONE.to_string(),
         };
-        Self { conversation, from }
+        Self {
+            conversation,
+            from,
+            due: None,
+        }
     }
 
     /// The origin on the turn a task is due in: the task's own, so a task set or a capability
-    /// asked then belongs to the same conversation.
+    /// asked then belongs to the same conversation, and the task itself, which `task_move` sets
+    /// again.
     pub fn of_task(task: &Task) -> Self {
         Self {
             conversation: task.payload.conversation.clone(),
             from: task.payload.from.clone(),
+            due: Some(task.clone()),
         }
     }
 }
@@ -364,7 +384,8 @@ fn lateness(late_ms: i64) -> String {
 
 /// The task's block in the turn it is due in (§3.4), after MEMORY.md's: the task in its template,
 /// in `zone`; how late it is, past `TASK_LATE_AFTER`, by the node's clock `now`; and where the
-/// answer goes: into the task's conversation, or, with none, to no one.
+/// answer goes: into the task's conversation when it can reach a person there
+/// (`Task::answer_can_go`), or else to no one.
 ///
 /// ```text
 /// A task of yours is due now:
@@ -380,14 +401,11 @@ pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> S
     } else {
         "A task of yours is due now:".to_string()
     };
-    let last = match &task.payload.conversation {
-        Some(_) => {
-            "Your answer goes to that conversation. Do the task now, or move it (task_move)."
-        }
-        None => {
-            "It was set in no conversation: nothing you write here is sent to anyone. Do the task \
-             now, or move it (task_move)."
-        }
+    let last = if task.answer_can_go() {
+        "Your answer goes to that conversation. Do the task now, or move it (task_move)."
+    } else {
+        "Nothing you write here is sent to anyone: this task has no conversation an answer can \
+         reach. Do the task now, or move it (task_move)."
     };
     format!("{first}\n{}\n{last}", task.render(zone))
 }
@@ -611,6 +629,7 @@ mod tests {
             TaskOrigin {
                 conversation: None,
                 from: "none".to_string(),
+                due: None,
             }
         );
         // A long subject is cut.
@@ -622,12 +641,14 @@ mod tests {
             TaskOrigin::of_turn(&long).from,
             format!("email, \"{}…\"", "x".repeat(120))
         );
-        // On a task's own turn, the task's.
+        assert_eq!(TaskOrigin::of_turn(&mail).due, None);
+        // On a task's own turn, the task's, and the task.
         assert_eq!(
             TaskOrigin::of_task(&pedros_quote()),
             TaskOrigin {
                 conversation: Some(conversation()),
                 from: "email, \"Cotización\"".to_string(),
+                due: Some(pedros_quote()),
             }
         );
     }
@@ -750,7 +771,8 @@ mod tests {
     }
 
     /// §3.4: the task's block, as the design writes it; past a minute late it says by how much,
-    /// and with no conversation its last line says nothing written here is sent.
+    /// and when no answer can reach a person (no conversation, or one with no `reply_target`, as a
+    /// copy's) its last line says nothing written here is sent.
     #[test]
     fn the_task_block_says_where_the_answer_goes_and_how_late() {
         let task = pedros_quote();
@@ -781,16 +803,24 @@ mod tests {
             );
         }
 
-        let mut own = task;
+        assert!(task.answer_can_go());
+        let mut own = task.clone();
         own.payload.conversation = None;
-        let block = task_due_prompt_block(&own, zone(), due);
-        assert!(
-            block.ends_with(
-                "\nIt was set in no conversation: nothing you write here is sent to anyone. Do \
-                 the task now, or move it (task_move)."
-            ),
-            "{block}"
-        );
+        let mut copy = task;
+        if let Some(conversation) = copy.payload.conversation.as_mut() {
+            conversation.reply_target = None;
+        }
+        for cannot_go in [own, copy] {
+            assert!(!cannot_go.answer_can_go());
+            let block = task_due_prompt_block(&cannot_go, zone(), due);
+            assert!(
+                block.ends_with(
+                    "\nNothing you write here is sent to anyone: this task has no conversation an \
+                     answer can reach. Do the task now, or move it (task_move)."
+                ),
+                "{block}"
+            );
+        }
     }
 
     /// §3.4: the answer is a `user` message on the fire's trace, which the runtime sends into the
