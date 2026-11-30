@@ -350,9 +350,15 @@ waits until it is seen in use (notes §53).
   - `bounce`: "This is a bounce: your mail did not reach `juan@client.example`: nothing you write
     here is sent to anyone."
 - **Its tools:** all of the ED's, as in any turn. `own_file_edit` is the one it is for.
-- **Its answer:** the runtime sends nothing. The handler's answer is dropped with an INFO line that
-  names the notice's kind, its thread and the answer's size. So there is no entry in the cycle's
-  trace either.
+- **Its answer:** the runtime sends nothing. The handler's answer, an error one too, is dropped with
+  an INFO line that names the notice's kind, its thread and the answer's size. So there is no entry
+  in the cycle's trace either, and nothing records it as said: ai.generic keeps no immediate memory,
+  and cognition only gets what the router delivers.
+- **What its tools leave** (read in the build):
+  - A file a tool made in that turn is already in the blob store when the answer is dropped, so it
+    stays there with nothing pointing to it.
+  - A capability asked in that turn answers into the mail's conversation, as any capability's
+    result does. io.imap refuses an answer with no `reply_target`, so that one is not sent either.
 - **Its cost:** one model turn per notice, billed to the ED's tenant like any turn (`llm_usage`). A
   busy list costs one turn per mail, which is seen in use.
 
@@ -450,10 +456,11 @@ waits until it is seen in use (notes §53).
 
 - **One release, the memory and the copies** (the operator, 2026-11-30): one CI, one deploy, one
   gate. It touches:
-  - the AI SDK: the two tools' cards and their offer, like `ask_capability`; the notices that run,
-    and their dropped answer;
-  - ai.generic: the files, the lock, the blocks, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s
-    `own_file`;
+  - the AI SDK: the files' store with its lock and bounds (`own_files.rs`, beside `thread_state`),
+    the two tools and their offer, like `ask_capability` (`own_files_tools.rs`), the notices that
+    run, and their dropped answer (`runtime.rs`);
+  - ai.generic: the store in the node's own directory, the blocks, `CONFIG_GET`'s `own_files` and
+    `CONFIG_SET`'s `own_file`;
   - Archi's handbook, installed by the .deb;
   - stage 4's §4, which then names the notices that run on an ED's conscious.
 - **Alone:** the AI SDK is shared code, so the release carries nothing of another binary.
