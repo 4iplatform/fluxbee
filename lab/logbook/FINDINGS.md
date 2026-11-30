@@ -612,14 +612,18 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 - A-389 🔵 The primary's "identity publish reader ended" warning prints the publishing hive's name in Display form, which with `identity.sync.auth` off is the peer's unchecked word (the registry-drop warning prints it in Debug form on purpose) (low; identity; found 2026-11-29 building A-385's fix).
 - A-390 🔵 An order that failed at its connection, sent again through Cloud's door, answers `CONNECTION_FAILED` with its failure as text only: IO.cloud keeps `error_detail` and drops the payload that carries `failure.connection` (the fingerprint); Cloud has to read `cd_get` (low; IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
 - A-391 🔵 Cloud cannot page `cd_list`: SY.deploy takes `limit` and `cursor`, but the Rust SDK's `CLOUD_DEPLOY_OP_PARAMS` names only the two filters, so IO.cloud refuses them, while SY.deploy's `REPLY_TOO_LARGE` hint tells to pass a limit (low; Rust SDK, IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
-- A-392 🔵 `list_cloud_actions`' summaries of `cd_deploy`, `cd_catalog` and `cd_tree` predate stage 4 (no `connections`, no `connection` kind, "a new ED is the source plain-ed"), and those of `get_ilk` and `list_ilks` predate A-394 ("by email: the one account", no `virtual`) (low; Rust SDK; found 2026-11-29 writing the Cloud contract's stage 4 and building A-394).
-- A-393 🔵 A connection added later that failed its check cannot be sent again under a new `request_key`, as its failure's text says: `cd_deploy` answers `INVALID_REQUEST` "the grouping runs the package … already", counting the failed record; it has to be removed first (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
-- A-394 🔵 A-378 holds in Fluxbee only: Cloud sends its proof code to the address before `register_human`, so a signup with an ED's email still puts Cloud's code in the ED's mailbox, which its conscious reads; and Cloud cannot ask first whether an address is an ED's (`get_ilk` by email finds only the `cloud` channel) (medium; Cloud, IO/io.cloud, identity; found 2026-11-29 writing the Cloud contract's stage 4).
-- A-395 🔵 One credential key named by two connections is taken from the first in silence: `vault_assign` replaces the key's assigned ILKs, and `cd_deploy` does not refuse a key another live deployment holds (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
-- A-396 🔵 `list_ilks` and `get_ilk` show an ED as an ordinary `human`, with nothing that marks it virtual; Cloud tells it only through `cd_tree` (low; IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4).
+- A-392 🔵 `list_cloud_actions`' summaries of `cd_deploy`, `cd_catalog` and `cd_tree` predate stage 4 (no `connections`, no `connection` kind, "a new ED is the source plain-ed"), those of `get_ilk` and `list_ilks` predate A-394 ("by email: the one account", no `virtual`), and `cd_deploy`'s lists no `CREDENTIAL_IN_USE` and says a failed deployment resumes under the same key, which a connection's failure never does (low; Rust SDK; found 2026-11-29 writing the Cloud contract's stage 4 and building A-394 and A-395).
+- A-393 ✅ A connection added later that failed its check could not be sent again under a new `request_key`; it is now, its IO revived on its ILK, the failed record kept (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4; fixed in 0.1.172).
+- A-394 ✅ Cloud could not ask whether an address is an ED's before sending its proof code; IO.cloud's `get_ilk` by email finds an ED's email now, marked `virtual`, and Cloud asks it first (medium; Cloud, IO/io.cloud, identity; found 2026-11-29 writing the Cloud contract's stage 4; fixed in 0.1.172, Cloud's side to build).
+- A-395 ✅ One credential key named by two connections was taken from the first in silence; `cd_deploy` refuses it now before anything (`CREDENTIAL_IN_USE`), and one key named twice in an order (low; SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4; fixed in 0.1.172).
+- A-396 ✅ `list_ilks` and `get_ilk` showed an ED as an ordinary `human`; every summary carries `virtual` now (low; IO/io.cloud; found 2026-11-29 writing the Cloud contract's stage 4; fixed in 0.1.172).
 - A-397 🔵 `plain-ed` 1 is still shipped, published by Archi and deployable with an email connection: such an ED keeps WhatsApp inside its executive, with channels in its document, against stage 4 §2.7, and its description still names io.wapp (low; packaging, SY.deploy; found 2026-11-29 writing the Cloud contract's stage 4).
 - A-398 🔵 A marked ED leaves the identity SHM at once, so IO.cloud's `get_ilk` by its email answers `exists: false` while `register_human` answers `ILK_DELETED`; Cloud cannot mark an ED and `cd_remove` stops its nodes first, so it takes an operator's or Archi's delete while its email IO still runs (low; IO/io.cloud, identity; found 2026-11-29 building A-394).
 - A-399 🔵 IO.cloud's email-only `get_ilk` scan groups and re-probes by the tenant an ILK is charged to, but the SHM index keys a channel by its scope; after a `set_ilk_tenant` the two differ, and the scan can answer otherwise than a tenant-scoped call (low; IO/io.cloud; found 2026-11-29 building A-394, older than it).
+- A-400 🔵 A package can give one `$blank` key to two of its nodes through two vault entries; SY.vault keeps the last assignment, so one node never reads it. Better refused at publish (`check_package`, `src/solution_package.rs`) (low; packages, SY.deploy; found 2026-11-29 building A-395).
+- A-401 🔵 `CREDENTIAL_IN_USE` checks only the keys a blank names: a package whose vault entry names a literal or `$ref` key takes it from the previous deployment of that package (low; SY.deploy; found 2026-11-29 building A-395).
+- A-402 🔵 A `vault_key` blank of a provider's resource type can name the tenant's general AI key: `check_keys` checks only that it exists, and the deployment's `vault_assign` makes it one node's, so every other agent of the tenant loses it (`is_general_secret`, `src/bin/sy_vault.rs`). No shipped package has such a blank (medium; SY.deploy, SY.vault; found 2026-11-29 building A-395).
+- A-403 🔵 `cd_catalog`'s and `cd_unpublish`'s deployment counts, and `refresh_catalog`'s kept versions, count deployments that failed at their connection (`state != Removed`), which run nothing (low; SY.deploy; found 2026-11-29 building A-395).
 - The sweep of 2026-11-07 ([logbook](2026-11-07.md)): about 30 small items off the board, those
   that need the operator's call listed apart.
 - [PENDING-BUGS.md](PENDING-BUGS.md)'s August rows were checked on 2026-11-07: PB-1 and PB-5 were
@@ -1706,24 +1710,31 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   against stage 4 §2.7; its description still names io.wapp. The Cloud contract says to use 2.
 - **Status:** recorded; a possible rule: stop shipping 1, or offer it to no tenant.
 
-### A-396 [IO/io.cloud] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — an ED looks like a person to Cloud
+### A-396 [IO/io.cloud] ✅ FIXED IN 0.1.172 — low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — an ED looks like a person to Cloud
 
 - **What:** IO.cloud's `list_ilks` and `get_ilk` (`nodes/io/io-cloud/src/main.rs`) show an ED as a
   `human`, with no field that marks it virtual.
 - **Effect:** Cloud tells an ED only through `cd_tree`.
-- **Status:** recorded.
+- **Status:** fixed in 0.1.172: every summary of `get_ilk` and `list_ilks` carries `virtual`, always
+  present (`true` for an ED). gate0272: by id and in `list_ilks`, the ED `true` and the tenant's
+  other 21 ILKs not.
 
-### A-395 [SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — one key for two connections
+### A-395 [SY.deploy] ✅ FIXED IN 0.1.172 — low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — one key for two connections
 
 - **What:** a connection's `vault_assign` step (`src/bin/sy_deploy/steps.rs`) sets the key's
   assigned ILKs to its own IO alone, and SY.vault replaces the list (`src/bin/sy_vault.rs`,
   `assigned_ilks`). `cd_deploy` does not refuse a credential key another live deployment holds.
 - **Effect:** a second connection that names the first one's key takes it: the first IO can no
   longer read its password or token, and fails at its next read.
-- **Status:** recorded; a possible rule: `cd_deploy` refuses a key a live deployment holds
-  (`CREDENTIAL_IN_USE`). The Cloud contract asks for a key per connection.
+- **Status:** fixed in 0.1.172: `cd_deploy` refuses, before anything, a key its blanks name that
+  another deployment of the tenant holds (`holds()`), or one key two blanks of the order name:
+  `CREDENTIAL_IN_USE` (409 in SY.admin), naming the blank and the holder, never the key. A removed
+  deployment's key, or a failed connection's, is free again. gate0272: a second ED's birth naming
+  the first's mailbox key refused in 0.59 s with nothing done, the first IO connected a vault
+  refresh later; through the door, the text names the blank and the holder. Recorded with it:
+  A-400..A-403.
 
-### A-394 [Cloud, IO/io.cloud, identity] 🔵 medium (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a signup with an ED's email, before Fluxbee sees it
+### A-394 [Cloud, IO/io.cloud, identity] ✅ FIXED IN 0.1.172 (Fluxbee's side) — medium (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a signup with an ED's email, before Fluxbee sees it
 
 - **What:** A-378 (0.1.169) refuses `register_human` with an ED's email (`ADDRESS_TAKEN`), but
   Cloud sends its proof code to the address before it calls `register_human`. And Cloud cannot ask
@@ -1731,10 +1742,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   only at the `cloud` channel, never at an ED's `email` channel in the installation's scope.
 - **Effect:** a signup with an ED's email still puts Cloud's code in the ED's mailbox, which its
   conscious reads (and, since the operator's call of 2026-11-29, reads with its model).
-- **Status:** recorded; for the operator: a way for Cloud to check an address before it sends a
-  code (`get_ilk` by email finding an ED's address, or an op of its own), and Cloud checking first.
+- **Status:** fixed in 0.1.172, the operator's call (2026-11-29): IO.cloud's `get_ilk` by email
+  looks for an ED's email first (an `email` channel in the installation-wide scope held by a
+  virtual person), whatever its tenant, then the account, and marks it `virtual: true`. Cloud asks
+  it before sending a code (the contract and Cloud's page say so); Cloud's side is to build.
+  gate0272: the ED's email found in both modes, a Cloud login's and an unknown email as before.
 
-### A-393 [SY.deploy] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a failed later connection cannot be sent again
+### A-393 [SY.deploy] ✅ FIXED IN 0.1.172 — low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — a failed later connection cannot be sent again
 
 - **What:** an order that failed at its connection answers, sent again, "send the order again
   under a new request_key" (`src/bin/sy_deploy/service.rs`, the replay's `CONNECTION_FAILED`), as
@@ -1744,8 +1758,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Effect:** the certificate pin and a new password on a connection added later need a
   `cd_remove` of the failed deployment first; `docs/nodes/sy-deploy.md` says so, the answer does
   not. A birth's failure is not affected.
-- **Status:** recorded; a possible rule: the check leaves out a deployment that failed at its
-  connection.
+- **Status:** fixed in 0.1.172: the check, and the node names, count only deployments that hold
+  (`holds()`); a name only deployments that hold nothing left takes back the newest one's ILK, so
+  the new order revives the failed one's retired IO (`restore_ilk`, `run_node` on it). The failed
+  record stays `failed`; its later removal leaves alone a node a later deployment took back.
+  gate0272: the email connection added again with a wrong password failed `auth_failed`, the
+  password set right, the order again active in 7.2 s on the same IO ILK, a client answered.
 
 ### A-392 [Rust SDK] 🔵 low (found 2026-11-29 writing the Cloud contract's stage 4, read in the code) — the op summaries Cloud reads are stage 3's
 

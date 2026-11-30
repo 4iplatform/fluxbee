@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.171** | 2026-11-29 | `88378d97` | motherbee + spokes (core): FINDINGS A-385 and A-386 (SY.identity: a replica publishes its hive's SY nodes' system ILKs alone, the primary takes nothing else from it and removes nothing because of a frame; a registration never names the seed's source) | ✅ live, gate0271 51 PASS | snapshot `pre-a385-0-1-171` · `apt install fluxbee=0.1.170` |
+| **0.1.172** | 2026-11-29 | `a1d3d39b` | motherbee + spokes (core): FINDINGS A-394 and A-396 (IO.cloud: `get_ilk` by email finds an ED's email, every summary marks an ED `virtual`), A-393 and A-395 (SY.deploy: a connection added later that did not connect is sent again, `CREDENTIAL_IN_USE`; SY.admin's help and 409) | ✅ live, gate0272 33 PASS (1 tool FAIL, re-run PASS) | snapshot `pre-a393-0-1-172` · `apt install fluxbee=0.1.171` |
+| **0.1.171** | 2026-11-29 | `88378d97` | motherbee + spokes (core): FINDINGS A-385 and A-386 (SY.identity: a replica publishes its hive's SY nodes' system ILKs alone, the primary takes nothing else from it and removes nothing because of a frame; a registration never names the seed's source) | ✅ replaced by 0.1.172 | snapshot `pre-a385-0-1-171` (deleted 2026-11-30) · `apt install fluxbee=0.1.170` |
 | **0.1.170** | 2026-11-28 | `3197dddf` | motherbee + spokes (core): FINDINGS A-373 fixed forward (SY.deploy reads a node retired a moment ago as absent) and A-384 (SY.identity keeps the primary's mark on a replica's push) | ✅ replaced by 0.1.171 | snapshot `pre-a384-0-1-170` (deleted 2026-11-29) · `apt install fluxbee=0.1.169` |
 | **0.1.169** | 2026-11-28 | `d663a0a1` | motherbee + spokes (core): FINDINGS A-373 and A-382 (SY.deploy: a removed deployment's nodes revived on their ILKs; a connection active only once its IO confirmed its ED), A-376, A-377, A-378 (SY.identity: an ED's email its alone at a Cloud signup, a registration and a restore; io.cloud passes `ADDRESS_TAKEN` to Cloud), SY.admin's help | ✅ replaced by 0.1.170 | snapshot `pre-a373-0-1-169` (deleted 2026-11-29) · `apt install fluxbee=0.1.168` |
 | **0.1.168** | 2026-11-28 | `1793ae71` | motherbee + spokes (core): the Digital Executive's stage 4, release 4D ([stage 4](../docs/digital-executive-v1-stage-4.md) §2, §5, §6): the package kind `connection` with its sheet; SY.deploy's birth of an ED with its email connection, the IO first (`CONNECTION_FAILED`, no ED born), the identifying email, `ADDRESS_TAKEN` at once, connections added later (`ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS`); plain-ed 2, email-imap 1, whatsapp 1; SY.admin's help and codes; Cloud's cd_deploy takes `connections` (the Rust SDK's list); io.imap's A-380 | ✅ replaced by 0.1.169 | snapshot `pre-ed4d-0-1-168` (deleted 2026-11-29) · `apt install fluxbee=0.1.167` |
@@ -180,6 +181,51 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.172 — Cloud's ED screens without detours (FINDINGS A-393..A-396)
+
+- **Date:** 2026-11-29 (ART) · **Previous version:** 0.1.171 · **Commit:** `a1d3d39b`.
+- **Scope:** motherbee and the three spokes; IO.cloud, SY.deploy and SY.admin's help. Two
+  branches: `coa/a394-iocloud` and `coa/a393-a395-deploy`.
+- **Why:** the operator's calls on the findings of the Cloud contract's stage 4 (2026-11-29):
+  A-394 as proposed, A-393 and A-395 fixed, so that Cloud's ED screens need no detours.
+- **What changed:**
+  - **IO.cloud (A-394, A-396):** `get_ilk` by email looks for an ED's email first (an `email`
+    channel in the installation-wide scope held by a virtual person), whatever tenant the ED is
+    charged to, then the account; every summary of `get_ilk` and `list_ilks` carries `virtual`,
+    always present. Cloud asks it before sending a signup's proof code.
+  - **SY.deploy (A-393):** a connection added later that did not connect is sent again under a new
+    `request_key`, with no removal first: the check and the node names count only deployments that
+    hold; the new order revives the failed one's retired IO on its ILK, and the failed record stays.
+    Its later removal leaves alone a node a later deployment took back.
+  - **SY.deploy (A-395):** `cd_deploy` refuses, before anything, a credential key another
+    deployment of the tenant holds, or one key named twice in the order: `CREDENTIAL_IN_USE`,
+    naming the blank and the holder, never the key. SY.admin answers it 409 and names it in the
+    help.
+- **Review:** mine of both builders' diffs and reports. CI green on both branches and on the
+  integrated head. The Cloud contract (`docs/io-cloud-api.md`) at 0.1.172, and Cloud's page
+  version 15. Recorded from the builders: A-398..A-403 (A-402 medium: a blank that names the
+  tenant's general AI key would make it one node's).
+- **Build:** on fb-build 00:10:46–00:23:14Z (12.5 min); published in 14 s.
+- **The deploy:** the mark at 00:23:54Z; `ops deploy 0.1.172 --snapshot pre-a393-0-1-172 --drop
+  pre-a385-0-1-171` in 246 s; health clean.
+- **Checked on 8.x (the gate, gate0272, 00:28–00:32Z; `scratchpad/gate-tools/r172_gate.py`,
+  git-ignored; 33 PASS, 1 FAIL of the tool re-run PASS; the conscious's answer):**
+  - **An ED born** from Cloud's door with the lab's mailbox, active in 14.9 s.
+  - **A-394, A-396:** `get_ilk` by its email in both modes answered the ED with `virtual: true`, by
+    id too; `list_ilks` marked it alone among the tenant's 22; a Cloud login's email answered the
+    person, `virtual: false`; an unknown email `exists: false`.
+  - **A-395:** a second ED's birth naming the first's mailbox key answered `CREDENTIAL_IN_USE` in
+    0.59 s with nothing done; the first ED's IO connected a vault refresh later and the key's
+    assignment unchanged; through the door the text names the blank and the holding deployment.
+    The tool's FAIL: a check named the first key after the resend had freed it, and that birth
+    failed at its check (`auth_failed`) with no ED born; re-run with the held key, PASS.
+  - **A-393:** the email connection removed, added again with a wrong password (`auth_failed`),
+    the password set right, the order again active in 7.2 s on the same IO ILK, the failed record
+    still `failed`, a client answered.
+  - **All cleaned,** the failed birth's retired IO ILK purged.
+- **Rollback:** snapshot `pre-a393-0-1-172`, or `apt install fluxbee=0.1.171` and its
+  `update_installation`.
 
 ## 0.1.171 — a replica publishes only what it writes (FINDINGS A-385, A-386)
 

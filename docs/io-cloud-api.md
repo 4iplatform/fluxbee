@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.171** (2026-11-29), and PROD runs **0.1.171**. Read from the code,
+> Contract as of **fluxbee 0.1.172** (2026-11-29), and PROD runs **0.1.172**. Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1555,7 +1555,14 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
 - **One email connection per ED:** a second answers `ONE_EMAIL_PER_ED`. A WhatsApp number is one
   deployment's in the whole installation (`NUMBER_TAKEN`).
 - **One credential key per connection:** SY.deploy gives a key to its connection's IO alone (the
-  assignment replaces who uses it), so a key that two connections name ends with the second.
+  assignment replaces who uses it). From 0.1.172 an order whose blanks name a key another
+  deployment of your tenant holds, or one key twice, answers `CREDENTIAL_IN_USE` before anything
+  is done; its `error_detail` names the blank and the deployment that holds the key, or the other
+  blank, never the key. It guards who reads the key, not its value: a
+  `put_token` on a key another connection uses replaces that connection's secret at once, before
+  any order. So store each connection's credential under a key of its own. The key of a removed
+  deployment, or of one that did not connect, is free again: adding a connection again, or
+  sending again one that did not connect, may name its key.
 - A birth may carry other connections beside its email, WhatsApp in the same order: at most 4,
   each package once.
 
@@ -1609,9 +1616,12 @@ it) and runs its steps again, its check included: 4 to 10 s on PROD. An email co
 again carries the ED's email (`ADDRESS_NOT_THE_EDS` otherwise).
 
 **A connection added later that did not connect** (`CONNECTION_FAILED`, "its IO was retired, and
-the ED is as it was") holds nothing, but while its deployment stays `failed` the ED still runs its
-package: remove it (`cd_remove` of its `deployment_id`) before you add it again under a new
-`request_key`.
+the ED is as it was") holds nothing: send it again under a new `request_key` (from 0.1.172), with
+the pin or after a new password, as for a birth. The hive takes back its retired IO's identity
+(`restore_ilk:mailbox`, then `run_node:mailbox` on it) and runs its steps again. The failed
+deployment stays `failed` beside the new one in `cd_list` and `cd_tree`; removing it later retires
+nothing the new one runs. Up to 0.1.171 the new order answered `INVALID_REQUEST` until the failed
+one was removed.
 
 #### A new password, another server
 
@@ -1761,7 +1771,7 @@ ED was made never shows there.
 
 | `error_code` | op | when | what to do |
 |---|---|---|---|
-| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` on an order that is not an executive's, or a birth's connection that is no connection, is there twice or is a fifth; an ED whose founding deployment is not `active`; a package the ED runs already (a connection that failed at its check included, until it is removed); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
+| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` on an order that is not an executive's, or a birth's connection that is no connection, is there twice or is a fifth; an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
 | `NOT_FOUND` | any | no such deployment, ED or grouping in your tenant (another tenant's included), or a tenant the hive does not know | |
 | `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection | fix the blank |
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
@@ -1774,6 +1784,7 @@ ED was made never shows there.
 | `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count | `put_token` a general one |
 | `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` | `put_token` it first |
 | `CONNECTION_FAILED` | deploy | the same order again of a deployment whose connection did not connect | read its `failure` with `cd_get`, and a new order under a new key (above) |
+| `CREDENTIAL_IN_USE` | deploy | from 0.1.172: a credential key the blanks name is held by another deployment of your tenant, or two blanks of the order name one key; `error_detail` names the blank and the holder, never the key. Nothing was done | a key of its own for each connection |
 | `CATALOG_NOT_READY` | deploy | the hive holds no package yet (a new installation, before Archi's first publish): nothing was done | send it again shortly with the same `request_key` |
 | `HIVE_UNAVAILABLE` | deploy | no live worker with room, the one named is not live, or a runtime cannot be resolved now: nothing was done | send it again later with the same `request_key` |
 | `BUSY` | deploy, remove | another run of the same ED is under way, or the hive could not read its identity registry or your credentials just then: nothing was done | send it again shortly |
@@ -1994,6 +2005,23 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.172
+
+- **`get_ilk` by email finds a Digital Executive's email** (§5.2, FINDINGS A-394): its summary,
+  whatever tenant the ED is charged to, before any account. Ask it before you send a signup's
+  proof code, and send none to an ED. Up to 0.1.171 `get_ilk` found accounts only, and the code
+  reached the ED's mailbox before `register_human` refused the email.
+- **Every summary of `get_ilk` and `list_ilks` carries `virtual`** (FINDINGS A-396): `true` for an
+  ED, `false` for anyone else, always present. An answer without it comes from an older hive.
+- **A connection added later that did not connect is sent again** under a new `request_key`, with
+  no `cd_remove` first (§5.9, FINDINGS A-393): its IO comes back on its identity, and the failed
+  deployment stays `failed` beside the new one. Up to 0.1.171 the new order answered
+  `INVALID_REQUEST`.
+- **`CREDENTIAL_IN_USE`** (§5.9, FINDINGS A-395): an order naming a credential key another live
+  deployment of your tenant holds, or one key twice, is refused before anything is done. Up to
+  0.1.171 the new deployment took the key, and the first one's IO could no longer read it. Store
+  each connection's credential under a key of its own.
 
 ### 0.1.171
 
@@ -2432,6 +2460,18 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.172:** on PROD, 2026-11-30 from 00:28Z (21:28 ART on 2026-11-29), through Cloud's door
+(`lab/DEPLOYMENTS.md`, 0.1.172): an ED born with the lab's mailbox, active in 14.9 s; `get_ilk` by
+its email, with a tenant and email-only, answered the ED with `virtual: true`, by its id too, and
+`list_ilks` marked it alone among the tenant's 22 identities; a Cloud login's email answered the
+person with `virtual: false`, and an unknown email `exists: false`. A second ED's birth naming the
+first's mailbox key answered `CREDENTIAL_IN_USE` in 0.59 s with nothing done, its text naming the
+blank and the holding deployment, and the first ED's mailbox stayed connected past a vault refresh.
+The email connection removed and added again with a wrong password failed `auth_failed`; the
+password set right with `put_token` on the same key, the order again under a new `request_key`
+went active in 7.2 s on the same identity, the failed deployment still `failed`, and a client's
+mail was answered.
 
 **0.1.171:** on PROD, 2026-11-29 from 21:58Z (18:58 ART), the Digital Executive's steps again
 through Cloud's door, the lab's mail server behind the mailbox (`lab/DEPLOYMENTS.md`, 0.1.171): an
