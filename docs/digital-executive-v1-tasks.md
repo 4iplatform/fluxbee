@@ -2,7 +2,8 @@
 
 **Status:** LIVE in 0.1.176 (gate0276, 2026-11-30; [the ledger](../lab/DEPLOYMENTS.md)), from the
 operator's calls of 2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1),
-reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408.
+reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408. A-406 and
+A-407 fixed in 0.1.177; A-408's fix, §3.7, is being built on `coa/a408-pending`.
 
 **What it builds:**
 
@@ -293,6 +294,40 @@ A fire has no thread for the router, so the task's turn does not get cognition's
 This is point 1 for the operator's review (§9).
 
 ---
+
+### 3.7 What the ED sees of its tasks (FINDINGS A-408)
+
+**Found in gate0276 and gate0277:** asked to move a reminder by a new mail, a new thread, the ED set
+a second task instead of moving the first. Its turn held no trace of the earlier one, and the cards
+alone did not make it list first.
+
+**Decided (the operator, 2026-11-30):** both of the two ways.
+
+**1. Its pending tasks in every turn,** right after the `Now:` line of the `MEMORY.md` block, on a
+confirmed ED's conscious, in the template:
+
+```text
+Now: Monday 2026-11-30 17:55 (America/Argentina/Buenos_Aires).
+Your pending tasks (2, the soonest first):
+Task t7k2qm · due Tue 2026-12-01 10:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 17:56
+What: remind Ana to review Acme's contract
+For: Ana (ana@lab.test) · from: email, "Contrato Acme"
+Task …
+```
+
+- **At most the 5 soonest,** then "and N more: task_list shows them".
+- **With none:** "You have no pending tasks."
+- **Read at the turn's start,** from SY.timer, as `task_list` reads them, within 2 s. If SY.timer does
+  not answer, the block says that the pending tasks could not be read now and that `task_list`
+  shows them, and the turn goes on.
+- **In a task's due turn,** the due task has fired, so it is not among them.
+- **Its cost:** up to about 300 tokens a turn.
+
+**2. `task_add` answers the same person's other pending tasks:** `same_person`, those whose
+conversation names the same person (`person_ilk`), in the template, the soonest first, at most 5.
+
+- **The card says:** if one of them is the same thing, close it or move it: one task per thing.
+- **Nothing is closed by itself.**
 
 ## 4. The bounds
 

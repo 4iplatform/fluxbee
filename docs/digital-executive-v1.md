@@ -1534,3 +1534,14 @@ Options (b), a label over several agents, and (c), one node that does everything
 - **The operator's review:** A (a task's turn gets no conversation memory; the ED writes in `what`
   what it will need), and the rest as proposed. A task that cannot be done loses its promise, and
   that is logged: "después veremos". Build it.
+
+## 59. Notes, 2026-11-30 (night): the ED sees its pending tasks
+
+- **Found (A-408):** asked by a new mail to move a reminder, the ED set a second task. The new mail
+  was a new thread, so its turn held no trace of the first. The cards of 0.1.177 alone did not make
+  it list first.
+- **Put to the operator:** the pending tasks in every turn, or `task_add` answering the same
+  person's pending tasks. The operator: both
+  ([docs/digital-executive-v1-tasks.md](digital-executive-v1-tasks.md) §3.7).
+- **The lab's mail, for the operator's own ED:** `sofia@lab.test` and `carlos@lab.test`; the operator
+  confirmed they work.
