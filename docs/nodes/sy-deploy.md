@@ -132,7 +132,17 @@ through. Its sections:
   - a `WF`: its `definition` alone, the WF definition; a `runtime` or a `config` refuses the
     package (SY.deploy deploys a WF with `wf_rules_compile_apply`, and SY.wf-rules runs it on
     `wf.engine`);
-- `vault`: which blank's key goes to which node (an `AI` or an `IO`).
+- `vault`: which blank's key goes to which node (an `AI` or an `IO`), each entry
+  `{"key": {"$blank": ...}, "resource_type", "to": "<role>"}` (FINDINGS A-400..A-402):
+  - its key is exactly a blank's: `{"$blank": "<a vault_key blank>"}`, or
+    `{"$blank": "<a whatsapp_channel blank>.credential_key"}`; never a literal or a `$ref`, since
+    a package deploys more than once and each order names its own key;
+  - its `resource_type` is its blank's, the one SY.deploy checks the key by
+    (`CREDENTIAL_MISSING`), and never an AI provider's (`anthropic`, `openai`): every agent reads
+    its tenant's general key of its provider, which the assignment would make one node's;
+  - a blank goes to one entry: SY.vault keeps one list of the nodes that read a key.
+
+  Anything else refuses the package (`PACKAGE_INVALID`), a copy SY.deploy kept too.
 
 What its kind allows:
 
@@ -155,8 +165,8 @@ nothing else (docs/wf-orchestration-v1.md §5.6): its definition's `start_from` 
 into the tenant's grouping, which names no ED (no `grouping.ilk_id`, no `grouping.conscious`) and
 is offered to all of them (no `eds` list).
 
-**The templates.** Configs, the person and its document, assets, vault keys and WF definitions are
-templates: `{"$blank": "<blank>[.<field>]"}` (with `"optional": true`, a missing value drops its
+**The templates.** Configs, the person and its document, assets, vault keys (a `$blank` alone,
+above) and WF definitions are templates: `{"$blank": "<blank>[.<field>]"}` (with `"optional": true`, a missing value drops its
 key) and `{"$ref": "<name>"}` for what SY.deploy makes concrete:
 
 - the grouping's: `grouping.ilk_id` (the ED's ILK, in an ED's grouping), `grouping.short_id`,
@@ -342,8 +352,8 @@ A `connection` of the family `whatsapp`: io.wapp's node and config as plain-ed 1
 6. the blanks: exactly each package's (a birth's connections' each their own), each by its type,
    an optional one left out (`BLANK_INVALID`, a connection's naming it); a WhatsApp number no
    other deployment that holds one (not removed, and not failed at its connection) holds
-   (`NUMBER_TAKEN`); each credential key the blanks give a node (a vault entry's key that is a
-   `$blank`: a `vault_key` blank, a `whatsapp_channel`'s `credential_key`) the node's alone
+   (`NUMBER_TAKEN`); each credential key the blanks give a node (every vault entry's key: a
+   `vault_key` blank, a `whatsapp_channel`'s `credential_key`) the node's alone
    (`CREDENTIAL_IN_USE`, FINDINGS A-395, [below](#one-key-one-node));
 7. the hive: the grouping's, or for a new one the one named or the live worker with the most room:
    connected in the hive registry, its router's link state fresh, and room for the order's nodes
@@ -549,7 +559,7 @@ deployment given the same key would take it from the first, whose IO could no lo
 password or token. `cd_deploy` refuses, before anything is recorded or sent
 (`CREDENTIAL_IN_USE`, a `409` through SY.admin):
 
-- a key a vault entry gives a node by a `$blank` (a `vault_key` blank, a `whatsapp_channel`'s
+- a key a vault entry gives a node (always a blank's: a `vault_key` blank, a `whatsapp_channel`'s
   `credential_key`) that another deployment of the tenant holds: one whose record's `vault` names
   it and that holds what its blanks gave it (not removed, and not failed at its connection);
 - a key two blanks of the order name (a birth's two connections, its executive's and a
@@ -557,8 +567,8 @@ password or token. `cd_deploy` refuses, before anything is recorded or sent
 
 Not refused: the order's own replay (the same `request_key`); a key of a removed deployment, or
 of one that failed at its connection (a connection added again after its removal, and one that
-did not connect sent again, take their key back); the tenant's general AI key, which is no
-blank's. The answer names the blank by its place in the order (`blank`) and the deployment that
+did not connect sent again, take their key back). The tenant's general AI key is never given:
+no vault entry is of an AI provider's `resource_type` (the package's check, FINDINGS A-402). The answer names the blank by its place in the order (`blank`) and the deployment that
 holds the key (`held_by`) or the order's other blank (`same_key_as`), never the key:
 
 ```json

@@ -1933,7 +1933,15 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     `connector` (an IO to an external system) or `capability` (its door, a WF, exactly one); an
     infrastructure's `agent` or `connector`; a connection's `channel`, its one IO.
 - **`vault`:** each `{"key": {"$blank": ...}, "resource_type": ..., "to": "<role>"}`, a key of
-  the tenant given to a node.
+  the tenant given to a node:
+  - the key is a blank's, exactly: `{"$blank": "<a vault_key blank>"}` or
+    `{"$blank": "<a whatsapp_channel blank>.credential_key"}`; never a key's name written in,
+    nor a `$ref`: each order names its own key;
+  - its `resource_type` is its blank's, and never `anthropic` or `openai`: an agent reads its
+    tenant's general key of its provider by itself (above), and a vault entry would take it from
+    every other agent of the tenant;
+  - a blank goes to one entry, one node.
+  SY.deploy refuses anything else at the publish (`PACKAGE_INVALID`, naming what is wrong).
 
 **A capability.** Its door is a WF (§4.2.8, docs/wf-orchestration-v1.md §5.6); behind it, its
 agents (`AI`, `work_role: agent`) and its connectors (`IO`, `work_role: connector`). It never
