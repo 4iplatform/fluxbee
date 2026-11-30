@@ -1405,3 +1405,34 @@ Options (b), a label over several agents, and (c), one node that does everything
   SY.storage, every version. The ED writes them through SY.admin and keeps its own working copy.
   A copy still runs no model in the code (stage 4's §4); the design replaces it for an ED's
   conscious.
+
+## 55. Notes, 2026-11-30: the ED's memory, local and its own
+
+- **The operator, on §54's design:** to be thought through again. The two files are each ED's own,
+  and nothing distributes them. It is the ED's own tool, local, with nothing of cognition or of
+  another node. A special function of the ED agent reads and writes them on its node's own disk:
+  the agent names only the file, and the function decides where it goes. "Notes" was not a word
+  of the talk: the files are `MEMORY.md` and `EVENTS.md`.
+- **Read for it (2026-11-30):**
+  - Each managed node has a directory of its own, where the orchestrator keeps its `config.json`.
+    io.web keeps its `exposures.json` there, so a purge takes it too, and ai.generic keeps its
+    thread state there.
+  - A restart keeps that directory, and a purge or a retire removes it. Removing an ED retires its
+    nodes, so its files go with it.
+  - The conscious runs up to four turns at once.
+- **Decided (the operator):**
+  - **Every turn:** `MEMORY.md` is read in every turn, put there by the node itself. `EVENTS.md` is
+    read when the ED doubts something, and the prompt says when.
+  - **To see them, the node's config:** `CONFIG_GET` shows them, and `CONFIG_SET` may write them.
+    They are shown with the config, but they are not config, and one message must hold them.
+  - **Two turns at once:** the function writes changes (add, replace a text, remove a text), each
+    applied to the current file, one at a time. The whole file is never written by a turn.
+- **The design, rewritten:** [docs/digital-executive-v1-memory.md](digital-executive-v1-memory.md).
+  It fixes these points:
+  - two tools, `own_file_read` and `own_file_edit`;
+  - one lock per node;
+  - `CONFIG_GET`'s `own_files`, and `CONFIG_SET`'s `own_file` with the hash the person read;
+  - bounds of 12 KiB and 48 KiB, within half a frame.
+
+  §54's motherbee store is withdrawn (its §9).
+- **Next, one at a time:** the copies that run the model, then reminders.
