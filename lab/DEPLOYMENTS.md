@@ -21,7 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.178** | 2026-11-30 | `44121f92` | motherbee + spokes (core): FINDINGS A-408 (the ED sees its five soonest pending tasks after its `Now:` line in every turn, and `task_add` answers the same person's other pending tasks) | ✅ live, gate0278 16 PASS, 1 FAIL (A-409, low) | snapshot `pre-a408-0-1-178` · `apt install fluxbee=0.1.177` |
+| **0.1.178** | 2026-11-30 | `44121f92` | motherbee + spokes (core): FINDINGS A-408 (the ED sees its five soonest pending tasks after its `Now:` line in every turn, and `task_add` answers the same person's other pending tasks) | ✅ live, gate0278 15 PASS, 1 FAIL (A-409, low) | snapshot `pre-a408-0-1-178` · `apt install fluxbee=0.1.177` |
 | **0.1.177** | 2026-11-30 | `24eff0cc` | motherbee + spokes (core): FINDINGS A-406 (`get_current_time`'s card takes a turn's `Now:` line as the time) and A-407 (an ED's zone handed only once its definition names a personality: no false no-zone WARN at a birth); A-408's card text (move, never a second task) in, its behavior unchanged | ✅ live, gate0277 17 PASS, 1 FAIL (A-408 still open) | snapshot `pre-a406-0-1-177` · `apt install fluxbee=0.1.176` |
 | **0.1.176** | 2026-11-30 | `aaa82996` | motherbee + spokes (core): the ED's tasks and its time (docs/digital-executive-v1-tasks.md; notes §58): `EVENTS.md` dated in the ED's zone with the zone written, "Now:" in every turn, tasks as SY.timer one-shots of the conscious marked as tasks (`task_add`, `task_list`, `task_close`, `task_move`), a due task's turn answered into the conversation it was set in, `NOT_TAKEN` while busy or unconfirmed, a promise not kept a WARN | ✅ live, gate0276 28 PASS (5 FAILs: 3 of the tool, A-406 and A-408 found) | snapshot `pre-tasks-0-1-176` · `apt install fluxbee=0.1.175` |
 | **0.1.175** | 2026-11-30 | `6ba19fd8` | motherbee + spokes (core): FINDINGS A-405 (the software dates EVENTS.md: each line an ED adds starts with the node's clock in UTC to the minute, an undated `[closed: …]` takes it too, the card's example names no date) and A-404 (ai.generic's `tools.json` packaged compact, 45 KiB of the 96 `get_runtime` carries; the build stops past 96 KiB, CI fails past 80%) | ✅ live, gate0275 20 PASS | snapshot `pre-a405-0-1-175` · `apt install fluxbee=0.1.174` |
@@ -209,7 +209,7 @@
 - **The deploy:** the mark at 21:53:15Z; `ops deploy 0.1.178 --snapshot pre-a408-0-1-178 --drop
   pre-a406-0-1-177` in 291 s; health clean; the live ED running across it.
 - **Checked on 8.x (the gate, gate0278, 21:54–22:01Z; `scratchpad/gate-tools/r178_gate.py`,
-  git-ignored; 16 PASS, 1 FAIL; model calls: the conscious's turns):**
+  git-ignored; 15 PASS, 1 FAIL; model calls: the conscious's turns):**
   - **A-408:** a task set by mail; then a new mail, a new thread, asked to move it to tomorrow at
     10: the ED called `task_move` at once on the same id (its turn showed it), one task pending at
     10:00 in Buenos Aires.
