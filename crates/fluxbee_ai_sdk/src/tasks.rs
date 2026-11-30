@@ -31,7 +31,7 @@ use crate::capabilities::CapabilityConversation;
 use crate::ed_time::EdZone;
 use crate::message::build_reply_message_runtime_src;
 
-/// The start of a task's timer's `client_ref`: `task:t7k2q`.
+/// The start of a task's timer's `client_ref`: `task:t7k2qm`.
 pub const TASK_CLIENT_REF_PREFIX: &str = "task:";
 
 /// The `kind` of a task's mark, the timer's `metadata` the functions and the runtime look for.
@@ -73,7 +73,7 @@ const NONE: &str = "none";
 /// The characters of a task's id after its `t`: base32's, lowercase.
 const TASK_ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
-/// A task's id, `t` and 5 characters of a-z and 2-7: `t7k2q`. Its timer's `client_ref` is
+/// A task's id, `t` and 5 characters of a-z and 2-7: `t7k2qm`. Its timer's `client_ref` is
 /// `task:<id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskId(String);
@@ -91,8 +91,8 @@ impl TaskId {
         Self(id)
     }
 
-    /// The id `text` names, trimmed and in any case: `t7k2q`, as a template writes it, or its
-    /// timer's `task:t7k2q`. None for anything else.
+    /// The id `text` names, trimmed and in any case: `t7k2qm`, as a template writes it, or its
+    /// timer's `task:t7k2qm`. None for anything else.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim().to_ascii_lowercase();
         let id = text.strip_prefix(TASK_CLIENT_REF_PREFIX).unwrap_or(&text);
@@ -117,7 +117,7 @@ impl TaskId {
         &self.0
     }
 
-    /// Its timer's `client_ref`: `task:t7k2q`.
+    /// Its timer's `client_ref`: `task:t7k2qm`.
     pub fn client_ref(&self) -> String {
         format!("{TASK_CLIENT_REF_PREFIX}{}", self.0)
     }
@@ -259,7 +259,7 @@ impl Task {
     /// Its template (§3.2), its times in `zone`, the ED's, which its due time's line names:
     ///
     /// ```text
-    /// Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+    /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
     /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
     /// For: Pedro (pedro@client.example) · from: email, "Cotización"
     /// ```
@@ -389,7 +389,7 @@ fn lateness(late_ms: i64) -> String {
 ///
 /// ```text
 /// A task of yours is due now:
-/// Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+/// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
 /// For: Pedro (pedro@client.example) · from: email, "Cotización"
 /// Your answer goes to that conversation. Do the task now, or move it (task_move).
@@ -461,7 +461,7 @@ mod tests {
     /// The task of §3.2's sample: set Monday 2026-11-30 12:25 in Buenos Aires, due Friday 09:00.
     fn pedros_quote() -> Task {
         Task {
-            id: TaskId::parse("t7k2q").expect("an id"),
+            id: TaskId::parse("t7k2qm").expect("an id"),
             due_utc_ms: ms(2026, 12, 4, 12, 0),
             payload: TaskPayload {
                 what: "send Pedro the updated quote for 40 licenses, after Juan's OK".to_string(),
@@ -482,8 +482,8 @@ mod tests {
             assert_eq!(id.client_ref(), format!("task:{id}"));
             assert_eq!(TaskId::of_client_ref(&id.client_ref()), Some(id));
         }
-        let id = TaskId::parse("t7k2q").expect("an id");
-        for spelled in ["t7k2q", " T7K2Q ", "task:t7k2q", "TASK:t7k2q"] {
+        let id = TaskId::parse("t7k2qm").expect("an id");
+        for spelled in ["t7k2qm", " T7K2QM ", "task:t7k2qm", "TASK:t7k2qm"] {
             assert_eq!(TaskId::parse(spelled).as_ref(), Some(&id), "{spelled}");
         }
         for not_one in [
@@ -493,10 +493,10 @@ mod tests {
         }
         // A timer's client_ref is exactly `task:<id>`.
         for not_one in [
-            "t7k2q",
-            "task: t7k2q",
-            "task:T7K2Q",
-            "wf:i::task:t7k2q",
+            "t7k2qm",
+            "task: t7k2qm",
+            "task:T7K2QM",
+            "wf:i::task:t7k2qm",
             "task:",
         ] {
             assert_eq!(TaskId::of_client_ref(not_one), None, "{not_one}");
@@ -508,7 +508,7 @@ mod tests {
     fn a_task_reads_in_its_template() {
         assert_eq!(
             pedros_quote().render(zone()),
-            "Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
+            "Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
              2026-11-30 12:25\n\
              What: send Pedro the updated quote for 40 licenses, after Juan's OK\n\
              For: Pedro (pedro@client.example) · from: email, \"Cotización\""
@@ -520,7 +520,7 @@ mod tests {
         own.payload.from = "none".to_string();
         assert_eq!(
             own.render(EdZone::UTC),
-            "Task t7k2q · due Fri 2026-12-04 12:00 (UTC) · set Mon 2026-11-30 15:25\n\
+            "Task t7k2qm · due Fri 2026-12-04 12:00 (UTC) · set Mon 2026-11-30 15:25\n\
              What: check the stock of the 40 licenses now\n\
              For: none · from: none"
         );

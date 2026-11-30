@@ -629,7 +629,7 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS` and `TASK_OUTCOME_MAX_CHARS` (200),
   `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days), `TASK_PENDING_MAX` (10,000, SY.timer's per
   owner), `TASK_LIST_SHOWN` (50).
-- **Its template** (`Task::render(zone)`), listed or due: `Task t7k2q · due Fri 2026-12-04 09:00
+- **Its template** (`Task::render(zone)`), listed or due: `Task t7k2qm · due Fri 2026-12-04 09:00
   (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: … · from: …`, each
   value on one line, `none` for a `for` or a `from` there is none of.
 - **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation

@@ -4331,7 +4331,7 @@ mod tests {
         json!({"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}})
     }
 
-    /// SY.timer's fire of the task t7k2q under the trace `id`, as the router delivers it from
+    /// SY.timer's fire of the task t7k2qm under the trace `id`, as the router delivers it from
     /// `sender`, the task set in `conversation`.
     fn task_fire(id: &str, sender: &str, conversation: Value) -> Message {
         Message {
@@ -4350,7 +4350,7 @@ mod tests {
             payload: json!({
                 "timer_uuid": format!("uuid-of-timer-{id}"),
                 "owner_l2_name": TEST_NODE_NAME,
-                "client_ref": "task:t7k2q",
+                "client_ref": "task:t7k2qm",
                 "kind": "oneshot",
                 "scheduled_fire_at_utc_ms": 1_796_385_600_000_i64,
                 "actual_fire_at_utc_ms": 1_796_385_600_120_i64,

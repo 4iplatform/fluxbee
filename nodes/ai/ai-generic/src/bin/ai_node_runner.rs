@@ -14853,7 +14853,7 @@ mod tests {
         assert_eq!(files.zone(), fluxbee_ai_sdk::EdZone::UTC);
     }
 
-    /// SY.timer's fire of the task t7k2q (docs/digital-executive-v1-tasks.md §3.4), from SY.timer
+    /// SY.timer's fire of the task t7k2qm (docs/digital-executive-v1-tasks.md §3.4), from SY.timer
     /// of the test node's hive: set Monday 2026-11-30 12:25 in Buenos Aires, due Friday 09:00, in
     /// `conversation`.
     fn task_fire_message(conversation: Value) -> Message {
@@ -14873,7 +14873,7 @@ mod tests {
             payload: json!({
                 "timer_uuid": "9d8c6f4b-2f4d-4ad4-b5f4-8d8d9d9d0001",
                 "owner_l2_name": "AI.generic@motherbee",
-                "client_ref": "task:t7k2q",
+                "client_ref": "task:t7k2qm",
                 "kind": "oneshot",
                 "scheduled_fire_at_utc_ms": 1_796_385_600_000_i64,
                 "actual_fire_at_utc_ms": 1_796_385_600_120_i64,
@@ -14930,7 +14930,7 @@ mod tests {
         );
         assert!(
             content.contains(
-                "\nTask t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set \
+                "\nTask t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set \
                  Mon 2026-11-30 12:25\nWhat: send Pedro the updated quote for 40 licenses\nFor: \
                  Pedro (pedro@client.example) · from: email, \"Quote\"\n"
             ),

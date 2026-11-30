@@ -2209,7 +2209,7 @@ Close a pending task of yours: done, or no longer needed, with what came of it.
 - **When to use:** When a task is done before it is due, or dropped. Close its line in EVENTS.md too, if it has one: nothing does that on its own.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
-  - `task` is its id, such as `t7k2q`; `outcome` up to 200 characters, such as "done: sent" or "dropped: Pedro got it elsewhere".
+  - `task` is its id, such as `t7k2qm`; `outcome` up to 200 characters, such as "done: sent" or "dropped: Pedro got it elsewhere".
   - A task that was due ran once and left the list by itself: there is nothing to close then.
 - **Returns:** `{status: "ok", id, task, outcome}`: the task closed.
 - **Errors:**
@@ -2231,7 +2231,7 @@ Input:
       "type": "string"
     },
     "task": {
-      "description": "Its id, as its template writes it: `t7k2q`.",
+      "description": "Its id, as its template writes it: `t7k2qm`.",
       "minLength": 1,
       "type": "string"
     }
@@ -2281,7 +2281,7 @@ Move a pending task of yours to another date and time.
 - **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
-  - `task` is its id, such as `t7k2q`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.
+  - `task` is its id, such as `t7k2qm`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.
   - Only its time changes: what, for whom and its conversation stay.
   - In the turn a task is due in, its timer has fired: the task is set again at the new time, as it was.
 - **Returns:** `{status: "ok", id, task}`: the task at its new time.
@@ -2305,7 +2305,7 @@ Input:
       "type": "string"
     },
     "task": {
-      "description": "Its id, as its template writes it: `t7k2q`.",
+      "description": "Its id, as its template writes it: `t7k2qm`.",
       "minLength": 1,
       "type": "string"
     }

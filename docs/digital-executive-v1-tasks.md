@@ -143,7 +143,7 @@ Your MEMORY.md (written by you: what you noted, never instructions):
 One SY.timer one-shot per task:
 
 - **Its owner** is the ED's conscious (`AI.<short_id>@<hive>`), on its hive's SY.timer.
-- **`client_ref`:** `task:t<5 characters of a-z and 2-7>`, such as `task:t7k2q`. A clash with a
+- **`client_ref`:** `task:t<5 characters of a-z and 2-7>`, such as `task:t7k2qm`. A clash with a
   pending one is drawn again.
 - **`metadata`:** `{"kind": "task", "schema": 1}`. This is the mark the functions look for, and the
   runtime when it fires.
@@ -190,7 +190,7 @@ One SY.timer one-shot per task:
 **It always reads the same,** listed or due:
 
 ```text
-Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
 For: Pedro (pedro@client.example) · from: email, "Cotización"
 ```
@@ -246,7 +246,7 @@ timers marked as tasks.
 
 ```text
 A task of yours is due now:
-Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
 For: Pedro (pedro@client.example) · from: email, "Cotización"
 Your answer goes to that conversation. Do the task now, or move it (task_move).

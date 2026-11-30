@@ -2059,7 +2059,7 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
 - **Read them** with SY.admin's timer list, read-only: `GET
   /hives/<hive>/timer/timers?owner_l2_name=<conscious>` (the conscious's node name is in
   `cd_tree`). A task is a pending timer whose `metadata` is `{"kind": "task", "schema": 1}` and
-  whose `client_ref` is `task:<id>` (`task:t7k2q`, the id the ED's template shows): its
+  whose `client_ref` is `task:<id>` (`task:t7k2qm`, the id the ED's template shows): its
   `fire_at_utc_ms` is when it is due, and its `payload` holds `what`, `for`, `set_at_utc_ms`,
   `zone`, `from` and the `conversation` its answer goes into. Any other timer of the conscious is no
   task. The list is SY.timer's own page (10.1.1).

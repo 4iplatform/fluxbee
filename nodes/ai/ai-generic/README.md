@@ -213,13 +213,13 @@ A Digital Executive's conscious keeps its ED's tasks
 
 - **What a task is:** a one-shot of the node's own on SY.timer of its hive, which the node reaches
   with the Rust SDK's `TimerClient` over its dispatcher, as `get_current_time` does. Its
-  `client_ref` is `task:<id>` (`t` and five of a-z and 2-7, `task:t7k2q`), its `metadata` the mark
+  `client_ref` is `task:<id>` (`t` and five of a-z and 2-7, `task:t7k2qm`), its `metadata` the mark
   `{"kind": "task", "schema": 1}`, its payload `{what, for, set_at_utc_ms, zone, from,
   conversation}`, its missed policy `fire`, and it is due at the timer's own time.
 - **Its template,** listed or due, in the ED's zone:
 
   ```text
-  Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+  Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
   What: send Pedro the updated quote for 40 licenses, after Juan's OK
   For: Pedro (pedro@client.example) · from: email, "Cotización"
   ```

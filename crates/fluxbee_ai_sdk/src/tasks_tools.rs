@@ -124,7 +124,7 @@ const WHAT_INPUT: &str = "What to do, with all you will need then.";
 const FOR_INPUT: &str = "Whom it concerns, as you know them: a name, an address. Leave it out for \
     a task of your own.";
 
-const TASK_INPUT: &str = "Its id, as its template writes it: `t7k2q`.";
+const TASK_INPUT: &str = "Its id, as its template writes it: `t7k2qm`.";
 
 const OUTCOME_INPUT: &str = "What came of it: `done: sent`, `dropped: Pedro got it elsewhere`.";
 
@@ -974,7 +974,7 @@ impl AgentTool for TaskCloseTool {
             when_to_use: CLOSE_WHEN.to_string(),
             limits: vec![
                 format!(
-                    "`task` is its id, such as `t7k2q`; `outcome` up to {TASK_OUTCOME_MAX_CHARS} \
+                    "`task` is its id, such as `t7k2qm`; `outcome` up to {TASK_OUTCOME_MAX_CHARS} \
                      characters, such as \"done: sent\" or \"dropped: Pedro got it elsewhere\"."
                 ),
                 CLOSE_DUE_LIMIT.to_string(),
@@ -1062,7 +1062,7 @@ impl AgentTool for TaskMoveTool {
             summary: MOVE_SUMMARY.to_string(),
             when_to_use: MOVE_WHEN.to_string(),
             limits: vec![
-                format!("`task` is its id, such as `t7k2q`. {}", due_limit()),
+                format!("`task` is its id, such as `t7k2qm`. {}", due_limit()),
                 MOVE_KEEPS_LIMIT.to_string(),
                 MOVE_DUE_LIMIT.to_string(),
             ],
@@ -1533,12 +1533,12 @@ mod tests {
                 &TaskCloseTool {
                     access: access.clone(),
                 },
-                json!({"task": "t7k2q", "outcome": "done"}),
+                json!({"task": "t7k2qm", "outcome": "done"}),
             )
             .await,
             call(
                 &TaskMoveTool { access },
-                json!({"task": "t7k2q", "due": due}),
+                json!({"task": "t7k2qm", "due": due}),
             )
             .await,
         ] {
@@ -1887,7 +1887,7 @@ mod tests {
             let mut state = sy_timer.state();
             state
                 .timers
-                .push(timer("task:t7k2q", due, "send Pedro the quote"));
+                .push(timer("task:t7k2qm", due, "send Pedro the quote"));
             let mut unmarked = timer("task:tqqqqq", due, "a timer with no mark");
             unmarked.metadata = json!({"kind": "wf"});
             state.timers.push(unmarked);
@@ -1895,9 +1895,13 @@ mod tests {
         let close = TaskCloseTool {
             access: sy_timer.tools(Some(ED), zone(), mail_origin()),
         };
-        let answer = call(&close, json!({"task": " T7K2Q ", "outcome": "done:\nsent"})).await;
+        let answer = call(
+            &close,
+            json!({"task": " T7K2QM ", "outcome": "done:\nsent"}),
+        )
+        .await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");
-        assert_eq!(answer["id"], json!("t7k2q"));
+        assert_eq!(answer["id"], json!("t7k2qm"));
         assert_eq!(answer["outcome"], json!("done: sent"));
         assert!(answer["task"]
             .as_str()
@@ -1906,7 +1910,7 @@ mod tests {
         assert_eq!(sy_timer.state().timers[0].status, TimerStatus::Canceled);
         assert_eq!(sy_timer.requests("TIMER_CANCEL").len(), 1);
 
-        for task in ["t7k2q", "tqqqqq", "t2222", "not an id", ""] {
+        for task in ["t7k2qm", "tqqqqq", "t2222", "not an id", ""] {
             let answer = call(&close, json!({"task": task, "outcome": "done"})).await;
             assert_eq!(answer["error_code"], json!(NOT_FOUND), "{task}: {answer}");
             assert_eq!(answer["task"], json!(task));
@@ -1920,7 +1924,7 @@ mod tests {
         assert_eq!(answer["error_code"], json!(TOO_LONG));
         assert_eq!(answer["field"], json!("outcome"));
         assert!(
-            AgentTool::call(&close, json!({"task": "t7k2q", "outcome": " "}))
+            AgentTool::call(&close, json!({"task": "t7k2qm", "outcome": " "}))
                 .await
                 .is_err()
         );
@@ -1933,7 +1937,7 @@ mod tests {
     async fn task_move_moves_only_the_timer() {
         let sy_timer = SyTimer::new();
         sy_timer.state().timers.push(timer(
-            "task:t7k2q",
+            "task:t7k2qm",
             Utc::now().timestamp_millis() + 86_400_000,
             "send Pedro the quote",
         ));
@@ -1942,7 +1946,7 @@ mod tests {
             access: sy_timer.tools(Some(ED), zone(), mail_origin()),
         };
         let due = due_ahead(zone(), chrono::Duration::days(6));
-        let answer = call(&move_tool, json!({"task": "t7k2q", "due": due})).await;
+        let answer = call(&move_tool, json!({"task": "t7k2qm", "due": due})).await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");
         let due_ms = zone().instant_of(&due).unwrap().timestamp_millis();
         assert_eq!(sy_timer.state().timers[0].fire_at_utc_ms, due_ms);
@@ -1959,10 +1963,10 @@ mod tests {
         for (arguments, code) in [
             (json!({"task": "t2222", "due": due}), NOT_FOUND),
             (
-                json!({"task": "t7k2q", "due": due_ahead(zone(), chrono::Duration::seconds(10))}),
+                json!({"task": "t7k2qm", "due": due_ahead(zone(), chrono::Duration::seconds(10))}),
                 TOO_SOON,
             ),
-            (json!({"task": "t7k2q", "due": "Friday"}), INVALID_DUE),
+            (json!({"task": "t7k2qm", "due": "Friday"}), INVALID_DUE),
         ] {
             let answer = call(&move_tool, arguments.clone()).await;
             assert_eq!(answer["error_code"], json!(code), "{arguments}: {answer}");
@@ -1978,7 +1982,7 @@ mod tests {
     async fn task_move_sets_again_the_task_its_turn_is_due_for() {
         let sy_timer = SyTimer::new();
         let mut fired = timer(
-            "task:t7k2q",
+            "task:t7k2qm",
             Utc::now().timestamp_millis() - 60_000,
             "send Pedro the quote",
         );
@@ -1991,7 +1995,7 @@ mod tests {
         let elsewhere = TaskMoveTool {
             access: sy_timer.tools(Some(ED), zone(), mail_origin()),
         };
-        let answer = call(&elsewhere, json!({"task": "t7k2q", "due": due})).await;
+        let answer = call(&elsewhere, json!({"task": "t7k2qm", "due": due})).await;
         assert_eq!(answer["error_code"], json!(NOT_FOUND), "{answer}");
         assert!(sy_timer.requests("TIMER_SCHEDULE").is_empty());
 
@@ -2000,15 +2004,15 @@ mod tests {
         };
         let answer = call(
             &own_turn,
-            json!({"task": "t7k2q", "due": due_ahead(zone(), chrono::Duration::seconds(10))}),
+            json!({"task": "t7k2qm", "due": due_ahead(zone(), chrono::Duration::seconds(10))}),
         )
         .await;
         assert_eq!(answer["error_code"], json!(TOO_SOON), "{answer}");
         assert!(sy_timer.requests("TIMER_SCHEDULE").is_empty());
 
-        let answer = call(&own_turn, json!({"task": "T7K2Q", "due": due})).await;
+        let answer = call(&own_turn, json!({"task": "T7K2QM", "due": due})).await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");
-        assert_eq!(answer["id"], json!("t7k2q"));
+        assert_eq!(answer["id"], json!("t7k2qm"));
         assert!(answer["task"]
             .as_str()
             .unwrap()
@@ -2016,7 +2020,7 @@ mod tests {
         let scheduled = sy_timer.requests("TIMER_SCHEDULE");
         assert_eq!(scheduled.len(), 1);
         let request = &scheduled[0].payload;
-        assert_eq!(request["client_ref"], json!("task:t7k2q"));
+        assert_eq!(request["client_ref"], json!("task:t7k2qm"));
         assert_eq!(request["metadata"], json!({"kind": "task", "schema": 1}));
         assert_eq!(request["missed_policy"], json!("fire"));
         assert_eq!(request["fire_at_utc_ms"], json!(due_ms));
@@ -2026,7 +2030,7 @@ mod tests {
         );
 
         let later = due_ahead(zone(), chrono::Duration::days(2));
-        let answer = call(&own_turn, json!({"task": "t7k2q", "due": later})).await;
+        let answer = call(&own_turn, json!({"task": "t7k2qm", "due": later})).await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");
         assert_eq!(sy_timer.requests("TIMER_SCHEDULE").len(), 1);
         assert_eq!(sy_timer.requests("TIMER_RESCHEDULE").len(), 1);
@@ -2052,7 +2056,7 @@ mod tests {
         let own_turn = TaskMoveTool {
             access: full.tools(Some(ED), zone(), TaskOrigin::of_task(&due_task)),
         };
-        let answer = call(&own_turn, json!({"task": "t7k2q", "due": due})).await;
+        let answer = call(&own_turn, json!({"task": "t7k2qm", "due": due})).await;
         assert_eq!(answer["error_code"], json!(LIMIT), "{answer}");
     }
 }
