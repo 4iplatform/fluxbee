@@ -1468,7 +1468,7 @@ Options (b), a label over several agents, and (c), one node that does everything
   ([docs/digital-executive-v1-memory.md](digital-executive-v1-memory.md) §2):
   - **The date:** the tool puts it at the start of each line the ED adds to `EVENTS.md`, and in a
     close written `[closed: sent]`. It comes from the node's own clock, in UTC, to the minute.
-  - **Why UTC:** no zone is kept per installation or per ED.
+  - **Why UTC:** no zone is kept per installation or per ED. (Wrong: an ED has one, §58.)
   - **The card's example** names no date.
 - **The tool catalog (A-404), the operator:** more room, or is it the message? It is the message:
   - The catalog travels in `get_runtime`'s answer (SY.orchestrator to SY.admin to Archi), one
@@ -1476,3 +1476,25 @@ Options (b), a label over several agents, and (c), one node that does everything
   - Written compact, it is 45 KiB of the 96: the room doubles.
   - The build stops on a catalog past 96 KiB, and CI fails at 80% of it, so its growth is decided
     before Archi loses it. Past that, Archi would read it in parts, which no one needs today.
+
+## 58. Notes, 2026-11-30 (night): reminders as tasks, the ED's zone, a live ED
+
+- **The operator, on UTC:** it will likely give trouble, since the agent has to process it; left for
+  when it is used.
+- **A correction (read for it):** an ED does keep a zone. `plain-ed` 2 takes
+  `personality.timezone` at the birth (Cloud's form asks for it), and puts it in the ED's document
+  (`document.personality.timezone`) and in its conscious's definition (the personality's
+  `system_fields.timezone`). §57's "no zone is kept per ED" was wrong.
+- **A live ED for Cloud's developers (the operator):** left on 8.x to see and use, "Pedro Live",
+  tenant `pruebas`, with the lab's `pedro@lab.test` mailbox. The gates' purge skips its ILKs.
+- **Reminders (the operator):** more a task than a reminder, and much simpler with timers. A task
+  is a timer with information; a to-do with a due date is a timer thrown with the task.
+- **Read for it (SY.timer, `docs/nodes/sy-timer.md`):**
+  - **A timer already holds information:** its own `payload` (up to 32 KiB), the owner's name for
+    it (`client_ref`) and its time.
+  - **It survives a restart,** following its missed policy.
+  - **When it fires,** `TIMER_FIRED` with that payload goes to the node that scheduled it. A node
+    schedules only for itself (FINDINGS A-115).
+  - **Its owner can list, cancel and move its pending timers.**
+- **The earlier decision this touches (2026-10-27, docs/agent-tools-v1.md §6.2):** the AI node is a
+  pure responder, and its timers live in a WF; the reminders left the AI node in 0.1.89.

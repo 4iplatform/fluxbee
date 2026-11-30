@@ -157,8 +157,9 @@ closed (notes §53).
   - 2026-12-01 09:30 UTC · [closed 2026-12-03 11:02 UTC: sent] promised · Pedro, a quote by Friday (email, "Cotización")
   ```
 
-- **UTC, with the time:** no zone is kept per installation or per ED, and a date alone would read a
-  company's evening as the next day.
+- **UTC, with the time,** for now: a date alone would read a company's evening as the next day. The
+  ED's own zone does exist: its birth takes `personality.timezone`, which goes into its document and
+  into its conscious's definition. Dating in it is open (notes §58).
 - **A deadline** is written as the person said it ("by Friday"), and the line's date anchors it.
 - **Closing an entry** replaces its `[open]` with `[closed: what happened]`.
 - **Nothing leaves on its own:** the ED removes the closed lines it no longer needs. A change refused
