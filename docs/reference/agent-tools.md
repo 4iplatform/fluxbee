@@ -32,6 +32,10 @@ UPDATE_AGENT_TOOLS_CATALOG=1 cargo test -p fluxbee-ai-nodes --bin ai_node_runner
 | [`ask_capability`](#ask_capability) | Ask one of your executive's capabilities for data or an action, and get its answer. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it lists or asks a capability only while identity confirms that person |
 | [`own_file_read`](#own_file_read) | Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`own_file_edit`](#own_file_edit) | Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
+| [`task_add`](#task_add) | Set yourself a task: something to do at a date and time, kept in a fixed template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
+| [`task_list`](#task_list) | List your pending tasks, the soonest first, each in its template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
+| [`task_close`](#task_close) | Close a pending task of yours: done, or no longer needed, with what came of it. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
+| [`task_move`](#task_move) | Move a pending task of yours to another date and time. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 
 ## `thread_state_get`
 
@@ -2068,6 +2072,271 @@ Output:
     "bytes",
     "bound",
     "hash"
+  ],
+  "type": "object"
+}
+```
+
+## `task_add`
+
+Set yourself a task: something to do at a date and time, kept in a fixed template.
+
+- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **Limits:**
+  - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` up to 200.
+  - When due, it runs as a turn in the conversation it was set in, and your answer goes to that person; one set where there is no one to answer runs and sends nothing.
+  - The id, when it was set and its conversation are written for you.
+- **Returns:** `{status: "ok", id, task}`: the task in its template.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
+  - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
+  - `too_far`: `due` is more than 366 days ahead.
+  - `too_long`: `what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it.
+  - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
+  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "due": {
+      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
+      "type": "string"
+    },
+    "for": {
+      "description": "Whom it concerns, as you know them: a name, an address. Leave it out for a task of your own.",
+      "maxLength": 200,
+      "type": "string"
+    },
+    "what": {
+      "description": "What to do, with all you will need then.",
+      "maxLength": 1000,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "due",
+    "what"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", id, task}`: the task in its template.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "task": {
+      "description": "The task in its template.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "id",
+    "task"
+  ],
+  "type": "object"
+}
+```
+
+## `task_list`
+
+List your pending tasks, the soonest first, each in its template.
+
+- **When to use:** When you doubt what you have to do and when, before you set a task that may be set already, or to find the id of one to move or close.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **Limits:**
+  - The 50 soonest, then a line that counts the rest.
+  - Only tasks still pending: one that was due or was closed is gone.
+- **Returns:** `{status: "ok", count, tasks}`: how many are pending, and the tasks as text.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {},
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", count, tasks}`: how many are pending, and the tasks as text.",
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "tasks": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "count",
+    "tasks"
+  ],
+  "type": "object"
+}
+```
+
+## `task_close`
+
+Close a pending task of yours: done, or no longer needed, with what came of it.
+
+- **When to use:** When a task is done before it is due, or dropped. Close its line in EVENTS.md too, if it has one: nothing does that on its own.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **Limits:**
+  - `task` is its id, such as `t7k2q`; `outcome` up to 200 characters, such as "done: sent" or "dropped: Pedro got it elsewhere".
+  - A task that was due ran once and left the list by itself: there is nothing to close then.
+- **Returns:** `{status: "ok", id, task, outcome}`: the task closed.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `not_found`: No pending task has that id: it was due already, was closed, or never was. task_list shows yours.
+  - `too_long`: `what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it.
+  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "outcome": {
+      "description": "What came of it: `done: sent`, `dropped: Pedro got it elsewhere`.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "task": {
+      "description": "Its id, as its template writes it: `t7k2q`.",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "outcome"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", id, task, outcome}`: the task closed.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "task": {
+      "description": "The task in its template.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "id",
+    "task",
+    "outcome"
+  ],
+  "type": "object"
+}
+```
+
+## `task_move`
+
+Move a pending task of yours to another date and time.
+
+- **When to use:** When what it waits for comes later, or someone asks for another day.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **Limits:**
+  - `task` is its id, such as `t7k2q`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.
+  - Only its time changes: what, for whom and its conversation stay.
+- **Returns:** `{status: "ok", id, task}`: the task at its new time.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `not_found`: No pending task has that id: it was due already, was closed, or never was. task_list shows yours.
+  - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
+  - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
+  - `too_far`: `due` is more than 366 days ahead.
+  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "due": {
+      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
+      "type": "string"
+    },
+    "task": {
+      "description": "Its id, as its template writes it: `t7k2q`.",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "due"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", id, task}`: the task at its new time.",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "task": {
+      "description": "The task in its template.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "id",
+    "task"
   ],
   "type": "object"
 }
