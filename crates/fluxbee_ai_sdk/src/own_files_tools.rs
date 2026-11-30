@@ -596,7 +596,8 @@ mod tests {
     }
 
     /// §3, §4: the cards say when to read EVENTS.md, what never goes in the files, the form of an
-    /// EVENTS.md line and how to make room.
+    /// EVENTS.md line, written with no date since the tool dates it (FINDINGS A-405), and how to
+    /// make room.
     #[test]
     fn the_cards_say_what_the_ed_needs_to_keep_its_files() {
         let read = OwnFileReadTool::card().model_definition().description;
@@ -611,8 +612,8 @@ mod tests {
         for said in [
             "never a secret",
             "people's feelings",
-            "- [open] 2026-12-02 · waiting",
-            "- [closed 2026-12-03: sent]",
+            "An EVENTS.md line, with no date: `[open] waiting",
+            "`[closed: sent]` for `[open]`. The tool dates both.",
             "remove what is closed or no longer serves, merge what repeats; then redo the change",
         ] {
             assert!(edit.contains(said), "{said}: {edit}");
