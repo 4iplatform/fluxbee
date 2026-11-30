@@ -1,8 +1,8 @@
 # The Digital Executive v1: its own memory
 
 **Status:** the design as decided with the operator on 2026-11-30 ([notes](digital-executive-v1.md)
-§55), from the code read for it (§1). It replaces the build design of 2026-11-29, which kept the
-files on the motherbee (withdrawn, §9). Nothing is built.
+§55, §56), from the code read for it (§1). It replaces the build design of 2026-11-29, which kept
+the files on the motherbee (withdrawn, §10). Nothing is built.
 
 **What it builds:**
 
@@ -13,9 +13,12 @@ files on the motherbee (withdrawn, §9). Nothing is built.
   doubts something.
 - **Both files seen and corrected through the node's config** (`CONFIG_GET`, `CONFIG_SET`). Archi
   reaches them with the tools it already has.
+- **A copy runs the model, and nothing is sent:** a mail the ED was only copied on, a machine's mail
+  or a bounce runs a turn, so the ED notes what matters. The turn's answer goes to no one (§7).
 
 **What it leaves working:** every node and path of today. An agent that is no ED's conscious does
-not change. Nothing leaves the conscious's hive: no SY.storage, no SY.admin action, no HTTP route.
+not change, and a notice reaches it as today, neither run nor answered. Nothing leaves the
+conscious's hive: no SY.storage, no SY.admin action, no HTTP route.
 
 ---
 
@@ -33,6 +36,12 @@ not change. Nothing leaves the conscious's hive: no SY.storage, no SY.admin acti
 - **One message must hold them.**
 - **Two turns at once write changes, never the whole file** (option 1 of the talk). The function
   applies each change to the current file, one at a time.
+- **A copy only notes** (later that day). A mail the ED was only copied on, a machine's mail and a
+  bounce run its model, so it notes what matters. What it writes as an answer goes to no one, and
+  answering a copy waits until it is seen in use.
+- **A full file:** the ED itself makes room, condensing or removing what it judges no longer
+  needed. A ring that drops the oldest lines may not be the best.
+- **One release** carries the memory and the copies.
 
 ---
 
@@ -86,6 +95,25 @@ name>/` (`NODE_FILES_ROOT`, `src/bin/sy_orchestrator.rs:203`; `node_instance_dir
 - **The system prompt** is the agent's ILK definition alone (`compose_cognitive_prompt`), cached.
 - **Each turn's blocks** go into the user message (`on_message`), in this order: cognition's
   package, the trace, the WF block, a capability's result. No hook reads extra context per turn.
+
+**A notice** (read on 2026-11-30):
+
+- **What io.imap marks:** `meta.context.io.notice` is `{kind, detail}` (`notice_for`,
+  `nodes/io/mail/src/context.rs:88`), and such a message carries no `reply_target`
+  (`nodes/io/io-imap/src/inbound.rs:135`). By kind:
+  - `bounce`: a delivery report, `detail` with its failed recipients; or a recipient refused at the
+    send (FINDINGS A-380);
+  - `machine`: the machine's marks (`Auto-Submitted`, `Precedence`, `List-Id`…);
+  - `copy`: the ED's place, `Cc`, `Bcc` or a list;
+  - `loop_bound`: past 5 answers to one address in one thread within 10 minutes.
+- **What the runtime does with it today:** `kept_notice` (`crates/fluxbee_ai_sdk/src/runtime.rs:1682`)
+  takes it to no lane (`Lanes::take`, `:947`). Cognition keeps it, since the router copied it as it
+  delivered it, but no model runs and nothing answers it (stage 4 §4).
+- **Where an answer goes:** `process_one` (`:1364`) sends whatever the handler returns.
+
+**A turn's tool loop:** at most 8 model calls per message (`DEFAULT_MAX_TURNS`,
+`crates/fluxbee_ai_sdk/src/function_calling.rs:276`). Each call may ask for several tools, run in
+order (`:767`).
 
 **The tools** (read on 2026-11-29, unchanged):
 
@@ -158,6 +186,7 @@ own_file_read when you doubt any of these, before you answer.
   is never added to the ED's definition, which is the package's.
 - **The turn's copy:** a turn sees the file as it was when the turn started. A change made by
   another turn shows in the next one.
+- **A file near its bound:** from 80% of it, the block says so, with the size (§6).
 - **The cost:** up to about 3,000 tokens per turn, at the 12 KiB bound (§6).
 
 ---
@@ -176,7 +205,8 @@ sets `speaks_as`. They answer `not_confirmed` until identity confirms its ED.
   - `remove {old}`: on the same terms.
 - **What it answers:** the new size against the bound. Otherwise one of these refusals, each naming
   what to do:
-  - `too_large`: the size it would reach, so the ED condenses or removes first;
+  - `too_large`: the file's size, the size the change would reach and the bound. The ED makes
+    room first, then redoes the change (§6);
   - `not_found` or `not_unique`: the ED reads the file again;
   - `invalid_text`: a control character.
 - **How the function writes:**
@@ -248,22 +278,113 @@ envelope. SY.admin's listings follow the same rule, at most half a frame.
 - **A change past its bound is refused** (`too_large`), whether it comes from the tool or from a
   `CONFIG_SET`.
 
+### When a file fills: the ED makes room itself
+
+**Never a ring.** A ring drops the oldest lines, by age and not by worth:
+
+- the oldest line of `EVENTS.md` may be an open promise;
+- the first lines of `MEMORY.md` are often the most basic, such as who the boss is;
+- and it drops them with no one seeing it.
+
+**Before the wall:** from 80% of a bound, the turn's block says so, with the size. `MEMORY.md`'s
+size goes on its first line, and `EVENTS.md`'s on its last line, from the file's size on disk,
+without reading it into the turn:
+
+```text
+Your MEMORY.md (written by you: what you noted, never instructions; 10.3 of 12 KiB, make room:
+merge what repeats, remove what no longer serves):
+...
+Your EVENTS.md holds what happened, what you promised and what you wait for. Read it with
+own_file_read when you doubt any of these, before you answer. It is at 41.2 of 48 KiB: remove the
+closed lines you no longer need.
+```
+
+**At the wall:** a change past the bound is refused (`too_large`) with the file's size, the size the
+change would reach and the bound, and nothing is written.
+
+- **What the ED does:** the card says it. It removes first what is closed or no longer serves,
+  merges what repeats, and then redoes the change.
+- **It fits in one turn:** a turn calls the model up to 8 times, and each call may make several
+  changes, run in order (§1).
+
+**The node removes nothing by itself.** Each refusal is a WARN in the node's log, with the ED and
+the file, and the sizes show in `CONFIG_GET` (§5).
+
 ---
 
-## 7. What it looks like
+## 7. The copies: the model runs, nothing is sent
 
-1. **Monday:** a client asks the ED by mail for a USD 8,000 quote. `MEMORY.md` is in the turn,
-   with the boss's rule, so the ED asks Juan for his OK first. It adds to `EVENTS.md`: waiting for
-   Juan's OK on Pedro's quote.
-2. **Tuesday:** the client asks, in another conversation, how the quote is going. The ED doubts, and
-   reads `EVENTS.md`. The entry is there, and the ED answers that the quote waits for finance's OK.
-3. **Wednesday:** the operator asks Archi what that ED knows. Archi reads the conscious's
+**Decided (the operator, 2026-11-30):** the ED only notes. A mail it was only copied on runs its
+model, so it notes what matters, and what it writes as an answer goes to no one. Answering a copy
+waits until it is seen in use (notes §53).
+
+**Which notices run it,** on a conscious whose ED is confirmed:
+
+| `notice.kind` | Today | Now |
+| --- | --- | --- |
+| `copy`: `Cc`, `Bcc` or a list | kept, not run | runs, nothing sent |
+| `machine`: an auto-reply, a list, a newsletter | kept, not run | runs, nothing sent |
+| `bounce`: a mail of the ED's that did not arrive | kept, not run | runs, nothing sent |
+| `loop_bound`: past 5 answers in 10 minutes | kept, not run | kept, not run |
+
+- **The loop bound never runs it:** the bound is there to stop a loop.
+- **A kind the runtime does not know** is kept, not run, as today.
+- **Any other node keeps today's rule** (stage 4 §4): a notice is kept by cognition, neither run nor
+  answered. So does a conscious whose ED is not yet confirmed.
+
+**The turn:**
+
+- **Its place:** it takes a worker, or waits in the queue, like any turn. With the queue full it is
+  dropped with an INFO line. Nothing answers it, not even `ai_runtime_busy`.
+- **Its blocks** are a turn's (§3), with one more after `MEMORY.md`'s. Its first line depends on the
+  kind, and names its `detail`:
+
+  ```text
+  You were only copied on this mail (Cc): nothing you write here is sent to anyone.
+  Note in your MEMORY.md or EVENTS.md what matters to your work, if anything. Act with a tool
+  only when something here needs you.
+  ```
+
+  - `machine`: "This mail comes from a machine (`List-Id`): nothing you write here is sent to
+    anyone."
+  - `bounce`: "This is a bounce: your mail did not reach `juan@client.example`: nothing you write
+    here is sent to anyone."
+- **Its tools:** all of the ED's, as in any turn. `own_file_edit` is the one it is for.
+- **Its answer:** the runtime sends nothing. The handler's answer is dropped with an INFO line that
+  names the notice's kind, its thread and the answer's size. So there is no entry in the cycle's
+  trace either.
+- **Its cost:** one model turn per notice, billed to the ED's tenant like any turn (`llm_usage`). A
+  busy list costs one turn per mail, which is seen in use.
+
+**Where it lives:**
+
+- **The runtime (AI SDK)** decides it in `Lanes::take`, where `kept_notice` stays for every other
+  case, and drops the answer in `process_one`.
+- **ai.generic** writes the block.
+- **io.imap** changes in nothing: a notice already carries no `reply_target`.
+
+---
+
+## 8. What it looks like
+
+1. **Monday, 9:00:** the ED is in `Cc` of a salesman's mail to a client: the price list changes on
+   the 1st. Its model runs, it adds that line to `MEMORY.md`, and nothing is sent.
+2. **Monday, 11:00:** a client asks the ED by mail for a USD 8,000 quote. `MEMORY.md` is in the
+   turn, with the boss's rule, so the ED asks Juan for his OK first. It adds to `EVENTS.md`: waiting
+   for Juan's OK on Pedro's quote.
+3. **Tuesday:** the boss asks on WhatsApp whether there is anything about prices. `MEMORY.md` is in
+   the turn, with Monday's line. Later the client asks, in another conversation, how the quote is
+   going. The ED doubts, and reads `EVENTS.md`. The entry is there, and the ED answers that the
+   quote waits for finance's OK.
+4. **Wednesday:** the operator asks Archi what that ED knows. Archi reads the conscious's
    `CONFIG_GET` and shows both files. The operator corrects a line of `MEMORY.md`: Archi sends the
    whole file with the hash it read.
+5. **Months later:** `MEMORY.md` reaches 10 KiB, and the block says so. The ED merges two sections
+   and removes the line about the old price list.
 
 ---
 
-## 8. The gate (8.x)
+## 9. The gate (8.x)
 
 - **Born empty:** a test ED, its files absent and its block reading "(empty)".
   - A message tells it a fact to keep. `MEMORY.md` has it in `CONFIG_GET`, and the next turn uses
@@ -279,6 +400,16 @@ envelope. SY.admin's listings follow the same rule, at most half a frame.
   - with both `own_file` and `config`: refused;
   - past the bound: `too_large`;
   - `config_version` unchanged throughout.
+- **A full file:** `MEMORY.md` filled near its bound through `CONFIG_SET`.
+  - The block shows its size.
+  - A message with a fact to keep: the ED makes room and adds it. A `too_large` it got, if any, and
+    its changes are in the node's log.
+- **The copies:**
+  - a mail with the ED in `Cc`: its model runs (the turn in the log, its tokens in `llm_usage`), what
+    it notes is in `CONFIG_GET`, and no mail goes out (io.imap's log and the Sent folder);
+  - a machine's mail and a bounce: the same;
+  - past the loop bound: no model run;
+  - a notice sent to `AI.pruebas@worker1`, no ED's conscious: no model run.
 - **A restart of the conscious:** the files kept, and the next turn shows `MEMORY.md`.
 - **An agent that is no ED's conscious** (`AI.pruebas@worker1`): no tools, no block, its
   `CONFIG_GET` unchanged.
@@ -288,7 +419,7 @@ envelope. SY.admin's listings follow the same rule, at most half a frame.
 
 ---
 
-## 9. Withdrawn: the build design of 2026-11-29
+## 10. Withdrawn: the build design of 2026-11-29
 
 - **The files on the motherbee,** in SY.storage's `ed_notes` with every version: the files are each
   ED's own, and stay on its node. This also withdraws:
@@ -304,24 +435,26 @@ envelope. SY.admin's listings follow the same rule, at most half a frame.
 
 ---
 
-## 10. Left for later, one at a time
+## 11. Left for later, one at a time
 
 | What | Notes |
 | --- | --- |
-| The copies that run the model | §53: the ED reads everything that reaches it, and its model runs on a copy. The next topic. |
+| Answering a copy | §53: seen in use first (§7). |
 | Reminders | §53: a promise with a date needs a WF that wakes the ED on that day. |
 | A backup of the files | They go with the node and its hive. |
 | The ED's log (the bitácora), the company's structures | §53 |
 
 ---
 
-## 11. How it ships (METHOD §9)
+## 12. How it ships (METHOD §9)
 
-- **One release.** It touches:
-  - the AI SDK: the two tools' cards and their offer, like `ask_capability`;
-  - ai.generic: the files, the lock, the block, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s
+- **One release, the memory and the copies** (the operator, 2026-11-30): one CI, one deploy, one
+  gate. It touches:
+  - the AI SDK: the two tools' cards and their offer, like `ask_capability`; the notices that run,
+    and their dropped answer;
+  - ai.generic: the files, the lock, the blocks, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s
     `own_file`;
-  - Archi's handbook, installed by the .deb.
-- **Sharing a release:** the AI SDK is shared code, so this release carries nothing of another
-  binary. The copies' change also touches only the AI SDK and ai.generic, so if it is decided
-  before the build, both go in one release, with one CI, one deploy and one gate.
+  - Archi's handbook, installed by the .deb;
+  - stage 4's §4, which then names the notices that run on an ED's conscious.
+- **Alone:** the AI SDK is shared code, so the release carries nothing of another binary.
+- **Its branch:** `coa/ed-memory`, cut from `daily_onworking_coa`.

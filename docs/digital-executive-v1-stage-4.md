@@ -443,7 +443,7 @@ kind.
 
 | What | Where it goes |
 | --- | --- |
-| The ED's own memory (EVENTS.md, MEMORY.md) | Its own topic: [its design](digital-executive-v1-memory.md) (notes §50, §51, §53, §55) |
+| The ED's own memory (EVENTS.md, MEMORY.md) | Its own topic: [its design](digital-executive-v1-memory.md) (notes §50, §51, §53, §55, §56) |
 | A second mailbox per ED, and an address freed when its connection goes | When an ED needs one |
 | Microsoft's mail (OAuth; it rotates its refresh tokens) | After Google |
 | Sending attachments | When a capability needs it |

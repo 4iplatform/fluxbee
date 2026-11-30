@@ -1436,3 +1436,23 @@ Options (b), a label over several agents, and (c), one node that does everything
 
   §54's motherbee store is withdrawn (its §9).
 - **Next, one at a time:** the copies that run the model, then reminders.
+
+## 56. Notes, 2026-11-30 (later): a copy only notes, one release, a full file
+
+- **The copies (the operator):** the ED only notes. A mail it was only copied on, a machine's mail
+  and a bounce run its model, so it notes what matters, and what it writes as an answer goes to no
+  one. A mail past the loop bound never runs it, and answering a copy waits until it is seen in use.
+  For a confirmed ED's conscious this replaces stage 4's §4, where a notice is neither run nor
+  answered.
+- **One release (the operator):** the memory and the copies, both in the AI SDK and ai.generic, with
+  one CI, one deploy and one gate.
+- **A full file (the operator):** the ED itself makes room, condensing or removing what it judges no
+  longer needed. A ring that drops the oldest lines may not be the best.
+- **The design takes it** ([docs/digital-executive-v1-memory.md](digital-executive-v1-memory.md) §6,
+  §7):
+  - **No ring:** it drops by age and not by worth, and with no one seeing it. The oldest line of
+    `EVENTS.md` may be an open promise.
+  - **From 80% of a bound,** the turn's block says so, with the size.
+  - **A change past the bound** is refused with the sizes. The ED makes room and redoes the change,
+    in the same turn, and the node removes nothing by itself.
+- **Next:** the build, on `coa/ed-memory` (METHOD §9). Reminders after it.
