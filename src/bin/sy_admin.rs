@@ -15794,6 +15794,9 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         "REQUEST_KEY_REUSED"
         | "AI_KEY_MISSING"
         | "CREDENTIAL_MISSING"
+        // A credential key another deployment of the tenant holds, or two blanks of the order
+        // name: a key is one node's (FINDINGS A-395).
+        | "CREDENTIAL_IN_USE"
         | "NUMBER_TAKEN"
         | "DEPLOYMENT_NOT_REMOVABLE"
         // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
@@ -19937,7 +19940,7 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "connections",
                 "object[]",
-                "An executive's birth only, and required there (docs/digital-executive-v1-stage-4.md §2.3): [{source: {id, version?}, blanks}], each a connection package of cd_catalog (kind connection) with exactly its blanks, none twice, exactly one of the family email (EMAIL_CONNECTION_REQUIRED, 422; a second ONE_EMAIL_PER_ED, 409), whose address becomes the ED's email. Each address is checked first (ADDRESS_TAKEN, 409). One grouping, a deployment for the executive and one for each connection; each connection's IO runs first and its connection is checked before the ED is born: one that does not connect fails them all with CONNECTION_FAILED and no ED is born. On any other order, INVALID_REQUEST.",
+                "An executive's birth only, and required there (docs/digital-executive-v1-stage-4.md §2.3): [{source: {id, version?}, blanks}], each a connection package of cd_catalog (kind connection) with exactly its blanks, none twice, exactly one of the family email (EMAIL_CONNECTION_REQUIRED, 422; a second ONE_EMAIL_PER_ED, 409), whose address becomes the ED's email. Each address is checked first (ADDRESS_TAKEN, 409), and each credential key is its connection's own (CREDENTIAL_IN_USE, 409). One grouping, a deployment for the executive and one for each connection; each connection's IO runs first and its connection is checked before the ED is born: one that does not connect fails them all with CONNECTION_FAILED and no ED is born. On any other order, INVALID_REQUEST.",
             ),
         ],
         "cd_list" => vec![
@@ -20710,7 +20713,7 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and a connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 EMAIL_CONNECTION_REQUIRED (an ED's birth with no email connection) and CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and a connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 EMAIL_CONNECTION_REQUIRED (an ED's birth with no email connection) and CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What both writes of SY.deploy's catalog say of their path, their callers and their codes
 /// (docs/digital-executive-v1-stage-3.md §3).
@@ -21498,15 +21501,16 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Read by IO.cloud and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
         ],
         "cd_deploy" => vec![
-            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, the AI key and the credential in the tenant's vault, the hive, each connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}; an ED's birth also names its email and its connections' deployments ({deployment_id, source, state, connection: {family, address}}). cd_get follows it to active or failed.",
+            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, each connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}; an ED's birth also names its email and its connections' deployments ({deployment_id, source, state, connection: {family, address}}). cd_get follows it to active or failed.",
             "An ED's birth (docs/digital-executive-v1-stage-4.md §2.3): source an executive (plain-ed), grouping {kind: ed}, and connections, exactly one of the family email, whose address is the ED's email. Each connection's address must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN). The steps: each connection's IO first (run_node, its key), its status read until its connection says connected (within 90 s); then the ED (its person with its email, its document, its conscious), then each IO's relation, then the records go active together. A connection that answers auth_failed, untrusted_certificate or unreachable (or nothing within 90 s) fails every deployment of the birth with CONNECTION_FAILED: failure.connection {state, detail, fingerprint?, subject?, issuer?} says what its IO said (for an untrusted certificate, its fingerprint to pin in tls_fingerprint), its IO is retired, and no ED is born. Such a deployment never resumes: send the order again under a new request_key.",
-            "A connection added later (stage 4 §2.4): source a connection package, grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). A connection added later whose check failed is removed (cd_remove) before it is sent again.",
+            "A connection added later (stage 4 §2.4): source a connection package, grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). One whose check failed (CONNECTION_FAILED) holds nothing: its order again answers its failure, and sent again under a new request_key (a new password through put_token on the same key, or the certificate's fingerprint in tls_fingerprint) it is taken at once and revives the failed deployment's IO on the same ILK; the failed one stays failed beside it.",
+            "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed, and not failed at its connection), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (connections[0].blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
             "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it, an ED's birth's deployments together; cd_remove ends what was made.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_remove" => vec![
             "Exactly one of deployment_id and grouping_id (over HTTP, the path's): anything else is refused with INVALID_REQUEST before SY.deploy is asked.",
-            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity. Answers 202 {accepted: true}; cd_get follows it.",
+            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity; one whose check failed, sent again since, retires nothing, its IO the new deployment's. Answers 202 {accepted: true}; cd_get follows it.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_get" => vec![
@@ -53216,6 +53220,8 @@ mod tests {
             ("REQUEST_KEY_REUSED", 409),
             ("AI_KEY_MISSING", 409),
             ("CREDENTIAL_MISSING", 409),
+            // A key another deployment holds, or two blanks of the order name (FINDINGS A-395).
+            ("CREDENTIAL_IN_USE", 409),
             ("NUMBER_TAKEN", 409),
             ("DEPLOYMENT_NOT_REMOVABLE", 409),
             // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4).
@@ -53255,9 +53261,14 @@ mod tests {
             "CONNECTION_FAILED",
             "ADDRESS_NOT_THE_EDS",
             "kind connection",
+            // FINDINGS A-395 and A-393: a key is one node's; a connection added later whose check
+            // failed is sent again as it is, never removed first.
+            "CREDENTIAL_IN_USE",
+            "sent again under a new request_key",
         ] {
             assert!(doc.contains(words), "{words}");
         }
+        assert!(!doc.contains("before it is sent again"), "{doc}");
         let optional: Vec<String> = admin_action_body_optional_fields("cd_deploy")
             .iter()
             .filter_map(|field| field["name"].as_str().map(str::to_string))
