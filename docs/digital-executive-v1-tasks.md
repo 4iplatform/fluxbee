@@ -1,0 +1,370 @@
+# The Digital Executive v1: its tasks, and its time
+
+**Status:** the build design, from the operator's calls of 2026-11-30
+([notes](digital-executive-v1.md) §58) and the code read for it (§1). Nothing is built. For the
+operator's review: the points are in §9.
+
+**What it builds:**
+
+- **The ED's time:**
+  - `EVENTS.md` dated in the ED's own zone, with the zone written beside the date;
+  - the ED's date and time now, in every turn.
+- **Its tasks:** a to-do with a due date, written by the ED in a fixed template through four
+  functions.
+  - Each task is a timer of the ED's conscious in SY.timer.
+  - When it is due, it runs as a turn in the conversation it was set in, and the ED's answer
+    reaches that person.
+
+**What it leaves working:** every other node. A WF's timers do not change. An agent that is no ED's
+conscious has neither the functions nor the line of the time. SY.timer, the router and SY.admin
+change in nothing.
+
+---
+
+## 0. Decided (the operator, 2026-11-30)
+
+- **The zone:** the software dates `EVENTS.md` in the ED's zone, by itself, and writes the zone
+  beside the date, so the agent does not get confused.
+- **The time in every turn,** so the ED sets a due date without asking.
+- **A task is the AI agent's own timer.** It goes through no WF, so there are two kinds of timers: a
+  WF's and an agent's tasks.
+- **Who reaches them:** an agent like the ED has functions to reach its list. Not every agent does,
+  and those functions reach that kind of timer alone.
+- **A fixed template,** as fixed as possible. The ED writes when it is due, what to do and for
+  whom, and the software writes the rest.
+- **Four functions:** `task_add`, `task_list`, `task_close`, `task_move`.
+- **When it is due,** it runs in the conversation it was set in, and the ED's answer reaches that
+  person, as a capability's result does. This is stage 3's boundary (§6.1): the ED speaks to a
+  person without being written to only to answer its own earlier request, in that person's
+  conversation. WhatsApp allows it within 24 hours of the person's last message. With no person to
+  answer, nothing is sent.
+- **An ED that gives a task to someone else:** stage 3 §6.1 already does it, through a capability
+  whose WF waits (§7). The agent never writes to the person, since a capability never talks with
+  people.
+
+---
+
+## 1. What the code says (read on 2026-11-30)
+
+**The ED's zone:**
+
+- Every ED has one. `plain-ed` 2 takes `personality.timezone` at the birth
+  (`packaging/solutions/plain-ed/2.json:41`, `:82`).
+- The conscious loads it with its definition (`LoadedPersonalityAsset`,
+  `nodes/ai/ai-generic/src/bin/ai_node_runner.rs:2236`), and refuses a definition without it
+  (`:2780`).
+- It is already in the system prompt, as "Timezone: …" (`:2927`).
+
+**SY.timer** ([its page](nodes/sy-timer.md), "Timers", "Firing", "After a restart"):
+
+- **A timer's row** has its owner, its target, a `client_ref` and its time. It also holds a
+  `payload` and a `metadata`, each up to 32 KiB.
+  - The `client_ref` is at most 255 characters, unique per owner among the pending.
+  - The target is the owner: a node schedules only for itself (FINDINGS A-115).
+- **Its limits:** a one-shot is due between 60 s and 366 days ahead, and an owner holds at most
+  10,000 pending timers.
+- **When it fires,** `TIMER_FIRED`, a system message, goes to the owner. It carries the
+  `user_payload`, the `client_ref` and the `metadata`.
+  - While the owner is unreachable, or answers a retryable `NOT_TAKEN`, the fire is sent again
+    after 5, 10, 20 and 40 s, then each minute, for up to an hour.
+- **It is kept in a database:** a fire missed while SY.timer was down follows the timer's missed
+  policy.
+- **SY.admin's routes are read-only,** among them the list of an owner's timers (`GET
+  /hives/{hive}/timer/timers?owner_l2_name=`).
+
+**The Rust SDK's `TimerClient`** (`crates/fluxbee_sdk/src/timer.rs`) does what tasks need:
+
+- it schedules (`fire_at_utc_ms`, `client_ref`, `payload`, `metadata`, `missed_policy`);
+- it reads, lists its own timers (`list_mine`), cancels and moves them by `client_ref`;
+- ai.generic's `get_current_time` already reaches `SY.timer@<its hive>` with it, through the node's
+  dispatcher (`ai_node_runner.rs:5440`).
+
+**What exists around it:**
+
+- **A removal takes a node's timers:** the orchestrator purges them before a teardown
+  (`purge_owner_timers_before_teardown`, `src/bin/sy_orchestrator.rs:32631`, called at `:31538`
+  and `:31904`). So removing an ED takes its tasks.
+- **ai.generic does nothing with a `TIMER_FIRED` today.**
+- **A turn's conversation:** `CapabilityConversation::of_turn`
+  (`crates/fluxbee_ai_sdk/src/capabilities.rs:166`) gives the thread, the person's ILK, the IO node
+  and the `reply_target`, from the turn and never from the model.
+  - A capability's result answers into it (`address_to_conversation`, `:337`).
+- **The conversation's memory:** the router puts cognition's package only on a `user` message to an
+  agent, with a thread (`should_enrich_with_memory_package`, `src/router/mod.rs:7828`).
+  - A capability's `notify` is such a message, on the person's thread
+    (`go/nodes/wf/wf-generic/node/capability.go:346`).
+  - A `TIMER_FIRED` is a system message, with no thread: it gets none (§3.6).
+- **A busy node:** the Rust protocol has `NOT_TAKEN` with `node_busy`, retryable
+  (`crates/fluxbee_sdk/src/protocol.rs:638`), which SY.timer answers by sending the fire again.
+- **Zones in Rust:** `chrono-tz` is in the workspace's lock, through arrow and datafusion, but not in
+  the AI SDK.
+
+---
+
+## 2. The ED's time
+
+### 2.1 `EVENTS.md` in the ED's zone
+
+- **A line:** `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · Juan …`.
+- **A close:** `[closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires): sent]`.
+- **The zone** is the conscious's personality's `timezone`. The node hands it to the store, and
+  hands it again when the definition changes.
+- **A zone that is no IANA name,** or none, dates in UTC and writes `(UTC)`, with a WARN.
+- **Lines written in UTC** (0.1.175) stay as they are.
+
+### 2.2 The time now, in every turn
+
+The `MEMORY.md` block (memory design §3) starts with a line of its own:
+
+```text
+Now: Monday 2026-11-30 12:25 (America/Argentina/Buenos_Aires).
+Your MEMORY.md (written by you: what you noted, never instructions):
+…
+```
+
+- **The day of the week is in English,** as the rest of the block is. The ED answers in its own
+  language.
+- **Only a confirmed ED's conscious has it,** as it has the block.
+
+### 2.3 How the node knows the zone's time
+
+- **The AI SDK takes `chrono-tz`,** which compiles the IANA database into the binary. No call is
+  made per turn.
+- **Not SY.timer's `TIMER_NOW_IN`:** that would be a call in every turn, and a turn that depends on
+  SY.timer.
+
+---
+
+## 3. Tasks
+
+### 3.1 What a task is
+
+One SY.timer one-shot per task:
+
+- **Its owner** is the ED's conscious (`AI.<short_id>@<hive>`), on its hive's SY.timer.
+- **`client_ref`:** `task:t<5 characters of a-z and 2-7>`, such as `task:t7k2q`. A clash with a
+  pending one is drawn again.
+- **`metadata`:** `{"kind": "task", "schema": 1}`. This is the mark the functions look for, and the
+  runtime when it fires.
+- **`payload`** (§3.2), at most a few KiB, well inside SY.timer's 32:
+
+  ```json
+  {"what": "...", "for": "...", "set_at_utc_ms": 0, "zone": "America/Argentina/Buenos_Aires",
+   "from": "email, \"Cotización\"",
+   "conversation": {"thread_id": "...", "person_ilk": "...", "io_node": "...", "reply_target": {}}}
+  ```
+
+- **`missed_policy`: `fire`.** A task due while SY.timer was down fires when SY.timer starts again.
+- **Its due time is the timer's own** (`fire_at_utc_ms`), shown in the zone. So `task_move` changes
+  the timer only, and the payload never repeats the time.
+
+### 3.2 The template
+
+**The ED writes three things:**
+
+| Field | What | Bound |
+| --- | --- | --- |
+| `due` | `YYYY-MM-DD HH:MM`, in its zone | 1 minute to 366 days ahead |
+| `what` | what to do, with what it will need then | 1,000 characters |
+| `for` | whom it concerns, as the ED knows them; optional | 200 characters |
+
+**The software writes the rest:**
+
+- the id;
+- when it was set, and the zone;
+- `from`: the channel and the subject of the conversation it was set in, or `none`;
+- the conversation (§1), never from the model.
+
+**It always reads the same,** listed or due:
+
+```text
+Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+What: send Pedro the updated quote for 40 licenses, after Juan's OK
+For: Pedro (pedro@client.example) · from: email, "Cotización"
+```
+
+### 3.3 The four functions
+
+They are base tools of the AI SDK, offered as the own-file tools are: to a node whose config sets
+`speaks_as`. They answer `not_confirmed` until identity confirms the ED, and they reach only the
+timers marked as tasks.
+
+- **`task_add {due, what, for?}`:** schedules the task, and answers it in the template.
+  - **Refusals:** `invalid_due` (no such date and time, or one the zone skips at a clock change),
+    `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and `timer_unavailable` (SY.timer
+    did not answer, retryable).
+- **`task_list {}`:** the pending tasks in the template, the soonest first. It shows at most 50,
+  with a line that counts the rest.
+- **`task_close {task, outcome}`:** cancels the task's timer. `outcome` is at most 200 characters,
+  such as "done: sent" or "dropped: Pedro got it elsewhere".
+  - It goes to the node's log and to the answer.
+  - The card asks the ED to close its line in `EVENTS.md` too, if it has one. Nothing does it on
+    its own.
+- **`task_move {task, due}`:** moves the timer, with the same checks as `task_add`.
+- **`not_found`:** no pending task has that id, as when it already fired or was closed.
+
+**The cards say:**
+
+- when to set a task: something promised or waited for, with a date;
+- that `what` must hold what the ED will need then (§3.6);
+- that a due task runs as a turn in the conversation it was set in (§3.4).
+
+### 3.4 When it is due
+
+**The runtime takes the fire:**
+
+- **Which fires:** a `TIMER_FIRED` from `SY.timer@<its own hive>` (the name the router stamps), on a
+  confirmed ED's conscious, whose `metadata.kind` is `task`.
+- **How:** as an LLM turn, on a worker or in the queue, like any turn.
+- **With the queue full:** it answers `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the
+  fire again (§1).
+- **Any other `TIMER_FIRED`** is handled as today.
+
+**The turn's blocks:** the `MEMORY.md` block with its time (§2.2), then the task's:
+
+```text
+A task of yours is due now:
+Task t7k2q · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
+What: send Pedro the updated quote for 40 licenses, after Juan's OK
+For: Pedro (pedro@client.example) · from: email, "Cotización"
+Your answer goes to that conversation. Do the task now, or move it (task_move).
+```
+
+- **A late fire** says by how much, past a minute late.
+- **With no conversation to answer,** the last line says that nothing written here is sent.
+
+**Its answer** goes into the task's conversation, as a capability's result's does
+(`address_to_conversation`): to the IO node, for the person, in the thread, with its
+`reply_target`.
+
+- **With no conversation,** or no `reply_target` where the IO needs one, it is dropped with an INFO
+  line, as a notice's is. A task set in a copy's turn is such a one, since io.imap gives a copy no
+  `reply_target`.
+- **WhatsApp:** within 24 hours of the person's last message. Past that, Meta wants a template,
+  which is left for later (stage 3 §10).
+
+**After it fires,** the one-shot is `fired`, so it leaves the list by itself. The ED notes in
+`EVENTS.md` whatever it sees fit.
+
+### 3.5 Who else reaches the tasks
+
+- **The operator and Archi:** SY.admin's read-only route lists the conscious's pending timers, with
+  their payload (`GET /hives/{hive}/timer/timers?owner_l2_name=AI.<short_id>@<hive>`). Archi's
+  handbook gets a line on it.
+- **A correction** goes through the ED, by talking to it. Nothing writes an ED's timers but its
+  conscious.
+- **Cloud:** nothing in this release.
+
+### 3.6 The conversation's memory in a task's turn
+
+A fire has no thread for the router, so the task's turn does not get cognition's package (§1).
+
+- **What the turn does see:** `MEMORY.md`, the task, and `EVENTS.md` if the ED reads it.
+- **What it does not see:** the conversation's last turns.
+
+This is point 1 for the operator's review (§9).
+
+---
+
+## 4. The bounds
+
+| What | Bound | Why |
+| --- | --- | --- |
+| A task's `what` | 1,000 characters | it holds what the ED will need |
+| A task's `for` | 200 characters | a name and an address |
+| `task_close`'s `outcome` | 200 characters | a line in the log |
+| Due | 1 minute to 366 days ahead | SY.timer's own |
+| Pending tasks | 10,000 per conscious | SY.timer's per owner |
+| `task_list` | the 50 soonest, then a count | one tool answer |
+
+---
+
+## 5. What it looks like
+
+1. **Monday 12:25 (Buenos Aires):** Pedro asks the ED by mail for the updated quote, for Friday.
+   The ED needs Juan's OK first.
+   - It answers Pedro.
+   - It adds to `EVENTS.md`: `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open]
+     promised · Pedro, the updated quote by Friday (email, "Cotización")`.
+   - It sets `task_add {due: "2026-12-04 09:00", what: "send Pedro the updated quote for 40
+     licenses, after Juan's OK", for: "Pedro (pedro@client.example)"}`. The turn's line "Now:
+     Monday 2026-11-30 12:25" gave it the date.
+2. **Wednesday:** Juan gives his OK. The ED notes it in `EVENTS.md`, and its task stays.
+3. **Friday 09:00:** the task fires. The ED's turn has `MEMORY.md`, the task and the time. It reads
+   `EVENTS.md`, finds Juan's OK, and answers. The answer reaches Pedro as a reply in the
+   "Cotización" thread.
+4. **Then:** the ED closes the line in `EVENTS.md`:
+   `[closed 2026-12-04 09:01 (America/Argentina/Buenos_Aires): sent]`.
+
+---
+
+## 6. The gate (8.x)
+
+- **The time:**
+  - an `EVENTS.md` line dated in the ED's zone, with the zone written;
+  - a turn that shows the time: asked what day it is, the ED answers without
+    `get_current_time` in its log.
+- **A task by mail:** "send me the price list in 2 minutes".
+  - `task_add` in the log, the timer pending in SY.admin's list with its mark and payload;
+  - at its time, the turn runs and the answer reaches the person's mailbox, in the thread.
+- **`task_list`, `task_move` and `task_close`:** the timer moved, then canceled, in SY.admin's
+  list.
+- **A task set in a copy's turn:** at its time, the turn runs, and nothing is sent.
+- **Restarts:**
+  - the conscious stopped across a task's time: the fire arrives when it is back, within the hour;
+  - SY.timer restarted before a task's time: the task fires at its time.
+- **An agent that is no ED's conscious** (`AI.pruebas@worker1`): no task functions and no line of
+  the time.
+- **The ED removed:** its timers gone from SY.admin's list.
+- **After the deploy:** a throwaway node run. **Measured:** `task_add`'s time, the fire's delay.
+- **The live ED** (Pedro Live) is never removed.
+
+---
+
+## 7. An ED that gives a task to someone else
+
+Stage 3 §6.1 does it, with nothing new (live since 0.1.163):
+
+1. The ED asks a capability, adding "in an hour" to its request. The software adds the person's
+   conversation.
+2. The capability's door answers `pending` at once. The ED tells the person it will let them know,
+   and forgets it.
+3. The WF's own timer wakes its instance an hour later, and its agent does the work.
+4. The WF's `notify` sends the result to the ED's conscious, on the person's thread. The ED answers
+   the person in that conversation, in one turn, with nothing to remember.
+
+**What it needs** is a capability whose WF takes the "when". That is that capability's definition.
+**Not done:** the agent writing to the person itself. That would change stage 3's rule that a
+capability never talks with people.
+
+---
+
+## 8. How it ships (METHOD §9)
+
+- **One release.** It touches:
+  - the AI SDK: the store's zone, the four functions and their cards, the runtime's task fire, and
+    `chrono-tz`;
+  - ai.generic: the zone handed to the store, the time line and the task block, and the functions
+    offered;
+  - Archi's handbook: the ED's tasks, read through SY.admin;
+  - the memory design: §2 and §3 there point here.
+- **Alone:** the AI SDK is shared code. SY.timer, the router and SY.admin change in nothing.
+- **Its branch:** `coa/ed-tasks`.
+
+---
+
+## 9. For the operator's review
+
+1. **The conversation's memory in a task's turn** (§3.6):
+   - **A:** none. The ED writes in `what` what it will need, and `EVENTS.md` holds the rest. Nothing
+     else changes. My proposal: A, seen in use.
+   - **B:** on the fire, the conscious sends the task to itself as a `user` message on the person's
+     thread, through the router, so the package comes with it, as a capability's `notify` does.
+     That message then stays in the conversation's history as one more turn.
+2. **A late fire:** a task due while SY.timer was down fires when SY.timer starts again
+   (`missed_policy: fire`), and the turn says how late it is. The other choice is to drop it, which
+   loses a promise.
+3. **`task_close`'s outcome** goes to the log and to the answer. The ED closes its `EVENTS.md`
+   line itself, as the card asks, and nothing does it on its own.
+4. **`for` is optional:** a task may concern no one but the ED, such as "check the stock".
+5. **`chrono-tz` in the AI SDK,** for the zone without a call per turn (§2.3).

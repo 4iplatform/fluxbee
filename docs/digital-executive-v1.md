@@ -1529,3 +1529,5 @@ Options (b), a label over several agents, and (c), one node that does everything
     pending.
 - **The operator, next:** later, an ED that gives a task to someone else. An agent given a task due
   in an hour does it and sends the message; the ED forgets it, one step less.
+- **The build design:** [docs/digital-executive-v1-tasks.md](digital-executive-v1-tasks.md), from the
+  code read for it, with five points for the operator's review (its §9).

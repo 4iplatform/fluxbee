@@ -460,7 +460,7 @@ waits until it is seen in use (notes §53).
 | What | Notes |
 | --- | --- |
 | Answering a copy | §53: seen in use first (§7). |
-| Reminders | §53: a promise with a date needs a WF that wakes the ED on that day. |
+| Reminders, now tasks | The ED's own timers, through no WF: [their design](digital-executive-v1-tasks.md) (notes §58). |
 | A backup of the files | They go with the node and its hive. |
 | The ED's log (the bitácora), the company's structures | §53 |
 
