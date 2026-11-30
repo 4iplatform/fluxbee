@@ -66,9 +66,10 @@ const EDIT_WHEN: &str = "As soon as you learn something that lasts (MEMORY.md: h
 const EDIT_NEVER_LIMIT: &str = "Never note what the conversation's memory already brings you (its \
     turns, people's feelings, episodes), and never a secret.";
 
-const EDIT_EVENTS_LINE_LIMIT: &str = "An EVENTS.md line: `- [open] 2026-12-02 · waiting · Juan \
-    (finance), his OK for Pedro's quote (email, \"Quote\")`; closed: `- [closed 2026-12-03: sent] \
-    2026-12-01 · promised · ...`.";
+/// The line's form, with no date: the tool dates each line and each close (FINDINGS A-405).
+const EDIT_EVENTS_LINE_LIMIT: &str = "An EVENTS.md line, with no date: `[open] waiting · Juan \
+    (finance), his OK for Pedro's quote (email, \"Quote\")`; closed: `[closed: sent]` for \
+    `[open]`. The tool dates both.";
 
 const EDIT_TOO_LARGE_LIMIT: &str = "`too_large`: nothing was written. Make room first: remove \
     what is closed or no longer serves, merge what repeats; then redo the change.";
@@ -680,14 +681,24 @@ mod tests {
             })
         );
 
-        let line = "- [open] 2026-12-02 · waiting · Juan's OK";
+        let line = "[open] waiting · Juan's OK";
         let answer = AgentTool::call(
             &edit,
             json!({"file": "EVENTS.md", "change": {"add": {"text": line}}}),
         )
         .await
         .expect("answer");
-        let text = format!("{line}\n");
+        let read_back = AgentTool::call(&read, json!({"file": "EVENTS.md"}))
+            .await
+            .expect("answer");
+        // FINDINGS A-405: the tool dated the line, `- <YYYY-MM-DD HH:MM> UTC · <the line>`.
+        let text = read_back["text"].as_str().expect("text").to_string();
+        let (stamp, entry) = text
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(" · "))
+            .expect("a dated line");
+        assert!(stamp.ends_with(" UTC"), "{stamp}");
+        assert_eq!(entry, format!("{line}\n"));
         assert_eq!(
             answer,
             json!({
@@ -696,10 +707,6 @@ mod tests {
                 "hash": crate::own_files::own_file_hash(text.as_bytes())
             })
         );
-        let read_back = AgentTool::call(&read, json!({"file": "EVENTS.md"}))
-            .await
-            .expect("answer");
-        assert_eq!(read_back["text"], json!(text));
         let dir = files.dir().to_string_lossy().into_owned();
         assert!(!read_back.to_string().contains(&dir));
         assert!(!answer.to_string().contains(&dir));

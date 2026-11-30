@@ -114,11 +114,17 @@ done < <(mf runtimes)
 # ai.generic's tool catalog (docs/agent-tools-v1.md §3), the file Archi reads, goes next to the
 # runtime it describes: dist/runtimes/ai.generic/<version>/tools.json. It is the repository's
 # docs/reference/agent-tools.json, which a test keeps equal to the tools' cards in the code, with
-# the version this package ships.
+# the version this package ships. It is written compact: SY.orchestrator's get_runtime carries at
+# most 96 KiB of it in one message (RUNTIME_TOOL_CATALOG_MAX_BYTES), and past that Archi would get
+# none, so a larger catalog stops the build here (FINDINGS A-404).
 python3 -c 'import json, sys
 catalog = json.load(open(sys.argv[1], encoding="utf-8"))
 catalog["runtime_version"] = sys.argv[2]
-open(sys.argv[3], "w", encoding="utf-8").write(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n")' \
+text = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")) + "\n"
+size = len(text.encode("utf-8"))
+if size > 96 * 1024:
+    sys.exit("tools.json is %d bytes, past the 98304 that get_runtime carries (FINDINGS A-404)" % size)
+open(sys.argv[3], "w", encoding="utf-8").write(text)' \
   docs/reference/agent-tools.json "$VERSION" \
   "$DEST/var/lib/fluxbee/dist/runtimes/ai.generic/$VERSION/tools.json"
 chmod 0644 "$DEST/var/lib/fluxbee/dist/runtimes/ai.generic/$VERSION/tools.json"

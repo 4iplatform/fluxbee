@@ -1944,7 +1944,7 @@ Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person
 - **Limits:**
   - Never note what the conversation's memory already brings you (its turns, people's feelings, episodes), and never a secret.
-  - An EVENTS.md line: `- [open] 2026-12-02 · waiting · Juan (finance), his OK for Pedro's quote (email, "Quote")`; closed: `- [closed 2026-12-03: sent] 2026-12-01 · promised · ...`.
+  - An EVENTS.md line, with no date: `[open] waiting · Juan (finance), his OK for Pedro's quote (email, "Quote")`; closed: `[closed: sent]` for `[open]`. The tool dates both.
   - `too_large`: nothing was written. Make room first: remove what is closed or no longer serves, merge what repeats; then redo the change.
   - `not_found` or `not_unique`: another turn may have changed the file. Read it again and redo the change.
 - **Returns:** `{status: "ok", file, bytes, bound, hash}`: the file's new size against its bound.

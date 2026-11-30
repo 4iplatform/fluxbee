@@ -19,6 +19,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Datelike as _, Timelike as _, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -413,6 +414,79 @@ fn remove_at(text: &str, at: usize, len: usize) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
+/// The date and time the tool writes on an EVENTS.md entry (§2, FINDINGS A-405): the node's clock
+/// in UTC, to the minute. The software dates what happens, so a turn's model writes no date of its
+/// own, and a company's evening is never read as the next day.
+pub fn events_stamp(now: DateTime<Utc>) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        now.year(),
+        now.month(),
+        now.day(),
+        now.hour(),
+        now.minute()
+    )
+}
+
+/// The mark that closes an entry, `[closed: what happened]` or `[closed]`, as the model writes it:
+/// with no date.
+const CLOSED_MARK: &str = "[closed";
+
+/// `text` with each undated close given `stamp`: `[closed:` becomes `[closed <stamp>:` and
+/// `[closed]` becomes `[closed <stamp>]`. A close that already carries something after the mark
+/// is left as it is.
+fn dated_closes(text: &str, stamp: &str) -> String {
+    let mut out = String::with_capacity(text.len() + stamp.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(CLOSED_MARK) {
+        let after = &rest[at + CLOSED_MARK.len()..];
+        out.push_str(&rest[..at + CLOSED_MARK.len()]);
+        if after.starts_with(':') || after.starts_with(']') {
+            out.push(' ');
+            out.push_str(stamp);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `change` as EVENTS.md takes it at `stamp` (§2, FINDINGS A-405): the tool dates the entries, not
+/// the model.
+/// - **An `add`:** each line it brings is an entry, written `- <stamp> · <its text>`. A bullet of its
+///   own (`- ` or `* `) is dropped, and a blank line is left out.
+/// - **An undated close,** in an added line or in a `replace`'s `new`, takes the stamp too
+///   (`dated_closes`).
+/// - **`old` and a `remove`** are as they came, since they quote the file.
+fn dated_events_change(change: &OwnFileChange, stamp: &str) -> OwnFileChange {
+    match change {
+        OwnFileChange::Add { text, under } => {
+            let lines = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let entry = line
+                        .strip_prefix("- ")
+                        .or_else(|| line.strip_prefix("* "))
+                        .unwrap_or(line)
+                        .trim_start();
+                    format!("- {stamp} · {}", dated_closes(entry, stamp))
+                })
+                .collect::<Vec<_>>();
+            OwnFileChange::Add {
+                text: lines.join("\n"),
+                under: under.clone(),
+            }
+        }
+        OwnFileChange::Replace { old, new } => OwnFileChange::Replace {
+            old: old.clone(),
+            new: dated_closes(new, stamp),
+        },
+        OwnFileChange::Remove { .. } => change.clone(),
+    }
+}
+
 /// `current` with `change` made, or why not.
 fn apply_change(
     current: &str,
@@ -515,7 +589,8 @@ impl OwnFiles {
 
     /// Makes `change` to the file as it is now, under the node's lock, and gives the file as
     /// written; or the refusal, with nothing written. Arguments that make no change (an `add` with
-    /// no text, an empty `old`) are an error.
+    /// no text, an empty `old`) are an error. A change to EVENTS.md is dated first, by the node's
+    /// clock (`dated_events_change`, FINDINGS A-405).
     pub async fn change(
         &self,
         file: OwnFile,
@@ -525,6 +600,14 @@ impl OwnFiles {
         if let Some(character) = change.control_character() {
             return Ok(Err(OwnFileRefusal::InvalidText { character }));
         }
+        let dated;
+        let change = match file {
+            OwnFile::Events => {
+                dated = dated_events_change(change, &events_stamp(Utc::now()));
+                &dated
+            }
+            OwnFile::Memory => change,
+        };
         let _write = self.lock.lock().await;
         let current = self.read(file).await?;
         let next = match apply_change(&current.text, change) {
@@ -1076,7 +1159,7 @@ mod tests {
         let files = OwnFiles::new(&dir);
         for line in ["- one", "- two"] {
             files
-                .change(OwnFile::Events, &add(line, None))
+                .change(OwnFile::Memory, &add(line, None))
                 .await
                 .expect("change")
                 .expect("written");
@@ -1091,9 +1174,9 @@ mod tests {
                     .into_owned()
             })
             .collect::<Vec<_>>();
-        assert_eq!(names, ["EVENTS.md"]);
+        assert_eq!(names, ["MEMORY.md"]);
         assert_eq!(
-            std::fs::read_to_string(dir.join("EVENTS.md")).expect("file"),
+            std::fs::read_to_string(dir.join("MEMORY.md")).expect("file"),
             "- one\n- two\n"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -1112,6 +1195,96 @@ mod tests {
             std::fs::read_to_string(dir.join("MEMORY.md").join("keep")).expect("kept"),
             "kept"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// FINDINGS A-405: the stamp is the node's clock in UTC, to the minute, so an evening in Buenos
+    /// Aires is dated as UTC says.
+    #[test]
+    fn the_events_stamp_is_utc_to_the_minute() {
+        use chrono::TimeZone as _;
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 2, 59, 59).unwrap();
+        assert_eq!(events_stamp(now), "2026-12-01 02:59 UTC");
+    }
+
+    /// FINDINGS A-405: each line an `add` brings to EVENTS.md is dated by the tool, its own bullet
+    /// dropped and a blank line left out, and an undated close takes the date too.
+    #[test]
+    fn an_events_add_dates_each_line_and_an_undated_close() {
+        let stamp = "2026-11-30 14:15 UTC";
+        let change = add(
+            "- [open] promised · Pedro, a quote by Friday\n\n* [closed: sent] waiting · Juan's OK\n  [open] waiting · Ana's number",
+            Some("## Open"),
+        );
+        assert_eq!(
+            dated_events_change(&change, stamp),
+            add(
+                "- 2026-11-30 14:15 UTC · [open] promised · Pedro, a quote by Friday\n\
+                 - 2026-11-30 14:15 UTC · [closed 2026-11-30 14:15 UTC: sent] waiting · Juan's OK\n\
+                 - 2026-11-30 14:15 UTC · [open] waiting · Ana's number",
+                Some("## Open"),
+            )
+        );
+    }
+
+    /// FINDINGS A-405: closing an entry dates its close; `old`, a dated close and a `remove` are as
+    /// they came.
+    #[test]
+    fn an_events_close_is_dated_and_old_and_a_remove_are_not() {
+        let stamp = "2026-12-04 10:02 UTC";
+        assert_eq!(
+            dated_events_change(
+                &replace("[open] promised · Pedro", "[closed: sent] promised · Pedro"),
+                stamp
+            ),
+            replace(
+                "[open] promised · Pedro",
+                "[closed 2026-12-04 10:02 UTC: sent] promised · Pedro"
+            )
+        );
+        assert_eq!(
+            dated_events_change(
+                &replace("[closed: a]", "[closed 2026-12-01: x] and [closed]"),
+                stamp
+            ),
+            replace(
+                "[closed: a]",
+                "[closed 2026-12-01: x] and [closed 2026-12-04 10:02 UTC]"
+            )
+        );
+        assert_eq!(
+            dated_events_change(&remove("[closed: a]"), stamp),
+            remove("[closed: a]")
+        );
+    }
+
+    /// FINDINGS A-405: the store dates what EVENTS.md takes, never MEMORY.md.
+    #[tokio::test]
+    async fn the_store_dates_events_and_never_memory() {
+        let dir = temp_dir("dated");
+        let files = OwnFiles::new(&dir);
+        let events = files
+            .change(OwnFile::Events, &add("[open] waiting · Juan's OK", None))
+            .await
+            .expect("change")
+            .expect("written");
+        let (stamp, entry) = events
+            .text
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(" · "))
+            .expect("a dated line");
+        assert_eq!(stamp.len(), "2026-11-30 14:15 UTC".len(), "{stamp}");
+        assert!(
+            stamp.ends_with(" UTC") && stamp.as_bytes()[4] == b'-',
+            "{stamp}"
+        );
+        assert_eq!(entry, "[open] waiting · Juan's OK\n");
+        let memory = files
+            .change(OwnFile::Memory, &add("- [closed: kept] as written", None))
+            .await
+            .expect("change")
+            .expect("written");
+        assert_eq!(memory.text, "- [closed: kept] as written\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

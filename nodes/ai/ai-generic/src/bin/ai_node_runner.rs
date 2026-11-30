@@ -12341,6 +12341,23 @@ mod tests {
         out
     }
 
+    /// FINDINGS A-404: the package writes the catalog compact (packaging/build-deb.sh), and
+    /// SY.orchestrator's `get_runtime` carries at most 96 KiB of it in one message
+    /// (`RUNTIME_TOOL_CATALOG_MAX_BYTES`): past that Archi gets none. This fails at 80% of it, while
+    /// there is still room, so the catalog's growth is decided before Archi loses it.
+    #[test]
+    fn the_packaged_tool_catalog_fits_get_runtime_with_room() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(&tool_catalog_json(&tool_catalog(None))).expect("the catalog");
+        let compact = serde_json::to_string(&catalog).expect("compact").len();
+        let room = 96 * 1024 * 8 / 10;
+        assert!(
+            compact <= room,
+            "the packaged tool catalog is {compact} bytes, past {room}, 80% of the 96 KiB \
+             get_runtime carries (FINDINGS A-404): shorten the cards or read the catalog in parts"
+        );
+    }
+
     /// The catalog in the repository is the code's: CI's Rust tests are the parity check. With
     /// UPDATE_AGENT_TOOLS_CATALOG set, the test writes both files instead.
     #[test]

@@ -42,6 +42,9 @@ conscious's hive: no SY.storage, no SY.admin action, no HTTP route.
   answering a copy waits until it is seen in use.
 - **A full file:** the ED itself makes room, condensing or removing what it judges no longer
   needed. A ring that drops the oldest lines may not be the best.
+- **The software dates `EVENTS.md`** (after gate0274, FINDINGS A-405): it writes the date on each
+  entry and on each close, from the system's clock, so the model does not think of dates when it
+  writes there.
 - **One release** carries the memory and the copies.
 
 ---
@@ -142,14 +145,22 @@ suggests these three.
 what it waits for from someone and by when. Each entry carries its origin and whether it is open or
 closed (notes §53).
 
-- **Free text, one line per entry,** in a form the card suggests:
+- **Free text, one line per entry,** in a form the card suggests, written with no date:
+  `[open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")`.
+- **The software dates them** (the operator, 2026-11-30; FINDINGS A-405), so the model never thinks
+  of a date when it writes here:
+  - each line the ED adds starts with the date and time of the node's clock, in UTC, to the minute;
+  - a close the ED writes as `[closed: sent]` takes them too.
 
   ```markdown
-  - [open] 2026-12-02 · waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")
-  - [closed 2026-12-03: sent] 2026-12-01 · promised · Pedro, a quote by Friday (email, "Cotización")
+  - 2026-12-02 14:15 UTC · [open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")
+  - 2026-12-01 09:30 UTC · [closed 2026-12-03 11:02 UTC: sent] promised · Pedro, a quote by Friday (email, "Cotización")
   ```
 
-- **Closing an entry** replaces its line.
+- **UTC, with the time:** no zone is kept per installation or per ED, and a date alone would read a
+  company's evening as the next day.
+- **A deadline** is written as the person said it ("by Friday"), and the line's date anchors it.
+- **Closing an entry** replaces its `[open]` with `[closed: what happened]`.
 - **Nothing leaves on its own:** the ED removes the closed lines it no longer needs. A change refused
   for size tells it to (§6).
 
@@ -199,7 +210,8 @@ sets `speaks_as`. They answer `not_confirmed` until identity confirms its ED.
 
 - **`own_file_read {file}`:** the file's text, its size, its bound and its hash. `file` is
   `MEMORY.md` or `EVENTS.md`, and any other value is refused.
-- **`own_file_edit {file, change}`:** one change to the current file. A change is one of:
+- **`own_file_edit {file, change}`:** one change to the current file, dated first when it is to
+  `EVENTS.md` (§2). A change is one of:
   - `add {text, under?}`: new lines at the end, or at the end of the section under that heading,
     which is made if it is missing;
   - `replace {old, new}`: `old` must appear exactly once;

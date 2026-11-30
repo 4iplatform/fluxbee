@@ -1841,7 +1841,7 @@
       "when_to_use": "As soon as you learn something that lasts (MEMORY.md: how the company works, who is who, your people's preferences), or something happens that matters, you promise something or you wait for something (EVENTS.md, one line per entry). Close an entry by replacing its line.",
       "limits": [
         "Never note what the conversation's memory already brings you (its turns, people's feelings, episodes), and never a secret.",
-        "An EVENTS.md line: `- [open] 2026-12-02 · waiting · Juan (finance), his OK for Pedro's quote (email, \"Quote\")`; closed: `- [closed 2026-12-03: sent] 2026-12-01 · promised · ...`.",
+        "An EVENTS.md line, with no date: `[open] waiting · Juan (finance), his OK for Pedro's quote (email, \"Quote\")`; closed: `[closed: sent]` for `[open]`. The tool dates both.",
         "`too_large`: nothing was written. Make room first: remove what is closed or no longer serves, merge what repeats; then redo the change.",
         "`not_found` or `not_unique`: another turn may have changed the file. Read it again and redo the change."
       ],

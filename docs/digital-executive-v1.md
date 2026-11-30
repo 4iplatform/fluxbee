@@ -1456,3 +1456,23 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **A change past the bound** is refused with the sizes. The ED makes room and redoes the change,
     in the same turn, and the node removes nothing by itself.
 - **Next:** the build, on `coa/ed-memory` (METHOD §9). Reminders after it.
+
+## 57. Notes, 2026-11-30 (evening): after 0.1.174's gate, the software dates EVENTS.md
+
+- **Found in gate0274:** an ED dated an `EVENTS.md` line with the card's example date (A-405); it
+  has `get_current_time`, and copied the example instead.
+- **The operator:** the model should not have to ask for the date each time. When an entry is
+  written, the software writes it with the date, from SY.timer or the system, so the model does not
+  think about it when it writes there.
+- **Built for 0.1.175**
+  ([docs/digital-executive-v1-memory.md](digital-executive-v1-memory.md) §2):
+  - **The date:** the tool puts it at the start of each line the ED adds to `EVENTS.md`, and in a
+    close written `[closed: sent]`. It comes from the node's own clock, in UTC, to the minute.
+  - **Why UTC:** no zone is kept per installation or per ED.
+  - **The card's example** names no date.
+- **The tool catalog (A-404), the operator:** more room, or is it the message? It is the message:
+  - The catalog travels in `get_runtime`'s answer (SY.orchestrator to SY.admin to Archi), one
+    message of at most 128 KiB, and 96 KiB is what the rest of that answer leaves.
+  - Written compact, it is 45 KiB of the 96: the room doubles.
+  - The build stops on a catalog past 96 KiB, and CI fails at 80% of it, so its growth is decided
+    before Archi loses it. Past that, Archi would read it in parts, which no one needs today.
