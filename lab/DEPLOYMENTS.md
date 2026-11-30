@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.174** | 2026-11-30 | `a11579a5` | motherbee + spokes (core): the ED's own memory and the copies (docs/digital-executive-v1-memory.md; notes §55, §56): `MEMORY.md` and `EVENTS.md` beside a confirmed ED's conscious's `config.json`, its tools `own_file_read` and `own_file_edit` (changes under one lock), `MEMORY.md` first in every turn with the 80% notes, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s `own_file` on the hash read; a copy, a machine's mail and a bounce run that conscious's model with nothing sent, the loop bound never | ✅ live, gate0274 45 PASS (5 FAILs re-run PASS: 4 of the tool, 1 of the test's fact) | snapshot `pre-edmem-0-1-174` · `apt install fluxbee=0.1.173` |
 | **0.1.173** | 2026-11-29 | `ce9d2d54` | motherbee + spokes (core): FINDINGS A-402 with A-400 and A-401 (packages: a vault entry gives one node one blank's key, of the blank's `resource_type`, never an AI provider's; a literal or `$ref` key, or a blank given twice, refuses the package) | ✅ live, gate0273 15 PASS (5 tool FAILs, re-run PASS) | snapshot `pre-a402-0-1-173` · `apt install fluxbee=0.1.172` |
 | **0.1.172** | 2026-11-29 | `a1d3d39b` | motherbee + spokes (core): FINDINGS A-394 and A-396 (IO.cloud: `get_ilk` by email finds an ED's email, every summary marks an ED `virtual`), A-393 and A-395 (SY.deploy: a connection added later that did not connect is sent again, `CREDENTIAL_IN_USE`; SY.admin's help and 409) | ✅ replaced by 0.1.173 | snapshot `pre-a393-0-1-172` (deleted 2026-11-30) · `apt install fluxbee=0.1.171` |
 | **0.1.171** | 2026-11-29 | `88378d97` | motherbee + spokes (core): FINDINGS A-385 and A-386 (SY.identity: a replica publishes its hive's SY nodes' system ILKs alone, the primary takes nothing else from it and removes nothing because of a frame; a registration never names the seed's source) | ✅ replaced by 0.1.172 | snapshot `pre-a385-0-1-171` (deleted 2026-11-30) · `apt install fluxbee=0.1.170` |
@@ -182,6 +183,65 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.174 — the ED's own memory, and a copy that runs its model with nothing sent
+
+- **Date:** 2026-11-30 (ART) · **Previous version:** 0.1.173 · **Commit:** `a11579a5`.
+- **Scope:** motherbee and the three spokes; the AI SDK (`own_files.rs`, `own_files_tools.rs`, the
+  runtime's notices), ai.generic, ai.generic's tool catalog (`docs/reference/agent-tools.{json,md}`),
+  Archi's handbook, stage 4's §4, io-common's and io.imap's pages. One branch: `coa/ed-memory`
+  (the AI SDK is shared code, so the release carries nothing else).
+- **Why:** the operator's design, decided in chat on 2026-11-30
+  ([docs/digital-executive-v1-memory.md](../docs/digital-executive-v1-memory.md); notes §55, §56):
+  each ED's two files are its own, on its conscious's disk, written by its own tools; a copy only
+  notes; a full file is made room by the ED itself, never a ring; the memory and the copies in one
+  release.
+- **What changed:**
+  - **The files:** `MEMORY.md` (12 KiB) and `EVENTS.md` (48 KiB), measured as a message carries
+    them, in the conscious's own directory beside its `config.json`, so a purge or a retire takes
+    them. One lock per node; each write a new file renamed over the old one.
+  - **The tools,** offered like `ask_capability` and answering `not_confirmed` until identity
+    confirms the ED: `own_file_read {file}` and `own_file_edit {file, change}` (`add`, `replace`,
+    `remove`; refusals `too_large` with the sizes, `not_found`, `not_unique`, `invalid_text`).
+  - **Every turn:** `MEMORY.md` is the first block, with a line on when to read `EVENTS.md`; from 80%
+    of a bound the block gives the size and asks to make room. Each `too_large` is a WARN.
+  - **The config:** `CONFIG_GET` shows `own_files` (text, bytes, bound, hash); `CONFIG_SET` takes
+    `own_file {file, text, base_hash}` in place of `config` (`FILE_CHANGED` on a stale hash, never
+    beside `config`, no `config_version`). SY.admin unchanged.
+  - **The copies:** on a confirmed ED's conscious, a `copy`, `machine` or `bounce` notice runs as a
+    turn with a block that says nothing is sent, and its answer, an error one too, is dropped. A
+    `loop_bound`, an unknown kind, and every notice of any other node: kept, not run, as before.
+- **Review:** mine (the runtime's notice path, the store's lock and atomic write, the operator's
+  `CONFIG_SET`, the tools' `not_confirmed`); CI green on the branch and on the integrated head.
+- **Build:** on fb-build 13:43:58–14:06:11Z (22.2 min); published in 15 s.
+- **The deploy:** the mark at 14:06:39Z; `ops deploy 0.1.174 --snapshot pre-edmem-0-1-174 --drop
+  pre-a402-0-1-173` in 282 s; health clean.
+- **Checked on 8.x (the gate, gate0274, 14:07–14:29Z; `scratchpad/gate-tools/r174_gate.py`,
+  git-ignored; 45 PASS, 5 FAILs re-run PASS; model calls: the conscious's turns):**
+  - **The smoke:** a throwaway node RUNNING in 4.9 s on 0.1.174, stopped, a stopped node read.
+  - **An ED born from Cloud's door** with its mailbox (laura): its files empty in `CONFIG_GET`
+    (1.9 s, 6.2 KB), not in its config.
+  - **A fact by mail** kept in `MEMORY.md` (18 ms) and used by another conversation's turn (a USD
+    8,000 quote waits for Juan's OK). **Two facts at once,** in turns that overlapped: both kept.
+  - **A promise** in `EVENTS.md`; a later question read it (`own_file_read`) before answering.
+  - **`CONFIG_SET`:** the hash read written and read back; a stale hash `FILE_CHANGED` with the
+    current one; beside `config` refused; past the bound `too_large` with the sizes and a WARN;
+    `config_version` unchanged.
+  - **A full `MEMORY.md`** (12,217 of 12,288 bytes): a new fact made the ED remove 10 obsolete lines
+    and add it, in 2 changes, with no refusal; every earlier fact kept.
+  - **A copy** (`Cc`): the model ran, its 184-byte answer dropped, no mail sent, the 7% price rise
+    noted. **A machine's mail** and **a bounce:** run, nothing sent. **Past the loop bound:** kept,
+    not run.
+  - **`AI.pruebas@worker1`,** no ED's conscious: its `CONFIG_GET` has no `own_files`.
+  - **The conscious restarted:** its `MEMORY.md` kept, and the next turn answered from it.
+  - **The ED removed:** its conscious's directory gone.
+  - **The FAILs:** the smoke's first run, from the wrong directory (4, the tool); and a door code
+    as the full file's fact, which the ED rightly would not note, a code being a secret (1, the
+    test). Re-run with the depot's address, PASS.
+  - **Found:** A-405, an `EVENTS.md` line dated with the card's example date (medium); A-404, the
+    tool catalog's size against `get_runtime`'s read (low).
+- **Rollback:** snapshot `pre-edmem-0-1-174`, or `apt install fluxbee=0.1.173` and its
+  `update_installation`.
 
 ## 0.1.173 — a vault entry is one blank's key, never the tenant's AI key (FINDINGS A-402, A-400, A-401)
 

@@ -1,8 +1,9 @@
 # The Digital Executive v1: its own memory
 
-**Status:** the design as decided with the operator on 2026-11-30 ([notes](digital-executive-v1.md)
-§55, §56), from the code read for it (§1). It replaces the build design of 2026-11-29, which kept
-the files on the motherbee (withdrawn, §10). Nothing is built.
+**Status:** LIVE in 0.1.174 (gate0274, 2026-11-30;
+[the ledger](../lab/DEPLOYMENTS.md)). The design was decided with the operator on 2026-11-30
+([notes](digital-executive-v1.md) §55, §56), from the code read for it (§1). It replaces the build
+design of 2026-11-29, which kept the files on the motherbee (withdrawn, §10).
 
 **What it builds:**
 
