@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.177** | 2026-11-30 | `24eff0cc` | motherbee + spokes (core): FINDINGS A-406 (`get_current_time`'s card takes a turn's `Now:` line as the time) and A-407 (an ED's zone handed only once its definition names a personality: no false no-zone WARN at a birth); A-408's card text (move, never a second task) in, its behavior unchanged | ✅ live, gate0277 17 PASS, 1 FAIL (A-408 still open) | snapshot `pre-a406-0-1-177` · `apt install fluxbee=0.1.176` |
 | **0.1.176** | 2026-11-30 | `aaa82996` | motherbee + spokes (core): the ED's tasks and its time (docs/digital-executive-v1-tasks.md; notes §58): `EVENTS.md` dated in the ED's zone with the zone written, "Now:" in every turn, tasks as SY.timer one-shots of the conscious marked as tasks (`task_add`, `task_list`, `task_close`, `task_move`), a due task's turn answered into the conversation it was set in, `NOT_TAKEN` while busy or unconfirmed, a promise not kept a WARN | ✅ live, gate0276 28 PASS (5 FAILs: 3 of the tool, A-406 and A-408 found) | snapshot `pre-tasks-0-1-176` · `apt install fluxbee=0.1.175` |
 | **0.1.175** | 2026-11-30 | `6ba19fd8` | motherbee + spokes (core): FINDINGS A-405 (the software dates EVENTS.md: each line an ED adds starts with the node's clock in UTC to the minute, an undated `[closed: …]` takes it too, the card's example names no date) and A-404 (ai.generic's `tools.json` packaged compact, 45 KiB of the 96 `get_runtime` carries; the build stops past 96 KiB, CI fails past 80%) | ✅ live, gate0275 20 PASS | snapshot `pre-a405-0-1-175` · `apt install fluxbee=0.1.174` |
 | **0.1.174** | 2026-11-30 | `a11579a5` | motherbee + spokes (core): the ED's own memory and the copies (docs/digital-executive-v1-memory.md; notes §55, §56): `MEMORY.md` and `EVENTS.md` beside a confirmed ED's conscious's `config.json`, its tools `own_file_read` and `own_file_edit` (changes under one lock), `MEMORY.md` first in every turn with the 80% notes, `CONFIG_GET`'s `own_files` and `CONFIG_SET`'s `own_file` on the hash read; a copy, a machine's mail and a bounce run that conscious's model with nothing sent, the loop bound never | ✅ live, gate0274 45 PASS (5 FAILs re-run PASS: 4 of the tool, 1 of the test's fact) | snapshot `pre-edmem-0-1-174` · `apt install fluxbee=0.1.173` |
@@ -185,6 +186,41 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.177 — the ED's time without a tool call, and no false no-zone WARN (FINDINGS A-406, A-407)
+
+- **Date:** 2026-11-30 (ART) · **Previous version:** 0.1.176 · **Commit:** `24eff0cc`.
+- **Scope:** motherbee and the three spokes; ai.generic's `get_current_time` card and its zone
+  hand-over, the AI SDK's `task_add` and `task_move` cards, the tool catalog. One branch:
+  `coa/a406-a408`.
+- **Why:** the operator's call after gate0276: out now.
+- **What changed:**
+  - **A-406:** `get_current_time`'s card takes a turn's `Now:` line as the date and time in the ED's
+    zone, and keeps the tool for another zone.
+  - **A-407:** the conscious hands its zone to its files only once its definition names a
+    personality; a birth, where the node runs before its definition is set, no longer WARNs.
+  - **A-408:** `task_add`'s and `task_move`'s cards say a task's time is changed by listing it and
+    moving it, never by a second task.
+- **Review:** mine; CI green on the branch and on the head.
+- **Build:** on fb-build 20:06:28–20:49:45Z (43.3 min, about twice the usual: the build VM's own
+  time, nothing in the change); published in 14 s.
+- **The deploy:** the mark at 20:50:18Z; `ops deploy 0.1.177 --snapshot pre-a406-0-1-177 --drop
+  pre-tasks-0-1-176` in 265 s; health clean; the live ED running across it.
+- **Checked on 8.x (the gate, gate0277, 20:51–20:58Z; `scratchpad/gate-tools/r177_gate.py`,
+  git-ignored; 17 PASS, 1 FAIL; model calls: the conscious's turns):**
+  - **The smoke:** a throwaway node RUNNING in 4.8 s on 0.1.177.
+  - **A-407:** an ED born from Cloud's door; its conscious's log since the birth sets its zone
+    (`America/Argentina/Buenos_Aires`) with no no-zone WARN.
+  - **A-406:** asked the date, the ED answered "lunes 30 de noviembre de 2026, 17:55 (hora de Buenos
+    Aires)" in one model call, 3.5 s.
+  - **A-408, FAIL:** asked by a new mail to move a reminder, the ED called `task_add` straight away,
+    without `task_list`, and two tasks stayed pending. The new mail was a new thread, so the turn's
+    memory did not hold the earlier task. A-408 stays open, for the operator's call.
+- **The lab, the same day:** two mailboxes added to VM 104 (`sofia`, `carlos` `@lab.test`) for the
+  operator's own ED test; the gates' purge narrowed to their own addresses and names, so it spares
+  the live ED and the operator's.
+- **Rollback:** snapshot `pre-a406-0-1-177`, or `apt install fluxbee=0.1.176` and its
+  `update_installation`.
 
 ## 0.1.176 — the ED's tasks, and its time
 
