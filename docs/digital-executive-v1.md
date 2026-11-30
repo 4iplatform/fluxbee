@@ -1531,3 +1531,6 @@ Options (b), a label over several agents, and (c), one node that does everything
   in an hour does it and sends the message; the ED forgets it, one step less.
 - **The build design:** [docs/digital-executive-v1-tasks.md](digital-executive-v1-tasks.md), from the
   code read for it, with five points for the operator's review (its §9).
+- **The operator's review:** A (a task's turn gets no conversation memory; the ED writes in `what`
+  what it will need), and the rest as proposed. A task that cannot be done loses its promise, and
+  that is logged: "después veremos". Build it.

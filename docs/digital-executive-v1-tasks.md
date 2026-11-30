@@ -1,8 +1,8 @@
 # The Digital Executive v1: its tasks, and its time
 
 **Status:** the build design, from the operator's calls of 2026-11-30
-([notes](digital-executive-v1.md) §58) and the code read for it (§1). Nothing is built. For the
-operator's review: the points are in §9.
+([notes](digital-executive-v1.md) §58) and the code read for it (§1). Reviewed by the operator the
+same day (§9), and being built on `coa/ed-tasks`.
 
 **What it builds:**
 
@@ -216,8 +216,8 @@ timers marked as tasks.
 - **Which fires:** a `TIMER_FIRED` from `SY.timer@<its own hive>` (the name the router stamps), on a
   confirmed ED's conscious, whose `metadata.kind` is `task`.
 - **How:** as an LLM turn, on a worker or in the queue, like any turn.
-- **With the queue full:** it answers `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the
-  fire again (§1).
+- **With the queue full, or with the ED not yet confirmed** (the seconds after a restart): it answers
+  `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the fire again (§1, §9).
 - **Any other `TIMER_FIRED`** is handled as today.
 
 **The turn's blocks:** the `MEMORY.md` block with its time (§2.2), then the task's:
@@ -237,9 +237,11 @@ Your answer goes to that conversation. Do the task now, or move it (task_move).
 (`address_to_conversation`): to the IO node, for the person, in the thread, with its
 `reply_target`.
 
-- **With no conversation,** or no `reply_target` where the IO needs one, it is dropped with an INFO
-  line, as a notice's is. A task set in a copy's turn is such a one, since io.imap gives a copy no
-  `reply_target`.
+- **With no conversation,** it is dropped with an INFO line, as a notice's is: the task was the ED's
+  own.
+- **With a conversation but no `reply_target` where the IO needs one,** it is dropped with a WARN: a
+  promise to a person not kept (§9). A task set in a copy's turn is such a one, since io.imap gives
+  a copy no `reply_target`.
 - **WhatsApp:** within 24 hours of the person's last message. Past that, Meta wants a template,
   which is left for later (stage 3 §10).
 
@@ -353,7 +355,19 @@ capability never talks with people.
 
 ---
 
-## 9. For the operator's review
+## 9. The operator's review (2026-11-30)
+
+**Decided:** A for the first point, and the rest as proposed. A task that cannot be done loses its
+promise, and that is logged: "si no cumple con la tarea, no queda otra… pierde una promesa y quedará
+logueado, después veremos". So:
+
+- **A fire SY.timer could not deliver** within its hour is logged by SY.timer (`timer_fire_lost`).
+- **A task's answer that cannot reach its person** is a WARN of the conscious: one with a
+  conversation but no `reply_target`, or one the IO refuses.
+- **A fire that comes while the ED is not confirmed,** as in the seconds after a restart, gets the
+  same retryable `NOT_TAKEN` as one past a full queue (§3.4), so SY.timer sends it again.
+
+The points as they were put:
 
 1. **The conversation's memory in a task's turn** (§3.6):
    - **A:** none. The ED writes in `what` what it will need, and `EVENTS.md` holds the rest. Nothing
