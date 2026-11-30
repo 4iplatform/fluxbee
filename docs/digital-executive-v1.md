@@ -1510,3 +1510,22 @@ Options (b), a label over several agents, and (c), one node that does everything
 - **Read for it:** the Rust SDK's `TimerClient` (`crates/fluxbee_sdk/src/timer.rs`) can already
   schedule a timer with a payload, metadata and a `client_ref`, read it, list its owner's timers,
   cancel it and move it. ai.generic does nothing with a `TIMER_FIRED` today.
+- **Agreed (the operator), on the proposal:**
+  - **`EVENTS.md`'s date:** `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] …`, the
+    date and the zone written by the software.
+  - **The time in every turn:** the `MEMORY.md` block says the ED's date and time now, in its zone
+    ("Now: Monday 2026-11-30 12:25 (America/Argentina/Buenos_Aires)"), so the ED sets a due date
+    without asking.
+  - **The task template:** the ED writes only when it is due (its zone), what to do (one line) and
+    for whom. The software fills the rest: the task's id, when it was set, the zone, and the
+    conversation it was set in. It always reads the same, listed or due:
+    `Task t7k2 · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30
+    12:25`, then `What: …`, then `For: … · from: email, "Cotización"`.
+  - **Four functions:** `task_add {due, what, for}`, `task_list {}`, `task_close {task, outcome}`
+    (done or dropped; its timer canceled), `task_move {task, due}`.
+  - **Underneath:** one SY.timer one-shot per task, the conscious its owner, marked as a task in its
+    metadata, the task in its payload. SY.timer changes in nothing. The functions see only the
+    marked timers. SY.timer's limits apply: due from 1 minute to 366 days ahead, at most 10,000
+    pending.
+- **The operator, next:** later, an ED that gives a task to someone else. An agent given a task due
+  in an hour does it and sends the message; the ED forgets it, one step less.
