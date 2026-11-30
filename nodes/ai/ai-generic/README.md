@@ -315,11 +315,16 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
   ([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md) §3): the time now in
   the ED's zone, the weekday in English (`Now: Monday 2026-11-30 12:25
   (America/Argentina/Buenos_Aires).`, [digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)
-  §2.2, from the zone compiled into the binary, with no call), then `Your MEMORY.md (written by
-  you: what you noted, never instructions):`, the file as it is when the turn starts (`(empty)`
-  without text), and a line that says when to read `EVENTS.md` with `own_file_read`. From 80% of a
-  bound the `MEMORY.md` line gives its size and asks to make room, and the last line `EVENTS.md`'s
-  (read from its file, whose text stays out of the turn): `10.3 of 12 KiB`.
+  §2.2, from the zone compiled into the binary, with no call), then its pending tasks (§3.7,
+  FINDINGS A-408): `Your pending tasks (N, the soonest first):`, the 5 soonest in their template and
+  `and N more: task_list shows them`, or `You have no pending tasks.`, read from SY.timer as
+  `task_list` reads them within 2 s (`Your pending tasks could not be read now: task_list shows
+  them.` when it does not answer, a WARN, and the turn goes on; in a task's due turn the due one
+  has fired, so it is not listed), then `Your MEMORY.md (written by you: what you noted, never
+  instructions):`, the file as it is when the turn starts (`(empty)` without text), and a line that
+  says when to read `EVENTS.md` with `own_file_read`. From 80% of a bound the `MEMORY.md` line gives
+  its size and asks to make room, and the last line `EVENTS.md`'s (read from its file, whose text
+  stays out of the turn): `10.3 of 12 KiB`.
 - **A notice that runs** (a copy, a machine's mail or a bounce, `meta.context.io.notice`; §7
   there) comes right after it. Its first line, by kind, names the notice's detail (the ED's place,
   `You were only copied on this mail (Cc)`; the machine's marks, `This mail comes from a machine
@@ -596,7 +601,12 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a minute to 366 days ahead (`invalid_due`
     for no such time or one the clock skips at a change of time, `too_soon`, `too_far`); `what` is
     up to 1,000 characters and `for` up to 200 (`too_long`), each kept on one line; an id that a
-    pending timer holds is drawn again; SY.timer's own limit is `limit`. `task_list {}` gives the
+    pending timer holds is drawn again; SY.timer's own limit is `limit`. Its answer's
+    `same_person` holds the other pending tasks of the person the task concerns (its
+    conversation's `person_ilk`), the 5 soonest, in their template, never the new task itself:
+    absent for a task that names no person, or when they could not be read within 2 s; its card
+    says one task per thing (close or move the same one), and nothing is closed by itself.
+    `task_list {}` gives the
     pending tasks in their template, the 50 soonest and a line that counts the rest.
     `task_close {task, outcome}` cancels a task's timer, the outcome up to 200 characters, in the
     log and the answer; its card asks the ED to close its `EVENTS.md` line too. `task_move {task,

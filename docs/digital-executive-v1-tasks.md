@@ -324,7 +324,9 @@ Task …
 - **Its cost:** up to about 300 tokens a turn.
 
 **2. `task_add` answers the same person's other pending tasks:** `same_person`, those whose
-conversation names the same person (`person_ilk`), in the template, the soonest first, at most 5.
+conversation names the same person (`person_ilk`), in the template, the soonest first, at most 5,
+never the new task itself. It is absent for a task that names no person, and when they could not be
+read within the same 2 s.
 
 - **The card says:** if one of them is the same thing, close it or move it: one task per thing.
 - **Nothing is closed by itself.**

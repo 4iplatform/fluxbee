@@ -650,6 +650,16 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   `retryable` when asking again may help). An id a pending timer holds is drawn again. In the turn a
   task is due in, its timer has fired: `task_move` of that task (the origin's `due`) sets it again,
   a new one-shot under its id, its payload as it was.
+- **What the ED sees of them** (§3.7, FINDINGS A-408): `TaskTimers::pending_for_turn()` reads the
+  pending tasks as `task_list` does (one scan of the conscious's pending timers, the soonest first,
+  counted exactly), within `TASK_READ_WITHIN` (2 s), None with a WARN when SY.timer does not answer
+  or fails; `pending_tasks_block(pending, zone)` renders them for a confirmed ED's MEMORY.md block,
+  right after its `Now:` line: `Your pending tasks (N, the soonest first):`, the `TASK_TURN_SHOWN`
+  (5) soonest in their template, `and N more: task_list shows them`; `You have no pending tasks.`;
+  or, with None, that they could not be read now and that `task_list` shows them. `task_add`
+  answers `same_person`: the other pending tasks whose conversation names the same person
+  (`Task::person`, `person_ilk`), the `TASK_SAME_PERSON_SHOWN` (5) soonest, never the new task
+  itself; absent for a task that names no person or when they could not be read in time.
 - **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
   the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
   zone, now)` is the task's block in its turn (the template, how late past a minute, and whether the
