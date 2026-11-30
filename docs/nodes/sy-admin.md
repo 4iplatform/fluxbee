@@ -713,7 +713,9 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   state: deploying}`) is `202` with its status `ok`, so a mesh caller reads it as ok; any other ok,
   `200`. SY.deploy's codes: `INVALID_REQUEST` and `BLANK_INVALID` `400`; `NOT_FOUND` and
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
-  `NUMBER_TAKEN` and `DEPLOYMENT_NOT_REMOVABLE` `409`; a connection's ([stage
+  `CREDENTIAL_IN_USE` (a credential key another deployment of the tenant holds, or two blanks of
+  the order name: a key is one node's, FINDINGS A-395), `NUMBER_TAKEN` and
+  `DEPLOYMENT_NOT_REMOVABLE` `409`; a connection's ([stage
   4](../digital-executive-v1-stage-4.md) §2.3, §2.4) `ADDRESS_TAKEN` (another ED's address, a Cloud
   login or a person's email in identity, or another deployment's), `ONE_EMAIL_PER_ED` and
   `ADDRESS_NOT_THE_EDS` `409`, and `EMAIL_CONNECTION_REQUIRED` (an ED's birth with no email
