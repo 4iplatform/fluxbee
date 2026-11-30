@@ -1,0 +1,109 @@
+# The IO family v1: the talk's notes
+
+**Status:** the record of the IO talk, opened on 2026-11-30. Each decision is the operator's, dated.
+Each fact is read in the code on the date given. Nothing is built from it yet.
+
+---
+
+## 1. Where it comes from
+
+- **IO nodes from a package** (the operator, 2026-11-20;
+  [digital-executive-v1](../digital-executive-v1.md) notes §1, item 1): a toolkit or skeleton,
+  beyond today's SDK, where every tool the nodes use is solved inside and only the outward interface
+  changes. To check first whether that is easy or possible, before a large revamp of the IO nodes.
+- **IO nodes that someone outside Fluxbee can develop** (the operator, 2026-11-28;
+  [io-node-scheme-v1](io-node-scheme-v1.md) §5): reserved names, common communication libraries and
+  packaging.
+- **io.web and io.cloud are system nodes** named as IO nodes: they should be SY.web and SY.cloud
+  (the operator, 2026-11-25; FINDINGS A-363).
+- **The reference is io.slack;** io.wapp and io.linkedhelper are test-grade (the operator,
+  2026-10-15).
+- **The family has no written standard** (FINDINGS A-149).
+- **Sent here by the Digital Executive's stage 4** ([its §11](../digital-executive-v1-stage-4.md)):
+  WhatsApp's own address in identity, with its sender's form; and an outside developer's
+  connection, published by Archi.
+- **Google's OAuth is part of the IO topic** (the operator, 2026-11-30), not something waiting on
+  Cloud (notes §60).
+
+## 2. The order of the talk (agreed, 2026-11-30)
+
+From the outside in, one topic at a time:
+
+1. **What an IO is, seen from Fluxbee:** the contract every IO keeps (what it takes in, what it
+   gives back, its status, its config, its identity). It is the missing standard, and the skeleton
+   of the rest.
+2. **The package:** what the developer writes, what Fluxbee gives solved, in which language, and
+   how it reaches a hive. The feasibility check the operator asked for goes here, and so does
+   Google's OAuth.
+3. **The ordering:** the libraries' layers ([io-node-scheme-v1](io-node-scheme-v1.md)), the renames
+   to SY.web and SY.cloud, and the low findings grouped by the binary they ship with.
+4. **Each node against the standard:** io.slack first (its revamp), then io.wapp, io.linkedhelper,
+   io.api and io.blob.
+
+## 3. Point 1: what each IO does today (read in the code, 2026-11-30)
+
+`nodes/io` holds nine nodes and two libraries: `io-common` (every node but io.sim uses its control
+plane) and `io-mail` (io.imap's). The package ships eight of the nodes as runtimes
+(`packaging/base-nodes.json`); io.sim is a test tool and is not shipped.
+
+### 3.1 Its channel, and what flows
+
+| IO | Its channel | In, to Fluxbee | Out, to the channel | Thread id |
+| --- | --- | --- | --- | --- |
+| io.slack | Slack, Socket Mode (it dials out) | messages and mentions, to the one node its config names (`io.dst_node`) | `chat.postMessage`; a "not taken" notice to the writer | its own: per channel, or per Slack thread |
+| io.wapp | WhatsApp, Meta's one webhook through SY.edge, broadcast to every number's node | to `io.dst_node` | Meta's Graph API | the SDK's |
+| io.imap | IMAP to read, SMTP to send: an ED's mailbox | each mail, to the ED's conscious (`io.dst_node`) | SMTP, a copy in Sent, a `bounce` notice per refused recipient | from the mail's headers (`io-mail`) |
+| io.api | HTTP through SY.edge, with the bearer checked at the edge | to `io.dst_node` | **nothing:** an agent's answer is dropped as an unrelated message (A-114) | the SDK's |
+| io.linkedhelper | its own HTTP listener (`/v1/poll`): the adapter polls it | to `io.dst_node` | queued on its disk, handed out at the adapter's next poll | the SDK's |
+| io.sim | stdin (a test tool) | to `io.dst_node` | logged | the SDK's |
+| io.cloud | Fluxbee Cloud, through SY.edge | Cloud's operations, relayed to SY.admin (no person's messages) | the operation's answer | — |
+| io.blob | none: SY.admin's commands only | — | the files it publishes, served by SY.edge | — |
+| io.web | HTTP from the ingress's edge, over the mesh's mTLS | — | a reverse proxy to its exposure's upstream (Archi) | — |
+
+### 3.2 How it keeps Fluxbee's side
+
+| IO | Identity | A person it carries | `NODE_STATUS_GET` | Its config's contract lives in | Credentials | Runs |
+| --- | --- | --- | --- | --- | --- | --- |
+| io.slack | a temporary ILK for an unknown writer | — | **no answer** | `io-common` | SY.vault | per tenant, one per Slack channel binding |
+| io.wapp | a temporary ILK | optional (`io.person_ilk`) | always `HEALTHY` (the SDK's default), plus the person's state | `io-common` | SY.vault | per tenant, one per number |
+| io.imap | a temporary ILK; it registers its own address on the ED (`register_own_address`) | required: it takes nothing until identity confirms the person | from its config's state | the node (rule 5) | SY.vault | per tenant, one per mailbox |
+| io.api | a temporary ILK | — | always `HEALTHY` | `io-common` | none of its own: the bearer is SY.admin's, checked at SY.edge | per tenant, never the root tenant |
+| io.linkedhelper | a temporary ILK | — | always `HEALTHY` | `io-common` | SY.vault | per tenant |
+| io.sim | a temporary ILK | — | no answer | no config | — | a test tool |
+| io.cloud | Cloud's identity reads itself; account provisions | — | from its config's state | `io-common` | none of its own: the token is SY.admin's, checked at SY.edge | the motherbee, root tenant, boots with the install |
+| io.blob | — | — | from its config's state | `io-common` | — | the motherbee, root tenant, boots with the install |
+| io.web | — | — | from its config's state | `io-common` | SY.vault (its access keys) | the motherbee, root tenant, started once by the operator |
+
+Drift seen on the way: io.wapp's module doc still calls it a "Phase-1 SKELETON" with its webhook and
+Graph API "in later phases", which it has; `nodes/io/README.md` is stale
+([io-node-scheme-v1](io-node-scheme-v1.md) §2).
+
+## 4. What the table shows
+
+1. **The shared base exists, and almost every node uses it:** `io-common`'s control plane (eight of
+   nine), the temporary ILK for an unknown writer, the thread id set by the IO.
+2. **Where they part is what Fluxbee sees from outside:**
+   - the status, three ways: from the config's state, always `HEALTHY`, or no answer;
+   - the answer: io.api gives none, and only io.slack tells a writer that nothing took the
+     message;
+   - a person carried: io.imap and io.wapp only; its own address in identity: io.imap only.
+3. **Three kinds of node share the name:**
+   - five channel nodes carry messages between Fluxbee and someone outside, a person or a system:
+     io.slack, io.wapp, io.imap, io.api and io.linkedhelper;
+   - three system nodes carry no one's messages: io.cloud, io.blob and io.web (A-363 named two of
+     them);
+   - one test tool, io.sim.
+4. **One fixed destination:** every channel node hands what comes in to the one node its config
+   names.
+5. **No IO runs an OAuth flow today.** Slack's tokens, WhatsApp's token and the mailbox's password
+   sit in SY.vault as they are. Google would be the first.
+6. **The shared library knows the nodes:** seven nodes' config contracts live in `io-common`.
+
+## 5. Point 1's questions, one at a time
+
+1. **What an IO is:** the family's edge. Open, put to the operator on 2026-11-30.
+2. Its status.
+3. Its answer, and a message nothing took.
+4. Where what comes in goes.
+5. The person it carries, and its own address.
+6. Its config and its credentials.

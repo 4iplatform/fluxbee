@@ -1545,3 +1545,22 @@ Options (b), a label over several agents, and (c), one node that does everything
   ([docs/digital-executive-v1-tasks.md](digital-executive-v1-tasks.md) §3.7).
 - **The lab's mail, for the operator's own ED:** `sofia@lab.test` and `carlos@lab.test`; the operator
   confirmed they work.
+
+## 60. Notes, 2026-11-30 (close): the ED and its tasks are done; Cloud's screen
+
+- **Asked whether anything is left,** the answer: everything agreed is live. Parked, each with its
+  place: stage 5, the profile (position, boss, responsibilities) and the agents' tool to read
+  people (design §15 item 4, stage 4 §11); the ED's identity on the internet (design §12, waiting
+  for the operator's link); Google's mail (4E); the instances and the line; ED–ED talk; the ED's
+  log; the company's structures; answering a copy; Microsoft's mail. About twenty low findings
+  from the build, none blocking. A-409 rides with the next release.
+- **Cloud's ED screen** (the operator): a first version is done, and Cloud's team extends it
+  tomorrow; some topics will come back. The first: **an ED created without a connector**. It is
+  registered with its email, always, but the connector is not required. That is the screen's next
+  step, later. Today SY.deploy refuses such a birth with `EMAIL_CONNECTION_REQUIRED` (stage 4
+  §2.3): the ED's identifying email is its email connection's address. The change will be on
+  Fluxbee's side, in SY.deploy and Cloud's contract.
+- **Google's OAuth is part of the IO topic** (the operator), not something waiting on Cloud. It goes
+  to the IO talk's point 2 ([docs/io/io-family-v1.md](io/io-family-v1.md)). Stage 4 §2.2 had Cloud
+  running the provider's login, with the refresh token in the vault.
+- **Next: the IO talk,** [docs/io/io-family-v1.md](io/io-family-v1.md).
