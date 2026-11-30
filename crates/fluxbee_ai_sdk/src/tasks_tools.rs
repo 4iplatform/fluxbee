@@ -16,7 +16,7 @@
 //!   a due task runs as a turn in the conversation it was set in.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -33,9 +33,9 @@ use crate::function_calling::{
     AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
 };
 use crate::tasks::{
-    one_line, task_mark, Task, TaskId, TaskOrigin, TaskPayload, TASK_DUE_MAX, TASK_DUE_MIN,
-    TASK_FOR_MAX_CHARS, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX,
-    TASK_WHAT_MAX_CHARS,
+    one_line, task_mark, PendingTasks, Task, TaskId, TaskOrigin, TaskPayload, TASK_DUE_MAX,
+    TASK_DUE_MIN, TASK_FOR_MAX_CHARS, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX,
+    TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
 };
 use crate::{AiSdkError, Result};
 
@@ -75,15 +75,22 @@ const ADD_WHEN: &str = "When you promise something or wait for something by a da
     so it comes back to you when due, even if no one writes. Write in `what` all you will need \
     then (the facts, names and numbers): the conversation's memory does not come back with it. To \
     change a pending task's time, move it (task_move, its id from task_list): never set a second \
-    task for it (FINDINGS A-408).";
+    task for it.";
 
 const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it was set in, and \
-    your answer goes to that person; one set where there is no one to answer runs and sends \
-    nothing.";
+    your answer goes to that person.";
 
 const ADD_WRITTEN_LIMIT: &str = "The id, when it was set and its conversation are written for you.";
 
-const ADD_RETURNS: &str = "`{status: \"ok\", id, task}`: the task in its template.";
+/// What `task_add` answers of the same person's other pending tasks (§3.7, FINDINGS A-408).
+const ADD_SAME_PERSON_LIMIT: &str = "`same_person`: your other pending tasks for that person. If \
+    one is the same thing, close it or move it: one task per thing.";
+
+const ADD_RETURNS: &str = "`{status: \"ok\", id, task, same_person?}`: the task in its template.";
+
+const SAME_PERSON_OUTPUT: &str =
+    "Your other pending tasks for the same person, in their template, \
+    the soonest first, at most 5; absent when the task names no person or they could not be read.";
 
 const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
 
@@ -227,6 +234,8 @@ pub struct TaskTimers {
     node_name: String,
     /// `SY.timer@<the node's hive>`.
     timer: String,
+    /// How long a turn, or `task_add`, waits for the pending tasks it shows (`TASK_READ_WITHIN`).
+    read_within: Duration,
 }
 
 impl TaskTimers {
@@ -243,6 +252,7 @@ impl TaskTimers {
             router,
             node_name,
             timer,
+            read_within: TASK_READ_WITHIN,
         })
     }
 
@@ -368,12 +378,17 @@ impl TaskTimers {
         })
     }
 
-    /// The pending tasks, the soonest first: at most `TASK_LIST_SHOWN` of them, and how many there
-    /// are. It reads every pending timer of the conscious, a list of up to `TIMER_LIST_MAX_LIMIT`
-    /// at a time, in SY.timer's order (by fire time), and counts those marked as tasks.
-    async fn list(&self) -> std::result::Result<(Vec<Task>, usize), TimerFailure> {
+    /// The pending tasks `keep` takes, the soonest first: at most `max` of them, and how many it
+    /// takes in all. It reads every pending timer of the conscious, a list of up to
+    /// `TIMER_LIST_MAX_LIMIT` at a time, in SY.timer's order (by fire time), and looks only at those
+    /// marked as tasks.
+    async fn scan(
+        &self,
+        max: usize,
+        keep: impl Fn(&Task) -> bool,
+    ) -> std::result::Result<PendingTasks, TimerFailure> {
         let mut client = self.client()?;
-        let (mut shown, mut count, mut cursor) = (Vec::new(), 0, None);
+        let (mut pending, mut cursor) = (PendingTasks::default(), None);
         for _ in 0..TASK_LIST_READS_MAX {
             let listed = client
                 .list_mine(TimerListFilter {
@@ -385,9 +400,12 @@ impl TaskTimers {
                 .await
                 .map_err(|err| timer_failure(&err))?;
             for task in listed.timers.iter().filter_map(Task::of_timer) {
-                count += 1;
-                if shown.len() < TASK_LIST_SHOWN {
-                    shown.push(task);
+                if !keep(&task) {
+                    continue;
+                }
+                pending.count += 1;
+                if pending.soonest.len() < max {
+                    pending.soonest.push(task);
                 }
             }
             match listed.next_cursor {
@@ -395,7 +413,69 @@ impl TaskTimers {
                 _ => break,
             }
         }
-        Ok((shown, count))
+        Ok(pending)
+    }
+
+    /// The pending tasks `task_list` shows: the `TASK_LIST_SHOWN` soonest, and how many there are.
+    async fn list(&self) -> std::result::Result<PendingTasks, TimerFailure> {
+        self.scan(TASK_LIST_SHOWN, |_| true).await
+    }
+
+    /// The pending tasks a turn shows (§3.7, FINDINGS A-408): the `TASK_TURN_SHOWN` soonest and how
+    /// many there are, read as `task_list` reads them, within `TASK_READ_WITHIN`. None when
+    /// SY.timer did not answer in time or failed: a WARN says so, and the turn goes on, its block
+    /// saying they could not be read (`pending_tasks_block`). In a task's due turn the task has
+    /// fired, so it is not among them.
+    pub async fn pending_for_turn(&self) -> Option<PendingTasks> {
+        let started = Instant::now();
+        let read = tokio::time::timeout(self.read_within, self.scan(TASK_TURN_SHOWN, |_| true));
+        let why = match read.await {
+            Ok(Ok(pending)) => return Some(pending),
+            Ok(Err(failure)) => format!("{failure:?}"),
+            Err(_) => format!(
+                "SY.timer did not answer within {} ms",
+                self.read_within.as_millis()
+            ),
+        };
+        tracing::warn!(
+            node_name = %self.node_name,
+            reason = %why,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "the pending tasks could not be read for the turn: its block says so, and the turn goes \
+             on"
+        );
+        None
+    }
+
+    /// The other pending tasks of the person `task` concerns (§3.7): those whose conversation
+    /// names the same `person_ilk`, the `TASK_SAME_PERSON_SHOWN` soonest, the task itself left
+    /// out, read within `TASK_READ_WITHIN`. None for a task that names no person, and when they
+    /// could not be read (a WARN).
+    async fn same_person(&self, task: &Task) -> Option<Vec<Task>> {
+        let person = task.person()?;
+        let same = |other: &Task| {
+            other.id != task.id
+                && other
+                    .person()
+                    .is_some_and(|other| other.eq_ignore_ascii_case(person))
+        };
+        let read = tokio::time::timeout(self.read_within, self.scan(TASK_SAME_PERSON_SHOWN, same));
+        let why = match read.await {
+            Ok(Ok(pending)) => return Some(pending.soonest),
+            Ok(Err(failure)) => format!("{failure:?}"),
+            Err(_) => format!(
+                "SY.timer did not answer within {} ms",
+                self.read_within.as_millis()
+            ),
+        };
+        tracing::warn!(
+            node_name = %self.node_name,
+            task = %task.id,
+            reason = %why,
+            "the same person's other pending tasks could not be read: task_add answers without \
+             them"
+        );
+        None
     }
 
     /// Cancels the pending task `id` names, and gives it; None when no pending task has that id.
@@ -765,6 +845,7 @@ impl AgentTool for TaskAddTool {
                 ),
                 ADD_RUNS_LIMIT.to_string(),
                 ADD_WRITTEN_LIMIT.to_string(),
+                ADD_SAME_PERSON_LIMIT.to_string(),
             ],
             present_when: TASKS_PRESENT_WHEN.to_string(),
             input: json!({
@@ -786,7 +867,15 @@ impl AgentTool for TaskAddTool {
                 "required": ["due", "what"],
                 "additionalProperties": false
             }),
-            output: one_task_output(ADD_RETURNS, false),
+            output: {
+                let mut output = one_task_output(ADD_RETURNS, false);
+                output["properties"]["same_person"] = json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": SAME_PERSON_OUTPUT
+                });
+                output
+            },
             errors: vec![
                 not_confirmed_error(),
                 ToolErrorCode::new(INVALID_DUE, INVALID_DUE_MEANING),
@@ -845,20 +934,31 @@ impl AgentTool for TaskAddTool {
         };
         match access.timers.add(due, payload).await {
             Ok(task) => {
+                // The same person's other pending tasks, so the ED sees one that is the same thing
+                // (§3.7, FINDINGS A-408). Nothing is closed by itself.
+                let same_person = access.timers.same_person(&task).await;
                 tracing::info!(
                     node_name = %access.node_name(),
                     op = TASK_ADD_TOOL,
                     task = %task.id,
                     due = %access.zone.stamp(DateTime::<Utc>::from_timestamp_millis(due).unwrap_or_default()),
                     conversation = task.payload.conversation.is_some(),
+                    same_person = ?same_person.as_ref().map(Vec::len),
                     latency_ms = started.elapsed().as_millis() as u64,
                     "a task set"
                 );
-                Ok(json!({
+                let mut answer = json!({
                     "status": "ok",
                     "id": task.id.as_str(),
                     "task": task.render(access.zone),
-                }))
+                });
+                if let Some(same_person) = same_person {
+                    answer["same_person"] = json!(same_person
+                        .iter()
+                        .map(|other| other.render(access.zone))
+                        .collect::<Vec<_>>());
+                }
+                Ok(answer)
             }
             Err(failure) => {
                 let error = failure_error(TASK_ADD_TOOL, &failure, None);
@@ -926,18 +1026,18 @@ impl AgentTool for TaskListTool {
             return Ok(error);
         }
         match access.timers.list().await {
-            Ok((tasks, count)) => {
+            Ok(pending) => {
                 tracing::info!(
                     node_name = %access.node_name(),
                     op = TASK_LIST_TOOL,
-                    count,
+                    count = pending.count,
                     latency_ms = started.elapsed().as_millis() as u64,
                     "the tasks listed"
                 );
                 Ok(json!({
                     "status": "ok",
-                    "count": count,
-                    "tasks": tasks_text(&tasks, count, access.zone),
+                    "count": pending.count,
+                    "tasks": tasks_text(&pending, access.zone),
                 }))
             }
             Err(failure) => {
@@ -949,8 +1049,9 @@ impl AgentTool for TaskListTool {
 }
 
 /// The tasks `task_list` shows, each in its template, a blank line between two, and a line that
-/// counts the ones of `count` not shown.
-fn tasks_text(tasks: &[Task], count: usize, zone: EdZone) -> String {
+/// counts the pending ones not shown.
+fn tasks_text(pending: &PendingTasks, zone: EdZone) -> String {
+    let tasks = &pending.soonest;
     if tasks.is_empty() {
         return "You have no pending tasks.".to_string();
     }
@@ -959,7 +1060,7 @@ fn tasks_text(tasks: &[Task], count: usize, zone: EdZone) -> String {
         .map(|task| task.render(zone))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let rest = count.saturating_sub(tasks.len());
+    let rest = pending.count.saturating_sub(tasks.len());
     if rest > 0 {
         text.push_str(&format!(
             "\n\n{rest} more pending tasks, due later, are not shown."
@@ -1198,6 +1299,8 @@ mod tests {
         clashes: usize,
         /// How many timers a list page holds at most, as a frame cuts one.
         page: usize,
+        /// It takes the requests and answers none, as a SY.timer that hangs.
+        silent: bool,
     }
 
     /// SY.timer as the tests script it (docs/nodes/sy-timer.md, "Messages"): the timers of the
@@ -1222,18 +1325,28 @@ mod tests {
         /// The tools of a turn whose ED is `ed`, from `origin`, over a dispatcher this SY.timer
         /// answers.
         fn tools(&self, ed: Option<&str>, zone: EdZone, origin: TaskOrigin) -> TaskAccess {
+            let timers = self.timers(TASK_READ_WITHIN);
+            TaskToolsProvider::new(timers, ed.map(str::to_string), zone, origin).access
+        }
+
+        /// The conscious's `TaskTimers` over a dispatcher this SY.timer answers, waiting
+        /// `read_within` for the pending tasks a turn or `task_add` shows.
+        fn timers(&self, read_within: Duration) -> Arc<TaskTimers> {
             let (router, mut harness) = RouterDispatcherTestHarness::new(NODE, profile());
             let sy_timer = self.clone();
             tokio::spawn(async move {
                 while let Some(request) = harness.next_outgoing().await {
-                    let answer = sy_timer.answer(&request);
+                    let Some(answer) = sy_timer.answer(&request) else {
+                        continue;
+                    };
                     if harness.inject(answer).await.is_err() {
                         break;
                     }
                 }
             });
-            let timers = Arc::new(TaskTimers::new(router, NODE).expect("timers"));
-            TaskToolsProvider::new(timers, ed.map(str::to_string), zone, origin).access
+            let mut timers = TaskTimers::new(router, NODE).expect("timers");
+            timers.read_within = read_within;
+            Arc::new(timers)
         }
 
         fn requests(&self, verb: &str) -> Vec<Message> {
@@ -1245,16 +1358,20 @@ mod tests {
                 .collect()
         }
 
-        fn answer(&self, request: &Message) -> Message {
+        /// SY.timer's answer to `request`, or none from a silent one.
+        fn answer(&self, request: &Message) -> Option<Message> {
             let mut state = self.state();
             state.requests.push(request.clone());
             let verb = request.meta.msg.clone().unwrap_or_default();
+            if state.silent {
+                return None;
+            }
             if state.unreachable {
-                return unreachable(request);
+                return Some(unreachable(request));
             }
             let refused = |code: &str| json!({"ok": false, "verb": verb, "error": {"code": code, "message": "scripted"}});
             if let Some((_, code)) = state.refuse.clone().filter(|(refused, _)| *refused == verb) {
-                return timer_response(request, refused(&code));
+                return Some(timer_response(request, refused(&code)));
             }
             let payload = &request.payload;
             let client_ref = payload["client_ref"].as_str().map(str::to_string);
@@ -1344,7 +1461,7 @@ mod tests {
                 },
                 _ => refused("TIMER_UNKNOWN_VERB"),
             };
-            timer_response(request, answer)
+            Some(timer_response(request, answer))
         }
     }
 
@@ -1405,6 +1522,23 @@ mod tests {
             metadata: task_mark(),
             ..TimerInfo::default()
         }
+    }
+
+    /// `timer`, set in a conversation with `person` when there is one.
+    fn person_timer(
+        client_ref: &str,
+        due_utc_ms: i64,
+        what: &str,
+        person: Option<&str>,
+    ) -> TimerInfo {
+        let mut timer = timer(client_ref, due_utc_ms, what);
+        timer.payload["conversation"] = json!({
+            "thread_id": format!("thread-of-{client_ref}"),
+            "person_ilk": person,
+            "io_node": "IO.imap.ed4qm7k2xa@worker1",
+            "reply_target": {"kind": "mail_reply", "params": {"message_id": "<x@y>"}}
+        });
+        timer
     }
 
     fn conversation() -> CapabilityConversation {
@@ -1652,6 +1786,7 @@ mod tests {
         assert_eq!(payload["conversation"], Value::Null);
         assert_eq!(payload["zone"], json!("UTC"));
         assert_eq!(payload["from"], json!("none"), "an empty origin is none");
+        assert_eq!(answer.get("same_person"), None, "it names no person");
         assert!(answer["task"]
             .as_str()
             .unwrap()
@@ -2061,5 +2196,174 @@ mod tests {
         };
         let answer = call(&own_turn, json!({"task": "t7k2qm", "due": due})).await;
         assert_eq!(answer["error_code"], json!(LIMIT), "{answer}");
+    }
+
+    /// §3.7 (FINDINGS A-408): a turn reads its pending tasks as `task_list` reads them: the five
+    /// soonest of those marked as tasks, and how many there are in all; none when there are none.
+    /// When SY.timer does not answer within the bound, or cannot be reached, there is nothing, and
+    /// the turn goes on.
+    #[tokio::test]
+    async fn a_turns_pending_tasks_are_read_as_task_list_reads_them() {
+        let sy_timer = SyTimer::new();
+        assert_eq!(
+            sy_timer.timers(TASK_READ_WITHIN).pending_for_turn().await,
+            Some(PendingTasks::default())
+        );
+
+        let base = Utc::now().timestamp_millis() + 86_400_000;
+        {
+            let mut state = sy_timer.state();
+            state.page = 3;
+            // Set in reverse: SY.timer lists them by fire time.
+            for index in (0..7_u8).rev() {
+                state.timers.push(timer(
+                    &format!("task:t{}aaaa", char::from(b'a' + index)),
+                    base + i64::from(index) * 3_600_000,
+                    &format!("task number {index}"),
+                ));
+            }
+            let mut wf = timer("wf:instance::idle", base - 1, "");
+            wf.metadata = json!({"kind": "wf"});
+            state.timers.push(wf);
+            let mut closed = timer("task:tzzzzz", base - 2, "closed");
+            closed.status = TimerStatus::Canceled;
+            state.timers.push(closed);
+        }
+        let pending = sy_timer
+            .timers(TASK_READ_WITHIN)
+            .pending_for_turn()
+            .await
+            .expect("read");
+        assert_eq!(pending.count, 7);
+        assert_eq!(
+            pending
+                .soonest
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["taaaaa", "tbaaaa", "tcaaaa", "tdaaaa", "teaaaa"]
+        );
+
+        let silent = SyTimer::new();
+        silent.state().silent = true;
+        let started = std::time::Instant::now();
+        assert_eq!(
+            silent
+                .timers(Duration::from_millis(200))
+                .pending_for_turn()
+                .await,
+            None
+        );
+        assert!(
+            started.elapsed() < TASK_READ_WITHIN,
+            "it waits its bound only"
+        );
+        assert_eq!(silent.requests("TIMER_LIST").len(), 1);
+
+        let unreachable = SyTimer::new();
+        unreachable.state().unreachable = true;
+        assert_eq!(
+            unreachable
+                .timers(TASK_READ_WITHIN)
+                .pending_for_turn()
+                .await,
+            None
+        );
+    }
+
+    /// §3.7 (FINDINGS A-408): `task_add` answers the other pending tasks of the person its task
+    /// concerns, `same_person`, in their template, the soonest first, at most 5: never the new task
+    /// itself, nor another person's, nor a task of no one's. Nothing is closed.
+    #[tokio::test]
+    async fn task_add_answers_the_same_persons_other_pending_tasks() {
+        let sy_timer = SyTimer::new();
+        let pedro = conversation().person_ilk.expect("a person");
+        let base = Utc::now().timestamp_millis() + 86_400_000;
+        {
+            let mut state = sy_timer.state();
+            state.page = 3;
+            for index in 0..6_u8 {
+                state.timers.push(person_timer(
+                    &format!("task:tp{}aaa", char::from(b'a' + index)),
+                    base + i64::from(index) * 3_600_000,
+                    &format!("for Pedro, number {index}"),
+                    Some(&pedro.to_ascii_uppercase()),
+                ));
+            }
+            state.timers.push(person_timer(
+                "task:tqaaaa",
+                base,
+                "for Ana",
+                Some("ilk:7a1f0c3e-5555-4c2b-9d3e-0123456789ab"),
+            ));
+            state
+                .timers
+                .push(person_timer("task:traaaa", base, "for no one", None));
+        }
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        // Due between Pedro's first two, so it would be among them were it not left out.
+        let due = due_ahead(zone(), chrono::Duration::minutes(24 * 60 + 30));
+        let answer = call(&add, json!({"due": due, "what": "the new one"})).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let same = answer["same_person"]
+            .as_array()
+            .expect("same_person")
+            .iter()
+            .map(|task| task.as_str().expect("a template").to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(same.len(), TASK_SAME_PERSON_SHOWN, "{same:?}");
+        for (index, template) in same.iter().enumerate() {
+            assert!(
+                template.starts_with(&format!(
+                    "Task tp{}aaa · due ",
+                    char::from(b'a' + index as u8)
+                )),
+                "{template}"
+            );
+            assert!(template.contains(&format!("\nWhat: for Pedro, number {index}\n")));
+        }
+        let all = same.join("\n");
+        for never in [
+            "for Pedro, number 5",
+            "for Ana",
+            "for no one",
+            "the new one",
+        ] {
+            assert!(!all.contains(never), "{never}: {all}");
+        }
+        assert!(sy_timer
+            .state()
+            .timers
+            .iter()
+            .all(|timer| timer.status == TimerStatus::Pending));
+        assert!(sy_timer.requests("TIMER_CANCEL").is_empty());
+
+        // A person with no other pending task: an empty list.
+        let alone = SyTimer::new();
+        let answer = call(
+            &TaskAddTool {
+                access: alone.tools(Some(ED), zone(), mail_origin()),
+            },
+            json!({"due": due, "what": "the only one"}),
+        )
+        .await;
+        assert_eq!(answer["same_person"], json!([]), "{answer}");
+
+        // A task that names no person: no same_person at all.
+        let mut nameless = mail_origin();
+        if let Some(conversation) = nameless.conversation.as_mut() {
+            conversation.person_ilk = None;
+        }
+        let answer = call(
+            &TaskAddTool {
+                access: sy_timer.tools(Some(ED), zone(), nameless),
+            },
+            json!({"due": due, "what": "for someone unnamed"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer.get("same_person"), None, "{answer}");
     }
 }

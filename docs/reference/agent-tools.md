@@ -2081,13 +2081,14 @@ Output:
 
 Set yourself a task: something to do at a date and time, kept in a fixed template.
 
-- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it (FINDINGS A-408).
+- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` up to 200.
-  - When due, it runs as a turn in the conversation it was set in, and your answer goes to that person; one set where there is no one to answer runs and sends nothing.
+  - When due, it runs as a turn in the conversation it was set in, and your answer goes to that person.
   - The id, when it was set and its conversation are written for you.
-- **Returns:** `{status: "ok", id, task}`: the task in its template.
+  - `same_person`: your other pending tasks for that person. If one is the same thing, close it or move it: one task per thing.
+- **Returns:** `{status: "ok", id, task, same_person?}`: the task in its template.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
@@ -2131,10 +2132,17 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", id, task}`: the task in its template.",
+  "description": "`{status: \"ok\", id, task, same_person?}`: the task in its template.",
   "properties": {
     "id": {
       "type": "string"
+    },
+    "same_person": {
+      "description": "Your other pending tasks for the same person, in their template, the soonest first, at most 5; absent when the task names no person or they could not be read.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "status": {
       "const": "ok"

@@ -64,6 +64,17 @@ pub const TASK_LIST_SHOWN: usize = 50;
 /// Past this, a task's turn says how late it fires (§3.4).
 pub const TASK_LATE_AFTER: Duration = Duration::from_secs(60);
 
+/// How many pending tasks every turn of a confirmed ED's conscious shows, the soonest (§3.7,
+/// FINDINGS A-408).
+pub const TASK_TURN_SHOWN: usize = 5;
+
+/// How many of the same person's other pending tasks `task_add` answers, the soonest (§3.7).
+pub const TASK_SAME_PERSON_SHOWN: usize = 5;
+
+/// How long a turn, or `task_add`, waits for the pending tasks it shows (§3.7): past it the turn
+/// goes on without them.
+pub const TASK_READ_WITHIN: Duration = Duration::from_secs(2);
+
 /// The most characters of a conversation's subject a task's `from` keeps.
 const TASK_SUBJECT_MAX_CHARS: usize = 120;
 
@@ -232,6 +243,17 @@ fn cut(text: &str, max: usize) -> String {
 }
 
 impl Task {
+    /// The person it concerns, as its conversation names them (`person_ilk`), trimmed; None for a
+    /// task set in no conversation or one that names no person.
+    pub fn person(&self) -> Option<&str> {
+        self.payload
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.person_ilk.as_deref())
+            .map(str::trim)
+            .filter(|person| !person.is_empty())
+    }
+
     /// Whether the answer of the turn it is due in can reach a person (§3.4): it was set in a
     /// conversation that names an IO node and carries that IO's `reply_target`.
     pub fn answer_can_go(&self) -> bool {
@@ -340,6 +362,48 @@ impl TaskOrigin {
             due: Some(task.clone()),
         }
     }
+}
+
+/// Pending tasks as a read finds them, in SY.timer's order, the soonest first: those it keeps, at
+/// most as many as it was asked for, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PendingTasks {
+    pub soonest: Vec<Task>,
+    pub count: usize,
+}
+
+/// The pending tasks every turn of a confirmed ED's conscious shows (§3.7, FINDINGS A-408), right
+/// after the `Now:` line of its MEMORY.md block, in `zone`: a header that counts them, the
+/// `TASK_TURN_SHOWN` soonest in their template, and a line that counts the rest; `You have no
+/// pending tasks.` with none. `pending` None: they could not be read now, and the line says
+/// `task_list` shows them.
+///
+/// ```text
+/// Your pending tasks (7, the soonest first):
+/// Task t7k2qm · due Tue 2026-12-01 10:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 17:56
+/// What: remind Ana to review Acme's contract
+/// For: Ana (ana@lab.test) · from: email, "Contrato Acme"
+/// …
+/// and 2 more: task_list shows them
+/// ```
+pub fn pending_tasks_block(pending: Option<&PendingTasks>, zone: EdZone) -> String {
+    let Some(pending) = pending else {
+        return "Your pending tasks could not be read now: task_list shows them.".to_string();
+    };
+    if pending.count == 0 {
+        return "You have no pending tasks.".to_string();
+    }
+    let shown = &pending.soonest[..pending.soonest.len().min(TASK_TURN_SHOWN)];
+    let mut lines = vec![format!(
+        "Your pending tasks ({}, the soonest first):",
+        pending.count
+    )];
+    lines.extend(shown.iter().map(|task| task.render(zone)));
+    let rest = pending.count.saturating_sub(shown.len());
+    if rest > 0 {
+        lines.push(format!("and {rest} more: task_list shows them"));
+    }
+    lines.join("\n")
 }
 
 /// The task SY.timer brings due (§3.4): a `system` `TIMER_FIRED` whose sender, as the router stamps
@@ -472,6 +536,74 @@ mod tests {
                 conversation: Some(conversation()),
             },
         }
+    }
+
+    /// The task `index` of a list: Pedro's quote under an id of its own, due `index` hours after
+    /// it.
+    fn nth_task(index: usize) -> Task {
+        let mut task = pedros_quote();
+        task.id =
+            TaskId::parse(&format!("t{}aaaa", char::from(b'a' + index as u8))).expect("an id");
+        task.due_utc_ms += index as i64 * 3_600_000;
+        task.payload.what = format!("task number {index}");
+        task
+    }
+
+    /// §3.7 (FINDINGS A-408): a turn shows its pending tasks after its `Now:` line: a header that
+    /// counts them, the 5 soonest in their template, and a line that counts the rest; a line of its
+    /// own with none, and another when they could not be read.
+    #[test]
+    fn a_turn_shows_its_pending_tasks_the_soonest_five() {
+        let pending = |count: usize| PendingTasks {
+            soonest: (0..count).map(nth_task).collect(),
+            count,
+        };
+        assert_eq!(
+            pending_tasks_block(Some(&pending(0)), zone()),
+            "You have no pending tasks."
+        );
+        assert_eq!(
+            pending_tasks_block(Some(&pending(3)), zone()),
+            format!(
+                "Your pending tasks (3, the soonest first):\n{}\n{}\n{}",
+                nth_task(0).render(zone()),
+                nth_task(1).render(zone()),
+                nth_task(2).render(zone())
+            )
+        );
+        let seven = pending_tasks_block(Some(&pending(7)), zone());
+        let lines = seven.lines().collect::<Vec<_>>();
+        assert_eq!(lines[0], "Your pending tasks (7, the soonest first):");
+        assert_eq!(lines.len(), 1 + TASK_TURN_SHOWN * 3 + 1, "{seven}");
+        assert_eq!(lines.last(), Some(&"and 2 more: task_list shows them"));
+        assert!(seven.contains("\nWhat: task number 4\n"), "{seven}");
+        assert!(!seven.contains("task number 5"), "{seven}");
+        // A read that kept the five soonest of seven reads the same.
+        let kept = PendingTasks {
+            soonest: (0..5).map(nth_task).collect(),
+            count: 7,
+        };
+        assert_eq!(pending_tasks_block(Some(&kept), zone()), seven);
+        assert_eq!(
+            pending_tasks_block(None, zone()),
+            "Your pending tasks could not be read now: task_list shows them."
+        );
+    }
+
+    #[test]
+    fn a_tasks_person_is_its_conversations() {
+        assert_eq!(
+            pedros_quote().person(),
+            Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab")
+        );
+        let mut own = pedros_quote();
+        own.payload.conversation = None;
+        assert_eq!(own.person(), None);
+        let mut nameless = pedros_quote();
+        if let Some(conversation) = nameless.payload.conversation.as_mut() {
+            conversation.person_ilk = Some(" ".to_string());
+        }
+        assert_eq!(nameless.person(), None);
     }
 
     #[test]

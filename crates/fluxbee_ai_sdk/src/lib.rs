@@ -98,10 +98,11 @@ pub use summary_refresh::{
     refresh_conversation_summary, SummaryRefreshConfig, SummaryRefreshInput,
 };
 pub use tasks::{
-    build_task_answer, is_task_mark, task_due_prompt_block, task_fire_of, task_mark, Task, TaskId,
-    TaskOrigin, TaskPayload, TASK_CLIENT_REF_PREFIX, TASK_DUE_MAX, TASK_DUE_MIN,
-    TASK_FOR_MAX_CHARS, TASK_KIND, TASK_LATE_AFTER, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS,
-    TASK_PENDING_MAX, TASK_SCHEMA, TASK_WHAT_MAX_CHARS,
+    build_task_answer, is_task_mark, pending_tasks_block, task_due_prompt_block, task_fire_of,
+    task_mark, PendingTasks, Task, TaskId, TaskOrigin, TaskPayload, TASK_CLIENT_REF_PREFIX,
+    TASK_DUE_MAX, TASK_DUE_MIN, TASK_FOR_MAX_CHARS, TASK_KIND, TASK_LATE_AFTER, TASK_LIST_SHOWN,
+    TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN,
+    TASK_SCHEMA, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
 };
 pub use tasks_tools::{
     TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,

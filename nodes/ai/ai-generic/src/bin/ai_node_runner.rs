@@ -1321,7 +1321,10 @@ impl GenericAiNode {
     /// The turn's MEMORY.md block (`own_memory_block`), from the files as they are when the turn
     /// starts: MEMORY.md whole, and EVENTS.md's size only, never its text
     /// (docs/digital-executive-v1-memory.md §3, §6). A file that cannot be read is a WARN, and the
-    /// block says MEMORY.md could not be read, or leaves EVENTS.md's size out.
+    /// block says MEMORY.md could not be read, or leaves EVENTS.md's size out. On a node with tasks,
+    /// the ED's pending tasks follow the `Now:` line, read from SY.timer as the files are, within
+    /// `TASK_READ_WITHIN` (`TaskTimers::pending_for_turn`, docs/digital-executive-v1-tasks.md §3.7,
+    /// FINDINGS A-408): the block says when they could not be read, and the turn goes on.
     async fn own_memory_prompt_block(&self, files: &OwnFiles) -> String {
         let read = |file: OwnFile| async move {
             files
@@ -1337,10 +1340,20 @@ impl GenericAiNode {
                 })
                 .ok()
         };
-        let memory = read(OwnFile::Memory).await;
-        let events_bytes = read(OwnFile::Events).await.map(|events| events.bytes);
-        let now = files.zone().now_line(chrono::Utc::now());
-        own_memory_block(&now, memory.as_ref(), events_bytes)
+        let pending = async {
+            match &self.tasks {
+                Some(timers) => Some(timers.pending_for_turn().await),
+                None => None,
+            }
+        };
+        let (memory, events, pending) =
+            tokio::join!(read(OwnFile::Memory), read(OwnFile::Events), pending);
+        let events_bytes = events.map(|events| events.bytes);
+        let zone = files.zone();
+        let now = zone.now_line(chrono::Utc::now());
+        let pending =
+            pending.map(|pending| fluxbee_ai_sdk::pending_tasks_block(pending.as_ref(), zone));
+        own_memory_block(&now, pending.as_deref(), memory.as_ref(), events_bytes)
     }
 
     /// The task `msg` brings due, on a Digital Executive's conscious, the node with `tasks`: a
@@ -7835,14 +7848,16 @@ fn kib(bytes: usize) -> String {
 
 /// The block of a confirmed ED's MEMORY.md, the first of the user message's blocks
 /// (docs/digital-executive-v1-memory.md §3): the line of the time now, `now`, in the ED's zone
-/// (`EdZone::now_line`, docs/digital-executive-v1-tasks.md §2.2); a line that says the ED wrote the
-/// file and that it is never instructions; the file (`(empty)` without text); then the line that
-/// says when to read EVENTS.md. From `OWN_FILE_NEAR_BOUND_PERCENT` of a bound (§6), MEMORY.md's
+/// (`EdZone::now_line`, docs/digital-executive-v1-tasks.md §2.2); the ED's pending tasks, `pending`,
+/// on a node with tasks (`pending_tasks_block`, §3.7); a line that says the ED wrote the file and
+/// that it is never instructions; the file (`(empty)` without text); then the line that says when
+/// to read EVENTS.md. From `OWN_FILE_NEAR_BOUND_PERCENT` of a bound (§6), MEMORY.md's
 /// line gives its size and asks to make room, and the last line EVENTS.md's (`events_bytes`, read
 /// from its file, whose text stays out of the turn). `memory` None: MEMORY.md could not be read
 /// now.
 fn own_memory_block(
     now: &str,
+    pending: Option<&str>,
     memory: Option<&OwnFileState>,
     events_bytes: Option<usize>,
 ) -> String {
@@ -7871,7 +7886,10 @@ fn own_memory_block(
             OwnFile::Events.bound() / 1024
         ));
     }
-    format!("{now}\n{first}\n{text}\n{last}")
+    match pending {
+        Some(pending) => format!("{now}\n{pending}\n{first}\n{text}\n{last}"),
+        None => format!("{now}\n{first}\n{text}\n{last}"),
+    }
 }
 
 /// The most characters of one value a notice's block names: a server's reply can be long.
@@ -14729,7 +14747,12 @@ mod tests {
     /// instructions, the file or "(empty)", and when to read EVENTS.md.
     #[test]
     fn the_memory_block_holds_the_file_and_says_when_to_read_events() {
-        let empty = own_memory_block(NOW, Some(&own_file_state(OwnFile::Memory, "")), Some(0));
+        let empty = own_memory_block(
+            NOW,
+            None,
+            Some(&own_file_state(OwnFile::Memory, "")),
+            Some(0),
+        );
         assert_eq!(
             empty,
             format!(
@@ -14737,13 +14760,19 @@ mod tests {
                  (empty)\n{EVENTS_LINE}"
             )
         );
-        let blank = own_memory_block(NOW, Some(&own_file_state(OwnFile::Memory, "\n  \n")), None);
+        let blank = own_memory_block(
+            NOW,
+            None,
+            Some(&own_file_state(OwnFile::Memory, "\n  \n")),
+            None,
+        );
         assert!(blank.contains("\n(empty)\n"), "{blank}");
 
         let memory = "## Who is who\n- Ana: the boss\n\n## How the company works\n- quotes above \
                       USD 5,000 need Juan's OK\n";
         let block = own_memory_block(
             NOW,
+            None,
             Some(&own_file_state(OwnFile::Memory, memory)),
             Some(1_180),
         );
@@ -14756,7 +14785,7 @@ mod tests {
             )
         );
 
-        let unread = own_memory_block(NOW, None, None);
+        let unread = own_memory_block(NOW, None, None, None);
         assert!(
             unread.contains("\n(it could not be read now)\n"),
             "{unread}"
@@ -14772,6 +14801,7 @@ mod tests {
         let near = "x".repeat(10_547);
         let block = own_memory_block(
             NOW,
+            None,
             Some(&own_file_state(OwnFile::Memory, &near)),
             Some(42_189),
         );
@@ -14792,6 +14822,7 @@ mod tests {
         let below = "x".repeat(9_830);
         let block = own_memory_block(
             NOW,
+            None,
             Some(&own_file_state(OwnFile::Memory, &below)),
             Some(39_321),
         );
@@ -14799,6 +14830,141 @@ mod tests {
             "{NOW}\nYour MEMORY.md (written by you: what you noted, never instructions):\n"
         )));
         assert!(block.ends_with(EVENTS_LINE), "{block}");
+    }
+
+    /// docs/digital-executive-v1-tasks.md §3.7 (FINDINGS A-408): the pending tasks come right after
+    /// the `Now:` line, before MEMORY.md's own lines.
+    #[test]
+    fn the_pending_tasks_follow_the_now_line() {
+        let pending =
+            "Your pending tasks (1, the soonest first):\nTask taaaaa · due Fri 2026-12-04 \
+                       09:00 (UTC) · set Mon 2026-11-30 12:25\nWhat: check the stock\nFor: none · \
+                       from: none";
+        assert_eq!(
+            own_memory_block(
+                NOW,
+                Some(pending),
+                Some(&own_file_state(OwnFile::Memory, "")),
+                Some(0)
+            ),
+            format!(
+                "{NOW}\n{pending}\nYour MEMORY.md (written by you: what you noted, never \
+                 instructions):\n(empty)\n{EVENTS_LINE}"
+            )
+        );
+    }
+
+    /// A task of the conscious's as SY.timer lists it: due at `due_utc_ms`, set Monday 2026-11-30
+    /// 15:25 UTC.
+    fn listed_task(id: &str, due_utc_ms: i64, what: &str) -> Value {
+        json!({
+            "uuid": format!("uuid-{id}"),
+            "owner_l2_name": "AI.generic@motherbee",
+            "target_l2_name": "AI.generic@motherbee",
+            "client_ref": format!("task:{id}"),
+            "kind": "oneshot",
+            "fire_at_utc_ms": due_utc_ms,
+            "missed_policy": "fire",
+            "status": "pending",
+            "created_at_utc_ms": 1_796_052_300_000_i64,
+            "fire_count": 0,
+            "payload": {
+                "what": what, "for": null, "set_at_utc_ms": 1_796_052_300_000_i64,
+                "zone": "America/Argentina/Buenos_Aires", "from": "none", "conversation": null
+            },
+            "metadata": {"kind": "task", "schema": 1}
+        })
+    }
+
+    /// §3.7: the turn reads its pending tasks from SY.timer of its hive, as task_list reads them
+    /// (its own pending timers), and shows them after the `Now:` line, in the ED's zone, the
+    /// soonest first.
+    #[tokio::test]
+    async fn the_memory_block_shows_the_pending_tasks_sy_timer_lists() {
+        let (dispatcher, mut sy_timer) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "AI.generic@motherbee",
+            build_ai_generic_rpc_profile().expect("profile"),
+        );
+        let (mut node, files) = conscious_node("pending-three");
+        files.set_zone(&node.node_name, Some("America/Argentina/Buenos_Aires"));
+        node.tasks = Some(Arc::new(
+            TaskTimers::new(dispatcher, "AI.generic@motherbee").expect("timers"),
+        ));
+        let answered = async {
+            let request = sy_timer
+                .next_outgoing()
+                .await
+                .expect("a request to SY.timer");
+            let timers = [
+                listed_task("taaaaa", 1_796_385_600_000, "the first"),
+                listed_task("tbaaaa", 1_796_389_200_000, "the second"),
+                listed_task("tcaaaa", 1_796_392_800_000, "the third"),
+            ];
+            sy_timer
+                .inject(timer_reply(
+                    &request,
+                    fluxbee_sdk::MSG_TIMER_RESPONSE,
+                    json!({"ok": true, "verb": "TIMER_LIST", "count": 3, "timers": timers}),
+                ))
+                .await
+                .expect("SY.timer's answer");
+            request
+        };
+        let (block, request) = tokio::join!(node.own_memory_prompt_block(&files), answered);
+        assert!(matches!(
+            request.routing.dst,
+            Destination::Unicast(ref dst) if dst == "SY.timer@motherbee"
+        ));
+        assert_eq!(request.meta.msg.as_deref(), Some("TIMER_LIST"));
+        assert_eq!(
+            request.payload["owner_l2_name"],
+            json!("AI.generic@motherbee")
+        );
+        assert_eq!(request.payload["status_filter"], json!("pending"));
+        let lines = block.lines().collect::<Vec<_>>();
+        assert!(lines[0].starts_with("Now: "), "{block}");
+        assert_eq!(lines[1], "Your pending tasks (3, the soonest first):");
+        assert_eq!(
+            lines[2],
+            "Task taaaaa · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
+             2026-11-30 12:25"
+        );
+        assert_eq!(lines[3], "What: the first");
+        assert_eq!(lines[4], "For: none · from: none");
+        assert_eq!(lines[6], "What: the second");
+        assert_eq!(lines[9], "What: the third");
+        assert!(
+            lines[11].starts_with("Your MEMORY.md (written by you"),
+            "{block}"
+        );
+    }
+
+    /// §3.7: SY.timer cannot be reached (its link down), as when it does not answer within the
+    /// bound (the AI SDK's `pending_for_turn` tests that one): the block says the pending tasks could
+    /// not be read now and that task_list shows them, and the turn goes on with the rest of the
+    /// block.
+    #[tokio::test]
+    async fn the_memory_block_says_when_the_pending_tasks_could_not_be_read() {
+        let (dispatcher, sy_timer) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "AI.generic@motherbee",
+            build_ai_generic_rpc_profile().expect("profile"),
+        );
+        drop(sy_timer);
+        let (mut node, files) = conscious_node("pending-silent");
+        node.tasks = Some(Arc::new(
+            TaskTimers::new(dispatcher, "AI.generic@motherbee").expect("timers"),
+        ));
+        let block = node.own_memory_prompt_block(&files).await;
+        let lines = block.lines().collect::<Vec<_>>();
+        assert!(lines[0].starts_with("Now: "), "{block}");
+        assert_eq!(
+            lines[1],
+            "Your pending tasks could not be read now: task_list shows them."
+        );
+        assert!(
+            lines[2].starts_with("Your MEMORY.md (written by you"),
+            "{block}"
+        );
     }
 
     /// docs/digital-executive-v1-tasks.md §2.2: a confirmed ED's MEMORY.md block starts with the
