@@ -126,8 +126,10 @@ Identity is created in two steps:
    channel in the installation-wide scope) keeps its own path, which recharges an abandoned
    signup, and first refuses an ED's email, its `email` channel or its vouched email, in any
    letter case (`check_email_not_an_eds`, FINDINGS A-378): `ADDRESS_TAKEN`, naming the form,
-   never the address, or `ILK_DELETED` for a marked ED, with nothing made, so Cloud's proof code
-   never goes to the mailbox the ED's conscious reads. IO.cloud passes the code to Cloud.
+   never the address, or `ILK_DELETED` for a marked ED, with nothing made. IO.cloud passes the
+   code to Cloud. Cloud sends its proof code before this provision, so it asks first: IO.cloud's
+   `get_ilk` by email finds an ED's email and marks it `virtual` (FINDINGS A-394), and Cloud sends
+   no code to it.
 2. The router sends any message without an ILK, or with a `temporary` one, to the identity
    frontdesk (`frontdesk_route` in `policy/system.rego`, `apply_identity_pre_resolve` in
    `src/router/mod.rs`). The frontdesk, or the orchestrator for the nodes it launches, sends

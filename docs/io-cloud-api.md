@@ -435,9 +435,10 @@ anyone. Send only emails Cloud has verified.
     where a proof code would reach it. Nothing is created and nothing is handed to the frontdesk.
     It is final: the person signs up with another email. A removed Digital Executive's email
     answers `ILK_DELETED` until the operator purges it. This answer comes after Cloud's own proof
-    of the email, whose code would already have reached the ED: check a signup's email against your
-    EDs' first (each one's email connection's address, `cd_tree`). `get_ilk` by email does not
-    find an ED: it is no account.
+    of the email, whose code would already have reached the ED: **ask `get_ilk` by that email
+    first** (from 0.1.172): an ED's email answers its summary with `virtual: true`, whatever tenant
+    the ED is charged to, and Cloud sends no code to it. An answer without `virtual` comes from a
+    hive older than 0.1.172: treat it as unknown.
   - `ACCOUNT_IN_ROOT_TENANT`: the account is charged to the root tenant (registered before 0.1.54);
     the operator reassigns it.
   - `TENANT_ROOT_NOT_REGISTRABLE`, `INVALID_REQUEST` (the handoff shape), `ILK_DELETED` (that
@@ -496,18 +497,22 @@ center, so this grants and revokes nothing; the person keeps every channel and l
 
 #### `get_ilk` (local, fast)
 
-Exactly one selector: `params.ilk_id` (`ilk:<uuid>`) or `params.email` (the account's email; ASCII
-case-insensitive). No tenant needed.
+Exactly one selector: `params.ilk_id` (`ilk:<uuid>`) or `params.email` (an account's or a Digital
+Executive's email; ASCII case-insensitive, surrounding spaces ignored). No tenant needed.
 
 | request | answer |
 |---|---|
 | `ilk_id` | `{"exists":true,"ilk":{…summary…}}`, whatever tenant it is charged to |
-| `email` | the account: `{"exists":true,"ilk":{…},"matches":[{…}]}`; nobody: `exists:false` |
+| `email` | a Digital Executive's email first, whatever tenant the ED is charged to, then the account: `{"exists":true,"ilk":{…},"matches":[{…}]}`; nobody: `exists:false` |
 
-The summary is `{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup}`;
-`tenant_id` is what the person is charged to, and `pending_signup` is `true` for a signup nobody
-finished: a temporary person holding an account's email. The next `register_human` of that email
-takes it over.
+The summary is `{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup,
+virtual}`; `tenant_id` is what the person is charged to, and `pending_signup` is `true` for a signup
+nobody finished: a temporary person holding an account's email. The next `register_human` of that
+email takes it over. `virtual` (from 0.1.172, always present) is `true` for a Digital Executive
+(§5.9), a `human` whose mailbox its AI conscious reads, and `false` for anyone else: before
+sending a signup's proof code, ask `get_ilk` by its email, and send none to an ED (`register_human`
+refuses its email anyway, `ADDRESS_TAKEN`). A removed ED is not found (`exists: false`), while
+`register_human` answers its email `ILK_DELETED` until the operator purges it.
 
 `matches` holds more than one entry only for an email several people still hold from before
 0.1.65 (the operator resolves those); then `ilk` is `null`:
@@ -518,15 +523,17 @@ takes it over.
 {"result":{"exists":false,"ilk":null,"matches":[]}}           // first time: register_human
 ```
 
-By email, an envelope `tenant_id` is optional. With one, IO.cloud looks for the account in the
-whole hive, then in that tenant, and answers `{exists, ilk}` without `matches`.
+By email, an envelope `tenant_id` is optional. With one, IO.cloud looks for an ED's email, then
+the account in the whole hive, then in that tenant, and answers `{exists, ilk}` without `matches`.
+An email that were both an ED's and an account (identity refuses it both ways) answers the ED
+alone.
 
 #### `list_ilks` (local, fast)
 
 `tenant_id` at the root: the identities charged to it.
-`result: {"tenant_id":…,"count":2,"ilks":[{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup}]}`.
-A Digital Executive (§5.9) is among them as a `human`, and its nodes' identities too; `cd_tree`
-says which are EDs.
+`result: {"tenant_id":…,"count":2,"ilks":[{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup, virtual}]}`.
+A Digital Executive (§5.9) is among them as a `human` with `virtual: true` (from 0.1.172), and its
+nodes' identities too; `cd_tree` says which parts are each ED's.
 
 #### `get_ilk_details` (relay)
 
