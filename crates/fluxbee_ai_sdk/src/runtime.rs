@@ -93,6 +93,12 @@ const DISPATCH_CHANNEL_CAPACITY: usize = 64;
 /// (`FRONTDESK_HANDOFF_MSG` and `FRONTDESK_HANDOFF_PAYLOAD_TYPE` of gov-common and io-common).
 const FRONTDESK_HANDOFF: &str = "frontdesk_handoff";
 
+/// The notices that run the model of a conscious whose ED identity confirms, with nothing sent
+/// (docs/digital-executive-v1-memory.md §7): a mail the ED was only copied on, a machine's mail and
+/// a bounce, so the ED notes what matters. Any other kind, `loop_bound` among them, is kept and
+/// never run (`kept_notice`).
+const NOTICES_THAT_RUN: [&str; 3] = ["copy", "machine", "bounce"];
+
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub read_timeout: Duration,
@@ -939,17 +945,22 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         !self.workers.is_empty() || !self.direct_control.is_empty() || !self.direct_user.is_empty()
     }
 
-    /// Places a message the reader handed on: a tap copy nowhere, a notice nowhere (it is kept, and
-    /// never run nor answered: `kept_notice`), a message that runs without the model on the direct
-    /// lane, an LLM turn on a free worker, at the end of the queue, or, with the queue full,
-    /// nowhere but its answer `ai_runtime_busy`. A message that carries a capability's result is
-    /// screened first (`screen_capability`). A task that ended first gives back its place.
+    /// Places a message the reader handed on: a tap copy nowhere, a notice nowhere unless it runs
+    /// (it is kept, and never run nor answered: `kept_notice`), a message that runs without the
+    /// model on the direct lane, an LLM turn on a free worker, at the end of the queue, or, with
+    /// the queue full, nowhere but its answer `ai_runtime_busy`. A notice that runs (a copy, a
+    /// machine's mail or a bounce, to a conscious whose ED identity confirms) is an LLM turn whose
+    /// answer is never sent (`process_one`), and with the queue full it is dropped with an INFO
+    /// line, never answered (docs/digital-executive-v1-memory.md §7). A message that carries a
+    /// capability's result is screened first (`screen_capability`). A task that ended first gives
+    /// back its place.
     fn take(&mut self, mut msg: Message) -> Result<()> {
         self.settle_ended()?;
         if ignored_tap_copy(&msg, &self.metrics) {
             return Ok(());
         }
-        if kept_notice(&msg) {
+        let ed_confirmed = self.metrics.speaks_as.confirmed().is_some();
+        if kept_notice(&msg, ed_confirmed) {
             return Ok(());
         }
         if !is_control_traffic(&msg) && !self.screen_capability(&mut msg) {
@@ -971,6 +982,16 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             );
             self.waiting.push_back(msg);
             self.metrics.turns_queued.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(kind) = running_notice_kind(&msg) {
+            tracing::info!(
+                trace_id = %msg.routing.trace_id,
+                kind = %kind,
+                thread_id = ?msg.meta.thread_id,
+                worker_pool_size = self.config.worker_pool_size,
+                queue_capacity = self.config.queue_capacity,
+                "a notice dropped without running: every model worker is busy and the queue for \
+                 them is full; it is kept in its thread's history, and nothing answers it"
+            );
         } else {
             self.refuse_turn(msg);
         }
@@ -1360,7 +1381,9 @@ fn with_jitter(base: Duration) -> Duration {
 /// Runs `msg`'s handler once, within `handler_timeout` (its lane's), and sends its answer: to the
 /// requester, or, for a capability's result the runtime let through (`Lanes::screen_capability`),
 /// into the person's conversation it carries, never to its door (docs/digital-executive-v1-stage-3.md
-/// §6.1).
+/// §6.1). A notice that runs sends nothing (docs/digital-executive-v1-memory.md §7): its answer, an
+/// error one too, is dropped with an INFO line, so it reaches no one and no trace has an entry of
+/// it.
 async fn process_one<N: AiNode, W: ReplyWriter>(
     node: Arc<N>,
     writer: W,
@@ -1377,9 +1400,28 @@ async fn process_one<N: AiNode, W: ReplyWriter>(
         Some(conversation) => Some(conversation.io_node.clone()),
         None => msg.routing.src_l2_name.clone(),
     };
+    let notice = running_notice_kind(&msg).map(|kind| {
+        (
+            kind,
+            msg.routing.trace_id.clone(),
+            msg.meta.thread_id.clone(),
+        )
+    });
     let maybe_response = run_handler(node.as_ref(), msg, handler_timeout, &metrics).await;
 
-    if let Some(mut response) = maybe_response {
+    if let Some((kind, trace_id, thread_id)) = notice {
+        let answer_bytes = maybe_response.as_ref().map(|response| {
+            serde_json::to_vec(&response.payload).map_or(0, |payload| payload.len())
+        });
+        tracing::info!(
+            trace_id = %trace_id,
+            kind = %kind,
+            thread_id = ?thread_id,
+            answer_bytes = answer_bytes.unwrap_or(0),
+            answered = answer_bytes.is_some(),
+            "a notice ran the model; its answer is never sent"
+        );
+    } else if let Some(mut response) = maybe_response {
         if let Some(conversation) = &conversation {
             address_to_conversation(&mut response, conversation);
         }
@@ -1669,19 +1711,12 @@ fn ignored_tap_copy(msg: &Message, metrics: &RuntimeMetrics) -> bool {
     true
 }
 
-/// Whether `msg` is a notice, a `user` message an IO node marks as one its agent keeps and does not
-/// answer (docs/digital-executive-v1-stage-4.md §3.4, §4): `meta.context.io.notice` is an object
-/// whose `kind` is a non-empty string (`copy`, `machine`, `bounce` or `loop_bound`, a mail the ED
-/// was only copied on, a machine's, a bounce, or one past the loop bound; any other kind counts
-/// too), with an optional `detail`. The router copied it to cognition as it delivered it, as it
-/// does every turn with a thread, so it is in its thread's history when someone asks the agent
-/// there later; the dispatch loop takes it to no lane, so no handler runs, no model is called, and
-/// nothing answers it, not even `ai_runtime_busy`. An INFO line names its kind and its thread. A
-/// `notice` that is `null` or absent makes no notice, and the message runs as before; nor does a
-/// `notice` of another shape, which a WARN names.
-fn kept_notice(msg: &Message) -> bool {
+/// The kind of the notice `msg` carries, read without a line in the log: a `user` message whose
+/// `meta.context.io.notice` is an object with a non-empty string `kind`, trimmed. `Err` holds a
+/// `notice` of another shape, which makes no notice; `notice: null`, or none, is `Ok(None)`.
+fn notice_kind(msg: &Message) -> std::result::Result<Option<&str>, &Value> {
     if !msg.meta.msg_type.eq_ignore_ascii_case("user") {
-        return false;
+        return Ok(None);
     }
     let Some(notice) = msg
         .meta
@@ -1690,30 +1725,81 @@ fn kept_notice(msg: &Message) -> bool {
         .and_then(|context| context.pointer("/io/notice"))
         .filter(|notice| !notice.is_null())
     else {
-        return false;
+        return Ok(None);
     };
-    let kind = notice
+    notice
         .as_object()
         .and_then(|notice| notice.get("kind"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|kind| !kind.is_empty());
-    let Some(kind) = kind else {
-        tracing::warn!(
+        .filter(|kind| !kind.is_empty())
+        .map(Some)
+        .ok_or(notice)
+}
+
+/// The kind of the notice `msg` carries when it is one that runs (`NOTICES_THAT_RUN`): taken to a
+/// worker only on a conscious whose ED identity confirms (`kept_notice`), and its answer never
+/// sent (`process_one`).
+fn running_notice_kind(msg: &Message) -> Option<String> {
+    notice_kind(msg)
+        .ok()
+        .flatten()
+        .filter(|kind| NOTICES_THAT_RUN.contains(kind))
+        .map(str::to_string)
+}
+
+/// Whether `msg` is a notice the agent keeps and does not run, a `user` message an IO node marks
+/// as one its agent is not to answer (docs/digital-executive-v1-stage-4.md §3.4, §4):
+/// `meta.context.io.notice` is an object whose `kind` is a non-empty string (`copy`, `machine`,
+/// `bounce` or `loop_bound`, a mail the ED was only copied on, a machine's, a bounce, or one past
+/// the loop bound; any other kind counts too), with an optional `detail`.
+///
+/// - **Kept** (true): every notice on a node whose ED identity does not confirm now
+///   (`ed_confirmed`), any other node among them, and on a confirmed ED's conscious a `loop_bound`
+///   (the bound is there to stop a loop) or a kind the runtime does not know. The router copied
+///   it to cognition as it delivered it, as it does every turn with a thread, so it is in its
+///   thread's history when someone asks the agent there later; the dispatch loop takes it to no
+///   lane, so no handler runs, no model is called, and nothing answers it, not even
+///   `ai_runtime_busy`. An INFO line names its kind and its thread.
+/// - **Run** (false): a copy, a machine's mail or a bounce on a conscious whose ED identity
+///   confirms (`NOTICES_THAT_RUN`, docs/digital-executive-v1-memory.md §7): an LLM turn, so the ED
+///   notes what matters, whose answer is never sent. An INFO line says so.
+///
+/// A `notice` that is `null` or absent makes no notice, and the message runs as before; nor does a
+/// `notice` of another shape, which a WARN names.
+fn kept_notice(msg: &Message, ed_confirmed: bool) -> bool {
+    let kind = match notice_kind(msg) {
+        Ok(Some(kind)) => kind,
+        Ok(None) => return false,
+        Err(notice) => {
+            tracing::warn!(
+                trace_id = %msg.routing.trace_id,
+                src_l2_name = ?msg.routing.src_l2_name,
+                thread_id = ?msg.meta.thread_id,
+                notice = %notice,
+                "a message carries a meta.context.io.notice that is no notice (an object with a \
+                 non-empty kind): it runs as any other"
+            );
+            return false;
+        }
+    };
+    if ed_confirmed && NOTICES_THAT_RUN.contains(&kind) {
+        tracing::info!(
             trace_id = %msg.routing.trace_id,
-            src_l2_name = ?msg.routing.src_l2_name,
+            kind = %kind,
             thread_id = ?msg.meta.thread_id,
-            notice = %notice,
-            "a message carries a meta.context.io.notice that is no notice (an object with a \
-             non-empty kind): it runs as any other"
+            src_l2_name = ?msg.routing.src_l2_name,
+            "a notice to a confirmed ED's conscious: it runs the model, so the ED notes what \
+             matters, and nothing it answers is sent"
         );
         return false;
-    };
+    }
     tracing::info!(
         trace_id = %msg.routing.trace_id,
         kind = %kind,
         thread_id = ?msg.meta.thread_id,
         src_l2_name = ?msg.routing.src_l2_name,
+        ed_confirmed,
         "a notice, kept in its thread's history: neither run nor answered"
     );
     true
@@ -3565,7 +3651,8 @@ mod tests {
         assert_eq!(runtime.node.started(), ["turn-1", "malformed"]);
     }
 
-    // docs/digital-executive-v1-stage-4.md §4: a notice is kept, never run nor answered.
+    // docs/digital-executive-v1-stage-4.md §4: a notice is kept, never run nor answered, but on a
+    // conscious whose ED identity confirms (docs/digital-executive-v1-memory.md §7).
 
     /// A turn whose IO marks it with `notice` (`meta.context.io.notice`).
     fn notice_turn(id: &str, notice: Value) -> Message {
@@ -3574,7 +3661,8 @@ mod tests {
         msg
     }
 
-    /// A notice of any kind reaches the agent and is kept: no handler runs, no model is called and
+    /// On a node that speaks as no confirmed ED (any node but a confirmed ED's conscious), a
+    /// notice of any kind reaches the agent and is kept: no handler runs, no model is called and
     /// nothing answers it; it takes no worker and no place in the queue, and with the queue full it
     /// gets no `ai_runtime_busy` either.
     #[tokio::test(start_paused = true)]
@@ -3713,40 +3801,233 @@ mod tests {
         assert_eq!(runtime.node.started().len(), 2);
     }
 
+    /// A runtime whose agent speaks as `ED`, its conscious, as identity confirms it now.
+    fn confirmed_ed(config: RuntimeConfig) -> Harness {
+        let runtime = Harness::start_with_identity(
+            RuntimeConfig {
+                self_ilk_id: Some(CONSCIOUS.to_string()),
+                speaks_as: Some(ED.to_string()),
+                ..config
+            },
+            Some(ed_identity()),
+        );
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        runtime
+    }
+
+    /// docs/digital-executive-v1-memory.md §7: on a conscious whose ED identity confirms, a copy, a
+    /// machine's mail and a bounce (a delivery report's, or a recipient refused at the send) each
+    /// run the model as a turn, and nothing is sent: no answer, no trace entry. A turn after them is
+    /// answered as ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_copy_a_machines_mail_and_a_bounce_run_a_confirmed_eds_conscious_and_send_nothing() {
+        let mut runtime = confirmed_ed(RuntimeConfig::default());
+        for (id, notice) in [
+            ("copy", json!({"kind": "copy", "detail": {"place": "cc"}})),
+            (
+                "machine",
+                json!({"kind": "machine", "detail": {"marks": ["list-id"]}}),
+            ),
+            (
+                "bounce",
+                json!({"kind": "bounce", "detail": {
+                    "failed_recipients": ["juan@client.example"],
+                    "action": "failed",
+                    "status": "5.1.1"
+                }}),
+            ),
+            (
+                "refused",
+                json!({"kind": " bounce ", "detail": {
+                    "recipient": "juan@client.example",
+                    "reply": "550 5.1.1 no such user",
+                    "at": "send"
+                }}),
+            ),
+        ] {
+            runtime.send(notice_turn(id, notice)).await;
+        }
+        let mut started = runtime.started(4).await;
+        started.sort_unstable();
+        assert_eq!(started, ["bounce", "copy", "machine", "refused"]);
+        runtime.let_turns_go(4);
+        runtime.no_answer().await;
+        assert_eq!(
+            runtime.metrics.processed_messages.load(Ordering::Relaxed),
+            4
+        );
+        assert_eq!(runtime.metrics.responses_sent.load(Ordering::Relaxed), 0);
+        assert!(runtime.notes.lock().unwrap().is_empty(), "no trace entry");
+
+        runtime.send(turn("turn-1")).await;
+        runtime.let_turns_go(1);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+    }
+
+    /// §7: the loop bound never runs the model, nor does a kind the runtime does not know, even on a
+    /// confirmed ED's conscious.
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_bound_or_an_unknown_kind_is_kept_on_a_confirmed_ed() {
+        let mut runtime = confirmed_ed(RuntimeConfig::default());
+        for (id, notice) in [
+            (
+                "loop-bound",
+                json!({"kind": "loop_bound", "detail": {"address": "bot@x.example", "answers": 5, "minutes": 10}}),
+            ),
+            ("a-kind-of-later", json!({"kind": "auto_reply"})),
+            ("another-case", json!({"kind": "Copy"})),
+        ] {
+            runtime.send(notice_turn(id, notice)).await;
+        }
+        runtime.no_answer().await;
+        assert!(runtime.node.started().is_empty());
+        assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 0);
+    }
+
+    /// §7: a conscious whose ED identity does not confirm keeps every notice, as any other node;
+    /// once identity confirms it, the next copy runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_conscious_whose_ed_is_not_confirmed_keeps_every_notice() {
+        let mut runtime = Harness::start_with_identity(
+            RuntimeConfig {
+                self_ilk_id: Some(CONSCIOUS.to_string()),
+                speaks_as: Some(ED.to_string()),
+                ..RuntimeConfig::default()
+            },
+            Some(ed_identity()),
+        );
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Err("identity names no person this node's ILK works for".to_string()),
+            Instant::now(),
+        );
+        for kind in ["copy", "machine", "bounce"] {
+            runtime.send(notice_turn(kind, json!({"kind": kind}))).await;
+        }
+        runtime.no_answer().await;
+        assert!(runtime.node.started().is_empty());
+
+        runtime.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        runtime
+            .send(notice_turn("copy-confirmed", json!({"kind": "copy"})))
+            .await;
+        assert_eq!(runtime.started(1).await, ["copy-confirmed"]);
+        runtime.let_turns_go(1);
+        runtime.no_answer().await;
+    }
+
+    /// §7: a notice that runs takes a worker or waits in the queue, like any turn; with the queue
+    /// full it is dropped, and nothing answers it, not even `ai_runtime_busy`.
+    #[tokio::test(start_paused = true)]
+    async fn a_notice_past_the_full_queue_is_dropped_without_a_busy_answer() {
+        let mut runtime = confirmed_ed(RuntimeConfig {
+            worker_pool_size: 1,
+            queue_capacity: 1,
+            ..RuntimeConfig::default()
+        });
+        runtime.send(turn("turn-1")).await;
+        assert_eq!(runtime.started(1).await, ["turn-1"]);
+        runtime
+            .send(notice_turn("copy-waits", json!({"kind": "copy"})))
+            .await;
+        runtime
+            .send(notice_turn("copy-dropped", json!({"kind": "copy"})))
+            .await;
+        runtime.no_answer().await;
+        assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 1);
+        assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            runtime.metrics.busy_answers_dropped.load(Ordering::Relaxed),
+            0
+        );
+
+        runtime.let_turns_go(2);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+        runtime.no_answer().await;
+        assert_eq!(runtime.node.started(), ["turn-1", "copy-waits"]);
+
+        // A turn past the full queue is still refused and answered busy.
+        runtime.send(turn("turn-2")).await;
+        assert_eq!(
+            runtime.started(3).await.last().map(String::as_str),
+            Some("turn-2")
+        );
+        runtime.send(turn("turn-3")).await;
+        runtime.send(turn("turn-4")).await;
+        let busy = runtime.answer().await;
+        assert_eq!(busy.routing.trace_id, "turn-4");
+        assert_eq!(busy.payload["code"], json!("ai_runtime_busy"));
+        runtime.let_turns_go(2);
+    }
+
     #[test]
     fn what_is_a_notice() {
-        assert!(kept_notice(&notice_turn("copy", json!({"kind": "copy"}))));
-        assert!(kept_notice(&notice_turn(
-            "trimmed",
-            json!({"kind": " bounce "})
-        )));
+        for ed_confirmed in [false, true] {
+            // Whatever the node, the loop bound and a kind the runtime does not know are kept.
+            for kind in ["loop_bound", "auto_reply", "Copy"] {
+                assert!(
+                    kept_notice(&notice_turn("kept", json!({"kind": kind})), ed_confirmed),
+                    "{kind}"
+                );
+            }
+            for notice in [
+                Value::Null,
+                json!({}),
+                json!({"kind": ""}),
+                json!({"kind": null}),
+                json!(["copy"]),
+                json!(true),
+            ] {
+                assert!(
+                    !kept_notice(&notice_turn("not", notice.clone()), ed_confirmed),
+                    "{notice}"
+                );
+            }
+            assert!(!kept_notice(&turn("plain"), ed_confirmed));
+            // Only a `user` message: control traffic and any other kind run as before.
+            for kind in ["system", "admin", "event"] {
+                let mut msg = notice_turn("other", json!({"kind": "copy"}));
+                msg.meta.msg_type = kind.to_string();
+                assert!(!kept_notice(&msg, ed_confirmed), "{kind}");
+                assert_eq!(running_notice_kind(&msg), None, "{kind}");
+            }
+            // The notice lives under `io`, nowhere else.
+            let mut elsewhere = turn("elsewhere");
+            elsewhere.meta.context = Some(json!({"notice": {"kind": "copy"}}));
+            assert!(!kept_notice(&elsewhere, ed_confirmed));
+            assert_eq!(running_notice_kind(&elsewhere), None);
+        }
+
+        // A copy, a machine's mail and a bounce are kept unless identity confirms the ED.
         let mut user_kind = notice_turn("user", json!({"kind": "machine"}));
         user_kind.meta.msg_type = "USER".to_string();
-        assert!(kept_notice(&user_kind));
-
-        for notice in [
-            Value::Null,
-            json!({}),
-            json!({"kind": ""}),
-            json!({"kind": null}),
-            json!(["copy"]),
-            json!(true),
+        for msg in [
+            notice_turn("copy", json!({"kind": "copy"})),
+            notice_turn("trimmed", json!({"kind": " bounce "})),
+            user_kind,
         ] {
-            assert!(
-                !kept_notice(&notice_turn("not", notice.clone())),
-                "{notice}"
-            );
+            assert!(kept_notice(&msg, false));
+            assert!(!kept_notice(&msg, true));
         }
-        assert!(!kept_notice(&turn("plain")));
-        // Only a `user` message: control traffic and any other kind run as before.
-        for kind in ["system", "admin", "event"] {
-            let mut msg = notice_turn("other", json!({"kind": "copy"}));
-            msg.meta.msg_type = kind.to_string();
-            assert!(!kept_notice(&msg), "{kind}");
-        }
-        // The notice lives under `io`, nowhere else.
-        let mut elsewhere = turn("elsewhere");
-        elsewhere.meta.context = Some(json!({"notice": {"kind": "copy"}}));
-        assert!(!kept_notice(&elsewhere));
+        assert_eq!(
+            running_notice_kind(&notice_turn("trimmed", json!({"kind": " bounce "}))).as_deref(),
+            Some("bounce")
+        );
+        assert_eq!(
+            running_notice_kind(&notice_turn("bound", json!({"kind": "loop_bound"}))),
+            None
+        );
+        assert_eq!(running_notice_kind(&turn("plain")), None);
     }
 }

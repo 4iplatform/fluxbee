@@ -9,6 +9,8 @@ pub mod llm;
 pub mod message;
 pub mod node_trait;
 pub mod output;
+pub mod own_files;
+pub mod own_files_tools;
 mod refusal_log;
 pub mod runtime;
 pub mod speaks_as;
@@ -69,6 +71,14 @@ pub use output::{
     allowed_user_artifact_mime, build_ai_behavior_response,
     build_ai_behavior_response_with_options, materialize_user_artifacts, AiBehaviorOutput,
     AiFinalOutput, AiUserArtifact,
+};
+pub use own_files::{
+    own_file_hash, own_file_size, OwnFile, OwnFileChange, OwnFileRefusal, OwnFileState, OwnFiles,
+    EVENTS_FILE, EVENTS_FILE_BOUND, MEMORY_FILE, MEMORY_FILE_BOUND, OWN_FILE_NEAR_BOUND_PERCENT,
+};
+pub use own_files_tools::{
+    warn_own_file_too_large, OwnFileEditTool, OwnFileReadTool, OwnFilesToolsProvider,
+    OWN_FILE_EDIT_TOOL, OWN_FILE_READ_TOOL,
 };
 pub use runtime::{
     runs_without_model, NodeRuntime, RetryPolicy, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
