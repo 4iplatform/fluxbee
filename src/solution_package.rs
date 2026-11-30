@@ -979,6 +979,7 @@ fn check_package(package: &Package) -> Result<(), String> {
             )?;
         }
     }
+    let mut given = BTreeSet::new();
     for vault in &package.vault {
         match package.nodes.iter().find(|node| node.role == vault.to) {
             None => {
@@ -1006,6 +1007,60 @@ fn check_package(package: &Package) -> Result<(), String> {
             return Err("a vault entry's key names its blank with no optional".to_string());
         }
         check(&vault.key, "a vault entry's key")?;
+        check_vault_entry(package, vault, &mut given)?;
+    }
+    Ok(())
+}
+
+/// What a vault entry gives (FINDINGS A-400..A-402): one node the key of one blank, since
+/// SY.vault keeps one list of the nodes that read a key and a deployment's `vault_assign`
+/// replaces it. The key is exactly `{"$blank": ...}` naming a `vault_key` blank, or a
+/// `whatsapp_channel`'s `credential_key`: never a literal or a `$ref`, since a package deploys
+/// more than once and each order names its own key. The entry is of its blank's `resource_type`,
+/// the one SY.deploy checks the key by (`CREDENTIAL_MISSING`), and never an AI provider's: an
+/// agent reads its tenant's general key, which the assignment would make one node's. And a blank
+/// goes to one entry.
+fn check_vault_entry<'a>(
+    package: &'a Package,
+    vault: &'a VaultSpec,
+    given: &mut BTreeSet<&'a str>,
+) -> Result<(), String> {
+    let form = || {
+        "a vault entry's key is a blank's: {\"$blank\": \"<a vault_key blank>\"} or \
+         {\"$blank\": \"<a whatsapp_channel blank>.credential_key\"}"
+            .to_string()
+    };
+    let Ok(Some(Placeholder::Blank { path, .. })) = placeholder(&vault.key, TemplateKind::Plain)
+    else {
+        return Err(form());
+    };
+    let blank = package.blank(path).ok_or_else(form)?;
+    let field = &path[blank.name.len()..];
+    let fits = match blank.blank_type {
+        BlankType::VaultKey => field.is_empty(),
+        BlankType::WhatsappChannel => field == ".credential_key",
+        _ => false,
+    };
+    if !fits {
+        return Err(form());
+    }
+    if blank.resource_type.as_deref() != Some(vault.resource_type.as_str()) {
+        return Err(format!(
+            "a vault entry is of its blank's resource_type: the blank '{}' is not of {}",
+            blank.name, vault.resource_type
+        ));
+    }
+    if AI_PROVIDERS.contains(&vault.resource_type.as_str()) {
+        return Err(format!(
+            "a vault entry never gives a node an AI provider's key ({}): every agent reads its \
+             tenant's general key, which the assignment would make one node's",
+            vault.resource_type
+        ));
+    }
+    if !given.insert(path) {
+        return Err(format!(
+            "a key goes to one node: two vault entries give the blank '{path}'"
+        ));
     }
     Ok(())
 }
@@ -2240,6 +2295,87 @@ pub mod tests {
 
     fn refused(value: &Value, reading: Reading) -> String {
         parse_package_value(value, reading).expect_err("refused")
+    }
+
+    #[test]
+    fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
+        // FINDINGS A-400..A-402. A vault_key blank's, and a whatsapp_channel's credential_key.
+        assert!(parse_package_value(&billing(), Reading::Publish).is_ok());
+        for raw in [PLAIN_ED, WHATSAPP, EMAIL_IMAP] {
+            shipped(raw);
+        }
+        let change = |edit: &dyn Fn(&mut Value)| {
+            let mut value = billing();
+            edit(&mut value);
+            value
+        };
+        let cases: Vec<(Value, &str)> = vec![
+            // A literal key, or a $ref: a package deploys more than once (A-401).
+            (
+                change(&|v| v["vault"][0]["key"] = json!("acme-crm")),
+                "is a blank's",
+            ),
+            (
+                change(&|v| v["vault"][0]["key"] = json!({"$ref": "nodes.crm.node_name"})),
+                "is a blank's",
+            ),
+            // A blank of another type, or a field of a vault_key blank.
+            (
+                change(&|v| {
+                    v["blanks"]
+                        .as_array_mut()
+                        .expect("blanks")
+                        .push(json!({"name": "label", "type": "value", "description": "A label."}));
+                    v["vault"][0]["key"] = json!({"$blank": "label"});
+                }),
+                "is a blank's",
+            ),
+            (
+                change(&|v| v["vault"][0]["key"] = json!({"$blank": "crm_key.x"})),
+                "is a blank's",
+            ),
+            // Of another resource_type than its blank's: the key is checked by the blank's.
+            (
+                change(&|v| v["vault"][0]["resource_type"] = json!("other_key")),
+                "its blank's resource_type",
+            ),
+            // An AI provider's key: every agent of the tenant reads the general one (A-402).
+            (
+                change(&|v| {
+                    v["blanks"][0]["resource_type"] = json!("anthropic");
+                    v["vault"][0]["resource_type"] = json!("anthropic");
+                }),
+                "AI provider's key",
+            ),
+            (
+                change(&|v| {
+                    v["blanks"][0]["resource_type"] = json!("openai");
+                    v["vault"][0]["resource_type"] = json!("openai");
+                }),
+                "AI provider's key",
+            ),
+            // One blank to two nodes: SY.vault keeps the last assignment (A-400).
+            (
+                change(&|v| {
+                    let mut second = v["vault"][0].clone();
+                    second["to"] = json!("billing");
+                    v["vault"].as_array_mut().expect("vault").push(second);
+                }),
+                "goes to one node",
+            ),
+        ];
+        for (value, expected) in cases {
+            let err = refused(&value, Reading::Publish);
+            assert!(err.contains(expected), "{expected:?} not in {err:?}");
+        }
+        // A whatsapp_channel blank's key is its credential_key, nothing else of it.
+        let mut value = json_of(WHATSAPP);
+        value["vault"][0]["key"] = json!({"$blank": "whatsapp.phone_number_id"});
+        assert!(refused(&value, Reading::Publish).contains("is a blank's"));
+        // A copy SY.deploy kept is read by the same rule.
+        let mut value = plain_ed_kept_before_stage_3();
+        value["vault"][0]["key"] = json!("acme-wapp");
+        assert!(refused(&value, Reading::KeptCopy).contains("is a blank's"));
     }
 
     #[test]

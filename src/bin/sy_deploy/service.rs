@@ -18,7 +18,8 @@
 //! A credential key the blanks give a node is that node's alone (FINDINGS A-395): SY.vault's
 //! assignment names the node and replaces the one before it, so a key another deployment of the
 //! tenant holds, or two blanks of one order name, is refused before anything
-//! (`CREDENTIAL_IN_USE`).
+//! (`CREDENTIAL_IN_USE`). Every key a deployment gives a node is a blank's, of the blank's
+//! `resource_type` and never an AI provider's, the package's check (FINDINGS A-400..A-402).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -281,9 +282,10 @@ impl Part {
         }
     }
 
-    /// The credential keys its deployment gives its nodes that its blanks name (FINDINGS A-395):
-    /// each vault entry whose key is a `$blank`, with that blank's path (`credential_key`,
-    /// `whatsapp.credential_key`) and the key, as its record keeps it; a blank once.
+    /// The credential keys its deployment gives its nodes (FINDINGS A-395): each vault entry's,
+    /// a `$blank` by the package's check (FINDINGS A-401), with that blank's path
+    /// (`credential_key`, `whatsapp.credential_key`) and the key, as its record keeps it; a blank
+    /// once.
     fn credential_blanks(&self) -> Vec<(String, String)> {
         let mut named: Vec<(String, String)> = Vec::new();
         for entry in &self.parsed.package.vault {
@@ -1784,8 +1786,9 @@ impl Deployer {
     /// one that did not connect sent again, take their key back), and no two blanks of the order
     /// name one. The refusal (`CREDENTIAL_IN_USE`) names the blank, by its place in the order
     /// (`blank`), and the deployment that holds the key (`held_by`) or the other blank
-    /// (`same_key_as`); never the key. The replay of an order is no new one, and the tenant's
-    /// general AI key is no blank's.
+    /// (`same_key_as`); never the key. The replay of an order is no new one. Every vault entry
+    /// names a blank, and none an AI provider's key, so the tenant's general AI key is no blank's
+    /// (the package's check, FINDINGS A-400..A-402).
     fn check_credentials(&self, tenant_id: &str, parts: &[Part]) -> Result<(), Value> {
         let inner = lock(&self.inner);
         let mut named: BTreeMap<String, String> = BTreeMap::new();
