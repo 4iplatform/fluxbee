@@ -99,11 +99,60 @@ Graph API "in later phases", which it has; `nodes/io/README.md` is stale
    sit in SY.vault as they are. Google would be the first.
 6. **The shared library knows the nodes:** seven nodes' config contracts live in `io-common`.
 
-## 5. Point 1's questions, one at a time
+## 5. What an IO is (decided, 2026-11-30)
 
-1. **What an IO is:** the family's edge. Open, put to the operator on 2026-11-30.
-2. Its status.
-3. Its answer, and a message nothing took.
-4. Where what comes in goes.
-5. The person it carries, and its own address.
-6. Its config and its credentials.
+- **An IO is a channel node:** it carries messages between Fluxbee and someone outside, a person or
+  a system. *"Sí, son mensajes el intercambio."* Today: io.slack, io.wapp, io.imap, io.api and
+  io.linkedhelper, and the ones to come (Google's, Microsoft's).
+- **io.cloud, io.blob and io.web become SY nodes,** as talked before: they are integrated and
+  installed with the system. The renames go to point 3.
+- **io.sim** stays a test tool.
+
+## 6. Seen the other way around (the operator, 2026-11-30)
+
+The table of §3 looked from the IO toward the system. The operator turned it around: an IO is made
+to comply with the system. So:
+
+- **The standard** is written from the system's side: what Fluxbee asks of every IO, its inward
+  face.
+- **The package** is that inward face, solved once. *"Quería empaquetar pero no sé bien cómo, y
+  después que vaya cambiando el afuera":* each IO then writes only its outward face, its channel.
+
+## 7. Point 1 again: what Fluxbee asks of an IO, and who solves it today (read in the code, 2026-11-30)
+
+The five channel nodes. **Common:** solved by the SDK or `io-common`. **Own:** each node writes it.
+**Missing:** the node does not do it.
+
+| What Fluxbee asks | io.slack | io.wapp | io.imap | io.api | io.linkedhelper |
+| --- | --- | --- | --- | --- | --- |
+| 1. Started by the orchestrator, connected to the router | common | common | common | common | common |
+| 2. Its log | common | common | common | common | common |
+| 3. Its config (`CONFIG_GET`/`SET`, its states, kept on disk) | common store, own handler | common store, own handler | common store, own handler, its contract in the node | common store, own handler | common store, own handler |
+| 4. Its status (`NODE_STATUS_GET`) | **missing** | always `HEALTHY` | from its config's state | always `HEALTHY` | always `HEALTHY` |
+| 5. Its credentials from SY.vault, and their change | own | own | own | none needed | own |
+| 6. The writer: a known ILK, or a temporary one | common | common | common | common | own |
+| 7. What comes in, made a message (text, blobs, duplicates, thread, destination) | common | common | common | common | own |
+| 8. A message to it, sent out (the answer, its retries, a failure told) | own | own | own (bounces told) | **missing** (A-114) | own (a queue on disk) |
+| 9. A message nothing took, told to the writer | own | **missing** | **missing** | **missing** | **missing** |
+| 10. The person it carries, and its own address (an IO working for an ED) | — | the person common; the address **missing** | both common | — | — |
+| 11. An endpoint, when the channel calls in | none (it dials out) | Meta's webhook, published by the operator on SY.edge | none (it dials out) | itself, through SY.admin on SY.edge | its own HTTP listener, not SY.edge |
+| 12. The main loop that dispatches all of the above | own | own | own | own | own |
+
+**What it shows:**
+
+- Half of the inward face is solved once already (rows 1, 2, 6 and 7, and row 3's store).
+- The rest is written again in each node (rows 3's handler, 5, 8 and 12), or missing in some (rows
+  4, 8, 9 and 10). That is the package's work.
+- **The outward face** is what is left: how the channel's events arrive (Socket Mode, a webhook,
+  IMAP, HTTP, a poll) and how a message goes out (`chat.postMessage`, the Graph API, SMTP, a queue).
+- **io.linkedhelper already has the shape of a node plus an adapter:** the node keeps Fluxbee's side,
+  and LinkedHelper's adapter, a program outside Fluxbee, polls it over HTTP.
+
+Drift seen on the way: `io-common`'s spec (§2.2) describes an outbox with retries and backoff that
+`io-common` does not have; each node sends on its own (row 8).
+
+## 8. Point 1's questions, one at a time
+
+1. **What an IO is:** decided (§5).
+2. **The list of §7 as the standard,** every row required of every channel IO (row 10 only for an IO
+   that works for an ED): put to the operator on 2026-11-30.
