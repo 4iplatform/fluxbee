@@ -1,0 +1,110 @@
+# nodes/io: the IO nodes
+
+An IO node carries messages between Fluxbee and someone outside, a person or a system, over one
+channel. **Every channel IO node is built on the IO skeleton:** the node writes its channel, and the
+skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io-skeleton-v1.md).
+
+## What is here
+
+| Directory | Crate | What it is |
+| --- | --- | --- |
+| `skeleton` | `io-skeleton` | the main every channel IO node runs |
+| `common` | `io-common` | the system IO nodes' library; no channel IO depends on it |
+| `io-blob`, `io-cloud`, `io-web` | | system IO nodes, which become SY nodes |
+| `io-<name>` | `io-<name>` | a channel IO node |
+| `<name>` | `io-<name>` | a family or provider crate, once two nodes share a kind of channel or a provider |
+
+The channel IO nodes written before the skeleton are set aside in `TOMIGRATE/` and are no reference.
+
+## Writing a channel IO node
+
+**1. Its crate,** `nodes/io/io-<name>`, named in the workspace's members. It depends on
+`io-skeleton` and its family or provider crates, never on `io-common` or `fluxbee-sdk`:
+
+```toml
+[package]
+name = "io-chat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+io-skeleton = { path = "../skeleton" }
+# the channel's own client, parser...
+```
+
+**2. Its channel,** one trait in `src/main.rs`, and the skeleton's main:
+
+```rust
+use io_skeleton::{anyhow, async_trait, Arrival, Channel, Config, Connection, Contract, Conversation,
+                  Kind, Listen, Outbound, Sent, Writer};
+
+struct Chat { client: ChatClient, room: String }
+
+#[async_trait]
+impl Channel for Chat {
+    fn contract() -> Contract {
+        Contract::new("chat", "chat")                   // the channel's name; its config's key
+            .field("room", Kind::Text)                  // chat.room, required
+            .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
+            .dials_out()                                // or .called_in() for calls through SY.edge
+    }
+    async fn start(config: &Config) -> anyhow::Result<Self> {
+        let token = config.secret("auth")?.text("token")?;
+        Ok(Chat { client: ChatClient::new(token), room: config.text("room")?.to_owned() })
+    }
+    fn address(&self) -> String { self.room.clone() }
+    async fn listen(&self, io: Listen) -> anyhow::Result<()> {
+        io.connection(Connection::Connecting);
+        let mut feed = self.client.subscribe(&self.room).await?;
+        io.connection(Connection::Connected);
+        while let Some(event) = feed.next().await? {
+            let arrival = Arrival::new(Writer::person(&event.user), Conversation::channel(&self.room),
+                                       &event.id, &event.text)
+                .reply("chat_post", &self.room);
+            let _ = io.arrived(arrival).await;
+        }
+        Ok(())
+    }
+    async fn send(&self, out: Outbound) -> Sent {
+        match self.client.post(&out.reply.address, &out.text).await {
+            Ok(id) => Sent::Done(Some(id)),
+            Err(e) if e.is_rate_limit() => Sent::Retry(e.retry_after()),
+            Err(e) => Sent::Failed(e.to_string()),
+        }
+    }
+}
+
+fn main() { io_skeleton::run::<Chat>() }
+```
+
+**3. Its rules:**
+
+- `Writer`'s address names who wrote, never where: one person in two conversations has one address.
+- The channel's config lives under its own key (`chat.*`). `io.*` and `identity.*` are the
+  skeleton's: `io.dst_node`, `io.person_ilk`, `io.consolidate_seconds`, `identity.timeout_ms`.
+- `listen` returns only to be started again: the skeleton starts it again with a backoff.
+- `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
+  is the skeleton's text for the writer, shown as the channel allows.
+- An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery
+  brings it again.
+
+**4. What the skeleton does for it** (the spec's §4): its config (`CONFIG_GET`, `CONFIG_SET`), its
+status, its credentials from SY.vault, the writer's ILK, the consolidation of a writer's pieces,
+blobs, the messages out, the notices of what nothing took, and the person of an IO that works for
+a Digital Executive.
+
+**5. Its proof:** unit tests for the channel's own parsing and building; the real proof is the node
+running on the whole system, on 8.x.
+
+**6. Shipping it:** its runtime enters `packaging/base-nodes.json` once it runs on the skeleton.
+
+## The guard
+
+`scripts/check_io_skeleton.py` runs with the posture guards on every push. It fails when a channel IO
+node does not depend on `io-skeleton`, depends on `io-common` or `fluxbee-sdk`, or does not run
+`io_skeleton::run`; when `io-skeleton` or a library other than `io-common` depends on `io-common`;
+or when the workspace's members and the directories differ.

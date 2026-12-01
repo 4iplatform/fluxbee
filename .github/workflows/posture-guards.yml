@@ -32,3 +32,6 @@ jobs:
 
       - name: The live docs link only to files that exist, never to a developer's disk
         run: python3 scripts/check_doc_links.py
+
+      - name: Every channel IO node is built on the IO skeleton (A-149)
+        run: python3 scripts/check_io_skeleton.py && python3 scripts/check_io_skeleton.py --self-test

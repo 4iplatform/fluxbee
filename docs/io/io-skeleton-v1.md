@@ -471,24 +471,24 @@ identity lookups through a trait the test answers.
 
 ## 8. Keeping every developer on it (R1)
 
-1. **Written:**
-   - `nodes/io/README.md` is the guide to writing an IO, with §3's example;
-   - [README](README.md) opens with the rule.
+1. **Written:** [nodes/io/README.md](../../nodes/io/README.md) is the guide to writing a channel IO
+   node, and [README](README.md) opens with the rule.
 2. **The compiler:** a node names only `io-skeleton` and its family or provider crates (§2).
 3. **A guard in CI,** `scripts/check_io_skeleton.py`, run with the posture guards on every push. It
-   reads `nodes/io`'s manifests:
-   - **Every `nodes/io/io-*`** other than io-blob, io-cloud and io-web (the system nodes) must:
-     - depend on `io-skeleton`;
-     - not depend on `io-common` or `fluxbee-sdk`;
-     - call `io_skeleton::run` in its `main`.
-   - **`io-skeleton` and every library** but `common` must not depend on `io-common`.
-   - **The workspace's members** must match the directories.
-   - **Mutation-tested:** it runs against copies broken on purpose, one rule each, and must fail on
-     every one.
+   reads `nodes/io`'s manifests, where a directory named `io-*` is a node:
+   - **every node** other than io-blob, io-cloud and io-web (the system nodes) depends on
+     `io-skeleton`, on neither `io-common` nor `fluxbee-sdk` (in any dependency table, renamed or
+     not), and calls `io_skeleton::run::<..>()` in its `main`;
+   - **`io-skeleton` and every library** but `io-common` depend on no `io-common`;
+   - **the workspace's members** are the directories that hold a crate.
+
+   Its `--self-test` breaks a small tree one rule at a time, eight ways, and fails unless each is
+   caught.
 
 ## 9. Stages
 
-1. **Stage 1, `coa/a149-io-skeleton`:**
+1. **Stage 1, `coa/a149-io-skeleton`** (built 2026-12-01, in seven parts, each agreed before it was
+   written):
    - the crate and its tests;
    - the SDK's additions;
    - the guard;
