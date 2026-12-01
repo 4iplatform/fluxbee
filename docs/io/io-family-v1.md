@@ -207,7 +207,7 @@ Drift seen on the way: `io-common`'s spec (§2.2) describes an outbox with retri
 
 ### 9.3 An example: a Telegram IO in Python, from someone outside Fluxbee
 
-```
+```text
 io.acme.telegram/0.1.0/
   package.json    {"name": "io.acme.telegram", "type": "config_only", "runtime_base": "io.bridge", ...}
   channel.json    {"program": "telegram.py", "fields": {"bot_name": "string"},
@@ -217,7 +217,7 @@ io.acme.telegram/0.1.0/
 
 What the program and the bridge say to each other:
 
-```
+```text
 bridge  → program  {"start": {"config": {"bot_name": "Acme"}, "secrets": {"token": "..."}}}
 program → bridge   {"status": "connected"}
 program → bridge   {"in": {"from": "@juan", "conversation": "8812", "id": "m-88", "text": "hola"}}
