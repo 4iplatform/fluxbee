@@ -1,9 +1,8 @@
 # The IO node (v1): its spec, and the skeleton it is built on
 
-**Status: spec, 2026-12-01, for the operator's review.** Built from zero, on the Rust SDK and the
+**Status: spec, 2026-12-01, agreed by the operator.** Built from zero, on the Rust SDK and the
 system's contracts only. Nothing of the old channel IO nodes is used or cited: they are set aside in
-`TOMIGRATE/` and are no reference. Points marked **(to confirm)** are proposals that wait for the
-operator.
+`TOMIGRATE/` and are no reference.
 
 ## 1. What was decided
 
@@ -214,7 +213,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
     waits on.
   - `extensions.sends`: the last send that failed, and when.
-- **Health (to confirm):**
+- **Health** (the operator, 2026-12-01):
   - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, and, for a channel that dials
     out, `connected`.
   - Otherwise `DEGRADED`, with `last_error` saying why.
@@ -241,9 +240,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - On a miss, an `ILK_PROVISION` to SY.identity@motherbee, with the stable ICH id
     (`stable_ich_id`) and the writer's kind. The skeleton writes that request on the SDK's
     messages; it runs off the control lane.
-  - **(To confirm)** When identity does not answer, the arrival is not taken: `NotTaken`
-    (`identity_unavailable`), so a channel that redelivers brings it again. The other choice is to
-    send it with no writer.
+  - A known writer needs no answer from SY.identity: the shared memory is the hive's own. Only a new
+    writer's first message waits for one. When identity does not answer it, the arrival is not taken
+    (`identity_unavailable`), and a channel that redelivers brings it again. Without identity the
+    system does not work, so a message never goes with no writer (the operator, 2026-12-01).
 - **The message:**
   - `text/v1` through the SDK; the SDK's send moves a long text to a blob.
   - Files go to blobs through the SDK.
@@ -258,9 +258,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - before handing over, it checks that the link to the router is up;
   - `Taken` means the SDK took the message on a live link;
   - `NotTaken` leaves the duplicate unmarked, so the channel's next delivery passes.
-- **The frontdesk (to confirm):** when `io.frontdesk.enabled` is on and the writer's ILK is not
-  complete in identity, a handoff goes to SY.frontdesk.gov@motherbee, as the frontdesk's contract
-  says ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)).
+- **The frontdesk:** when `io.frontdesk.enabled` is on and the writer's ILK is not complete in
+  identity, a handoff goes to SY.frontdesk.gov@motherbee. When it runs and what it sends are defined
+  against the frontdesk's contract ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)) while stage 1
+  is built (the operator, 2026-12-01).
 - **The trace:** the entry notes what arrived.
 
 ### Row 8: a message to it, sent out
@@ -345,6 +346,8 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   Every core deploy restarts the router.
 - **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
   send.
+- **A new writer's first message, while identity does not answer,** is not taken. A channel that
+  cannot deliver it again (a webhook) loses it.
 - **Duplicates are kept in memory.** After a restart, a channel's redelivery of a message already
   taken passes again.
 
@@ -441,14 +444,9 @@ identity lookups through a trait the test answers.
 2. **Then the first channel IO,** the operator's choice, with its own design first, written from zero
    on the skeleton and gated on 8.x.
 
-## 10. Open points
+## 10. Later
 
-1. **(To confirm)** The health rule (row 4).
-2. **(To confirm)** An arrival is not taken when identity does not answer (rows 6 and 7).
-3. **(To confirm)** The frontdesk's handoff (row 7): when it runs and what it sends, against the
-   frontdesk's contract.
-4. **Later:**
-   - the ED's details: its notices, and its timing (io-family-v1 §8);
-   - writing first (A-114);
-   - an endpoint of the node's own;
-   - `NODE_HELP`.
+- The ED's details: its notices, and its timing (io-family-v1 §8).
+- Writing first (FINDINGS A-114).
+- An endpoint of the node's own.
+- `NODE_HELP`.
