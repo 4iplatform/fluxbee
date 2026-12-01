@@ -1,9 +1,8 @@
 # IO
 
-- [io-skeleton-v1.md](io-skeleton-v1.md): an IO node, what it writes and what the IO skeleton does for
-  it.
+- [io-skeleton-v1.md](io-skeleton-v1.md): the spec of an IO node: what it writes, what the IO skeleton
+  does for it, and how the IO crates are laid out.
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
-- [io-node-scheme-v1.md](io-node-scheme-v1.md): how the IO crates are laid out.
 - [io-common.md](io-common.md): `io-common`, the library of the system IO nodes (io.cloud, io.blob,
   io.web). No channel IO depends on it.
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge.

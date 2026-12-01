@@ -12,7 +12,7 @@ Each fact is read in the code on the date given. Nothing is built from it yet.
   beyond today's SDK, where every tool the nodes use is solved inside and only the outward interface
   changes. To check first whether that is easy or possible, before a large revamp of the IO nodes.
 - **IO nodes that someone outside Fluxbee can develop** (the operator, 2026-11-28;
-  [io-node-scheme-v1](io-node-scheme-v1.md) §5): reserved names, common communication libraries and
+  io-node-scheme-v1, set aside in TOMIGRATE/ on 2026-12-01; its rules are in [io-skeleton-v1](io-skeleton-v1.md) §1 §5): reserved names, common communication libraries and
   packaging.
 - **io.web and io.cloud are system nodes** named as IO nodes: they should be SY.web and SY.cloud
   (the operator, 2026-11-25; FINDINGS A-363).
@@ -35,7 +35,7 @@ From the outside in, one topic at a time:
 2. **The package:** what the developer writes, what Fluxbee gives solved, in which language, and
    how it reaches a hive. The feasibility check the operator asked for goes here, and so does
    Google's OAuth.
-3. **The ordering:** the libraries' layers ([io-node-scheme-v1](io-node-scheme-v1.md)), the renames
+3. **The ordering:** the libraries' layers (io-node-scheme-v1, set aside in TOMIGRATE/ on 2026-12-01; its rules are in [io-skeleton-v1](io-skeleton-v1.md) §1), the renames
    to SY.web and SY.cloud, and the low findings grouped by the binary they ship with.
 4. **Each node against the standard:** io.slack first (its revamp), then io.wapp, io.linkedhelper,
    io.api and io.blob.
@@ -76,7 +76,7 @@ plane) and `io-mail` (io.imap's). The package ships eight of the nodes as runtim
 
 Drift seen on the way: io.wapp's module doc still calls it a "Phase-1 SKELETON" with its webhook and
 Graph API "in later phases", which it has; `nodes/io/README.md` is stale
-([io-node-scheme-v1](io-node-scheme-v1.md) §2).
+(io-node-scheme-v1, set aside in TOMIGRATE/ on 2026-12-01; its rules are in [io-skeleton-v1](io-skeleton-v1.md) §1 §2).
 
 ## 4. What the table shows
 

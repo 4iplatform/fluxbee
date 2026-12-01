@@ -1,516 +1,454 @@
-# The IO skeleton (v1)
+# The IO node (v1): its spec, and the skeleton it is built on
 
-**Status: design, 2026-12-01.** The build design of the operator's decision of 2026-12-01
-([io-family-v1](io-family-v1.md) §10): one skeleton every IO node is built on. It solves what every IO
-must do, and the node writes only its channel. FINDINGS A-149 (the IO family has no standard) is its
-item. Today's code was read on 2026-12-01; references are `file:line` at that date.
+**Status: spec, 2026-12-01, for the operator's review.** Built from zero, on the Rust SDK and the
+system's contracts only. Nothing of the old channel IO nodes is used or cited: they are set aside in
+`TOMIGRATE/` and are no reference. Points marked **(to confirm)** are proposals that wait for the
+operator.
 
-## 1. What was decided (the operator, 2026-12-01)
+## 1. What was decided
 
-- **io-common and the SDK stay toolboxes.** What was missing is a skeleton that solves what every IO
-  must have: *"algo como un skeleton que resuelva todo lo que tiene que sí o sí estar, ej, el CONFIG
-  set/get, el tema del ICH"*. Nothing of a node moves into io-common: *"no quiero llevar el quilombo
-  a common"*.
-- **R1. Every IO node is the skeleton plus its channel.** *"Tiene que quedar claro para cualquier dev
-  de ir por ahí, si no se vuelve una locura que alguien se ponga a usar la caja de herramientas sin
-  usar el skeleton."* §7 makes it hold.
-- **R2. Old and new never mix.** *"Primero armá la infraestructura pero evitá mezclar lo viejo y lo
-  nuevo porque vamos a terminar migrando todo a este modelo."*
-  - Today's nodes stay as they are, but for what breaks operation, until a replacement built on the
-    skeleton lands.
-  - A replacement is written from zero. It may copy channel code that works, nothing else.
-  - The toolboxes only grow by addition: nothing today's nodes use changes for the skeleton.
-  - A replacement lands in one release, which deletes the old node's code; its live instances are
-    created again with the new config.
-  - No node is half old and half new (§7's guard checks both ways).
-- **R3. IOs are our own development,** in Rust, one binary and one process each. No bridge, no
-  program in another language, no IO module uploaded to a hive by someone else.
-- **R4. The first node is io.slack,** fully tested: *"el de slack probado todo"*. It is io.slack's
-  revamp (FINDINGS A-148).
+- **An IO is a channel node:** it carries messages between Fluxbee and someone outside, a person or a
+  system ([io-family-v1](io-family-v1.md) §5). One node per binding: an account, a number, a mailbox.
+  io.cloud, io.blob and io.web are not channel IOs. They become SY nodes.
+- **What Fluxbee asks of every IO** is the list of [io-family-v1](io-family-v1.md) §7, whose rows
+  §4 below follows. The operator agreed its general idea; the ED's details and kinds of
+  communication that change the messages' timing come later (§8 there).
+- **R1. Every IO node is the skeleton plus its channel** (2026-12-01): *"tiene que quedar claro para
+  cualquier dev de ir por ahí"*. §8 makes it hold.
+- **R2. From zero** (2026-12-01): *"no quiero nada de los IO viejos en las nuevas librerías ni en el
+  skeleton nuevo, todo desde cero"*. The skeleton and every new IO library depend on `fluxbee-sdk`
+  only. They never depend on `io-common`, which is the system IO nodes' library
+  ([io-common](io-common.md)).
+- **R3. Our own development,** in Rust, one binary and one process per node. No bridge, no program in
+  another language, no module uploaded to a hive by someone else.
+- **R4. The code's layout** (the operator, 2026-11-28, carried here):
+  - a node depends on libraries only, never on another node;
+  - a library never depends on a node, and holds nothing only one node uses;
+  - a family or provider crate (mail, a provider's API) is born when a second node needs it, or once
+    the second is decided; until then its code lives in its node;
+  - libraries' directories have no `io-` prefix (`skeleton`, `mail`), nodes' have it (`io-<name>`);
+    every crate is named `io-<name>`;
+  - a node's config contract lives in the node;
+  - each node builds alone, so every crate names its own dependencies and features.
+- **R5. The skeleton is never adapted** to a flow built on an old node (2026-12-01, FINDINGS A-411).
+  Such a flow is reviewed from its own side.
+- **R6. Which nodes answer an IO** (identity, the frontdesk) never comes from its config (FINDINGS
+  A-350). Anyone with a config patch could otherwise point it elsewhere.
 
-**Withdrawn** (the proposal of [io-family-v1](io-family-v1.md) §9, 2026-11-30): `io-kit` inside
-io-common owning the main; `io.bridge` and its JSON protocol; an outside developer's IO as a
-`config_only` package; the names `io.<vendor>.<name>`.
+## 2. The layers
 
-## 2. Where it lives
+| Layer | Crate | What it holds |
+| --- | --- | --- |
+| 0 | `fluxbee-sdk` | the runtime and the router; identity's shared memory; SY.vault's client; blobs; thread ids; the managed control plane |
+| 1 | `io-skeleton` (`nodes/io/skeleton`) | the main every IO runs (§4) |
+| 2 | family and provider crates (`nodes/io/<name>`) | what two or more nodes of a kind or of a provider share (R4) |
+| 3 | a node (`nodes/io/io-<name>`) | its channel (§3) |
 
-The layers of [io-node-scheme-v1](io-node-scheme-v1.md) §3, with the skeleton added:
-
-| Layer | Crate | It holds | A node may depend on it |
-| --- | --- | --- | --- |
-| 0 | `fluxbee-sdk` | the runtime, the router, messages | no |
-| 1 | `io-common` (`nodes/io/common`) | the IO toolbox: identity, inbound, the control plane's pieces, blobs | no |
-| 2 | `io-skeleton` (`nodes/io/skeleton`) | the main every IO runs, built from layers 0 and 1 | **yes, and it must** |
-| 2a, 2b | family and provider crates (`io-mail`, later `io-google`) | what a kind of channel or a provider shares | yes |
-| 3 | a node (`nodes/io/io-<name>`) | its channel | — |
-
-- A node depends on `io-skeleton` and its family or provider crates, never on `io-common` or
-  `fluxbee-sdk` directly. Without them in its `Cargo.toml` it cannot call them.
-- `io-skeleton` re-exports only what a node needs (§3). It never re-exports io-common or the SDK
-  whole.
-- `io-mail` depends on `io-common` and the SDK today (`nodes/io/mail/Cargo.toml`). It is looked at
-  again when io.imap moves to the skeleton, not before (R2).
+- A node's `Cargo.toml` names `io-skeleton` and its family or provider crates. It never names
+  `fluxbee-sdk` or `io-common`, so it cannot call them.
+- `io-skeleton` re-exports what a node needs (its types, and `async_trait`, `anyhow`, `tracing`), and
+  never re-exports the SDK whole.
 
 ## 3. What a node writes
 
-One trait. Everything else is the skeleton's (§4).
+One trait. Everything else is the skeleton's.
 
 ```rust
 #[async_trait]
 pub trait Channel: Sized + Send + Sync + 'static {
-    /// The channel's name, its config's own key, its fields and credentials, and whether it calls in.
+    /// The channel's name, its config's key, its fields with their types, its credentials with their
+    /// vault resource type, and how events reach it (it dials out, or it is called through SY.edge).
     fn contract() -> Contract;
-    /// The channel, from a valid config whose credentials the skeleton has already read from
-    /// SY.vault. Called again with the new value after each config or credential change.
-    fn start(config: &Config) -> anyhow::Result<Self>;
-    /// The node's own address in its channel: a Slack channel, a phone number, a mailbox.
+    /// Rules across fields that types cannot say. No credentials, no I/O. Runs before a config is
+    /// taken.
+    fn check(config: &Config) -> anyhow::Result<()> { let _ = config; Ok(()) }
+    /// The channel, from a config that passed `check`, whose credentials the skeleton has read. A
+    /// new instance is started on each config or credential change.
+    async fn start(config: &Config) -> anyhow::Result<Self>;
+    /// The node's own address in its channel: a room, a number, a mailbox.
     fn address(&self) -> String;
-    /// Runs while the node is CONFIGURED. Hands each arrival to the skeleton; a channel that calls in
-    /// takes its requests here too. Returning ends it: the skeleton starts it again, with a backoff
-    /// after an error.
+    /// Runs while the node is CONFIGURED. Hands each arrival to the skeleton; a channel that is
+    /// called in takes its requests here. Returning ends it, and the skeleton starts it again.
     async fn listen(&self, io: Listen) -> anyhow::Result<()>;
-    /// One message out: an answer, or a notice. The skeleton calls it once at a time.
+    /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
 }
 ```
 
-An example: io.wapp on the skeleton, a channel that calls in. It keeps its webhook's parsing and its
-Graph API send; the rest of today's node goes.
+An example, a chat service the node subscribes to (it dials out):
 
 ```rust
-struct Wapp { graph: Graph, phone_number_id: String }
+struct Chat { client: ChatClient, room: String }
 
 #[async_trait]
-impl Channel for Wapp {
+impl Channel for Chat {
     fn contract() -> Contract {
-        Contract::new("whatsapp", "wapp")             // the channel's name; its config's key
-            .field("phone_number_id")                 // wapp.phone_number_id, required
-            .optional("graph_api_version")
-            .secret("auth", "whatsapp_credentials")   // wapp.auth: a vault_ref of that resource type
-            .calls_in(CallsIn::Fanout)                // Meta's one webhook, shared by the family
+        Contract::new("chat", "chat")                   // the channel's name; its config's key
+            .field("room", Kind::Text)                  // chat.room, required
+            .optional("poll_seconds", Kind::Number)
+            .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
+            .dials_out()                                // it reports its connection
     }
-    fn start(config: &Config) -> anyhow::Result<Self> {
-        Ok(Wapp {
-            graph: Graph::new(config.secret("auth")?, config.text_or("graph_api_version", "v21.0")),
-            phone_number_id: config.text("phone_number_id")?.to_owned(),
-        })
+    async fn start(config: &Config) -> anyhow::Result<Self> {
+        let token = config.secret("auth")?.text("token")?;
+        Ok(Chat { client: ChatClient::new(token), room: config.text("room")?.to_owned() })
     }
-    fn address(&self) -> String { self.phone_number_id.clone() }
+    fn address(&self) -> String { self.room.clone() }
     async fn listen(&self, io: Listen) -> anyhow::Result<()> {
-        while let Some(request) = io.request().await {        // Meta called, through SY.edge
-            for arrival in webhook::parse(&request, &self.phone_number_id)? {
-                io.arrived(arrival).await;                    // back once the router took it
-            }
+        io.connection(Connection::Connecting);
+        let mut feed = self.client.subscribe(&self.room).await.map_err(|e| io.failed(e))?;
+        io.connection(Connection::Connected);
+        while let Some(event) = feed.next().await? {
+            let arrival = Arrival::new(Writer::person(&event.user), Conversation::channel(&self.room),
+                                       &event.id, &event.text)
+                .reply("chat_post", &self.room);
+            io.arrived(arrival).await;
         }
         Ok(())
     }
-    async fn send(&self, out: Outbound) -> Sent { self.graph.send(&out).await }
-}
-
-fn main() { io_skeleton::run::<Wapp>() }
-```
-
-A channel that dials out (Slack's socket, IMAP) keeps its own connection inside `listen`:
-
-```rust
-async fn listen(&self, io: Listen) -> anyhow::Result<()> {
-    let mut connection = self.client.connect().await?;
-    io.connected();                                           // the status reads it
-    while let Some(event) = connection.next().await? {
-        if let Some(arrival) = to_arrival(event) { io.arrived(arrival).await; }
+    async fn send(&self, out: Outbound) -> Sent {
+        match self.client.post(&self.room, &out.text).await {
+            Ok(id) => Sent::Done(Some(id)),
+            Err(e) if e.is_rate_limit() => Sent::Retry(e.retry_after()),
+            Err(e) => Sent::Failed(e.to_string()),
+        }
     }
-    Ok(())                                                    // the skeleton starts it again
 }
+
+fn main() { io_skeleton::run::<Chat>() }
 ```
 
-**The types** (all in `io-skeleton`):
+A channel that is called in (a webhook through SY.edge) loops on `io.request()` in `listen` instead.
 
-- `Arrival`:
-  - `from`: who wrote, in the channel's terms. Its `address`, a `name` when the channel gives one,
-    and whether it is a person or an agent.
-  - `conversation`: one of the SDK's three kinds (`crates/fluxbee_sdk/src/thread.rs`): a native
-    thread (a conversation and its thread), a persistent channel (a conversation), or a direct pair.
-  - `id`: the message's id in the channel, for duplicates. `at`: its time, when the channel gives one.
-  - `text` and `files` (name, type, bytes).
-  - `reply`: how to answer it, the channel's own data. The skeleton carries it and gives it back in
-    `Outbound`.
-  - `kind`: a message or a click; the trace entry notes it.
-- `Outbound`: the text and files of a message for the channel (blobs already read), its `reply`, its
-  conversation, and whether it is an answer or a notice (§4, row 9).
-- `Sent`: `Done` (with the channel's id when there is one), `Retry` (with the wait the channel asked
-  for, if any), or `Failed` (with the reason).
-- `Listen`: `arrived(arrival)` answers `Taken` once the router took the message, or why not, so a node
-  acks or marks it only then. `request()` gives the next call from SY.edge to a channel that calls in;
-  `request.reply(body)` answers it. `connected()` and `disconnected(reason)` feed the status.
-- `Config`: the channel's fields (`text`, `text_or`, `number`...) and its credentials (`secret`).
-  The skeleton's own keys never reach the node.
+**The types:**
+
+- **`Contract`:**
+  - the channel's name, which is `meta.ich`'s scheme and the identity channel's type;
+  - its config key;
+  - typed fields: text, number, yes/no, list or object;
+  - credentials, each with its vault resource type;
+  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge.
+- **`Arrival`**, what came in:
+  - `from`: who wrote, in the channel's terms, as a person or an agent;
+  - `conversation`, one of the SDK's three kinds: a thread inside a conversation, a conversation, or
+    a pair;
+  - `id`: the message's id in the channel, for duplicates;
+  - `text`, and `files` (name, type, bytes);
+  - `reply`: how to answer it (a kind, an address and the channel's own parameters).
+- **`Outbound`**, a message for the channel:
+  - its text and its files, with the blobs already read;
+  - its conversation and thread id;
+  - its `reply`;
+  - whether it is an answer or a notice (§4, row 9).
+- **`Sent`:** `Done` (with the channel's id when there is one), `Retry` (with the wait the channel
+  asked for), or `Failed` (with the reason).
+- **`Listen`:**
+  - `arrived(arrival)` answers `Taken` once the router took the message, or why not;
+  - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
+  - `connection(state)` reports the connection of a channel that dials out.
+- **`Config`:** typed fields (`text`, `number`, `flag`...) and credentials (`secret(name)`). A
+  credential is an object with typed access to its fields. The skeleton's own keys never reach the
+  node.
 
 **Rules for a node:**
 
-- `from.address` names who, never where: one person writing in two conversations of a channel has
-  one address (A-136 is a node that broke this).
-- The node's config lives under its own key (`slack.*`, `wapp.*`). `io.*` and `identity.*` are the
-  skeleton's.
-- `listen` returns only to be started again. It never ends the process.
+- `from` names who, never where: one person writing in two conversations of a channel has one
+  address.
+- Its config lives under its own key (`chat.*`). `io.*` and `identity.*` are the skeleton's.
+- `listen` never ends the process; it returns to be started again.
 
 ## 4. What the skeleton does, row by row
 
-The rows of [io-family-v1](io-family-v1.md) §7. For each: who does it today, then the skeleton.
+The rows of [io-family-v1](io-family-v1.md) §7.
 
 ### Rows 1 and 2: started, connected, its log
 
-- **Today:** each main reads its environment and connects: io.imap `nodes/io/io-imap/src/main.rs:1159-1292`,
-  io.api `nodes/io/io-api/src/main.rs:205-355`. Both through `RouterDispatcher::connect_with_retry`
-  (`crates/fluxbee_sdk/src/rpc.rs:1207`) and `fluxbee_sdk::logging::fmt()`. io.api writes one log line
-  before its log is set up (`nodes/io/io-api/src/config.rs:19`).
-- **The skeleton:**
-  - its log first; then the node's name (`FLUXBEE_NODE_NAME`), its ILK and its tenant
-    (`crates/fluxbee_sdk/src/identity.rs:968, 978`). Without its ILK or tenant the node runs in
-    `FAILED_CONFIG` with `managed_identity_missing`, io.api's rule (`main.rs:232-243`);
-  - its config at boot through `bootstrap_io_control_plane_state`
-    (`nodes/io/common/src/io_control_plane_bootstrap.rs:90`). An error leaves it in `FAILED_CONFIG`
-    with `config_bootstrap_failed`, as io.api does (io.imap boots `UNCONFIGURED` with a warning);
-  - the router, retried until it answers;
-  - on `SIGTERM`: `listen` stopped, the send in flight finished within 5 s, `NodeSender::close`
-    (`crates/fluxbee_sdk/src/split.rs:197`; no IO calls it today).
+- Its log comes first, through the SDK.
+- Then it reads the node's name, ILK and tenant from the environment the orchestrator sets. Without
+  the ILK or the tenant, the node runs `FAILED_CONFIG` with `managed_identity_missing`.
+- It boots its config through the SDK's managed control plane. An error leaves it `FAILED_CONFIG`
+  with `config_bootstrap_failed`.
+- It connects to the router, retried until it answers, with three lanes (row 12).
+- On `SIGTERM` it stops `listen`, finishes the send in flight (5 s at most) and closes its sender.
 
 ### Row 3: its config
 
-- **Today:** io-common has the pieces and no handler: the request's checks
-  (`io_control_plane.rs:130-157`), the answers (`159-217`), the file (`io_control_plane_store.rs:23-46`).
-  io.imap (`control.rs:66-236`) and io.api (`main.rs:429-645`) each write a handler, and they differ
-  (§5).
-- **The skeleton:** one handler.
-  - `CONFIG_GET` and `CONFIG_SET` are taken only from SY.admin@motherbee, the AI nodes' rule
-    (`crates/fluxbee_ai_sdk/src/control_plane.rs:99-115`).
-  - `CONFIG_GET` answers the state, the config with its credentials redacted, and the contract
-    (`build_io_adapter_contract_payload`, `io_adapter_config.rs:59-72`) made from the node's
-    `Contract`.
-  - `CONFIG_SET`: schema, mode `replace`, a version that advances; the skeleton checks its own keys
-    and the node's fields. It writes the file, then swaps the config, then starts the channel again
-    with it.
-  - A config it refuses leaves the running one in place; the answer names the error.
-  - Its keys keep the family's names of today: `io.dst_node`, `io.person_ilk`,
-    `io.frontdesk.{enabled,target}`, `identity.{target,timeout_ms}`. Today some channel fields also
-    live under `io.*` (`io.workspace_id`, `io.phone_number_id`, `io.address`); on the skeleton they
-    move under the channel's key.
+- **Who may touch it:** a control verb counts only as the router's authority gate delivers it: a
+  `system` message, with the verb in its own case.
+  - `CONFIG_GET` and `CONFIG_SET` are taken only from SY.admin@motherbee.
+  - `NODE_STATUS_GET` only from the node's own hive's orchestrator.
+  - `PING` and `STATUS` from either.
+  - These are the AI nodes' rules. They move into `fluxbee-sdk` by addition (§6).
+- **`CONFIG_GET`** answers:
+  - the state (`UNCONFIGURED`, `CONFIGURED` or `FAILED_CONFIG`) and its last error;
+  - the config, with credentials redacted;
+  - the contract, made from the node's `Contract`.
+- **`CONFIG_SET`**, in this order. The first step that fails refuses the config; the running one
+  stays, and the answer names the error.
+  1. Shape, mode `replace`, a version that advances (`stale_config_version`).
+  2. Every key known; every field of its type; `check` (`invalid_config`). The orchestrator's
+     `_system` and `tenant_id` pass.
+  3. The credentials read (`missing_secret`).
+  4. A new instance started (`channel_start_failed`).
+  5. The file written (`config_persist_error`).
+  6. The swap: the old instance's `listen` stopped and its send in flight finished, then the new
+     instance's `listen` started.
+- **The skeleton's keys:**
+
+  | Key | What it is |
+  | --- | --- |
+  | `io.dst_node` | where arrivals go; without it the router resolves |
+  | `io.person_ilk` | an IO that works for an ED (row 10) |
+  | `io.frontdesk.enabled` | the frontdesk's handoff, on or off |
+  | `identity.timeout_ms` | how long to wait for identity |
+
+  The nodes that answer the IO come from the SDK's constants (R6).
 
 ### Row 4: its status
 
-- **Today:**
-  - The SDK's `build_node_status_response_payload` (`crates/fluxbee_sdk/src/managed_control_plane.rs:354-367`)
-    says `HEALTHY` only when `CONFIGURED`. io.imap uses it (`status.rs:180-196`). Its health never
-    looks at the channel: a mailbox whose IMAP login fails reports `HEALTHY`.
-  - `try_handle_default_node_status` (`crates/fluxbee_sdk/src/status.rs:31-76`) always says `HEALTHY`.
-    io.api, io.wapp and io.linkedhelper use it. io.slack does not answer at all.
-- **The skeleton:**
-  - `NODE_STATUS_GET`, taken from its hive's orchestrator, is answered on the control lane (row 12),
-    so it never waits behind a send.
-  - The answer is the SDK's payload with these extensions:
-    - `connection`, from `listen` (`connection_status.rs`);
-    - `person`, for an IO with a person (`person_assignment.rs:145-175`);
-    - `sends`, the last send that failed.
-  - `HEALTHY` means `CONFIGURED`, `listen` connected and its credentials read.
-  - Otherwise `DEGRADED`, with `last_error` naming why: no valid config, credentials missing, or
-    `listen` failing or not connected for 60 s.
-  - `PING` and `STATUS` answer as io.imap's do (`control.rs:79-106`).
+- **`NODE_STATUS_GET`** is answered on the control lane, so it never waits behind a send or an
+  arrival. The answer is the SDK's managed status payload with its extensions:
+  - `extensions.connection`, for a channel that dials out: `state` (`connecting`, `connected`,
+    `auth_failed`, `untrusted_certificate` or `unreachable`), `detail`, and for a certificate its
+    `fingerprint`, `subject` and `issuer`. These are the fields SY.deploy reads.
+  - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
+    waits on.
+  - `extensions.sends`: the last send that failed, and when.
+- **Health (to confirm):**
+  - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, and, for a channel that dials
+    out, `connected`.
+  - Otherwise `DEGRADED`, with `last_error` saying why.
+  - A channel called in has no connection of its own, so it is `HEALTHY` without one.
 
 ### Row 5: its credentials
 
-- **Today:** io-common checks only a `vault_ref`'s shape. Each node reads its secret its own way.
-  - io.imap's `refresh_password` (`main.rs:328-372`) reads by key and checks the resource type. A
-    vault that does not answer keeps the value; `KEY_NOT_FOUND` clears it.
-  - It reads every 60 s and on `VAULT_SECRET_CHANGED`, filtered by resource type only
-    (`main.rs:1093-1110`).
-- **The skeleton**, for each secret the contract names:
-  - reads it through `VaultClient::for_primary` (`crates/fluxbee_sdk/src/vault.rs:805`) and checks its
-    resource type. A vault that does not answer keeps the value. `KEY_NOT_FOUND` leaves the node
-    `DEGRADED` with `missing_secret`;
-  - reads it again every 60 s, and on a `VAULT_SECRET_CHANGED` for that key and type;
-  - a new value starts the channel again. The node sees a secret only through `Config::secret`.
+- **Reading:** each credential the contract names is read by its key through the SDK's vault client.
+  Its resource type must be the contract's.
+- **When it is read again:**
+  - on a `VAULT_SECRET_CHANGED` for that key and type;
+  - after a router reconnect, when a change may have been missed;
+  - every 15 minutes, a slow check. A read every minute would fill SY.vault's log (FINDINGS A-410).
+- **What a read gives:**
+  - A vault that does not answer keeps the value.
+  - `KEY_NOT_FOUND` leaves the node `DEGRADED` with `missing_secret`.
+  - A new value starts a new instance of the channel.
 
 ### Rows 6 and 7: the writer, and what comes in made a message
 
-- **Today:** `InboundProcessor` (`nodes/io/common/src/inbound.rs:118-445`) holds the inward half. In
-  order:
-  1. The person check.
-  2. Duplicates, in memory for 10 minutes (`reliability.rs`).
-  3. The tenant.
-  4. The writer's ILK, by a lookup in identity's shared memory (`identity.rs:157-249`), or
-     `ILK_PROVISION` on a miss (`provision.rs:81-151`). A failed provision still sends the message,
-     with no `src_ilk`.
-  5. The message, through `build_user_message` (`router_message.rs:17-76`).
-
-  Each node builds its context its own way (the `io_context.rs` builders for Slack and WhatsApp;
-  io.imap its own, through `process_inbound_with_context`, `inbound.rs:278`). The SDK's send moves a
-  long text to a blob (`split.rs:181`) and writes the IO's trace entry (`message_trace.rs:42-61`).
-- **The skeleton:**
-  - Builds the context from the arrival (`IoContext`, `io_context.rs:13`):
-    - `channel`: the contract's name. `entrypoint`: the node's address.
-    - `sender`: `from.address`.
-    - The conversation, with its thread id from `compute_thread_id` (`thread.rs:32`).
-    - The message's id, and `reply_target` from the arrival's `reply`.
-  - Turns the files into blobs and the message into `text/v1` (`text_v1_blob.rs`).
-  - Runs `InboundProcessor`. The destination is `io.dst_node`, or the router resolves it.
-  - The frontdesk gate (`frontdesk_gate.rs`) runs on every arrival when `io.frontdesk.enabled`. Today
-    io.slack's usual path skips it.
-  - `arrived` comes back once the router took the message, io.imap's rule (`main.rs:630-636, 713-726`).
-  - The trace entry notes the arrival's kind. Today an IO's entry carries no `act`, although
-    [message-trace-v1](../message-trace-v1.md) promises it.
+- **The writer:**
+  - Looked up in identity's shared memory by the channel, the address and the node's tenant, through
+    the SDK.
+  - On a miss, an `ILK_PROVISION` to SY.identity@motherbee, with the stable ICH id
+    (`stable_ich_id`) and the writer's kind. The skeleton writes that request on the SDK's
+    messages; it runs off the control lane.
+  - **(To confirm)** When identity does not answer, the arrival is not taken: `NotTaken`
+    (`identity_unavailable`), so a channel that redelivers brings it again. The other choice is to
+    send it with no writer.
+- **The message:**
+  - `text/v1` through the SDK; the SDK's send moves a long text to a blob.
+  - Files go to blobs through the SDK.
+  - `meta.context.io` holds the channel, the node's address, the writer, the conversation, the
+    message's id and the reply.
+  - `meta.thread_id` comes from the SDK's `compute_thread_id`, and `meta.ich` is
+    `<channel>://<address>`.
+  - The destination is `io.dst_node`, or the router resolves it.
+- **Duplicates:** the key is the channel, the conversation and the message's id, kept in memory. It
+  is marked only once the router took the message.
+- **`arrived`:**
+  - before handing over, it checks that the link to the router is up;
+  - `Taken` means the SDK took the message on a live link;
+  - `NotTaken` leaves the duplicate unmarked, so the channel's next delivery passes.
+- **The frontdesk (to confirm):** when `io.frontdesk.enabled` is on and the writer's ILK is not
+  complete in identity, a handoff goes to SY.frontdesk.gov@motherbee, as the frontdesk's contract
+  says ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)).
+- **The trace:** the entry notes what arrived.
 
 ### Row 8: a message to it, sent out
 
-- **Today:**
-  - An answer comes back to the IO with `meta.thread_id` and `meta.context.io.reply_target`
-    (`crates/fluxbee_ai_sdk/src/message.rs:17-125`).
-  - io.slack retries Slack's 429 only, five times. It logs a failure, or posts it into Slack, and
-    tells the mesh nothing.
-  - io.wapp sends text only, retries 429 five times, and logs a failure.
-  - io.imap tries three times, 5 s apart and more each time. A recipient the server refuses becomes a
-    `bounce` notice to `io.dst_node` (`main.rs:935-1009`).
-  - io.api sends nothing out (A-114).
-- **The skeleton:**
-  - A message for the channel becomes an `Outbound`; the blobs it names are read.
-  - One at a time, in the order they came, as every node does today.
-  - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for (between
-    1 and 30 s), or 5 s per attempt.
-  - `Failed` is told to the message's sender as a `NOT_TAKEN` with reason `not_sent`, on its trace
-    (`crates/fluxbee_sdk/src/protocol.rs:630-640`), and logged.
-  - A message with no `reply_target`, one written first, is answered `NOT_TAKEN`
-    `no_reply_target` until A-114 designs writing first.
+- **Becoming an `Outbound`:** a message for the IO that is not a notice or a reply becomes one.
+  - Its `reply` is the message's `meta.context.io.reply_target`, taken only when that context names
+    this node's channel and address.
+  - Without one, the sender gets `NOT_TAKEN` `no_reply_target`. Writing first to someone waits for
+    FINDINGS A-114.
+- **Sending:**
+  - The blobs it names are read.
+  - One send at a time, in the order the messages came, within 60 s each.
+  - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for
+    (1 to 30 s), or 5 s per attempt.
+  - `Failed`, or a send past its 60 s, is told to the message's sender as `NOT_TAKEN` `not_sent`, on
+    its trace.
 
 ### Row 9: a message nothing took, told to the writer
 
-- **Today:**
-  - `NOT_TAKEN` is a `system` message to the sender, with `{ok, error, reason, detail, retryable}`
-    (`protocol.rs:630-640`). The WF engine sends it with its reasons, and the SDK sends it with
-    `node_busy` when a lane is full (`rpc.rs`, `refuse`).
-  - Only io.slack shows it to the writer. It remembers each message it sent by trace id for
-    15 minutes, 2,000 at most (`nodes/io/io-slack/src/not_taken.rs:28-174`), and posts a notice only
-    that user sees (`not_taken.rs:180-289`). It only logs the router's `UNREACHABLE`.
-- **The skeleton:**
-  - It remembers each arrival it sent, the same way.
-  - A `NOT_TAKEN` on that trace:
-    - when retryable (`node_busy`), it sends the message again after 5 s, twice at most;
-    - otherwise, it calls `send` with a notice: a fixed English text for the reason, io.slack's set.
-  - The router's `UNREACHABLE` or `TTL_EXCEEDED` on that trace is told the same way, as
-    `unavailable`.
-  - The node shows a notice as its channel allows (Slack: to that user only).
+- The skeleton remembers each arrival it sent, for 15 minutes and 10,000 at most: its trace, its
+  reply and its writer.
+- What can come back on that trace:
+  - a `NOT_TAKEN` from the node the message went to (from any node when the router resolved it);
+  - the router's `UNREACHABLE` or `TTL_EXCEEDED`, counted as `unavailable`.
+- What the skeleton does:
+  - When it is retryable (`node_busy`), it sends the message again after 5 s, twice at most.
+  - Otherwise it calls `send` with a notice: the skeleton's fixed English text for that reason. The
+    node shows it as its channel allows.
+- A reply to the skeleton's own requests, such as the frontdesk's, is used by the skeleton and never
+  becomes an `Outbound`.
 
 ### Row 10: an IO that works for an ED
 
-- **Today:**
-  - `io.person_ilk` feeds `InboundProcessor` (`inbound.rs:24-41`).
-  - The person is confirmed when the IO's own ILK works for that person as a channel, in the IO's
-    tenant. The check runs again every 10 s (`person_assignment.rs:68-130, 233-247`).
-  - io.imap takes nothing until the person is confirmed, and registers the ED's address on the person
-    (`register_own_address`, `provision.rs:262-432`).
-  - io.wapp carries the person without waiting for it, and never registers its address.
-- **The skeleton:**
-  - With `io.person_ilk`: the 10 s check runs, nothing is taken until the person is confirmed
-    (io.imap's rule), and the node's address is registered on the person: at start, every 10 s until
-    it holds, and after a config change.
-  - Without a person, the address is registered on the IO's own ILK (`ensure_own_ich`,
-    `provision.rs:201-246`), as io.slack and io.api do today.
+With `io.person_ilk`:
 
-### Row 11: an endpoint, when the channel calls in
+- **The person is confirmed** when the IO's own ILK works for that person as a channel, and the
+  person is in the IO's tenant, read in identity's shared memory. The check runs again every 10 s.
+- **Until then nothing is taken.** A person set or cleared by `CONFIG_SET` applies at once.
+- **Every arrival** carries the person as `dst_ilk`.
+- **Once confirmed,** the node's address is registered on the person (`ILK_ADD_CHANNEL`). It is
+  tried again with a backoff until it holds. A refusal from identity is kept, and not tried again
+  until the config changes.
 
-- **Today:**
-  - **io.api, `Own` in the contract:** it publishes its own ICH through SY.admin's `externalize` and
-    keeps it published (`main.rs:678-1165`; `src/bin/sy_admin.rs:10725-11022`).
-    - SY.edge sends each request as a message of the row's family, and answers HTTP 200 with the
-      reply's payload (502 or 504 when nobody answers; `src/bin/sy_edge.rs:5771-6061`). A node cannot
-      choose the HTTP status.
-  - **io.wapp, `Fanout` in the contract:** the operator makes a `fanout_family` row
-    (`sy_admin.rs:10761-10869`).
-    - SY.edge answers Meta's `GET` handshake itself, answers each `POST` with an empty 200, and
-      broadcasts `{raw_body_base64, signature}` to the family (`sy_edge.rs:5811-5957`).
-  - **io.linkedhelper:** it opens its own HTTP listener on `127.0.0.1:19091`, outside SY.edge.
-- **The skeleton:**
-  - The contract says `None`, `Own` or `Fanout`.
-  - **`Fanout`:** nothing to publish; each request goes to `listen`.
-  - **`Own`:** each request goes to `listen`, and `reply` answers it.
-    - The publishing (io.api's, made general) is built with the first node that needs it. Stage 1 does
-      not need it (§9).
-  - A node never opens a listener of its own.
+The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious reads in
+`meta.context.io.notice` ([stage 4](../digital-executive-v1-stage-4.md)), wait for the ED's details
+(§10).
+
+### Row 11: an endpoint, when the channel is called in
+
+- **The family:** the contract names its message family, `io.<name>.inbound.v1`. SY.edge sends each
+  call to the node as a message of that family, on the requests lane, and `listen` takes it.
+- **A shared webhook (fan-out):** the operator creates the row through SY.admin's `externalize`,
+  naming this family. The edge answers the HTTP call itself.
+- **An endpoint of the node's own:** the node publishes it through SY.admin's `externalize` and keeps
+  it published. `request.reply(body)` answers the call with HTTP 200 and that body; a node cannot
+  choose the status. It is built with the first node that needs it.
+- A node never opens a listener of its own.
 
 ### Row 12: the main loop
 
-- **Today:**
-  - io.imap has two lanes, `system` and `outbound`. Its control loop runs on the main task, and it
-    has no shutdown.
-  - io.api has one lane and serves each edge request inside it, so its status and config wait behind
-    that request (`main.rs:380-411`).
-  - The AI SDK's runtime gives `system` and `admin` a lane of their own, so its status never waits
-    (`crates/fluxbee_ai_sdk/src/runtime.rs:740-748`).
-- **The skeleton:**
-  - **Three lanes:**
-    - `control`: the control plane, `VAULT_SECRET_CHANGED`, `NOT_TAKEN`, `UNREACHABLE`;
-    - `requests`: the family of calls in;
-    - `outbound`: the rest.
+- **Three lanes, through the SDK's route profile:**
+  - `control`: the control plane, `VAULT_SECRET_CHANGED`, `NOT_TAKEN`, the router's notices;
+  - `requests`: the family of calls in;
+  - `outbound`: the rest.
 
-    `control` never waits behind the others.
-  - **Its tasks:**
-    - the control loop;
-    - `listen`'s supervisor (backoff from 5 to 60 s; it waits while the node is not `CONFIGURED`);
-    - the send worker;
-    - the secret watcher;
-    - the person check;
-    - the memory of what it sent (row 9).
-  - **Notices and replies are never answered.** These are the router's own messages, `NOT_TAKEN`, and
-    any `*_RESPONSE`. It is the AI SDK's rule (`is_infrastructure_message`, `control_plane.rs:128-142`)
-    after FINDINGS A-112, A-218 and A-339.
+  `control` never waits behind the others.
+- **Its tasks:**
+  - the control loop;
+  - `listen`'s supervisor (backoff from 5 to 60 s, and at least 5 s between two starts; it waits while
+    the node is not `CONFIGURED`);
+  - the send worker;
+  - the credential watcher;
+  - the person check;
+  - the memory of what it sent.
+- **Notices and replies are never answered:** the router's own messages, `NOT_TAKEN`, and any
+  `*_RESPONSE`.
 
-## 5. Where today's nodes disagree, and what the skeleton takes
+## 5. Known limits of v1
 
-| Point | io.imap | io.api | ai.generic, the AI SDK | The skeleton |
-| --- | --- | --- | --- | --- |
-| Who may send `CONFIG_*` | anyone | SY.admin, or its own hive's orchestrator (`main.rs:423-427`) | SY.admin only (`control_plane.rs:99-115`) | SY.admin only |
-| A refused `CONFIG_SET` | the node goes `FAILED_CONFIG` (`control.rs:181-185`) | the running config stays | — | the running config stays |
-| Write and swap | swap, then write: a write that fails leaves it applied (`control.rs:205-224`) | write, then swap (`main.rs:561-575`) | write, then swap | write, then swap |
-| Error codes | `stale_config`, `persist_failed` | `stale_config_version`, `config_persist_error` | the same as io.api (`ai_node_runner.rs:1878, 1931`) | io.api's and ai.generic's |
-| `CONFIG_GET` redacts | yes | no | — | yes |
-| Status | config state | always `HEALTHY` | config state, plus load | config state, plus the channel |
-| `PING`, `STATUS` | yes | no | yes | yes |
-| Status behind data | no | yes | no | no |
+- **A message lost at a router reset.** The SDK queues what a node hands it, and drops the queue at a
+  reconnect. An arrival handed over in the instant the router goes down can be lost after `Taken`.
+  Every core deploy restarts the router.
+- **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
+  send.
+- **Duplicates are kept in memory.** After a restart, a channel's redelivery of a message already
+  taken passes again.
 
 ## 6. Every leg
 
-- **Packaging:** `io-skeleton` is a library. The .deb builds only the crates
-  `packaging/base-nodes.json` names (`packaging/build-deb.sh:66-69`), and `scripts/publish-io-runtime.sh`
-  does not change. Nothing new ships.
-- **Orchestrator:** no change. A node on the skeleton is spawned, configured and asked for its status
-  like any IO.
-- **SY.admin and `mesh_access`:** no new action.
-- **Router and policy:** no change. The node repeats the system policy's checks for its control plane
-  (`policy/system.rego:61, 95`), as the AI nodes do.
-- **Identity:** the same messages as today (`ILK_PROVISION`, `ILK_ADD_CHANNEL`, `ICH_SET_ENABLED`),
-  through io-common.
-- **Vault:** `VAULT_GET` as today. No new resource type.
-- **Cloud:** `CONFIG_GET`'s contract carries the node's fields and credentials, as today. A connection
-  package (the ED's stage 4) changes when its node moves.
-- **Archi:** no change. It reads the config and the status as today.
-- **Observability:** one log vocabulary (`io_control_plane_logging.rs`), the status's extensions, and
-  trace entries that say what arrived.
-- **Posture:** managed nodes still run as root (A-60, parked). Nothing new listens.
-- **Shared code:** the control plane's caller checks and the rule on notices exist only in the AI SDK.
-  They go to `fluxbee-sdk` by addition, and the skeleton uses them there. The AI SDK keeps its copy
-  until it is touched (R2).
+- **Packaging:** a channel IO enters `packaging/base-nodes.json` once it is built on the skeleton.
+  The skeleton is a library, so the .deb builds nothing new for it.
+- **Orchestrator:** no change. A node is spawned, configured and asked for its status as any node.
+- **SY.admin and `mesh_access`:** no new action; `externalize` exists.
+- **Router and policy:** no change. The node repeats the control plane's checks of the system policy,
+  as the AI nodes do.
+- **Identity:** `ILK_PROVISION` and `ILK_ADD_CHANNEL`, as SY.identity defines them.
+- **Vault:** `VAULT_GET` and `VAULT_SECRET_CHANGED`. No new resource type.
+- **SY.deploy:** reads `extensions.connection` and `extensions.person_ilk`, with the fields of row 4.
+- **Cloud and Archi:** read `CONFIG_GET`'s contract and the status. The ED's connection packages
+  (`packaging/solutions/email-imap`, `whatsapp`) are redone with each new channel IO.
+- **Observability:** the SDK's log, the status's extensions, and trace entries that say what arrived.
+- **Posture:** managed nodes still run as root (FINDINGS A-60, parked). Nothing new listens.
+- **`fluxbee-sdk`, by addition:**
+  - the control plane's admission rules, today in the AI SDK: which sender may send each verb, which
+    messages are notices or replies, and `VAULT_SECRET_CHANGED`. The AI SDK keeps its own until it
+    is touched;
+  - the managed control plane's config file written 0600, as the orchestrator writes it.
 
-## 7. Keeping every developer on it (R1)
+  Shared code goes alone (lab/logbook/METHOD.md §9). Stage 1 ships no release, so it reaches a hive
+  with the first channel IO's release.
 
-1. **Written:**
-   - [README](README.md)'s canonical rules open with it;
-   - `nodes/io/README.md` (stale today) becomes the guide to write an IO, with §3's example;
-   - [io-common](io-common.md) says it is the skeleton's toolbox.
-2. **The compiler:** a node's `Cargo.toml` names `io-skeleton`, and not `io-common` or `fluxbee-sdk`
-   (§2).
-3. **A guard in CI,** `scripts/check_io_skeleton.sh`, in `posture-guards.yml`, which runs on every
-   push. The directories `nodes/io/io-*` are nodes; any other directory there is a library. For each
-   node:
-   - **In `OLD_NODES`,** today's nodes waiting for their move: it must not depend on `io-skeleton`, so
-     none is half old and half new.
-   - **In `NOT_CHANNELS`:** io.cloud, io.blob and io.web, which become SY nodes (io-family-v1 point 3).
-   - **Any other node** must depend on `io-skeleton` and not on `io-common` or `fluxbee-sdk`, and its
-     `main` must call `io_skeleton::run`.
-   - **Every name on both lists must exist,** so a deleted node leaves its list. The lists only shrink;
-     their comment says so, and a review that sees one grow stops it.
-   - **The workspace's members** must match the directories.
-   - **Mutation-tested:** the guard runs against copies broken on purpose, one rule each, and must fail
-     on every one.
+## 7. Tests (stage 1)
 
-## 8. Tests (stage 1)
-
-A router of the test's own on a Unix socket, as `crates/fluxbee_ai_sdk/tests/runtime_lanes.rs` does,
-and a fake channel. It covers:
+**The harness:** a router of the test's own on a Unix socket, as the AI SDK's runtime tests do, and a
+fake channel. The skeleton takes its settings from an entry point for tests (`run_with`), and its
+identity lookups through a trait the test answers.
 
 - **Boot and config:**
   - no config: `UNCONFIGURED` and `DEGRADED`;
-  - a `CONFIG_SET` from anyone but SY.admin is refused;
+  - a `CONFIG_SET` from anyone but SY.admin, or in an `admin` message, is refused;
   - a valid one: `CONFIGURED`, and `listen` starts;
-  - a refused one keeps the config running;
-  - a stale version is refused.
+  - a field of the wrong type, a failed `check`, a missing credential or a failed `start` is
+    refused, and the running config stays;
+  - a stale version is refused;
+  - a config whose write fails is not applied.
 - **Arrivals:**
-  - an arrival becomes `text/v1` with its context, thread id and writer (identity answered by the test's
-    router);
+  - an arrival becomes `text/v1` with its context, thread id and writer;
+  - a provision on a miss;
   - a duplicate is dropped;
   - a file becomes a blob;
-  - the frontdesk gate runs when on.
+  - with the router down, the arrival is not taken and is not marked.
 - **Sending:**
   - an answer reaches `send` with its `reply`;
+  - another node's `reply_target` gives `NOT_TAKEN` `no_reply_target`;
   - `Retry` is tried again;
-  - `Failed` comes back as `NOT_TAKEN` `not_sent`.
+  - `Failed` and a send past 60 s become `NOT_TAKEN` `not_sent`.
 - **Not taken:**
   - `NOT_TAKEN` and `UNREACHABLE` on a sent trace become a notice;
-  - `node_busy` is sent again.
+  - `node_busy` is sent again;
+  - a reply to the skeleton's own request never reaches `send`.
 - **Status:**
-  - a `listen` that fails reports `DEGRADED` and is started again;
-  - a changed secret starts the channel again;
+  - `auth_failed` and a certificate reach `extensions.connection`;
+  - a channel called in is `HEALTHY` without a connection;
+  - a failing `listen` is `DEGRADED` and is started again;
   - status is answered while a send is slow.
-- **Shutdown:** `SIGTERM` closes the sender.
+- **Credentials and the ED:**
+  - a changed credential starts a new instance;
+  - the person: nothing is taken until confirmed, set and cleared by `CONFIG_SET`, its address
+    registered once.
+- **Shutdown:** `SIGTERM` finishes the send in flight and closes the sender.
+
+## 8. Keeping every developer on it (R1)
+
+1. **Written:**
+   - `nodes/io/README.md` is the guide to writing an IO, with §3's example;
+   - [README](README.md) opens with the rule.
+2. **The compiler:** a node names only `io-skeleton` and its family or provider crates (§2).
+3. **A guard in CI,** `scripts/check_io_skeleton.py`, run with the posture guards on every push. It
+   reads `nodes/io`'s manifests:
+   - **Every `nodes/io/io-*`** other than io-blob, io-cloud and io-web (the system nodes) must:
+     - depend on `io-skeleton`;
+     - not depend on `io-common` or `fluxbee-sdk`;
+     - call `io_skeleton::run` in its `main`.
+   - **`io-skeleton` and every library** but `common` must not depend on `io-common`.
+   - **The workspace's members** must match the directories.
+   - **Mutation-tested:** it runs against copies broken on purpose, one rule each, and must fail on
+     every one.
 
 ## 9. Stages
 
 1. **Stage 1, `coa/a149-io-skeleton`:**
    - the crate and its tests;
-   - the shared additions to `fluxbee-sdk` (§6);
-   - the guard and the written rule.
+   - the SDK's additions;
+   - the guard;
+   - the guide.
 
-   CI proves it. Nothing is deployed and no version is cut: no binary that ships changes.
-2. **Stage 2, io.slack:**
-   - **Its design first,** with the operator's decision of 2026-11-02 (A-148): one Slack channel = one
-     ICH = one node, over Slack's HTTP events through SY.edge's fan-out; or one node per workspace,
-     sharing out its channels. Known for the fan-out:
-     - SY.edge answers Meta's handshake today, not Slack's, which sends its `url_verification` as a
-       `POST` and expects the challenge back in the body;
-     - SY.edge carries Meta's signature, not Slack's signature and timestamp headers.
-   - **Then:** built from zero, its full gate on 8.x, and a release that deletes the old io.slack.
-     Today's `IO.slack` instances are created again, and the gate tools that use io.slack are updated.
-3. **After:** each old node moves when its turn comes (io-family-v1 point 4):
-   - **io.imap:** keeping its thread ids, or the live ED loses its threads;
-   - **io.wapp:** after the talk on Meta's library;
-   - **io.api:** it brings the `Own` publishing;
-   - **io.linkedhelper.**
+   CI proves it. No release: no binary that ships changes.
+2. **Then the first channel IO,** the operator's choice, with its own design first, written from zero
+   on the skeleton and gated on 8.x.
 
-   Also:
-   - **io.cloud, io.blob and io.web** become SY nodes (point 3);
-   - **io.sim** is either built again on the skeleton, as its test channel, or removed.
+## 10. Open points
 
-## 10. Gaps seen in today's nodes while reading them
-
-Recorded in FINDINGS A-149 and A-148. Each is fixed by its node's move, not in place (R2), unless it
-breaks operation.
-
-- **io.api:**
-  - its status and config wait behind each edge request;
-  - its status says `HEALTHY` in any state;
-  - it answers no `PING` or `STATUS`;
-  - it answers `accepted` even when the send to the router failed (`main.rs:1675-1692`).
-- **io.imap:**
-  - its health ignores a failing IMAP login;
-  - a config it could not write stays applied;
-  - its error codes are its own.
-- **io.wapp:** it never registers its own address.
-- **io.slack:**
-  - the frontdesk gate never runs on its usual path (`nodes/io/common/src/relay.rs:330-337`;
-    `main.rs:2096-2113`);
-  - its `CONFIG_SET` never clears an `io.dst_node` that was removed (`main.rs:3514-3520`).
-- **Drift:**
-  - the SDK's comment still calls its Rust `node_busy` planned (`protocol.rs:630-640`), and `refuse`
-    sends it;
-  - io.wapp's module doc says its webhook and outbound come later, and both exist;
-  - [message-trace-v1](../message-trace-v1.md) promises an IO's `act`.
-
-## 11. Open points (a default is chosen; the panel and the operator review them)
-
-1. **A send that failed:** it is told as `NOT_TAKEN` `not_sent`, and an AI node only logs it.
-   - Whether an ED must learn of it, as io.imap's bounces tell it, is an ED detail for later
-     (io-family-v1 §8).
-2. **An IO with a person:** it takes nothing until identity confirms the person (io.imap's rule).
-   io.wapp does not wait today.
-3. **Sending:** one at a time, as today. The timing of the messages inside is a later talk
-   (io-family-v1 §8).
-4. **Not in v1, until a node needs them:**
-   - the relay that joins fragments (io.slack's window is 0 by default, and io.api's relay is its own);
-   - `NODE_HELP`;
-   - writing first (A-114).
+1. **(To confirm)** The health rule (row 4).
+2. **(To confirm)** An arrival is not taken when identity does not answer (rows 6 and 7).
+3. **(To confirm)** The frontdesk's handoff (row 7): when it runs and what it sends, against the
+   frontdesk's contract.
+4. **Later:**
+   - the ED's details: its notices, and its timing (io-family-v1 §8);
+   - writing first (A-114);
+   - an endpoint of the node's own;
+   - `NODE_HELP`.
