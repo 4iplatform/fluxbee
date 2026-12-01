@@ -1,0 +1,274 @@
+//! What a channel's `listen` uses: hand an arrival over, take a call from SY.edge, report its
+//! connection (docs/io/io-skeleton-v1.md §3). The skeleton holds the other ends.
+
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
+
+use crate::message::{Arrival, NotTaken};
+
+/// The connection of a channel that dials out, as its status reports it (`extensions.connection`,
+/// the fields SY.deploy reads).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    Connecting,
+    Connected,
+    /// The channel refused the node's credentials.
+    AuthFailed(String),
+    /// The channel's certificate is not trusted; the user may accept it by its fingerprint.
+    UntrustedCertificate {
+        detail: String,
+        fingerprint: String,
+        subject: String,
+        issuer: String,
+    },
+    /// The channel cannot be reached.
+    Unreachable(String),
+}
+
+impl Connection {
+    /// The state's name: `connecting`, `connected`, `auth_failed`, `untrusted_certificate` or
+    /// `unreachable`.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Connection::Connecting => "connecting",
+            Connection::Connected => "connected",
+            Connection::AuthFailed(_) => "auth_failed",
+            Connection::UntrustedCertificate { .. } => "untrusted_certificate",
+            Connection::Unreachable(_) => "unreachable",
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Connection::Connected)
+    }
+
+    /// `extensions.connection`: `{state, detail}`, and a certificate's `fingerprint`, `subject` and
+    /// `issuer`.
+    pub fn to_status(&self) -> Value {
+        match self {
+            Connection::Connecting | Connection::Connected => json!({"state": self.state()}),
+            Connection::AuthFailed(detail) | Connection::Unreachable(detail) => {
+                json!({"state": self.state(), "detail": detail})
+            }
+            Connection::UntrustedCertificate {
+                detail,
+                fingerprint,
+                subject,
+                issuer,
+            } => json!({
+                "state": self.state(),
+                "detail": detail,
+                "fingerprint": fingerprint,
+                "subject": subject,
+                "issuer": issuer,
+            }),
+        }
+    }
+}
+
+/// A call from SY.edge to a channel that is called in.
+#[derive(Debug)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: Map<String, Value>,
+    /// The call's body: its JSON, or a string, as SY.edge gives it.
+    pub body: Value,
+    answer: Option<oneshot::Sender<Value>>,
+}
+
+impl Request {
+    /// A call; `answer` takes its reply when the call waits for one.
+    pub fn new(
+        method: &str,
+        path: &str,
+        query: Option<String>,
+        headers: Map<String, Value>,
+        body: Value,
+        answer: Option<oneshot::Sender<Value>>,
+    ) -> Self {
+        Self {
+            method: method.to_string(),
+            path: path.to_string(),
+            query,
+            headers,
+            body,
+            answer,
+        }
+    }
+
+    /// Answers the call: HTTP 200 with `body`. False when the call waits for no reply, or no longer.
+    pub fn reply(mut self, body: Value) -> bool {
+        match self.answer.take() {
+            Some(answer) => answer.send(body).is_ok(),
+            None => false,
+        }
+    }
+}
+
+/// An arrival handed to the skeleton, with where its answer goes.
+// The skeleton's loop takes these ends (stage 1's next part).
+#[allow(dead_code)]
+pub(crate) struct Handoff {
+    pub arrival: Arrival,
+    pub answer: oneshot::Sender<Result<(), NotTaken>>,
+}
+
+/// What a channel's `listen` gets. Cloning it lets a channel's own tasks use it too.
+#[derive(Clone)]
+pub struct Listen {
+    arrivals: mpsc::Sender<Handoff>,
+    requests: Arc<Mutex<mpsc::Receiver<Request>>>,
+    connection: Arc<watch::Sender<Connection>>,
+}
+
+/// The skeleton's ends of a `Listen`.
+// The skeleton's loop takes these ends (stage 1's next part).
+#[allow(dead_code)]
+pub(crate) struct ListenEnds {
+    pub arrivals: mpsc::Receiver<Handoff>,
+    pub requests: mpsc::Sender<Request>,
+    pub connection: watch::Receiver<Connection>,
+}
+
+/// A `Listen` and the skeleton's ends, each queue holding `capacity` items.
+// The skeleton's loop takes these ends (stage 1's next part).
+#[allow(dead_code)]
+pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
+    let (arrivals_tx, arrivals_rx) = mpsc::channel(capacity);
+    let (requests_tx, requests_rx) = mpsc::channel(capacity);
+    let (connection_tx, connection_rx) = watch::channel(Connection::Connecting);
+    (
+        Listen {
+            arrivals: arrivals_tx,
+            requests: Arc::new(Mutex::new(requests_rx)),
+            connection: Arc::new(connection_tx),
+        },
+        ListenEnds {
+            arrivals: arrivals_rx,
+            requests: requests_tx,
+            connection: connection_rx,
+        },
+    )
+}
+
+impl Listen {
+    /// Hands an arrival to the skeleton. `Ok` once the router took its message; `NotTaken` says why
+    /// not, and the channel keeps the arrival so its next delivery brings it again.
+    pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
+        if let Some(problem) = arrival.problem() {
+            return Err(NotTaken::new(&format!("invalid_arrival: {problem}")));
+        }
+        let (answer, answered) = oneshot::channel();
+        self.arrivals
+            .send(Handoff { arrival, answer })
+            .await
+            .map_err(|_| NotTaken::new("stopped"))?;
+        answered
+            .await
+            .unwrap_or_else(|_| Err(NotTaken::new("stopped")))
+    }
+
+    /// The next call from SY.edge, for a channel that is called in. `None` once the skeleton stops
+    /// this instance.
+    pub async fn request(&self) -> Option<Request> {
+        self.requests.lock().await.recv().await
+    }
+
+    /// Reports the connection of a channel that dials out. The last report is the status's.
+    pub fn connection(&self, state: Connection) {
+        self.connection.send_replace(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{Conversation, Writer};
+
+    fn arrival(id: &str) -> Arrival {
+        Arrival::new(Writer::person("u-1"), Conversation::pair(), id, "hi")
+    }
+
+    #[tokio::test]
+    async fn an_arrival_gets_the_skeletons_answer() {
+        let (listen, mut ends) = listen_pair(4);
+        let core = tokio::spawn(async move {
+            let first = ends.arrivals.recv().await.expect("first");
+            assert_eq!(first.arrival.id, "m-1");
+            first.answer.send(Ok(())).expect("answer");
+            let second = ends.arrivals.recv().await.expect("second");
+            second
+                .answer
+                .send(Err(NotTaken::new("router_down")))
+                .expect("answer");
+        });
+        assert_eq!(listen.arrived(arrival("m-1")).await, Ok(()));
+        assert_eq!(
+            listen.arrived(arrival("m-2")).await,
+            Err(NotTaken::new("router_down"))
+        );
+        core.await.expect("core");
+    }
+
+    #[tokio::test]
+    async fn an_arrival_unfit_or_unanswered_is_not_taken() {
+        let (listen, ends) = listen_pair(4);
+        let unfit = listen.arrived(arrival(" ")).await.unwrap_err();
+        assert!(unfit.reason.starts_with("invalid_arrival"), "{unfit}");
+        drop(ends);
+        assert_eq!(
+            listen.arrived(arrival("m-1")).await,
+            Err(NotTaken::new("stopped"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_once() {
+        let (listen, ends) = listen_pair(4);
+        let (answer, answered) = oneshot::channel();
+        ends.requests
+            .send(Request::new(
+                "POST",
+                "/",
+                None,
+                Map::new(),
+                json!({"x": 1}),
+                Some(answer),
+            ))
+            .await
+            .expect("send");
+        let request = listen.request().await.expect("request");
+        assert_eq!(request.body["x"], 1);
+        assert!(request.reply(json!({"ok": true})));
+        assert_eq!(answered.await.expect("reply")["ok"], true);
+        let no_wait = Request::new("POST", "/", None, Map::new(), Value::Null, None);
+        assert!(!no_wait.reply(json!({})));
+        drop(ends.requests);
+        assert!(listen.request().await.is_none());
+    }
+
+    #[test]
+    fn the_connection_reports_the_fields_sy_deploy_reads() {
+        let (listen, ends) = listen_pair(1);
+        assert_eq!(ends.connection.borrow().state(), "connecting");
+        listen.connection(Connection::UntrustedCertificate {
+            detail: "self-signed".to_string(),
+            fingerprint: "AB:CD".to_string(),
+            subject: "CN=mail".to_string(),
+            issuer: "CN=mail".to_string(),
+        });
+        let status = ends.connection.borrow().to_status();
+        assert_eq!(status["state"], "untrusted_certificate");
+        assert_eq!(status["fingerprint"], "AB:CD");
+        listen.connection(Connection::Connected);
+        assert!(ends.connection.borrow().is_connected());
+        assert_eq!(
+            Connection::AuthFailed("bad password".to_string()).to_status(),
+            json!({"state": "auth_failed", "detail": "bad password"})
+        );
+    }
+}

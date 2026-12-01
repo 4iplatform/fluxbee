@@ -1,0 +1,607 @@
+//! A channel's contract: its name, its config's key, its fields and credentials, and how its events
+//! reach it (docs/io/io-skeleton-v1.md §3), and the check of a config against it (§4, row 3).
+
+use serde_json::{Map, Value};
+
+/// The longest channel name identity keeps: its shared memory holds a channel's type in 32 bytes.
+pub const CHANNEL_NAME_MAX_CHARS: usize = 31;
+/// The keys of a config that belong to the skeleton, never to a channel.
+pub const SKELETON_KEYS: [&str; 2] = ["io", "identity"];
+/// The keys the orchestrator stamps on every config.
+pub const STAMPED_KEYS: [&str; 2] = ["_system", "tenant_id"];
+/// The longest wait for identity a config may set, in milliseconds.
+pub const IDENTITY_TIMEOUT_MAX_MS: u64 = 60_000;
+
+/// The type of a field in a channel's config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A text that is not blank.
+    Text,
+    /// A number.
+    Number,
+    /// Yes or no.
+    Flag,
+    /// A list.
+    List,
+    /// An object.
+    Object,
+}
+
+impl Kind {
+    /// The type's name, as a config's error names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Text => "text",
+            Kind::Number => "number",
+            Kind::Flag => "flag",
+            Kind::List => "list",
+            Kind::Object => "object",
+        }
+    }
+
+    fn matches(self, value: &Value) -> bool {
+        match self {
+            Kind::Text => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+            Kind::Number => value.is_number(),
+            Kind::Flag => value.is_boolean(),
+            Kind::List => value.is_array(),
+            Kind::Object => value.is_object(),
+        }
+    }
+}
+
+/// A field of a channel's config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub kind: Kind,
+    pub required: bool,
+}
+
+/// A credential of a channel: a field of its config that names a secret in SY.vault, of this
+/// resource type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credential {
+    pub name: String,
+    pub resource_type: String,
+}
+
+/// How a channel's events reach its node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// The node connects to the channel, and reports its connection.
+    DialsOut,
+    /// The channel calls the node through SY.edge, with messages of this family.
+    CalledIn { family: String },
+}
+
+/// What a config failed, with the code a `CONFIG_SET`'s answer names.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct ConfigError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ConfigError {
+    /// A config the contract refuses.
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_config",
+            message: message.into(),
+        }
+    }
+}
+
+/// A channel's contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contract {
+    channel: String,
+    key: String,
+    fields: Vec<Field>,
+    credentials: Vec<Credential>,
+    reach: Reach,
+}
+
+impl Contract {
+    /// A contract for the channel `channel` (`meta.ich`'s scheme and identity's channel type), whose
+    /// config lives under `key`. It dials out until `called_in` says otherwise.
+    pub fn new(channel: &str, key: &str) -> Self {
+        Self {
+            channel: channel.to_string(),
+            key: key.to_string(),
+            fields: Vec::new(),
+            credentials: Vec::new(),
+            reach: Reach::DialsOut,
+        }
+    }
+
+    /// A required field.
+    pub fn field(mut self, name: &str, kind: Kind) -> Self {
+        self.fields.push(Field {
+            name: name.to_string(),
+            kind,
+            required: true,
+        });
+        self
+    }
+
+    /// An optional field.
+    pub fn optional(mut self, name: &str, kind: Kind) -> Self {
+        self.fields.push(Field {
+            name: name.to_string(),
+            kind,
+            required: false,
+        });
+        self
+    }
+
+    /// A credential: the field `name` names a secret in SY.vault of the resource type
+    /// `resource_type`.
+    pub fn secret(mut self, name: &str, resource_type: &str) -> Self {
+        self.credentials.push(Credential {
+            name: name.to_string(),
+            resource_type: resource_type.to_string(),
+        });
+        self
+    }
+
+    /// The node connects to its channel, and reports its connection.
+    pub fn dials_out(mut self) -> Self {
+        self.reach = Reach::DialsOut;
+        self
+    }
+
+    /// The channel calls the node through SY.edge, with messages of the family
+    /// `io.<channel>.inbound.v1`.
+    pub fn called_in(mut self) -> Self {
+        self.reach = Reach::CalledIn {
+            family: format!("io.{}.inbound.v1", self.channel),
+        };
+        self
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn fields(&self) -> &[Field] {
+        &self.fields
+    }
+
+    pub fn credentials(&self) -> &[Credential] {
+        &self.credentials
+    }
+
+    pub fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    /// Whether the node reports a connection of its own: it does when it dials out.
+    pub fn reports_connection(&self) -> bool {
+        matches!(self.reach, Reach::DialsOut)
+    }
+
+    /// The contract's own mistakes, a developer's: none for a contract the skeleton can run.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let channel_ok = !self.channel.is_empty()
+            && self.channel.chars().count() <= CHANNEL_NAME_MAX_CHARS
+            && self
+                .channel
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !channel_ok {
+            problems.push(format!(
+                "the channel's name '{}' must be 1 to {CHANNEL_NAME_MAX_CHARS} lowercase letters, digits or '-'",
+                self.channel
+            ));
+        }
+        let key_ok = self
+            .key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+            && self
+                .key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !key_ok {
+            problems.push(format!(
+                "the config's key '{}' must start with a lowercase letter and hold lowercase letters, digits or '_'",
+                self.key
+            ));
+        }
+        if SKELETON_KEYS.contains(&self.key.as_str()) || STAMPED_KEYS.contains(&self.key.as_str()) {
+            problems.push(format!(
+                "the config's key '{}' belongs to the skeleton or the orchestrator",
+                self.key
+            ));
+        }
+        let mut names: Vec<&str> = self
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        names.extend(
+            self.credentials
+                .iter()
+                .map(|credential| credential.name.as_str()),
+        );
+        for (index, name) in names.iter().enumerate() {
+            if name.is_empty() {
+                problems.push("a field has no name".to_string());
+            } else if names[..index].contains(name) {
+                problems.push(format!("the field '{name}' is named twice"));
+            }
+        }
+        for credential in &self.credentials {
+            if credential.resource_type.trim().is_empty() {
+                problems.push(format!(
+                    "the credential '{}' names no vault resource type",
+                    credential.name
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Checks a whole config: the channel's part against the contract, and the skeleton's keys. The
+    /// orchestrator's stamped keys pass.
+    pub fn check_config(&self, config: &Value) -> Result<(), ConfigError> {
+        let object = config
+            .as_object()
+            .ok_or_else(|| ConfigError::invalid("the config must be an object"))?;
+        for key in object.keys() {
+            let known = key == &self.key
+                || SKELETON_KEYS.contains(&key.as_str())
+                || STAMPED_KEYS.contains(&key.as_str());
+            if !known {
+                return Err(ConfigError::invalid(format!(
+                    "the config's key '{key}' is unknown: the channel's fields live under '{}'",
+                    self.key
+                )));
+            }
+        }
+        self.check_channel_part(object.get(&self.key))?;
+        check_io(object.get("io"))?;
+        check_identity(object.get("identity"))?;
+        Ok(())
+    }
+
+    fn check_channel_part(&self, part: Option<&Value>) -> Result<(), ConfigError> {
+        let empty = Map::new();
+        let part = match part {
+            None => &empty,
+            Some(value) => value
+                .as_object()
+                .ok_or_else(|| ConfigError::invalid(format!("'{}' must be an object", self.key)))?,
+        };
+        for name in part.keys() {
+            let known = self.fields.iter().any(|field| &field.name == name)
+                || self
+                    .credentials
+                    .iter()
+                    .any(|credential| &credential.name == name);
+            if !known {
+                return Err(ConfigError::invalid(format!(
+                    "'{}.{name}' is not a field of this channel",
+                    self.key
+                )));
+            }
+        }
+        for field in &self.fields {
+            match part.get(&field.name) {
+                None | Some(Value::Null) if field.required => {
+                    return Err(ConfigError::invalid(format!(
+                        "'{}.{}' is required",
+                        self.key, field.name
+                    )));
+                }
+                None | Some(Value::Null) => {}
+                Some(value) if !field.kind.matches(value) => {
+                    return Err(ConfigError::invalid(format!(
+                        "'{}.{}' must be a {}",
+                        self.key,
+                        field.name,
+                        field.kind.as_str()
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        for credential in &self.credentials {
+            check_vault_ref(&self.key, credential, part.get(&credential.name))?;
+        }
+        Ok(())
+    }
+}
+
+/// A credential's field: `{"type": "vault_ref", "resource_type": <the contract's>, "key": <its key>}`.
+fn check_vault_ref(
+    key: &str,
+    credential: &Credential,
+    value: Option<&Value>,
+) -> Result<(), ConfigError> {
+    let path = format!("{key}.{}", credential.name);
+    let object = value
+        .and_then(Value::as_object)
+        .ok_or_else(|| ConfigError::invalid(format!("'{path}' is required: a vault_ref")))?;
+    if object.get("type").and_then(Value::as_str) != Some("vault_ref") {
+        return Err(ConfigError::invalid(format!(
+            "'{path}.type' must be 'vault_ref'"
+        )));
+    }
+    if object.get("resource_type").and_then(Value::as_str)
+        != Some(credential.resource_type.as_str())
+    {
+        return Err(ConfigError::invalid(format!(
+            "'{path}.resource_type' must be '{}'",
+            credential.resource_type
+        )));
+    }
+    if object
+        .get("key")
+        .and_then(Value::as_str)
+        .is_none_or(|vault_key| vault_key.trim().is_empty())
+    {
+        return Err(ConfigError::invalid(format!(
+            "'{path}.key' must name the secret's key in SY.vault"
+        )));
+    }
+    if let Some(extra) = object
+        .keys()
+        .find(|name| !["type", "resource_type", "key"].contains(&name.as_str()))
+    {
+        return Err(ConfigError::invalid(format!(
+            "'{path}.{extra}' is unknown: a vault_ref holds type, resource_type and key"
+        )));
+    }
+    Ok(())
+}
+
+/// The skeleton's `io` keys: `dst_node`, `person_ilk` and `frontdesk.enabled`. Which node answers
+/// the frontdesk never comes from a config (FINDINGS A-350).
+fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
+    let Some(io) = io else { return Ok(()) };
+    let io = io
+        .as_object()
+        .ok_or_else(|| ConfigError::invalid("'io' must be an object"))?;
+    for (name, value) in io {
+        match name.as_str() {
+            "dst_node" => {
+                if !Kind::Text.matches(value) {
+                    return Err(ConfigError::invalid("'io.dst_node' must be a node's name"));
+                }
+            }
+            "person_ilk" => {
+                if !value
+                    .as_str()
+                    .is_some_and(|ilk| ilk.starts_with("ilk:") && ilk.len() > 4)
+                {
+                    return Err(ConfigError::invalid(
+                        "'io.person_ilk' must be an ILK ('ilk:<uuid>')",
+                    ));
+                }
+            }
+            "frontdesk" => {
+                let frontdesk = value
+                    .as_object()
+                    .ok_or_else(|| ConfigError::invalid("'io.frontdesk' must be an object"))?;
+                for (inner, inner_value) in frontdesk {
+                    match inner.as_str() {
+                        "enabled" if inner_value.is_boolean() => {}
+                        "enabled" => {
+                            return Err(ConfigError::invalid(
+                                "'io.frontdesk.enabled' must be a flag",
+                            ));
+                        }
+                        "target" => {
+                            return Err(ConfigError::invalid(
+                                "'io.frontdesk.target' is not a config key: the frontdesk an IO answers to is the system's (FINDINGS A-350)",
+                            ));
+                        }
+                        other => {
+                            return Err(ConfigError::invalid(format!(
+                                "'io.frontdesk.{other}' is unknown"
+                            )));
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(ConfigError::invalid(format!("'io.{other}' is unknown")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The skeleton's `identity` keys: `timeout_ms`. Which node answers identity never comes from a
+/// config (FINDINGS A-350).
+fn check_identity(identity: Option<&Value>) -> Result<(), ConfigError> {
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    let identity = identity
+        .as_object()
+        .ok_or_else(|| ConfigError::invalid("'identity' must be an object"))?;
+    for (name, value) in identity {
+        match name.as_str() {
+            "timeout_ms" => {
+                let ok = value
+                    .as_u64()
+                    .is_some_and(|ms| (1..=IDENTITY_TIMEOUT_MAX_MS).contains(&ms));
+                if !ok {
+                    return Err(ConfigError::invalid(format!(
+                        "'identity.timeout_ms' must be a whole number from 1 to {IDENTITY_TIMEOUT_MAX_MS}"
+                    )));
+                }
+            }
+            "target" => {
+                return Err(ConfigError::invalid(
+                    "'identity.target' is not a config key: the identity an IO answers to is the system's (FINDINGS A-350)",
+                ));
+            }
+            other => {
+                return Err(ConfigError::invalid(format!(
+                    "'identity.{other}' is unknown"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn chat() -> Contract {
+        Contract::new("chat", "chat")
+            .field("room", Kind::Text)
+            .optional("poll_seconds", Kind::Number)
+            .secret("auth", "chat")
+    }
+
+    fn good() -> Value {
+        json!({
+            "chat": {
+                "room": "general",
+                "auth": {"type": "vault_ref", "resource_type": "chat", "key": "chat-token"}
+            },
+            "io": {"dst_node": "AI.sales@motherbee", "frontdesk": {"enabled": true}},
+            "identity": {"timeout_ms": 5000},
+            "_system": {"config_version": 3},
+            "tenant_id": "tnt:1"
+        })
+    }
+
+    #[test]
+    fn a_sound_contract_has_no_problems() {
+        assert!(chat().problems().is_empty());
+        assert!(chat().called_in().problems().is_empty());
+    }
+
+    #[test]
+    fn a_called_in_contract_names_its_family() {
+        assert_eq!(
+            chat().called_in().reach(),
+            &Reach::CalledIn {
+                family: "io.chat.inbound.v1".to_string()
+            }
+        );
+        assert!(chat().reports_connection());
+        assert!(!chat().called_in().reports_connection());
+    }
+
+    #[test]
+    fn a_contract_with_mistakes_names_each() {
+        let bad = Contract::new("Chat Service", "io")
+            .field("room", Kind::Text)
+            .secret("room", "");
+        let problems = bad.problems();
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        let long = Contract::new(&"a".repeat(CHANNEL_NAME_MAX_CHARS + 1), "chat");
+        assert_eq!(long.problems().len(), 1);
+    }
+
+    #[test]
+    fn a_good_config_passes() {
+        chat().check_config(&good()).expect("good config");
+    }
+
+    #[test]
+    fn the_channel_part_is_checked_by_type() {
+        let mut config = good();
+        config["chat"]["poll_seconds"] = json!("ten");
+        let err = chat().check_config(&config).unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+        assert!(err.message.contains("chat.poll_seconds"), "{err}");
+
+        let mut config = good();
+        config["chat"]["room"] = json!("  ");
+        assert!(chat().check_config(&config).is_err());
+
+        let mut config = good();
+        config["chat"].as_object_mut().unwrap().remove("room");
+        assert!(chat()
+            .check_config(&config)
+            .unwrap_err()
+            .message
+            .contains("required"));
+
+        let mut config = good();
+        config["chat"]["colour"] = json!("blue");
+        assert!(chat().check_config(&config).is_err());
+    }
+
+    #[test]
+    fn a_credential_must_be_a_vault_ref_of_its_type() {
+        for bad in [
+            json!("plain-token"),
+            json!({"type": "inline", "resource_type": "chat", "key": "k"}),
+            json!({"type": "vault_ref", "resource_type": "slack", "key": "k"}),
+            json!({"type": "vault_ref", "resource_type": "chat", "key": " "}),
+            json!({"type": "vault_ref", "resource_type": "chat", "key": "k", "value": "x"}),
+        ] {
+            let mut config = good();
+            config["chat"]["auth"] = bad.clone();
+            assert!(chat().check_config(&config).is_err(), "{bad}");
+        }
+        let mut config = good();
+        config["chat"].as_object_mut().unwrap().remove("auth");
+        assert!(chat().check_config(&config).is_err());
+    }
+
+    #[test]
+    fn unknown_keys_are_refused() {
+        let mut config = good();
+        config["slack"] = json!({});
+        assert!(chat().check_config(&config).is_err());
+        for (key, value) in [
+            ("io", json!({"workspace_id": "T1"})),
+            ("io", json!({"frontdesk": {"enabled": "yes"}})),
+            ("io", json!({"person_ilk": "person-1"})),
+            ("identity", json!({"timeout_ms": 0})),
+            (
+                "identity",
+                json!({"timeout_ms": IDENTITY_TIMEOUT_MAX_MS + 1}),
+            ),
+            ("identity", json!({"retries": 3})),
+        ] {
+            let mut config = good();
+            config[key] = value.clone();
+            assert!(chat().check_config(&config).is_err(), "{key}: {value}");
+        }
+    }
+
+    #[test]
+    fn the_answering_nodes_never_come_from_a_config() {
+        for (key, value) in [
+            (
+                "io",
+                json!({"frontdesk": {"target": "SY.frontdesk.gov@elsewhere"}}),
+            ),
+            ("identity", json!({"target": "SY.identity@elsewhere"})),
+        ] {
+            let mut config = good();
+            config[key] = value;
+            let err = chat().check_config(&config).unwrap_err();
+            assert!(err.message.contains("A-350"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_contract_with_no_fields_takes_a_config_without_its_key() {
+        let bare = Contract::new("echo", "echo").called_in();
+        bare.check_config(&json!({"tenant_id": "tnt:1"}))
+            .expect("bare config");
+        assert!(bare.check_config(&json!(["not", "an", "object"])).is_err());
+    }
+}

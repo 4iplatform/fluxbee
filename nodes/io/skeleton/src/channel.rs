@@ -1,0 +1,37 @@
+//! The one trait an IO node writes (docs/io/io-skeleton-v1.md §3).
+
+use async_trait::async_trait;
+
+use crate::config::Config;
+use crate::contract::Contract;
+use crate::listen::Listen;
+use crate::message::{Outbound, Sent};
+
+/// A channel: everything an IO node writes. The skeleton does the rest.
+#[async_trait]
+pub trait Channel: Sized + Send + Sync + 'static {
+    /// The channel's name, its config's key, its fields with their types, its credentials with their
+    /// vault resource type, and how its events reach it.
+    fn contract() -> Contract;
+
+    /// Rules across fields that types cannot say. No credentials, no I/O. Runs before a config is
+    /// taken.
+    fn check(config: &Config) -> anyhow::Result<()> {
+        let _ = config;
+        Ok(())
+    }
+
+    /// The channel, from a config that passed `check`, whose credentials the skeleton has read. A new
+    /// instance is started on each config or credential change.
+    async fn start(config: &Config) -> anyhow::Result<Self>;
+
+    /// The node's own address in its channel: a room, a number, a mailbox.
+    fn address(&self) -> String;
+
+    /// Runs while the node is CONFIGURED. Hands each arrival to the skeleton; a channel that is
+    /// called in takes its requests here. Returning ends it, and the skeleton starts it again.
+    async fn listen(&self, io: Listen) -> anyhow::Result<()>;
+
+    /// One message for the channel. The skeleton calls it once at a time.
+    async fn send(&self, out: Outbound) -> Sent;
+}

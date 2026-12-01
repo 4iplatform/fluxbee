@@ -1,0 +1,24 @@
+#![forbid(unsafe_code)]
+//! The IO skeleton: the main every channel IO node runs (docs/io/io-skeleton-v1.md). A node writes
+//! one [`Channel`] and the skeleton does the rest: its config and status, its credentials, the
+//! writer's identity, the messages in and out, and its loop.
+//!
+//! A node depends on this crate and its family or provider crates only, never on `fluxbee-sdk` or
+//! `io-common`: what it needs is here.
+
+pub mod channel;
+pub mod config;
+pub mod contract;
+pub mod listen;
+pub mod message;
+
+pub use channel::Channel;
+pub use config::{Config, Secret};
+pub use contract::{ConfigError, Contract, Credential, Field, Kind, Reach};
+pub use listen::{Connection, Listen, Request};
+pub use message::{Arrival, Conversation, File, NotTaken, Notice, Outbound, Reply, Sent, Writer};
+
+pub use anyhow;
+pub use async_trait::async_trait;
+pub use serde_json;
+pub use tracing;

@@ -95,13 +95,19 @@ impl Channel for Chat {
     fn address(&self) -> String { self.room.clone() }
     async fn listen(&self, io: Listen) -> anyhow::Result<()> {
         io.connection(Connection::Connecting);
-        let mut feed = self.client.subscribe(&self.room).await.map_err(|e| io.failed(e))?;
+        let mut feed = match self.client.subscribe(&self.room).await {
+            Ok(feed) => feed,
+            Err(e) => {
+                io.connection(Connection::Unreachable(e.to_string()));
+                return Err(e.into());
+            }
+        };
         io.connection(Connection::Connected);
         while let Some(event) = feed.next().await? {
             let arrival = Arrival::new(Writer::person(&event.user), Conversation::channel(&self.room),
                                        &event.id, &event.text)
                 .reply("chat_post", &self.room);
-            io.arrived(arrival).await;
+            let _ = io.arrived(arrival).await;    // a feed that redelivers would keep a NotTaken
         }
         Ok(())
     }

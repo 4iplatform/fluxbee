@@ -5,6 +5,7 @@ members = [
   "io-blob",
   "io-cloud",
   "io-web",
+  "skeleton",
 ]
 
 [workspace.package]

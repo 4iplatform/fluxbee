@@ -1,0 +1,256 @@
+//! What crosses between a channel and the skeleton: an arrival, a message for the channel, and how
+//! a send went (docs/io/io-skeleton-v1.md §3).
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// The longest address identity keeps: its shared memory holds an address in 256 bytes.
+pub const ADDRESS_MAX_BYTES: usize = 255;
+
+/// Who wrote, in the channel's terms. Its address names who, never where: one person writing in two
+/// conversations of a channel has one address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Writer {
+    pub address: String,
+    /// The name the channel gives, when it gives one.
+    pub name: Option<String>,
+    /// An agent (a program) rather than a person.
+    pub agent: bool,
+}
+
+impl Writer {
+    /// A person, by their address in the channel.
+    pub fn person(address: &str) -> Self {
+        Self {
+            address: address.to_string(),
+            name: None,
+            agent: false,
+        }
+    }
+
+    /// An agent, by its address in the channel.
+    pub fn agent(address: &str) -> Self {
+        Self {
+            address: address.to_string(),
+            name: None,
+            agent: true,
+        }
+    }
+
+    /// The name the channel gives.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = Some(name.to_string());
+        self
+    }
+}
+
+/// Where a message was written: one of the SDK's three kinds of thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Conversation {
+    /// A thread inside a conversation.
+    Thread { id: String, thread: String },
+    /// A conversation, as one thread.
+    Channel { id: String },
+    /// The pair of the writer and the node.
+    Pair,
+}
+
+impl Conversation {
+    pub fn thread(id: &str, thread: &str) -> Self {
+        Self::Thread {
+            id: id.to_string(),
+            thread: thread.to_string(),
+        }
+    }
+
+    pub fn channel(id: &str) -> Self {
+        Self::Channel { id: id.to_string() }
+    }
+
+    pub fn pair() -> Self {
+        Self::Pair
+    }
+}
+
+/// How to answer a message, in the channel's own terms. The skeleton carries it and gives it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub kind: String,
+    pub address: String,
+    pub params: Value,
+}
+
+/// A file that came in, or goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub name: String,
+    /// Its media type, when known.
+    pub mime: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// A message that came in from the channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrival {
+    pub from: Writer,
+    pub conversation: Conversation,
+    /// The message's id in the channel, for duplicates.
+    pub id: String,
+    /// Its time, as the channel gives it.
+    pub at: Option<String>,
+    pub text: String,
+    pub files: Vec<File>,
+    /// How to answer it. Without one, an answer to it cannot be sent.
+    pub reply: Option<Reply>,
+}
+
+impl Arrival {
+    pub fn new(from: Writer, conversation: Conversation, id: &str, text: &str) -> Self {
+        Self {
+            from,
+            conversation,
+            id: id.to_string(),
+            at: None,
+            text: text.to_string(),
+            files: Vec::new(),
+            reply: None,
+        }
+    }
+
+    /// How to answer it: a kind and an address of the channel's.
+    pub fn reply(mut self, kind: &str, address: &str) -> Self {
+        self.reply = Some(Reply {
+            kind: kind.to_string(),
+            address: address.to_string(),
+            params: Value::Object(Default::default()),
+        });
+        self
+    }
+
+    /// The channel's own parameters for the answer.
+    pub fn reply_params(mut self, params: Value) -> Self {
+        if let Some(reply) = self.reply.as_mut() {
+            reply.params = params;
+        }
+        self
+    }
+
+    pub fn at(mut self, at: &str) -> Self {
+        self.at = Some(at.to_string());
+        self
+    }
+
+    pub fn file(mut self, file: File) -> Self {
+        self.files.push(file);
+        self
+    }
+
+    /// What makes it unfit to take, if anything: an empty id or address, or an address longer than
+    /// identity keeps.
+    pub fn problem(&self) -> Option<String> {
+        if self.id.trim().is_empty() {
+            return Some("the arrival has no id".to_string());
+        }
+        let address = self.from.address.trim();
+        if address.is_empty() {
+            return Some("the arrival names no writer".to_string());
+        }
+        if address.len() > ADDRESS_MAX_BYTES {
+            return Some(format!(
+                "the writer's address is longer than {ADDRESS_MAX_BYTES} bytes"
+            ));
+        }
+        None
+    }
+}
+
+/// Why a message for the channel is a notice, when it is one: a fixed text the skeleton writes for
+/// a message nothing took (row 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The reason it carries, as `NOT_TAKEN` named it.
+    pub reason: String,
+}
+
+/// A message for the channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outbound {
+    pub text: String,
+    /// Its files, with the blobs already read.
+    pub files: Vec<File>,
+    /// How to answer, as the arrival it answers gave it.
+    pub reply: Reply,
+    /// Fluxbee's thread id of the conversation.
+    pub thread_id: Option<String>,
+    /// `Some` when it is the skeleton's notice rather than an answer.
+    pub notice: Option<Notice>,
+}
+
+/// How a send went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    /// Sent, with the channel's id for it when there is one.
+    Done(Option<String>),
+    /// Not sent now; try again, after this wait when the channel asked for one.
+    Retry(Option<Duration>),
+    /// Not sent, and trying again would not help.
+    Failed(String),
+}
+
+/// Why an arrival was not taken. The channel keeps it, so its next delivery brings it again.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not taken: {reason}")]
+pub struct NotTaken {
+    pub reason: String,
+}
+
+impl NotTaken {
+    pub fn new(reason: &str) -> Self {
+        Self {
+            reason: reason.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_arrival_is_built_with_its_reply() {
+        let arrival = Arrival::new(
+            Writer::person("u-1").named("Ana"),
+            Conversation::thread("room-1", "t-9"),
+            "m-1",
+            "hello",
+        )
+        .reply("chat_post", "room-1")
+        .reply_params(json!({"thread": "t-9"}))
+        .at("2026-12-01T10:00:00Z")
+        .file(File {
+            name: "a.txt".to_string(),
+            mime: Some("text/plain".to_string()),
+            bytes: b"a".to_vec(),
+        });
+        assert_eq!(arrival.from.name.as_deref(), Some("Ana"));
+        assert_eq!(arrival.reply.as_ref().unwrap().params["thread"], "t-9");
+        assert_eq!(arrival.files.len(), 1);
+        assert!(arrival.problem().is_none());
+    }
+
+    #[test]
+    fn an_arrival_unfit_to_take_says_why() {
+        let base = || Arrival::new(Writer::person("u-1"), Conversation::pair(), "m-1", "hi");
+        let mut no_id = base();
+        no_id.id = " ".to_string();
+        assert!(no_id.problem().unwrap().contains("no id"));
+        let mut no_writer = base();
+        no_writer.from = Writer::agent("");
+        assert!(no_writer.problem().unwrap().contains("no writer"));
+        let mut long = base();
+        long.from = Writer::person(&"x".repeat(ADDRESS_MAX_BYTES + 1));
+        assert!(long.problem().unwrap().contains("longer"));
+    }
+}

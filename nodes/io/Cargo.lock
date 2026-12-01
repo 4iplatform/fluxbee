@@ -549,6 +549,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-skeleton"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fluxbee-sdk",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "io-web"
 version = "0.1.0"
 dependencies = [
