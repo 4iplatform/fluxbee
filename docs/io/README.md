@@ -7,6 +7,8 @@ This folder contains the active IO contracts used by this repository.
 - [io-nodes-spec.md](io-nodes-spec.md): the IO node model
 - [io-common.md](io-common.md): what every IO node shares
 - [io-node-scheme-v1.md](io-node-scheme-v1.md): how the IO nodes' shared code is laid out (preliminary)
+- [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, what Fluxbee asks of every IO
+- [io-skeleton-v1.md](io-skeleton-v1.md): the skeleton every IO node is built on (design, 2026-12-01)
 - [io-api-node-spec.md](io-api-node-spec.md): IO.api, the HTTP channel for API partners
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge
 - [io-imap.md](io-imap.md): IO.imap, a Digital Executive's mailbox over IMAP and SMTP, and the mail

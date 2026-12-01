@@ -161,6 +161,8 @@ Drift seen on the way: `io-common`'s spec (§2.2) describes an outbox with retri
 
 ## 9. Point 2: how I would package it (a proposal, 2026-11-30)
 
+**Withdrawn by the operator on 2026-12-01 (§10).** It is kept below as it was proposed.
+
 ### 9.1 What there is to build on (read in the code)
 
 - **Half the inward face** is in `io-common` and the SDK (§7).
@@ -250,3 +252,17 @@ Graph API send. It leaves to the kit its config handler, its vault loop, its sta
 2. The bridge's languages at first: `python3` (on every motherbee) and any self-contained binary.
 3. The names: Fluxbee's own `io.<name>`; an outside developer's `io.<vendor>.<name>`.
 4. Before the design: a proof on a branch (`io-kit` and one IO), or a panel's review.
+
+## 10. Point 2 decided: the IO skeleton (the operator, 2026-12-01)
+
+- **§9 withdrawn.** *"Veo problemas de velocidad, de lenguaje (peligroso y lento), dos servicios
+  corriendo… no pretendo que suba módulos de IO cualquiera a la infra.. va a ser dev nuestro. Es más
+  bien ordenar el quilombo de los IO."* An IO is our own development, in Rust, one binary and one
+  process.
+- **io-common and the SDK stay toolboxes.** What was missing is a skeleton that solves what every IO
+  must have, the node writing only its channel; nothing of a node moves into io-common.
+- **Every IO goes through the skeleton,** and it must be clear to any developer. Old and new never
+  mix: today's nodes stay as they are until their replacement, built from zero on the skeleton,
+  lands; all of them move in the end.
+- **The order:** first the skeleton, then io.slack fully tested.
+- **The build design:** [io-skeleton-v1](io-skeleton-v1.md).

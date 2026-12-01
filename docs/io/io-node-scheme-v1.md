@@ -35,6 +35,10 @@ Layers, each depending only on the layers below it:
 | 2b | a provider crate (`nodes/io/<provider>`), such as `io-google` | what one provider's nodes share: its OAuth token from the vault and its refresh, its API client | a channel's meaning |
 | 3 | a node (`nodes/io/io-<name>`) | its transport, its config contract, its wiring | code another node needs |
 
+**Since 2026-12-01** a layer sits between `io-common` and the nodes: `io-skeleton`, the main every IO
+runs. A node depends on it and on its family or provider crates, never on `io-common` or the SDK
+directly ([io-skeleton-v1](io-skeleton-v1.md) §2).
+
 Rules:
 
 1. A node depends on libraries only, never on another node.
@@ -78,6 +82,8 @@ Rules:
 
 - **The goal (the operator, 2026-11-28):** IO nodes that someone outside Fluxbee can develop.
   That takes reserved names, common communication libraries and packaging.
+  **2026-12-01:** a developer, even an outside one, writes an IO in this repository, in Rust, on
+  the IO skeleton; nobody uploads IO modules to a hive ([io-skeleton-v1](io-skeleton-v1.md) §1).
 - Move each node's adapter config out of `io-common` (rule 5). It is a release of its own, since
   shared code goes alone (METHOD §9).
 - Rewrite `nodes/io/README.md`.

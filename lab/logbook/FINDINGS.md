@@ -119,7 +119,8 @@ no change required
    2. Archi's chapter: the Cloud token (A-124) and the chat that answers at its turn's end (A-142;
       decided on 2026-11-19 for io.web stage 2.2: the proxy has no wait of its own).
    3. The IO standard (A-149), which unblocks A-91, io.slack's revamp (A-136, A-148), A-114 and
-      io.blob's tenant (A-106).
+      io.blob's tenant (A-106). Since 2026-12-01: the IO skeleton
+      ([io-skeleton-v1](../../docs/io/io-skeleton-v1.md)), then io.slack built on it.
    4. io.web's stage 2, on the operator's definition of its security.
    5. A-159: deleting an ILK that other data names, the episodes now among them; a chapter of
       its own.
@@ -9401,6 +9402,23 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **Boot states:** A-91.
 - **Fix:** the IO topic starts by writing the standard every IO node follows; then each node's
   track brings it there.
+- **The fix's design (2026-12-01):** the standard is [io-family-v1](../../docs/io/io-family-v1.md)
+  §7, and every IO is built on one skeleton, [io-skeleton-v1](../../docs/io/io-skeleton-v1.md) (the
+  operator's decision, io-family-v1 §10). Today's nodes are not changed in place: each moves when its
+  replacement lands (io-skeleton-v1 §1, R2).
+- **More gaps, read in the code on 2026-12-01** while mapping today's nodes for the skeleton
+  (io-skeleton-v1 §10). Each is fixed by its node's move, unless it breaks operation first.
+  - io.api serves each edge request inside its one router loop, so its status and config wait behind
+    it (nodes/io/io-api/src/main.rs:380-411). It answers no `PING` or `STATUS`, and answers
+    `accepted` even when its send to the router failed (main.rs:1675-1692).
+  - io.imap's health follows its config only, so a mailbox whose IMAP login fails reports `HEALTHY`
+    (nodes/io/io-imap/src/status.rs:180-196). A config it could not write stays applied
+    (control.rs:205-224). Its error codes (`stale_config`, `persist_failed`) differ from io.api's and
+    ai.generic's (`stale_config_version`, `config_persist_error`).
+  - io.wapp carries a person but never registers its own address on it.
+  - Drift: the SDK's comment on `NOT_TAKEN` still calls the Rust SDK's `node_busy` planned
+    (crates/fluxbee_sdk/src/protocol.rs:630-640), while `refuse` in rpc.rs sends it; an IO's trace entry
+    carries no `act`, which [message-trace-v1](../../docs/message-trace-v1.md) promises.
 
 ### A-148 [IO/io.slack] 🟡 OPEN (found 2026-11-03, the review at the WF close; read in the code) — io.slack against the IO standard: what it lacks besides its known findings
 
@@ -9433,6 +9451,12 @@ validated live in WF Cases 3 and 4. Against the standard it lacks:
 - **Its other findings:** A-85 (the file fetch), A-136 (where a message's thread is), A-114
   (writing first; the family's).
 - **Fix:** io.slack's track, inside the IO topic, starting with the architecture.
+- **2026-12-01:** its revamp is the first node built on the IO skeleton
+  ([io-skeleton-v1](../../docs/io/io-skeleton-v1.md) §9, stage 2), written from zero, fully tested; its
+  design comes first, with the 2026-11-02 decision. Read in the code the same day:
+  - the frontdesk gate never runs on its usual path: the relay's passthrough flushes at once
+    (nodes/io/common/src/relay.rs:330-337) and that path skips the gate (main.rs:2096-2113);
+  - its `CONFIG_SET` never clears an `io.dst_node` that was removed (main.rs:3514-3520).
 
 ### A-147 [Archi] ✅ VALIDATED ON 8.x (0.1.99, 2026-11-04; for the next release by the operator, 2026-11-03; found the same day, WF Case 5's gate) — A chat turn that stages a plan answers only "a plan is pending": what the operator asked alongside is dropped
 
