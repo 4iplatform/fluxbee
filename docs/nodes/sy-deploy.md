@@ -289,7 +289,7 @@ ED of it is born with an email connection too.
 
 ### The mailbox (`email-imap` version 1)
 
-A `connection` of the family `email` ([io-imap](../io/io-imap.md)): one `io.imap` per mailbox.
+A `connection` of the family `email`: one `io.imap` per mailbox.
 
 - **Its credential:** `{kind: password, resource_type: imap, fields: [{name: password}]}`: Cloud
   writes `{password}` to the tenant's vault, under the key the blank `credential_key` names.
@@ -451,7 +451,7 @@ journal:
 Then the executive's own vault entries, if its package has any (plain-ed 2 has none), before the
 person's checks and the records. Within 10 s of step 10 the IO confirms its person (step 11 waits
 for its status to say so), registers its address on the ED (taking over the email channel identity
-made at step 4, [io-imap](../io/io-imap.md) §3) and starts taking mail since `io.take_since`. The
+made at step 4) and starts taking mail since `io.take_since`. The
 founding deployment's `cd_get` shows the birth's whole progress, each step with its
 `deployment_id`; the mailbox's shows its own.
 

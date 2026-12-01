@@ -401,7 +401,6 @@ The rows of [io-family-v1](io-family-v1.md) §7. For each: who does it today, th
 
 1. **Written:**
    - [README](README.md)'s canonical rules open with it;
-   - [io-nodes-spec](io-nodes-spec.md) §6 says it in place of its adoption rule;
    - `nodes/io/README.md` (stale today) becomes the guide to write an IO, with §3's example;
    - [io-common](io-common.md) says it is the skeleton's toolbox.
 2. **The compiler:** a node's `Cargo.toml` names `io-skeleton`, and not `io-common` or `fluxbee-sdk`

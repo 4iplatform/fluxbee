@@ -62,14 +62,13 @@ Defined in `packaging/base-nodes.json`:
 |------|-------|---------|
 | IO.blob | runtime (boot=true) | running, CONFIGURED on its defaults (HEALTHY) |
 | IO.cloud | runtime (boot=true, role: motherbee) | running, UNCONFIGURED and DEGRADED (`missing_edge_node`) until it trusts the ingress' edge, which publishing a Fluxbee Cloud's door records and applies to it at once (the Cloud is another repo) |
-| io.api | runtime | baked in, NOT at boot: each API (`IO.api.<label>`) is launched by the tenant that needs it, with its tenant |
-| io.slack | runtime | baked in, NOT at boot: each Slack binding is launched by the tenant that needs it, with its tenant |
-| io.wapp | runtime | baked in, NOT at boot: each WhatsApp number (`IO.wapp.<label>`) is launched by its tenant |
-| io.imap | runtime | baked in, NOT at boot: each mailbox (`IO.imap.<label>`) is launched by its tenant ([io-imap.md](io/io-imap.md)) |
 | io.web | runtime (core IO) | baked in, NOT at boot: the operator starts `IO.web@motherbee` once, in the root tenant ([io-web.md](io/io-web.md)) |
 | ai.generic | runtime | baked in, NOT at boot: the `AI.*` instances are created with `run_node` when they are needed |
 | wf.engine | runtime | baked in, NOT at boot — the WF.* nodes are spawned from a **workflow package** that runs on this runtime, not by `run_node` on the bare runtime (that gives `WF_RUNTIME_PACKAGE_REQUIRED`) |
-| io.linkedhelper | runtime | baked in, NOT at boot (a tenant launches it on demand) |
+
+The channel IO runtimes (io.api, io.slack, io.wapp, io.imap, io.linkedhelper) are no longer in
+the base set: they were set aside in TOMIGRATE/ on 2026-12-01, and channel IOs come back built on
+the IO skeleton ([io-skeleton-v1](io/io-skeleton-v1.md)).
 
 Only IO.cloud and IO.blob start with the install, in the root tenant
 `tnt:00000000-0000-0000-0000-000000000001` (operator decision 2026-10-02, A-43).

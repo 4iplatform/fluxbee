@@ -69,7 +69,7 @@ Rules:
   only; `io.wapp` takes it too.
 - **`nodes/io/io-imap`** (runtime `io.imap`): IMAP to read and SMTP to send, one node per address.
 - **Built (stage 4's release 4C):** `io-mail` (`nodes/io/mail`) and `io.imap` (`nodes/io/io-imap`,
-  [io-imap](io-imap.md)), each depending on `io-common` and `fluxbee-sdk` only, and `io.imap` on
+  set aside in TOMIGRATE/ on 2026-12-01), each depending on `io-common` and `fluxbee-sdk` only, and `io.imap` on
   `io-mail`; io.imap's adapter config lives in the node (rule 5). `io-mail` holds everything above
   but the provider's own thread id, which waits for `io.google.email`, its first user (rule 3).
   `io-common` gained one generic call for it, `InboundProcessor::process_inbound_with_context`: an

@@ -9,7 +9,6 @@ Start with the repository's [README](../README.md), then
 ## If you are…
 
 - **building on Fluxbee Cloud:** [io-cloud-api.md](io-cloud-api.md), the whole contract.
-- **an API partner sending messages through IO.api:** [io/io-api-node-spec.md](io/io-api-node-spec.md).
 - **writing a node:** [reference/protocol.md](reference/protocol.md), the
   [Rust SDK](../crates/fluxbee_sdk/README.md), the [AI SDK](../crates/fluxbee_ai_sdk/README.md),
   the [Go SDK](../go/fluxbee-go-sdk/README.md) and the [AI nodes](../nodes/ai/README.md).
@@ -49,7 +48,7 @@ One page per node: [rt-gateway](nodes/rt-gateway.md) (the router),
   [edge-egress-nat-spec](edge-egress-nat-spec.md),
   [edge-multihop-reachability-spec-v1](edge-multihop-reachability-spec-v1.md).
 - **IO nodes:** [io/](io/README.md), [io-blob-spec-v1](io-blob-spec-v1.md),
-  [blob-annex-spec](blob-annex-spec.md), [io-wapp-design](io-wapp-design.md).
+  [blob-annex-spec](blob-annex-spec.md).
 - **Nodes and config:** [node-config-control-plane-spec](node-config-control-plane-spec.md),
   [node-spawn-config-spec](node-spawn-config-spec.md),
   [system-inventory-spec](system-inventory-spec.md),

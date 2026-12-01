@@ -26,18 +26,14 @@
     "workspace: cargo manifest dir for the crate; 'go' means a Go binary (see go/).",
     "",
     "Growth BEYOND this base set does NOT need a new .deb: publish the runtime and push a",
-    "SYSTEM_UPDATE category=runtime over the existing dist-sync/manifest channel."
+    "SYSTEM_UPDATE category=runtime over the existing dist-sync/manifest channel.",
+    "",
+    "The channel IO runtimes (io.api, io.slack, io.wapp, io.imap, io.linkedhelper) were set aside in",
+    "TOMIGRATE/ on 2026-12-01 (the operator's call): none worked as a product. Channel IOs come back",
+    "built on the IO skeleton (docs/io/io-skeleton-v1.md)."
   ],
   "singletons": [],
   "runtimes": [
-    {
-      "_note": "io.api is instanced: an IO.api node is launched by a tenant, or by an operator or a system programmer for one (run_node with that tenant), never in the root tenant. It is baked and spawnable, but no instance boots with the base install (operator, 2026-10-02). Each instance externalizes itself through SY.edge with its own bearer.",
-      "runtime": "io.api",
-      "crate": "io-api",
-      "bin": "io-api",
-      "workspace": "nodes/io",
-      "boot": false
-    },
     {
       "_note": "io.blob is the motherbee-local public-artifact curator. Promoted from a systemd singleton to a first-class MANAGED runtime: its defaults (the fixed paths, the default max_bytes, the local hive's SY.admin) cover everything it does, so it boots CONFIGURED on them and HEALTHY (FINDINGS A-91), and takes config (io.max_bytes / io.admin_hive) via CONFIG_SET/GET, NO env. Motherbee-only is enforced by a fail-closed self-check in the binary. Bare instance name (not .default) because it is a true singleton, not a fanout family.",
       "runtime": "io.blob",
@@ -55,30 +51,6 @@
       "workspace": "nodes/io",
       "boot": true,
       "instance": "IO.cloud@motherbee"
-    },
-    {
-      "_note": "io.slack is instanced: one node per Slack workspace+channel binding (the ICH is derived from (workspace_id, conversation_id)), launched by the tenant that needs it and running with that tenant (run_node; Fluxbee Cloud does it through IO.cloud's provision_node). It is baked and spawnable, but no instance boots with the base install (operator, 2026-10-02). Name bindings IO.slack.<label>@<hive>: a family glob 'IO.slack.*@<hive>' does not match a bare 'IO.slack'. Inbound is Socket Mode (outbound WebSocket to slack.com), so a binding needs NO edge endpoint, only egress to the internet.",
-      "runtime": "io.slack",
-      "crate": "io-slack",
-      "bin": "io-slack",
-      "workspace": "nodes/io",
-      "boot": false
-    },
-    {
-      "_note": "io.wapp is fanout (one node per WhatsApp number; all share ONE Meta webhook). Each number's node is launched by its tenant as IO.wapp.<label>@<hive> via run_node: the DOTTED name matches the externalize-as-fanout family glob 'IO.wapp.*@<hive>' (a bare 'IO.wapp' would NOT). Baked and spawnable, but no instance boots with the base install (operator, 2026-10-02). A node is degraded until BOTH its vault secret (resource_type 'whatsapp') is loaded AND the operator externalizes the fanout webhook.",
-      "runtime": "io.wapp",
-      "crate": "io-wapp",
-      "bin": "io-wapp",
-      "workspace": "nodes/io",
-      "boot": false
-    },
-    {
-      "_note": "io.imap is a Digital Executive's mailbox, one node per mailbox credential: IMAP to read the inbox (IDLE, or a poll), SMTP submission to send, the server's certificate checked against the public authorities or pinned by its fingerprint (docs/io/io-imap.md). Each node is launched for its tenant as IO.imap.<label>@<hive> via run_node, its password in SY.vault (resource_type 'imap', value {password}); it takes no mail until identity confirms the person it carries (io.person_ilk). Baked and spawnable, but no instance boots with the base install. It needs no edge endpoint, only a way out to the mail server.",
-      "runtime": "io.imap",
-      "crate": "io-imap",
-      "bin": "io-imap",
-      "workspace": "nodes/io",
-      "boot": false
     },
     {
       "_note": "io.web is the motherbee's web node behind the edge: the edge on the ingress proxies each web host (archi.<id>) to it over the mesh's mutual TLS on IO_WEB_PORT (9200), and it admits only a hive the registry lists as a connected ingress (docs/io-web-v2.md §11.2, docs/io/io-web.md). A core IO runtime (CORE_IO_RUNTIMES), so it runs in the root tenant, but boot=false: it runs only where the operator starts it, one explicit run_node IO.web@motherbee in the root tenant that the ledger records. It has no config field in this stage and boots CONFIGURED on its defaults, NO env. Motherbee-only via a fail-closed self-check in the binary. Bare instance name (true singleton).",
@@ -103,13 +75,6 @@
       "bin": "wf-generic",
       "workspace": "go",
       "lang": "go",
-      "boot": false
-    },
-    {
-      "runtime": "io.linkedhelper",
-      "crate": "io-linkedhelper",
-      "bin": "io-linkedhelper",
-      "workspace": "nodes/io",
       "boot": false
     }
   ]

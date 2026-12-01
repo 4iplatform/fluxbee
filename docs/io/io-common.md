@@ -326,7 +326,7 @@ A mail IO leaves a mail in its mailbox until it can say whose mailbox it is
 ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §3.1).
 
 - **The flag:** `InboundConfig::require_person`, false by default, so every IO sends as §3.4 says.
-  `io.imap` sets it since stage 4's release 4C ([io-imap](io-imap.md)); `io.google.email` will
+  `io.imap` sets it since stage 4's release 4C; `io.google.email` will
   (release 4E).
 - **While the person is not confirmed,** or the config assigns none, `process_inbound`,
   `process_assembled_turn` and `process_inbound_with_context` (§3.8) answer
@@ -358,7 +358,7 @@ An IO that carries an ED's channel adds its own address to the ED in identity (s
   `ensure_own_ich`; a disabled channel is enabled with `ICH_SET_ENABLED`; a refusal is
   `IdentityError::Other` with identity's code (`ADDRESS_TAKEN`, `NOT_ITS_CHANNEL`).
 - **Who calls it:** io.imap, since release 4C, once identity confirms its person, and again for
-  another person or address ([io-imap](io-imap.md) §3).
+  another person or address.
 
 ### 3.7 The connection's state (`extensions.connection`)
 
@@ -389,7 +389,7 @@ processor the whole context it built:
   cache, the sender looked up or provisioned, the person it carries as `dst_ilk`. `meta.thread_id`
   is read from `io.conversation.thread_id`, and `meta.ich` from `io.channel` and `io.entrypoint.id`
   when the context has them (io.imap sets its own, `email://<address>`).
-- **Who calls it:** io.imap ([io-imap](io-imap.md)).
+- **Who calls it:** io.imap.
 
 ---
 
