@@ -22,7 +22,8 @@ use fluxbee_sdk::{
 use serde_json::{json, Value};
 
 use crate::contract::CONSOLIDATE_DEFAULT_S;
-use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer};
+use crate::message::{Arrival, Conversation, NotTaken, Notice, Outbound, Reply, Writer};
+use crate::outbound::notice_text;
 
 /// How long a message's id is remembered, so the source's second delivery of it is dropped.
 const SEEN_FOR: Duration = Duration::from_secs(10 * 60);
@@ -38,6 +39,12 @@ const IDENTITY_TIMEOUT_DEFAULT: Duration = Duration::from_secs(10);
 const ROUTER_WAIT: Duration = Duration::from_secs(60);
 /// Who provisions an ILK.
 const IDENTITY_TARGET: &str = "SY.identity@motherbee";
+/// How long a message sent to Fluxbee is remembered, for a `NOT_TAKEN` of it.
+const SENT_FOR: Duration = Duration::from_secs(15 * 60);
+/// How many sent messages are remembered at most.
+const SENT_MAX: usize = 10_000;
+/// How many times a message a busy node refused is sent again.
+const RESENDS_MAX: u32 = 2;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -198,6 +205,99 @@ impl Window {
     }
 }
 
+/// A message sent to Fluxbee, remembered for a `NOT_TAKEN` of it.
+#[derive(Debug, Clone)]
+pub(crate) struct SentEntry {
+    pub message: Message,
+    pub reply: Option<Reply>,
+    pub thread_id: Option<String>,
+    /// The node it went to, when the config named one.
+    pub dst: Option<String>,
+    pub resends: u32,
+}
+
+/// What a `NOT_TAKEN` of a sent message makes the skeleton do.
+#[derive(Debug)]
+pub(crate) enum NotTakenAction {
+    /// A busy node refused it: send it again, after a wait.
+    Resend(Message),
+    /// Tell its writer, as the channel allows.
+    Notice(Outbound),
+}
+
+/// The messages sent to Fluxbee lately, by their trace.
+#[derive(Default)]
+pub(crate) struct SentMemory {
+    entries: HashMap<String, (SentEntry, Instant)>,
+    order: VecDeque<(String, Instant)>,
+}
+
+impl SentMemory {
+    pub fn remember(&mut self, trace_id: String, entry: SentEntry, now: Instant) {
+        self.expire(now);
+        if self
+            .entries
+            .insert(trace_id.clone(), (entry, now))
+            .is_none()
+        {
+            self.order.push_back((trace_id, now));
+        }
+        while self.order.len() > SENT_MAX {
+            if let Some((old, _)) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
+
+    /// What to do with `msg`, a `NOT_TAKEN`: nothing unless it is about a message sent lately, from
+    /// the node it went to (any node when the router resolved it). The router's own notices never
+    /// reach here (the operator, 2026-12-01: what was not delivered is the interlocutors' matter).
+    pub fn not_taken(&mut self, msg: &Message, now: Instant) -> Option<NotTakenAction> {
+        self.expire(now);
+        let trace_id = msg.routing.trace_id.as_str();
+        let (entry, _) = self.entries.get_mut(trace_id)?;
+        if let Some(dst) = entry.dst.as_deref() {
+            if msg.routing.src_l2_name.as_deref() != Some(dst) {
+                return None;
+            }
+        }
+        let reason = msg
+            .payload
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("not_taken")
+            .to_string();
+        let retryable = msg
+            .payload
+            .get("retryable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if retryable && entry.resends < RESENDS_MAX {
+            entry.resends += 1;
+            return Some(NotTakenAction::Resend(entry.message.clone()));
+        }
+        let (entry, _) = self.entries.remove(trace_id)?;
+        let reply = entry.reply?;
+        Some(NotTakenAction::Notice(Outbound {
+            text: notice_text(&reason).to_string(),
+            files: Vec::new(),
+            reply,
+            thread_id: entry.thread_id,
+            notice: Some(Notice { reason }),
+        }))
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while let Some((id, at)) = self.order.front() {
+            if now.duration_since(*at) < SENT_FOR {
+                break;
+            }
+            self.entries.remove(id);
+            self.order.pop_front();
+        }
+    }
+}
+
 /// The key a window is kept under: its writer and its conversation.
 fn window_key(writer: &Writer, conversation: &Conversation) -> String {
     let place = match conversation {
@@ -237,6 +337,7 @@ pub(crate) struct Inbound {
     windows: Mutex<HashMap<String, Window>>,
     seen: Mutex<Seen>,
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
+    sent: Mutex<SentMemory>,
 }
 
 /// A shareable inbound: its windows close on their own tasks.
@@ -264,6 +365,7 @@ impl Inbound {
             windows: Mutex::new(HashMap::new()),
             seen: Mutex::new(Seen::default()),
             provisioned: Mutex::new(HashMap::new()),
+            sent: Mutex::new(SentMemory::default()),
         })
     }
 
@@ -424,6 +526,27 @@ impl Inbound {
         })
     }
 
+    /// What to do with a `NOT_TAKEN` the node got.
+    pub fn not_taken(&self, msg: &Message) -> Option<NotTakenAction> {
+        lock(&self.sent).not_taken(msg, Instant::now())
+    }
+
+    /// Sends again a message a busy node refused.
+    pub async fn resend(&self, message: Message) {
+        let note = TraceNote {
+            to: None,
+            act: vec!["message".to_string(), "resent".to_string()],
+        };
+        if let Err(error) = self
+            .dispatcher
+            .sender_snapshot()
+            .send_traced(message, note)
+            .await
+        {
+            tracing::warn!(node_name = %self.node, error = %error, "a message was not sent again");
+        }
+    }
+
     /// Closes the window `key`: its message goes to Fluxbee. With the router's link down it waits up
     /// to a minute; then the message is lost, and the log says so (a v1 limit).
     async fn close(&self, key: String, origin: Origin) {
@@ -453,8 +576,17 @@ impl Inbound {
             act.push(format!("{}_parts", window.parts));
         }
         let note = TraceNote { to: None, act };
+        let remembered = SentEntry {
+            message: message.clone(),
+            reply: window.reply.clone(),
+            thread_id: message.meta.thread_id.clone(),
+            dst: origin.dst_node.clone(),
+            resends: 0,
+        };
+        let trace_id = message.routing.trace_id.clone();
         match sender.send_traced(message, note).await {
             Ok(()) => {
+                lock(&self.sent).remember(trace_id, remembered, Instant::now());
                 tracing::info!(node_name = %self.node, parts = window.parts, "a message went to Fluxbee")
             }
             Err(error) => {
@@ -580,6 +712,97 @@ mod tests {
         let bare = Origin::of("room-1".to_string(), &json!({}));
         assert_eq!(bare.dst_node, None);
         assert_eq!(bare.consolidate, Duration::from_secs(CONSOLIDATE_DEFAULT_S));
+    }
+
+    fn sent(dst: Option<&str>) -> SentEntry {
+        SentEntry {
+            message: Message {
+                routing: Routing {
+                    src: "uuid-io".to_string(),
+                    src_l2_name: None,
+                    dst: Destination::Resolve,
+                    ttl: 16,
+                    trace_id: "trace-9".to_string(),
+                },
+                meta: Meta::default(),
+                payload: json!({"type": "text", "content": "hola"}),
+            },
+            reply: Some(Reply {
+                kind: "chat".to_string(),
+                address: "c-1".to_string(),
+                params: Value::Null,
+            }),
+            thread_id: Some("thread:1".to_string()),
+            dst: dst.map(str::to_string),
+            resends: 0,
+        }
+    }
+
+    fn not_taken(from: &str, reason: &str, retryable: bool) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-wf".to_string(),
+                src_l2_name: Some(from.to_string()),
+                dst: Destination::Unicast("uuid-io".to_string()),
+                ttl: 16,
+                trace_id: "trace-9".to_string(),
+            },
+            meta: Meta::default(),
+            payload: json!({"ok": false, "error": "not_taken", "reason": reason, "retryable": retryable}),
+        }
+    }
+
+    #[test]
+    fn a_busy_node_gets_the_message_twice_more_then_the_writer_a_notice() {
+        let now = Instant::now();
+        let mut memory = SentMemory::default();
+        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
+        let busy = not_taken("AI.sales@motherbee", "node_busy", true);
+        assert!(matches!(
+            memory.not_taken(&busy, now),
+            Some(NotTakenAction::Resend(_))
+        ));
+        assert!(matches!(
+            memory.not_taken(&busy, now),
+            Some(NotTakenAction::Resend(_))
+        ));
+        let Some(NotTakenAction::Notice(notice)) = memory.not_taken(&busy, now) else {
+            panic!("a notice after two resends");
+        };
+        assert_eq!(notice.reply.address, "c-1");
+        assert_eq!(notice.notice.as_ref().unwrap().reason, "node_busy");
+        assert!(memory.not_taken(&busy, now).is_none(), "told once");
+    }
+
+    #[test]
+    fn a_not_taken_is_heard_only_from_the_node_the_message_went_to() {
+        let now = Instant::now();
+        let mut memory = SentMemory::default();
+        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
+        assert!(memory
+            .not_taken(&not_taken("WF.other@motherbee", "not_expected", false), now)
+            .is_none());
+        let Some(NotTakenAction::Notice(notice)) =
+            memory.not_taken(&not_taken("AI.sales@motherbee", "not_expected", false), now)
+        else {
+            panic!("a notice");
+        };
+        assert!(notice.text.starts_with("I wasn't"));
+
+        let mut resolved = SentMemory::default();
+        resolved.remember("trace-9".to_string(), sent(None), now);
+        assert!(matches!(
+            resolved.not_taken(&not_taken("WF.any@motherbee", "unavailable", false), now),
+            Some(NotTakenAction::Notice(_))
+        ));
+        let mut old = SentMemory::default();
+        old.remember("trace-9".to_string(), sent(None), now);
+        assert!(old
+            .not_taken(
+                &not_taken("WF.any@motherbee", "unavailable", false),
+                now + SENT_FOR
+            )
+            .is_none());
     }
 
     #[test]

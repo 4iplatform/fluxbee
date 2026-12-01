@@ -291,28 +291,45 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
 - **Becoming an `Outbound`:** a message for the IO that is not a notice or a reply becomes one.
   - Its `reply` is the message's `meta.context.io.reply_target`, taken only when that context names
-    this node's channel and address.
+    this node's channel and address, as an answer carries it back.
   - Without one, the sender gets `NOT_TAKEN` `no_reply_target`. Writing first to someone waits for
-    FINDINGS A-114.
+    FINDINGS A-114; a WF that writes to an IO without it is A-411.
+  - A payload that is not `text/v1` gets `NOT_TAKEN` `unsupported_payload`.
 - **Sending:**
-  - The blobs it names are read.
+  - The blobs it names are read. A file that cannot be read is named in a line of the text, and the
+    rest goes (the operator, 2026-12-01: something saying what is missing is better than nothing).
   - One send at a time, in the order the messages came, within 60 s each.
   - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for
-    (1 to 30 s), or 5 s per attempt.
-  - `Failed`, or a send past its 60 s, is told to the message's sender as `NOT_TAKEN` `not_sent`, on
-    its trace.
+    (between 1 and 30 s), or 5 s per attempt.
+  - With the send queue full (1,024 messages), the sender gets `NOT_TAKEN` `node_busy`, retryable.
+- **Failing:** a `Failed` send, or one past its 60 s, is told to the message's sender as `NOT_TAKEN`
+  `not_sent`, on its trace. In v1 an AI node only logs it (the operator, 2026-12-01).
+- **No timeout notice:** a writer is never told anything because an answer takes long. A task may
+  have no time limit, and the agent waits in standby when there was no error (the operator,
+  2026-12-01).
 
 ### Row 9: a message nothing took, told to the writer
 
-- The skeleton remembers each arrival it sent, for 15 minutes and 10,000 at most: its trace, its
-  reply and its writer.
-- What can come back on that trace:
-  - a `NOT_TAKEN` from the node the message went to (from any node when the router resolved it);
-  - the router's `UNREACHABLE` or `TTL_EXCEEDED`, counted as `unavailable`.
-- What the skeleton does:
-  - When it is retryable (`node_busy`), it sends the message again after 5 s, twice at most.
-  - Otherwise it calls `send` with a notice: the skeleton's fixed English text for that reason. The
-    node shows it as its channel allows.
+- **The `NOT_TAKEN`:** it comes back to whoever sent the message, here the IO. The router stays out
+  of it: its `UNREACHABLE` and `TTL_EXCEEDED` are not acted on (the operator, 2026-12-01: what was not
+  delivered is the interlocutors' matter).
+- **What the skeleton remembers:** each message it sent to Fluxbee (a consolidated window), for 15
+  minutes and 10,000 at most: its trace, its reply, its thread and the node it went to.
+- **What it does with a `NOT_TAKEN` on such a trace,** from the node the message went to (from any
+  node when the router resolved it):
+  - when it is retryable (`node_busy`), it sends the message again after 5 s, twice at most;
+  - otherwise it calls `send` with a notice to the writer, once. The node shows it as its channel
+    allows.
+- **The notice's text** is fixed, in English in v1, in the first person, as the interlocutor speaks
+  (the operator, 2026-12-01; a translation waits for an AI or several languages per node):
+
+  | Reason | Text |
+  | --- | --- |
+  | `unavailable` | I can't take your message right now. Please try again later. |
+  | `not_expected`, `no_conversation`, `no_thread` | I wasn't expecting this message, so I couldn't take it. |
+  | `invalid_input` | I couldn't read your message. Please send it again. |
+  | any other | I couldn't take your message. |
+
 - A reply to the skeleton's own requests, such as the frontdesk's, is used by the skeleton and never
   becomes an `Outbound`.
 

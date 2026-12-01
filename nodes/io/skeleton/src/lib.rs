@@ -13,6 +13,7 @@ mod control;
 mod inbound;
 pub mod listen;
 pub mod message;
+mod outbound;
 mod runtime;
 pub mod settings;
 

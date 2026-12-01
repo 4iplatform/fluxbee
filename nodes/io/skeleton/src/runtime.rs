@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use fluxbee_sdk::blob::{BlobConfig, BlobToolkit};
 use fluxbee_sdk::control_rules::{
     control_request, is_infrastructure_message, is_vault_secret_changed, ControlRequest, MSG_PING,
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
@@ -11,7 +12,7 @@ use fluxbee_sdk::control_rules::{
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, MSG_CONFIG_GET, MSG_CONFIG_SET,
-    MSG_NODE_STATUS_GET, MSG_NODE_STATUS_GET_RESPONSE, SYSTEM_KIND,
+    MSG_NODE_STATUS_GET, MSG_NODE_STATUS_GET_RESPONSE, MSG_NOT_TAKEN, SYSTEM_KIND,
 };
 use fluxbee_sdk::rpc::{build_not_taken, may_answer_not_taken};
 use fluxbee_sdk::{
@@ -19,14 +20,15 @@ use fluxbee_sdk::{
     RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
 };
 use serde_json::{json, Map, Value};
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tracing_subscriber::EnvFilter;
 
 use crate::channel::Channel;
 use crate::contract::Reach;
 use crate::control::{Control, CredentialReader, NoIdentity, VaultReader, CONTROL_VERBS};
-use crate::inbound::{Inbound, InboundHandle};
+use crate::inbound::{Inbound, InboundHandle, NotTakenAction};
 use crate::listen::Request;
+use crate::outbound::{outbound_of, send_through, Work, SEND_DEADLINE};
 use crate::settings::Settings;
 
 /// The lane of the control plane, its notices and SY.vault's broadcasts.
@@ -39,6 +41,10 @@ const LANE_OUTBOUND: &str = "outbound";
 const REQUEST_REPLY_WAIT: Duration = Duration::from_secs(25);
 /// How long the router is tried again between attempts.
 const ROUTER_RETRY: Duration = Duration::from_secs(2);
+/// How many messages for the channel wait for the send worker.
+const OUTBOUND_QUEUE: usize = 1_024;
+/// The wait before a message a busy node refused is sent again.
+const RESEND_WAIT: Duration = Duration::from_secs(5);
 
 /// Runs the node of the channel `C` until it is stopped. A node's `main` calls it.
 pub fn run<C: Channel>() -> ! {
@@ -125,8 +131,9 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         settings,
         contract,
         credentials,
-        Arc::new(inbound),
+        Arc::new(inbound.clone()),
     ));
+    let (work, work_queue) = mpsc::channel(OUTBOUND_QUEUE);
     let state = control.state();
     tracing::info!(node_name = %control.settings.node_name, state = %state.current_state.as_str(),
         config_version = state.config_version, "config at boot");
@@ -141,6 +148,14 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
             Arc::clone(&dispatcher),
             control_lane,
             Arc::clone(&refresh),
+            inbound,
+            work.clone(),
+        )),
+        tokio::spawn(send_worker(
+            Arc::clone(&control),
+            Arc::clone(&dispatcher),
+            BlobToolkit::new(BlobConfig::default())?,
+            work_queue,
         )),
         tokio::spawn(credentials_loop(
             Arc::clone(&control),
@@ -151,6 +166,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
             Arc::clone(&control),
             Arc::clone(&dispatcher),
             outbound_lane,
+            work,
         )),
     ];
     if matches!(control.contract.reach(), Reach::CalledIn { .. }) {
@@ -231,9 +247,30 @@ async fn control_loop<C: Channel>(
     dispatcher: Arc<RouterDispatcher>,
     mut lane: RpcCommandReceiver,
     refresh: Arc<Notify>,
+    inbound: InboundHandle,
+    work: mpsc::Sender<Work>,
 ) {
     let node = control.settings.node_name.clone();
     while let Some(msg) = lane.recv().await {
+        if is_system_kind(&msg.meta.msg_type) && msg.meta.msg.as_deref() == Some(MSG_NOT_TAKEN) {
+            match inbound.0.not_taken(&msg) {
+                Some(NotTakenAction::Resend(message)) => {
+                    let inbound = inbound.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(RESEND_WAIT).await;
+                        inbound.0.resend(message).await;
+                    });
+                }
+                Some(NotTakenAction::Notice(notice)) => {
+                    if work.try_send(Work::Notice(notice)).is_err() {
+                        tracing::warn!(node_name = %node, "a writer's notice found the send queue full");
+                    }
+                }
+                None => tracing::debug!(node_name = %node, src = ?msg.routing.src_l2_name,
+                    "a NOT_TAKEN of no message this node sent lately: not answered"),
+            }
+            continue;
+        }
         if is_infrastructure_message(&msg) {
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, src = ?msg.routing.src_l2_name,
                 "a notice or a reply: not answered");
@@ -376,12 +413,13 @@ fn connection_state(code: &str) -> bool {
     )
 }
 
-/// The outbound lane: messages for the channel. While the channel does not run, each is answered
-/// `NOT_TAKEN` with the reason; sending them is the next part of stage 1.
+/// The outbound lane: messages for the channel, queued for the send worker. While the channel does
+/// not run, each is answered `NOT_TAKEN` with the reason; with the queue full, `node_busy`.
 async fn outbound_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
     mut lane: RpcCommandReceiver,
+    work: mpsc::Sender<Work>,
 ) {
     let node = control.settings.node_name.clone();
     while let Some(msg) = lane.recv().await {
@@ -389,17 +427,85 @@ async fn outbound_loop<C: Channel>(
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "a notice or a reply on the outbound lane: not answered");
             continue;
         }
-        let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
-            (
-                "not_built".to_string(),
-                "the IO skeleton does not send yet".to_string(),
-            )
-        });
-        let sender = dispatcher.sender_snapshot();
-        let answer = build_not_taken(sender.uuid(), &msg, &reason, false, &detail);
-        if let Err(error) = sender.send(answer).await {
-            tracing::warn!(node_name = %node, error = %error, "a NOT_TAKEN was not sent");
+        let refused = match not_running_reason(&control) {
+            Some((reason, detail)) => Some((reason, false, detail, msg)),
+            None => match work.try_send(Work::Message(msg)) {
+                Ok(()) => None,
+                Err(mpsc::error::TrySendError::Full(Work::Message(msg)))
+                | Err(mpsc::error::TrySendError::Closed(Work::Message(msg))) => Some((
+                    "node_busy".to_string(),
+                    true,
+                    format!("{node} holds {OUTBOUND_QUEUE} messages to send; send it again later"),
+                    msg,
+                )),
+                Err(_) => None,
+            },
+        };
+        if let Some((reason, retryable, detail, msg)) = refused {
+            let sender = dispatcher.sender_snapshot();
+            let answer = build_not_taken(sender.uuid(), &msg, &reason, retryable, &detail);
+            if let Err(error) = sender.send(answer).await {
+                tracing::warn!(node_name = %node, error = %error, "a NOT_TAKEN was not sent");
+            }
         }
+    }
+}
+
+/// The send worker: one message at a time, in the order they came, through the running instance.
+/// A message that is not sent is answered `NOT_TAKEN` with the reason; a writer's notice that is not
+/// sent is logged.
+async fn send_worker<C: Channel>(
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    blobs: BlobToolkit,
+    mut queue: mpsc::Receiver<Work>,
+) {
+    let node = control.settings.node_name.clone();
+    let channel = control.contract.channel().to_string();
+    while let Some(work) = queue.recv().await {
+        let Some((instance, address)) = control.current_instance() else {
+            if let Work::Message(msg) = work {
+                let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
+                    (
+                        "channel_not_running".to_string(),
+                        "the channel stopped".to_string(),
+                    )
+                });
+                refuse(&dispatcher, &msg, &reason, &detail).await;
+            } else {
+                tracing::warn!(node_name = %node, "a writer's notice came while the channel does not run: dropped");
+            }
+            continue;
+        };
+        match work {
+            Work::Message(msg) => match outbound_of(&msg, &channel, &address, &blobs).await {
+                Err(refusal) => refuse(&dispatcher, &msg, refusal.reason, &refusal.detail).await,
+                Ok(out) => match send_through(&*instance, &out, SEND_DEADLINE).await {
+                    Ok(id) => tracing::debug!(node_name = %node, id = ?id, "a message went out"),
+                    Err(why) => {
+                        tracing::warn!(node_name = %node, error = %why, "a message was not sent");
+                        refuse(&dispatcher, &msg, "not_sent", &why).await;
+                    }
+                },
+            },
+            Work::Notice(out) => {
+                if let Err(why) = send_through(&*instance, &out, SEND_DEADLINE).await {
+                    tracing::warn!(node_name = %node, error = %why, "a writer's notice was not sent");
+                }
+            }
+        }
+    }
+}
+
+/// Answers `msg`, a message for the channel, `NOT_TAKEN` with `reason`.
+async fn refuse(dispatcher: &RouterDispatcher, msg: &Message, reason: &str, detail: &str) {
+    if !may_answer_not_taken(msg) {
+        return;
+    }
+    let sender = dispatcher.sender_snapshot();
+    let answer = build_not_taken(sender.uuid(), msg, reason, false, detail);
+    if let Err(error) = sender.send(answer).await {
+        tracing::warn!(error = %error, "a NOT_TAKEN was not sent");
     }
 }
 

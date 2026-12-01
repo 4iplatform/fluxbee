@@ -133,8 +133,6 @@ pub(crate) struct ListenHealth {
 
 /// A started channel: its instance, the tasks that run its `listen`, and the skeleton's ends.
 pub(crate) struct Running<C> {
-    // The send worker reads it (stage 1, part 5).
-    #[allow(dead_code)]
     pub instance: Arc<C>,
     pub requests: tokio::sync::mpsc::Sender<Request>,
     pub connection: tokio::sync::watch::Receiver<Connection>,
@@ -572,6 +570,14 @@ impl<C: Channel> Control<C> {
                 self.start_with_retries(config);
             }
         }
+    }
+
+    /// The running instance and its address, when the channel runs.
+    pub fn current_instance(&self) -> Option<(Arc<C>, String)> {
+        let slot = lock(&self.slot);
+        slot.running
+            .as_ref()
+            .map(|running| (Arc::clone(&running.instance), running.instance.address()))
     }
 
     /// Stops the channel: its `listen` and its tries.

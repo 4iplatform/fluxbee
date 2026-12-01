@@ -1,0 +1,331 @@
+//! What goes out (docs/io/io-skeleton-v1.md §4, rows 8 and 9): a message for the channel made an
+//! `Outbound` and sent once at a time, and the notice a writer gets when nothing took their message.
+
+use std::time::Duration;
+
+use fluxbee_sdk::blob::{BlobToolkit, ResolveRetryConfig};
+use fluxbee_sdk::payload::TextV1Payload;
+use fluxbee_sdk::protocol::Message;
+use serde_json::Value;
+
+use crate::channel::Channel;
+use crate::message::{File, Outbound, Reply, Sent};
+
+/// The longest a channel's `send` may take.
+pub(crate) const SEND_DEADLINE: Duration = Duration::from_secs(60);
+/// The most tries of one send, when the channel asks to try again.
+const SEND_ATTEMPTS: u32 = 5;
+/// The bounds of the wait a channel asks for between two tries.
+const RETRY_WAIT_MIN: Duration = Duration::from_secs(1);
+const RETRY_WAIT_MAX: Duration = Duration::from_secs(30);
+/// The wait per try when the channel names none.
+const RETRY_WAIT_STEP: Duration = Duration::from_secs(5);
+
+/// The work of the send worker.
+pub(crate) enum Work {
+    /// A message for the channel, from a node of Fluxbee.
+    Message(Message),
+    /// The skeleton's notice to a writer.
+    Notice(Outbound),
+}
+
+/// The fixed text of a writer's notice for `reason`. In English in v1, and in the first person: the
+/// interlocutor speaks (the operator, 2026-12-01).
+pub(crate) fn notice_text(reason: &str) -> &'static str {
+    match reason {
+        "unavailable" => "I can't take your message right now. Please try again later.",
+        "not_expected" | "no_conversation" | "no_thread" => {
+            "I wasn't expecting this message, so I couldn't take it."
+        }
+        "invalid_input" => "I couldn't read your message. Please send it again.",
+        _ => "I couldn't take your message.",
+    }
+}
+
+/// Why a message for the channel is not sent: a `NOT_TAKEN` reason and its detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refusal {
+    pub reason: &'static str,
+    pub detail: String,
+}
+
+fn refusal(reason: &'static str, detail: impl Into<String>) -> Refusal {
+    Refusal {
+        reason,
+        detail: detail.into(),
+    }
+}
+
+/// The reply a message's context gives, when it names this node: the node's channel and address.
+/// An answer carries back the context of the message it answers, so its reply is this node's.
+pub(crate) fn own_reply(msg: &Message, channel: &str, address: &str) -> Result<Reply, Refusal> {
+    let io = msg
+        .meta
+        .context
+        .as_ref()
+        .and_then(|context| context.get("io"))
+        .ok_or_else(|| {
+            refusal(
+                "no_reply_target",
+                "the message names no conversation of this node",
+            )
+        })?;
+    let named_channel = io.get("channel").and_then(Value::as_str);
+    let named_address = io.pointer("/entrypoint/id").and_then(Value::as_str);
+    if named_channel != Some(channel) || named_address != Some(address) {
+        return Err(refusal(
+            "no_reply_target",
+            format!("the message's conversation is not of {channel}://{address}"),
+        ));
+    }
+    let target = io
+        .get("reply_target")
+        .ok_or_else(|| refusal("no_reply_target", "the message carries no reply_target"))?;
+    let text = |key: &str| target.get(key).and_then(Value::as_str).map(str::to_string);
+    match (text("kind"), text("address")) {
+        (Some(kind), Some(address)) => Ok(Reply {
+            kind,
+            address,
+            params: target.get("params").cloned().unwrap_or(Value::Null),
+        }),
+        _ => Err(refusal(
+            "no_reply_target",
+            "the reply_target has no kind or address",
+        )),
+    }
+}
+
+/// A message for the channel made an `Outbound`: its reply (this node's), its text (a long one read
+/// from its blob) and its files. A file that cannot be read is named in a line, and the rest goes
+/// (the operator, 2026-12-01).
+pub(crate) async fn outbound_of(
+    msg: &Message,
+    channel: &str,
+    address: &str,
+    blobs: &BlobToolkit,
+) -> Result<Outbound, Refusal> {
+    let reply = own_reply(msg, channel, address)?;
+    let payload = TextV1Payload::from_value(&msg.payload)
+        .map_err(|error| refusal("unsupported_payload", format!("not text/v1: {error}")))?;
+    let mut text = match (&payload.content, &payload.content_ref) {
+        (Some(content), _) => content.clone(),
+        (None, Some(content_ref)) => {
+            let bytes = blobs
+                .read_blob_with_retry(content_ref, ResolveRetryConfig::default())
+                .await
+                .map_err(|error| {
+                    refusal("not_sent", format!("the text's blob was not read: {error}"))
+                })?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        (None, None) => String::new(),
+    };
+    let mut files = Vec::new();
+    for attachment in &payload.attachments {
+        match blobs
+            .read_blob_with_retry(attachment, ResolveRetryConfig::default())
+            .await
+        {
+            Ok(bytes) => files.push(File {
+                name: attachment.filename_original.clone(),
+                mime: Some(attachment.mime.clone()).filter(|mime| !mime.is_empty()),
+                bytes,
+            }),
+            Err(error) => {
+                tracing::warn!(file = %attachment.filename_original, error = %error, "a file to send was not read");
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!(
+                    "[The file '{}' could not be attached.]",
+                    attachment.filename_original
+                ));
+            }
+        }
+    }
+    Ok(Outbound {
+        text,
+        files,
+        reply,
+        thread_id: msg.meta.thread_id.clone(),
+        notice: None,
+    })
+}
+
+/// Sends `out` through `instance`: each try within `deadline`, tried again when the channel asks, five
+/// tries at most. `Err` says why it was not sent.
+pub(crate) async fn send_through<C: Channel>(
+    instance: &C,
+    out: &Outbound,
+    deadline: Duration,
+) -> Result<Option<String>, String> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match tokio::time::timeout(deadline, instance.send(out.clone())).await {
+            Err(_) => {
+                return Err(format!(
+                    "the send took longer than {} s",
+                    deadline.as_secs()
+                ))
+            }
+            Ok(Sent::Done(id)) => return Ok(id),
+            Ok(Sent::Failed(reason)) => return Err(reason),
+            Ok(Sent::Retry(after)) => {
+                if attempt >= SEND_ATTEMPTS {
+                    return Err(format!(
+                        "the channel asked to try again {SEND_ATTEMPTS} times"
+                    ));
+                }
+                let wait = after
+                    .map(|wait| wait.clamp(RETRY_WAIT_MIN, RETRY_WAIT_MAX))
+                    .unwrap_or(RETRY_WAIT_STEP * attempt);
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::contract::Contract;
+    use crate::listen::Listen;
+    use async_trait::async_trait;
+    use fluxbee_sdk::protocol::{Destination, Meta, Routing};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A channel whose sends answer what its text asks for.
+    struct Scripted {
+        tries: AtomicU32,
+    }
+
+    #[async_trait]
+    impl Channel for Scripted {
+        fn contract() -> Contract {
+            Contract::new("chat", "chat")
+        }
+        async fn start(_config: &Config) -> anyhow::Result<Self> {
+            Ok(Scripted {
+                tries: AtomicU32::new(0),
+            })
+        }
+        fn address(&self) -> String {
+            "room-1".to_string()
+        }
+        async fn listen(&self, _io: Listen) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn send(&self, out: Outbound) -> Sent {
+            let tries = self.tries.fetch_add(1, Ordering::SeqCst) + 1;
+            match out.text.as_str() {
+                "fails" => Sent::Failed("the channel refused it".to_string()),
+                "retries" => Sent::Retry(Some(Duration::from_millis(1))),
+                "second" if tries < 2 => Sent::Retry(Some(Duration::from_millis(1))),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    Sent::Done(None)
+                }
+                _ => Sent::Done(Some(format!("id-{tries}"))),
+            }
+        }
+    }
+
+    fn out(text: &str) -> Outbound {
+        Outbound {
+            text: text.to_string(),
+            files: vec![],
+            reply: Reply {
+                kind: "chat_post".to_string(),
+                address: "room-1".to_string(),
+                params: Value::Null,
+            },
+            thread_id: None,
+            notice: None,
+        }
+    }
+
+    fn scripted() -> Scripted {
+        Scripted {
+            tries: AtomicU32::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_send_is_tried_again_and_a_failure_says_why() {
+        let deadline = Duration::from_secs(1);
+        assert_eq!(
+            send_through(&scripted(), &out("hello"), deadline).await,
+            Ok(Some("id-1".to_string()))
+        );
+        assert_eq!(
+            send_through(&scripted(), &out("second"), deadline).await,
+            Ok(Some("id-2".to_string()))
+        );
+        assert_eq!(
+            send_through(&scripted(), &out("fails"), deadline).await,
+            Err("the channel refused it".to_string())
+        );
+        let retried = send_through(&scripted(), &out("retries"), deadline)
+            .await
+            .unwrap_err();
+        assert!(retried.contains("5 times"), "{retried}");
+        let slow = send_through(&scripted(), &out("slow"), Duration::from_millis(20))
+            .await
+            .unwrap_err();
+        assert!(slow.contains("longer than"), "{slow}");
+    }
+
+    fn answer(io: Value) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-ai".to_string(),
+                src_l2_name: Some("AI.sales@motherbee".to_string()),
+                dst: Destination::Unicast("uuid-io".to_string()),
+                ttl: 16,
+                trace_id: "trace-1".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                thread_id: Some("thread:1".to_string()),
+                context: Some(json!({"io": io})),
+                ..Meta::default()
+            },
+            payload: json!({"type": "text", "content": "Hola Ana"}),
+        }
+    }
+
+    #[test]
+    fn an_answer_goes_back_only_through_its_own_conversation() {
+        let io = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+                        "reply_target": {"kind": "chat_post", "address": "room-1", "params": {"t": 1}}});
+        let reply = own_reply(&answer(io), "chat", "room-1").expect("its own reply");
+        assert_eq!(reply.kind, "chat_post");
+        assert_eq!(reply.params["t"], 1);
+
+        let other = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-2"},
+                           "reply_target": {"kind": "chat_post", "address": "room-2"}});
+        assert_eq!(
+            own_reply(&answer(other), "chat", "room-1")
+                .unwrap_err()
+                .reason,
+            "no_reply_target"
+        );
+        let none = json!({"channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"}});
+        assert_eq!(
+            own_reply(&answer(none), "chat", "room-1")
+                .unwrap_err()
+                .reason,
+            "no_reply_target"
+        );
+    }
+
+    #[test]
+    fn a_notice_speaks_as_the_interlocutor() {
+        assert!(notice_text("unavailable").starts_with("I can't"));
+        assert!(notice_text("no_thread").starts_with("I wasn't"));
+        assert!(notice_text("something_new").starts_with("I couldn't"));
+    }
+}
