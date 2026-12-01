@@ -282,7 +282,9 @@ pub(crate) struct Control<C> {
     credentials: Arc<dyn CredentialReader>,
     plane: Mutex<ManagedControlPlaneState>,
     pub slot: Mutex<Slot<C>>,
-    /// One `CONFIG_SET` at a time.
+    /// The credentials the running instance was started with.
+    secrets: Mutex<BTreeMap<String, Secret>>,
+    /// One change at a time: a `CONFIG_SET`, or a credentials' refresh.
     apply: tokio::sync::Mutex<()>,
 }
 
@@ -318,6 +320,7 @@ impl<C: Channel> Control<C> {
             credentials,
             plane: Mutex::new(plane),
             slot: Mutex::new(Slot::new()),
+            secrets: Mutex::new(BTreeMap::new()),
             apply: tokio::sync::Mutex::new(()),
         }
     }
@@ -358,12 +361,43 @@ impl<C: Channel> Control<C> {
     }
 
     /// A new instance of the channel for `config`: its credentials read, then `start`.
-    async fn start_instance(&self, config: &Value) -> Result<C, ControlPlaneErrorInfo> {
+    async fn start_instance(
+        &self,
+        config: &Value,
+    ) -> Result<(C, BTreeMap<String, Secret>), ControlPlaneErrorInfo> {
         let secrets = self.read_credentials(config).await?;
+        let instance = self.start_with(config, secrets.clone()).await?;
+        Ok((instance, secrets))
+    }
+
+    /// `start` for `config` with `secrets` already read.
+    async fn start_with(
+        &self,
+        config: &Value,
+        secrets: BTreeMap<String, Secret>,
+    ) -> Result<C, ControlPlaneErrorInfo> {
         let config = Config::new(channel_part(&self.contract, config), secrets);
         C::start(&config)
             .await
             .map_err(|error| problem("channel_start_failed", format!("{error:#}")))
+    }
+
+    /// Runs `instance`, started with `secrets`, in place of the running one.
+    fn install(&self, instance: C, secrets: BTreeMap<String, Secret>) {
+        let running = self.run_instance(instance);
+        let mut slot = lock(&self.slot);
+        slot.cancel_retry();
+        slot.running = Some(running);
+        *lock(&self.secrets) = secrets;
+    }
+
+    /// Stops the running instance, for `reason`.
+    fn cut(&self, reason: ControlPlaneErrorInfo) {
+        let mut slot = lock(&self.slot);
+        slot.cancel_retry();
+        slot.running = None;
+        slot.stopped = reason;
+        lock(&self.secrets).clear();
     }
 
     /// Runs `instance`: its `listen`, started again after it returns, with a backoff.
@@ -414,9 +448,7 @@ impl<C: Channel> Control<C> {
         }
     }
 
-    /// The channel's start at boot, for a config on disk the contract took: tried again with a
-    /// backoff while it fails for a reason that can pass (SY.vault unreachable, `start` failing). A
-    /// credential SY.vault does not hold waits for a new config.
+    /// The channel's start at boot, for a config on disk the contract took.
     pub fn start_at_boot(self: &Arc<Self>) {
         let state = self.state();
         let Some(config) = state
@@ -429,16 +461,24 @@ impl<C: Channel> Control<C> {
                 .unwrap_or_else(|| problem("unconfigured", "the node has no config yet"));
             return;
         };
+        self.start_with_retries(config);
+    }
+
+    /// Starts the channel for `config`, tried again with a backoff from 5 to 60 s while it fails for
+    /// a reason that can pass: SY.vault does not answer, or `start` fails. A credential SY.vault does
+    /// not hold waits for SY.vault's notice of it (`refresh_credentials`).
+    fn start_with_retries(self: &Arc<Self>, config: Value) {
         let control = Arc::clone(self);
         let retry = tokio::spawn(async move {
             let mut backoff = BACKOFF_MIN;
             loop {
                 match control.start_instance(&config).await {
-                    Ok(instance) => {
+                    Ok((instance, secrets)) => {
                         let running = control.run_instance(instance);
                         let mut slot = lock(&control.slot);
                         slot.running = Some(running);
                         slot.retry = None;
+                        *lock(&control.secrets) = secrets;
                         return;
                     }
                     Err(error) => {
@@ -456,6 +496,74 @@ impl<C: Channel> Control<C> {
             }
         });
         lock(&self.slot).retry = Some(retry);
+    }
+
+    /// Whether SY.vault's `VAULT_SECRET_CHANGED` (`payload`) is about a credential of the node: its
+    /// key is one the node's config names. SY.vault is one, at the motherbee, and keeps each secret
+    /// under its key; its notice carries that key as stored (the operator, 2026-12-01).
+    pub fn concerns(&self, payload: &Value) -> bool {
+        let Some(key) = payload.get("key").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(config) = self.state().effective_config else {
+            return false;
+        };
+        let part = channel_part(&self.contract, &config);
+        self.contract.credentials().iter().any(|credential| {
+            part.get(&credential.name)
+                .and_then(|reference| reference.get("key"))
+                .and_then(Value::as_str)
+                == Some(key)
+        })
+    }
+
+    /// Reads the credentials again (on SY.vault's notice, after a router reconnect, and every 15
+    /// minutes):
+    /// - SY.vault does not answer: the running instance keeps what it has;
+    /// - a credential is gone (or not of its type): the channel is cut, `missing_secret`;
+    /// - the same values: nothing, unless the channel does not run, which then starts;
+    /// - new values: a new instance with them, in place of the running one. When it does not start,
+    ///   the channel is cut and its start tried again (the operator, 2026-12-01).
+    pub async fn refresh_credentials(self: &Arc<Self>) {
+        let _one_at_a_time = self.apply.lock().await;
+        let state = self.state();
+        if state.current_state != ManagedNodeLifecycleState::Configured {
+            return;
+        }
+        let Some(config) = state.effective_config else {
+            return;
+        };
+        let node = &self.settings.node_name;
+        let secrets = match self.read_credentials(&config).await {
+            Ok(secrets) => secrets,
+            Err(error) if error.code == "vault_unavailable" => {
+                tracing::debug!(node_name = %node, error = %error.message,
+                    "SY.vault did not answer a credentials' refresh; the channel keeps what it has");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(node_name = %node, code = %error.code, error = %error.message,
+                    "a credential is gone: the channel is cut");
+                self.cut(error);
+                return;
+            }
+        };
+        let running = lock(&self.slot).running.is_some();
+        if running && *lock(&self.secrets) == secrets {
+            return;
+        }
+        match self.start_with(&config, secrets.clone()).await {
+            Ok(instance) => {
+                tracing::info!(node_name = %node, "the credentials changed: the channel starts again with them");
+                self.install(instance, secrets);
+            }
+            Err(error) => {
+                tracing::warn!(node_name = %node, error = %error.message,
+                    "the channel did not start with the new credentials: it is cut, and tried again");
+                self.cut(error);
+                self.start_with_retries(config);
+            }
+        }
     }
 
     /// Stops the channel: its `listen` and its tries.
@@ -637,7 +745,7 @@ impl<C: Channel> Control<C> {
             object.entry("tenant_id").or_insert_with(|| json!(tenant));
         }
         check_candidate::<C>(&self.contract, &candidate)?;
-        let instance = self.start_instance(&candidate).await?;
+        let (instance, secrets) = self.start_instance(&candidate).await?;
         persist_effective_config_private_with_root(
             own,
             set.config_version,
@@ -645,12 +753,7 @@ impl<C: Channel> Control<C> {
             &self.settings.nodes_root,
         )
         .map_err(|error| problem("config_persist_error", error.to_string()))?;
-        let running = self.run_instance(instance);
-        {
-            let mut slot = lock(&self.slot);
-            slot.cancel_retry();
-            slot.running = Some(running);
-        }
+        self.install(instance, secrets);
         *lock(&self.plane) = ManagedControlPlaneState {
             current_state: ManagedNodeLifecycleState::Configured,
             schema_version: set.schema_version,
@@ -681,9 +784,10 @@ mod tests {
     use crate::message::{Outbound, Sent};
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
 
-    /// A channel whose `start` fails for a room named "broken".
+    /// A channel whose `start` fails for a room named "broken" or a token "bad".
     struct Fake {
         room: String,
+        token: String,
     }
 
     #[async_trait]
@@ -695,9 +799,10 @@ mod tests {
         }
         async fn start(config: &Config) -> anyhow::Result<Self> {
             let room = config.text("room")?.to_string();
-            config.secret("auth")?.text("token")?;
+            let token = config.secret("auth")?.text("token")?.to_string();
             anyhow::ensure!(room != "broken", "the room is broken");
-            Ok(Fake { room })
+            anyhow::ensure!(token != "bad", "the token is malformed");
+            Ok(Fake { room, token })
         }
         fn address(&self) -> String {
             self.room.clone()
@@ -712,7 +817,17 @@ mod tests {
         }
     }
 
-    struct Vault(BTreeMap<String, Value>);
+    struct Vault(Mutex<BTreeMap<String, Value>>);
+
+    impl Vault {
+        fn set(&self, key: &str, value: Option<Value>) {
+            let mut secrets = lock(&self.0);
+            match value {
+                Some(value) => secrets.insert(key.to_string(), value),
+                None => secrets.remove(key),
+            };
+        }
+    }
 
     #[async_trait]
     impl CredentialReader for Vault {
@@ -721,7 +836,7 @@ mod tests {
             key: &str,
             _resource_type: &str,
         ) -> Result<Secret, ControlPlaneErrorInfo> {
-            match self.0.get(key) {
+            match lock(&self.0).get(key) {
                 Some(Value::Object(value)) => Ok(Secret::new(value.clone())),
                 _ => Err(problem("missing_secret", format!("no secret '{key}'"))),
             }
@@ -729,6 +844,10 @@ mod tests {
     }
 
     fn control(label: &str) -> Control<Fake> {
+        control_and_vault(label).0
+    }
+
+    fn control_and_vault(label: &str) -> (Control<Fake>, Arc<Vault>) {
         let root = std::env::temp_dir().join(format!("io-skeleton-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -744,7 +863,77 @@ mod tests {
         };
         let mut secrets = BTreeMap::new();
         secrets.insert("fake-token".to_string(), json!({"token": "t-1"}));
-        Control::boot(settings, Fake::contract(), Arc::new(Vault(secrets)))
+        let vault = Arc::new(Vault(Mutex::new(secrets)));
+        let control = Control::boot(settings, Fake::contract(), vault.clone());
+        (control, vault)
+    }
+
+    fn token_running(control: &Control<Fake>) -> Option<String> {
+        lock(&control.slot)
+            .running
+            .as_ref()
+            .map(|running| running.instance.token.clone())
+    }
+
+    #[tokio::test]
+    async fn a_credential_that_changes_or_goes_moves_the_channel() {
+        let (control, vault) = control_and_vault("refresh");
+        let control = Arc::new(control);
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(token_running(&control).as_deref(), Some("t-1"));
+
+        // The same value: nothing moves.
+        control.refresh_credentials().await;
+        assert_eq!(token_running(&control).as_deref(), Some("t-1"));
+
+        // A new value: a new instance with it.
+        vault.set("fake-token", Some(json!({"token": "t-2"})));
+        control.refresh_credentials().await;
+        assert_eq!(token_running(&control).as_deref(), Some("t-2"));
+
+        // Deleted: the channel is cut, missing_secret.
+        vault.set("fake-token", None);
+        control.refresh_credentials().await;
+        assert!(token_running(&control).is_none());
+        assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
+        assert_eq!(control.status_payload()["health_state"], "DEGRADED");
+
+        // Back: the channel starts again.
+        vault.set("fake-token", Some(json!({"token": "t-3"})));
+        control.refresh_credentials().await;
+        assert_eq!(token_running(&control).as_deref(), Some("t-3"));
+
+        // A new value the channel does not start with: cut, and tried again (B).
+        vault.set("fake-token", Some(json!({"token": "bad"})));
+        control.refresh_credentials().await;
+        assert!(token_running(&control).is_none());
+        assert_eq!(
+            control.channel_problem().unwrap().code,
+            "channel_start_failed"
+        );
+        assert!(lock(&control.slot).retry.is_some());
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn a_vault_notice_concerns_the_node_by_its_credentials_key() {
+        let control = control("notice");
+        let notice = |key: &str| {
+            json!({"op": "put", "resource_type": "fake", "tenant_id": "tnt:1",
+                                        "version": 2, "key": key, "hive_id": "motherbee", "at_ms": 1})
+        };
+        assert!(!control.concerns(&notice("fake-token")), "no config yet");
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert!(control.concerns(&notice("fake-token")));
+        assert!(!control.concerns(&notice("other-token")));
+        assert!(!control.concerns(&json!({"op": "put"})));
+        control.stop();
     }
 
     fn config_set(version: u64, room: &str, key: &str) -> Message {

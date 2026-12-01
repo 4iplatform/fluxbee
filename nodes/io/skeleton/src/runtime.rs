@@ -19,7 +19,7 @@ use fluxbee_sdk::{
     RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
 };
 use serde_json::{json, Map, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tracing_subscriber::EnvFilter;
 
 use crate::channel::Channel;
@@ -120,6 +120,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         config_version = state.config_version, "config at boot");
     control.start_at_boot();
 
+    let refresh = Arc::new(Notify::new());
     let control_lane = dispatcher.take_command_receiver(LANE_CONTROL).await?;
     let outbound_lane = dispatcher.take_command_receiver(LANE_OUTBOUND).await?;
     let mut loops = vec![
@@ -127,6 +128,12 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
             Arc::clone(&control),
             Arc::clone(&dispatcher),
             control_lane,
+            Arc::clone(&refresh),
+        )),
+        tokio::spawn(credentials_loop(
+            Arc::clone(&control),
+            Arc::clone(&dispatcher),
+            Arc::clone(&refresh),
         )),
         tokio::spawn(outbound_loop(
             Arc::clone(&control),
@@ -211,6 +218,7 @@ async fn control_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
     mut lane: RpcCommandReceiver,
+    refresh: Arc<Notify>,
 ) {
     let node = control.settings.node_name.clone();
     while let Some(msg) = lane.recv().await {
@@ -220,7 +228,10 @@ async fn control_loop<C: Channel>(
             continue;
         }
         if is_vault_secret_changed(&msg) {
-            tracing::debug!(node_name = %node, "VAULT_SECRET_CHANGED: not read yet");
+            if control.concerns(&msg.payload) {
+                tracing::debug!(node_name = %node, "VAULT_SECRET_CHANGED for a credential of the node: read again");
+                refresh.notify_one();
+            }
             continue;
         }
         let sender = dispatcher.sender_snapshot();
@@ -289,6 +300,41 @@ async fn control_loop<C: Channel>(
                 tracing::warn!(node_name = %node, error = %error, "a control answer was not sent");
             }
         }
+    }
+}
+
+/// How often the credentials are read again without a notice from SY.vault.
+const CREDENTIALS_CHECK: Duration = Duration::from_secs(15 * 60);
+/// How often the router link is looked at, to read the credentials again after a reconnect.
+const LINK_LOOK: Duration = Duration::from_secs(2);
+
+/// The credentials' refresh: on SY.vault's notice for a credential of the node, after a router
+/// reconnect (a notice may have been missed), and every 15 minutes.
+async fn credentials_loop<C: Channel>(
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    refresh: Arc<Notify>,
+) {
+    let mut check = tokio::time::interval(CREDENTIALS_CHECK);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    check.tick().await;
+    let mut look = tokio::time::interval(LINK_LOOK);
+    let mut was_connected = dispatcher.sender_snapshot().is_connected();
+    loop {
+        tokio::select! {
+            _ = refresh.notified() => {}
+            _ = check.tick() => {}
+            _ = look.tick() => {
+                let connected = dispatcher.sender_snapshot().is_connected();
+                let reconnected = connected && !was_connected;
+                was_connected = connected;
+                if !reconnected {
+                    continue;
+                }
+                tracing::info!(node_name = %control.settings.node_name, "the router link is back: the credentials are read again");
+            }
+        }
+        control.refresh_credentials().await;
     }
 }
 

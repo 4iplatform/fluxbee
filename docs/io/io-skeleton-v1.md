@@ -230,13 +230,18 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **Reading:** each credential the contract names is read by its key through the SDK's vault client.
   Its resource type must be the contract's.
 - **When it is read again:**
-  - on a `VAULT_SECRET_CHANGED` for that key and type;
-  - after a router reconnect, when a change may have been missed;
+  - on a `VAULT_SECRET_CHANGED` whose key is one of its credentials' (SY.vault is one, at the
+    motherbee, and its notice carries the key as stored);
+  - after a router reconnect, when a notice may have been missed;
   - every 15 minutes, a slow check. A read every minute would fill SY.vault's log (FINDINGS A-410).
-- **What a read gives:**
-  - A vault that does not answer keeps the value.
-  - `KEY_NOT_FOUND` leaves the node `DEGRADED` with `missing_secret`.
-  - A new value starts a new instance of the channel.
+- **What a read gives** (the operator, 2026-12-01):
+  - At boot, a vault that does not answer is tried again from 5 to 60 s. A credential the vault
+    does not hold waits for its notice.
+  - Later, a vault that does not answer keeps the value in use.
+  - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
+    `missing_secret`.
+  - The same value changes nothing. A new value starts a new instance with it; when it does not
+    start, the channel is cut (`channel_start_failed`) and its start tried again.
 
 ### Rows 6 and 7: the writer, and what comes in made a message
 
