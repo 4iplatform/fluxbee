@@ -124,6 +124,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
     let inbound = InboundHandle(Arc::new(Inbound::new(
         settings.node_name.clone(),
         settings.tenant.clone().unwrap_or_default(),
+        settings.ilk.clone().unwrap_or_default(),
         contract.channel().to_string(),
         Arc::clone(&dispatcher),
     )?));

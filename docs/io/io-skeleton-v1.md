@@ -31,8 +31,12 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   - each node builds alone, so every crate names its own dependencies and features.
 - **R5. The skeleton is never adapted** to a flow built on an old node (2026-12-01, FINDINGS A-411).
   Such a flow is reviewed from its own side.
-- **R6. Which nodes answer an IO** (identity, the frontdesk) never comes from its config (FINDINGS
-  A-350). Anyone with a config patch could otherwise point it elsewhere.
+- **R6. Which identity answers an IO** never comes from its config (FINDINGS A-350). Anyone with a
+  config patch could otherwise point it elsewhere.
+- **R7. An IO has no frontdesk of its own** (the operator, 2026-12-01). The router sends a writer
+  without an identity to the frontdesk, by its policy (`frontdesk_route` in `policy/system.rego`),
+  when the message's destination is resolved. With a fixed destination, that destination attends to
+  writers it does not know.
 
 ## 2. The layers
 
@@ -205,7 +209,6 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   | `io.dst_node` | where arrivals go; without it the router resolves |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
   | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default) |
-  | `io.frontdesk.enabled` | the frontdesk's handoff, on or off |
   | `identity.timeout_ms` | how long to wait for identity |
 
   The nodes that answer the IO come from the SDK's constants (R6).
@@ -283,9 +286,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   `sender` (`kind`, `id`, `name`); `message` (`id`, `timestamp`, `parts`); and `entrypoint`.
   `notice` waits for the ED's details.
 - **The trace:** the IO's entry says `message`, and how many parts it joined.
-- **The frontdesk:** when `io.frontdesk.enabled` is on and the writer's ILK is not complete in
-  identity, a handoff goes to SY.frontdesk.gov@motherbee. When it runs and what it sends are defined
-  against the frontdesk's contract ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)) in part 6.
+- **No frontdesk:** a writer without a complete identity is the router's matter (R7).
 
 ### Row 8: a message to it, sent out
 
@@ -330,20 +331,29 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   | `invalid_input` | I couldn't read your message. Please send it again. |
   | any other | I couldn't take your message. |
 
-- A reply to the skeleton's own requests, such as the frontdesk's, is used by the skeleton and never
-  becomes an `Outbound`.
+- The answers to the skeleton's own requests (identity's) are taken by the requests themselves and
+  never become an `Outbound`.
 
 ### Row 10: an IO that works for an ED
 
-With `io.person_ilk`:
+With `io.person_ilk` (the operator, 2026-12-01):
 
-- **The person is confirmed** when the IO's own ILK works for that person as a channel, and the
-  person is in the IO's tenant, read in identity's shared memory. The check runs again every 10 s.
-- **Until then nothing is taken.** A person set or cleared by `CONFIG_SET` applies at once.
-- **Every arrival** carries the person as `dst_ilk`.
-- **Once confirmed,** the node's address is registered on the person (`ILK_ADD_CHANNEL`). It is
-  tried again with a backoff until it holds. A refusal from identity is kept, and not tried again
-  until the config changes.
+- **The person is confirmed** when identity's shared memory, in the IO's hive, says that the IO's own
+  ILK works for that person with the role `channel`, and that the person is in the IO's tenant. The
+  check runs at the instance's start and every 10 s.
+- **Until then nothing is taken:** an arrival is not taken (`person_unconfirmed`), and the channel
+  brings it again. A person set or cleared by `CONFIG_SET` applies at once, with the new instance.
+- **Every message** carries the person as `dst_ilk`.
+- **Once confirmed,** the node's address is registered on the person: `ILK_ADD_CHANNEL` to
+  SY.identity, in the installation's scope, then `ICH_SET_ENABLED` when the answer says it is not
+  enabled.
+  - Tried again at each check while identity does not answer.
+  - A refusal is kept, and not tried again until the config changes.
+  - If the ED already holds that address (the email it was born with), identity makes this IO its
+    owner, with no second record (docs/digital-executive-v1-stage-4.md §1.2). An ED born with its
+    email and no connector takes its IO later this way.
+- **The status** carries `extensions.person_ilk`: `{ilk, confirmed, reason}`, which SY.deploy waits
+  on.
 
 The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious reads in
 `meta.context.io.notice` ([stage 4](../digital-executive-v1-stage-4.md)), wait for the ED's details
@@ -388,6 +398,8 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   send.
 - **What waits in a consolidation window is lost** if the node restarts, and also if the router's
   link stays down for a minute when the window closes. The channel already counted it as taken.
+- **A message for an IO whose person is not confirmed yet** is not taken. A channel that cannot
+  deliver it again (a webhook) loses it.
 - **A new writer's first message, while identity does not answer,** is not taken. A channel that
   cannot deliver it again (a webhook) loses it.
 - **Duplicates are kept in memory.** After a restart, a channel's redelivery of a message already

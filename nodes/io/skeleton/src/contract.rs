@@ -370,8 +370,9 @@ fn check_vault_ref(
     Ok(())
 }
 
-/// The skeleton's `io` keys: `dst_node`, `person_ilk`, `consolidate_seconds` and `frontdesk.enabled`.
-/// Which node answers the frontdesk never comes from a config (FINDINGS A-350).
+/// The skeleton's `io` keys: `dst_node`, `person_ilk` and `consolidate_seconds`. An IO has no frontdesk
+/// of its own: the router sends a writer without an identity there, by its policy (the operator,
+/// 2026-12-01).
 fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
     let Some(io) = io else { return Ok(()) };
     let io = io
@@ -402,31 +403,6 @@ fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
                     return Err(ConfigError::invalid(
                         "'io.person_ilk' must be an ILK ('ilk:<uuid>')",
                     ));
-                }
-            }
-            "frontdesk" => {
-                let frontdesk = value
-                    .as_object()
-                    .ok_or_else(|| ConfigError::invalid("'io.frontdesk' must be an object"))?;
-                for (inner, inner_value) in frontdesk {
-                    match inner.as_str() {
-                        "enabled" if inner_value.is_boolean() => {}
-                        "enabled" => {
-                            return Err(ConfigError::invalid(
-                                "'io.frontdesk.enabled' must be a flag",
-                            ));
-                        }
-                        "target" => {
-                            return Err(ConfigError::invalid(
-                                "'io.frontdesk.target' is not a config key: the frontdesk an IO answers to is the system's (FINDINGS A-350)",
-                            ));
-                        }
-                        other => {
-                            return Err(ConfigError::invalid(format!(
-                                "'io.frontdesk.{other}' is unknown"
-                            )));
-                        }
-                    }
                 }
             }
             other => {
@@ -491,7 +467,7 @@ mod tests {
                 "room": "general",
                 "auth": {"type": "vault_ref", "resource_type": "chat", "key": "chat-token"}
             },
-            "io": {"dst_node": "AI.sales@motherbee", "frontdesk": {"enabled": true}, "consolidate_seconds": 120},
+            "io": {"dst_node": "AI.sales@motherbee", "consolidate_seconds": 120},
             "identity": {"timeout_ms": 5000},
             "_system": {"config_version": 3},
             "tenant_id": "tnt:1"
@@ -582,7 +558,7 @@ mod tests {
         assert!(chat().check_config(&config).is_err());
         for (key, value) in [
             ("io", json!({"workspace_id": "T1"})),
-            ("io", json!({"frontdesk": {"enabled": "yes"}})),
+            ("io", json!({"frontdesk": {"enabled": true}})),
             ("io", json!({"person_ilk": "person-1"})),
             ("io", json!({"consolidate_seconds": 30})),
             ("io", json!({"consolidate_seconds": 181})),
@@ -600,19 +576,11 @@ mod tests {
     }
 
     #[test]
-    fn the_answering_nodes_never_come_from_a_config() {
-        for (key, value) in [
-            (
-                "io",
-                json!({"frontdesk": {"target": "SY.frontdesk.gov@elsewhere"}}),
-            ),
-            ("identity", json!({"target": "SY.identity@elsewhere"})),
-        ] {
-            let mut config = good();
-            config[key] = value;
-            let err = chat().check_config(&config).unwrap_err();
-            assert!(err.message.contains("A-350"), "{err}");
-        }
+    fn the_answering_identity_never_comes_from_a_config() {
+        let mut config = good();
+        config["identity"] = json!({"target": "SY.identity@elsewhere"});
+        let err = chat().check_config(&config).unwrap_err();
+        assert!(err.message.contains("A-350"), "{err}");
     }
 
     #[test]

@@ -268,7 +268,6 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
             "io.dst_node": "text",
             "io.person_ilk": "ilk",
             "io.consolidate_seconds": "number (60 to 180, 60 by default)",
-            "io.frontdesk.enabled": "flag",
             "identity.timeout_ms": "number"
         }
     })
@@ -438,6 +437,7 @@ impl<C: Channel> Control<C> {
                 }
             })
         };
+        let person = self.sink.start_person(&origin);
         let sink = Arc::clone(&self.sink);
         let arrivals = tokio::spawn(async move {
             while let Some(Handoff { arrival, answer }) = ends.arrivals.recv().await {
@@ -450,7 +450,10 @@ impl<C: Channel> Control<C> {
             requests: ends.requests,
             connection: ends.connection,
             health,
-            tasks: vec![supervisor, arrivals],
+            tasks: [Some(supervisor), Some(arrivals), person]
+                .into_iter()
+                .flatten()
+                .collect(),
         }
     }
 
@@ -642,6 +645,9 @@ impl<C: Channel> Control<C> {
         if let Some(config) = state.effective_config.as_ref() {
             payload["extensions"]["consolidate_seconds"] = json!(consolidate_seconds(config));
         }
+        if let Some(person) = self.sink.person_status() {
+            payload["extensions"]["person_ilk"] = person;
+        }
         payload
     }
 
@@ -806,6 +812,12 @@ mod tests {
     impl ArrivalSink for NoInbound {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+        fn start_person(&self, _origin: &Origin) -> Option<tokio::task::JoinHandle<()>> {
+            None
+        }
+        fn person_status(&self) -> Option<Value> {
+            None
         }
     }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};

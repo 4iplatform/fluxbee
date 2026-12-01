@@ -12,14 +12,18 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
-use fluxbee_sdk::identity::{MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE};
+use fluxbee_sdk::identity::{
+    find_ilk_by_id_from_hive_id, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE,
+    MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
+};
 use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
 use fluxbee_sdk::{
-    compute_thread_id, resolve_ilk_from_hive_id, stable_ich_id, RouterDispatcher, SystemRpcRequest,
-    ThreadIdInput,
+    compute_thread_id, resolve_ilk_from_hive_id, stable_ich_id, IdentityIlkOption,
+    RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
 };
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 
 use crate::contract::CONSOLIDATE_DEFAULT_S;
 use crate::message::{Arrival, Conversation, NotTaken, Notice, Outbound, Reply, Writer};
@@ -39,12 +43,18 @@ const IDENTITY_TIMEOUT_DEFAULT: Duration = Duration::from_secs(10);
 const ROUTER_WAIT: Duration = Duration::from_secs(60);
 /// Who provisions an ILK.
 const IDENTITY_TARGET: &str = "SY.identity@motherbee";
+/// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
+const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 /// How long a message sent to Fluxbee is remembered, for a `NOT_TAKEN` of it.
 const SENT_FOR: Duration = Duration::from_secs(15 * 60);
 /// How many sent messages are remembered at most.
 const SENT_MAX: usize = 10_000;
 /// How many times a message a busy node refused is sent again.
 const RESENDS_MAX: u32 = 2;
+/// How often the person an IO works for is checked against identity.
+const PERSON_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How long an identity request for the person's address waits.
+const PERSON_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,6 +71,8 @@ pub(crate) struct Origin {
     pub identity_timeout: Duration,
     /// `io.consolidate_seconds`.
     pub consolidate: Duration,
+    /// `io.person_ilk`: the ED this IO works for (row 10).
+    pub person: Option<String>,
 }
 
 impl Origin {
@@ -79,6 +91,10 @@ impl Origin {
                 .map(Duration::from_millis)
                 .unwrap_or(IDENTITY_TIMEOUT_DEFAULT),
             consolidate: Duration::from_secs(consolidate_seconds(config)),
+            person: io
+                .and_then(|io| io.get("person_ilk"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
         }
     }
 }
@@ -96,6 +112,53 @@ pub(crate) fn consolidate_seconds(config: &Value) -> u64 {
 pub(crate) trait ArrivalSink: Send + Sync {
     /// Takes an arrival from the instance at `origin`: `Ok` once it waits in its window.
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
+
+    /// Starts checking the person an instance's config names, if any (row 10). The task runs until
+    /// the instance is replaced.
+    fn start_person(&self, origin: &Origin) -> Option<JoinHandle<()>>;
+
+    /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason}`, for an IO with a person.
+    fn person_status(&self) -> Option<Value>;
+}
+
+/// The person an IO works for, as identity confirms it or not.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PersonView {
+    pub ilk: String,
+    pub confirmed: bool,
+    pub reason: Option<String>,
+}
+
+/// Whether identity confirms `person_ilk` as the IO's person: the IO's own ILK (`own`) works for it
+/// as a channel, and the person (`person`) is of the IO's `tenant` (docs/digital-executive-v1-stage-4.md
+/// §1.2).
+pub(crate) fn person_rule(
+    own: Option<&IdentityIlkOption>,
+    person: Option<&IdentityIlkOption>,
+    person_ilk: &str,
+    tenant: &str,
+) -> Result<(), String> {
+    let own = own.ok_or("identity holds no record of this IO's own ILK")?;
+    if own.works_for.as_deref() != Some(person_ilk) {
+        return Err(format!("this IO's ILK does not work for {person_ilk}"));
+    }
+    if own.work_role.as_deref() != Some("channel") {
+        return Err("this IO's ILK does not work for the person as its channel".to_string());
+    }
+    let person = person.ok_or("identity holds no record of the person")?;
+    if person.tenant_id != tenant {
+        return Err("the person is not of this IO's tenant".to_string());
+    }
+    Ok(())
+}
+
+/// How the person's address registration went.
+enum Registration {
+    Done,
+    /// Identity refused it: not tried again until the config changes.
+    Refused(String),
+    /// No answer: tried again at the next check.
+    Unanswered(String),
 }
 
 /// The ids of the messages taken lately, so a source's second delivery is dropped.
@@ -331,6 +394,8 @@ pub(crate) struct Inbound {
     node: String,
     hive: String,
     tenant: String,
+    /// The IO's own ILK.
+    own_ilk: String,
     channel: String,
     dispatcher: Arc<RouterDispatcher>,
     blobs: BlobToolkit,
@@ -338,6 +403,7 @@ pub(crate) struct Inbound {
     seen: Mutex<Seen>,
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
     sent: Mutex<SentMemory>,
+    person: Mutex<Option<PersonView>>,
 }
 
 /// A shareable inbound: its windows close on their own tasks.
@@ -348,6 +414,7 @@ impl Inbound {
     pub fn new(
         node: String,
         tenant: String,
+        own_ilk: String,
         channel: String,
         dispatcher: Arc<RouterDispatcher>,
     ) -> anyhow::Result<Self> {
@@ -359,6 +426,7 @@ impl Inbound {
             node,
             hive,
             tenant,
+            own_ilk,
             channel,
             dispatcher,
             blobs: BlobToolkit::new(BlobConfig::default())?,
@@ -366,6 +434,7 @@ impl Inbound {
             seen: Mutex::new(Seen::default()),
             provisioned: Mutex::new(HashMap::new()),
             sent: Mutex::new(SentMemory::default()),
+            person: Mutex::new(None),
         })
     }
 
@@ -517,6 +586,7 @@ impl Inbound {
             meta: Meta {
                 msg_type: "user".to_string(),
                 src_ilk: Some(window.writer_ilk.clone()),
+                dst_ilk: origin.person.clone(),
                 ich: Some(format!("{channel}://{address}")),
                 thread_id: Some(thread_id),
                 context: Some(json!({"io": io})),
@@ -524,6 +594,120 @@ impl Inbound {
             },
             payload,
         })
+    }
+
+    /// The person's address registered with identity (`ILK_ADD_CHANNEL`, in the installation's
+    /// scope), and enabled when it is not (`ICH_SET_ENABLED`). If the ED already holds that address
+    /// (its identifying email), identity makes this IO its owner, with no second record.
+    async fn register_address(&self, person: &str, address: &str) -> Registration {
+        let ich_id = match stable_ich_id(&self.channel, address, DEFAULT_ROOT_TENANT_ID) {
+            Ok(ich_id) => ich_id,
+            Err(error) => return Registration::Refused(format!("no channel id: {error}")),
+        };
+        let added = self
+            .dispatcher
+            .send_system_rpc(SystemRpcRequest {
+                target: IDENTITY_TARGET,
+                request_msg: MSG_ILK_ADD_CHANNEL,
+                response_msg: MSG_ILK_ADD_CHANNEL_RESPONSE,
+                payload: json!({
+                    "ilk_id": person,
+                    "channel": {"ich_id": ich_id, "channel_type": self.channel, "address": address},
+                }),
+                timeout: PERSON_REQUEST_TIMEOUT,
+            })
+            .await;
+        let answer = match added {
+            Ok(answer) => answer.payload,
+            Err(error) => return Registration::Unanswered(error.to_string()),
+        };
+        if answer.get("status").and_then(Value::as_str) != Some("ok") {
+            let code = answer["error_code"]
+                .as_str()
+                .unwrap_or("no status")
+                .to_string();
+            return Registration::Refused(code);
+        }
+        if answer.get("enabled").and_then(Value::as_bool) == Some(true) {
+            return Registration::Done;
+        }
+        let ich_id = answer["ich_id"].as_str().unwrap_or(&ich_id).to_string();
+        let enabled = self
+            .dispatcher
+            .send_system_rpc(SystemRpcRequest {
+                target: IDENTITY_TARGET,
+                request_msg: MSG_ICH_SET_ENABLED,
+                response_msg: MSG_ICH_SET_ENABLED_RESPONSE,
+                payload: json!({"ich_id": ich_id, "enabled": true}),
+                timeout: PERSON_REQUEST_TIMEOUT,
+            })
+            .await;
+        match enabled {
+            Ok(answer) if answer.payload.get("status").and_then(Value::as_str) == Some("ok") => {
+                Registration::Done
+            }
+            Ok(answer) => Registration::Refused(
+                answer.payload["error_code"]
+                    .as_str()
+                    .unwrap_or("no status")
+                    .to_string(),
+            ),
+            Err(error) => Registration::Unanswered(error.to_string()),
+        }
+    }
+
+    /// Checks the person every 10 s against identity's shared memory, and once it is confirmed,
+    /// registers the node's address on it, once.
+    async fn watch_person(self: Arc<Self>, person: String, address: String) {
+        let mut registered = false;
+        let mut refused = false;
+        let mut check = tokio::time::interval(PERSON_CHECK_EVERY);
+        loop {
+            check.tick().await;
+            let own = find_ilk_by_id_from_hive_id(&self.hive, &self.own_ilk);
+            let held = find_ilk_by_id_from_hive_id(&self.hive, &person);
+            let verdict = match (own, held) {
+                (Ok(own), Ok(held)) => {
+                    person_rule(own.as_ref(), held.as_ref(), &person, &self.tenant)
+                }
+                (Err(error), _) | (_, Err(error)) => {
+                    Err(format!("identity's shared memory was not read: {error}"))
+                }
+            };
+            let confirmed = verdict.is_ok();
+            {
+                let mut view = lock(&self.person);
+                let changed = view.as_ref().map(|view| view.confirmed) != Some(confirmed);
+                *view = Some(PersonView {
+                    ilk: person.clone(),
+                    confirmed,
+                    reason: verdict.as_ref().err().cloned(),
+                });
+                if changed {
+                    tracing::info!(node_name = %self.node, person = %person, confirmed,
+                        reason = ?verdict.as_ref().err(), "the person the IO works for");
+                }
+            }
+            if !confirmed || registered || refused {
+                continue;
+            }
+            match self.register_address(&person, &address).await {
+                Registration::Done => {
+                    registered = true;
+                    tracing::info!(node_name = %self.node, person = %person, address = %address,
+                        "the IO's address is registered on its person");
+                }
+                Registration::Refused(code) => {
+                    refused = true;
+                    tracing::warn!(node_name = %self.node, person = %person, code = %code,
+                        "identity refused the IO's address on its person; not tried again until the config changes");
+                }
+                Registration::Unanswered(error) => {
+                    tracing::warn!(node_name = %self.node, error = %error,
+                        "identity did not answer the address registration; tried again");
+                }
+            }
+        }
     }
 
     /// What to do with a `NOT_TAKEN` the node got.
@@ -599,10 +783,44 @@ impl Inbound {
 
 #[async_trait]
 impl ArrivalSink for InboundHandle {
+    fn start_person(&self, origin: &Origin) -> Option<JoinHandle<()>> {
+        let Some(person) = origin.person.clone() else {
+            *lock(&self.0.person) = None;
+            return None;
+        };
+        *lock(&self.0.person) = Some(PersonView {
+            ilk: person.clone(),
+            confirmed: false,
+            reason: Some("not checked against identity yet".to_string()),
+        });
+        let inbound = Arc::clone(&self.0);
+        Some(tokio::spawn(
+            inbound.watch_person(person, origin.address.clone()),
+        ))
+    }
+
+    fn person_status(&self) -> Option<Value> {
+        lock(&self.0.person).as_ref().map(|view| {
+            let mut status = json!({"ilk": view.ilk, "confirmed": view.confirmed});
+            if let Some(reason) = view.reason.as_deref() {
+                status["reason"] = json!(reason);
+            }
+            status
+        })
+    }
+
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
         let inbound = &self.0;
         if !inbound.dispatcher.sender_snapshot().is_connected() {
             return Err(NotTaken::new("router_down"));
+        }
+        if origin.person.is_some() {
+            let confirmed = lock(&inbound.person)
+                .as_ref()
+                .is_some_and(|view| view.confirmed);
+            if !confirmed {
+                return Err(NotTaken::new("person_unconfirmed"));
+            }
         }
         let seen = seen_key(&arrival);
         if lock(&inbound.seen).contains(&seen, Instant::now()) {
@@ -803,6 +1021,35 @@ mod tests {
                 now + SENT_FOR
             )
             .is_none());
+    }
+
+    fn ilk(
+        id: &str,
+        tenant: &str,
+        works_for: Option<&str>,
+        role: Option<&str>,
+    ) -> IdentityIlkOption {
+        serde_json::from_value(json!({
+            "ilk_id": id, "tenant_id": tenant, "display_name": null, "handler_node": null,
+            "registration_status": "complete", "ilk_type": "agent",
+            "works_for": works_for, "work_role": role,
+        }))
+        .expect("an identity record")
+    }
+
+    #[test]
+    fn identity_confirms_a_person_the_io_works_for_as_its_channel_in_its_tenant() {
+        let person = ilk("ilk:ed", "tnt:1", None, None);
+        let own = ilk("ilk:io", "tnt:1", Some("ilk:ed"), Some("channel"));
+        assert!(person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1").is_ok());
+        assert!(person_rule(None, Some(&person), "ilk:ed", "tnt:1").is_err());
+        let other = ilk("ilk:io", "tnt:1", Some("ilk:someone"), Some("channel"));
+        assert!(person_rule(Some(&other), Some(&person), "ilk:ed", "tnt:1").is_err());
+        let not_channel = ilk("ilk:io", "tnt:1", Some("ilk:ed"), Some("capability"));
+        assert!(person_rule(Some(&not_channel), Some(&person), "ilk:ed", "tnt:1").is_err());
+        assert!(person_rule(Some(&own), None, "ilk:ed", "tnt:1").is_err());
+        let elsewhere = ilk("ilk:ed", "tnt:2", None, None);
+        assert!(person_rule(Some(&own), Some(&elsewhere), "ilk:ed", "tnt:1").is_err());
     }
 
     #[test]
