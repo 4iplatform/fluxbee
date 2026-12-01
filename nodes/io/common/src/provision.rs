@@ -247,8 +247,7 @@ pub async fn ensure_own_ich(
 
 /// The IO's own address added to the person it carries (docs/digital-executive-v1-stage-4.md
 /// §1.2, §3.1): an `ILK_ADD_CHANNEL` of `{ilk_id: person_ilk, channel: {ich_id, type, address}}`
-/// to `config.target`. The IO calls it once identity confirms its person
-/// (`crate::person_assignment`).
+/// to `config.target`. The IO calls it once identity confirms its person.
 ///
 /// - **Its channel id** is the stable id of `(channel_type, address)` in the installation's scope,
 ///   the root tenant's id (`DEFAULT_ROOT_TENANT_ID`): the id identity minted for the ED's

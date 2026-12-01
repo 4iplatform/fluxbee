@@ -122,7 +122,7 @@ through. Its sections:
     `provider` and optionally its `scopes`, and no fields. A `vault` entry gives the connection's
     IO the key of its credential blank (a blank of that `resource_type`);
   - `reports_connection`: whether its IO's status says its connection's state
-    (`extensions.connection`, [io-common](../io/io-common.md) §3.7), which SY.deploy waits for
+    (`extensions.connection`), which SY.deploy waits for
     (below): `true` for io.imap; `false` for io.wapp, which keeps no connection of its own (Meta
     calls its webhook);
 - `nodes`, each with its `role` (its name in the package), its `kind` (`AI`, `IO` or `WF`), its

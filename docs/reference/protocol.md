@@ -679,7 +679,7 @@ not read `ich`.
   (`meta.context.writer`) stays the agent; `thread_id` and `ich` stay.
 - An IO whose config assigns it a person (`io.person_ilk`) names that person as the `dst_ilk` of
   each inbound message, while identity confirms it: the IO's own ILK works for the person, as its
-  `channel`, and the person is of the IO's tenant ([io-common](../io/io-common.md) §3.4).
+  `channel`, and the person is of the IO's tenant.
 - Reply routing (`build_reply_routing`): `dst` the incoming `src`, the same `trace_id`, `ttl` the
   incoming one (at least 1). A reply whose payload has `type: "error"` gets `.error` appended to
   `meta.msg`, when there is one (`apply_error_reply_msg_suffix`).

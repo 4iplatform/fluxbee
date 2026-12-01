@@ -4,7 +4,8 @@
   it.
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
 - [io-node-scheme-v1.md](io-node-scheme-v1.md): how the IO crates are laid out.
-- [io-common.md](io-common.md): `io-common`, the toolbox the skeleton is built from.
+- [io-common.md](io-common.md): `io-common`, the library of the system IO nodes (io.cloud, io.blob,
+  io.web). No channel IO depends on it.
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge.
 
 ## The channel IOs, set aside

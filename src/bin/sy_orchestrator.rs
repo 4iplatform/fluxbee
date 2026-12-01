@@ -55953,21 +55953,6 @@ blob:
         for (script, runtime, extra) in [
             ("publish-runtime.sh", "test.plain", &[][..]),
             ("publish-ia-runtime.sh", "ai.test", &["--skip-build"][..]),
-            (
-                "publish-io-runtime.sh",
-                "io.test",
-                &["--kind", "slack", "--skip-build"][..],
-            ),
-            (
-                "publish-io-api-runtime.sh",
-                "io.apitest",
-                &["--skip-build"][..],
-            ),
-            (
-                "publish-io-linkedhelper-runtime.sh",
-                "io.lhtest",
-                &["--skip-build"][..],
-            ),
         ] {
             let mut args = vec!["--runtime", runtime];
             args.extend_from_slice(&common);

@@ -16,7 +16,7 @@ shared code is laid out in order from now.
   (`io-api`, `io-blob`, `io-cloud`, `io-linkedhelper`, `io-sim`, `io-slack`, `io-wapp`, `io-web`).
 - Every node depends on `io-common` and `fluxbee-sdk` only (`io-cloud` also on `gov/common`). No
   node depends on another.
-- `io-common`'s own spec calls it channel-agnostic (docs/io/io-common.md §1) and leaves OAuth and a
+- `io-common`'s own spec calls it channel-agnostic (its old spec, set aside in TOMIGRATE/) and leaves OAuth and a
   channel's own ids out of it ("Out of scope for io-common"). Yet it holds one adapter config per
   node: seven modules (`io_<node>_adapter_config.rs`), each used by its own node only. The shared
   crate knows every node, the reverse of the rule.

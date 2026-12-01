@@ -50,7 +50,7 @@ pub trait IdentityResolver: Send + Sync {
     fn remember(&self, _input: &ResolveOrCreateInput, _src_ilk: &str) {}
     /// One active ILK's entry in the identity SHM, by its id (`ilk:<uuid>`): `Ok(None)` when the
     /// region does not hold it. The check of the person an IO carries reads the IO's own entry
-    /// and the person's (`crate::person_assignment`). A resolver that reads no region answers
+    /// and the person's. A resolver that reads no region answers
     /// `Unavailable`.
     fn ilk_entry(&self, _ilk_id: &str) -> Result<Option<IdentityIlkOption>, IdentityError> {
         Err(IdentityError::Unavailable)
