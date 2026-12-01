@@ -110,9 +110,9 @@ impl Request {
 }
 
 /// An arrival handed to the skeleton, with where its answer goes.
-// The skeleton's loop takes these ends (stage 1's next part).
-#[allow(dead_code)]
 pub(crate) struct Handoff {
+    // The inbound reads it (stage 1, part 4).
+    #[allow(dead_code)]
     pub arrival: Arrival,
     pub answer: oneshot::Sender<Result<(), NotTaken>>,
 }
@@ -126,8 +126,6 @@ pub struct Listen {
 }
 
 /// The skeleton's ends of a `Listen`.
-// The skeleton's loop takes these ends (stage 1's next part).
-#[allow(dead_code)]
 pub(crate) struct ListenEnds {
     pub arrivals: mpsc::Receiver<Handoff>,
     pub requests: mpsc::Sender<Request>,
@@ -135,8 +133,6 @@ pub(crate) struct ListenEnds {
 }
 
 /// A `Listen` and the skeleton's ends, each queue holding `capacity` items.
-// The skeleton's loop takes these ends (stage 1's next part).
-#[allow(dead_code)]
 pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
     let (arrivals_tx, arrivals_rx) = mpsc::channel(capacity);
     let (requests_tx, requests_rx) = mpsc::channel(capacity);

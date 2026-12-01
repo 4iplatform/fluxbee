@@ -1120,7 +1120,7 @@ fn is_not_taken(msg: &Message) -> bool {
 ///   in `_response`. So two nodes cannot bounce a `NOT_TAKEN` (FINDINGS A-119);
 /// - a broadcast, which names no one to answer;
 /// - a tap copy, which its sender sent to another node (FINDINGS A-209).
-fn may_answer_not_taken(msg: &Message) -> bool {
+pub fn may_answer_not_taken(msg: &Message) -> bool {
     let from_a_node = msg
         .routing
         .src_l2_name
@@ -1146,6 +1146,42 @@ fn may_answer_not_taken(msg: &Message) -> bool {
         MSG_HELLO | MSG_ANNOUNCE | MSG_WITHDRAW | MSG_UNREACHABLE | MSG_TTL_EXCEEDED
         | MSG_NOT_TAKEN => false,
         name => !name.ends_with("_RESPONSE") && !name.ends_with(".error"),
+    }
+}
+
+/// The `NOT_TAKEN` that tells the sender of `refused` that nothing of it ran, for `reason`: a `system`
+/// message to its `routing.src`, on its `trace_id` and `meta.thread_id`, `ttl` 16, with the payload
+/// `{"ok": false, "error": "not_taken", "reason", "retryable", "detail"}` (`MSG_NOT_TAKEN`). Send it
+/// only when [`may_answer_not_taken`] says so. Added for the IO skeleton (docs/io/io-skeleton-v1.md
+/// §4, row 8); [`not_taken_node_busy`] keeps its own.
+pub fn build_not_taken(
+    own_uuid: &str,
+    refused: &Message,
+    reason: &str,
+    retryable: bool,
+    detail: &str,
+) -> Message {
+    Message {
+        routing: Routing {
+            src: own_uuid.to_string(),
+            src_l2_name: None,
+            dst: Destination::Unicast(refused.routing.src.clone()),
+            ttl: 16,
+            trace_id: refused.routing.trace_id.clone(),
+        },
+        meta: Meta {
+            msg_type: SYSTEM_KIND.to_string(),
+            msg: Some(MSG_NOT_TAKEN.to_string()),
+            thread_id: refused.meta.thread_id.clone(),
+            ..Meta::default()
+        },
+        payload: json!({
+            "ok": false,
+            "error": "not_taken",
+            "reason": reason,
+            "retryable": retryable,
+            "detail": detail,
+        }),
     }
 }
 
@@ -2159,6 +2195,37 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::time::sleep;
+
+    #[test]
+    fn build_not_taken_answers_the_sender_on_its_trace_and_thread() {
+        let refused = Message {
+            routing: Routing {
+                src: "uuid-ai".to_string(),
+                src_l2_name: Some("AI.sales@motherbee".to_string()),
+                dst: Destination::Unicast("IO.chat.main@motherbee".to_string()),
+                ttl: 16,
+                trace_id: "trace-7".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                thread_id: Some("thread:1".to_string()),
+                ..Meta::default()
+            },
+            payload: json!({"type": "text", "content": "hi"}),
+        };
+        assert!(may_answer_not_taken(&refused));
+        let answer = build_not_taken("uuid-io", &refused, "not_configured", false, "no config");
+        assert!(matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == "uuid-ai"));
+        assert_eq!(answer.routing.trace_id, "trace-7");
+        assert_eq!(answer.meta.thread_id.as_deref(), Some("thread:1"));
+        assert_eq!(answer.meta.msg.as_deref(), Some(MSG_NOT_TAKEN));
+        assert_eq!(answer.payload["reason"], "not_configured");
+        assert_eq!(answer.payload["retryable"], false);
+        assert!(
+            !may_answer_not_taken(&answer),
+            "a NOT_TAKEN is never answered"
+        );
+    }
 
     fn simple_profile() -> OperationalRouteProfile {
         OperationalRouteProfile::builder()

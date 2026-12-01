@@ -1,0 +1,453 @@
+//! The node's main: its log, its config at boot, the router with three lanes, the control loop, and
+//! its stop (docs/io/io-skeleton-v1.md §4, rows 1, 2 and 12).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use fluxbee_sdk::control_rules::{
+    control_request, is_infrastructure_message, is_vault_secret_changed, ControlRequest, MSG_PING,
+    MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
+};
+use fluxbee_sdk::node_config::build_node_config_response_message;
+use fluxbee_sdk::protocol::{
+    is_system_kind, Destination, Message, Meta, Routing, MSG_CONFIG_GET, MSG_CONFIG_SET,
+    MSG_NODE_STATUS_GET, MSG_NODE_STATUS_GET_RESPONSE, SYSTEM_KIND,
+};
+use fluxbee_sdk::rpc::{build_not_taken, may_answer_not_taken};
+use fluxbee_sdk::{
+    NodeConfig, NodeSender, NodeUuidMode, OperationalRouteProfile, RouteMatch, RouteTarget,
+    RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
+};
+use serde_json::{json, Map, Value};
+use tokio::sync::oneshot;
+use tracing_subscriber::EnvFilter;
+
+use crate::channel::Channel;
+use crate::contract::Reach;
+use crate::control::{Control, CredentialReader, NoIdentity, VaultReader, CONTROL_VERBS};
+use crate::listen::Request;
+use crate::settings::Settings;
+
+/// The lane of the control plane, its notices and SY.vault's broadcasts.
+const LANE_CONTROL: &str = "control";
+/// The lane of the calls SY.edge sends to a channel that is called in.
+const LANE_REQUESTS: &str = "requests";
+/// The lane of everything else: messages for the channel.
+const LANE_OUTBOUND: &str = "outbound";
+/// How long SY.edge's call waits for the channel's reply.
+const REQUEST_REPLY_WAIT: Duration = Duration::from_secs(25);
+/// How long the router is tried again between attempts.
+const ROUTER_RETRY: Duration = Duration::from_secs(2);
+
+/// Runs the node of the channel `C` until it is stopped. A node's `main` calls it.
+pub fn run<C: Channel>() -> ! {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the tokio runtime");
+    let code = match runtime.block_on(run_node::<C>()) {
+        Ok(()) => 0,
+        Err(error) => {
+            tracing::error!(error = %format!("{error:#}"), "the IO node stopped on an error");
+            1
+        }
+    };
+    std::process::exit(code)
+}
+
+async fn run_node<C: Channel>() -> anyhow::Result<()> {
+    fluxbee_sdk::logging::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+    let contract = C::contract();
+    let problems = contract.problems();
+    anyhow::ensure!(
+        problems.is_empty(),
+        "the channel's contract has mistakes: {}",
+        problems.join("; ")
+    );
+    let settings = Settings::from_env()?;
+    tracing::info!(node_name = %settings.node_name, channel = %contract.channel(), "IO node starting");
+
+    let mut profile = OperationalRouteProfile::builder()
+        .command_channel(LANE_CONTROL)
+        .command_channel(LANE_OUTBOUND)
+        .post_pending_rule(
+            RouteMatch::any_msg_type(SYSTEM_KIND),
+            RouteTarget::Command(LANE_CONTROL),
+        )
+        .post_pending_rule(
+            RouteMatch::any_msg_type(ADMIN_KIND),
+            RouteTarget::Command(LANE_CONTROL),
+        );
+    if let Reach::CalledIn { family } = contract.reach() {
+        profile = profile.command_channel(LANE_REQUESTS).post_pending_rule(
+            RouteMatch::any_msg_type(family.clone()),
+            RouteTarget::Command(LANE_REQUESTS),
+        );
+    }
+    let profile = profile
+        .post_pending_rule(RouteMatch::Any, RouteTarget::Command(LANE_OUTBOUND))
+        .build()?;
+    let dispatcher = RouterDispatcher::connect_with_retry(
+        NodeConfig {
+            name: settings.node_name.clone(),
+            router_socket: settings.router_socket.clone(),
+            uuid_persistence_dir: settings.uuid_dir.clone(),
+            uuid_mode: NodeUuidMode::Persistent,
+            config_dir: settings.config_dir.clone(),
+            version: settings.version.clone(),
+        },
+        ROUTER_RETRY,
+        profile,
+    )
+    .await?;
+
+    let credentials: Arc<dyn CredentialReader> = match settings.ilk.as_ref() {
+        Some(ilk) => Arc::new(VaultReader {
+            client: VaultClient::for_primary(
+                Arc::clone(&dispatcher),
+                VaultCallerOwned::new(ilk.clone(), settings.node_name.clone()),
+            ),
+        }),
+        None => Arc::new(NoIdentity),
+    };
+    let control = Arc::new(Control::<C>::boot(settings, contract, credentials));
+    let state = control.state();
+    tracing::info!(node_name = %control.settings.node_name, state = %state.current_state.as_str(),
+        config_version = state.config_version, "config at boot");
+    control.start_at_boot();
+
+    let control_lane = dispatcher.take_command_receiver(LANE_CONTROL).await?;
+    let outbound_lane = dispatcher.take_command_receiver(LANE_OUTBOUND).await?;
+    let mut loops = vec![
+        tokio::spawn(control_loop(
+            Arc::clone(&control),
+            Arc::clone(&dispatcher),
+            control_lane,
+        )),
+        tokio::spawn(outbound_loop(
+            Arc::clone(&control),
+            Arc::clone(&dispatcher),
+            outbound_lane,
+        )),
+    ];
+    if matches!(control.contract.reach(), Reach::CalledIn { .. }) {
+        let requests_lane = dispatcher.take_command_receiver(LANE_REQUESTS).await?;
+        loops.push(tokio::spawn(requests_loop(
+            Arc::clone(&control),
+            Arc::clone(&dispatcher),
+            requests_lane,
+        )));
+    }
+
+    let stopped_by = wait_for_stop().await;
+    tracing::info!(node_name = %control.settings.node_name, signal = %stopped_by, "IO node stopping");
+    control.stop();
+    for task in loops {
+        task.abort();
+    }
+    let _ = dispatcher.sender_snapshot().close().await;
+    Ok(())
+}
+
+/// Waits for `SIGTERM` or ctrl-c, and names which came.
+async fn wait_for_stop() -> &'static str {
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(term) => term,
+        Err(error) => {
+            tracing::warn!(error = %error, "no SIGTERM handler; waiting for ctrl-c only");
+            let _ = tokio::signal::ctrl_c().await;
+            return "ctrl-c";
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => "SIGTERM",
+        _ = tokio::signal::ctrl_c() => "ctrl-c",
+    }
+}
+
+/// A `system` answer to `incoming`, named `name`.
+fn system_reply(sender: &NodeSender, incoming: &Message, name: &str, payload: Value) -> Message {
+    Message {
+        routing: Routing {
+            src: sender.uuid().to_string(),
+            src_l2_name: None,
+            dst: Destination::Unicast(incoming.routing.src.clone()),
+            ttl: 16,
+            trace_id: incoming.routing.trace_id.clone(),
+        },
+        meta: Meta {
+            msg_type: SYSTEM_KIND.to_string(),
+            msg: Some(name.to_string()),
+            ..Meta::default()
+        },
+        payload,
+    }
+}
+
+/// The answer a refused control request names, in its verb's own shape, so its sender does not wait
+/// out its timeout.
+fn refusal_reply(sender: &NodeSender, incoming: &Message, verb: &str, reason: &str) -> Message {
+    let refusal = json!({"status": "error", "error_code": "unauthorized", "message": reason});
+    match verb {
+        MSG_NODE_STATUS_GET => {
+            system_reply(sender, incoming, MSG_NODE_STATUS_GET_RESPONSE, refusal)
+        }
+        MSG_PING => system_reply(sender, incoming, MSG_PONG, refusal),
+        MSG_STATUS => system_reply(sender, incoming, MSG_STATUS_RESPONSE, refusal),
+        _ => build_node_config_response_message(
+            incoming,
+            sender.uuid(),
+            json!({"ok": false, "error": {"code": "unauthorized", "message": reason}}),
+        ),
+    }
+}
+
+/// The control lane: the control plane's requests, each answered; notices and replies never.
+async fn control_loop<C: Channel>(
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    mut lane: RpcCommandReceiver,
+) {
+    let node = control.settings.node_name.clone();
+    while let Some(msg) = lane.recv().await {
+        if is_infrastructure_message(&msg) {
+            tracing::debug!(node_name = %node, msg = ?msg.meta.msg, src = ?msg.routing.src_l2_name,
+                "a notice or a reply: not answered");
+            continue;
+        }
+        if is_vault_secret_changed(&msg) {
+            tracing::debug!(node_name = %node, "VAULT_SECRET_CHANGED: not read yet");
+            continue;
+        }
+        let sender = dispatcher.sender_snapshot();
+        let reply = match control_request(&msg, &node, &CONTROL_VERBS) {
+            ControlRequest::Run(MSG_CONFIG_GET) => Some(build_node_config_response_message(
+                &msg,
+                sender.uuid(),
+                control.config_get_payload(),
+            )),
+            ControlRequest::Run(MSG_CONFIG_SET) => {
+                // A CONFIG_SET reads credentials and starts the channel: it runs apart, so the
+                // status is answered meanwhile.
+                let control = Arc::clone(&control);
+                let dispatcher = Arc::clone(&dispatcher);
+                tokio::spawn(async move {
+                    let payload = control.config_set(&msg).await;
+                    let sender = dispatcher.sender_snapshot();
+                    let reply = build_node_config_response_message(&msg, sender.uuid(), payload);
+                    if let Err(error) = sender.send(reply).await {
+                        tracing::warn!(error = %error, "the CONFIG_SET's answer was not sent");
+                    }
+                });
+                None
+            }
+            ControlRequest::Run(MSG_NODE_STATUS_GET) => Some(system_reply(
+                &sender,
+                &msg,
+                MSG_NODE_STATUS_GET_RESPONSE,
+                control.status_payload(),
+            )),
+            ControlRequest::Run(MSG_PING) => Some(system_reply(
+                &sender,
+                &msg,
+                MSG_PONG,
+                control.ping_payload(),
+            )),
+            ControlRequest::Run(MSG_STATUS) => Some(system_reply(
+                &sender,
+                &msg,
+                MSG_STATUS_RESPONSE,
+                control.status_response_payload(),
+            )),
+            ControlRequest::Refuse { verb, reason } => {
+                tracing::warn!(node_name = %node, src = ?msg.routing.src_l2_name, verb = %verb,
+                    reason = %reason, "control request refused");
+                Some(refusal_reply(&sender, &msg, verb, &reason))
+            }
+            ControlRequest::Run(_) | ControlRequest::Other => {
+                if is_system_kind(&msg.meta.msg_type) {
+                    let name = msg.meta.msg.clone().unwrap_or_default();
+                    Some(build_node_config_response_message(
+                        &msg,
+                        sender.uuid(),
+                        json!({"ok": false, "node_name": node,
+                               "error": {"code": "unknown_system_msg",
+                                         "message": format!("Unsupported control-plane command: {name}")}}),
+                    ))
+                } else {
+                    tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "an admin message that is no control verb: not answered");
+                    None
+                }
+            }
+        };
+        if let Some(reply) = reply {
+            if let Err(error) = sender.send(reply).await {
+                tracing::warn!(node_name = %node, error = %error, "a control answer was not sent");
+            }
+        }
+    }
+}
+
+/// Why a message for the channel is not taken now: while the channel does not run, its reason (the
+/// rule of docs/io/io-skeleton-v1.md §4, row 8).
+fn not_running_reason<C: Channel>(control: &Control<C>) -> Option<(String, String)> {
+    control
+        .channel_problem()
+        .filter(|problem| problem.code != "listen_failed" && !connection_state(&problem.code))
+        .map(|problem| {
+            let reason = if problem.code == "not_configured" || problem.code == "unconfigured" {
+                "not_configured"
+            } else {
+                "channel_not_running"
+            };
+            (
+                reason.to_string(),
+                format!("{}: {}", problem.code, problem.message),
+            )
+        })
+}
+
+fn connection_state(code: &str) -> bool {
+    matches!(
+        code,
+        "connecting" | "auth_failed" | "untrusted_certificate" | "unreachable"
+    )
+}
+
+/// The outbound lane: messages for the channel. While the channel does not run, each is answered
+/// `NOT_TAKEN` with the reason; sending them is the next part of stage 1.
+async fn outbound_loop<C: Channel>(
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    mut lane: RpcCommandReceiver,
+) {
+    let node = control.settings.node_name.clone();
+    while let Some(msg) = lane.recv().await {
+        if is_infrastructure_message(&msg) || !may_answer_not_taken(&msg) {
+            tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "a notice or a reply on the outbound lane: not answered");
+            continue;
+        }
+        let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
+            (
+                "not_built".to_string(),
+                "the IO skeleton does not send yet".to_string(),
+            )
+        });
+        let sender = dispatcher.sender_snapshot();
+        let answer = build_not_taken(sender.uuid(), &msg, &reason, false, &detail);
+        if let Err(error) = sender.send(answer).await {
+            tracing::warn!(node_name = %node, error = %error, "a NOT_TAKEN was not sent");
+        }
+    }
+}
+
+/// A call from SY.edge as `listen` takes it: its method, path, query and headers from the message's
+/// context, its body the payload. A call sent to the node alone waits for the channel's reply; one
+/// sent to a family (a shared webhook) does not.
+fn request_of(msg: &Message) -> (Request, Option<oneshot::Receiver<Value>>) {
+    let context = msg.meta.context.clone().unwrap_or(Value::Null);
+    let text = |key: &str| context.get(key).and_then(Value::as_str).map(str::to_string);
+    let waits = matches!(msg.routing.dst, Destination::Unicast(_));
+    let (answer, answered) = if waits {
+        let (answer, answered) = oneshot::channel();
+        (Some(answer), Some(answered))
+    } else {
+        (None, None)
+    };
+    let request = Request::new(
+        &text("method").unwrap_or_else(|| "POST".to_string()),
+        &text("path").unwrap_or_else(|| "/".to_string()),
+        text("query"),
+        context
+            .get("headers")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_else(Map::new),
+        msg.payload.clone(),
+        answer,
+    );
+    (request, answered)
+}
+
+/// The requests lane: SY.edge's calls, each handed to the running channel's `listen`. While the
+/// channel does not run, a call that waits is answered with the reason.
+async fn requests_loop<C: Channel>(
+    control: Arc<Control<C>>,
+    dispatcher: Arc<RouterDispatcher>,
+    mut lane: RpcCommandReceiver,
+) {
+    let node = control.settings.node_name.clone();
+    while let Some(msg) = lane.recv().await {
+        let target = {
+            let slot = control
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.running
+                .as_ref()
+                .map(|running| running.requests.clone())
+        };
+        let (request, answered) = request_of(&msg);
+        let reply_to = msg.clone();
+        let dispatcher = Arc::clone(&dispatcher);
+        let node = node.clone();
+        match target {
+            Some(requests) => {
+                if requests.send(request).await.is_err() {
+                    tracing::warn!(node_name = %node, "a call came while the channel restarted");
+                    continue;
+                }
+                if let Some(answered) = answered {
+                    tokio::spawn(async move {
+                        if let Ok(Ok(body)) =
+                            tokio::time::timeout(REQUEST_REPLY_WAIT, answered).await
+                        {
+                            send_edge_reply(&dispatcher, &reply_to, body).await;
+                        }
+                    });
+                }
+            }
+            None => {
+                let reason = not_running_reason(&control)
+                    .map(|(reason, _)| reason)
+                    .unwrap_or_else(|| "channel_not_running".to_string());
+                tracing::warn!(node_name = %node, reason = %reason, "a call came while the channel does not run");
+                if answered.is_some() {
+                    send_edge_reply(
+                        &dispatcher,
+                        &reply_to,
+                        json!({"status": "error", "error_code": reason}),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
+/// The channel's reply to a call: a message of the call's family on its trace, which SY.edge turns
+/// into HTTP 200 with `body`.
+async fn send_edge_reply(dispatcher: &RouterDispatcher, call: &Message, body: Value) {
+    let sender = dispatcher.sender_snapshot();
+    let reply = Message {
+        routing: Routing {
+            src: sender.uuid().to_string(),
+            src_l2_name: None,
+            dst: Destination::Unicast(call.routing.src.clone()),
+            ttl: 16,
+            trace_id: call.routing.trace_id.clone(),
+        },
+        meta: Meta {
+            msg_type: call.meta.msg_type.clone(),
+            ..Meta::default()
+        },
+        payload: body,
+    };
+    if let Err(error) = sender.send(reply).await {
+        tracing::warn!(error = %error, "a reply to SY.edge was not sent");
+    }
+}

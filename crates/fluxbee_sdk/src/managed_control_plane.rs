@@ -293,6 +293,34 @@ pub fn persist_effective_config_with_root(
     effective: &Value,
     nodes_root: &Path,
 ) -> Result<(), ControlPlaneError> {
+    persist_effective_config(node_name, config_version, effective, nodes_root, None)
+}
+
+/// [`persist_effective_config_with_root`], with the file readable by its owner only (0600), as the
+/// orchestrator writes it. The IO skeleton writes its config so (docs/io/io-skeleton-v1.md §6); the
+/// nodes that call the other keep their file's mode.
+pub fn persist_effective_config_private_with_root(
+    node_name: &str,
+    config_version: u64,
+    effective: &Value,
+    nodes_root: &Path,
+) -> Result<(), ControlPlaneError> {
+    persist_effective_config(
+        node_name,
+        config_version,
+        effective,
+        nodes_root,
+        Some(0o600),
+    )
+}
+
+fn persist_effective_config(
+    node_name: &str,
+    config_version: u64,
+    effective: &Value,
+    nodes_root: &Path,
+    mode: Option<u32>,
+) -> Result<(), ControlPlaneError> {
     let path = managed_node_config_path_with_root(node_name, nodes_root)?;
     // Preserve _system from the current file (orchestrator-owned); default to a minimal one.
     let mut system = std::fs::read_to_string(&path)
@@ -310,11 +338,15 @@ pub fn persist_effective_config_with_root(
     } else {
         root = json!({ "_system": system, "config": effective });
     }
-    write_json_atomic(&path, &serde_json::to_string_pretty(&root)?)?;
+    write_json_atomic(&path, &serde_json::to_string_pretty(&root)?, mode)?;
     Ok(())
 }
 
-fn write_json_atomic(path: &Path, content: &str) -> Result<(), ControlPlaneError> {
+fn write_json_atomic(
+    path: &Path,
+    content: &str,
+    mode: Option<u32>,
+) -> Result<(), ControlPlaneError> {
     let parent = path.parent().ok_or_else(|| {
         ControlPlaneError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -329,7 +361,20 @@ fn write_json_atomic(path: &Path, content: &str) -> Result<(), ControlPlaneError
             .unwrap_or("config"),
         std::process::id()
     ));
-    std::fs::write(&tmp, content)?;
+    match mode {
+        None => std::fs::write(&tmp, content)?,
+        Some(mode) => {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(mode)
+                .open(&tmp)?;
+            file.write_all(content.as_bytes())?;
+        }
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -531,6 +576,31 @@ mod tests {
         assert!(failed["last_error"]["message"]
             .as_str()
             .is_some_and(|message| message.contains("missing behavior.model")));
+    }
+
+    #[test]
+    fn private_persist_writes_the_file_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("persist-private");
+        write_config(
+            &root,
+            "IO.chat.main@motherbee",
+            &json!({"_system":{"config_version":1},"tenant_id":"tnt:1"}),
+        );
+        persist_effective_config_private_with_root(
+            "IO.chat.main@motherbee",
+            2,
+            &json!({"tenant_id":"tnt:1","chat":{"room":"general"}}),
+            &root,
+        )
+        .expect("persist");
+        let path = managed_node_config_path_with_root("IO.chat.main@motherbee", &root).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["_system"]["config_version"], json!(2));
+        assert_eq!(written["chat"]["room"], json!("general"));
     }
 
     #[test]
