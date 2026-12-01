@@ -25,6 +25,7 @@ use tracing_subscriber::EnvFilter;
 use crate::channel::Channel;
 use crate::contract::Reach;
 use crate::control::{Control, CredentialReader, NoIdentity, VaultReader, CONTROL_VERBS};
+use crate::inbound::{Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::settings::Settings;
 
@@ -114,7 +115,18 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         }),
         None => Arc::new(NoIdentity),
     };
-    let control = Arc::new(Control::<C>::boot(settings, contract, credentials));
+    let inbound = InboundHandle(Arc::new(Inbound::new(
+        settings.node_name.clone(),
+        settings.tenant.clone().unwrap_or_default(),
+        contract.channel().to_string(),
+        Arc::clone(&dispatcher),
+    )?));
+    let control = Arc::new(Control::<C>::boot(
+        settings,
+        contract,
+        credentials,
+        Arc::new(inbound),
+    ));
     let state = control.state();
     tracing::info!(node_name = %control.settings.node_name, state = %state.current_state.as_str(),
         config_version = state.config_version, "config at boot");

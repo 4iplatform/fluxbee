@@ -11,6 +11,12 @@ pub const SKELETON_KEYS: [&str; 2] = ["io", "identity"];
 pub const STAMPED_KEYS: [&str; 2] = ["_system", "tenant_id"];
 /// The longest wait for identity a config may set, in milliseconds.
 pub const IDENTITY_TIMEOUT_MAX_MS: u64 = 60_000;
+/// The shortest window that consolidates a writer's messages, in seconds (the operator, 2026-12-01).
+pub const CONSOLIDATE_MIN_S: u64 = 60;
+/// The longest window, in seconds.
+pub const CONSOLIDATE_MAX_S: u64 = 180;
+/// The window when the config sets none, in seconds.
+pub const CONSOLIDATE_DEFAULT_S: u64 = 60;
 
 /// The type of a field in a channel's config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,8 +370,8 @@ fn check_vault_ref(
     Ok(())
 }
 
-/// The skeleton's `io` keys: `dst_node`, `person_ilk` and `frontdesk.enabled`. Which node answers
-/// the frontdesk never comes from a config (FINDINGS A-350).
+/// The skeleton's `io` keys: `dst_node`, `person_ilk`, `consolidate_seconds` and `frontdesk.enabled`.
+/// Which node answers the frontdesk never comes from a config (FINDINGS A-350).
 fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
     let Some(io) = io else { return Ok(()) };
     let io = io
@@ -376,6 +382,16 @@ fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
             "dst_node" => {
                 if !Kind::Text.matches(value) {
                     return Err(ConfigError::invalid("'io.dst_node' must be a node's name"));
+                }
+            }
+            "consolidate_seconds" => {
+                let ok = value
+                    .as_u64()
+                    .is_some_and(|s| (CONSOLIDATE_MIN_S..=CONSOLIDATE_MAX_S).contains(&s));
+                if !ok {
+                    return Err(ConfigError::invalid(format!(
+                        "'io.consolidate_seconds' must be a whole number from {CONSOLIDATE_MIN_S} to {CONSOLIDATE_MAX_S}"
+                    )));
                 }
             }
             "person_ilk" => {
@@ -475,7 +491,7 @@ mod tests {
                 "room": "general",
                 "auth": {"type": "vault_ref", "resource_type": "chat", "key": "chat-token"}
             },
-            "io": {"dst_node": "AI.sales@motherbee", "frontdesk": {"enabled": true}},
+            "io": {"dst_node": "AI.sales@motherbee", "frontdesk": {"enabled": true}, "consolidate_seconds": 120},
             "identity": {"timeout_ms": 5000},
             "_system": {"config_version": 3},
             "tenant_id": "tnt:1"
@@ -568,6 +584,8 @@ mod tests {
             ("io", json!({"workspace_id": "T1"})),
             ("io", json!({"frontdesk": {"enabled": "yes"}})),
             ("io", json!({"person_ilk": "person-1"})),
+            ("io", json!({"consolidate_seconds": 30})),
+            ("io", json!({"consolidate_seconds": 181})),
             ("identity", json!({"timeout_ms": 0})),
             (
                 "identity",

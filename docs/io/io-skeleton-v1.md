@@ -204,6 +204,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   | --- | --- |
   | `io.dst_node` | where arrivals go; without it the router resolves |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
+  | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default) |
   | `io.frontdesk.enabled` | the frontdesk's handoff, on or off |
   | `identity.timeout_ms` | how long to wait for identity |
 
@@ -245,35 +246,46 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
 ### Rows 6 and 7: the writer, and what comes in made a message
 
-- **The writer:**
-  - Looked up in identity's shared memory by the channel, the address and the node's tenant, through
-    the SDK.
-  - On a miss, an `ILK_PROVISION` to SY.identity@motherbee, with the stable ICH id
-    (`stable_ich_id`) and the writer's kind. The skeleton writes that request on the SDK's
-    messages; it runs off the control lane.
-  - A known writer needs no answer from SY.identity: the shared memory is the hive's own. Only a new
-    writer's first message waits for one. When identity does not answer it, the arrival is not taken
-    (`identity_unavailable`), and a channel that redelivers brings it again. Without identity the
-    system does not work, so a message never goes with no writer (the operator, 2026-12-01).
-- **The message:**
-  - `text/v1` through the SDK; the SDK's send moves a long text to a blob.
-  - Files go to blobs through the SDK.
-  - `meta.context.io` holds the channel, the node's address, the writer, the conversation, the
-    message's id and the reply.
-  - `meta.thread_id` comes from the SDK's `compute_thread_id`, and `meta.ich` is
-    `<channel>://<address>`.
-  - The destination is `io.dst_node`, or the router resolves it.
-- **Duplicates:** the key is the channel, the conversation and the message's id, kept in memory. It
-  is marked only once the router took the message.
+- **Consolidation** (the operator, 2026-12-01): people write in pieces (a line, ENTER, a line), and
+  an agent answering each piece loops.
+  - A writer's messages in one conversation wait in a window. The first message opens it, and it
+    closes `io.consolidate_seconds` later (60 to 180 s, 60 by default).
+  - When it closes, the window goes as **one** message: its texts in order, a line each, and all its
+    files.
+  - The window's length shows in `CONFIG_GET` and in the status (`extensions.consolidate_seconds`).
+- **Repeats from the source** (Slack, WhatsApp, the outside):
+  - a message id taken in the last 10 minutes is dropped (50,000 ids at most, in memory);
+  - inside a window, the same text again, with no file, is dropped.
+- **The writer** is resolved on a window's first message:
+  - looked up in the hive's identity shared memory, by the channel, the address and the node's
+    tenant;
+  - or remembered for a minute after its provision, while that memory catches up;
+  - or provisioned by `ILK_PROVISION` to SY.identity@motherbee in the IO's tenant (its cost
+    center), with the stable ICH id and the writer's kind (a person or an agent).
+
+  When identity does not answer, the arrival is not taken (`identity_unavailable`), and the channel
+  brings it again. A message never goes with no writer.
+- **Files** go to blobs through the SDK:
+  - up to 100 MB each, the SDK's limit;
+  - a larger file is left out, and a line in the text names it;
+  - a blob that cannot be written makes the arrival not taken (`blob_failed`).
 - **`arrived`:**
-  - before handing over, it checks that the link to the router is up;
-  - `Taken` means the SDK took the message on a live link;
-  - `NotTaken` leaves the duplicate unmarked, so the channel's next delivery passes.
+  - with the router's link down, the arrival is not taken (`router_down`);
+  - `Ok` means the arrival waits in its window.
+- **The message:**
+  - `text/v1`;
+  - `meta.src_ilk` is the writer's ILK;
+  - `meta.thread_id` comes from the SDK's `compute_thread_id` (a thread, a channel or a pair);
+  - `meta.ich` is `<channel>://<address>`;
+  - the destination is `io.dst_node`, or the router resolves it.
+- **`meta.context.io`** keeps the names the AI side reads today: `reply_target`, which an answer
+  carries back (the window's last one); `channel`; `conversation` (`kind`, `id`, `thread_id`);
+  `sender` (`kind`, `id`, `name`); `message` (`id`, `timestamp`, `parts`); and `entrypoint`.
+  `notice` waits for the ED's details.
+- **The trace:** the IO's entry says `message`, and how many parts it joined.
 - **The frontdesk:** when `io.frontdesk.enabled` is on and the writer's ILK is not complete in
   identity, a handoff goes to SY.frontdesk.gov@motherbee. When it runs and what it sends are defined
-  against the frontdesk's contract ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)) while stage 1
-  is built (the operator, 2026-12-01).
-- **The trace:** the entry notes what arrived.
+  against the frontdesk's contract ([sy-frontdesk-gov](../nodes/sy-frontdesk-gov.md)) in part 6.
 
 ### Row 8: a message to it, sent out
 
@@ -357,6 +369,8 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   Every core deploy restarts the router.
 - **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
   send.
+- **What waits in a consolidation window is lost** if the node restarts, and also if the router's
+  link stays down for a minute when the window closes. The channel already counted it as taken.
 - **A new writer's first message, while identity does not answer,** is not taken. A channel that
   cannot deliver it again (a webhook) loses it.
 - **Duplicates are kept in memory.** After a restart, a channel's redelivery of a message already

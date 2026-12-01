@@ -23,8 +23,8 @@ use tokio::task::JoinHandle;
 use crate::channel::Channel;
 use crate::config::{Config, Secret};
 use crate::contract::{Contract, Reach};
+use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
-use crate::message::NotTaken;
 use crate::settings::Settings;
 
 /// The control verbs an IO node runs.
@@ -269,6 +269,7 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         "skeleton_keys": {
             "io.dst_node": "text",
             "io.person_ilk": "ilk",
+            "io.consolidate_seconds": "number (60 to 180, 60 by default)",
             "io.frontdesk.enabled": "flag",
             "identity.timeout_ms": "number"
         }
@@ -284,6 +285,8 @@ pub(crate) struct Control<C> {
     pub slot: Mutex<Slot<C>>,
     /// The credentials the running instance was started with.
     secrets: Mutex<BTreeMap<String, Secret>>,
+    /// Where the running instance's arrivals go.
+    sink: Arc<dyn ArrivalSink>,
     /// One change at a time: a `CONFIG_SET`, or a credentials' refresh.
     apply: tokio::sync::Mutex<()>,
 }
@@ -295,6 +298,7 @@ impl<C: Channel> Control<C> {
         settings: Settings,
         contract: Contract,
         credentials: Arc<dyn CredentialReader>,
+        sink: Arc<dyn ArrivalSink>,
     ) -> Self {
         let plane = if settings.ilk.is_none() || settings.tenant.is_none() {
             failed(problem(
@@ -321,6 +325,7 @@ impl<C: Channel> Control<C> {
             plane: Mutex::new(plane),
             slot: Mutex::new(Slot::new()),
             secrets: Mutex::new(BTreeMap::new()),
+            sink,
             apply: tokio::sync::Mutex::new(()),
         }
     }
@@ -382,9 +387,9 @@ impl<C: Channel> Control<C> {
             .map_err(|error| problem("channel_start_failed", format!("{error:#}")))
     }
 
-    /// Runs `instance`, started with `secrets`, in place of the running one.
-    fn install(&self, instance: C, secrets: BTreeMap<String, Secret>) {
-        let running = self.run_instance(instance);
+    /// Runs `instance`, started with `config` and `secrets`, in place of the running one.
+    fn install(&self, instance: C, config: &Value, secrets: BTreeMap<String, Secret>) {
+        let running = self.run_instance(instance, config);
         let mut slot = lock(&self.slot);
         slot.cancel_retry();
         slot.running = Some(running);
@@ -400,8 +405,10 @@ impl<C: Channel> Control<C> {
         lock(&self.secrets).clear();
     }
 
-    /// Runs `instance`: its `listen`, started again after it returns, with a backoff.
-    fn run_instance(&self, instance: C) -> Running<C> {
+    /// Runs `instance`, started with `config`: its `listen`, started again after it returns, with a
+    /// backoff, and its arrivals handed to the inbound.
+    fn run_instance(&self, instance: C, config: &Value) -> Running<C> {
+        let origin = Origin::of(instance.address(), config);
         let instance = Arc::new(instance);
         let (listen, mut ends) = listen_pair(LISTEN_QUEUE);
         let health = Arc::new(Mutex::new(ListenHealth::default()));
@@ -433,10 +440,11 @@ impl<C: Channel> Control<C> {
                 }
             })
         };
-        // Arrivals are taken by the next part of stage 1; until then each is not taken.
+        let sink = Arc::clone(&self.sink);
         let arrivals = tokio::spawn(async move {
-            while let Some(Handoff { answer, .. }) = ends.arrivals.recv().await {
-                let _ = answer.send(Err(NotTaken::new("not_built")));
+            while let Some(Handoff { arrival, answer }) = ends.arrivals.recv().await {
+                let taken = sink.take(arrival, &origin).await;
+                let _ = answer.send(taken);
             }
         });
         Running {
@@ -474,7 +482,7 @@ impl<C: Channel> Control<C> {
             loop {
                 match control.start_instance(&config).await {
                     Ok((instance, secrets)) => {
-                        let running = control.run_instance(instance);
+                        let running = control.run_instance(instance, &config);
                         let mut slot = lock(&control.slot);
                         slot.running = Some(running);
                         slot.retry = None;
@@ -555,7 +563,7 @@ impl<C: Channel> Control<C> {
         match self.start_with(&config, secrets.clone()).await {
             Ok(instance) => {
                 tracing::info!(node_name = %node, "the credentials changed: the channel starts again with them");
-                self.install(instance, secrets);
+                self.install(instance, &config, secrets);
             }
             Err(error) => {
                 tracing::warn!(node_name = %node, error = %error.message,
@@ -624,6 +632,9 @@ impl<C: Channel> Control<C> {
             if let Some(running) = slot.running.as_ref() {
                 payload["extensions"]["connection"] = running.connection.borrow().to_status();
             }
+        }
+        if let Some(config) = state.effective_config.as_ref() {
+            payload["extensions"]["consolidate_seconds"] = json!(consolidate_seconds(config));
         }
         payload
     }
@@ -753,7 +764,7 @@ impl<C: Channel> Control<C> {
             &self.settings.nodes_root,
         )
         .map_err(|error| problem("config_persist_error", error.to_string()))?;
-        self.install(instance, secrets);
+        self.install(instance, &candidate, secrets);
         *lock(&self.plane) = ManagedControlPlaneState {
             current_state: ManagedNodeLifecycleState::Configured,
             schema_version: set.schema_version,
@@ -781,7 +792,16 @@ mod tests {
     use super::*;
     use crate::contract::Kind;
     use crate::listen::Listen;
-    use crate::message::{Outbound, Sent};
+    use crate::message::{Arrival, NotTaken, Outbound, Sent};
+
+    struct NoInbound;
+
+    #[async_trait]
+    impl ArrivalSink for NoInbound {
+        async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
+            Err(NotTaken::new("no_inbound_in_this_test"))
+        }
+    }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
 
     /// A channel whose `start` fails for a room named "broken" or a token "bad".
@@ -864,7 +884,12 @@ mod tests {
         let mut secrets = BTreeMap::new();
         secrets.insert("fake-token".to_string(), json!({"token": "t-1"}));
         let vault = Arc::new(Vault(Mutex::new(secrets)));
-        let control = Control::boot(settings, Fake::contract(), vault.clone());
+        let control = Control::boot(
+            settings,
+            Fake::contract(),
+            vault.clone(),
+            Arc::new(NoInbound),
+        );
         (control, vault)
     }
 

@@ -111,8 +111,6 @@ impl Request {
 
 /// An arrival handed to the skeleton, with where its answer goes.
 pub(crate) struct Handoff {
-    // The inbound reads it (stage 1, part 4).
-    #[allow(dead_code)]
     pub arrival: Arrival,
     pub answer: oneshot::Sender<Result<(), NotTaken>>,
 }
