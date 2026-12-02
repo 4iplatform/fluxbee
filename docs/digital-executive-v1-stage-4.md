@@ -1,6 +1,6 @@
 # The Digital Executive v1, stage 4: the ED's email
 
-**Status:** the build design, 2026-11-28, consolidated from the identity talk of the same day
+**Status:** the build design, 2026-11-28 (§2.3's birth replaced from 0.1.180, notes §61), consolidated from the identity talk of the same day
 ([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). **Built and live:** 4B in 0.1.165, 4A in 0.1.166,
 4C in 0.1.167, 4D in 0.1.168, each release's gate passed (lab/DEPLOYMENTS.md). Next: 4E, Google, once
 Cloud's credentials are in the vault.
@@ -158,6 +158,13 @@ provider's login: the refresh token goes in that key, and the app's key (client 
 one key per installation (§7). As in stage 2, the order carries only key names.
 
 ### 2.3 An ED's birth
+
+> **Replaced from 0.1.180** ([notes](digital-executive-v1.md) §61, the operator's call of
+> 2026-12-01): an ED is born with its email and no connector, in two orders. The birth is
+> `cd_deploy` of `plain-ed` 3, its email a blank of its own (Fluxbee Cloud proves it before the
+> order; `ADDRESS_TAKEN` as below), and makes the ED alone; every connection, the email's too, is
+> added later as in §2.4. `connections` and `EMAIL_CONNECTION_REQUIRED` are gone. What follows is
+> the birth as built in 0.1.168–0.1.179.
 
 `cd_deploy` of an executive carries `connections`, with exactly one of the family `email`
 (otherwise `EMAIL_CONNECTION_REQUIRED`). Its address becomes the ED's identifying email. One
@@ -391,7 +398,9 @@ notice with its kind.
 
 ## 9. What it looks like
 
-**An ED's birth** (through Cloud, to SY.admin's `POST /cd/deployments`):
+**An ED's birth as built in 0.1.168–0.1.179** (through Cloud, to SY.admin's `POST
+/cd/deployments`; from 0.1.180 the birth carries the email among its blanks and no connection,
+§2.3):
 
 ```json
 {

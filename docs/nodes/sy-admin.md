@@ -715,13 +715,13 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
   `CREDENTIAL_IN_USE` (a credential key another deployment of the tenant holds, or two blanks of
   the order name: a key is one node's, FINDINGS A-395), `NUMBER_TAKEN` and
-  `DEPLOYMENT_NOT_REMOVABLE` `409`; a connection's ([stage
-  4](../digital-executive-v1-stage-4.md) §2.3, §2.4) `ADDRESS_TAKEN` (another ED's address, a Cloud
-  login or a person's email in identity, or another deployment's), `ONE_EMAIL_PER_ED` and
-  `ADDRESS_NOT_THE_EDS` `409`, and `EMAIL_CONNECTION_REQUIRED` (an ED's birth with no email
-  connection) and `CONNECTION_FAILED` (the same order again of a deployment whose connection did not
-  connect; its `payload.failure.connection` says what the IO said, as `cd_get`'s `failure` does)
-  `422`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
+  `DEPLOYMENT_NOT_REMOVABLE` `409`; an ED's email's and a connection's
+  ([notes](../digital-executive-v1.md) §61, [stage 4](../digital-executive-v1-stage-4.md) §2.4)
+  `ADDRESS_TAKEN` (another ED's address, a Cloud login or a person's email in identity, or another
+  deployment's), `ONE_EMAIL_PER_ED` and `ADDRESS_NOT_THE_EDS` `409`, and `CONNECTION_FAILED` (the
+  same order again of a deployment whose connection did not connect; its
+  `payload.failure.connection` says what the IO said, as `cd_get`'s `failure` does) `422`. An ED is
+  born with its email and no connection: `cd_deploy` takes no `connections`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
   `payload.retryable: true` (`deploy_error_http_status`, `DEPLOY_RETRYABLE_CODES`): SY.deploy's
   `BUSY` is a `503`, where SY.wf-rules' is a `409`. SY.deploy not answering within 10 s, or not
   reachable, is `503 DEPLOY_UNAVAILABLE` with `payload.retryable: true` (`deploy_order_answer`): a
