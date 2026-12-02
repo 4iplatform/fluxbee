@@ -15804,10 +15804,10 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // the ED's. SY.deploy's ADDRESS_TAKEN (another holds the address) is identity's 409 below.
         | "ONE_EMAIL_PER_ED"
         | "ADDRESS_NOT_THE_EDS" => 409,
-        // An ED's birth that carries no email connection; and a connection that did not connect
-        // (its IO's credential, certificate or server refused), the failure of its deployment and
-        // the answer to its order sent again, with what the IO said in payload.failure.connection.
-        "EMAIL_CONNECTION_REQUIRED" | "CONNECTION_FAILED" => 422,
+        // A connection that did not connect (its IO's credential, certificate or server refused),
+        // the failure of its deployment and the answer to its order sent again, with what the IO
+        // said in payload.failure.connection.
+        "CONNECTION_FAILED" => 422,
         "HIVE_UNAVAILABLE" | "DEPLOY_UNAVAILABLE" => 503,
         // SY.deploy's catalog (docs/digital-executive-v1-stage-3.md §3): a package its format
         // refuses (the message says why); the same id and version with another content (a change
@@ -19937,16 +19937,13 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
                 "string",
                 "Optional: the worker of a new grouping; without it, the worker with the most room. A grouping's later deployments go to its hive.",
             ),
-            admin_action_body_field(
-                "connections",
-                "object[]",
-                "An executive's birth only, and required there (docs/digital-executive-v1-stage-4.md §2.3): [{source: {id, version?}, blanks}], each a connection package of cd_catalog (kind connection) with exactly its blanks, none twice, exactly one of the family email (EMAIL_CONNECTION_REQUIRED, 422; a second ONE_EMAIL_PER_ED, 409), whose address becomes the ED's email. Each address is checked first (ADDRESS_TAKEN, 409), and each credential key is its connection's own (CREDENTIAL_IN_USE, 409). One grouping, a deployment for the executive and one for each connection; each connection's IO runs first and its connection is checked before the ED is born: one that does not connect fails them all with CONNECTION_FAILED and no ED is born. On any other order, INVALID_REQUEST.",
-            ),
         ],
         "cd_list" => vec![
             admin_action_body_field("tenant_id", "string", "Optional filter: the tenant, tnt:<uuid>."),
             admin_action_body_field("grouping_kind", "string", "Optional filter: the grouping's kind, ed."),
             admin_action_body_field("grouping_id", "string", "Optional filter: one grouping, an ED's ILK."),
+            admin_action_body_field("limit", "u32", "Optional: at most this many deployments on the page, from 1 to 200; 100 without it."),
+            admin_action_body_field("cursor", "string", "Optional: the next_cursor of the page before, with the same filters. The answer has next_cursor while more follow; a cursor that is no deployment of that list is refused, INVALID_REQUEST."),
         ],
         "cd_remove" => vec![
             admin_action_body_field(
@@ -20276,26 +20273,19 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "disable_exposure" | "unpublish_exposure" | "issue_exposure_link" => serde_json::json!({
             "exposure_id": "exp:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
         }),
-        // An ED's birth (docs/digital-executive-v1-stage-4.md §9): plain-ed with its mailbox.
+        // An ED's birth (docs/digital-executive-v1.md §61): plain-ed with its email and no
+        // connection.
         "cd_deploy" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-4111-8111-111111111111",
             "request_key": "ed-laura-1",
-            "source": { "id": "plain-ed", "version": "2" },
+            "source": { "id": "plain-ed", "version": "3" },
             "grouping": { "kind": "ed" },
             "blanks": {
                 "display_name": "Laura",
                 "company_name": "Client Co",
+                "email": "laura@client.example",
                 "personality": { "timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es" }
             },
-            "connections": [{
-                "source": { "id": "email-imap", "version": "1" },
-                "blanks": {
-                    "address": "laura@client.example",
-                    "imap_host": "mail.client.example",
-                    "smtp_host": "mail.client.example",
-                    "credential_key": "client-laura-imap"
-                }
-            }],
             "hive": "worker1"
         }),
         "cd_list" | "cd_tree" => serde_json::json!({
@@ -20665,7 +20655,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "web_status" => "curl -X GET /web/status",
         "list_exposures" => "curl -X GET /web/exposures",
         "cd_deploy" => {
-            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"2"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"connections":[{"source":{"id":"email-imap","version":"1"},"blanks":{"address":"laura@client.example","imap_host":"mail.client.example","smtp_host":"mail.client.example","credential_key":"client-laura-imap"}}],"hive":"worker1"}'"#
+            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"3"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
         }
         "cd_get" => "curl -X GET /cd/deployments/dp7xk3m2qa",
         // One filter each, unquoted: Archi's SCMD routes for /cd/* come with its own release, and
@@ -20713,7 +20703,7 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and a connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 EMAIL_CONNECTION_REQUIRED (an ED's birth with no email connection) and CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What both writes of SY.deploy's catalog say of their path, their callers and their codes
 /// (docs/digital-executive-v1-stage-3.md §3).
@@ -21501,11 +21491,11 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Read by IO.cloud and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
         ],
         "cd_deploy" => vec![
-            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, each connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}; an ED's birth also names its email and its connections' deployments ({deployment_id, source, state, connection: {family, address}}). cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1-stage-4.md §2.3): source an executive (plain-ed), grouping {kind: ed}, and connections, exactly one of the family email, whose address is the ED's email. Each connection's address must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN). The steps: each connection's IO first (run_node, its key), its status read until its connection says connected (within 90 s); then the ED (its person with its email, its document, its conscious), then each IO's relation, then the records go active together. A connection that answers auth_failed, untrusted_certificate or unreachable (or nothing within 90 s) fails every deployment of the birth with CONNECTION_FAILED: failure.connection {state, detail, fingerprint?, subject?, issuer?} says what its IO said (for an untrusted certificate, its fingerprint to pin in tls_fingerprint), its IO is retired, and no ED is born. Such a deployment never resumes: send the order again under a new request_key.",
-            "A connection added later (stage 4 §2.4): source a connection package, grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). One whose check failed (CONNECTION_FAILED) holds nothing: its order again answers its failure, and sent again under a new request_key (a new password through put_token on the same key, or the certificate's fingerprint in tls_fingerprint) it is taken at once and revives the failed deployment's IO on the same ILK; the failed one stays failed beside it.",
+            "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
+            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 3), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added. An executive whose person names no email (plain-ed 1 or 2, kept for the EDs born on them) is refused, INVALID_REQUEST.",
+            "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). One whose check failed (CONNECTION_FAILED) holds nothing: its order again answers its failure, and sent again under a new request_key (a new password through put_token on the same key, or the certificate's fingerprint in tls_fingerprint) it is taken at once and revives the failed deployment's IO on the same ILK; the failed one stays failed beside it.",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed, and not failed at its connection), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (connections[0].blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
-            "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it, an ED's birth's deployments together; cd_remove ends what was made.",
+            "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it; cd_remove ends what was made.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_remove" => vec![
@@ -53224,11 +53214,10 @@ mod tests {
             ("CREDENTIAL_IN_USE", 409),
             ("NUMBER_TAKEN", 409),
             ("DEPLOYMENT_NOT_REMOVABLE", 409),
-            // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4).
+            // An ED's email's and a connection's (notes §61, stage 4 §2.4).
             ("ADDRESS_TAKEN", 409),
             ("ONE_EMAIL_PER_ED", 409),
             ("ADDRESS_NOT_THE_EDS", 409),
-            ("EMAIL_CONNECTION_REQUIRED", 422),
             ("CONNECTION_FAILED", 422),
             ("HIVE_UNAVAILABLE", 503),
             ("BUSY", 503),
@@ -53246,16 +53235,15 @@ mod tests {
         assert_eq!(error_code_to_http_status("BUSY"), 409);
     }
 
-    /// cd_deploy's help names an ED's birth's connections, what they take, and their codes; its
-    /// example is a birth with its mailbox, of the shipped packages (docs/digital-executive-v1-stage-4.md
-    /// §2.3, §9).
+    /// cd_deploy's help says an ED is born with its email and no connection, each connection an
+    /// order of its own, and their codes; its example is a birth of the shipped plain-ed
+    /// (docs/digital-executive-v1.md §61).
     #[test]
-    fn cd_deploy_s_help_names_a_birth_s_connections_and_their_codes() {
+    fn cd_deploy_s_help_names_a_birth_with_its_email_and_the_connections_codes() {
         let spec = resolve_internal_action_spec("cd_deploy").expect("cd_deploy");
         let doc = build_admin_action_doc(spec).to_string();
         for words in [
-            "connections",
-            "EMAIL_CONNECTION_REQUIRED",
+            "its email among them, and no connection",
             "ONE_EMAIL_PER_ED",
             "ADDRESS_TAKEN",
             "CONNECTION_FAILED",
@@ -53269,17 +53257,16 @@ mod tests {
             assert!(doc.contains(words), "{words}");
         }
         assert!(!doc.contains("before it is sent again"), "{doc}");
+        assert!(!doc.contains("EMAIL_CONNECTION_REQUIRED"), "{doc}");
         let optional: Vec<String> = admin_action_body_optional_fields("cd_deploy")
             .iter()
             .filter_map(|field| field["name"].as_str().map(str::to_string))
             .collect();
-        assert_eq!(optional, ["hive", "connections"]);
+        assert_eq!(optional, ["hive"]);
         let example = admin_action_example_payload("cd_deploy");
-        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "2"}));
-        assert_eq!(
-            example["connections"][0]["source"],
-            json!({"id": "email-imap", "version": "1"})
-        );
+        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "3"}));
+        assert_eq!(example["blanks"]["email"], json!("laura@client.example"));
+        assert!(example.get("connections").is_none());
         // The SCMD's body is the example, as the payload names it.
         let scmd = admin_action_example_scmd("cd_deploy").expect("an SCMD");
         let body = scmd
@@ -53323,14 +53310,10 @@ mod tests {
             .into();
         order["tenant_id"] = json!(tenant);
         assert!(check("cd_deploy", order.clone()).is_ok());
-        // An ED's birth's connections pass Cloud's relay once the SDK lists them for the op
-        // (`CLOUD_DEPLOY_OP_PARAMS`), the one list IO.cloud and this check read.
+        // An ED is born with no connection: Cloud's relay refuses one (notes §61).
         let mut birth = order.clone();
-        birth["connections"] = example["connections"].clone();
-        assert_eq!(
-            check("cd_deploy", birth).is_ok(),
-            listed.contains(&"connections")
-        );
+        birth["connections"] = json!([]);
+        assert!(check("cd_deploy", birth).is_err());
         for (action, params) in [
             (
                 "cd_get",

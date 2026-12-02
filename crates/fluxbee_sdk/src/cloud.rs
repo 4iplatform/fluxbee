@@ -83,17 +83,11 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
 /// One list for both sides: IO.cloud refuses any other param, and SY.admin admits from IO.cloud's
 /// relay these and `tenant_id`, nothing else (`enforce_cloud_relay_content`).
 pub const CLOUD_DEPLOY_OP_PARAMS: &[(&str, &[&str])] = &[
-    // `connections`: an ED's birth carries its email connection (docs/digital-executive-v1-stage-4.md §2.3).
+    // An ED is born with its email and no connection; each connection is an order of its own
+    // into the ED's grouping (docs/digital-executive-v1.md §61).
     (
         "cd_deploy",
-        &[
-            "request_key",
-            "source",
-            "grouping",
-            "blanks",
-            "hive",
-            "connections",
-        ],
+        &["request_key", "source", "grouping", "blanks", "hive"],
     ),
     ("cd_get", &["deployment_id"]),
     // `limit` and `cursor` page the list, as SY.deploy's `REPLY_TOO_LARGE` asks (FINDINGS A-391).
@@ -264,7 +258,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "list_exposures", "category": "relay",
           "summary": "Every published exposure, the closed ones included: {exposures: [view], count, max: 16}. Each view: exposure_id, label, host, url, upstream, state (closed, or enabled with enabled_until), published_at, certificate.state (covered, pending, waiting_dns, failed, held, off), route.state (acknowledged, pending, no_edge) and io_web.state (acknowledged, pending, absent). No envelope tenant_id, no params. Never BUSY." },
         { "op": "cd_deploy", "category": "relay",
-          "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package into params.grouping {kind: ed}, born with its email: params.connections, at most 4 {source: {id, version?}, blanks}, each a connection package, exactly one of the family email (EMAIL_CONNECTION_REQUIRED otherwise). A connection added later, or a capability, goes into its ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; one that failed at its connection (CONNECTION_FAILED: the IO did not connect, and was retired) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, EMAIL_CONNECTION_REQUIRED, NUMBER_TAKEN, REQUEST_KEY_REUSED: change the request. HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a new installation whose hive holds no package yet) and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
+          "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package (plain-ed) into params.grouping {kind: ed}, born with its email (its blank email: unique in the installation, ADDRESS_TAKEN otherwise; prove the user holds it before you order) and no connection. Each connection (an email connection carries the ED's email, ADDRESS_NOT_THE_EDS otherwise; one email connection per ED, ONE_EMAIL_PER_ED), and each capability, is an order of its own into the ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; a connection that did not connect (CONNECTION_FAILED: its IO was retired; the ED stays as it is) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS, ONE_EMAIL_PER_ED, NUMBER_TAKEN, REQUEST_KEY_REUSED: change the request. HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a new installation whose hive holds no package yet) and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
         { "op": "cd_get", "category": "relay",
           "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, failed, removing, removed), grouping, source and version, and its nodes with their status; a failed one names its step, code and detail. One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_list", "category": "relay",

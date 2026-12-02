@@ -4075,14 +4075,14 @@ mod tests {
         let blanks = json!({
             "display_name": "Laura",
             "company_name": "Client Co",
-            "whatsapp": {"phone_number_id": "1234567890", "waba_id": "9876543210", "credential_key": "client-laura-wapp"},
+            "email": "laura@client.example",
         });
         for (op, params) in [
             (
                 "cd_deploy",
                 json!({
                     "request_key": "cloud-ed-7f3a",
-                    "source": {"id": "plain-ed", "version": "1"},
+                    "source": {"id": "plain-ed", "version": "3"},
                     "grouping": {"kind": "ed"},
                     "blanks": blanks,
                     "hive": "worker1",
@@ -4135,6 +4135,8 @@ mod tests {
                 "cd_deploy",
                 json!({"request_key": "k", "_caller": {"by": "operator"}}),
             ),
+            // An ED is born with no connection: each is an order of its own (notes §61).
+            ("cd_deploy", json!({"request_key": "k", "connections": []})),
             (
                 "cd_tree",
                 json!({"tenant_id": "tnt:99999999-9999-4999-8999-999999999999"}),
