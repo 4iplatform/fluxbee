@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.179** | 2026-12-01 | `7c018bcf` | motherbee + spokes (core): the channel IO runtimes leave the package (io.api, io.imap, io.linkedhelper, io.slack, io.wapp; set aside in `TOMIGRATE/`) and the IO skeleton's crate; FINDINGS A-409 (`task_list`'s card), A-391 (Cloud pages `cd_list`), A-392 (`list_cloud_actions`' summaries), A-390 (a re-sent order keeps its failure), A-375 (`VERSION_TOO_OLD`), A-403 (counts of what holds something) | ✅ live, gate0279 11 PASS; found A-413 | snapshot `pre-ed179-0-1-179` · `apt install fluxbee=0.1.178` |
 | **0.1.178** | 2026-11-30 | `44121f92` | motherbee + spokes (core): FINDINGS A-408 (the ED sees its five soonest pending tasks after its `Now:` line in every turn, and `task_add` answers the same person's other pending tasks) | ✅ live, gate0278 15 PASS, 1 FAIL (A-409, low) | snapshot `pre-a408-0-1-178` · `apt install fluxbee=0.1.177` |
 | **0.1.177** | 2026-11-30 | `24eff0cc` | motherbee + spokes (core): FINDINGS A-406 (`get_current_time`'s card takes a turn's `Now:` line as the time) and A-407 (an ED's zone handed only once its definition names a personality: no false no-zone WARN at a birth); A-408's card text (move, never a second task) in, its behavior unchanged | ✅ live, gate0277 17 PASS, 1 FAIL (A-408 still open) | snapshot `pre-a406-0-1-177` · `apt install fluxbee=0.1.176` |
 | **0.1.176** | 2026-11-30 | `aaa82996` | motherbee + spokes (core): the ED's tasks and its time (docs/digital-executive-v1-tasks.md; notes §58): `EVENTS.md` dated in the ED's zone with the zone written, "Now:" in every turn, tasks as SY.timer one-shots of the conscious marked as tasks (`task_add`, `task_list`, `task_close`, `task_move`), a due task's turn answered into the conversation it was set in, `NOT_TAKEN` while busy or unconfirmed, a promise not kept a WARN | ✅ live, gate0276 28 PASS (5 FAILs: 3 of the tool, A-406 and A-408 found) | snapshot `pre-tasks-0-1-176` · `apt install fluxbee=0.1.175` |
@@ -187,6 +188,54 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.179 — the channel IOs set aside, and the stage 4 batch for Cloud (FINDINGS A-409, A-391, A-392, A-390, A-375, A-403)
+
+- **Date:** 2026-12-01 (ART) · **Previous version:** 0.1.178 · **Commit:** `7c018bcf`.
+- **Scope:** motherbee and the three spokes; the package's base runtimes, the Rust SDK's Cloud
+  catalog, IO.cloud, SY.deploy, the AI SDK's task tools. Branches `coa/<item>`, CI green on each
+  and on the head.
+- **Why:** the operator's calls of 2026-12-01: the channel IOs are written from zero on the IO
+  skeleton ([docs/io/io-skeleton-v1.md](../docs/io/io-skeleton-v1.md)), the old ones set aside in
+  `TOMIGRATE/` (*"borrá lo que necesites y desplegá lo nuevo. dejalos ir que cloud va a probar
+  crear de cero"*); and the ED's pending items that needed no talk, with A-409.
+- **What changed:**
+  - **The package:** `base-nodes.json` no longer names io.api, io.imap, io.linkedhelper, io.slack
+    and io.wapp; dpkg removed their runtime directories on every hive. The IO skeleton
+    (`nodes/io/skeleton`) is a library: it ships no runtime yet.
+  - **A-409:** `task_list`'s card says the turn already shows the pending tasks.
+  - **A-391:** Cloud's door takes `cd_list`'s `limit` and `cursor`.
+  - **A-392:** `list_cloud_actions`' summaries of `cd_deploy`, `cd_catalog`, `cd_tree`, `get_ilk`
+    and `list_ilks` say stage 4.
+  - **A-390:** an order sent again that failed at its connection answers with its `failure`,
+    `deployment_id` and `grouping`.
+  - **A-375:** a publish of a version SY.deploy would not keep answers `VERSION_TOO_OLD`.
+  - **A-403:** `cd_catalog`'s and `cd_unpublish`'s counts, and the kept versions, count only
+    deployments that hold something.
+- **Build:** on fb-build 00:34:51–01:01:52Z (27.0 min); published in 17 s.
+- **The deploy:** the mark at 01:02:25Z; `ops deploy 0.1.179 --snapshot pre-ed179-0-1-179 --drop
+  pre-a408-0-1-178` in 273 s; health clean.
+- **The old channel IOs, after the deploy:** three nodes still ran on their deleted binaries
+  (IO.imap.ed6dsqkrd6 and IO.imap.ed7zqhtl5n, Pedro Live's mailbox, on worker1; IO.slack.gate0192
+  on the motherbee): they would work until their next restart and then fail to start. Stopped at
+  once without purge (config and identity kept), so the hive says what it runs. Pedro Live's
+  conscious stays; its mailbox is gone until the new mail IO.
+- **Checked on 8.x (the gate, gate0279, 01:07–01:10Z; `scratchpad/gate-tools/r179_gate.py`,
+  git-ignored; 11 PASS; no model calls):**
+  - **The smoke:** a throwaway node RUNNING in 11.5 s on 0.1.179, stopped; a stopped one reads
+    STOPPED.
+  - **A-409:** the shipped `tools.json` holds the new card, not the old one.
+  - **A-392:** `list_cloud_actions` (37 ops, 0.71 s) names `connections`, `CREDENTIAL_IN_USE` and
+    CONNECTION_FAILED for good in `cd_deploy`, and `virtual` in `get_ilk`.
+  - **A-391:** `cd_list` with `limit: 1` gave one deployment and a `next_cursor`; its page, the next.
+  - **A-375:** a test package (gate-a375) at 1, 2 and 3, then 0: `VERSION_TOO_OLD`; unpublished.
+  - **An ED's birth with its email, no mail IO:** accepted in 0.98 s, failed after 45.8 s at
+    `run_node:mailbox` with `RUNTIME_NOT_PRESENT` (the manifest still names io.imap 0.1.178:
+    A-413); no ED made; removed by its `grouping_id` (`cd_remove` by the founding deployment
+    answers `DEPLOYMENT_NOT_REMOVABLE` while its connection's deployment is there, by design).
+  - A-390 and A-403 by their tests: no mail IO runs to fail a connection on 8.x now.
+- **Rollback:** snapshot `pre-ed179-0-1-179`, or `apt install fluxbee=0.1.178` and its
+  `update_installation` (it brings the channel IO runtimes back).
 
 ## 0.1.178 — the ED sees its pending tasks (FINDINGS A-408)
 
