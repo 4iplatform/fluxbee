@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; point 1 decided. Nothing is built before the
+**Status:** the operator's talk, opened 2026-12-02; points 1 and 2 decided. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -38,11 +38,18 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
    con todos los cambios que eso implique"*): system services the package installs, in the
    motherbee's list, moving with the core's update, with no tenant and no orchestrator lifecycle;
    the core-IO rule goes. Not a rename that keeps them managed nodes (option A).
+2. **The shape** (the operator, 2026-12-02: *"sin dudas siguen siendo tres. sí a lo demás"*):
+   - three SY nodes, **SY.cloud**, **SY.web** and **SY.blob**, each doing exactly what it does
+     today;
+   - on the motherbee, in its role's list;
+   - always running, as every SY node. SY.web too (*"podría iniciarse pero degraded"*): it starts
+     with the core and stays DEGRADED, with the reason, until it can serve. That is today's rule,
+     kept for the three: IO.web is HEALTHY only while its config is in use and its port serves
+     (`nodes/io/io-web/src/main.rs`), IO.cloud is DEGRADED with `missing_edge_node` until the door
+     is published, and IO.blob is HEALTHY on its defaults.
 
 ## 3. To talk, one at a time (outside in)
 
-2. **The shape:** their names, whether they stay three, where they run, and whether all of them
-   always run.
 3. **How they are built and installed:** their crates and binaries, their units, the package; what
    of `nodes/io/common` they use, and where it goes.
 4. **Their configuration:** today the common IO control plane; how an SY node gets its own.
