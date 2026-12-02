@@ -567,7 +567,8 @@ operator purges). Idempotent.
   `set_ilk_tenant` then moves them.
 - Errors: `ILK_NOT_FOUND`, `ILK_TYPE_MISMATCH` (not a person), `ILK_NOT_DELETED` (restore),
   `ILK_KEY_CONFLICT` (restore: a channel of theirs, their account's email above all, is now another
-  identity's, or another person charged to the same tenant has their email), `ILK_VIRTUAL` (a
+  identity's, another person charged to the same tenant has their email, or, from 0.1.181, their
+  email is a Digital Executive's, FINDINGS A-383), `ILK_VIRTUAL` (a
   Digital Executive, since 0.1.153: it ends with `cd_remove`, §5.9), `IDENTITY_UNAVAILABLE` (the
   hive could not tell whether it is one: send it again).
 - A person deleted before 0.1.65 comes back with their account where `register_human` finds it,

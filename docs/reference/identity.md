@@ -446,10 +446,12 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
     installation-wide scope, enabled, owned by no IO until the IO that works for it takes it over
     (below). The channel's id is the one an IO derives for it:
     `stable_ich_id("email", email, <the root tenant's id>)`.
-  - It stays the ED's alone (FINDINGS A-376..A-378): neither a Fluxbee Cloud signup nor a
-    person's registration in any tenant takes it (`ADDRESS_TAKEN`, §2.6), so nothing merges into
-    the ED; and the ED comes back from a mark only while no other ILK holds one of its addresses
-    (§2.8). A marked ED keeps them reserved (`ILK_DELETED`) until it is purged.
+  - It stays the ED's alone (FINDINGS A-376..A-378, A-383): neither a Fluxbee Cloud signup, nor a
+    person's registration in any tenant, nor an `ILK_ADD_CHANNEL` that gives a person an `email`
+    channel or a Fluxbee Cloud login takes it (`ADDRESS_TAKEN`, §2.6), so nothing merges into the
+    ED; a person holding it (data from before these checks) is not restored (`ILK_KEY_CONFLICT`);
+    and the ED comes back from a mark only while no other ILK holds one of its addresses (§2.8). A
+    marked ED keeps them reserved (`ILK_DELETED`) until it is purged.
 - With `ilk_id` (`ilk:<uuid>`, canonical) it is born with that id, and the call is idempotent: an
   active virtual person with that id, of the same tenant, with the same names (trimmed, a blank
   company being none) and the same email (none being the same as none) answers the same and

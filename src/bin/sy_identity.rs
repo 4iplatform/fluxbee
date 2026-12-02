@@ -2181,6 +2181,14 @@ impl IdentityStore {
         {
             return self.add_virtual_channel(req, normalized_owner_l2_name);
         }
+        // An ED's email is no one else's (FINDINGS A-383): as a person's email channel or Fluxbee
+        // Cloud login, in any tenant, it is refused (ADDRESS_TAKEN), as a signup and a
+        // registration refuse it.
+        if is_email_channel(&req.channel.channel_type)
+            || is_cloud_account_channel(&req.channel.channel_type)
+        {
+            self.check_email_not_an_eds(&req.channel.address)?;
+        }
         let scope = resolve_channel_scope(
             &req.channel.channel_type,
             req.channel.scope.as_deref(),
@@ -2865,6 +2873,27 @@ impl IdentityStore {
                 .map(|channel| (channel.channel_type.as_str(), channel.address.as_str()));
             for (channel_type, address) in email.into_iter().chain(channels) {
                 self.check_address_free(channel_type, address, Some(ilk_id))?;
+            }
+        } else {
+            // A person comes back holding no ED's email (FINDINGS A-383): not as its vouched
+            // email, nor as an email channel or a Fluxbee Cloud login of any scope.
+            let email =
+                identification_str(&entry.identification, "email").map(|email| ("email", email));
+            let channels = entry
+                .channels
+                .iter()
+                .filter(|channel| {
+                    is_email_channel(&channel.channel_type)
+                        || is_cloud_account_channel(&channel.channel_type)
+                })
+                .map(|channel| ("channel", channel.address.as_str()));
+            for (what, address) in email.into_iter().chain(channels) {
+                if self.check_email_not_an_eds(address).is_err() {
+                    return Err(lifecycle_error(
+                        "ILK_KEY_CONFLICT",
+                        &format!("{ilk_id}: its {what} is an ED's address"),
+                    ));
+                }
             }
         }
         for channel in &entry.channels {
@@ -20562,6 +20591,128 @@ mod tests {
         let (ok, _) =
             sc_account_provision(&mut store, SC_OTHER, ED4_EMAIL).expect("a free email again");
         assert_eq!(ok["created"], json!(true));
+    }
+
+    /// FINDINGS A-383: no ILK_ADD_CHANNEL gives a person an ED's email, as an email channel from
+    /// an IO or as a Fluxbee Cloud login from the relay, in any tenant and letter case:
+    /// ADDRESS_TAKEN with nothing changed; a marked ED keeps it (ILK_DELETED). A free email is
+    /// added as before.
+    #[test]
+    fn no_channel_gives_a_person_an_eds_email() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("Laura");
+        let juan = rg_provision(&mut store, SC_OTHER, "slack", "U5");
+        let ilks = store.ilks.clone();
+        let lookup = store.ich_lookup.clone();
+        for (caller, channel_type) in [
+            ("IO.mail@worker1", EMAIL_CHANNEL),
+            (TEST_CLOUD_RELAY, CLOUD_ACCOUNT_CHANNEL),
+        ] {
+            let channel = ChannelInput {
+                ich_id: format!("ich:{}", Uuid::new_v4()),
+                channel_type: channel_type.to_string(),
+                address: "Laura@ACME.example".to_string(),
+                scope: None,
+            };
+            let err = ed4_add(&mut store, &juan, Some(caller), channel).expect_err(channel_type);
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, ADDRESS_TAKEN, "{channel_type}");
+            assert!(detail.contains("an ED's address"), "{detail}");
+        }
+        assert_eq!(store.ilks, ilks);
+        assert_eq!(store.ich_lookup, lookup);
+
+        let free = ChannelInput {
+            ich_id: format!("ich:{}", Uuid::new_v4()),
+            channel_type: EMAIL_CHANNEL.to_string(),
+            address: "juan@globex.example".to_string(),
+            scope: None,
+        };
+        ed4_add(&mut store, &juan, Some("IO.mail@worker1"), free).expect("Juan's own email");
+
+        store
+            .delete_ilk(lc_ilk(ED2_LAURA), 5)
+            .expect("Laura removed");
+        let kept = ChannelInput {
+            ich_id: format!("ich:{}", Uuid::new_v4()),
+            channel_type: EMAIL_CHANNEL.to_string(),
+            address: ED4_EMAIL.to_string(),
+            scope: None,
+        };
+        let err = ed4_add(&mut store, &juan, Some("IO.mail@worker1"), kept).expect_err("kept");
+        assert_eq!(ed_refusal(err).0, "ILK_DELETED");
+    }
+
+    /// FINDINGS A-383: a person who holds an ED's email (data from before the checks) does not
+    /// come back: its vouched email, or an email channel of its tenant's scope, answers
+    /// ILK_KEY_CONFLICT and it stays marked. One whose email is its own comes back.
+    #[test]
+    fn a_person_holding_an_eds_email_is_not_restored() {
+        let mut store = sc_store();
+        ed4_create(
+            &mut store,
+            LC_TENANT,
+            "Laura",
+            Some(ED2_LAURA),
+            Some(ED4_EMAIL),
+        )
+        .expect("Laura");
+        let vouched = "ilk:a3830000-0000-4000-8000-000000000001";
+        let channel = "ilk:a3830000-0000-4000-8000-000000000002";
+        let own = "ilk:a3830000-0000-4000-8000-000000000003";
+        ed4_person_from_before(
+            &mut store,
+            vouched,
+            SC_OTHER,
+            "complete",
+            json!({"display_name": "Juan", "email": "LAURA@acme.example"}),
+            Vec::new(),
+        );
+        ed4_person_from_before(
+            &mut store,
+            channel,
+            SC_OTHER,
+            "temporary",
+            json!({}),
+            vec![ChannelRecord {
+                ich_id: format!("ich:{}", Uuid::new_v4()),
+                channel_type: EMAIL_CHANNEL.to_string(),
+                address: ED4_EMAIL.to_string(),
+                owner_l2_name: Some("IO.mail@worker1".to_string()),
+                enabled: false,
+                scope: SC_OTHER.to_string(),
+            }],
+        );
+        ed4_person_from_before(
+            &mut store,
+            own,
+            SC_OTHER,
+            "complete",
+            json!({"display_name": "Ana", "email": "ana@globex.example"}),
+            Vec::new(),
+        );
+        for ilk in [vouched, channel, own] {
+            store.delete_ilk(lc_ilk(ilk), 5).expect("marked");
+        }
+        for (ilk, what) in [(vouched, "its email"), (channel, "its channel")] {
+            let err = store.restore_ilk(lc_ilk(ilk)).expect_err(ilk);
+            let (code, detail) = ed_refusal(err);
+            assert_eq!(code, "ILK_KEY_CONFLICT", "{ilk}");
+            assert!(detail.contains(what), "{detail}");
+            assert!(
+                store.ilks[ilk].deleted_at_ms.is_some(),
+                "{ilk} stays marked"
+            );
+        }
+        store.restore_ilk(lc_ilk(own)).expect("Ana comes back");
+        assert!(store.ilks[own].deleted_at_ms.is_none());
     }
 
     /// FINDINGS A-376: a registration's vouched email that an ED holds answers ADDRESS_TAKEN in any
