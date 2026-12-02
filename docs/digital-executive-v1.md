@@ -1564,3 +1564,26 @@ Options (b), a label over several agents, and (c), one node that does everything
   to the IO talk's point 2 ([docs/io/io-family-v1.md](io/io-family-v1.md)). Stage 4 §2.2 had Cloud
   running the provider's login, with the refresh token in the vault.
 - **Next: the IO talk,** [docs/io/io-family-v1.md](io/io-family-v1.md).
+
+## 61. Notes, 2026-12-01: an ED born with its email and no connector
+
+- **The order of work** (the operator): the ED's pending topics first, then io.cloud, io.web and
+  io.blob become SY nodes, and only then channel IOs ([docs/io/io-skeleton-v1.md](io/io-skeleton-v1.md)).
+  Since 0.1.179 the package brings no channel IO, so no ED can be born today: this topic unblocks
+  Cloud with no IO at all.
+- **What §47 decided (2026-11-28):** the ED's screen took no email; one order made the email IO
+  first and then the ED, its identifying email the connection's address, proven by the mailbox's
+  login. Today's code: SY.deploy refuses a birth without exactly one email connection
+  (`EMAIL_CONNECTION_REQUIRED`, stage 4 §2.3). What already serves the new way: identity creates
+  the ED with an email and no IO (`create_virtual_person`'s `email`, stage 4 §1.1); a connection
+  added later carries the ED's email (`ADDRESS_NOT_THE_EDS`), and its IO takes the ED's email
+  over in identity as its owner (§1.2); one that does not connect is sent again (A-393).
+- **Decided (the operator):**
+  1. **The email is nominal, and Cloud proves it.** Cloud runs its own proof with a code sent to
+     that address before it orders the birth: *"problema de Cloud"*. Fluxbee trusts Cloud's order,
+     as it does for tenants and people, and keeps the address unique in the installation
+     (`ADDRESS_TAKEN`).
+  2. **Always two orders.** The birth carries no connection: `cd_deploy` of the executive, with the
+     ED's email among its blanks, makes the ED (its person, document and conscious). Every
+     connection, the email's too, is added later into the ED's grouping, and carries the ED's
+     email. A connection that does not connect no longer stops an ED.
