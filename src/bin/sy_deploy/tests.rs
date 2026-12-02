@@ -2094,9 +2094,25 @@ async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
     assert_eq!(catalog["sources"][0]["newest"], json!("6"));
-    // Once nothing runs version 1, it goes too.
+    // A version older than every one kept, which nothing runs, is refused: it would not be kept
+    // (FINDINGS A-375).
+    let mut older = plain_ed_value();
+    older["version"] = json!("2");
+    let refused = publish(&deployer, older).await;
+    assert_eq!(code(&refused), "VERSION_TOO_OLD", "{refused}");
+    assert_eq!(versions(&store), ["1", "4", "5", "6"]);
+    // A deployment that failed at its connection runs nothing and keeps no version (A-403).
     deployer.update_record(&record.deployment_id, |record| {
-        record.state = DeploymentState::Removed
+        record.state = DeploymentState::Failed;
+        record.failure = Some(crate::store::Failure {
+            operation: "deploy".to_string(),
+            step: "check_connection:mailbox".to_string(),
+            error_code: crate::store::CONNECTION_FAILED.to_string(),
+            error_detail: "the connection answered auth_failed".to_string(),
+            at_ms: 1,
+            deployment_id: None,
+            connection: None,
+        });
     });
     deployer.refresh_catalog().expect("refreshed");
     assert_eq!(versions(&store), ["4", "5", "6"]);

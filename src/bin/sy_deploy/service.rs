@@ -72,6 +72,9 @@ pub const CATALOG_NOT_READY: &str = "CATALOG_NOT_READY";
 pub const PACKAGE_INVALID: &str = "PACKAGE_INVALID";
 pub const PACKAGE_CHANGED: &str = "PACKAGE_CHANGED";
 pub const PACKAGE_TOO_LARGE: &str = "PACKAGE_TOO_LARGE";
+/// A version older than every version SY.deploy keeps of its package, and in use by none: it would
+/// not be kept (FINDINGS A-375).
+pub const VERSION_TOO_OLD: &str = "VERSION_TOO_OLD";
 /// A connection's codes (docs/digital-executive-v1-stage-4.md §2.3, §2.4): an address another
 /// holds, in identity or in SY.deploy's deployments; a birth with no email connection; a second
 /// email connection of one ED; an email connection of an ED that carries another email than the
@@ -658,10 +661,11 @@ impl Deployer {
             .map(|(id, version, state)| ((id, version), state))
             .collect();
         let mut inner = lock(&self.inner);
+        // A deployment that failed at its connection runs nothing and keeps no version (A-403).
         let in_use: BTreeSet<(String, String)> = inner
             .records
             .values()
-            .filter(|record| record.state != DeploymentState::Removed)
+            .filter(|record| record.holds())
             .map(|record| (record.source.id.clone(), record.source.version.clone()))
             .collect();
         let ids: BTreeSet<String> = known.keys().map(|(id, _)| id.clone()).collect();
@@ -2665,7 +2669,7 @@ impl Deployer {
                         .records
                         .values()
                         .filter(|record| {
-                            record.state != DeploymentState::Removed
+                            record.holds()
                                 && record.source.id == id
                                 && record.source.version == version
                         })
@@ -2719,6 +2723,26 @@ impl Deployer {
     /// version again is `already`; the same version with another content, `PACKAGE_CHANGED`. A
     /// copy kept before stage 3 (kind `ed`, no offer) takes the offer of the publish of its
     /// content, its bytes and the hash its deployments pin unchanged.
+    /// Whether a new `version` of the package `id` would be among the versions SY.deploy keeps: the
+    /// `SOURCE_VERSIONS_KEPT` newest, and those a deployment that holds something runs.
+    fn would_keep(&self, id: &str, version: &str) -> bool {
+        let inner = lock(&self.inner);
+        let mut versions: Vec<String> = inner
+            .catalog
+            .keys()
+            .filter(|(of, _)| of == id)
+            .map(|(_, kept)| kept.clone())
+            .collect();
+        versions.push(version.to_string());
+        let used: BTreeSet<String> = inner
+            .records
+            .values()
+            .filter(|record| record.holds() && record.source.id == id)
+            .map(|record| record.source.version.clone())
+            .collect();
+        versions_kept(&versions, &used, SOURCE_VERSIONS_KEPT).contains(version)
+    }
+
     fn cd_publish(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
         only_fields(&fields, &["package"], "cd_publish")?;
@@ -2757,6 +2781,14 @@ impl Deployer {
             .catalog
             .get(&(id.clone(), version.clone()))
             .map(|entry| entry.parsed.clone());
+        if existing.is_none() && !self.would_keep(&id, &version) {
+            return Err(error_answer(
+                VERSION_TOO_OLD,
+                format!(
+                    "SY.deploy keeps the {SOURCE_VERSIONS_KEPT} newest versions of {id} and those deployed: {version} is older than all of them and would not be kept; publish a newer version"
+                ),
+            ));
+        }
         let (kept, hash) = match existing {
             Some(copy) if copy.hash == parsed.hash => ("already", copy.hash),
             Some(copy)
@@ -2822,9 +2854,7 @@ impl Deployer {
                 .records
                 .values()
                 .filter(|record| {
-                    record.state != DeploymentState::Removed
-                        && record.source.id == id
-                        && record.source.version == version
+                    record.holds() && record.source.id == id && record.source.version == version
                 })
                 .count();
             (entry, deployments)
