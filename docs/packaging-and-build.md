@@ -109,6 +109,10 @@ Requirements:
 `build-deb.sh` compiles the crate and bakes/publishes it according to its class; `fluxbee-firstboot` spawns the
 ones that have `boot: true`. **There is no need to touch the build script.**
 
+**An SY service** is not a `base-nodes.json` entry: its crate goes in `nodes/sy/<name>`
+([nodes/README.md](../nodes/README.md)), `build-deb.sh` builds and stages its binary and gives it a
+unit, and its hive role lists it in `src/release_settings.rs`.
+
 **Taking a runtime out of the install** is the same one-line edit, the other way. At the upgrade
 dpkg deletes the version the previous package brought, and `fluxbee-seed-runtimes` retires the
 runtime from the live manifest (`publish-runtime.sh --retire-package`, FINDINGS A-413): its

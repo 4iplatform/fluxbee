@@ -222,6 +222,10 @@ treatment in code:
 | `IO` | channels to the outside world | Only `IO.*` may provision identities (`ILK_PROVISION` in `IdentityRuntime::new`, `src/bin/sy_identity.rs`). The edge's data path runs only to and from `IO.*` (`edge_data_path_allowed`). |
 | `WF` | workflows | Must run a `workflow` package (`WF_RUNTIME_PACKAGE_REQUIRED`). |
 
+Where each kind's code lives is in [nodes/README.md](../../nodes/README.md). A new SY service
+written as a crate of its own goes in `nodes/sy/<name>`, crate and binary `sy-<name>`
+([io-to-sy-v1](../io-to-sy-v1.md) §2, decision 3).
+
 ### 3.2 UUIDs
 
 Each connection carries a node UUID (`NodeUuidMode` in `crates/fluxbee_sdk/src/node_client.rs`).
