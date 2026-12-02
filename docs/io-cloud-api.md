@@ -1413,7 +1413,7 @@ A connection without TLS is never made.
 3. **`cd_deploy`** of `plain-ed` into `{"kind": "ed"}`, with a new `request_key` and the ED's
    blanks, its email among them. No connection goes in this order.
 4. **`cd_get`** of the answered `deployment_id`, every few seconds, until `state` is `active` or
-   `failed`.
+   `failed`. On PROD a birth takes about 5 s.
 5. **Its connections**, each an order of its own, once one ships (below, in "An ED's connections").
 
 ```json
@@ -2484,6 +2484,14 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.180:** on PROD, 2026-12-02 from 03:49Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
+0.1.180): an ED born with its email and no connection, accepted in 0.78 s and `active` in 4.5 s
+(seven steps, no IO); `get_ilk` by its email answered the ED, `virtual: true`; a second birth with
+the same email answered `ADDRESS_TAKEN` in 0.98 s; a birth with `connections` and one of `plain-ed`
+2 answered `INVALID_REQUEST`; once the old packages were unpublished, `cd_catalog` offered
+`plain-ed` 3 alone of the system packages; the ED was removed in 3.4 s. `list_cloud_actions`'
+`cd_list` summary names its paging.
 
 **0.1.179:** on PROD, 2026-12-02 from 01:07Z (22:07 ART on 2026-12-01), through Cloud's door
 (`lab/DEPLOYMENTS.md`, 0.1.179): `list_cloud_actions` answered 37 ops in 0.71 s, `cd_deploy`'s

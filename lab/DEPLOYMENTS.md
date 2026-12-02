@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.180** | 2026-12-02 | `81248976` | motherbee + spokes (core): an ED born with its email and no connector (notes §61: `plain-ed` 3, every connection an order of its own, `EMAIL_CONNECTION_REQUIRED` gone); FINDINGS A-412 (`cd_list`'s summary pages), A-413 (removed base runtimes leave the manifest), A-397 (`plain-ed` 1 withdrawn); the old packages unpublished | ✅ live, gate0280 18 PASS; found A-414 | snapshot `pre-ednoconn-0-1-180` · `apt install fluxbee=0.1.179` |
 | **0.1.179** | 2026-12-01 | `7c018bcf` | motherbee + spokes (core): the channel IO runtimes leave the package (io.api, io.imap, io.linkedhelper, io.slack, io.wapp; set aside in `TOMIGRATE/`) and the IO skeleton's crate; FINDINGS A-409 (`task_list`'s card), A-391 (Cloud pages `cd_list`), A-392 (`list_cloud_actions`' summaries), A-390 (a re-sent order keeps its failure), A-375 (`VERSION_TOO_OLD`), A-403 (counts of what holds something) | ✅ live, gate0279 11 PASS; found A-413 | snapshot `pre-ed179-0-1-179` · `apt install fluxbee=0.1.178` |
 | **0.1.178** | 2026-11-30 | `44121f92` | motherbee + spokes (core): FINDINGS A-408 (the ED sees its five soonest pending tasks after its `Now:` line in every turn, and `task_add` answers the same person's other pending tasks) | ✅ live, gate0278 15 PASS, 1 FAIL (A-409, low) | snapshot `pre-a408-0-1-178` · `apt install fluxbee=0.1.177` |
 | **0.1.177** | 2026-11-30 | `24eff0cc` | motherbee + spokes (core): FINDINGS A-406 (`get_current_time`'s card takes a turn's `Now:` line as the time) and A-407 (an ED's zone handed only once its definition names a personality: no false no-zone WARN at a birth); A-408's card text (move, never a second task) in, its behavior unchanged | ✅ live, gate0277 17 PASS, 1 FAIL (A-408 still open) | snapshot `pre-a406-0-1-177` · `apt install fluxbee=0.1.176` |
@@ -188,6 +189,53 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.180 — an ED born with its email and no connector (notes §61), A-412, A-413
+
+- **Date:** 2026-12-02 (UTC; the night of 2026-12-01 ART) · **Previous version:** 0.1.179 ·
+  **Commit:** `81248976`.
+- **Scope:** motherbee and the three spokes; SY.deploy, the package format (`founds.person.email`),
+  the shipped solutions, SY.admin, the Rust SDK's Cloud catalog, IO.cloud, Archi's handbook, the
+  package's seed and the runtime publisher. Branches `coa/a412-cd-list-summary`,
+  `coa/a413-seed-retire` and `coa/ed-no-connector` (SY.deploy's part built by an agent, reviewed),
+  CI green on each.
+- **Why:** the operator's order of 2026-12-01: the ED first, then io.cloud/io.web/io.blob to SY,
+  then channel IOs. The ED's first topic decided in chat: the email is nominal and Cloud proves it
+  with its own code; always two orders; the old connection packages unpublished.
+- **What changed:**
+  - **The birth:** `plain-ed` 3, its email a blank of its own, checked free by the one address rule
+    (`ADDRESS_TAKEN`), recorded and passed to `create_virtual_person`; one order, one deployment.
+    `connections` is refused, `EMAIL_CONNECTION_REQUIRED` gone, the records lose `connections` and
+    `birth` (old ones still load). An order of `plain-ed` 1 or 2 answers `INVALID_REQUEST`, naming 3.
+  - **The shipped solutions:** `plain-ed` 3 alone; 1 and 2 are test fixtures
+    (`src/fixtures/packages/`), `email-imap` and `whatsapp` set aside in `TOMIGRATE/` with fixture
+    copies.
+  - **A-412:** `list_cloud_actions`' `cd_list` summary names its paging; a test makes every `cd_*`
+    summary name each param.
+  - **A-413:** `publish-runtime.sh --retire-package`; the seed retires base runtimes the package
+    stopped bringing, a NOTE each.
+- **Build:** on fb-build 02:51:00–03:43:41Z (52.7 min); published in 13 s.
+- **The deploy:** the mark at 03:44:11Z; `ops deploy 0.1.180 --snapshot pre-ednoconn-0-1-180 --drop
+  pre-ed179-0-1-179` in 295 s; health clean. The seed's output named io.api, io.imap,
+  io.linkedhelper, io.slack and io.wapp, each "its entry removed (nothing of it is on disk)".
+- **Checked on 8.x (the gate, gate0280, 03:49–04:03Z; `scratchpad/gate-tools/r180_gate.py`,
+  git-ignored; 18 PASS; no model calls):**
+  - **The smoke:** a throwaway node RUNNING in 5.7 s on 0.1.180, stopped.
+  - **A-413:** the five NOTEs; neither the motherbee's nor worker1's manifest names them.
+  - **A-412:** the summary names `params.limit`, `params.cursor` and `next_cursor`.
+  - **The birth through Cloud's door:** accepted in 0.78 s, `active` in 4.5 s, seven steps
+    (`create_virtual_person` … `record_active`), no IO; `get_ilk` by its email: the ED, `virtual`;
+    `cd_tree` shows it. The same email again: `ADDRESS_TAKEN` in 0.98 s. A birth with `connections`:
+    `INVALID_REQUEST` in 0.54 s; one of `plain-ed` 2: `INVALID_REQUEST`.
+  - **An email connection added later** (before the unpublish): `HIVE_UNAVAILABLE` at once, "the
+    runtime io.imap has no current version", retryable: A-414.
+  - **The unpublish** (the operator's OK): `plain-ed` 1 (0 deployments), 2 (2, their EDs keep
+    running), `email-imap` 1 (2) and `whatsapp` 1 (0); Cloud's catalog offers `plain-ed` 3 alone.
+  - The gate's ED removed in 3.4 s.
+  - A transient stall between the Mac and 8.x stopped one run of the gate's tool (the operator saw
+    it as a cut); each step then ran alone with a time limit, every one at once.
+- **Rollback:** snapshot `pre-ednoconn-0-1-180`, or `apt install fluxbee=0.1.179` and its
+  `update_installation` (plain-ed 3's EDs would then fail to deploy; republish 1 and 2 by hand).
 
 ## 0.1.179 — the channel IOs set aside, and the stage 4 batch for Cloud (FINDINGS A-409, A-391, A-392, A-390, A-375, A-403)
 
