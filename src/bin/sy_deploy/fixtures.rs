@@ -8,11 +8,11 @@ use serde_json::{json, Value};
 use json_router::solution_package::{parse_package_value, ParsedPackage, Reading};
 
 /// The plain ED, as the .deb ships it.
-pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/1.json");
+pub const PLAIN_ED: &str = include_str!("../../fixtures/packages/plain-ed-1.json");
 /// The plain ED's version 2 and the connections, as the .deb ships them (stage 4 §6).
-pub const PLAIN_ED_2: &str = include_str!("../../../packaging/solutions/plain-ed/2.json");
-pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/1.json");
-pub const WHATSAPP: &str = include_str!("../../../packaging/solutions/whatsapp/1.json");
+pub const PLAIN_ED_2: &str = include_str!("../../fixtures/packages/plain-ed-2.json");
+pub const EMAIL_IMAP: &str = include_str!("../../fixtures/packages/email-imap-1.json");
+pub const WHATSAPP: &str = include_str!("../../fixtures/packages/whatsapp-1.json");
 
 pub fn plain_ed_value() -> Value {
     serde_json::from_str(PLAIN_ED).expect("the plain ED is JSON")

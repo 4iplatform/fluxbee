@@ -2101,13 +2101,13 @@ pub mod tests {
     use super::*;
 
     /// The plain ED, as the .deb ships it.
-    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/1.json");
+    pub const PLAIN_ED: &str = include_str!("fixtures/packages/plain-ed-1.json");
 
     /// The plain ED's version 2, with no channel of its own, and the two connections the .deb
     /// ships (docs/digital-executive-v1-stage-4.md §6).
-    pub const PLAIN_ED_2: &str = include_str!("../packaging/solutions/plain-ed/2.json");
-    pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/1.json");
-    pub const WHATSAPP: &str = include_str!("../packaging/solutions/whatsapp/1.json");
+    pub const PLAIN_ED_2: &str = include_str!("fixtures/packages/plain-ed-2.json");
+    pub const EMAIL_IMAP: &str = include_str!("fixtures/packages/email-imap-1.json");
+    pub const WHATSAPP: &str = include_str!("fixtures/packages/whatsapp-1.json");
 
     pub fn plain_ed() -> ParsedPackage {
         parse_package(PLAIN_ED, Reading::Publish).expect("the plain ED parses")
