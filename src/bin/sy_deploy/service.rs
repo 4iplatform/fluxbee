@@ -4,11 +4,13 @@
 //! (`runner.rs`), one deployment at a time, with a lock per grouping. Its catalog is what Archi
 //! published (`cd_publish`, `cd_unpublish`): each package's copy, and whether it is offered.
 //!
-//! An ED's birth (stage 4 §2.3) is an executive's order with its `connections`, exactly one of
-//! the family email: one grouping, a deployment for the executive (founding, created first) and
-//! one for each connection, recorded together and run as one; a connection added later goes into
-//! an ED's grouping as a capability of one ED does (§2.4). Each connection's address is checked
-//! before anything: in identity's shared memory and in SY.deploy's own deployments.
+//! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
+//! executive's order makes the ED alone, its person born with the email of the blank its person
+//! names (a blank of type email). Every connection, the email's too, is a later order into the
+//! ED's grouping, as a capability of one ED is (stage 4 §2.4); an email connection carries the
+//! ED's email. The ED's email and a connection's address are checked before anything, by one rule:
+//! in identity's shared memory and in SY.deploy's own deployments (`ADDRESS_TAKEN`). Fluxbee Cloud
+//! proves the user holds the email before it orders the birth; SY.deploy trusts its order.
 //!
 //! A deployment into a grouping that is there already whose node names only deployments of the
 //! grouping that hold nothing left (a capability or a connection removed and added again,
@@ -34,8 +36,9 @@ use json_router::agent_assets::sha256_hex;
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
     compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
-    versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind, ParsedPackage, Reading,
-    FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES, WORK_ROLE_CONSCIOUS,
+    person_email, versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind,
+    ParsedPackage, Reading, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES,
+    WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -75,19 +78,16 @@ pub const PACKAGE_TOO_LARGE: &str = "PACKAGE_TOO_LARGE";
 /// A version older than every version SY.deploy keeps of its package, and in use by none: it would
 /// not be kept (FINDINGS A-375).
 pub const VERSION_TOO_OLD: &str = "VERSION_TOO_OLD";
-/// A connection's codes (docs/digital-executive-v1-stage-4.md §2.3, §2.4): an address another
-/// holds, in identity or in SY.deploy's deployments; a birth with no email connection; a second
-/// email connection of one ED; an email connection of an ED that carries another email than the
-/// ED's. `CONNECTION_FAILED` is a deployment's failure (its IO did not connect), and the answer to
-/// its order sent again.
+/// An address's and a connection's codes (docs/digital-executive-v1-stage-4.md §2.4,
+/// docs/digital-executive-v1.md §61): an address another holds (the email an ED is born with, a
+/// connection's address), in identity or in SY.deploy's deployments; a second email connection of
+/// one ED; an email connection of an ED that carries another email than the ED's.
+/// `CONNECTION_FAILED` is a deployment's failure (its IO did not connect), and the answer to its
+/// order sent again.
 pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
-pub const EMAIL_CONNECTION_REQUIRED: &str = "EMAIL_CONNECTION_REQUIRED";
 pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
 pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
 pub use crate::store::CONNECTION_FAILED;
-
-/// The most connections an ED's birth carries.
-const MAX_BIRTH_CONNECTIONS: usize = 4;
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
 pub const COMMANDS: &[&str] = &["cd_deploy", "cd_remove", "cd_publish", "cd_unpublish"];
@@ -248,43 +248,13 @@ struct Existing {
     email: Option<String>,
 }
 
-/// A connection an executive's birth carries (stage 4 §2.3): its source and its blanks.
-#[derive(Debug, Clone)]
-struct ConnectionAsk {
-    source_id: String,
-    source_version: Option<String>,
-    blanks: Value,
-}
-
-impl ConnectionAsk {
-    /// What the order's hash covers of it.
-    fn content(&self) -> Value {
-        json!({
-            "source": {"id": self.source_id, "version": self.source_version},
-            "blanks": self.blanks,
-        })
-    }
-}
-
-/// One package of an order, with its blanks: the order's own, or one of a birth's connections,
-/// named so in a refusal (`connections[0] (email-imap)`); its blanks' place in the order
-/// (`blanks`, `connections[0].blanks`), which a refusal's `blank` starts with.
+/// What an order deploys: its package and its blanks' values.
 struct Part {
     parsed: ParsedPackage,
     blanks: Value,
-    name: Option<String>,
-    blanks_path: String,
 }
 
 impl Part {
-    /// A refusal's message, with the part it is about.
-    fn about(&self, message: impl std::fmt::Display) -> String {
-        match &self.name {
-            Some(name) => format!("{name}: {message}"),
-            None => message.to_string(),
-        }
-    }
-
     /// The credential keys its deployment gives its nodes (FINDINGS A-395): each vault entry's,
     /// a `$blank` by the package's check (FINDINGS A-401), with that blank's path
     /// (`credential_key`, `whatsapp.credential_key`) and the key, as its record keeps it; a blank
@@ -308,59 +278,6 @@ impl Part {
         }
         named
     }
-}
-
-/// The connections of an order (stage 4 §2.3): absent, or a list of `{source: {id, version?},
-/// blanks}`, nothing else, a null read as absent at every depth.
-fn parse_connections(fields: &Map<String, Value>) -> Result<Option<Vec<ConnectionAsk>>, Value> {
-    let form = "connections is a list of {source: {id, version?}, blanks}";
-    let items = match fields.get("connections") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::Array(items)) => items,
-        Some(_) => return Err(error_answer(INVALID_REQUEST, form)),
-    };
-    if items.len() > MAX_BIRTH_CONNECTIONS {
-        return Err(error_answer(
-            INVALID_REQUEST,
-            format!("an ED's birth carries at most {MAX_BIRTH_CONNECTIONS} connections"),
-        ));
-    }
-    let mut asks = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let what = format!("connections[{index}]");
-        let item = item
-            .as_object()
-            .ok_or_else(|| error_answer(INVALID_REQUEST, form))?;
-        only_fields(item, &["source", "blanks"], &what)?;
-        let source = item
-            .get("source")
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                error_answer(
-                    INVALID_REQUEST,
-                    format!("{what}.source is required: {{\"id\", \"version\"}}"),
-                )
-            })?;
-        only_fields(source, &["id", "version"], &format!("{what}.source"))?;
-        let source_id = text_field(source, "id")?.ok_or_else(|| {
-            error_answer(INVALID_REQUEST, format!("{what}.source.id is required"))
-        })?;
-        let blanks = match item.get("blanks") {
-            Some(Value::Object(blanks)) => without_nulls(&Value::Object(blanks.clone())),
-            _ => {
-                return Err(error_answer(
-                    INVALID_REQUEST,
-                    format!("{what}.blanks is required, an object"),
-                ))
-            }
-        };
-        asks.push(ConnectionAsk {
-            source_id,
-            source_version: text_field(source, "version")?,
-            blanks,
-        });
-    }
-    Ok(Some(asks))
 }
 
 #[derive(Debug, Default)]
@@ -474,16 +391,9 @@ fn summary_view(record: &DeploymentRecord) -> Value {
     if let Some(failure) = &record.failure {
         view["failure"] = json!(failure);
     }
-    // A connection's channel and the birth it came with; a birth's founding deployment's
-    // connections.
+    // A connection's channel.
     if let Some(connection) = &record.connection {
         view["connection"] = json!(connection);
-    }
-    if let Some(birth) = &record.birth {
-        view["birth"] = json!(birth);
-    }
-    if !record.connections.is_empty() {
-        view["connections"] = json!(record.connections);
     }
     view
 }
@@ -735,16 +645,12 @@ impl Deployer {
         {
             let mut inner = lock(&self.inner);
             let mut removals: BTreeMap<String, Vec<DeploymentRecord>> = BTreeMap::new();
-            // An ED's birth is one run, its founding deployment's.
-            let mut runs = BTreeSet::new();
             for record in inner.records.values() {
                 match record.state {
-                    DeploymentState::Deploying => {
-                        let lead = record.run_lead().to_string();
-                        if runs.insert(lead.clone()) {
-                            jobs.push((record.grouping_key().to_string(), Job::Deploy(lead)));
-                        }
-                    }
+                    DeploymentState::Deploying => jobs.push((
+                        record.grouping_key().to_string(),
+                        Job::Deploy(record.deployment_id.clone()),
+                    )),
                     DeploymentState::Removing => removals
                         .entry(record.grouping_key().to_string())
                         .or_default()
@@ -883,7 +789,6 @@ impl Deployer {
                 "grouping",
                 "blanks",
                 "hive",
-                "connections",
             ],
             "cd_deploy",
         )?;
@@ -958,32 +863,21 @@ impl Deployer {
             }
         };
         let hive_ask = text_field(&fields, "hive")?;
-        let connections = parse_connections(&fields)?;
-        // The order's content as read, so a field sent as null and one left out are the same; a
-        // birth's connections with it (an order without them hashes as before stage 4).
-        let mut content = json!({
+        // The order's content as read, so a field sent as null and one left out are the same.
+        let content = json!({
             "tenant_id": tenant_id,
             "source": {"id": source_id, "version": source_version},
             "grouping": {"kind": grouping_kind, "id": grouping_id},
             "blanks": blanks,
             "hive": hive_ask,
         });
-        if let Some(asks) = &connections {
-            content["connections"] =
-                json!(asks.iter().map(ConnectionAsk::content).collect::<Vec<_>>());
-        }
         let request_hash = sha256_hex(&json_router::solution_package::canonical_bytes(&content));
 
-        // The request key: new in this tenant, or the same content as before. A birth's
-        // connections carry its key too; its founding deployment answers for it.
+        // The request key: new in this tenant, or the same content as before.
         let existing = lock(&self.inner)
             .records
             .values()
-            .find(|record| {
-                record.tenant_id == tenant_id
-                    && record.request_key == request_key
-                    && record.birth.is_none()
-            })
+            .find(|record| record.tenant_id == tenant_id && record.request_key == request_key)
             .cloned();
         if let Some(existing) = existing {
             if existing.request_hash != request_hash {
@@ -1021,18 +915,6 @@ impl Deployer {
                 ),
             ));
         }
-        if package.kind != PackageKind::Executive && connections.is_some() {
-            return Err(error_answer(
-                INVALID_REQUEST,
-                "connections go with an executive's order alone, an ED's birth",
-            ));
-        }
-        let mut parts = vec![Part {
-            parsed: parsed.clone(),
-            blanks,
-            name: None,
-            blanks_path: "blanks".to_string(),
-        }];
         let mut hive_of_grouping = None;
         let mut ed_email = None;
         let grouping = if package.kind == PackageKind::Executive {
@@ -1045,7 +927,25 @@ impl Deployer {
                     ),
                 ));
             }
-            parts.extend(self.birth_connections(&tenant_id, connections.unwrap_or_default())?);
+            // An ED is born with its email (docs/digital-executive-v1.md §61): a version whose
+            // person names none (a copy kept of plain-ed 1 or 2) founds no ED any more.
+            if package
+                .founds
+                .as_ref()
+                .is_some_and(|founds| founds.person.email.is_none())
+            {
+                let newest = self
+                    .newest_founding_with_email(&tenant_id, &package.id)
+                    .map(|version| format!(", as {} {version}", package.id))
+                    .unwrap_or_default();
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    format!(
+                        "{} {} founds an ED with no email: deploy a version whose person names its email{newest}",
+                        package.id, package.version
+                    ),
+                ));
+            }
             None
         } else {
             let existing = if into == GROUPING_ED {
@@ -1117,39 +1017,34 @@ impl Deployer {
             }
         };
 
-        // The blanks: exactly each package's, each by its type.
-        for part in &parts {
-            check_blanks(&part.parsed.package, &part.blanks)
-                .map_err(|err| error_answer(BLANK_INVALID, part.about(err)))?;
-        }
+        // The blanks: exactly the package's, each by its type.
+        let part = Part { parsed, blanks };
+        let package = &part.parsed.package;
+        check_blanks(package, &part.blanks)
+            .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
         let mut numbers = BTreeSet::new();
-        for part in &parts {
-            for number in whatsapp_numbers(&part.parsed.package, &part.blanks) {
-                let held = {
-                    let inner = lock(&self.inner);
-                    inner
-                        .records
-                        .values()
-                        .filter(|record| record.holds())
-                        .any(|record| record_numbers(record, &inner.catalog).contains(&number))
-                };
-                if held || !numbers.insert(number) {
-                    return Err(error_answer(
-                        NUMBER_TAKEN,
-                        part.about("another deployment holds that WhatsApp number"),
-                    ));
-                }
+        for number in whatsapp_numbers(package, &part.blanks) {
+            let held = {
+                let inner = lock(&self.inner);
+                inner
+                    .records
+                    .values()
+                    .filter(|record| record.holds())
+                    .any(|record| record_numbers(record, &inner.catalog).contains(&number))
+            };
+            if held || !numbers.insert(number) {
+                return Err(error_answer(
+                    NUMBER_TAKEN,
+                    "another deployment holds that WhatsApp number",
+                ));
             }
         }
         // The credential keys: each one the blanks give a node, that node's alone (FINDINGS
         // A-395).
-        self.check_credentials(&tenant_id, &parts)?;
+        self.check_credentials(&tenant_id, &part)?;
 
         // The hive: a live worker with room under the router's 1024.
-        let node_count: usize = parts
-            .iter()
-            .map(|part| part.parsed.package.nodes.len())
-            .sum();
+        let node_count = package.nodes.len();
         let hive = match hive_of_grouping {
             Some(hive) => {
                 self.room_on(&hive, node_count)?;
@@ -1158,170 +1053,113 @@ impl Deployer {
             None => self.pick_hive(hive_ask.as_deref(), node_count)?,
         };
         // The runtimes: each pinned to its current version (§3.2); a WF's is SY.wf-rules'.
-        let mut runtime_versions: Vec<BTreeMap<String, String>> = Vec::with_capacity(parts.len());
-        for part in &parts {
-            let mut versions = BTreeMap::new();
-            for node in part
-                .parsed
-                .package
-                .nodes
-                .iter()
-                .filter(|node| !node.is_wf())
-            {
-                match self.world.runtime_current(&node.runtime) {
-                    Ok(Some(version)) => {
-                        versions.insert(node.role.clone(), version);
-                    }
-                    Ok(None) => {
-                        return Err(error_answer(
-                            HIVE_UNAVAILABLE,
-                            format!("the runtime {} has no current version", node.runtime),
-                        ))
-                    }
-                    Err(err) => {
-                        return Err(error_answer(
-                            HIVE_UNAVAILABLE,
-                            format!("the runtimes manifest cannot be read: {err}"),
-                        ))
-                    }
+        let mut runtime_versions = BTreeMap::new();
+        for node in package.nodes.iter().filter(|node| !node.is_wf()) {
+            match self.world.runtime_current(&node.runtime) {
+                Ok(Some(version)) => {
+                    runtime_versions.insert(node.role.clone(), version);
+                }
+                Ok(None) => {
+                    return Err(error_answer(
+                        HIVE_UNAVAILABLE,
+                        format!("the runtime {} has no current version", node.runtime),
+                    ))
+                }
+                Err(err) => {
+                    return Err(error_answer(
+                        HIVE_UNAVAILABLE,
+                        format!("the runtimes manifest cannot be read: {err}"),
+                    ))
                 }
             }
-            runtime_versions.push(versions);
         }
 
         // The keys: each agent's provider key, and each credential the blanks name.
-        self.check_keys(&tenant_id, &parts).await?;
+        self.check_keys(&tenant_id, &part).await?;
 
-        // The addresses: each connection's, free in identity and in SY.deploy's deployments; an
-        // email connection of an ED born with its email carries that email.
+        // The address: the email an ED is born with, or a connection's; free in identity and in
+        // SY.deploy's deployments; an email connection of an ED born with its email carries that
+        // email.
         let ed = grouping.as_ref().map(|grouping| grouping.id.clone());
-        let mut addresses = Vec::with_capacity(parts.len());
-        for part in &parts {
-            let address = self.check_address(part, ed.as_deref(), ed_email.as_deref())?;
-            addresses.push(address);
-        }
+        let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref())?;
 
         // The ids: minted, and held by no SHM entry and no record.
-        let (deployment_ids, grouping, nodes) =
-            self.mint_ids(&parts, &runtime_versions, &hive, grouping, &tenant_id)?;
+        let (deployment_id, grouping, nodes) =
+            self.mint_ids(&part, &runtime_versions, &hive, grouping, &tenant_id)?;
         let now = self.world.now_ms();
         let founding = package.founds.is_some();
-        let conscious = founding
-            .then(|| {
-                nodes[0]
-                    .iter()
-                    .find(|node| node.work_role == WORK_ROLE_CONSCIOUS)
-                    .map(|node| node.node_name.clone())
-            })
-            .flatten();
-        let mut records = Vec::with_capacity(parts.len());
-        for (index, (part, nodes)) in parts.iter().zip(nodes).enumerate() {
-            let part_package = &part.parsed.package;
-            let connection = addresses[index].clone().and_then(|address| {
-                part_package
-                    .connection
-                    .as_ref()
-                    .map(|spec| RecordConnection {
-                        family: spec.family.clone(),
-                        address,
-                    })
-            });
-            let birth = (index > 0).then(|| deployment_ids[0].clone());
-            let mut record_grouping = grouping.clone();
-            if birth.is_some() {
-                record_grouping.conscious = conscious.clone();
-            }
-            // The founding deployment first, each connection of its birth a millisecond after,
-            // so the newest go first in a removal.
-            let created_at_ms = now + index as u64;
-            records.push(DeploymentRecord {
-                deployment_id: deployment_ids[index].clone(),
-                grouping: record_grouping,
-                tenant_id: tenant_id.clone(),
-                request_key: request_key.clone(),
-                request_hash: request_hash.clone(),
-                source: SourceRef {
-                    id: part_package.id.clone(),
-                    version: part_package.version.clone(),
-                    hash: part.parsed.hash.clone(),
-                },
-                founding: founding && index == 0,
-                email: None,
-                connections: Vec::new(),
-                birth,
-                connection,
-                connection_checked_at_ms: None,
-                blanks: part.blanks.clone(),
-                hive: hive.clone(),
-                nodes,
-                assets: BTreeMap::new(),
-                vault: Vec::new(),
-                state: DeploymentState::Deploying,
-                failure: None,
-                removal: None,
-                requested_by: caller.by.clone(),
-                created_at_ms,
-                updated_at_ms: created_at_ms,
-                history: Vec::new(),
-            });
-        }
-        if founding {
-            let email = records.iter().skip(1).find_map(|record| {
-                record
-                    .connection
-                    .as_ref()
-                    .filter(|connection| connection.family == FAMILY_EMAIL)
-                    .map(|connection| connection.address.to_ascii_lowercase())
-            });
-            records[0].email = email;
-            records[0].connections = deployment_ids[1..].to_vec();
-        }
-        for (part, record) in parts.iter().zip(records.iter_mut()) {
-            let desired = desired_state(&part.parsed, record)
-                .map_err(|err| error_answer(BLANK_INVALID, part.about(err)))?;
-            let (assets, vault) = record_parts(&desired);
-            record.assets = assets;
-            record.vault = vault;
-            let at = record.created_at_ms;
-            record.note(at, "accepted", &caller.by, None);
-        }
-        for record in &records {
-            self.store
-                .save_deployment(record)
-                .map_err(|err| error_answer(BUSY, err))?;
-        }
-        for record in &records {
-            let mut accepted = json!({
+        let (email, connection) = match (founding, &package.connection, address) {
+            (true, _, Some(email)) => (Some(email.to_ascii_lowercase()), None),
+            (false, Some(spec), Some(address)) => (
+                None,
+                Some(RecordConnection {
+                    family: spec.family.clone(),
+                    address,
+                }),
+            ),
+            _ => (None, None),
+        };
+        let mut record = DeploymentRecord {
+            deployment_id,
+            grouping,
+            tenant_id,
+            request_key,
+            request_hash,
+            source: SourceRef {
+                id: package.id.clone(),
+                version: package.version.clone(),
+                hash: part.parsed.hash.clone(),
+            },
+            founding,
+            email,
+            connection,
+            connection_checked_at_ms: None,
+            blanks: part.blanks.clone(),
+            hive,
+            nodes,
+            assets: BTreeMap::new(),
+            vault: Vec::new(),
+            state: DeploymentState::Deploying,
+            failure: None,
+            removal: None,
+            requested_by: caller.by.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            history: Vec::new(),
+        };
+        let desired =
+            desired_state(&part.parsed, &record).map_err(|err| error_answer(BLANK_INVALID, err))?;
+        let (assets, vault) = record_parts(&desired);
+        record.assets = assets;
+        record.vault = vault;
+        record.note(now, "accepted", &caller.by, None);
+        self.store
+            .save_deployment(&record)
+            .map_err(|err| error_answer(BUSY, err))?;
+        self.journal(
+            &record.deployment_id,
+            json!({
                 "event": "accepted",
                 "by": caller.by,
                 "source": record.source,
                 "grouping": record.grouping,
                 "hive": record.hive,
                 "nodes": record.nodes,
-            });
-            if let Some(birth) = &record.birth {
-                accepted["birth"] = json!(birth);
-            }
-            if !record.connections.is_empty() {
-                accepted["connections"] = json!(record.connections);
-            }
-            self.journal(&record.deployment_id, accepted);
-            for node in &record.nodes {
-                if let Some(from) = &node.revived_from {
-                    tracing::info!(deployment_id = %record.deployment_id, node_name = %node.node_name, ilk_id = %node.ilk_id, revived_from = %from, "a deployment takes back the retired ILK a node of one that holds nothing left");
-                }
+            }),
+        );
+        for node in &record.nodes {
+            if let Some(from) = &node.revived_from {
+                tracing::info!(deployment_id = %record.deployment_id, node_name = %node.node_name, ilk_id = %node.ilk_id, revived_from = %from, "a deployment takes back the retired ILK a node of one that holds nothing left");
             }
         }
-        let lead = records[0].clone();
+        let answer = self.accepted_answer(&record);
+        let deployment_id = record.deployment_id.clone();
         {
             let mut inner = lock(&self.inner);
-            inner.busy.insert(lead.grouping_key().to_string());
-            for record in records {
-                inner.records.insert(record.deployment_id.clone(), record);
-            }
+            inner.busy.insert(record.grouping_key().to_string());
+            inner.records.insert(deployment_id.clone(), record);
         }
-        let answer = self.accepted_answer(&lead);
-        let _ = self.jobs.send(Job::Deploy(lead.deployment_id));
+        let _ = self.jobs.send(Job::Deploy(deployment_id));
         Ok(answer)
     }
 
@@ -1366,80 +1204,38 @@ impl Deployer {
         })
     }
 
-    /// An ED's birth's connections (stage 4 §2.3): each a published connection package offered
-    /// to the tenant, none twice, and exactly one of the family email, whose address becomes the
-    /// ED's email.
-    fn birth_connections(
-        &self,
-        tenant_id: &str,
-        asks: Vec<ConnectionAsk>,
-    ) -> Result<Vec<Part>, Value> {
-        let mut parts: Vec<Part> = Vec::with_capacity(asks.len());
-        for (index, ask) in asks.into_iter().enumerate() {
-            let name = format!("connections[{index}] ({})", ask.source_id);
-            let (parsed, _) =
-                self.offered_package(tenant_id, &ask.source_id, ask.source_version.as_deref())
-                    .map_err(|_| {
-                        error_answer(
-                            SOURCE_NOT_FOUND,
-                            format!("{name}: SY.deploy offers the tenant no such package, or no such version of it"),
-                        )
-                    })?;
-            if parsed.package.kind != PackageKind::Connection {
-                return Err(error_answer(
-                    INVALID_REQUEST,
-                    format!(
-                        "{name} is a package of kind {}: a birth's connections are connections",
-                        parsed.package.kind.as_str()
-                    ),
-                ));
-            }
-            if parts
-                .iter()
-                .any(|part| part.parsed.package.id == parsed.package.id)
-            {
-                return Err(error_answer(
-                    INVALID_REQUEST,
-                    format!("{name}: a birth carries each connection package once"),
-                ));
-            }
-            parts.push(Part {
-                parsed,
-                blanks: ask.blanks,
-                name: Some(name),
-                blanks_path: format!("connections[{index}].blanks"),
-            });
-        }
-        let emails = parts
+    /// The newest version of `id` offered to the tenant whose person names its email: the one an
+    /// order of a version that founds an ED with no email is pointed to.
+    fn newest_founding_with_email(&self, tenant_id: &str, id: &str) -> Option<String> {
+        let inner = lock(&self.inner);
+        inner
+            .catalog
             .iter()
-            .filter(|part| {
-                part.parsed
-                    .package
-                    .connection
-                    .as_ref()
-                    .is_some_and(|connection| connection.family == FAMILY_EMAIL)
+            .filter(|((of, _), entry)| {
+                of == id
+                    && entry
+                        .offered()
+                        .is_some_and(|offer| offer.tenants.admits(tenant_id))
+                    && entry
+                        .parsed
+                        .package
+                        .founds
+                        .as_ref()
+                        .is_some_and(|founds| founds.person.email.is_some())
             })
-            .count();
-        match emails {
-            0 => Err(error_answer(
-                EMAIL_CONNECTION_REQUIRED,
-                "an ED is born with its email: its order carries exactly one connection of the family email",
-            )),
-            1 => Ok(parts),
-            _ => Err(error_answer(
-                ONE_EMAIL_PER_ED,
-                "an ED holds one email connection in this stage: its birth carries one",
-            )),
-        }
+            .map(|((_, version), _)| version.clone())
+            .max_by(|a, b| compare_versions(a, b))
     }
 
-    /// A connection's address (stage 4 §2.3, §2.4), before anything: an email connection of an
-    /// ED born with its email carries that email (`ADDRESS_NOT_THE_EDS`); no other deployment
-    /// that holds one has the address in its family, nor another ED as its email; and an email
-    /// is held by no other ILK in identity's SHM, as any channel's of type email in any scope (an
-    /// ED's address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED the
-    /// connection is for, whose own holding is no other's. The address, for the record; `None`
-    /// for a package that is no connection.
+    /// The address an order holds, before anything (stage 4 §2.4, docs/digital-executive-v1.md
+    /// §61): an executive's, the email its ED is born with (the blank of type email its person
+    /// names); a connection's, its address, and an email connection of an ED born with its email
+    /// carries that email (`ADDRESS_NOT_THE_EDS`). One rule for both: no other deployment that
+    /// holds one has the address in its family, nor another ED as its email; and an email is held
+    /// by no other ILK in identity's SHM, as any channel's of type email in any scope (an ED's
+    /// address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED a
+    /// connection is for, whose own holding is no other's; none at a birth. The address, for the
+    /// record; `None` for a package that holds none.
     fn check_address(
         &self,
         part: &Part,
@@ -1447,28 +1243,34 @@ impl Deployer {
         ed_email: Option<&str>,
     ) -> Result<Option<String>, Value> {
         let package = &part.parsed.package;
-        let Some(connection) = &package.connection else {
+        let (family, address) = if package.founds.is_some() {
+            let email = person_email(package, &part.blanks).ok_or_else(|| {
+                error_answer(
+                    BLANK_INVALID,
+                    "the blank that holds the ED's email is not filled",
+                )
+            })?;
+            (FAMILY_EMAIL, email)
+        } else if let Some(connection) = &package.connection {
+            let address = connection_address(package, &part.blanks).ok_or_else(|| {
+                error_answer(
+                    BLANK_INVALID,
+                    "the blank that holds the connection's address is not filled",
+                )
+            })?;
+            if connection.family == FAMILY_EMAIL
+                && ed_email.is_some_and(|ed_email| !address.eq_ignore_ascii_case(ed_email))
+            {
+                return Err(error_answer(
+                    ADDRESS_NOT_THE_EDS,
+                    "an email connection of an ED carries the email that identifies it",
+                ));
+            }
+            (connection.family.as_str(), address)
+        } else {
             return Ok(None);
         };
-        let address = connection_address(package, &part.blanks).ok_or_else(|| {
-            error_answer(
-                BLANK_INVALID,
-                part.about("the blank that holds the connection's address is not filled"),
-            )
-        })?;
-        let email = connection.family == FAMILY_EMAIL;
-        if email {
-            if let Some(ed_email) = ed_email {
-                if !address.eq_ignore_ascii_case(ed_email) {
-                    return Err(error_answer(
-                        ADDRESS_NOT_THE_EDS,
-                        part.about(
-                            "an email connection of an ED carries the email that identifies it",
-                        ),
-                    ));
-                }
-            }
-        }
+        let email = family == FAMILY_EMAIL;
         let held_by_a_deployment = {
             let inner = lock(&self.inner);
             inner
@@ -1477,8 +1279,7 @@ impl Deployer {
                 .filter(|record| record.holds())
                 .any(|record| {
                     let as_connection = record.connection.as_ref().is_some_and(|held| {
-                        held.family == connection.family
-                            && held.address.eq_ignore_ascii_case(&address)
+                        held.family == family && held.address.eq_ignore_ascii_case(&address)
                     });
                     let as_an_eds_email = email
                         && Some(record.grouping.id.as_str()) != ed
@@ -1492,7 +1293,7 @@ impl Deployer {
         if held_by_a_deployment {
             return Err(error_answer(
                 ADDRESS_TAKEN,
-                part.about("another deployment holds that address"),
+                "another deployment holds that address",
             ));
         }
         if email {
@@ -1515,9 +1316,7 @@ impl Deployer {
                 };
                 return Err(error_answer(
                     ADDRESS_TAKEN,
-                    part.about(format!(
-                        "another ILK holds that address in identity: {form}"
-                    )),
+                    format!("another ILK holds that address in identity: {form}"),
                 ));
             }
         }
@@ -1619,11 +1418,10 @@ impl Deployer {
         }
     }
 
-    /// The same order again (§2.1, §2.2): the same deployment, an ED's birth with its
-    /// connections; a failed one resumes where it stopped, all of a birth's deployments together.
-    /// One that failed at its connection resumes never: its IO was retired and nothing else was
-    /// made, so the answer is its failure (`CONNECTION_FAILED`, with what the IO said), and the
-    /// order goes again under a new request key.
+    /// The same order again (§2.1, §2.2): the same deployment; a failed one resumes where it
+    /// stopped. One that failed at its connection resumes never: its IO was retired and nothing
+    /// else was made, so the answer is its failure (`CONNECTION_FAILED`, with what the IO said),
+    /// and the order goes again under a new request key.
     fn replay(&self, existing: DeploymentRecord, caller: &Caller) -> Answer {
         match existing.state {
             DeploymentState::Deploying => Ok(self.accepted_answer(&existing)),
@@ -1656,24 +1454,19 @@ impl Deployer {
                 }
                 let now = self.world.now_ms();
                 let by = caller.by.clone();
-                let ids: Vec<String> = std::iter::once(existing.deployment_id.clone())
-                    .chain(existing.connections.iter().cloned())
-                    .collect();
-                for id in &ids {
-                    let resumed = self.update_record(id, |record| {
+                let resumed = self
+                    .update_record(&existing.deployment_id, |record| {
                         if record.state == DeploymentState::Failed {
                             record.state = DeploymentState::Deploying;
                             let step = record.failure.take().map(|failure| failure.step);
                             record.note(now, "resumed", &by, step);
                         }
-                    });
-                    if resumed.is_some() {
-                        self.journal(id, json!({"event": "resumed", "by": caller.by}));
-                    }
-                }
-                let resumed = self
-                    .record(&existing.deployment_id)
+                    })
                     .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))?;
+                self.journal(
+                    &existing.deployment_id,
+                    json!({"event": "resumed", "by": caller.by}),
+                );
                 lock(&self.inner)
                     .busy
                     .insert(resumed.grouping_key().to_string());
@@ -1689,25 +1482,9 @@ impl Deployer {
     }
 
     /// The answer to a write that is taken: SY.admin turns `accepted` into HTTP 202. An ED's
-    /// birth's names its connections' deployments too.
+    /// founding deployment's names the email it is born with.
     pub fn accepted_answer(&self, record: &DeploymentRecord) -> Value {
         let mut answer = accepted_view(record);
-        if !record.connections.is_empty() {
-            let connections: Vec<Value> = record
-                .connections
-                .iter()
-                .filter_map(|id| self.record(id))
-                .map(|connection| {
-                    json!({
-                        "deployment_id": connection.deployment_id,
-                        "source": connection.source,
-                        "state": connection.state.as_str(),
-                        "connection": connection.connection,
-                    })
-                })
-                .collect();
-            answer["connections"] = json!(connections);
-        }
         if let Some(email) = &record.email {
             answer["email"] = json!(email);
         }
@@ -1793,60 +1570,49 @@ impl Deployer {
     /// (`same_key_as`); never the key. The replay of an order is no new one. Every vault entry
     /// names a blank, and none an AI provider's key, so the tenant's general AI key is no blank's
     /// (the package's check, FINDINGS A-400..A-402).
-    fn check_credentials(&self, tenant_id: &str, parts: &[Part]) -> Result<(), Value> {
+    fn check_credentials(&self, tenant_id: &str, part: &Part) -> Result<(), Value> {
         let inner = lock(&self.inner);
         let mut named: BTreeMap<String, String> = BTreeMap::new();
-        for part in parts {
-            for (blank, key) in part.credential_blanks() {
-                let path = format!("{}.{blank}", part.blanks_path);
-                if let Some(holder) = inner.records.values().find(|record| {
-                    record.tenant_id == tenant_id
-                        && record.holds()
-                        && record.vault.iter().any(|entry| entry.key == key)
-                }) {
-                    let mut answer = error_answer(
-                        CREDENTIAL_IN_USE,
-                        part.about(format!(
-                            "the blank '{blank}' names a key the deployment {} holds: a key goes to one node, so this credential needs a key of its own",
-                            holder.deployment_id
-                        )),
-                    );
-                    answer["blank"] = json!(path);
-                    answer["held_by"] = json!(holder.deployment_id);
-                    return Err(answer);
-                }
-                if let Some(first) = named.get(&key) {
-                    let mut answer = error_answer(
-                        CREDENTIAL_IN_USE,
-                        part.about(format!(
-                            "the blank '{blank}' names the key {first} names too: a key goes to one node, so each credential needs a key of its own"
-                        )),
-                    );
-                    answer["blank"] = json!(path);
-                    answer["same_key_as"] = json!(first);
-                    return Err(answer);
-                }
-                named.insert(key, path);
+        for (blank, key) in part.credential_blanks() {
+            let path = format!("blanks.{blank}");
+            if let Some(holder) = inner.records.values().find(|record| {
+                record.tenant_id == tenant_id
+                    && record.holds()
+                    && record.vault.iter().any(|entry| entry.key == key)
+            }) {
+                let mut answer = error_answer(
+                    CREDENTIAL_IN_USE,
+                    format!(
+                        "the blank '{blank}' names a key the deployment {} holds: a key goes to one node, so this credential needs a key of its own",
+                        holder.deployment_id
+                    ),
+                );
+                answer["blank"] = json!(path);
+                answer["held_by"] = json!(holder.deployment_id);
+                return Err(answer);
             }
+            if let Some(first) = named.get(&key) {
+                let mut answer = error_answer(
+                    CREDENTIAL_IN_USE,
+                    format!(
+                        "the blank '{blank}' names the key {first} names too: a key goes to one node, so each credential needs a key of its own"
+                    ),
+                );
+                answer["blank"] = json!(path);
+                answer["same_key_as"] = json!(first);
+                return Err(answer);
+            }
+            named.insert(key, path);
         }
         Ok(())
     }
 
-    /// §5.1's key checks, through SY.admin's `vault_list` (metadata only), for every package of
-    /// the order: for each agent, a general key of its provider in the tenant (`AI_KEY_MISSING`);
-    /// each credential the blanks name, of its resource type, in the tenant
-    /// (`CREDENTIAL_MISSING`).
-    async fn check_keys(&self, tenant_id: &str, parts: &[Part]) -> Result<(), Value> {
-        let mut providers: Vec<String> = parts
-            .iter()
-            .flat_map(|part| agent_providers(&part.parsed.package))
-            .collect();
-        providers.sort();
-        providers.dedup();
-        let mut credentials: Vec<_> = parts
-            .iter()
-            .flat_map(|part| key_requirements(&part.parsed.package, &part.blanks))
-            .collect();
+    /// §5.1's key checks, through SY.admin's `vault_list` (metadata only): for each agent, a
+    /// general key of its provider in the tenant (`AI_KEY_MISSING`); each credential the blanks
+    /// name, of its resource type, in the tenant (`CREDENTIAL_MISSING`).
+    async fn check_keys(&self, tenant_id: &str, part: &Part) -> Result<(), Value> {
+        let providers = agent_providers(&part.parsed.package);
+        let mut credentials = key_requirements(&part.parsed.package, &part.blanks);
         credentials.sort();
         credentials.dedup();
         let mut reads = Vec::new();
@@ -1906,39 +1672,24 @@ impl Deployer {
         Ok(())
     }
 
-    /// The ids of a new order's deployments: one id each (an ED's birth has its connections'),
-    /// their grouping's (for a new ED's: its short id and its person's ILK; for a new tenant's: its
-    /// short id), and each node's name and ILK (a WF's is the orchestrator's), none held by an SHM
-    /// entry or a record, and no name twice in the order. In a grouping that is there already the
-    /// names are fixed: one that is taken refuses the deployment (`INVALID_REQUEST`): by an ILK the
-    /// identity SHM holds active, or by a node of a deployment that holds its names (not removed,
-    /// and not failed at its connection). A name only deployments of the grouping that hold
+    /// The ids of a new order's deployment: its id, its grouping's (for a new ED's: its short id
+    /// and its person's ILK; for a new tenant's: its short id), and each node's name and ILK (a
+    /// WF's is the orchestrator's), none held by an SHM entry or a record (the package names each
+    /// node once). In a grouping that is there already the names are fixed: one that is taken
+    /// refuses the deployment (`INVALID_REQUEST`): by an ILK the identity SHM holds active, or by
+    /// a node of a deployment that holds its names (not removed, and not failed at its
+    /// connection). A name only deployments of the grouping that hold
     /// nothing left (removed ones, FINDINGS A-373; ones that failed at their connection, whose IO
     /// was retired, A-393) takes back the ILK of the newest one's node: retired, it is restored at
     /// its step; purged, a new one is minted then.
     fn mint_ids(
         &self,
-        parts: &[Part],
-        runtime_versions: &[BTreeMap<String, String>],
+        part: &Part,
+        runtime_versions: &BTreeMap<String, String>,
         hive: &str,
         grouping: Option<GroupingRef>,
         tenant_id: &str,
-    ) -> Result<(Vec<String>, GroupingRef, Vec<Vec<RecordNode>>), Value> {
-        // No two nodes of the order may have one name: their kind and middle part name them.
-        let mut names = BTreeSet::new();
-        for part in parts {
-            for node in &part.parsed.package.nodes {
-                if !names.insert((node.kind.clone(), node.middle.clone())) {
-                    return Err(error_answer(
-                        INVALID_REQUEST,
-                        part.about(format!(
-                            "the node '{}' would have the name of another node of the order",
-                            node.role
-                        )),
-                    ));
-                }
-            }
-        }
+    ) -> Result<(String, GroupingRef, Vec<RecordNode>), Value> {
         let ilks = self.world.identity().map_err(|err| {
             error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
         })?;
@@ -2010,17 +1761,14 @@ impl Deployer {
             .collect();
         drop(inner);
         let ilk_free = |ilk: &str| !held_ilks.contains(ilk) && !recorded_ilks.contains(ilk);
-        let kind = parts[0].parsed.package.deploys_into();
+        let package = &part.parsed.package;
+        let kind = package.deploys_into();
         let fixed = grouping.is_some();
         let mut rng = rand::thread_rng();
-        let mut deployment_ids: Vec<String> = Vec::with_capacity(parts.len());
-        for _ in 0..parts.len() {
-            let id = (0..MINT_TRIES)
-                .map(|_| ids::mint_deployment_id(&mut rng))
-                .find(|id| !recorded_ids.contains(id) && !deployment_ids.contains(id))
-                .ok_or_else(|| error_answer(BUSY, "no free deployment id was minted"))?;
-            deployment_ids.push(id);
-        }
+        let deployment_id = (0..MINT_TRIES)
+            .map(|_| ids::mint_deployment_id(&mut rng))
+            .find(|id| !recorded_ids.contains(id))
+            .ok_or_else(|| error_answer(BUSY, "no free deployment id was minted"))?;
         for _ in 0..MINT_TRIES {
             let grouping = match &grouping {
                 Some(grouping) => grouping.clone(),
@@ -2049,63 +1797,56 @@ impl Deployer {
                     }
                 }
             };
-            let nodes: Vec<Vec<RecordNode>> = parts
+            let nodes: Vec<RecordNode> = package
+                .nodes
                 .iter()
-                .zip(runtime_versions)
-                .map(|(part, versions)| {
-                    part.parsed
-                        .package
-                        .nodes
-                        .iter()
-                        .map(|node| {
-                            let node_name = ids::node_name(
-                                &node.kind,
-                                node.middle.as_deref(),
-                                &grouping.short_id,
-                                hive,
-                            );
-                            // A name only deployments of the grouping that hold nothing left takes
-                            // back the ILK of the newest one's node (FINDINGS A-373, A-393); a
-                            // WF's whose ILK was never known has none to take back.
-                            let (ilk_id, revived_from) = match revivable.get(&node_name) {
-                                Some((_, ilk, from)) if fixed && !ilk.is_empty() => {
-                                    (ilk.clone(), Some(from.clone()))
-                                }
-                                _ if node.is_wf() => (String::new(), None),
-                                _ => (ids::mint_ilk_id(), None),
-                            };
-                            match ids::workflow_name(&node_name).map(str::to_string) {
-                                Some(workflow) if node.is_wf() => RecordNode {
-                                    role: node.role.clone(),
-                                    node_name,
-                                    ilk_id,
-                                    runtime: format!("wf.{workflow}"),
-                                    runtime_version: String::new(),
-                                    work_role: node.work_role.clone(),
-                                    revived_from,
-                                },
-                                _ => RecordNode {
-                                    role: node.role.clone(),
-                                    node_name,
-                                    ilk_id,
-                                    runtime: node.runtime.clone(),
-                                    runtime_version: versions
-                                        .get(&node.role)
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                    work_role: node.work_role.clone(),
-                                    revived_from,
-                                },
-                            }
-                        })
-                        .collect()
+                .map(|node| {
+                    let node_name = ids::node_name(
+                        &node.kind,
+                        node.middle.as_deref(),
+                        &grouping.short_id,
+                        hive,
+                    );
+                    // A name only deployments of the grouping that hold nothing left takes back
+                    // the ILK of the newest one's node (FINDINGS A-373, A-393); a WF's whose ILK
+                    // was never known has none to take back.
+                    let (ilk_id, revived_from) = match revivable.get(&node_name) {
+                        Some((_, ilk, from)) if fixed && !ilk.is_empty() => {
+                            (ilk.clone(), Some(from.clone()))
+                        }
+                        _ if node.is_wf() => (String::new(), None),
+                        _ => (ids::mint_ilk_id(), None),
+                    };
+                    match ids::workflow_name(&node_name).map(str::to_string) {
+                        Some(workflow) if node.is_wf() => RecordNode {
+                            role: node.role.clone(),
+                            node_name,
+                            ilk_id,
+                            runtime: format!("wf.{workflow}"),
+                            runtime_version: String::new(),
+                            work_role: node.work_role.clone(),
+                            revived_from,
+                        },
+                        _ => RecordNode {
+                            role: node.role.clone(),
+                            node_name,
+                            ilk_id,
+                            runtime: node.runtime.clone(),
+                            runtime_version: runtime_versions
+                                .get(&node.role)
+                                .cloned()
+                                .unwrap_or_default(),
+                            work_role: node.work_role.clone(),
+                            revived_from,
+                        },
+                    }
                 })
                 .collect();
             // Taken: a name an active ILK of the SHM holds (a revived ILK included, whatever name
             // it holds: a failed connection's IO whose retire did not end among them), and in a
             // grouping there already one a deployment that holds its names holds; in a new
             // grouping, any recorded name.
-            let taken = nodes.iter().flatten().find(|node| {
+            let taken = nodes.iter().find(|node| {
                 held_names.contains(&node.node_name)
                     || (node.revived_from.is_some()
                         && held_ilks.contains(&node.ilk_id.to_ascii_lowercase()))
@@ -2131,14 +1872,12 @@ impl Deployer {
             }
             let minted: Vec<&String> = nodes
                 .iter()
-                .flatten()
                 .filter(|node| node.revived_from.is_none())
                 .map(|node| &node.ilk_id)
                 .filter(|ilk| !ilk.is_empty())
                 .collect();
             let every: Vec<&String> = nodes
                 .iter()
-                .flatten()
                 .map(|node| &node.ilk_id)
                 .filter(|ilk| !ilk.is_empty())
                 .collect();
@@ -2147,7 +1886,7 @@ impl Deployer {
                 && minted.iter().all(|ilk| ilk_free(ilk))
                 && every.iter().all(|ilk| **ilk != grouping.id)
             {
-                return Ok((deployment_ids, grouping, nodes));
+                return Ok((deployment_id, grouping, nodes));
             }
         }
         Err(error_answer(BUSY, "no free names were minted: ask again"))
@@ -2416,17 +2155,13 @@ impl Deployer {
     /// A deployment's steps as its journal's last run shows them: when each started, how long it
     /// took, and how it ended.
     pub fn progress(&self, deployment_id: &str) -> Value {
-        json!(self.last_run_steps(deployment_id))
-    }
-
-    fn last_run_steps(&self, deployment_id: &str) -> Vec<Value> {
         let journal = self.store.read_journal(deployment_id);
         // A run that continues another (a read again after a WF's compile) is part of its try.
         let start = journal
             .iter()
             .rposition(|entry| entry["event"] == "run" && entry["continues"] != json!(true))
             .unwrap_or(0);
-        journal[start..]
+        let steps: Vec<Value> = journal[start..]
             .iter()
             .filter(|entry| entry["event"] == "step" && entry["phase"] != "start")
             .map(|entry| {
@@ -2437,25 +2172,7 @@ impl Deployer {
                     "duration_ms": entry["duration_ms"],
                 })
             })
-            .collect()
-    }
-
-    /// A deployment's progress, and an ED's birth's whole for its founding deployment: its
-    /// connections' steps among its own, in the order they ended, each naming its deployment.
-    pub fn progress_of(&self, record: &DeploymentRecord) -> Value {
-        if record.connections.is_empty() {
-            return self.progress(&record.deployment_id);
-        }
-        let mut steps: Vec<Value> = std::iter::once(&record.deployment_id)
-            .chain(record.connections.iter())
-            .flat_map(|id| {
-                self.last_run_steps(id).into_iter().map(move |mut step| {
-                    step["deployment_id"] = json!(id);
-                    step
-                })
-            })
             .collect();
-        steps.sort_by_key(|step| step["at_ms"].as_u64().unwrap_or(0));
         json!(steps)
     }
 
@@ -2489,7 +2206,7 @@ impl Deployer {
                 .await;
             Self::with_statuses(&mut view, &statuses, &shown);
         }
-        view["progress"] = self.progress_of(&record);
+        view["progress"] = self.progress(&record.deployment_id);
         Ok(json!({"status": "ok", "deployment": view}))
     }
 

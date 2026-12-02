@@ -13,7 +13,8 @@
 //!   `{"tenants": ["tnt:..."]}`, a custom package's one tenant; for a capability, `"eds": "all"` or
 //!   the short ids of the EDs it is offered to);
 //! - `blanks`: each with a name, a type that carries its check, and whether it is optional;
-//! - `founds` (an executive only): the person it founds, its names from the blanks, and its
+//! - `founds` (an executive only): the person it founds, its names and its email from the blanks
+//!   (an ED is born with its email and no connector, docs/digital-executive-v1.md §61), and its
 //!   document;
 //! - a connection's `family` (`email`, `whatsapp`, ...), its `address` (the blank that holds it),
 //!   its `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its
@@ -92,7 +93,8 @@ pub const REF_GROUPING_CONSCIOUS: &str = "grouping.conscious";
 /// the history of its channel ends for the ED (io.imap's `io.take_since`).
 pub const REF_DEPLOYMENT_CREATED_AT: &str = "deployment.created_at";
 
-/// The family of the connection that identifies an ED: its email (stage 4 §2.3).
+/// The family of an email connection: an ED's carries the email the ED was born with (stage 4
+/// §2.4, docs/digital-executive-v1.md §61).
 pub const FAMILY_EMAIL: &str = "email";
 
 /// The node kinds a package deploys.
@@ -117,8 +119,8 @@ const AI_PROVIDERS: &[&str] = &["anthropic", "openai"];
 /// The kinds of solution (stage 3 §1, stage 4 §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageKind {
-    /// The base of an ED: it founds the ED and its conscious (and, in plain-ed's version 1, its
-    /// own channel), in a new ED grouping.
+    /// The base of an ED: it founds the ED, with its email, and its conscious, in a new ED
+    /// grouping (plain-ed 1, whose copy SY.deploy still keeps, founds its own channel too).
     Executive,
     /// An extension of an ED: agents behind it, IOs to external systems, a WF at its door; into an
     /// ED's grouping, or into its tenant's grouping for every ED of the tenant.
@@ -126,7 +128,7 @@ pub enum PackageKind {
     /// General for all of a tenant's EDs, into the tenant's grouping.
     Infrastructure,
     /// One IO, an ED's channel to people (its mailbox, its WhatsApp number), one instance per
-    /// credential: into an ED's grouping, at its birth or later.
+    /// credential: into an ED's grouping, always after its birth.
     Connection,
 }
 
@@ -421,8 +423,8 @@ pub struct CredentialSpec {
 
 /// What a connection package adds (stage 4 §2.1): its family, the blank that holds its address,
 /// its credential, and whether its IO's status says its connection's state
-/// (`extensions.connection`), which SY.deploy waits for before the ED is born or the IO works for
-/// it. An IO that keeps no connection of its own (io.wapp: Meta calls its webhook) reports none.
+/// (`extensions.connection`), which SY.deploy waits for before the IO works for the ED. An IO that
+/// keeps no connection of its own (io.wapp: Meta calls its webhook) reports none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionSpec {
     pub family: String,
@@ -440,12 +442,18 @@ pub struct FoundsSpec {
     pub document: Value,
 }
 
+/// The person an executive founds: its names and its email, each a template. Its email is exactly
+/// `{"$blank": "<name>"}` of a blank of type email that is not optional
+/// (docs/digital-executive-v1.md §61); a publish names it, and only the copies SY.deploy kept of
+/// plain-ed 1 and 2, whose EDs were born before, have none.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PersonSpec {
     pub display_name: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub company_name: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<Value>,
 }
 
 /// An agent's definition: its assets, each a template.
@@ -730,7 +738,7 @@ pub fn parse_package_value(value: &Value, reading: Reading) -> Result<ParsedPack
     let raw: RawPackage = serde_json::from_value(value.clone())
         .map_err(|err| format!("the package does not read: {err}"))?;
     let package = read_package(raw, reading)?;
-    check_package(&package)?;
+    check_package(&package, reading)?;
     let canonical = canonical_bytes(value);
     let hash = format!("sha256:{}", sha256_hex(&canonical));
     let mut content = sections.clone();
@@ -913,7 +921,7 @@ fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
     Ok(node)
 }
 
-fn check_package(package: &Package) -> Result<(), String> {
+fn check_package(package: &Package, reading: Reading) -> Result<(), String> {
     if package.schema != PACKAGE_SCHEMA {
         return Err(format!("a package's schema is {PACKAGE_SCHEMA}"));
     }
@@ -948,6 +956,15 @@ fn check_package(package: &Package) -> Result<(), String> {
             check(&founds.person.display_name, "the person's display_name")?;
             if let Some(company) = &founds.person.company_name {
                 check(company, "the person's company_name")?;
+            }
+            match &founds.person.email {
+                Some(email) => {
+                    check_person_email(package, email)?;
+                    check(email, "the person's email")?;
+                }
+                // A copy SY.deploy kept of plain-ed 1 or 2 founds its ED with no email of its own.
+                None if reading == Reading::KeptCopy => {}
+                None => return Err(PERSON_EMAIL_FORM.to_string()),
             }
             if !founds.document.is_object() {
                 return Err("the person's document is an object".to_string());
@@ -1061,6 +1078,28 @@ fn check_vault_entry<'a>(
         return Err(format!(
             "a key goes to one node: two vault entries give the blank '{path}'"
         ));
+    }
+    Ok(())
+}
+
+/// How an executive's person names its email (docs/digital-executive-v1.md §61).
+const PERSON_EMAIL_FORM: &str = "an executive's person names its email, the blank of type email it is born with, whole and not optional: {\"$blank\": \"<blank>\"}";
+
+/// The email an executive's person names (docs/digital-executive-v1.md §61): exactly one `$blank`
+/// of a blank of type email, whole and not optional, as a connection's address is
+/// (`check_connection`): an ED is born with its email, which no one else in the installation holds.
+fn check_person_email(package: &Package, email: &Value) -> Result<(), String> {
+    let named = match placeholder(email, TemplateKind::Plain) {
+        Ok(Some(Placeholder::Blank {
+            path,
+            optional: false,
+        })) => package.blank(path).filter(|blank| {
+            blank.name == path && blank.blank_type == BlankType::Email && !blank.optional
+        }),
+        _ => None,
+    };
+    if named.is_none() {
+        return Err(PERSON_EMAIL_FORM.to_string());
     }
     Ok(())
 }
@@ -1627,7 +1666,7 @@ fn blank_error(blank: &str, reason: impl Into<String>) -> BlankError {
 /// The checks of the blanks' values: every blank the package declares is filled, but an optional
 /// one, and nothing more, each checked by its type. The checks that need the tenant's keys or the
 /// other deployments are the caller's (`key_requirements`, `whatsapp_numbers`,
-/// `connection_address`).
+/// `connection_address`, `person_email`).
 pub fn check_blanks(package: &Package, blanks: &Value) -> Result<(), BlankError> {
     let Some(values) = blanks.as_object() else {
         return Err(blank_error(
@@ -1968,6 +2007,16 @@ pub fn whatsapp_numbers(package: &Package, blanks: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The email an executive's person is born with (`founds.person.email`), as its blanks hold it,
+/// trimmed; `None` for a package that founds no person with an email (a kept copy of plain-ed 1 or
+/// 2), or blanks that do not hold it. Letter case is the caller's to ignore, as for an address.
+pub fn person_email(package: &Package, blanks: &Value) -> Option<String> {
+    let template = package.founds.as_ref()?.person.email.as_ref()?;
+    let path = template.get("$blank")?.as_str()?;
+    let text = blank_value(blanks, path)?.as_str()?.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
 /// A connection's address as its blanks hold it (the value at its `address` path), trimmed; `None`
 /// for a package that is no connection, or blanks that do not hold it. Letter case is the
 /// caller's to ignore: an address is compared as identity compares one, lowercased.
@@ -2100,17 +2149,36 @@ pub fn catalog_parts(package: &Package) -> Value {
 pub mod tests {
     use super::*;
 
-    /// The plain ED, as the .deb ships it.
-    pub const PLAIN_ED: &str = include_str!("fixtures/packages/plain-ed-1.json");
+    /// The plain ED, as the .deb ships it: born with its email and no connector
+    /// (docs/digital-executive-v1.md §61).
+    pub const PLAIN_ED_3: &str = include_str!("../packaging/solutions/plain-ed/3.json");
 
-    /// The plain ED's version 2, with no channel of its own, and the two connections the .deb
-    /// ships (docs/digital-executive-v1-stage-4.md §6).
+    /// The plain ED's versions before it: 1 with its own WhatsApp channel, 2 with none, both with
+    /// no email; SY.deploy reads the copies it kept of them. And two connections (stage 4 §6).
+    pub const PLAIN_ED: &str = include_str!("fixtures/packages/plain-ed-1.json");
     pub const PLAIN_ED_2: &str = include_str!("fixtures/packages/plain-ed-2.json");
     pub const EMAIL_IMAP: &str = include_str!("fixtures/packages/email-imap-1.json");
     pub const WHATSAPP: &str = include_str!("fixtures/packages/whatsapp-1.json");
 
-    pub fn plain_ed() -> ParsedPackage {
-        parse_package(PLAIN_ED, Reading::Publish).expect("the plain ED parses")
+    pub fn plain_ed_3() -> ParsedPackage {
+        shipped(PLAIN_ED_3)
+    }
+
+    /// plain-ed 1 as SY.deploy reads the copy it kept: its own WhatsApp channel, no email.
+    pub fn plain_ed_1() -> ParsedPackage {
+        parse_package(PLAIN_ED, Reading::KeptCopy).expect("plain-ed 1's copy reads")
+    }
+
+    /// plain-ed 1 with its person's email, as a publish names it now: an executive with its own
+    /// IO, for the checks of an executive's nodes and templates.
+    fn plain_ed_1_with_email() -> Value {
+        let mut value = json_of(PLAIN_ED);
+        value["blanks"]
+            .as_array_mut()
+            .expect("blanks")
+            .push(json!({"name": "email", "type": "email", "description": "The ED's email."}));
+        value["founds"]["person"]["email"] = json!({"$blank": "email"});
+        value
     }
 
     fn shipped(raw: &str) -> ParsedPackage {
@@ -2301,9 +2369,10 @@ pub mod tests {
     fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
         // FINDINGS A-400..A-402. A vault_key blank's, and a whatsapp_channel's credential_key.
         assert!(parse_package_value(&billing(), Reading::Publish).is_ok());
-        for raw in [PLAIN_ED, WHATSAPP, EMAIL_IMAP] {
+        for raw in [PLAIN_ED_3, WHATSAPP, EMAIL_IMAP] {
             shipped(raw);
         }
+        assert!(parse_package_value(&plain_ed_1_with_email(), Reading::Publish).is_ok());
         let change = |edit: &dyn Fn(&mut Value)| {
             let mut value = billing();
             edit(&mut value);
@@ -2380,10 +2449,10 @@ pub mod tests {
 
     #[test]
     fn the_shipped_plain_ed_is_a_system_executive_offered_to_every_tenant() {
-        let parsed = plain_ed();
+        let parsed = plain_ed_3();
         let package = &parsed.package;
         assert_eq!(package.id, "plain-ed");
-        assert_eq!(package.version, "1");
+        assert_eq!(package.version, "3");
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
@@ -2399,31 +2468,121 @@ pub mod tests {
             "{}",
             parsed.hash
         );
-        let names: Vec<&str> = package.blanks.iter().map(|b| b.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["display_name", "company_name", "personality", "whatsapp"]
-        );
-        let roles: Vec<(&str, &str, &str)> = package
-            .nodes
-            .iter()
-            .map(|n| (n.role.as_str(), n.runtime.as_str(), n.work_role.as_str()))
-            .collect();
-        assert_eq!(
-            roles,
-            [
-                ("conscious", "ai.generic", "conscious"),
-                ("channel", "io.wapp", "channel")
-            ]
-        );
         assert_eq!(agent_providers(package), ["anthropic"]);
         // The same bytes always give the same hash; a change gives another.
-        assert_eq!(plain_ed().hash, parsed.hash);
-        let changed = PLAIN_ED.replace("\"version\": \"1\"", "\"version\": \"2\"");
+        assert_eq!(plain_ed_3().hash, parsed.hash);
+        let changed = PLAIN_ED_3.replace("\"version\": \"3\"", "\"version\": \"4\"");
         assert_ne!(
-            parse_package(&changed, Reading::Publish).expect("v2").hash,
+            parse_package(&changed, Reading::Publish).expect("v4").hash,
             parsed.hash
         );
+    }
+
+    #[test]
+    fn plain_ed_3_founds_its_person_with_its_email_and_no_connector() {
+        let package = plain_ed_3().package;
+        let sheet: Vec<(&str, &str, bool)> = package
+            .blanks
+            .iter()
+            .map(|b| (b.name.as_str(), b.blank_type.as_str(), b.optional))
+            .collect();
+        assert_eq!(
+            sheet,
+            [
+                ("display_name", "name", false),
+                ("company_name", "name", false),
+                ("email", "email", false),
+                ("personality", "personality", false),
+            ]
+        );
+        let founds = package.founds.as_ref().expect("founds");
+        assert_eq!(founds.person.email, Some(json!({"$blank": "email"})));
+        assert!(
+            founds.document.get("channels").is_none(),
+            "{}",
+            founds.document
+        );
+        // Its conscious alone: no channel, no key; its definition is plain-ed 1's.
+        let roles: Vec<&str> = package.nodes.iter().map(|n| n.work_role.as_str()).collect();
+        assert_eq!(roles, ["conscious"]);
+        assert!(package.vault.is_empty() && package.connection.is_none());
+        assert_eq!(package.nodes[0], plain_ed_1().package.nodes[0]);
+        // Its email, as the blanks hold it, trimmed.
+        let blanks = json!({"display_name": "Laura", "email": " Laura@Acme.example "});
+        assert_eq!(
+            person_email(&package, &blanks),
+            Some("Laura@Acme.example".to_string())
+        );
+        assert_eq!(person_email(&package, &json!({})), None);
+        assert_eq!(person_email(&plain_ed_1().package, &blanks), None);
+        let capability = parse_package_value(&billing(), Reading::Publish).expect("billing");
+        assert_eq!(person_email(&capability.package, &blanks), None);
+        // Its blank is filled, an email address.
+        let filled = json!({
+            "display_name": "Laura", "company_name": "Acme", "email": "laura@acme.example",
+            "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
+        });
+        assert_eq!(check_blanks(&package, &filled), Ok(()));
+        for bad in [json!("laura"), Value::Null] {
+            let mut blanks = filled.clone();
+            blanks["email"] = bad;
+            assert_eq!(
+                check_blanks(&package, &blanks).expect_err("refused").blank,
+                "email"
+            );
+        }
+    }
+
+    #[test]
+    fn an_executive_names_its_person_s_email_a_blank_of_type_email_and_a_kept_copy_may_not() {
+        // plain-ed 1 and 2 found their person with no email: refused as a publish, read as the
+        // copies SY.deploy kept.
+        for raw in [PLAIN_ED, PLAIN_ED_2] {
+            let err = refused(&json_of(raw), Reading::Publish);
+            assert!(err.contains("names its email"), "{err}");
+            let kept = parse_package(raw, Reading::KeptCopy).expect("its copy reads");
+            assert_eq!(kept.package.founds.expect("founds").person.email, None);
+        }
+        let mut no_email = json_of(PLAIN_ED_3);
+        no_email["founds"]["person"]
+            .as_object_mut()
+            .expect("person")
+            .remove("email");
+        assert!(refused(&no_email, Reading::Publish).contains("names its email"));
+        assert!(parse_package_value(&no_email, Reading::KeptCopy).is_ok());
+        let change = |edit: &dyn Fn(&mut Value)| {
+            let mut value = json_of(PLAIN_ED_3);
+            edit(&mut value);
+            value
+        };
+        let cases: Vec<Value> = vec![
+            // An optional $blank, or an optional blank: an ED is always born with its email.
+            change(&|v| {
+                v["founds"]["person"]["email"] = json!({"$blank": "email", "optional": true})
+            }),
+            change(&|v| {
+                v["blanks"][2]["optional"] = json!(true);
+                v["founds"]["person"]["email"] = json!({"$blank": "email", "optional": true});
+            }),
+            change(&|v| v["blanks"][2]["optional"] = json!(true)),
+            // A blank of another type, a field of one, one not declared, a literal, a $ref.
+            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "display_name"})),
+            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "personality.timezone"})),
+            change(&|v| v["founds"]["person"]["email"] = json!({"$blank": "nobody"})),
+            change(&|v| v["founds"]["person"]["email"] = json!("laura@acme.example")),
+            change(&|v| v["founds"]["person"]["email"] = json!({"$ref": "grouping.short_id"})),
+            change(&|v| v["founds"]["person"]["email"] = json!({"address": {"$blank": "email"}})),
+        ];
+        for value in cases {
+            let err = refused(&value, Reading::Publish);
+            assert!(
+                err.contains("names its email") || err.contains("optional"),
+                "{err}: {}",
+                value["founds"]["person"]
+            );
+            // A kept copy that names an email names it the same way.
+            assert!(parse_package_value(&value, Reading::KeptCopy).is_err());
+        }
     }
 
     #[test]
@@ -2434,8 +2593,8 @@ pub mod tests {
         assert_eq!(copy.package.offer, None);
         // What it deploys is the shipped package's; its bytes, and the hash its deployments pin,
         // are its own.
-        assert_eq!(copy.content_hash, plain_ed().content_hash);
-        assert_ne!(copy.hash, plain_ed().hash);
+        assert_eq!(copy.content_hash, plain_ed_1().content_hash);
+        assert_ne!(copy.hash, plain_ed_1().hash);
         assert_eq!(copy.hash, value_hash(&kept));
         // A publish names its kind's own name and its offer.
         assert!(refused(&kept, Reading::Publish).contains("kind"));
@@ -2610,7 +2769,7 @@ pub mod tests {
 
     #[test]
     fn an_executive_and_an_infrastructure_hold_their_own_roles() {
-        let plain: Value = serde_json::from_str(PLAIN_ED).expect("json");
+        let plain = plain_ed_1_with_email();
         let mut no_founds = plain.clone();
         no_founds.as_object_mut().expect("o").remove("founds");
         assert!(refused(&no_founds, Reading::Publish).contains("founds"));
@@ -2688,21 +2847,21 @@ pub mod tests {
 
     #[test]
     fn a_section_it_cannot_build_refuses_the_package() {
-        let mut value: Value = serde_json::from_str(PLAIN_ED).expect("json");
+        let mut value = json_of(PLAIN_ED_3);
         value["workflows"] = json!([]);
         let err = refused(&value, Reading::Publish);
         assert!(
             err.contains("cannot build") && err.contains("workflows"),
             "{err}"
         );
-        let mut value: Value = serde_json::from_str(PLAIN_ED).expect("json");
+        let mut value = json_of(PLAIN_ED_3);
         value["extras"] = json!({});
         assert!(parse_package_value(&value, Reading::Publish).is_err());
     }
 
     #[test]
     fn a_template_naming_what_is_not_declared_refuses_the_package() {
-        let plain: Value = serde_json::from_str(PLAIN_ED).expect("json");
+        let plain = plain_ed_1_with_email();
         let mut value = plain.clone();
         value["nodes"][1]["config"]["io"]["dst_node"] = json!({"$ref": "nodes.brain.node_name"});
         assert!(refused(&value, Reading::Publish).contains("nodes.brain.node_name"));
@@ -2794,7 +2953,7 @@ pub mod tests {
 
     #[test]
     fn the_blanks_are_exactly_the_package_s_each_checked_by_its_type() {
-        let package = plain_ed().package;
+        let package = plain_ed_1().package;
         let blanks = json!({
             "display_name": "Laura Gómez",
             "company_name": "Acme",
@@ -2947,29 +3106,7 @@ pub mod tests {
             }
         }
         read.sort();
-        assert_eq!(
-            read,
-            ["email-imap/1", "plain-ed/1", "plain-ed/2", "whatsapp/1"]
-        );
-    }
-
-    #[test]
-    fn plain_ed_2_founds_its_person_with_no_channel_and_runs_its_conscious_alone() {
-        let parsed = shipped(PLAIN_ED_2);
-        let package = &parsed.package;
-        assert_eq!(
-            (package.kind, package.version.as_str()),
-            (PackageKind::Executive, "2")
-        );
-        let names: Vec<&str> = package.blanks.iter().map(|b| b.name.as_str()).collect();
-        assert_eq!(names, ["display_name", "company_name", "personality"]);
-        let document = &package.founds.as_ref().expect("founds").document;
-        assert!(document.get("channels").is_none(), "{document}");
-        let roles: Vec<&str> = package.nodes.iter().map(|n| n.work_role.as_str()).collect();
-        assert_eq!(roles, ["conscious"]);
-        assert!(package.vault.is_empty() && package.connection.is_none());
-        // The conscious's definition is plain-ed 1's: the same texts, the same assets.
-        assert_eq!(package.nodes[0], plain_ed().package.nodes[0]);
+        assert_eq!(read, ["plain-ed/3"]);
     }
 
     #[test]
@@ -3056,7 +3193,7 @@ pub mod tests {
             .collect();
         assert_eq!(fields, ["access_token", "app_secret", "verify_token"]);
         // io.wapp's node and config as plain-ed 1 had them, its destination the ED's conscious.
-        let plain = plain_ed().package;
+        let plain = plain_ed_1().package;
         let node = whatsapp.connection_node().expect("its IO");
         assert_eq!(
             (
@@ -3220,7 +3357,7 @@ pub mod tests {
             (CredentialKind::Oauth, Some("google"))
         );
         // A connection's parts on another kind are refused.
-        let mut executive = json_of(PLAIN_ED_2);
+        let mut executive = json_of(PLAIN_ED_3);
         executive["family"] = json!("email");
         assert!(refused(&executive, Reading::Publish).contains("only a connection"));
         let mut capability = billing();
@@ -3402,7 +3539,7 @@ pub mod tests {
             definition,
             json!({"description": "2026-11-28T14:02:11Z", "keep": {"$ref": "input.number"}})
         );
-        let mut executive = json_of(PLAIN_ED_2);
+        let mut executive = json_of(PLAIN_ED_3);
         executive["founds"]["document"]["born_at"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
         assert!(parse_package_value(&executive, Reading::Publish).is_ok());
         // Another name in the deployment's namespace is none of a package's.

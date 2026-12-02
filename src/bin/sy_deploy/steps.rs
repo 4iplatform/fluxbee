@@ -11,13 +11,13 @@
 //! in place, which SY.wf-rules makes its node from; its ILK is the orchestrator's, so the plan stops
 //! there and SY.deploy reads the node again (`read_node`) before its relation.
 //!
-//! A connection (stage 4 §2) brings its IO first: its launch, its key, and, when its status reports
-//! one, its connection checked (`check_connection`); only then its relation. An ED's birth with
-//! its connections is one plan over their deployments (`birth_steps`): each connection's IO and its
-//! check, then the ED as alone, then each IO's relation, then the ED's keys and the records. The
-//! check stands while what it guards is not there: the ED's person at a birth; for a connection
-//! added later, the IO's relation or, for an IO that revives a retired ILK (which keeps its
-//! relation), the check's pass in the record; once it is, a retry never checks again.
+//! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): the ED's
+//! person carries its email (`create_virtual_person`), and each connection is a later deployment
+//! into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key, and,
+//! when its status reports one, its connection checked (`check_connection`); only then its
+//! relation. The check stands while what it guards is not there: the IO's relation or, for an IO
+//! that revives a retired ILK (which keeps its relation), the check's pass in the record; once it
+//! is, a retry never checks again.
 //!
 //! A node whose name a deployment of its grouping that holds nothing left (a removed one, FINDINGS
 //! A-373; a connection's that did not connect, A-393) takes back that node's retired ILK:
@@ -25,7 +25,7 @@
 //! before its compile (the orchestrator registers the WF's node on the active ILK that holds its
 //! name), unless the identity SHM holds the ILK active already.
 //!
-//! Before the records go active, each IO that carries a person (a channel of its ED) has its
+//! Before the record goes active, each IO that carries a person (a channel of its ED) has its
 //! status read until it says identity confirms that person (`check_person`, FINDINGS A-382), so
 //! its first messages already name the ED; one whose status said so already is not read again.
 
@@ -119,7 +119,7 @@ pub enum StepKind {
     StartNode {
         role: String,
     },
-    /// A connection's IO's status read until it says its connection's state (stage 4 §2.3):
+    /// A connection's IO's status read until it says its connection's state (stage 4 §2.4):
     /// `connected` goes on, a failure fails the run with `CONNECTION_FAILED`.
     CheckConnection {
         role: String,
@@ -138,7 +138,7 @@ pub enum StepKind {
     VaultAssign {
         key: String,
     },
-    /// The record goes `active`: every record of the run, an ED's birth's all of them.
+    /// The record goes `active`.
     RecordActive,
 }
 
@@ -147,8 +147,6 @@ pub struct Step {
     pub kind: StepKind,
     /// Its name in the journal and in a failure.
     pub label: String,
-    /// The deployment it is a step of: whose journal it goes in, whose desired state it acts on.
-    pub deployment_id: String,
     /// The SY.admin action it sends; `None` for a step SY.deploy does itself.
     pub call: Option<AdminCall>,
 }
@@ -162,18 +160,12 @@ fn admin(action: &str, target: &str, params: Value, timeout: Duration) -> Option
     })
 }
 
-fn step(desired: &DesiredState, kind: StepKind, label: String, call: Option<AdminCall>) -> Step {
-    Step {
-        kind,
-        label,
-        deployment_id: desired.deployment_id.clone(),
-        call,
-    }
+fn step(kind: StepKind, label: String, call: Option<AdminCall>) -> Step {
+    Step { kind, label, call }
 }
 
-fn start_step(desired: &DesiredState, node: &DesiredNode, hive: &str) -> Step {
+fn start_step(node: &DesiredNode, hive: &str) -> Step {
     step(
-        desired,
         StepKind::StartNode {
             role: node.role.clone(),
         },
@@ -199,18 +191,12 @@ fn related(node: &DesiredNode, ilk: Option<&IlkView>) -> bool {
 
 /// The node's relation, unless identity holds it already: whom it works for (the ED, or nobody
 /// for the door of a capability of every ED) and as what.
-fn push_relation(
-    steps: &mut Vec<Step>,
-    desired: &DesiredState,
-    node: &DesiredNode,
-    ilk: Option<&IlkView>,
-) {
+fn push_relation(steps: &mut Vec<Step>, node: &DesiredNode, ilk: Option<&IlkView>) {
     let Some(relation) = &node.relation else {
         return;
     };
     if !related(node, ilk) {
         steps.push(step(
-            desired,
             StepKind::SetWorksFor {
                 role: node.role.clone(),
             },
@@ -242,7 +228,6 @@ fn push_restore(
         return;
     }
     steps.push(step(
-        desired,
         StepKind::RestoreIlk {
             role: node.role.clone(),
         },
@@ -269,7 +254,6 @@ fn push_launch(
         None | Some(NodePresence::Absent) => {
             push_restore(steps, desired, node, seen);
             steps.push(step(
-                desired,
                 StepKind::RunNode {
                     role: node.role.clone(),
                 },
@@ -290,7 +274,7 @@ fn push_launch(
             ))
         }
         Some(NodePresence::Present(lifecycle)) if lifecycle == "STOPPED" => {
-            steps.push(start_step(desired, node, hive))
+            steps.push(start_step(node, hive))
         }
         Some(NodePresence::Present(_)) => {}
     }
@@ -303,7 +287,6 @@ fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observe
         return;
     };
     let document = step(
-        desired,
         StepKind::SetDocument,
         "set_person_document".to_string(),
         admin(
@@ -327,7 +310,6 @@ fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observe
                 params["email"] = json!(email);
             }
             steps.push(step(
-                desired,
                 StepKind::CreatePerson,
                 "create_virtual_person".to_string(),
                 admin("create_virtual_person", MOTHERBEE, params, ACTION_WAIT),
@@ -367,7 +349,6 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                 .collect();
             if !missing.is_empty() {
                 steps.push(step(
-                    desired,
                     StepKind::WriteAssets {
                         role: node.role.clone(),
                         hashes: missing,
@@ -385,7 +366,6 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                     // the orchestrator registers it on the active ILK that holds its name.
                     push_restore(steps, desired, node, seen);
                     steps.push(step(
-                        desired,
                         StepKind::CompileWorkflow {
                             role: node.role.clone(),
                         },
@@ -403,7 +383,6 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                         ),
                     ));
                     steps.push(step(
-                        desired,
                         StepKind::Reobserve {
                             role: node.role.clone(),
                         },
@@ -413,13 +392,12 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                     return Flow::Stop;
                 }
                 Some(NodePresence::Present(lifecycle)) if lifecycle == "STOPPED" => {
-                    steps.push(start_step(desired, node, hive))
+                    steps.push(start_step(node, hive))
                 }
                 Some(NodePresence::Present(_)) => {}
             }
             if node.ilk_id.is_empty() {
                 steps.push(step(
-                    desired,
                     StepKind::AwaitIlk {
                         role: node.role.clone(),
                     },
@@ -428,11 +406,11 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                 ));
                 return Flow::Stop;
             }
-            push_relation(steps, desired, node, ilk);
+            push_relation(steps, node, ilk);
             continue;
         }
         push_launch(steps, desired, node, seen);
-        push_relation(steps, desired, node, ilk);
+        push_relation(steps, node, ilk);
         if let Some(definition) = &node.definition {
             let hashes = |assets: &[crate::desired::DesiredAsset]| -> Vec<String> {
                 assets.iter().map(|asset| asset.hash.clone()).collect()
@@ -450,7 +428,6 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
             });
             if !defined {
                 steps.push(step(
-                    desired,
                     StepKind::SetDefinition {
                         role: node.role.clone(),
                     },
@@ -477,7 +454,6 @@ fn push_vault(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
             .is_some_and(|ilks| ilks.iter().any(|ilk| ilk == &entry.ilk_id));
         if !assigned {
             steps.push(step(
-                desired,
                 StepKind::VaultAssign {
                     key: entry.key.clone(),
                 },
@@ -497,18 +473,13 @@ fn push_vault(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
     }
 }
 
-fn record_active(desired: &DesiredState) -> Step {
-    step(
-        desired,
-        StepKind::RecordActive,
-        "record_active".to_string(),
-        None,
-    )
+fn record_active() -> Step {
+    step(StepKind::RecordActive, "record_active".to_string(), None)
 }
 
 /// Each IO that carries a person (a channel of its ED) read until its status says identity
 /// confirms that person (FINDINGS A-382), unless the status said so when the try began: the
-/// records go active only then, so the IO's first messages name the ED as `dst_ilk`.
+/// record goes active only then, so the IO's first messages name the ED as `dst_ilk`.
 fn push_person_checks(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) {
     for node in desired.nodes.iter().filter(|node| node.carries_person()) {
         let confirmed = observed
@@ -517,7 +488,6 @@ fn push_person_checks(steps: &mut Vec<Step>, desired: &DesiredState, observed: &
             .is_some_and(|seen| seen.person_confirmed);
         if !confirmed {
             steps.push(step(
-                desired,
                 StepKind::CheckPerson {
                     role: node.role.clone(),
                 },
@@ -528,8 +498,8 @@ fn push_person_checks(steps: &mut Vec<Step>, desired: &DesiredState, observed: &
     }
 }
 
-/// A connection's IO first (stage 4 §2.3, §2.4): its launch, its key, and its connection checked
-/// while `check` holds and its status reports one.
+/// A connection's IO first (stage 4 §2.4): its launch, its key, and its connection checked while
+/// `check` holds and its status reports one.
 fn push_connection_io(
     steps: &mut Vec<Step>,
     desired: &DesiredState,
@@ -543,7 +513,6 @@ fn push_connection_io(
     if let Some(connection) = desired.connection.as_ref().filter(|_| check) {
         if connection.reports_connection {
             steps.push(step(
-                desired,
                 StepKind::CheckConnection {
                     role: connection.role.clone(),
                 },
@@ -561,7 +530,7 @@ fn push_connection_relations(steps: &mut Vec<Step>, desired: &DesiredState, obse
             .nodes
             .get(&node.role)
             .and_then(|seen| seen.ilk.as_ref());
-        push_relation(steps, desired, node, ilk);
+        push_relation(steps, node, ilk);
     }
 }
 
@@ -587,7 +556,7 @@ pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
         push_connection_io(&mut steps, desired, observed, check);
         push_connection_relations(&mut steps, desired, observed);
         push_person_checks(&mut steps, desired, observed);
-        steps.push(record_active(desired));
+        steps.push(record_active());
         return steps;
     }
     push_person(&mut steps, desired, observed);
@@ -596,38 +565,7 @@ pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
     }
     push_vault(&mut steps, desired, observed);
     push_person_checks(&mut steps, desired, observed);
-    steps.push(record_active(desired));
-    steps
-}
-
-/// An ED's birth with its connections (stage 4 §2.3), one plan over their deployments: each
-/// connection's IO first, its key and its connection checked while the ED's person is not there;
-/// then the ED's person (with its email), its document and its nodes, as `build_steps` takes
-/// them; then each IO's relation; then the ED's keys; then each IO that carries the ED read until
-/// identity confirms it; then the records, the founding one's step.
-pub fn birth_steps(
-    founding: &DesiredState,
-    founding_observed: &Observed,
-    connections: &[(&DesiredState, &Observed)],
-) -> Vec<Step> {
-    let born = founding_observed.person.is_some();
-    let mut steps = Vec::new();
-    for (desired, observed) in connections {
-        push_connection_io(&mut steps, desired, observed, !born);
-    }
-    push_person(&mut steps, founding, founding_observed);
-    if push_nodes(&mut steps, founding, founding_observed) == Flow::Stop {
-        return steps;
-    }
-    for (desired, observed) in connections {
-        push_connection_relations(&mut steps, desired, observed);
-    }
-    push_vault(&mut steps, founding, founding_observed);
-    push_person_checks(&mut steps, founding, founding_observed);
-    for (desired, observed) in connections {
-        push_person_checks(&mut steps, desired, observed);
-    }
-    steps.push(record_active(founding));
+    steps.push(record_active());
     steps
 }
 
@@ -1017,103 +955,42 @@ mod tests {
     }
 
     use crate::desired::tests::{founding_record, mailbox_record, MAILBOX};
-    use crate::fixtures::{email_imap, plain_ed_2};
-
-    fn birth() -> (DesiredState, DesiredState) {
-        (
-            desired_state(&plain_ed_2(), &founding_record()).expect("founding"),
-            desired_state(&email_imap(), &mailbox_record()).expect("mailbox"),
-        )
-    }
+    use crate::fixtures::{email_imap, plain_ed_3};
 
     #[test]
-    fn a_birth_brings_its_mailbox_its_key_and_its_check_first_then_the_ed_then_the_io_s_relation() {
-        let (founding, mailbox) = birth();
-        let empty = Observed::default();
-        let steps = birth_steps(&founding, &empty, &[(&mailbox, &empty)]);
-        let owned: Vec<(String, String)> = steps
-            .iter()
-            .map(|step| (step.deployment_id.clone(), step.label.clone()))
-            .collect();
-        let (f, m) = ("dp7xk3m2qa".to_string(), "dp5ccccccc".to_string());
+    fn an_ed_is_born_with_its_email_its_document_and_its_conscious_and_no_channel() {
+        let founding = desired_state(&plain_ed_3(), &founding_record()).expect("founding");
+        let steps = build_steps(&founding, &Observed::default());
         assert_eq!(
-            owned,
+            labels(&steps),
             [
-                (m.clone(), "run_node:mailbox".to_string()),
-                (m.clone(), "vault_assign:mailbox".to_string()),
-                (m.clone(), "check_connection:mailbox".to_string()),
-                (f.clone(), "create_virtual_person".to_string()),
-                (f.clone(), "set_person_document".to_string()),
-                (f.clone(), "write_assets:conscious".to_string()),
-                (f.clone(), "run_node:conscious".to_string()),
-                (f.clone(), "set_ilk_works_for:conscious".to_string()),
-                (f.clone(), "set_ilk_definition:conscious".to_string()),
-                (m.clone(), "set_ilk_works_for:mailbox".to_string()),
-                (m.clone(), "check_person:mailbox".to_string()),
-                (f.clone(), "record_active".to_string()),
+                "create_virtual_person",
+                "set_person_document",
+                "write_assets:conscious",
+                "run_node:conscious",
+                "set_ilk_works_for:conscious",
+                "set_ilk_definition:conscious",
+                "record_active",
             ]
         );
-        let call = |n: usize| steps[n].call.clone().expect("an admin call");
-        let run = call(0);
+        let create = steps[0].call.clone().expect("an admin call");
         assert_eq!(
-            (run.action.as_str(), run.target.as_str()),
-            ("run_node", "worker1")
+            create.params,
+            json!({
+                "tenant_id": founding.tenant_id,
+                "display_name": "Laura Gómez",
+                "company_name": "Acme",
+                "ilk_id": PERSON,
+                "email": "laura@lab.test",
+            })
         );
-        assert_eq!(run.params["runtime"], json!("io.imap"));
-        assert_eq!(run.params["ilk_id"], json!(MAILBOX));
-        assert_eq!(run.params["config"]["io"]["person_ilk"], json!(PERSON));
-        assert_eq!(
-            call(1).params,
-            json!({"key": "acme-laura-imap", "tenant_id": founding.tenant_id, "assigned_ilks": [MAILBOX]})
-        );
-        assert!(steps[2].call.is_none());
-        assert_eq!(
-            steps[2].kind,
-            StepKind::CheckConnection {
-                role: "mailbox".to_string()
-            }
-        );
-        // The ED is born with its email.
-        assert_eq!(call(3).params["email"], json!("laura@lab.test"));
-        assert_eq!(
-            call(9).params,
-            json!({"ilk_id": MAILBOX, "works_for": PERSON, "work_role": "channel"})
-        );
-
-        // Once the ED is born, its mailbox is checked no more: a relaunched IO goes on.
-        let born = Observed {
-            person: Some(IlkView {
-                ilk_id: PERSON.to_string(),
-                ilk_type: "human".to_string(),
-                is_virtual: true,
-                document_hash: Some(
-                    founding
-                        .person
-                        .as_ref()
-                        .expect("person")
-                        .document_hash16()
-                        .to_string(),
-                ),
-                ..IlkView::default()
-            }),
-            ..Observed::default()
-        };
-        let steps = birth_steps(&founding, &born, &[(&mailbox, &empty)]);
-        let names = labels(&steps);
-        assert!(
-            !names
-                .iter()
-                .any(|label| label.starts_with("check_connection")),
-            "{names:?}"
-        );
-        assert_eq!(names[..2], ["run_node:mailbox", "vault_assign:mailbox"]);
+        let document = &steps[1].call.as_ref().expect("an admin call").params["document"];
+        assert!(document.get("channels").is_none(), "{document}");
     }
 
     #[test]
     fn a_connection_added_later_is_checked_until_its_io_works_for_the_ed() {
-        let mut record = mailbox_record();
-        record.birth = None;
-        let desired = desired_state(&email_imap(), &record).expect("desired");
+        let desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
         let steps = build_steps(&desired, &Observed::default());
         assert_eq!(
             labels(&steps),
@@ -1185,7 +1062,6 @@ mod tests {
     /// (FINDINGS A-373).
     fn revived_mailbox() -> DesiredState {
         let mut record = mailbox_record();
-        record.birth = None;
         record.nodes[0].revived_from = Some("dp6rrrrrrr".to_string());
         desired_state(&email_imap(), &record).expect("desired")
     }

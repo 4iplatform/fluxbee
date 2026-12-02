@@ -108,11 +108,9 @@ impl DeploymentState {
     }
 }
 
-/// Why a deployment is `failed`: the operation, the step, its code and its detail. In an ED's
-/// birth, whose deployments run as one, a step of another of them names that deployment. A
-/// connection that did not connect (`CONNECTION_FAILED`, docs/digital-executive-v1-stage-4.md
-/// §2.3) carries what its IO's status said of it: `{state, detail?, fingerprint?, subject?,
-/// issuer?}`.
+/// Why a deployment is `failed`: the operation, the step, its code and its detail. A connection
+/// that did not connect (`CONNECTION_FAILED`, docs/digital-executive-v1-stage-4.md §2.4) carries
+/// what its IO's status said of it: `{state, detail?, fingerprint?, subject?, issuer?}`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Failure {
     /// `deploy` or `remove`.
@@ -121,8 +119,6 @@ pub struct Failure {
     pub error_code: String,
     pub error_detail: String,
     pub at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deployment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<Value>,
 }
@@ -136,7 +132,7 @@ impl Failure {
     }
 }
 
-/// A deployment's failure when its connection did not connect (stage 4 §2.3).
+/// A deployment's failure when its connection did not connect (stage 4 §2.4).
 pub const CONNECTION_FAILED: &str = "CONNECTION_FAILED";
 
 /// A connection's deployment's channel: its family and its address, as its blanks gave it.
@@ -164,11 +160,9 @@ pub struct HistoryEntry {
 }
 
 /// A deployment's record (§3.1): what SY.deploy did, and with what. The ED's names are in its
-/// document; its parts and its channels, in identity (their `works_for`).
-///
-/// An ED's birth (stage 4 §2.3) is one order and one run, of two deployments or more in one
-/// grouping: the executive's, which founds it (created first, naming its birth's `connections`),
-/// and each connection's (naming its `birth`). Its request key finds the founding one.
+/// document; its parts and its channels, in identity (their `works_for`). One order, one
+/// deployment, one run: an ED is born alone, and each connection is a later order into its
+/// grouping (docs/digital-executive-v1.md §61).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeploymentRecord {
     pub deployment_id: String,
@@ -180,16 +174,10 @@ pub struct DeploymentRecord {
     pub source: SourceRef,
     /// Whether this deployment founded its grouping (made its person).
     pub founding: bool,
-    /// A founding deployment's: the email that identifies its ED, its birth's email connection's
-    /// address (stage 4 §2.3), which an email connection added later carries again.
+    /// A founding deployment's: the email that identifies its ED, its executive's blank of type
+    /// email (docs/digital-executive-v1.md §61), which an email connection added later carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    /// A founding deployment's: its birth's connections' deployments, which run with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub connections: Vec<String>,
-    /// A connection deployed at its ED's birth: the founding deployment it runs with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub birth: Option<String>,
     /// A connection's: its family and its address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<RecordConnection>,
@@ -226,11 +214,6 @@ impl DeploymentRecord {
 
     pub fn node(&self, role: &str) -> Option<&RecordNode> {
         self.nodes.iter().find(|node| node.role == role)
-    }
-
-    /// The deployment whose run this one's is: its birth's founding one, or itself.
-    pub fn run_lead(&self) -> &str {
-        self.birth.as_deref().unwrap_or(&self.deployment_id)
     }
 
     /// Whether it failed at its connection (`CONNECTION_FAILED`): it holds nothing.
@@ -532,6 +515,55 @@ pub mod tests {
         assert_eq!(lines, [json!({"n": 0}), json!({"n": 1}), json!({"n": 2})]);
         assert!(store.read_journal("../etc").is_empty());
         assert!(store.append_journal("../x", &json!({})).is_err());
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    /// A record written while an ED's birth carried its connections (0.1.167 to 0.1.178): its
+    /// founding deployment named them (`connections`), each connection its birth (`birth`), and a
+    /// failure the deployment whose step it was (`failure.deployment_id`). It still reads, without
+    /// them: an ED is born alone now, and each connection is a deployment of its own.
+    #[test]
+    fn a_record_of_a_birth_with_its_connections_still_reads() {
+        let store = temp_store();
+        let record = crate::desired::tests::mailbox_record();
+        let mut written = serde_json::to_value(&record).expect("a record's JSON");
+        written["birth"] = json!("dp7xk3m2qa");
+        written["connections"] = json!(["dp5ccccccc"]);
+        written["state"] = json!("failed");
+        written["failure"] = json!({
+            "operation": "deploy", "step": "check_connection:mailbox",
+            "error_code": CONNECTION_FAILED, "error_detail": "the connection answered auth_failed",
+            "at_ms": 2, "deployment_id": "dp7xk3m2qa", "connection": {"state": "auth_failed"}
+        });
+        fs::write(
+            store
+                .deployments_dir()
+                .join(format!("{}.json", record.deployment_id)),
+            serde_json::to_vec(&written).expect("bytes"),
+        )
+        .expect("written");
+        let (records, unreadable) = store.load_deployments();
+        assert!(unreadable.is_empty(), "{unreadable:?}");
+        let [read] = &records[..] else {
+            panic!("one record: {records:?}")
+        };
+        assert_eq!(read.connection, record.connection);
+        assert!(read.failed_at_connection() && !read.holds());
+        let failure = read.failure.as_ref().expect("its failure");
+        assert_eq!(failure.connection, Some(json!({"state": "auth_failed"})));
+        // Written again, it holds none of what it no longer means.
+        store.save_deployment(read).expect("saved");
+        let again: Value = serde_json::from_slice(
+            &fs::read(
+                store
+                    .deployments_dir()
+                    .join(format!("{}.json", record.deployment_id)),
+            )
+            .expect("read"),
+        )
+        .expect("JSON");
+        assert!(again.get("birth").is_none() && again.get("connections").is_none());
+        assert!(again["failure"].get("deployment_id").is_none(), "{again}");
         let _ = fs::remove_dir_all(store.root());
     }
 

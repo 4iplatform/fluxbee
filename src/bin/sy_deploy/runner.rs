@@ -9,21 +9,20 @@
 //! relation. A WF is removed with `wf_rules_delete` in its retire mode, the rest with
 //! `kill_node`'s retire: every node's ILK is marked, never purged.
 //!
-//! An ED's birth with its connections (stage 4 §2.3) is one run of their deployments, the founding
-//! one leading (`birth_steps`): each step in its own deployment's journal, a failure failing them
-//! all, the records going `active` together. A connection's check (`check_connection`) reads its
-//! IO's status until it says its connection's state, within `Timings::connection_wait`: one that
-//! did not connect is the one thing undone, its IO retired as a removal retires it, and the run's
-//! deployments fail with `CONNECTION_FAILED` and what the IO said; no ED is born. Its pass is
-//! written into the connection's record, so it is not checked again.
+//! A connection is always added to an ED that is there (docs/digital-executive-v1.md §61), and its
+//! check (`check_connection`) reads its IO's status until it says its connection's state, within
+//! `Timings::connection_wait`: one that did not connect is the one thing undone, its IO retired as
+//! a removal retires it, and its deployment fails with `CONNECTION_FAILED` and what the IO said;
+//! the ED is as it was. Its pass is written into the connection's record, so it is not checked
+//! again.
 //!
 //! A node that takes back the retired ILK of a deployment that holds nothing (a removed one,
 //! FINDINGS A-373; one that failed at its connection, A-393) has it restored (`restore_ilk`)
 //! before its launch; an ILK identity no longer holds (purged) is replaced in the record by a new
 //! one (a WF's left to the orchestrator), and the plan is made again within the try. The removal
 //! of a deployment whose node a later one took back leaves that node to it, neither retired nor
-//! marked. Before the records go active, each IO that carries a person has its status read until it
-//! says identity confirms that person (`check_person`, FINDINGS A-382), within
+//! marked. Before the record goes active, each IO that carries a person has its status read until
+//! it says identity confirms that person (`check_person`, FINDINGS A-382), within
 //! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again.
 //!
 //! A node is absent when its hive holds no instance of it (`node_absent`): `NODE_NOT_FOUND`, or a
@@ -41,8 +40,8 @@ use json_router::mesh_reply::bounded_value;
 use crate::desired::{DesiredNode, DesiredState};
 use crate::service::{secrets_of, vault_list_call, Deployer, Job};
 use crate::steps::{
-    birth_steps, build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT,
-    KILL_WAIT, MOTHERBEE, WF_WAIT,
+    build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT, KILL_WAIT,
+    MOTHERBEE, WF_WAIT,
 };
 use crate::store::{DeploymentRecord, DeploymentState, Failure, RecordNode, CONNECTION_FAILED};
 use crate::world::{AdminCall, AdminOutcome};
@@ -196,7 +195,6 @@ pub fn failure(operation: &str, step: &str, code: &str, detail: &str, at_ms: u64
         error_code: code.to_string(),
         error_detail: detail.to_string(),
         at_ms,
-        deployment_id: None,
         connection: None,
     }
 }
@@ -288,39 +286,31 @@ impl Deployer {
             );
         });
         let mut entry = json!({"event": "state", "state": "failed", "operation": operation, "step": step, "error_code": code, "error_detail": detail});
-        if let Some(owner) = &failure.deployment_id {
-            entry["deployment_id"] = json!(owner);
-        }
         if let Some(connection) = &failure.connection {
             entry["connection"] = connection.clone();
         }
         self.journal(deployment_id, entry);
     }
 
-    /// Fails a run's deployments that are still `deploying`: each names the step, and the
-    /// deployment it is a step of when it is another's (an ED's birth).
-    fn fail_run(
+    /// Fails a deployment that is still `deploying` at a step, with what its IO said of its
+    /// connection when it did not connect.
+    fn fail_deploy(
         &self,
-        ids: &[String],
-        owner: &str,
+        deployment_id: &str,
         step: &str,
         code: &str,
         detail: &str,
         connection: Option<Value>,
     ) {
-        let at_ms = self.world.now_ms();
-        for id in ids {
-            if !self
-                .record(id)
-                .is_some_and(|record| record.state == DeploymentState::Deploying)
-            {
-                continue;
-            }
-            let mut failure = failure("deploy", step, code, detail, at_ms);
-            failure.deployment_id = (id != owner).then(|| owner.to_string());
-            failure.connection = connection.clone();
-            self.fail(id, failure);
+        if !self
+            .record(deployment_id)
+            .is_some_and(|record| record.state == DeploymentState::Deploying)
+        {
+            return;
         }
+        let mut failure = failure("deploy", step, code, detail, self.world.now_ms());
+        failure.connection = connection;
+        self.fail(deployment_id, failure);
     }
 
     /// One step, journaled before and after.
@@ -372,46 +362,55 @@ impl Deployer {
 
     // --- a deployment -----------------------------------------------------------------------------
 
-    /// A deployment's run, and an ED's birth's: the founding deployment and its connections',
-    /// which run as one (stage 4 §2.3). It runs while one of them is `deploying`.
+    /// A deployment's run, while it is `deploying`.
     async fn run_deploy(&self, deployment_id: &str) {
         let Some(record) = self.record(deployment_id) else {
             return;
         };
-        let lead_id = record.run_lead().to_string();
-        let Some(lead) = self.record(&lead_id) else {
+        if record.state != DeploymentState::Deploying {
             return;
+        }
+        let mut desired = match self.desired_for(&record) {
+            Ok(desired) => desired,
+            Err(err) => {
+                self.fail_deploy(
+                    deployment_id,
+                    "desired_state",
+                    "SOURCE_NOT_FOUND",
+                    &err,
+                    None,
+                );
+                return;
+            }
         };
-        let ids: Vec<String> = std::iter::once(lead_id.clone())
-            .chain(lead.connections.iter().cloned())
-            .collect();
-        let records: Vec<DeploymentRecord> = ids.iter().filter_map(|id| self.record(id)).collect();
-        if !records
-            .iter()
-            .any(|record| record.state == DeploymentState::Deploying)
-        {
-            return;
-        }
-        // A birth runs whole: never its ED without a connection's record, unchecked.
-        if records.len() != ids.len() {
-            self.fail_run(
-                &ids,
-                &lead_id,
-                "desired_state",
-                "SOURCE_NOT_FOUND",
-                "a connection's record of the ED's birth does not read",
-                None,
-            );
-            return;
-        }
-        let mut members: Vec<DesiredState> = Vec::with_capacity(records.len());
-        for record in &records {
-            match self.desired_for(record) {
-                Ok(desired) => members.push(desired),
+        let tries = self.tries();
+        let mut attempt = 0;
+        // The reads again a plan asks for (after a WF's compile), within one try.
+        let mut reads_again = 0;
+        let mut continues = false;
+        loop {
+            attempt += 1;
+            let observed = match self.observe(&desired).await {
+                Ok(observed) => observed,
+                Err((code, detail)) => {
+                    self.journal(
+                        deployment_id,
+                        json!({"event": "observe", "attempt": attempt, "error_code": code, "error_detail": detail}),
+                    );
+                    if attempt >= tries {
+                        self.fail_deploy(deployment_id, "observe", &code, &detail, None);
+                        return;
+                    }
+                    self.pause(attempt).await;
+                    continue;
+                }
+            };
+            match self.learn_wf_ilks(deployment_id, &observed) {
+                Ok(Some(learned)) => desired = learned,
+                Ok(None) => {}
                 Err(err) => {
-                    self.fail_run(
-                        &ids,
-                        &record.deployment_id,
+                    self.fail_deploy(
+                        deployment_id,
                         "desired_state",
                         "SOURCE_NOT_FOUND",
                         &err,
@@ -420,138 +419,63 @@ impl Deployer {
                     return;
                 }
             }
-        }
-        let tries = self.tries();
-        let mut attempt = 0;
-        // The reads again a plan asks for (after a WF's compile), within one try.
-        let mut reads_again = 0;
-        let mut continues = false;
-        loop {
-            attempt += 1;
-            let mut observed: Vec<Observed> = Vec::with_capacity(members.len());
-            let mut unread = None;
-            for desired in &members {
-                match self.observe(desired).await {
-                    Ok(seen) => observed.push(seen),
-                    Err(err) => {
-                        unread = Some((desired.deployment_id.clone(), err));
-                        break;
-                    }
-                }
+            let steps = build_steps(&desired, &observed);
+            let mut run = json!({
+                "event": "run",
+                "operation": "deploy",
+                "attempt": attempt,
+                "plan": steps.iter().map(|step| step.label.clone()).collect::<Vec<_>>(),
+            });
+            if continues {
+                run["continues"] = json!(true);
             }
-            if let Some((owner, (code, detail))) = unread {
-                self.journal(
-                    &owner,
-                    json!({"event": "observe", "attempt": attempt, "error_code": code, "error_detail": detail}),
-                );
-                if attempt >= tries {
-                    self.fail_run(&ids, &owner, "observe", &code, &detail, None);
-                    return;
-                }
-                self.pause(attempt).await;
-                continue;
-            }
-            for (index, desired) in members.iter_mut().enumerate() {
-                let owner = desired.deployment_id.clone();
-                match self.learn_wf_ilks(&owner, &observed[index]) {
-                    Ok(Some(learned)) => *desired = learned,
-                    Ok(None) => {}
-                    Err(err) => {
-                        self.fail_run(
-                            &ids,
-                            &owner,
-                            "desired_state",
-                            "SOURCE_NOT_FOUND",
-                            &err,
-                            None,
-                        );
-                        return;
-                    }
-                }
-            }
-            let steps = match (&members[..], &observed[..]) {
-                ([founding, connections @ ..], [founding_seen, connections_seen @ ..])
-                    if !connections.is_empty() =>
-                {
-                    let pairs: Vec<(&DesiredState, &Observed)> =
-                        connections.iter().zip(connections_seen.iter()).collect();
-                    birth_steps(founding, founding_seen, &pairs)
-                }
-                ([single], [seen]) => build_steps(single, seen),
-                _ => return,
-            };
-            for desired in &members {
-                let mut run = json!({
-                    "event": "run",
-                    "operation": "deploy",
-                    "attempt": attempt,
-                    "plan": steps
-                        .iter()
-                        .filter(|step| step.deployment_id == desired.deployment_id)
-                        .map(|step| step.label.clone())
-                        .collect::<Vec<_>>(),
-                });
-                if ids.len() > 1 {
-                    run["birth"] = json!(lead_id);
-                }
-                if continues {
-                    run["continues"] = json!(true);
-                }
-                self.journal(&desired.deployment_id, run);
-            }
+            self.journal(deployment_id, run);
             continues = false;
             let mut retry = None;
             let mut read_again = None;
             for step in &steps {
                 if let StepKind::Reobserve { .. } = step.kind {
                     self.journal(
-                        &step.deployment_id,
+                        deployment_id,
                         json!({"event": "step", "phase": "done", "step": step.label, "duration_ms": 0}),
                     );
-                    read_again = Some((step.deployment_id.clone(), step.label.clone()));
+                    read_again = Some(step.label.clone());
                     break;
                 }
                 if step.kind == StepKind::RecordActive {
-                    self.records_active(&ids, attempt);
+                    self.record_active(deployment_id, attempt);
                     return;
                 }
-                let desired = members
-                    .iter()
-                    .find(|desired| desired.deployment_id == step.deployment_id)
-                    .unwrap_or(&members[0]);
                 let outcome = self
                     .journaled(
-                        &step.deployment_id,
+                        deployment_id,
                         &step.label,
                         step.call.as_ref(),
-                        self.execute(desired, step),
+                        self.execute(&desired, step),
                     )
                     .await;
                 match outcome {
                     StepOutcome::Done(_) => {
                         if let StepKind::CheckConnection { .. } = step.kind {
-                            self.connection_checked(&step.deployment_id, &mut members);
+                            self.connection_checked(&mut desired);
                         }
                     }
                     StepOutcome::Retry { code, detail } => {
-                        retry =
-                            Some((step.deployment_id.clone(), step.label.clone(), code, detail));
+                        retry = Some((step.label.clone(), code, detail));
                         break;
                     }
                     StepOutcome::Fail { code, detail } => {
-                        self.fail_run(&ids, &step.deployment_id, &step.label, &code, &detail, None);
+                        self.fail_deploy(deployment_id, &step.label, &code, &detail, None);
                         return;
                     }
                     StepOutcome::ConnectionFailed { connection } => {
-                        self.connection_failed(&ids, &members, step, connection)
-                            .await;
+                        self.connection_failed(&desired, step, connection).await;
                         return;
                     }
                     StepOutcome::IlkPurged => {
                         let StepKind::RestoreIlk { role } = &step.kind else {
-                            self.fail_run(
-                                &ids,
-                                &step.deployment_id,
+                            self.fail_deploy(
+                                deployment_id,
                                 &step.label,
                                 "UNEXPECTED",
                                 "an ILK found purged at a step that restores none",
@@ -559,134 +483,92 @@ impl Deployer {
                             );
                             return;
                         };
-                        match self.replace_purged_ilk(&step.deployment_id, role) {
+                        match self.replace_purged_ilk(deployment_id, role) {
                             Ok(Some(minted)) => {
-                                if let Some(member) = members
-                                    .iter_mut()
-                                    .find(|member| member.deployment_id == minted.deployment_id)
-                                {
-                                    *member = minted;
-                                }
+                                desired = minted;
                                 // The plan again, with the new ILK: part of this try.
-                                read_again = Some((step.deployment_id.clone(), step.label.clone()));
+                                read_again = Some(step.label.clone());
                             }
                             Ok(None) => return,
                             Err((code, detail)) => {
-                                retry = Some((
-                                    step.deployment_id.clone(),
-                                    step.label.clone(),
-                                    code,
-                                    detail,
-                                ));
+                                retry = Some((step.label.clone(), code, detail));
                             }
                         }
                         break;
                     }
                 }
             }
-            if let Some((owner, label)) = read_again {
+            if let Some(label) = read_again {
                 reads_again += 1;
-                let nodes: usize = members.iter().map(|desired| desired.nodes.len()).sum();
                 // A WF's read again after its compile, and a revived node's plan again after its
                 // ILK was found purged: at most one of each per node.
-                if reads_again <= 2 * nodes + 1 {
+                if reads_again <= 2 * desired.nodes.len() + 1 {
                     // A read again is part of this try, not another one.
                     attempt -= 1;
                     continues = true;
                     continue;
                 }
                 retry = Some((
-                    owner,
                     label,
                     "NODE_NOT_READY".to_string(),
                     "the plan was made again more often than the run has nodes: a WF's node is not read as running after its compile".to_string(),
                 ));
             }
-            let Some((owner, label, code, detail)) = retry else {
+            let Some((label, code, detail)) = retry else {
                 // The steps always end with the record's or a read again; this is never reached.
                 return;
             };
             if attempt >= tries {
-                self.fail_run(&ids, &owner, &label, &code, &detail, None);
+                self.fail_deploy(deployment_id, &label, &code, &detail, None);
                 return;
             }
             self.pause(attempt).await;
         }
     }
 
-    /// The run's records go `active`, each journaled: an ED's birth's all together.
-    fn records_active(&self, ids: &[String], attempt: usize) {
-        for id in ids {
-            if self
-                .record(id)
-                .is_none_or(|record| record.state != DeploymentState::Deploying)
-            {
-                continue;
-            }
-            let at_ms = self.world.now_ms();
-            self.journal(
-                id,
-                json!({"event": "step", "phase": "start", "step": "record_active"}),
-            );
-            self.update_record(id, |record| {
-                let by = record.requested_by.clone();
-                record.state = DeploymentState::Active;
-                record.failure = None;
-                record.note(at_ms, "deployed", &by, None);
-            });
-            self.journal(
-                id,
-                json!({"event": "step", "phase": "done", "step": "record_active", "duration_ms": 0}),
-            );
-            self.journal(id, json!({"event": "state", "state": "active"}));
-            tracing::info!(deployment_id = %id, attempt, "a deployment is active");
-        }
+    /// The record goes `active`, journaled.
+    fn record_active(&self, deployment_id: &str, attempt: usize) {
+        let at_ms = self.world.now_ms();
+        self.journal(
+            deployment_id,
+            json!({"event": "step", "phase": "start", "step": "record_active"}),
+        );
+        self.update_record(deployment_id, |record| {
+            let by = record.requested_by.clone();
+            record.state = DeploymentState::Active;
+            record.failure = None;
+            record.note(at_ms, "deployed", &by, None);
+        });
+        self.journal(
+            deployment_id,
+            json!({"event": "step", "phase": "done", "step": "record_active", "duration_ms": 0}),
+        );
+        self.journal(deployment_id, json!({"event": "state", "state": "active"}));
+        tracing::info!(deployment_id = %deployment_id, attempt, "a deployment is active");
     }
 
-    /// A connection that did not connect (stage 4 §2.3, §2.4): the run's connections' IOs retired,
-    /// as a removal retires them, and the run's deployments failed with `CONNECTION_FAILED` and
-    /// what the IO said. At a birth, no ED was born: the check comes before its person.
-    async fn connection_failed(
-        &self,
-        ids: &[String],
-        members: &[DesiredState],
-        step: &Step,
-        connection: Value,
-    ) {
-        let birth = members.iter().any(|desired| desired.person.is_some());
-        let mut unretired = Vec::new();
-        for desired in members
-            .iter()
-            .filter(|desired| desired.connection.is_some())
-        {
-            let Some(record) = self.record(&desired.deployment_id) else {
-                continue;
-            };
-            if let Err((label, code, detail)) = self.retire_nodes(&record).await {
-                unretired.push(format!("{label}: {code}: {detail}"));
-            }
-        }
+    /// A connection that did not connect (stage 4 §2.4): its IO retired, as a removal retires it,
+    /// and its deployment failed with `CONNECTION_FAILED` and what the IO said. A connection is
+    /// always added to an ED that is there, which is as it was.
+    async fn connection_failed(&self, desired: &DesiredState, step: &Step, connection: Value) {
+        let unretired = match self.record(&desired.deployment_id) {
+            Some(record) => self.retire_nodes(&record).await.err(),
+            None => None,
+        };
         let state = connection["state"].as_str().unwrap_or("unreachable");
         let mut detail = format!("the connection answered {state}");
         if let Some(said) = connection["detail"].as_str() {
             detail.push_str(&format!(" ({said})"));
         }
-        if unretired.is_empty() {
-            detail.push_str(if birth {
-                ": its IO was retired and no ED was born"
-            } else {
-                ": its IO was retired, and the ED is as it was"
-            });
-        } else {
-            detail.push_str(&format!(
-                ": its IO's retire did not end ({}); cd_remove ends it",
-                unretired.join("; ")
-            ));
+        match unretired {
+            None => detail.push_str(": its IO was retired, and the ED is as it was"),
+            Some((label, code, said)) => detail.push_str(&format!(
+                ": its IO's retire did not end ({label}: {code}: {said}); cd_remove ends it"
+            )),
         }
-        tracing::warn!(deployment_id = %step.deployment_id, state, "a connection did not connect");
-        self.fail_run(
-            ids,
-            &step.deployment_id,
+        tracing::warn!(deployment_id = %desired.deployment_id, state, "a connection did not connect");
+        self.fail_deploy(
+            &desired.deployment_id,
             &step.label,
             CONNECTION_FAILED,
             &detail,
@@ -696,19 +578,15 @@ impl Deployer {
 
     /// A connection's check passed: written into its record (`connection_checked_at_ms`), and its
     /// desired state's, so a retry or a restart does not check it again.
-    fn connection_checked(&self, deployment_id: &str, members: &mut [DesiredState]) {
+    fn connection_checked(&self, desired: &mut DesiredState) {
         let at_ms = self.world.now_ms();
-        let recorded = self.update_record(deployment_id, |record| {
+        let recorded = self.update_record(&desired.deployment_id, |record| {
             record.connection_checked_at_ms.get_or_insert(at_ms);
         });
         if recorded.is_none() {
             return;
         }
-        if let Some(connection) = members
-            .iter_mut()
-            .find(|member| member.deployment_id == deployment_id)
-            .and_then(|member| member.connection.as_mut())
-        {
+        if let Some(connection) = desired.connection.as_mut() {
             connection.checked = true;
         }
     }

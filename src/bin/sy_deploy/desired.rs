@@ -43,8 +43,8 @@ pub struct DesiredPerson {
     pub ilk_id: String,
     pub display_name: String,
     pub company_name: Option<String>,
-    /// The email that identifies the ED, its birth's email connection's address (stage 4 §2.3);
-    /// `None` for an ED born without one, before release 4D.
+    /// The email that identifies the ED, its executive's blank of type email (the record's,
+    /// docs/digital-executive-v1.md §61); `None` for an ED of plain-ed 1 or 2 born without one.
     pub email: Option<String>,
     pub document: Value,
     /// The SHA-256 of the document's canonical bytes, as SY.identity takes it; the SHM holds its
@@ -53,7 +53,7 @@ pub struct DesiredPerson {
 }
 
 /// A connection's channel (stage 4 §2): its family and address, and its IO, whose connection
-/// SY.deploy checks (when its status reports one) before the ED is born or the IO works for it.
+/// SY.deploy checks (when its status reports one) before the IO works for the ED.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesiredConnection {
     pub family: String,
@@ -462,8 +462,6 @@ pub mod tests {
             },
             founding: true,
             email: None,
-            connections: Vec::new(),
-            birth: None,
             connection: None,
             connection_checked_at_ms: None,
             blanks: plain_blanks(),
@@ -727,23 +725,22 @@ pub mod tests {
 
     pub const MAILBOX: &str = "ilk:550e8400-e29b-41d4-a716-446655440007";
 
-    /// plain-ed 2's founding record of a birth with its mailbox (`mailbox_record`).
+    /// plain-ed 3's founding record: an ED born with its email and no connector.
     pub fn founding_record() -> DeploymentRecord {
-        let parsed = crate::fixtures::plain_ed_2();
+        let parsed = crate::fixtures::plain_ed_3();
         let mut record = plain_record();
         record.source = SourceRef {
             id: "plain-ed".to_string(),
-            version: "2".to_string(),
+            version: "3".to_string(),
             hash: parsed.hash.clone(),
         };
-        record.blanks = crate::fixtures::ed_blanks();
+        record.blanks = crate::fixtures::ed_blanks("laura@lab.test");
         record.email = Some("laura@lab.test".to_string());
-        record.connections = vec!["dp5ccccccc".to_string()];
         record.nodes.truncate(1);
         record
     }
 
-    /// The mailbox of `founding_record`'s birth, created a second after it.
+    /// The mailbox added later to `founding_record`'s ED, with the ED's email.
     pub fn mailbox_record() -> DeploymentRecord {
         let parsed = crate::fixtures::email_imap();
         let mut record = plain_record();
@@ -755,7 +752,6 @@ pub mod tests {
             hash: parsed.hash.clone(),
         };
         record.founding = false;
-        record.birth = Some("dp7xk3m2qa".to_string());
         record.connection = Some(crate::store::RecordConnection {
             family: "email".to_string(),
             address: "laura@lab.test".to_string(),
@@ -775,9 +771,9 @@ pub mod tests {
     }
 
     #[test]
-    fn a_birth_s_person_takes_its_email_and_its_document_lists_no_channel() {
+    fn an_ed_s_person_is_born_with_its_email_and_its_document_lists_no_channel() {
         let desired =
-            desired_state(&crate::fixtures::plain_ed_2(), &founding_record()).expect("desired");
+            desired_state(&crate::fixtures::plain_ed_3(), &founding_record()).expect("desired");
         let person = desired.person.as_ref().expect("a founded person");
         assert_eq!(person.email.as_deref(), Some("laura@lab.test"));
         assert!(
@@ -788,14 +784,14 @@ pub mod tests {
         assert!(desired.connection.is_none());
         assert_eq!(desired.nodes.len(), 1);
         assert!(desired.vault.is_empty());
-        // plain-ed 1's founded person, born before stage 4, has none.
+        // plain-ed 1's founded person, born before an ED was born with its email, has none.
         let old = desired_state(&plain_ed(), &plain_record()).expect("desired");
         assert_eq!(old.person.expect("person").email, None);
     }
 
     #[test]
-    fn a_connection_s_io_sends_to_the_ed_s_conscious_carries_the_ed_and_takes_mail_since_its_birth()
-    {
+    fn a_connection_s_io_sends_to_the_ed_s_conscious_carries_the_ed_and_takes_mail_since_it_is_added(
+    ) {
         let desired =
             desired_state(&crate::fixtures::email_imap(), &mailbox_record()).expect("desired");
         assert!(desired.person.is_none());

@@ -1,33 +1,43 @@
-//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 1 with its
-//! own WhatsApp channel, version 2 with none), its copy as SY.deploy kept it before stage 3, the
-//! two connections the .deb ships (email-imap, whatsapp), and a capability with a WF at its door,
-//! an agent and a connector (of one ED, and of every ED of its tenant).
+//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 3, born with
+//! its email and no connector), its versions before it, which founded an ED with no email
+//! (version 1 with its own WhatsApp channel, version 2 with none: SY.deploy reads the copies it
+//! kept of them), plain-ed 1's copy as SY.deploy kept it before stage 3, two connections
+//! (email-imap, whatsapp), and a capability with a WF at its door, an agent and a connector (of
+//! one ED, and of every ED of its tenant).
 
 use serde_json::{json, Value};
 
 use json_router::solution_package::{parse_package_value, ParsedPackage, Reading};
 
-/// The plain ED, as the .deb ships it.
+/// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
+pub const PLAIN_ED_3: &str = include_str!("../../../packaging/solutions/plain-ed/3.json");
+/// The plain ED's versions 1 and 2, and two connections (stage 4 §6), which the .deb no longer
+/// ships.
 pub const PLAIN_ED: &str = include_str!("../../fixtures/packages/plain-ed-1.json");
-/// The plain ED's version 2 and the connections, as the .deb ships them (stage 4 §6).
 pub const PLAIN_ED_2: &str = include_str!("../../fixtures/packages/plain-ed-2.json");
 pub const EMAIL_IMAP: &str = include_str!("../../fixtures/packages/email-imap-1.json");
 pub const WHATSAPP: &str = include_str!("../../fixtures/packages/whatsapp-1.json");
 
-pub fn plain_ed_value() -> Value {
-    serde_json::from_str(PLAIN_ED).expect("the plain ED is JSON")
+pub fn plain_ed_3_value() -> Value {
+    serde_json::from_str(PLAIN_ED_3).expect("plain-ed 3 is JSON")
 }
 
+pub fn plain_ed_3() -> ParsedPackage {
+    parse_package_value(&plain_ed_3_value(), Reading::Publish).expect("plain-ed 3 parses")
+}
+
+pub fn plain_ed_value() -> Value {
+    serde_json::from_str(PLAIN_ED).expect("plain-ed 1 is JSON")
+}
+
+/// plain-ed 1, as SY.deploy reads the copy it kept: its person has no email, so it is no
+/// publish any more.
 pub fn plain_ed() -> ParsedPackage {
-    parse_package_value(&plain_ed_value(), Reading::Publish).expect("the plain ED parses")
+    parse_package_value(&plain_ed_value(), Reading::KeptCopy).expect("plain-ed 1's copy reads")
 }
 
 pub fn plain_ed_2_value() -> Value {
     serde_json::from_str(PLAIN_ED_2).expect("plain-ed 2 is JSON")
-}
-
-pub fn plain_ed_2() -> ParsedPackage {
-    parse_package_value(&plain_ed_2_value(), Reading::Publish).expect("plain-ed 2 parses")
 }
 
 pub fn email_imap_value() -> Value {
@@ -51,11 +61,12 @@ pub fn email_other_value() -> Value {
     value
 }
 
-/// plain-ed 2's blanks: its names and personality.
-pub fn ed_blanks() -> Value {
+/// plain-ed 3's blanks: its names, the ED's email, and its personality.
+pub fn ed_blanks(email: &str) -> Value {
     json!({
         "display_name": "Laura Gómez",
         "company_name": "Acme",
+        "email": email,
         "personality": {
             "timezone": "America/Argentina/Buenos_Aires",
             "country_code": "AR",

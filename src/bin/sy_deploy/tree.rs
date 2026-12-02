@@ -34,12 +34,9 @@ fn deployment_leaf(record: &DeploymentRecord) -> Value {
         "created_at_ms": record.created_at_ms,
         "updated_at_ms": record.updated_at_ms,
     });
-    // A connection's channel (stage 4 §5): its family and address, and the birth it came with.
+    // A connection's channel (stage 4 §5): its family and address.
     if let Some(connection) = &record.connection {
         leaf["connection"] = json!(connection);
-    }
-    if let Some(birth) = &record.birth {
-        leaf["birth"] = json!(birth);
     }
     if let Some(failure) = &record.failure {
         leaf["failure"] = json!({"step": failure.step, "error_code": failure.error_code});
