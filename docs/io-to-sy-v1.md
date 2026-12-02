@@ -1,0 +1,58 @@
+# The system IO nodes become SY nodes (v1)
+
+**Status:** the operator's talk, opened 2026-12-02; point 1 decided. Nothing is built before the
+points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
+this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
+
+**Why:** an IO node is a channel node, the exchange is messages with people (the IO talk,
+2026-11-30, docs/io/io-family-v1.md §5). IO.cloud, IO.web and IO.blob are none of that: they are
+services of the system. The operator, 2026-12-01: *"io.web, io.blob y io.cloud en realidad son
+sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is written.
+
+---
+
+## 1. What they are today (read in the code, 2026-12-02)
+
+| node | what it does | size | how it runs |
+|---|---|---|---|
+| `IO.cloud@motherbee` | Fluxbee Cloud's door: takes Cloud's requests from SY.edge, relays its bounded set to SY.admin (`fluxbee_sdk::cloud::CLOUD_OP_ACTIONS`), answers identity reads itself, hands `register_human` to the frontdesk; registers its own ICH on SY.identity so the edge can externalize it | ~5,400 lines (`nodes/io/io-cloud`) | boots with the install (`boot: true`) |
+| `IO.web@motherbee` | the exposures' web node: the edge proxies each exposure's host to it over the mesh's mutual TLS on its own port; it holds the exposures SY.admin pushes, mints and redeems their one-time links, and is a transparent reverse proxy to each upstream | ~9,900 lines (`nodes/io/io-web`) | started once by the operator (`boot: false`: the explicit step for a new runtime on an existing hive) |
+| `IO.blob@motherbee` | the public artifacts' curator: SY.admin authenticates a producer and sends it bounded commands; it copies a blob's bytes to `public/<sha256>` and keeps the publication ledger; no public channel | ~1,900 lines (`nodes/io/io-blob`) | boots with the install (`boot: true`) |
+
+- **SY nodes** are system services the package installs, each with its systemd unit, listed per
+  hive role (`src/release_settings.rs`: twelve on the motherbee, SY.edge on the ingress); they move
+  with the core's update, carry no tenant and are never launched by the orchestrator.
+- **These three are "core IO runtimes"** (`CORE_IO_RUNTIMES`, `src/bin/sy_orchestrator.rs`):
+  managed nodes the orchestrator launches in the root tenant, the only non-SY nodes allowed there,
+  each with its runtime version, its config through the common IO control plane (CONFIG_GET/SET,
+  `nodes/io/common`), and an ILK in the root tenant.
+- **Where they lean on being `IO.`:** the router lets an `IO.*` node send across hives
+  (`src/router/system_policy.rs`); the edge forwards only to `IO.*` nodes (Cloud's door, the
+  exposures, the public blobs; its externalize rule: the `IO.` prefix and the owner the router
+  stamps); SY.admin's list of what IO.cloud may ask (`mesh_access`); the orchestrator's core-IO
+  rule. About 1,300 references to their names in code and docs.
+
+## 2. Decided
+
+1. **They become SY nodes for real** (the operator, 2026-12-02, option B: *"es B lamentablemente
+   con todos los cambios que eso implique"*): system services the package installs, in the
+   motherbee's list, moving with the core's update, with no tenant and no orchestrator lifecycle;
+   the core-IO rule goes. Not a rename that keeps them managed nodes (option A).
+
+## 3. To talk, one at a time (outside in)
+
+2. **The shape:** their names, whether they stay three, where they run, and whether all of them
+   always run.
+3. **How they are built and installed:** their crates and binaries, their units, the package; what
+   of `nodes/io/common` they use, and where it goes.
+4. **Their configuration:** today the common IO control plane; how an SY node gets its own.
+5. **Identity and authority:** their identities; what each may do, so that being SY gives none of
+   them more than it does today (SY.cloud's bounded relay above all); the router's and SY.admin's
+   rules that name `IO.`.
+6. **The edge:** Cloud's door, the exposures and the public blobs reaching SY nodes; the edge's
+   externalize rule.
+7. **The move:** one release on an installation that runs the old nodes (8.x, Cloud's development
+   on it): the old managed nodes retired, the door's URL and token, the exposures and the public
+   blobs kept working.
+8. **Cloud and Archi:** the contract's and the handbook's texts; FINDINGS A-398 and A-399 (IO.cloud's
+   `get_ilk`) fixed inside the move.
