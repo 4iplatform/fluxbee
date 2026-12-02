@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.172** (2026-11-29), and PROD runs **0.1.178**, which changes nothing in it. Read from the code,
+> Contract as of **fluxbee 0.1.179** (2026-12-01), which PROD runs. Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1277,7 +1277,7 @@ own `ilk_id`.
 | `cd_catalog` | `kind`, `grouping_id`: both optional filters | `{status, sources}`: the packages your tenant is offered, each with its form, a connection's with its sheet |
 | `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional), `connections` (an ED's birth) | `{status, accepted: true, deployment_id, grouping, source, state: "deploying"}`; a birth's also `email` and `connections` |
 | `cd_get` | `deployment_id` | `{status, deployment}`: its state, its nodes with their status, its steps, its failure |
-| `cd_list` | `grouping_kind`, `grouping_id`: both optional filters | `{status, count, deployments}`, the newest first |
+| `cd_list` | `grouping_kind`, `grouping_id`: both optional filters; `limit`, `cursor`: a page (from 0.1.179) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
 | `cd_tree` | none | `{status, tenant_id, infra, eds}` |
 
@@ -1711,9 +1711,12 @@ connection), and `cd_remove` ends what it made.
 included, each `{deployment_id, grouping, tenant_id, source, state, hive, nodes, created_at_ms,
 updated_at_ms, failure?, connection?, birth?, connections?}`, its nodes with their status. Its
 filters: `grouping_kind` (`ed` or `tenant`) and `grouping_id` (an ED's `grouping.id` or short id).
-**It gives the 100 newest:** with more, the answer names a `next_cursor`, which this door does not
-take yet; narrow it with `grouping_id`. A list too large for one frame answers `REPLY_TOO_LARGE`
-(§4.4): narrow it the same way.
+**It pages** (from 0.1.179, FINDINGS A-391): `params.limit`, the rows of one page, from 1 to 200
+(100 without it), and `params.cursor`, the `next_cursor` of the page before. While more follow,
+the answer names a `next_cursor`: send the same op, with the same filters, and that cursor. A
+cursor that is no deployment of that list answers `INVALID_REQUEST`. Up to 0.1.178 this door took
+no `limit` or `cursor`, and the answer gave the 100 newest. A page too large for one frame answers
+`REPLY_TOO_LARGE` (§4.4): ask again with a smaller `limit`, or narrow it with `grouping_id`.
 
 #### `cd_remove`
 
@@ -1791,7 +1794,7 @@ ED was made never shows there.
 | `BUSY` | deploy, remove | another run of the same ED is under way, or the hive could not read its identity registry or your credentials just then: nothing was done | send it again shortly |
 | `DEPLOYMENT_NOT_REMOVABLE` | remove | the founding deployment while its ED has others | remove the ED (`grouping_id`) |
 | `DEPLOY_UNAVAILABLE` | any | SY.deploy did not answer the hive within 10 s: unknown, as `ADMIN_UNAVAILABLE` is | a `cd_deploy` again with the same `request_key`; read `cd_get` before a `cd_remove` again |
-| `REPLY_TOO_LARGE` | list, tree | the answer does not fit one frame (§4.4) | `cd_list` with `grouping_id` |
+| `REPLY_TOO_LARGE` | list, tree | the answer does not fit one frame (§4.4) | `cd_list` with a smaller `limit`, or with `grouping_id` |
 
 `TENANT_ROOT_PROTECTED`, `UNAUTHORIZED` and `ADMIN_UNAVAILABLE` are IO.cloud's (§4.3). Match on the
 code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest of the hive's answer.
@@ -1807,7 +1810,13 @@ code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
 - **No edit:** a deployment's blanks change by removing it and adding it again, and a connection
   does not move to another ED (remove it, and add another).
 - **One email per ED,** the one it was born with.
-- **Paging `cd_list`** through this door.
+- **No channel IO runs from 0.1.179:** the channel IO nodes are being written again, on one
+  skeleton, and the package no longer brings io.imap, io.wapp, io.slack or io.api. The catalog
+  still offers `email-imap` and `whatsapp`, but their IO cannot start: a birth, or a connection
+  added later, is accepted and fails at `run_node:<role>` with `RUNTIME_NOT_PRESENT` (about 45 s;
+  retryable, and it will not pass until the new IO ships). End it with `cd_remove` by its
+  `grouping_id` (a birth) or its `deployment_id` (a connection). Every Fluxbee release says when
+  the new mail IO ships.
 
 ---
 
@@ -2000,12 +2009,28 @@ post '{"op":"list_cloud_actions"}'
    tenant deleted or suspended; the node that published it, or the operator, can take it down
    sooner.
 10. **Digital Executives** (§5.9): one email per ED; no op edits a deployment (a connection's
-    settings change by removing it and adding it again); `cd_list` gives the 100 newest
-    deployments, and this door takes no cursor for more yet.
+    settings change by removing it and adding it again); `cd_list` pages (`limit`, `cursor`),
+    from 0.1.179.
 
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.179
+
+- **`cd_list` pages** (§5.9, FINDINGS A-391): `params.limit` (1 to 200, 100 without it) and
+  `params.cursor`, the `next_cursor` of the page before. Up to 0.1.178 the door refused both and
+  the answer gave the 100 newest.
+- **An order that failed at its connection, sent again, answers with its `failure`** (§5.9,
+  FINDINGS A-390): the IO's state, a certificate's fingerprint, with `deployment_id` and
+  `grouping`, as `cd_get` shows it. Up to 0.1.178 it carried the failure as text only.
+- **`list_cloud_actions`' summaries** of `cd_deploy`, `cd_catalog`, `cd_tree`, `get_ilk` and
+  `list_ilks` say what the contract says since 0.1.172 (FINDINGS A-392). `cd_list`'s does not name
+  `limit` and `cursor` yet (FINDINGS A-412): take them from §5.9.
+- **No channel IO runs** (§5.9, "What is not there yet"): the package no longer brings io.imap, io.wapp, io.slack
+  or io.api, so a Digital Executive's birth, and a connection added later, fail at
+  `run_node:<role>` with `RUNTIME_NOT_PRESENT` until the new IOs ship. The EDs born before keep
+  their conscious; their connections no longer run.
 
 ### 0.1.172
 
@@ -2461,6 +2486,14 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.179:** on PROD, 2026-12-02 from 01:07Z (22:07 ART on 2026-12-01), through Cloud's door
+(`lab/DEPLOYMENTS.md`, 0.1.179): `list_cloud_actions` answered 37 ops in 0.71 s, `cd_deploy`'s
+summary naming `connections`, `CREDENTIAL_IN_USE` and a connection's failure for good, `get_ilk`'s
+naming `virtual`; `cd_list` with `limit: 1` gave one deployment and a `next_cursor`, and the next
+page another. An ED's birth with its email connection was accepted in 0.98 s and failed after
+45.8 s at `run_node:mailbox` with `RUNTIME_NOT_PRESENT`, no ED made; `cd_remove` by its
+`grouping_id` removed it.
 
 **0.1.172:** on PROD, 2026-11-30 from 00:28Z (21:28 ART on 2026-11-29), through Cloud's door
 (`lab/DEPLOYMENTS.md`, 0.1.172): an ED born with the lab's mailbox, active in 14.9 s; `get_ilk` by
