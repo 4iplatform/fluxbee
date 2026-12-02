@@ -15,4 +15,4 @@ binary `sy-<name>`, a member of the root workspace, its shared code in `nodes/sy
 package builds and installs it as every SY node (`packaging/build-deb.sh`: its binary and its unit),
 and its hive role lists it (`src/release_settings.rs`). SY.cloud, SY.web and SY.blob go there with
 their move from IO (docs/io-to-sy-v1.md). The SY binaries of the root crate and the Go ones predate
-this place; SY.frontdesk.gov lives in `nodes/gov/`.
+this place; SY.frontdesk.gov lives in `nodes/gov/` until its own move (FINDINGS A-415).
