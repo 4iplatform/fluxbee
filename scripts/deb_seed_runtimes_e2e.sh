@@ -337,6 +337,63 @@ check "a descriptor that is not the lock file's is refused" \
   "$([ "$rc" -ne 0 ] && echo refused || echo published) $(q "$D13/runtimes/manifest.json" "d['runtimes']['io.api']['current']")" \
   "refused 9.9.13"
 
+echo "== T14: a base runtime the package no longer brings is retired (FINDINGS A-413) =="
+D14="$WORK/t14"; seed_artifacts "$D14" "$VER"
+# The previous package brought io.imap and io.slack too; this one does not (BASE_NODES names
+# io.api and ai.generic). dpkg deleted their package version 0.1.2 at the unpack. The operator had
+# published io.slack 9.9.9 by hand, still on disk. wf.router is no base runtime.
+mkdir -p "$D14/runtimes/io.slack/9.9.9/bin" "$D14/runtimes/wf.router/0.0.4/bin"
+cat >"$D14/runtimes/manifest.json" <<JSON
+{"schema_version":1,"version":1,"updated_at":null,"runtimes":{
+ "io.imap":{"available":["0.1.2"],"current":"0.1.2","package_version":"0.1.2"},
+ "io.slack":{"available":["0.1.2","9.9.9"],"current":"0.1.2","package_version":"0.1.2"},
+ "wf.router":{"available":["0.0.4"],"current":"0.0.4"}}}
+JSON
+rc=0; run_seed "$D14" >"$WORK/t14-seed.out" 2>&1 || rc=$?
+M14="$D14/runtimes/manifest.json"
+check "the seed succeeds" "$rc" "0"
+check "a dropped runtime with nothing on disk leaves the manifest" "$(q "$M14" "'io.imap' in d['runtimes']")" "False"
+check "a dropped runtime keeps its hand-published version, current" \
+  "$(q "$M14" "(d['runtimes']['io.slack']['available'], d['runtimes']['io.slack']['current'])")" "(['9.9.9'], '9.9.9')"
+check "and is no base runtime any more" "$(q "$M14" "'package_version' in d['runtimes']['io.slack']")" "False"
+check "a hot runtime the package never brought is untouched" "$(q "$M14" "d['runtimes']['wf.router']")" \
+  "{'available': ['0.0.4'], 'current': '0.0.4'}"
+check "the package's runtimes are registered" "$(q "$M14" "(d['runtimes']['io.api']['package_version'], d['runtimes']['ai.generic']['package_version'])")" \
+  "('$VER', '$VER')"
+check "a NOTE names each retired runtime" \
+  "$(grep -c 'NOTE: base runtime io.imap: no longer brought by the package; its entry removed' "$WORK/t14-seed.out") $(grep -c 'NOTE: base runtime io.slack: no longer brought by the package; it keeps the versions on disk 9.9.9, current 9.9.9' "$WORK/t14-seed.out")" \
+  "1 1"
+A14="$(q "$M14" "json.dumps(d['runtimes'],sort_keys=True)")"
+rc=0; run_seed "$D14" >"$WORK/t14-again.out" 2>&1 || rc=$?
+check "a second run retires nothing" "$rc $(grep -c 'no longer brought' "$WORK/t14-again.out" || true)" "0 0"
+check "and leaves the runtimes as they were" "$(q "$M14" "json.dumps(d['runtimes'],sort_keys=True)")" "$A14"
+
+echo "== T14b: a base-nodes.json that does not parse retires nothing =="
+D14b="$WORK/t14b"; seed_artifacts "$D14b" "$VER"
+cat >"$D14b/runtimes/manifest.json" <<JSON
+{"schema_version":1,"version":1,"updated_at":null,"runtimes":{
+ "io.imap":{"available":["0.1.2"],"current":"0.1.2","package_version":"0.1.2"}}}
+JSON
+BROKEN_NODES="$WORK/broken-nodes.json"; printf 'not json' >"$BROKEN_NODES"
+rc=0
+FLUXBEE_BASE_NODES="$BROKEN_NODES" FLUXBEE_DIST_ROOT="$D14b" FLUXBEE_PUBLISH_RUNTIME="$PUBLISH" \
+  FLUXBEE_BASE_RUNTIME_VERSION="$VER" FLUXBEE_MANIFEST_SNAPSHOT="$WORK/nosnap.json" \
+  bash "$SEED" >/dev/null 2>&1 || rc=$?
+check "the seed fails" "$([ "$rc" -ne 0 ] && echo yes || echo no)" "yes"
+check "and the base runtime stays" "$(q "$D14b/runtimes/manifest.json" "d['runtimes']['io.imap']['package_version']")" "0.1.2"
+
+echo "== T15: --retire-package is refused but for a base runtime, alone =="
+rc=0; err="$(bash "$PUBLISH" --runtime wf.router --retire-package --dist-root "$D14" 2>&1 >/dev/null)" || rc=$?
+check "refused for a runtime with no package_version, the manifest as it was" \
+  "$([ "$rc" -ne 0 ] && echo refused || echo retired) $(printf '%s' "$err" | grep -c 'nothing was written') $(q "$M14" "json.dumps(d['runtimes'],sort_keys=True)" | grep -c 'wf.router')" \
+  "refused 1 1"
+rc=0; bash "$PUBLISH" --runtime io.api --retire-package --version "$VER" --dist-root "$D14" >/dev/null 2>&1 || rc=$?
+check "refused with a version" "$([ "$rc" -ne 0 ] && echo refused || echo retired) $(q "$M14" "d['runtimes']['io.api']['package_version']")" "refused $VER"
+rc=0; bash "$PUBLISH" --runtime io.api --retire-package --set-current --dist-root "$D14" >/dev/null 2>&1 || rc=$?
+check "refused with --set-current" "$([ "$rc" -ne 0 ] && echo refused || echo retired)" "refused"
+rc=0; bash "$PUBLISH" --retire-package --dist-root "$D14" >/dev/null 2>&1 || rc=$?
+check "refused without a runtime" "$([ "$rc" -ne 0 ] && echo refused || echo retired)" "refused"
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

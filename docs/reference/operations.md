@@ -443,7 +443,11 @@ listed in `dist/runtimes/manifest.json` with `available` versions and a `current
   state. `deb-preinst` snapshots it on upgrade; `fluxbee-seed-runtimes` (run by `deb-postinst`)
   registers each base runtime into the live manifest through `publish-runtime.sh`, leaves a
   hot-published `current` alone when its directory still exists, restores the snapshot only if
-  the live manifest is missing or unreadable, and fails if it registered nothing. Repair:
+  the live manifest is missing or unreadable, and fails if it registered nothing. A base runtime
+  the package no longer brings (an entry with a `package_version` that `base-nodes.json` does not
+  name) is retired through `publish-runtime.sh --retire-package` (FINDINGS A-413): the package's
+  version and every version gone from disk leave the entry, a hand publish still on disk stays, and
+  the entry goes once nothing of it is on disk; a NOTE names each. Repair:
   `sudo fluxbee-seed-runtimes && sudo systemctl restart sy-orchestrator`.
 - **The way back from a hand publish (A-122).** The seed records the version the package brought
   as each base runtime's `package_version`, which `list_runtimes` and `get_runtime` show. A

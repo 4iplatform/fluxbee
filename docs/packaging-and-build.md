@@ -108,6 +108,14 @@ Requirements:
 `build-deb.sh` compiles the crate and bakes/publishes it according to its class; `fluxbee-firstboot` spawns the
 ones that have `boot: true`. **There is no need to touch the build script.**
 
+**Taking a runtime out of the install** is the same one-line edit, the other way. At the upgrade
+dpkg deletes the version the previous package brought, and `fluxbee-seed-runtimes` retires the
+runtime from the live manifest (`publish-runtime.sh --retire-package`, FINDINGS A-413): its
+`package_version` goes, with every version gone from disk; a version published by hand and still
+on disk stays (the newest current), and the entry goes once nothing of it is on disk. dpkg's output
+names each one in a NOTE. A node still running that runtime keeps its process until it stops, and
+then cannot start: stop or remove those nodes as part of the change.
+
 > **Invariant (U-3): `dist/runtimes/manifest.json` is OPERATOR STATE, never package
 > payload.** The `.deb` ships only the artifact tree (`dist/runtimes/<runtime>/<version>/`) and
 > **registers it at install time** with `fluxbee-seed-runtimes`, which **merges** against the

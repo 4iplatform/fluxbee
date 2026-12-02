@@ -11,6 +11,11 @@
 # (`--package`), kept current or not: SY.admin's reset_base_runtime returns `current` to it after a
 # hand publish (FINDINGS A-122).
 #
+# A base runtime this package no longer brings (an entry with a `package_version` that
+# base-nodes.json does not name) is retired (`--retire-package`, FINDINGS A-413): dpkg deleted its
+# package version at the unpack, so the entry loses it and every version gone from disk, and goes
+# once nothing of it is on disk. A NOTE names each one.
+#
 # It does not merge anything itself. It calls scripts/publish-runtime.sh, the merger every
 # runtime publish uses; the .deb used to run that same loop at BUILD time against the staged
 # tree (where there is never anything to merge with). There are already two mergers in this
@@ -173,6 +178,38 @@ while IFS=$'\t' read -r rt bin; do
 done < <(mf runtimes)
 
 [ -n "$demotions" ] && printf '%s' "$demotions"
+
+# The base runtimes this package no longer brings (FINDINGS A-413): an entry of the live manifest
+# with a package_version whose runtime base-nodes.json does not name. Read under the seed's lock,
+# and only from a base-nodes.json that parses and names runtimes: an unreadable one never reads as
+# "the package brings nothing".
+no_longer_brought() {
+  python3 - "$MANIFEST" "$LIVE_MANIFEST" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    named = {e.get("runtime") for e in json.load(open(sys.argv[1])).get("runtimes", []) if e.get("runtime")}
+    live = json.load(open(sys.argv[2])).get("runtimes") or {}
+except Exception:
+    raise SystemExit(0)
+if not named:
+    raise SystemExit(0)
+for runtime, entry in sorted(live.items()):
+    if isinstance(entry, dict) and entry.get("package_version") and runtime not in named:
+        print(runtime)
+PY
+}
+
+if [ "$published" -gt 0 ]; then
+  while IFS= read -r rt; do
+    [ -n "${rt:-}" ] || continue
+    if retired="$(bash "$PUBLISH" --runtime "$rt" --retire-package --dist-root "$DIST_ROOT")"; then
+      echo "  NOTE: base runtime $retired"
+    else
+      echo "fluxbee-seed-runtimes: ERROR could not retire $rt, which this package no longer brings" >&2
+      rc=1
+    fi
+  done < <(no_longer_brought)
+fi
 
 # Registering ZERO runtimes is never success. `rc` only moves inside the loop, so an unreadable
 # base-nodes.json (whose `mf` failure is invisible through `done < <(...)`) or a manifest with no
