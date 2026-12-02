@@ -1920,15 +1920,41 @@ async fn dispatch_cloud_op(
                 "result": cloud_view(op, res.payload),
             })
         }
-        Ok(res) => json!({
-            "status": "error",
-            "op": op,
-            "request_id": res.request_id,
-            "error_code": res.error_code,
-            "error_detail": res.error_detail.unwrap_or(res.payload),
-        }),
+        Ok(res) => relayed_error(
+            op,
+            res.request_id,
+            res.error_code,
+            res.error_detail,
+            res.payload,
+        ),
         Err(e) => cloud_error_code("ADMIN_UNAVAILABLE", &format!("admin call failed: {e}")),
     }
+}
+
+/// A relayed action's refusal as Cloud sees it: its code and detail, and, from a deploy order's
+/// refusal, the deployment it names and its `failure` (FINDINGS A-390): an order sent again whose
+/// connection failed for good carries what the IO said (`failure.connection`, a certificate's
+/// fingerprint among it), so Cloud need not read `cd_get` for it.
+fn relayed_error(
+    op: &str,
+    request_id: Option<String>,
+    error_code: Option<String>,
+    error_detail: Option<Value>,
+    payload: Value,
+) -> Value {
+    let mut answer = json!({
+        "status": "error",
+        "op": op,
+        "request_id": request_id,
+        "error_code": error_code,
+        "error_detail": error_detail.unwrap_or_else(|| payload.clone()),
+    });
+    for key in ["deployment_id", "grouping", "failure"] {
+        if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {
+            answer[key] = value.clone();
+        }
+    }
+    answer
 }
 
 /// What Fluxbee Cloud sees of a node: its state, not how the hive runs it (operator, 2026-10-15:
@@ -2870,6 +2896,44 @@ fn json_get_path<'a>(root: &'a Value, dotted_path: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FINDINGS A-390: an order sent again whose connection failed for good answers with its
+    /// failure, the IO's word and a certificate's fingerprint among it, not as text only.
+    #[test]
+    fn a_deploy_refusal_keeps_its_failure_for_cloud() {
+        let payload = json!({
+            "status": "error", "error_code": "CONNECTION_FAILED", "deployment_id": "dp1",
+            "grouping": {"kind": "ed", "id": "g1"},
+            "failure": {"step": "check_connection:mailbox",
+                        "connection": {"state": "untrusted_certificate", "fingerprint": "ab12"}},
+        });
+        let answer = relayed_error(
+            "cd_deploy",
+            Some("r1".to_string()),
+            Some("CONNECTION_FAILED".to_string()),
+            Some(json!(
+                "the deployment dp1 failed at its connection, for good"
+            )),
+            payload,
+        );
+        assert_eq!(answer["failure"]["connection"]["fingerprint"], "ab12");
+        assert_eq!(answer["deployment_id"], "dp1");
+        assert_eq!(answer["grouping"]["id"], "g1");
+        assert_eq!(
+            answer["error_detail"],
+            "the deployment dp1 failed at its connection, for good"
+        );
+
+        let plain = relayed_error(
+            "get_node",
+            None,
+            Some("NOT_FOUND".to_string()),
+            None,
+            json!({"x": 1}),
+        );
+        assert!(plain.get("failure").is_none());
+        assert_eq!(plain["error_detail"]["x"], 1);
+    }
 
     /// FINDINGS A-350: the nodes io.cloud answers to never come from its config.json, which a
     /// config patch writes: a `node.*_target` there would point Cloud's relay at another node.

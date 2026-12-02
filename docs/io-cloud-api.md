@@ -1507,8 +1507,9 @@ private authority, or for another name) fails the birth at `check_connection:mai
 
 **Why a new key:** a deployment that failed at its connection never resumes. The same key with the
 same content answers `CONNECTION_FAILED` again; with the fingerprint added it is another order
-(`REQUEST_KEY_REUSED`). Read the fingerprint from `cd_get`: the answer to an order sent again
-carries the failure as text only.
+(`REQUEST_KEY_REUSED`). The answer to an order sent again carries its `failure`, as `cd_get` shows
+it, with `deployment_id` and `grouping` (from 0.1.179, FINDINGS A-390; up to 0.1.178 it carried the
+failure as text only, and the fingerprint had to be read from `cd_get`).
 
 **No ED is born.** After a wrong password, an untrusted certificate or a server out of reach, the
 IO is retired, and the ED's identity, its email and its conscious were never made. The failed
