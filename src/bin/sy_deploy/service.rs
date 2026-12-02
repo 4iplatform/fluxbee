@@ -66,6 +66,10 @@ pub const CREDENTIAL_MISSING: &str = "CREDENTIAL_MISSING";
 pub const CREDENTIAL_IN_USE: &str = "CREDENTIAL_IN_USE";
 pub const NUMBER_TAKEN: &str = "NUMBER_TAKEN";
 pub const HIVE_UNAVAILABLE: &str = "HIVE_UNAVAILABLE";
+/// A package's node runs a runtime the hive's manifest has no current version of (FINDINGS
+/// A-414): one the package no longer brings, or never published. Waiting does not bring it, so it
+/// is not retryable.
+pub const RUNTIME_NOT_AVAILABLE: &str = "RUNTIME_NOT_AVAILABLE";
 pub const BUSY: &str = "BUSY";
 pub const DEPLOYMENT_NOT_REMOVABLE: &str = "DEPLOYMENT_NOT_REMOVABLE";
 /// No package is published yet (stage 3 §3): retryable, as Archi publishes its packages at its
@@ -1061,8 +1065,11 @@ impl Deployer {
                 }
                 Ok(None) => {
                     return Err(error_answer(
-                        HIVE_UNAVAILABLE,
-                        format!("the runtime {} has no current version", node.runtime),
+                        RUNTIME_NOT_AVAILABLE,
+                        format!(
+                            "the runtime {} has no current version in this installation: the package cannot be deployed here",
+                            node.runtime
+                        ),
                     ))
                 }
                 Err(err) => {

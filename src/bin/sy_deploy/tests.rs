@@ -645,6 +645,30 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
     let answer = deployer.handle("command", "cd_deploy", order("k")).await;
     assert_eq!(code(&answer), "HIVE_UNAVAILABLE");
     assert_eq!(answer["retryable"], json!(true));
+    fake.state.lock().expect("fake").workers[0].alive = true;
+    // A runtime the manifest does not hold (FINDINGS A-414): not retryable, nothing recorded.
+    let ai = fake
+        .state
+        .lock()
+        .expect("fake")
+        .runtimes
+        .remove("ai.generic")
+        .expect("ai.generic");
+    let answer = deployer.handle("command", "cd_deploy", order("k")).await;
+    assert_eq!(code(&answer), "RUNTIME_NOT_AVAILABLE", "{answer}");
+    assert!(answer.get("retryable").is_none(), "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ai.generic"),
+        "{answer}"
+    );
+    fake.state
+        .lock()
+        .expect("fake")
+        .runtimes
+        .insert("ai.generic".to_string(), ai);
     // Room for the ED's one node, not one more.
     fake.state.lock().expect("fake").workers[0] = crate::world::HiveRoom {
         hive_id: "worker1".to_string(),

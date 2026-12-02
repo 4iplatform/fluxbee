@@ -1768,6 +1768,7 @@ ED was made never shows there.
 | `NUMBER_TAKEN` | deploy | another deployment holds the WhatsApp `phone_number_id`: a `whatsapp` connection's, or a `plain-ed` 1 ED's | another number |
 | `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count | `put_token` a general one |
 | `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` | `put_token` it first |
+| `RUNTIME_NOT_AVAILABLE` | deploy | from 0.1.181 (FINDINGS A-414): a node of the package runs a runtime this installation has no current version of (one the package no longer brings). Nothing was done; up to 0.1.180 it answered `HIVE_UNAVAILABLE`, retryable | do not retry: the package cannot be deployed here; tell the operator |
 | `CONNECTION_FAILED` | deploy | the same order again of a deployment whose connection did not connect | read its `failure` with `cd_get`, and a new order under a new key (above) |
 | `CREDENTIAL_IN_USE` | deploy | from 0.1.172: a credential key the blanks name is held by another deployment of your tenant, or two blanks of the order name one key; `error_detail` names the blank and the holder, never the key. Nothing was done | a key of its own for each connection |
 | `CATALOG_NOT_READY` | deploy | the hive holds no package yet (a new installation, before Archi's first publish): nothing was done | send it again shortly with the same `request_key` |
