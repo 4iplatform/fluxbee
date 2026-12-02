@@ -2078,7 +2078,7 @@
     {
       "name": "task_list",
       "summary": "List your pending tasks, the soonest first, each in its template.",
-      "when_to_use": "When you doubt what you have to do and when, before you set a task that may be set already, or to find the id of one to move or close.",
+      "when_to_use": "Your turn already shows your pending tasks: how many, and the soonest in their template. Answer from it. Call this only when the turn says there are more than it shows, or that it could not read them, and you need the rest or the id of one it does not show.",
       "limits": [
         "The 50 soonest, then a line that counts the rest.",
         "Only tasks still pending: one that was due or was closed is gone."

@@ -94,8 +94,11 @@ const SAME_PERSON_OUTPUT: &str =
 
 const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
 
-const LIST_WHEN: &str = "When you doubt what you have to do and when, before you set a task that \
-    may be set already, or to find the id of one to move or close.";
+/// When `task_list` is worth a call (FINDINGS A-409): every turn already shows the
+/// `TASK_TURN_SHOWN` soonest pending tasks and how many there are (`tasks::pending_tasks_block`).
+const LIST_WHEN: &str = "Your turn already shows your pending tasks: how many, and the soonest \
+    in their template. Answer from it. Call this only when the turn says there are more than it \
+    shows, or that it could not read them, and you need the rest or the id of one it does not show.";
 
 const LIST_PENDING_LIMIT: &str =
     "Only tasks still pending: one that was due or was closed is gone.";
