@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.179** (2026-12-01), which PROD runs. Read from the code,
+> Contract as of **fluxbee 0.1.180** (2026-12-02). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1246,22 +1246,26 @@ work for it:
 - its **connections**, each one IO node with one credential, which carries the ED's messages on
   one channel: its mailbox, its WhatsApp number.
 
-An ED is born with exactly one email connection, and that connection's address becomes the ED's
-email, unique in the whole installation: no other ED, Cloud login or person may hold it. WhatsApp
-is a connection too, usually added later. The hive's deployer, SY.deploy, makes all of it from the
+An ED is born with its email and no connection (from 0.1.180): the email is a field of its own,
+unique in the whole installation (no other ED, Cloud login or person may hold it), and **Cloud
+proves the user holds it** (a code sent to that address) before it orders the birth: the hive trusts
+the order. Each connection (its mailbox, its WhatsApp) is an order of its own, added later into the
+ED. Up to 0.1.179 a birth carried exactly one email connection, whose address became the ED's
+email. The hive's deployer, SY.deploy, makes all of it from the
 **packages** of its catalog and your **blanks** (what the user fills in Cloud's forms), and keeps a
 record of each **deployment**. An ED is one **grouping** of deployments: the executive's, which
 founds it, and one for each connection (and each capability) it has. Its `grouping.id` is the ED's
 own `ilk_id`.
 
-- **Reachable from 0.1.160**, the connections from 0.1.168 (§9). Before 0.1.160 IO.cloud answers
+- **Reachable from 0.1.160**, the connections from 0.1.168, the birth with no connection from
+  0.1.180 (§9). Before 0.1.160 IO.cloud answers
   these ops `INVALID_REQUEST` (an unknown op).
 - **Your tenant, always.** Each op takes the envelope `tenant_id` (rule 3) and acts on that tenant
   alone: a deployment or an ED of another tenant answers `NOT_FOUND`, `cd_list` and `cd_tree` list
   only yours, and `cd_catalog` what your tenant is offered.
 - **Each op takes only the params listed for it:** any other param is refused with
   `INVALID_REQUEST`, not ignored as rule 1 says for the other ops. A `null` reads as absent, inside
-  `blanks` and `connections` too.
+  `blanks` too.
 - **No secret travels.** A credential is stored with `put_token`; an order and every answer carry
   its key's name only.
 - **An ED's nodes are SY.deploy's.** `list_nodes` shows them, `launched_by:
@@ -1275,7 +1279,7 @@ own `ilk_id`.
 | op | params | `result` |
 |---|---|---|
 | `cd_catalog` | `kind`, `grouping_id`: both optional filters | `{status, sources}`: the packages your tenant is offered, each with its form, a connection's with its sheet |
-| `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional), `connections` (an ED's birth) | `{status, accepted: true, deployment_id, grouping, source, state: "deploying"}`; a birth's also `email` and `connections` |
+| `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional) | `{status, accepted: true, deployment_id, grouping, source, state: "deploying"}`; a birth's also `email` |
 | `cd_get` | `deployment_id` | `{status, deployment}`: its state, its nodes with their status, its steps, its failure |
 | `cd_list` | `grouping_kind`, `grouping_id`: both optional filters; `limit`, `cursor`: a page (from 0.1.179) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
@@ -1323,14 +1327,26 @@ package or per IO node. A connection's, abridged:
 | `versions` | every version offered, the newest first, each with its own `blanks`, its `parts` (its nodes) and how many deployments that are not removed run it (`deployments`) |
 | `family`, `address`, `credential`, `reports_connection` | a connection's sheet (below): the newest version's at the top, and each version's in it |
 
-**What ships today**, all `system` and offered to every tenant. No capability and no infrastructure
-ships; capabilities Archi publishes (`catalog` or `custom`) are listed beside these.
+**What ships today**, `system` and offered to every tenant. No capability and no infrastructure
+ships; capabilities Archi publishes (`catalog` or `custom`) are listed beside it.
 
 | package | kind | versions | what |
 |---|---|---|---|
-| `plain-ed` | `executive` | `2` (the newest), `1` | **Use 2** (or name no version). Its blanks are the ED's names and personality; its channels are its connections. `1` is stage 2's ED, a WhatsApp number among its blanks; it stays offered for the EDs that run it, and an order of it needs an email connection too |
-| `email-imap` | `connection`, family `email` | `1` | the ED's mailbox on a mail server, through IMAP and SMTP, with its password |
-| `whatsapp` | `connection`, family `whatsapp` | `1` | the ED's WhatsApp business number, through Meta's API, with its tokens |
+| `plain-ed` | `executive` | `3` | the ED: its names, its email and its personality (below). Versions `1` and `2` (an ED born with its email connection) are withdrawn: the EDs born on them keep running, and an order of them answers `INVALID_REQUEST` |
+
+**No connection ships from 0.1.180:** the channel IO nodes are being written again, and each comes
+back with its connection package and its sheet (the email's of 0.1.168–0.1.179, `email-imap`, and
+`whatsapp` were withdrawn with their IOs). Until then an ED is born and lives with no channel. What
+follows about connections is how they work once one ships.
+
+`plain-ed` 3's blanks:
+
+| blank | type | optional | what |
+|---|---|---|---|
+| `display_name` | `name`, at most 128 bytes | no | the ED's name, as the people who write to it see it |
+| `company_name` | `name`, at most 128 bytes | no | the ED's company |
+| `email` | `email` | no | the ED's email, unique in the installation; Cloud proves the user holds it before the order. An email connection added later carries it |
+| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `additional_languages`, `description`, `biographical`, `narrative` |
 
 **A blank** is `{name, type, description, optional, max_bytes?, resource_type?, options?}`:
 
@@ -1379,106 +1395,72 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
    `put_token`: the value is one JSON object, each field by its name (`{"password": "…"}`), the
    `resource_type` is `credential.resource_type`, and the key is yours to name, one per connection
    (`imap:tnt:…:laura`, §5.3).
-3. **The key's name** goes in the blank of type `vault_key` of that `resource_type`
-   (`credential_key` in `email-imap`), or in a `whatsapp_channel`'s `credential_key`.
+3. **The key's name** goes in the blank of type `vault_key` of that `resource_type`, or in a
+   `whatsapp_channel`'s `credential_key`.
 
-`email-imap` 1, its credential a `password` (`imap`, the field `password`):
+A connection without TLS is never made.
 
-| blank | type | optional | what |
-|---|---|---|---|
-| `address` | `email` | no | the mailbox's address: the ED's email |
-| `imap_host` | `host` | no | the IMAP server |
-| `imap_port` | `port` | yes | without it, 993 for `tls`, 143 for `starttls` |
-| `imap_security` | `choice`: `tls`, `starttls` | yes | without it, `starttls` on port 143, `tls` on any other port or none |
-| `smtp_host` | `host` | no | the SMTP submission server |
-| `smtp_port` | `port` | yes | without it, 465 for `tls`, 587 for `starttls` |
-| `smtp_security` | `choice`: `tls`, `starttls` | yes | without it, `tls` on port 465 or none, `starttls` on any other port |
-| `username` | `name`, at most 254 bytes | yes | the login, for IMAP and SMTP; without it, the address |
-| `tls_fingerprint` | `fingerprint` | yes | the one certificate both servers may present (below) |
-| `credential_key` | `vault_key`, `imap` | no | the key that holds `{"password": "…"}` |
-
-A connection without TLS is never made. `whatsapp` 1, its credential a `token` (`whatsapp`, the
-fields `access_token`, `app_secret` and `verify_token`), has one blank, `whatsapp`
-(`whatsapp_channel`, `whatsapp`).
 
 #### Creating an ED, step by step
 
-1. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
+1. **The email, proven by Cloud:** send a code to the address the user gives and check it, as for a
+   signup, before anything. Ask `get_ilk` by that email first: an address another ED, a Cloud login
+   or a person holds is refused (`ADDRESS_TAKEN`).
+2. **Your tenant's AI key**, once: the ED's conscious (`plain-ed`'s, provider `anthropic`) uses a
    *general* credential of your tenant: `put_token` with `resource_type: "anthropic"`, the value
    `{"api_key": "…"}`, and neither `owner_node` nor `nodes`. Without one, `cd_deploy` answers
    `AI_KEY_MISSING`.
-2. **The mailbox's password:** `put_token` of `{"password": "…"}` with `resource_type: "imap"`,
-   under a key of its own. SY.deploy gives that key to the mailbox's IO when it launches it
-   (`vault_assign`), and from then on that IO alone reads it.
-3. **`cd_deploy`** of `plain-ed` into `{"kind": "ed"}`, with a new `request_key`, the ED's blanks,
-   and `connections`: its email connection, `email-imap` with its blanks.
+3. **`cd_deploy`** of `plain-ed` into `{"kind": "ed"}`, with a new `request_key` and the ED's
+   blanks, its email among them. No connection goes in this order.
 4. **`cd_get`** of the answered `deployment_id`, every few seconds, until `state` is `active` or
-   `failed`. On PROD a birth takes about 15 s.
+   `failed`.
+5. **Its connections**, each an order of its own, once one ships (below, in "An ED's connections").
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
  "params": {
    "request_key": "cloud-ed-laura-1",
-   "source": {"id": "plain-ed", "version": "2"},
+   "source": {"id": "plain-ed", "version": "3"},
    "grouping": {"kind": "ed"},
    "blanks": {"display_name": "Laura Gómez", "company_name": "Acme",
+              "email": "laura@acme.example",
               "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR",
                               "primary_language": "es", "additional_languages": ["en"],
-                              "description": "…"}},
-   "connections": [{
-     "source": {"id": "email-imap", "version": "1"},
-     "blanks": {"address": "laura@acme.example",
-                "imap_host": "mail.acme.example", "imap_port": 993, "imap_security": "tls",
-                "smtp_host": "mail.acme.example", "smtp_port": 465, "smtp_security": "tls",
-                "credential_key": "imap:tnt:94cd37b8-…:laura"}}]}}
+                              "description": "…"}}}}
 ```
 
 ```json
 {"status": "ok", "op": "cd_deploy", "result": {
   "status": "ok", "accepted": true, "deployment_id": "dp7xk3m2qa",
   "grouping": {"kind": "ed", "id": "ilk:…", "short_id": "ed4qm7k2xa"},
-  "source": {"id": "plain-ed", "version": "2", "hash": "sha256:…"},
-  "state": "deploying", "email": "laura@acme.example",
-  "connections": [{"deployment_id": "dp5ccccccc",
-                   "source": {"id": "email-imap", "version": "1", "hash": "sha256:…"},
-                   "state": "deploying",
-                   "connection": {"family": "email", "address": "laura@acme.example"}}]}}
+  "source": {"id": "plain-ed", "version": "3", "hash": "sha256:…"},
+  "state": "deploying", "email": "laura@acme.example"}}
 ```
 
-Two deployments in one grouping: the executive's (`dp7xk3m2qa`, which founds the ED) and the
-mailbox's (`dp5ccccccc`). `grouping.id` is the ED's `ilk_id`, and `email` its email, lowercased.
-Follow the executive's: its `cd_get` shows the whole birth, and both go `active` or `failed`
-together.
+One deployment, the executive's, which founds the ED. `grouping.id` is the ED's `ilk_id`, and
+`email` its email, lowercased.
 
-**What the hive does**, as `cd_get`'s `progress` shows it, each step naming its deployment:
+**What the hive does**, as `cd_get`'s `progress` shows it:
 
 | steps | what |
 |---|---|
-| `run_node:mailbox`, `vault_assign:mailbox`, `check_connection:mailbox` | **The IO first.** The mailbox's IO is launched and given its password, and the hive reads its status every 2 s, for up to 90 s, until it says `connected`: IMAP and SMTP both take the login. The mailbox proves the address before the ED exists: a refused password, an untrusted certificate or a server that does not answer fails the birth here, the IO is retired, and no ED is born (below) |
-| `create_virtual_person`, `set_person_document`, `write_assets:conscious`, `run_node:conscious`, `set_ilk_works_for:conscious`, `set_ilk_definition:conscious` | the ED, with its email and its document, and its conscious |
-| `set_ilk_works_for:mailbox`, `check_person:mailbox` | the IO works for the ED: within 10 s it confirms it, takes the ED's email as its own address and starts taking mail |
-| `record_active` | both deployments go `active` |
+| `create_virtual_person`, `set_person_document` | the ED, with its email (identity keeps it as the ED's, unique in the installation) and its document |
+| `write_assets:conscious`, `run_node:conscious`, `set_ilk_works_for:conscious`, `set_ilk_definition:conscious` | its conscious |
+| `record_active` | the deployment goes `active` |
 
-From then on the ED answers the mail that reaches the mailbox from its connection's creation on, in
-each mail's thread, and keeps its copy in Sent. A mail where it is only in copy, a machine's mail
-and a bounce reach it unanswered. What the mailbox held before is left as it was: the ED takes none
-of it.
-
-A birth that fails at another step (a node or a service that does not answer in time, for one)
-fails both deployments at that step; what each failure asks of you is under `cd_deploy` (below).
+The ED is then `active`, with no channel: nobody can write to it until a connection is added.
 
 #### A certificate the hive does not trust
 
-The mailbox's IO checks the server's certificate as a browser does: it must chain to a public
-authority and name the host. A server with a certificate of its own (self-signed, signed by a
-private authority, or for another name) fails the birth at `check_connection:mailbox`, and
-`cd_get` says why. The founding deployment's `failure` (the mailbox's is the same, without
-`deployment_id`):
+An email connection's IO checks the server's certificate as a browser does: it must chain to a
+public authority and name the host. A server with a certificate of its own (self-signed, signed by
+a private authority, or for another name) fails the connection's deployment at
+`check_connection:mailbox`, and `cd_get` says why. The ED stays as it was. The connection's
+`failure`:
 
 ```json
 "failure": {"operation": "deploy", "step": "check_connection:mailbox", "error_code": "CONNECTION_FAILED",
-  "error_detail": "the connection answered untrusted_certificate (IMAP: the server's certificate was refused: invalid peer certificate: UnknownIssuer): its IO was retired and no ED was born",
-  "deployment_id": "dp5ccccccc",
+  "error_detail": "the connection answered untrusted_certificate (IMAP: the server's certificate was refused: invalid peer certificate: UnknownIssuer): its IO was retired, and the ED is as it was",
   "connection": {"state": "untrusted_certificate",
                  "detail": "IMAP: the server's certificate was refused: invalid peer certificate: UnknownIssuer",
                  "fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
@@ -1511,11 +1493,10 @@ same content answers `CONNECTION_FAILED` again; with the fingerprint added it is
 it, with `deployment_id` and `grouping` (from 0.1.179, FINDINGS A-390; up to 0.1.178 it carried the
 failure as text only, and the fingerprint had to be read from `cd_get`).
 
-**No ED is born.** After a wrong password, an untrusted certificate or a server out of reach, the
-IO is retired, and the ED's identity, its email and its conscious were never made. The failed
-deployments hold nothing (not the address, not a number), so the new order takes the same email at
-once. They stay in `cd_list` as `failed`; `cd_tree` shows no ED for them, and nothing needs
-removing.
+**The ED stays as it was.** After a wrong password, an untrusted certificate or a server out of
+reach, the connection's IO is retired, and the failed deployment holds nothing (not a key, not a
+number): the new order may name the same key at once, and takes back the IO's identity. The failed
+one stays in `cd_list` as `failed` beside the new one; nothing needs removing.
 
 **The pin takes exactly that certificate and no other,** for IMAP and SMTP alike, whatever its
 name or dates; the check is never turned off:
@@ -1530,10 +1511,14 @@ name or dates; the check is never turned off:
 
 #### An ED's connections
 
-**Adding one** (WhatsApp, for one): `put_token` of its credential, `{"access_token": …,
-"app_secret": …, "verify_token": …}` with `resource_type: "whatsapp"`; then `cd_deploy` of the
-connection's package into the ED's grouping, `{"kind": "ed", "id": "<its grouping.id>"}` (its
-short id works too), with a `request_key` of its own:
+**Adding one** (WhatsApp, for one, as it shipped up to 0.1.179): `put_token` of its credential,
+`{"access_token": …, "app_secret": …, "verify_token": …}` with `resource_type: "whatsapp"`; then
+`cd_deploy` of the connection's package into the ED's grouping, `{"kind": "ed", "id": "<its
+grouping.id>"}` (its short id works too), with a `request_key` of its own. An email connection is
+added the same way, its address the ED's email (`ADDRESS_NOT_THE_EDS` otherwise); its IO comes
+first and its connection is checked (`run_node:mailbox`, `vault_assign:mailbox`,
+`check_connection:mailbox`, for up to 90 s), then it works for the ED and takes its email as its
+own address:
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…",
@@ -1564,8 +1549,6 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
   any order. So store each connection's credential under a key of its own. The key of a removed
   deployment, or of one that did not connect, is free again: adding a connection again, or
   sending again one that did not connect, may name its key.
-- A birth may carry other connections beside its email, WhatsApp in the same order: at most 4,
-  each package once.
 
 **Listing them:**
 
@@ -1618,7 +1601,7 @@ again carries the ED's email (`ADDRESS_NOT_THE_EDS` otherwise).
 
 **A connection added later that did not connect** (`CONNECTION_FAILED`, "its IO was retired, and
 the ED is as it was") holds nothing: send it again under a new `request_key` (from 0.1.172), with
-the pin or after a new password, as for a birth. The hive takes back its retired IO's identity
+the pin or after a new password. The hive takes back its retired IO's identity
 (`restore_ilk:mailbox`, then `run_node:mailbox` on it) and runs its steps again. The failed
 deployment stays `failed` beside the new one in `cd_list` and `cd_tree`; removing it later retires
 nothing the new one runs. Up to 0.1.171 the new order answered `INVALID_REQUEST` until the failed
@@ -1640,26 +1623,26 @@ one was removed.
 
 | field | | |
 |---|---|---|
-| `params.request_key` | required | your id for this order, at most 64 characters of `[A-Za-z0-9._:-]`, unique in your tenant: one per birth, per connection, per capability |
+| `params.request_key` | required | your id for this order, at most 64 characters of `[A-Za-z0-9._:-]`, unique in your tenant: one per ED, per connection, per capability |
 | `params.source` | required | `{id, version}`, a package `cd_catalog` lists; without a `version`, the newest. The answer and the record name the exact version and its hash |
 | `params.grouping` | required | its `kind` is the package's `deploys_into`: `{"kind": "ed"}` for a new ED (an executive, no `id`); `{"kind": "ed", "id": …}` for a connection or a capability of one ED, its `grouping.id` or its short id; `{"kind": "tenant"}` for an infrastructure or a capability for every ED |
 | `params.blanks` | required | exactly the package's blanks, as `cd_catalog` lists them, each checked by its type |
-| `params.connections` | an ED's birth | an executive's order alone: a list of at most 4 `{source: {id, version?}, blanks}`, each a `connection` package offered to you, each package once, and **exactly one of the family `email`**. Each one's blanks are checked as the order's, and a refusal names it (`connections[0] (email-imap): …`) |
 | `params.hive` | optional | the worker of a new ED; without it, the live worker with the most room. A connection or a capability goes to its ED's hive (another one is `INVALID_REQUEST`) |
 
 The hive checks everything before any step, in this order: your tenant (active), the request key,
 the catalog, the package, the grouping, the blanks, the WhatsApp numbers, a worker with room, the
-keys in your tenant (the AI key and each credential the blanks name), each connection's address,
-and the nodes' names. Then it records the deployments and answers at once, `accepted: true`. Read
+keys in your tenant (the AI key and each credential the blanks name), the ED's email or the
+connection's address, and the nodes' names. Then it records the deployment and answers at once, `accepted: true`. Read
 `cd_get` until `active` or `failed`.
 
-**The address check**, each connection's, before anything is made: no other deployment may hold the
-address (a connection's, or another ED's email), and an email may be held by no other identity of
+**The address check**, of a new ED's email and of a connection's address, before anything is made:
+no other deployment may hold the address (a connection's, or another ED's email), and an email may be held by no other identity of
 the installation as another ED's address, a Fluxbee Cloud login (an account `register_human` made,
 or a signup not finished) or a person's email channel in any tenant: `ADDRESS_TAKEN`, its
 `error_detail` naming which. What this check cannot see (a person's vouched email; a removed ED's
 or person's email, until the operator purges it) identity refuses when it makes the ED, and the
-birth fails at `create_virtual_person` (below).
+birth fails at `create_virtual_person` (below). An order of an executive whose person names no
+email (`plain-ed` 1 or 2) answers `INVALID_REQUEST`, naming the version to use.
 
 **The same `request_key` again**, with the same content:
 
@@ -1667,7 +1650,7 @@ birth fails at `create_virtual_person` (below).
 |---|---|
 | `deploying` | the same accepted answer |
 | `active`, `removing`, `removed` | its answer again, with `accepted: false` |
-| `failed` at any step but its connection | it resumes where it stopped, an ED's birth's deployments together: `accepted: true` |
+| `failed` at any step but its connection | it resumes where it stopped: `accepted: true` |
 | `failed` at its connection | `CONNECTION_FAILED`, for good: a new order, under a new key |
 | `failed` at its removal | `INVALID_REQUEST`: `cd_remove` again |
 
@@ -1675,17 +1658,16 @@ With other content the key answers `REQUEST_KEY_REUSED`.
 
 **A deployment's states:** `deploying`, then `active` or `failed`; `active` or `failed`, then
 `removing`, then `removed`. A failed one stays `failed` with its `failure`: `{operation, step,
-error_code, error_detail, at_ms, deployment_id?, connection?}`, where `operation` is `deploy` or
-`remove`, `deployment_id` names the deployment whose step it was in an ED's birth, and `connection`
-is what the IO said. Nothing is undone by itself, but the IO of a connection that did not connect.
+error_code, error_detail, at_ms, connection?}`, where `operation` is `deploy` or `remove`, and
+`connection` is what the IO said. Nothing is undone by itself, but the IO of a connection that did not connect.
 Two ways out: `cd_deploy` again with the same `request_key` resumes it (not one that failed at its
 connection), and `cd_remove` ends what it made.
 
 | `failure.error_code` | step | what happened | what to do |
 |---|---|---|---|
-| `CONNECTION_FAILED` | `check_connection:<role>` | the IO did not connect, and was retired (above) | a new order, under a new key; for a connection added later, remove the failed one first |
+| `CONNECTION_FAILED` | `check_connection:<role>` | the IO did not connect, and was retired; the ED is as it was (above) | a new order, under a new key |
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
-| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | identity holds the email: a person's vouched email, or a removed ED's or person's (`ILK_DELETED`, until the operator purges it). The IO ran and stays; no ED was made | `cd_remove` the grouping (`grouping_id`), and another email |
+| `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | identity holds the email: a person's vouched email, or a removed ED's or person's (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |
 
 #### `cd_get` / `cd_list`
@@ -1694,9 +1676,9 @@ connection), and `cd_remove` ends what it made.
 
 - `deployment_id`, `grouping` `{kind, id, short_id, conscious?}`, `tenant_id`, `request_key`,
   `source` `{id, version, hash}`, `hive`, `state`, `created_at_ms`, `updated_at_ms`;
-- `founding` (`true` for the executive's), and the founding deployment's `email` and `connections`
-  (its birth's connections' deployment ids); a birth's connection's `birth` (its founding
-  deployment); a connection's `connection` `{family, address}`;
+- `founding` (`true` for the executive's), and the founding deployment's `email`; a connection's
+  `connection` `{family, address}` (up to 0.1.179 a birth's deployments also named each other:
+  `connections` and `birth`);
 - `blanks`, as sent (key names, no secret);
 - `nodes`, each `{role, node_name, ilk_id, runtime, runtime_version, work_role}` and its `status`
   (above), not read for a removed one;
@@ -1704,12 +1686,11 @@ connection), and `cd_remove` ends what it made.
 - `failure` and `removal` when there is one, `requested_by`, and `history`, each
   `{at_ms, what, by, detail?}`;
 - `progress`: the last try's steps, each `{step, outcome, at_ms, duration_ms}` (`outcome`: `done`,
-  `retry` or `failed`); the founding deployment's holds its birth's connections' steps among its
-  own, each naming its `deployment_id`.
+  `retry` or `failed`).
 
 `cd_list` answers `{"status": "ok", "count", "deployments": [...]}`, the newest first, removed ones
 included, each `{deployment_id, grouping, tenant_id, source, state, hive, nodes, created_at_ms,
-updated_at_ms, failure?, connection?, birth?, connections?}`, its nodes with their status. Its
+updated_at_ms, failure?, connection?}`, its nodes with their status. Its
 filters: `grouping_kind` (`ed` or `tenant`) and `grouping_id` (an ED's `grouping.id` or short id).
 **It pages** (from 0.1.179, FINDINGS A-391): `params.limit`, the rows of one page, from 1 to 200
 (100 without it), and `params.cursor`, the `next_cursor` of the page before. While more follow,
@@ -1775,13 +1756,12 @@ ED was made never shows there.
 
 | `error_code` | op | when | what to do |
 |---|---|---|---|
-| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` on an order that is not an executive's, or a birth's connection that is no connection, is there twice or is a fifth; an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
+| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` in any order (from 0.1.180 an ED is born with no connection); an executive whose person names no email (`plain-ed` 1 or 2); an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
 | `NOT_FOUND` | any | no such deployment, ED or grouping in your tenant (another tenant's included), or a tenant the hive does not know | |
 | `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection | fix the blank |
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
 | `REQUEST_KEY_REUSED` | deploy | the `request_key` was given before with other content | a new key, or the same content |
-| `EMAIL_CONNECTION_REQUIRED` | deploy | an ED's birth with no email connection in `connections` | add its email connection |
-| `ONE_EMAIL_PER_ED` | deploy | two email connections in a birth, or one into an ED that holds one | one email per ED |
+| `ONE_EMAIL_PER_ED` | deploy | an email connection into an ED that holds one | one email per ED |
 | `ADDRESS_TAKEN` | deploy | the connection's address is held: by another deployment, or in identity as another ED's address, a Fluxbee Cloud login or a person's email channel (`error_detail` says which) | another address |
 | `ADDRESS_NOT_THE_EDS` | deploy | an email connection into an ED, with another address than the ED's email | the ED's email |
 | `NUMBER_TAKEN` | deploy | another deployment holds the WhatsApp `phone_number_id`: a `whatsapp` connection's, or a `plain-ed` 1 ED's | another number |
@@ -1811,14 +1791,11 @@ code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   does not move to another ED (remove it, and add another).
 - **One email per ED,** the one it was born with.
 - **No channel IO runs from 0.1.179:** the channel IO nodes are being written again, on one
-  skeleton, and the package no longer brings io.imap, io.wapp, io.slack or io.api. The catalog
-  still offers `email-imap` and `whatsapp`, but their IO cannot start: a birth, or a connection
-  added later, is accepted and fails at `run_node:<role>` with `RUNTIME_NOT_PRESENT` (about 45 s;
-  retryable, and it will not pass until the new IO ships). End it with `cd_remove` by its
-  `grouping_id` (a birth) or its `deployment_id` (a connection). `provision_node` with one of
-  those runtimes answers `RUNTIME_NOT_PRESENT` at once: do not retry it, the runtime is not there
-  (from the next release, FINDINGS A-413, `RUNTIME_NOT_AVAILABLE`). Every Fluxbee release says when
-  the new mail IO ships.
+  skeleton, and the package no longer brings io.imap, io.wapp, io.slack or io.api. From 0.1.180
+  an ED is born with no connection, so EDs are born again; the catalog offers no connection
+  package until the new IOs ship, each with its own. `provision_node` with one of those runtimes
+  answers `RUNTIME_NOT_AVAILABLE` from 0.1.180 (FINDINGS A-413; `RUNTIME_NOT_PRESENT` in 0.1.179):
+  do not retry it, the runtime is not there. Every Fluxbee release says when a channel IO ships.
 
 ---
 
@@ -2017,6 +1994,25 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.180
+
+- **An ED is born with its email and no connection** (§5.9, docs/digital-executive-v1.md §61):
+  `cd_deploy` of `plain-ed` 3 with its email among its blanks makes the ED alone; prove the user
+  holds the email (a code) before you order. Each connection is an order of its own into the ED,
+  as one added later was. `params.connections` is refused (`INVALID_REQUEST`), and
+  `EMAIL_CONNECTION_REQUIRED` is gone. Up to 0.1.179 a birth carried exactly one email connection
+  whose IO proved the address first; a connection that does not connect now leaves the ED as it
+  was.
+- **The answers lose a birth's links:** the accepted answer has no `connections`, a record no
+  `connections` or `birth`, a failure no `deployment_id`, and `progress` holds one deployment's
+  steps. Old records read without them.
+- **The catalog:** `plain-ed` 3 alone. `plain-ed` 1 and 2 are withdrawn (their EDs keep running;
+  an order of them answers `INVALID_REQUEST`), and so are `email-imap` and `whatsapp`, with their
+  IOs, until the new channel IOs ship.
+- **`list_cloud_actions`' `cd_list` summary names its paging** (FINDINGS A-412).
+- **`provision_node` with a channel runtime that left answers `RUNTIME_NOT_AVAILABLE`** (FINDINGS
+  A-413): the hive no longer lists runtimes the package stopped bringing.
 
 ### 0.1.179
 
