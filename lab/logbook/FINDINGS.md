@@ -9410,6 +9410,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   operator's decision, io-family-v1 §10). **Later the same day** the operator set every channel IO
   aside in `TOMIGRATE/`: a channel IO is written from zero on the skeleton, which depends on
   `fluxbee-sdk` only (io-skeleton-v1 §1, R2). The gaps below are history of the set-aside nodes.
+- **Stage 1 built (2026-12-01, `coa/a149-io-skeleton`, fast-forwarded into daily):** the crate
+  `io-skeleton` (nodes/io/skeleton), written from zero on fluxbee-sdk in seven parts, each agreed with
+  the operator before it was written ([io-skeleton-v1](../../docs/io/io-skeleton-v1.md)): what a node
+  writes (the `Channel` trait); its config and status; its credentials read again; what comes in
+  (consolidated per writer and conversation); what goes out and the writers' notices; the ED's
+  person; no frontdesk in the IO. `fluxbee-sdk` gained by addition the control plane's rules, a
+  `NOT_TAKEN` builder and a 0600 config write. The guard `scripts/check_io_skeleton.py` runs with the
+  posture guards. Nothing ships until the first channel IO built on it, the operator's choice, whose
+  gate on 8.x is the skeleton's real proof.
 - **More gaps, read in the code on 2026-12-01** while mapping today's nodes for the skeleton
   (the paths are now under `TOMIGRATE/`).
   - io.api serves each edge request inside its one router loop, so its status and config wait behind
