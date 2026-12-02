@@ -1839,12 +1839,13 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox, its W
 - **Deployments are SY.deploy's to run.** SY.admin forwards six `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED, with its `connections` (`[{source, blanks}]`, exactly one of
-    them its email: `email-imap`): the IO of each comes first, its connection checked, then the
-    ED, born with that email. A connection that does not connect (a wrong password, a certificate
-    no authority signed, a server it cannot reach) fails the birth with `CONNECTION_FAILED` and
-    what the IO said, and no ED is born; the order then goes again under a new `request_key`. With
-    an ED's id, a capability or a connection of that ED (WhatsApp added later). It answers
+    grouping id it founds a new ED (`plain-ed` 3), born with its email (a blank of its own, free in
+    the whole installation, `ADDRESS_TAKEN` otherwise) and no connection
+    (docs/digital-executive-v1.md §61). With an ED's id, a capability or a connection of that ED,
+    each an order of its own: a connection's IO comes first and its connection is checked; one
+    that does not connect (a wrong password, a certificate no authority signed, a server it cannot
+    reach) fails with `CONNECTION_FAILED` and what the IO said, the ED stays as it was, and the
+    order goes again under a new `request_key`. An order takes no `connections`. It answers
     *accepted*, with the `deployment_id`, the grouping and the state `deploying`. The same
     `request_key` in the same tenant gives back the same deployment, and resumes a failed one
     where it stopped.
@@ -1876,9 +1877,10 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
   - `capability` extends an ED: agents behind it, connectors to external systems, and a WF at its
     door. Into the ED's grouping, or into the tenant's for all of its EDs;
   - `infrastructure` serves all of a tenant's EDs, into the tenant's grouping;
-  - `connection` is one IO, an ED's channel to people (`email-imap`, `whatsapp`), into the ED's
-    grouping, at its birth or later. Fluxbee ships the connections in this stage: you release the
-    other three kinds, never a connection.
+  - `connection` is one IO, an ED's channel to people (its mailbox, its WhatsApp), into the ED's
+    grouping, always after its birth. Fluxbee ships the connections, with its channel IOs (none
+    ships today: they are being written again): you release the other three kinds, never a
+    connection.
 - **`origin`:** `system` (ships with Fluxbee), `catalog` (yours, for every tenant) or `custom`
   (yours, for one tenant).
 - **`offered_to`:** `{"tenants": "all"}` or `{"tenants": ["tnt:..."]}`; a `custom` package names

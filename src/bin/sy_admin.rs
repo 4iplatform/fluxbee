@@ -21505,7 +21505,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_get" => vec![
             "The deployment's record: grouping, tenant, request_key, source {id, version, hash}, blanks, hive, nodes with their status, vault key names, state and history; a failed one names its step, code and detail (failure.deployment_id when the step was another deployment's of the same ED's birth). NOT_FOUND for one SY.deploy does not hold.",
-            "An ED's birth: the founding deployment names its email and its connections' deployments (connections), and its progress is the birth's whole, each step with its deployment_id; a connection's names its birth and its connection {family, address}. A connection that did not connect: failure.error_code CONNECTION_FAILED, and failure.connection {state: auth_failed, untrusted_certificate or unreachable, detail, fingerprint?, subject?, issuer?}, what its IO's status said.",
+            "An ED's founding deployment names its email; a connection's names its connection {family, address}. A connection that did not connect: failure.error_code CONNECTION_FAILED, and failure.connection {state: auth_failed, untrusted_certificate or unreachable, detail, fingerprint?, subject?, issuer?}, what its IO's status said.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_list" => vec![
