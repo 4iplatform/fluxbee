@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.181** | 2026-12-02 | `b0d5b51c` | motherbee + spokes (core): FINDINGS A-383 (an ED's email is no one else's on `ILK_ADD_CHANNEL` to a person and on a person's restore) and A-414 (a package whose runtime the installation lacks answers `RUNTIME_NOT_AVAILABLE`, not retryable) | ✅ live, gate0281 12 PASS (1 FAIL of the gate tool, redone) | snapshot `pre-a383-0-1-181` · `apt install fluxbee=0.1.180` |
 | **0.1.180** | 2026-12-02 | `81248976` | motherbee + spokes (core): an ED born with its email and no connector (notes §61: `plain-ed` 3, every connection an order of its own, `EMAIL_CONNECTION_REQUIRED` gone); FINDINGS A-412 (`cd_list`'s summary pages), A-413 (removed base runtimes leave the manifest), A-397 (`plain-ed` 1 withdrawn); the old packages unpublished | ✅ live, gate0280 18 PASS; found A-414 | snapshot `pre-ednoconn-0-1-180` · `apt install fluxbee=0.1.179` |
 | **0.1.179** | 2026-12-01 | `7c018bcf` | motherbee + spokes (core): the channel IO runtimes leave the package (io.api, io.imap, io.linkedhelper, io.slack, io.wapp; set aside in `TOMIGRATE/`) and the IO skeleton's crate; FINDINGS A-409 (`task_list`'s card), A-391 (Cloud pages `cd_list`), A-392 (`list_cloud_actions`' summaries), A-390 (a re-sent order keeps its failure), A-375 (`VERSION_TOO_OLD`), A-403 (counts of what holds something) | ✅ live, gate0279 11 PASS; found A-413 | snapshot `pre-ed179-0-1-179` · `apt install fluxbee=0.1.178` |
 | **0.1.178** | 2026-11-30 | `44121f92` | motherbee + spokes (core): FINDINGS A-408 (the ED sees its five soonest pending tasks after its `Now:` line in every turn, and `task_add` answers the same person's other pending tasks) | ✅ live, gate0278 15 PASS, 1 FAIL (A-409, low) | snapshot `pre-a408-0-1-178` · `apt install fluxbee=0.1.177` |
@@ -189,6 +190,40 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.181 — an ED's email guarded on its last two paths, and a runtime that is not there (FINDINGS A-383, A-414)
+
+- **Date:** 2026-12-02 · **Previous version:** 0.1.180 · **Commit:** `b0d5b51c`.
+- **Scope:** motherbee and the three spokes; SY.identity, SY.deploy, SY.admin's codes, the Rust
+  SDK's Cloud catalog. Branches `coa/a383-ed-email-guard` and `coa/a414-runtime-not-available`, CI
+  green on each.
+- **Why:** A-383 talked first (the operator: *"es un workaround que podría abrirse con un cambio
+  pero sí, hacelo así"*); A-414 found in gate0280. The operator: deploy them before the SY talk.
+- **What changed:**
+  - **A-383:** `ILK_ADD_CHANNEL` of an `email` or Fluxbee Cloud login channel to a person runs
+    `check_email_not_an_eds` (`ADDRESS_TAKEN`); a person holding an ED's email is not restored
+    (`ILK_KEY_CONFLICT`).
+  - **A-414:** a package node's runtime with no current version answers `RUNTIME_NOT_AVAILABLE`
+    (not retryable; SY.admin's 404, as for `run_node`) instead of `HIVE_UNAVAILABLE`.
+- **Build:** on fb-build 05:06:10–05:32:28Z (26.3 min); published in 13 s.
+- **The deploy:** the mark at 05:33:08Z; `ops deploy 0.1.181 --snapshot pre-a383-0-1-181 --drop
+  pre-ednoconn-0-1-180` in 260 s; health clean.
+- **Checked on 8.x (the gate, gate0281, 05:38–05:45Z; `scratchpad/gate-tools/r181_gate.py`,
+  git-ignored; 12 PASS; no model calls; each step alone with a time limit):**
+  - **The smoke:** a throwaway node RUNNING in 8.8 s on 0.1.181, stopped.
+  - **An ED** born with its email in 4.9 s; `get_ilk` by its email: the ED, `virtual`.
+  - **A-383, around it:** a Cloud signup with the ED's email in upper case: `ADDRESS_TAKEN` in
+    0.60 s; a person whose email is their own deleted and restored through Cloud's door. A-383's two
+    paths are reached by no live flow today (no channel IO runs, and the frontdesk's add follows
+    `register_human`'s own refusal, A-378): proven by their tests.
+  - **A-414:** a test capability (gate-a414) whose IO runs `io.api`, deployed into the ED:
+    `RUNTIME_NOT_AVAILABLE` in 0.55 s, nothing made; unpublished.
+  - The ED removed in 3.6 s.
+  - **1 FAIL of the gate tool:** the gates' person `gate0253@example.com` had been purged; a new
+    one, `gate0281@example.com`, registered through the door (kept in pruebas for the gates), and
+    the step passed.
+- **Rollback:** snapshot `pre-a383-0-1-181`, or `apt install fluxbee=0.1.180` and its
+  `update_installation`.
 
 ## 0.1.180 — an ED born with its email and no connector (notes §61), A-412, A-413
 

@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.180** (2026-12-02). Read from the code,
+> Contract as of **fluxbee 0.1.181** (2026-12-02). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1997,6 +1997,13 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.181
+
+- **`restore_ilk`** answers `ILK_KEY_CONFLICT` for a person whose email is a Digital Executive's
+  (FINDINGS A-383; such a person can only come from data older than the checks).
+- **`cd_deploy`** of a package whose runtime this installation has no current version of answers
+  `RUNTIME_NOT_AVAILABLE`, not retryable (FINDINGS A-414); up to 0.1.180, `HIVE_UNAVAILABLE`.
+
 ### 0.1.180
 
 - **An ED is born with its email and no connection** (§5.9, docs/digital-executive-v1.md §61):
@@ -2486,6 +2493,11 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.181:** on PROD, 2026-12-02 from 05:38Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
+0.1.181): a Cloud signup with an ED's email in upper case answered `ADDRESS_TAKEN` in 0.60 s; a
+person whose email is their own was deleted and restored; a capability whose IO runs a runtime the
+package no longer brings answered `RUNTIME_NOT_AVAILABLE` in 0.55 s, nothing made.
 
 **0.1.180:** on PROD, 2026-12-02 from 03:49Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
 0.1.180): an ED born with its email and no connection, accepted in 0.78 s and `active` in 4.5 s
