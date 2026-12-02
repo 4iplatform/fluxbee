@@ -1815,7 +1815,9 @@ code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   still offers `email-imap` and `whatsapp`, but their IO cannot start: a birth, or a connection
   added later, is accepted and fails at `run_node:<role>` with `RUNTIME_NOT_PRESENT` (about 45 s;
   retryable, and it will not pass until the new IO ships). End it with `cd_remove` by its
-  `grouping_id` (a birth) or its `deployment_id` (a connection). Every Fluxbee release says when
+  `grouping_id` (a birth) or its `deployment_id` (a connection). `provision_node` with one of
+  those runtimes answers `RUNTIME_NOT_PRESENT` at once: do not retry it, the runtime is not there
+  (from the next release, FINDINGS A-413, `RUNTIME_NOT_AVAILABLE`). Every Fluxbee release says when
   the new mail IO ships.
 
 ---
