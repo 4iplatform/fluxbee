@@ -23,8 +23,9 @@ motherbee only — see [07-operaciones.md](history/07-operaciones.md) for the de
   [`packaging/base-nodes.json`](../packaging/base-nodes.json) (the single source of truth).
 - The **system solutions** ([digital-executive-v1-stage-3](digital-executive-v1-stage-3.md) §3):
   the deployable packages that ship with Fluxbee, `packaging/solutions/<id>/<version>.json` in the
-  repo (the plain Digital Executive, `plain-ed/1.json` and `plain-ed/2.json`, and its
-  connections, `email-imap/1.json` and `whatsapp/1.json`, among them), installed read-only
+  repo (today the plain Digital Executive alone, `plain-ed/3.json`: its earlier versions and the
+  connections of the channel IOs set aside on 2026-12-01 are test fixtures in `src/fixtures/packages/`;
+  a package dropped from here stays in SY.deploy's catalog until it is unpublished), installed read-only
   (`0644`) at `/usr/share/fluxbee/solutions/<id>/<version>.json`. They are the package's, never
   config: replaced on every upgrade, removed with the package, kept by the factory reset. Archi
   reads them as `system` (it may derive a custom copy, never edit one) and publishes them to
