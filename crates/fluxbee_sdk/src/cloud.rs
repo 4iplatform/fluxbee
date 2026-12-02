@@ -268,7 +268,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "cd_get", "category": "relay",
           "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, failed, removing, removed), grouping, source and version, and its nodes with their status; a failed one names its step, code and detail. One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_list", "category": "relay",
-          "summary": "YOUR tenant's deployments (the envelope tenant_id), optionally of one grouping kind (params.grouping_kind, ed) or one grouping (params.grouping_id). Never another tenant's. DEPLOY_UNAVAILABLE (retryable): read it again." },
+          "summary": "YOUR tenant's deployments (the envelope tenant_id), the newest first, optionally of one grouping kind (params.grouping_kind, ed) or one grouping (params.grouping_id). Never another tenant's. Paged: params.limit (1 to 200; 100 without it) and params.cursor (the next_cursor of the page before, with the same filters); while more follow, the answer names next_cursor. A cursor that is no deployment of that list answers INVALID_REQUEST; a page too large for one frame, REPLY_TOO_LARGE: a smaller limit. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_remove", "category": "relay",
           "summary": "Remove one deployment of YOUR tenant (the envelope tenant_id), params.deployment_id, or a whole grouping, an ED, params.grouping_id: exactly one of the two. Answers at once {accepted: true, ...}: read cd_get until removed. An ED's nodes are retired, their identities kept and marked, and the ED is marked; its credentials stay, for you to delete (delete_token). The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE. One of another tenant answers NOT_FOUND. BUSY and DEPLOY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_catalog", "category": "relay",
@@ -281,6 +281,27 @@ pub fn cloud_action_catalog() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_deploy_order_summary_names_its_params() {
+        // Cloud reads list_cloud_actions to learn the orders: a param the door takes and the
+        // summary does not name is one Cloud never learns of (FINDINGS A-412).
+        let catalog = cloud_action_catalog();
+        let actions = catalog.as_array().expect("the catalog is a list");
+        for (op, params) in CLOUD_DEPLOY_OP_PARAMS {
+            let summary = actions
+                .iter()
+                .find(|action| action["op"] == *op)
+                .and_then(|action| action["summary"].as_str())
+                .unwrap_or_else(|| panic!("{op} has no summary in the catalog"));
+            for param in *params {
+                assert!(
+                    summary.contains(&format!("params.{param}")),
+                    "{op}'s summary does not name params.{param}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn exposed_actions_are_the_dedup_range_of_the_map() {
