@@ -1,8 +1,8 @@
-# IO.cloud — API for Fluxbee Cloud
+# SY.cloud — API for Fluxbee Cloud
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.181** (2026-12-02). Read from the code,
+> Contract as of **fluxbee 0.1.182** (2026-12-02). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -14,16 +14,17 @@
 
 ---
 
-## 1. What IO.cloud is
+## 1. What SY.cloud is
 
 A fluxbee **hive** is a private installation. Its services (the vault, the identity registry, the
 node launcher) talk over an internal network with no HTTP door. Fluxbee Cloud still has to manage
 its customers inside a hive: create a tenant, store its credentials, list them, launch a node.
 
-**IO.cloud is the one door for that, and it is narrow on purpose.** It runs inside the hive,
-publishes **one HTTPS endpoint**, and knows a fixed list of operations (§5). It is not a general API
-with an allowlist on top: an operation it does not know does not exist as a path. Behind it, the
-hive's admin checks every request again (§3), in case IO.cloud itself were compromised.
+**SY.cloud is the one door for that, and it is narrow on purpose.** It is a service of the hive
+itself, on its motherbee. It publishes **one HTTPS endpoint** and knows a fixed list of operations
+(§5). It is not a general API with an allowlist on top: an operation it does not know does not
+exist as a path. Behind it, the hive's admin checks every request again (§3), in case SY.cloud
+itself were compromised. Up to 0.1.181 the same door was a node named IO.cloud (§9).
 
 ---
 
@@ -44,7 +45,7 @@ hive's admin checks every request again (§3), in case IO.cloud itself were comp
     5. is it whole within 30 s?     no → 408
     → removes Authorization: it never travels inside
         ▼  (the hive's internal network)
-  IO.cloud   translates {op, tenant_id, params} into one hive action
+  SY.cloud   translates {op, tenant_id, params} into one hive action
         ▼
   SY.admin   checks the request again and runs it
 ```
@@ -53,9 +54,9 @@ hive's admin checks every request again (§3), in case IO.cloud itself were comp
 answers that host only: another name for the same server (an alias, a domain that points to it)
 answers 404.
 
-**The ICH is not a secret.** It is derived deterministically, and with IO.cloud's fixed channel it
-is the same on every installation: `ich:14b66389-d425-531c-a140-a591d25e8f39`. **The only
-protection of the endpoint is the bearer.**
+**The ICH is not a secret.** It is derived deterministically, and with SY.cloud's fixed channel it
+is the same on every installation: `ich:c0036cdf-e50d-5003-98e5-6f8058090a92` (from 0.1.182,
+§9). **The only protection of the endpoint is the bearer.**
 
 **The bearer** is one static token for the whole installation, for every operation and every
 tenant:
@@ -77,7 +78,7 @@ PROD:
 
 ```text
 Host   https://hive-k3m9x7q2.fluxbee.ai
-URL    https://hive-k3m9x7q2.fluxbee.ai/e/ich:14b66389-d425-531c-a140-a591d25e8f39
+URL    https://hive-k3m9x7q2.fluxbee.ai/e/ich:c0036cdf-e50d-5003-98e5-6f8058090a92
 Token  given by the operator, never published here
 ```
 
@@ -99,10 +100,10 @@ Every request is one JSON object:
 Extra fields at the root are ignored. The body limit is 64 KiB, applied to the raw body and again to
 the internal envelope, so the useful budget is somewhat less.
 
-**Rule 1 — each op takes the params listed for it.** IO.cloud rebuilds the hive request from those
+**Rule 1 — each op takes the params listed for it.** SY.cloud rebuilds the hive request from those
 fields. Other fields are ignored, except where an op refuses them (it says so).
 
-**Rule 2 — `result` is the hive service's reply, untouched.** IO.cloud does not rewrite results.
+**Rule 2 — `result` is the hive service's reply, untouched.** SY.cloud does not rewrite results.
 An error of the service comes back as `status:"error"` with the service's `error_code`.
 
 **Rule 3 — the tenant is at the envelope root.**
@@ -140,8 +141,8 @@ any tenant. Choosing the right tenant for the person in the session is Cloud's j
 
 | shape | who | how to tell |
 |---|---|---|
-| `{"ok":false,"error_code":"…","message":"…"}` with a real HTTP status | **the edge** answered: a 4xx, a 503 or a 502 `HANDLER_UNREACHABLE` never reached IO.cloud; a 504 or another 5xx may have (unknown, §6) | has `ok`, no `status` |
-| `{"status":"error","error_code":"…","error_detail":…}` with **HTTP 200** | **IO.cloud or the hive**: it arrived and failed | has `status`, no `ok` |
+| `{"ok":false,"error_code":"…","message":"…"}` with a real HTTP status | **the edge** answered: a 4xx, a 503 or a 502 `HANDLER_UNREACHABLE` never reached SY.cloud; a 504 or another 5xx may have (unknown, §6) | has `ok`, no `status` |
+| `{"status":"error","error_code":"…","error_detail":…}` with **HTTP 200** | **SY.cloud or the hive**: it arrived and failed | has `status`, no `ok` |
 
 **A business error comes back with HTTP 200.** Checking `r.ok` is not enough:
 
@@ -156,34 +157,34 @@ if (body.status !== 'ok') throw new HiveError(body.error_code, body.error_detail
 return body.result;
 ```
 
-### 4.2 Fields of every IO.cloud reply
+### 4.2 Fields of every SY.cloud reply
 
 | field | when | what |
 |---|---|---|
 | `status` | always | `"ok"` or `"error"` |
 | `op` | always (when the request named one) | the op |
-| `handled_by` | always | e.g. `"IO.cloud@motherbee"` |
+| `handled_by` | always | e.g. `"SY.cloud@motherbee"` |
 | `ich` | always | echo of the channel |
 | `request_id` | always when you sent one | send one per attempt: it is how the operator finds the trace |
 | `result` | `ok` (`register_human` answers flat, §5.2) | the service's reply |
 | `error_code` | **every error** | match on this, never on the text |
 | `error_detail` | errors | text; an object when the service gave no text |
 
-### 4.3 Codes IO.cloud itself writes
+### 4.3 Codes SY.cloud itself writes
 
 | `error_code` | meaning |
 |---|---|
 | `INVALID_REQUEST` | a missing or malformed field, an unknown op, a `tenant_id` inside `params`, a reserved key, an envelope `tenant_id` on an exposure op (§5.8), a param a `cd_*` op does not take (§5.9) |
 | `TENANT_ROOT_PROTECTED` | the op named the root tenant |
 | `UNAUTHORIZED` | the hive's admin refused the request (its own re-check of §3). Seeing it means a bug, not a client error |
-| `ADMIN_UNAVAILABLE` | IO.cloud reached no answer from the hive in time (§6): **the outcome is unknown** |
+| `ADMIN_UNAVAILABLE` | SY.cloud reached no answer from the hive in time (§6): **the outcome is unknown** |
 | `IDENTITY_SHM_UNAVAILABLE` | a fast identity read could not read the registry; retry |
 
 The service codes of each op are in §5.
 
 ### 4.4 An answer too large for one frame: `REPLY_TOO_LARGE`
 
-The hive's answer reaches IO.cloud in one mesh frame, at most 128 KiB, less 1 KiB the router keeps
+The hive's answer reaches SY.cloud in one mesh frame, at most 128 KiB, less 1 KiB the router keeps
 for itself. When an answer does not fit, the hive sends `error_code: "REPLY_TOO_LARGE"` in its
 place (HTTP 200, like every hive error), at once, never a silent timeout. Its `error_detail` is an
 object:
@@ -199,14 +200,14 @@ object:
 | `action_ran` | `true` for an action that changed something: **it ran**; read its effect back, never send it again to see its answer |
 | `source` | the hive service's own text, when its answer did not fit its hop to the admin |
 
-It never names one of the hive's own HTTP routes: Cloud reaches the hive only through IO.cloud.
+It never names one of the hive's own HTTP routes: Cloud reaches the hive only through SY.cloud.
 For `list_tenants`, `list_tokens` and `list_nodes`, send the op again with `params.limit` set to
 `suggested_limit` and follow `next_cursor`. Another op's answer has no smaller form. `get_usage`
 pages already (§5.5).
 
 A `params.cursor` that is not a `next_cursor` of the same op is refused with
 `INVALID_CURSOR`. A `params.limit` that is not a whole number from 1 is refused with
-`INVALID_REQUEST` by IO.cloud, before the hive is asked. A list the hive gathers page by page is no
+`INVALID_REQUEST` by SY.cloud, before the hive is asked. A list the hive gathers page by page is no
 snapshot: a row written or removed meanwhile may be in it or not, though never twice.
 
 ---
@@ -249,12 +250,12 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `cd_catalog` | relay | yes | the packages your tenant is offered, with their forms and a connection's sheet |
 | `cd_tree` | relay | yes | your tenant's Digital Executives, their parts, connections and deployments |
 
-*relay* = IO.cloud turns it into a hive admin action; *local* = IO.cloud answers it itself, the fast
+*relay* = SY.cloud turns it into a hive admin action; *local* = SY.cloud answers it itself, the fast
 identity reads straight from the hive's registry in memory. *refused*: the op takes no tenant and
 refuses one (§3). Examples use:
 
 ```bash
-URL="https://hive-k3m9x7q2.fluxbee.ai/e/ich:14b66389-d425-531c-a140-a591d25e8f39"
+URL="https://hive-k3m9x7q2.fluxbee.ai/e/ich:c0036cdf-e50d-5003-98e5-6f8058090a92"
 TOK="<the token>"
 post() { curl -sS -m 35 -X POST "$URL" -H "Authorization: Bearer $TOK" \
               -H 'Content-Type: application/json' -d "$1"; echo; }
@@ -269,7 +270,7 @@ post() { curl -sS -m 35 -X POST "$URL" -H "Authorization: Bearer $TOK" \
 | `tenant_id` (root) | ignored | the tenant does not exist yet |
 | `params.name` | required | non-empty |
 | `params.domain` | recommended | **the dedup key** (lowercased) |
-| `params.status` | optional | `pending` \| `active` \| `suspended`; IO.cloud defaults it to `active` |
+| `params.status` | optional | `pending` \| `active` \| `suspended`; SY.cloud defaults it to `active` |
 | `params.settings` | optional | JSON object |
 | `params.sponsor_tenant_id` | optional | `tnt:<uuid>` of an existing tenant |
 
@@ -346,7 +347,7 @@ is_root, is_sponsor, deleted_at_ms}, …]}`, in the order of their ids.
 
 | field | | |
 |---|---|---|
-| `params.limit` | optional | at most this many tenants, a whole number from 1 (IO.cloud refuses anything else with `INVALID_REQUEST`); without it, every one, as before |
+| `params.limit` | optional | at most this many tenants, a whole number from 1 (SY.cloud refuses anything else with `INVALID_REQUEST`); without it, every one, as before |
 | `params.cursor` | optional | the `next_cursor` of the page before, a string (anything else is refused) |
 
 With `limit`, `result.next_cursor` is there while more tenants follow: send the same op with
@@ -401,7 +402,7 @@ their email (the account's `cloud` channel) belongs to no tenant.
 `identification.claimed_email` (`get_ilk_details` shows it), and it never identifies or joins
 anyone. Send only emails Cloud has verified.
 
-- **A new email:** IO.cloud creates the person, hands them to the hive's frontdesk, and answers
+- **A new email:** SY.cloud creates the person, hands them to the hive's frontdesk, and answers
   **flat** (no `result`):
 
   ```json
@@ -423,7 +424,7 @@ anyone. Send only emails Cloud has verified.
 - **An email a person charged to your tenant already holds** as their vouched email, with no
   account yet (registered through another door, such as `IO.api`): the new identity merges into
   that person. The answer has `merged: true`, `ilk_id` the person's, and `merged_from_ilk_id` the
-  identity IO.cloud created for the request.
+  identity SY.cloud created for the request.
 - Errors:
   - `ACCOUNT_AMBIGUOUS`: that email is held twice from before 0.1.65 (by several people, or by a
     person and another identity); the operator resolves it.
@@ -451,7 +452,7 @@ anyone. Send only emails Cloud has verified.
     request. Any other (`tenant_unresolved`, `tenant_not_registrable`, `register_failed`,
     `in_conversation`, `unknown`) is final: give the operator the `request_id`.
     `tenant_unresolved` says the frontdesk's copy of the registry (the hive's shared memory, which
-    it reads) does not hold the identity IO.cloud created for the request. The identity may still
+    it reads) does not hold the identity SY.cloud created for the request. The identity may still
     exist in the registry: the `request_id` lets the operator find out.
 - **When the frontdesk gives no verdict**, the answer is one of these codes. When the frontdesk
   sent an error, the answer also names the person (`ilk_id`), and (0.1.137) `error_detail` starts
@@ -466,7 +467,7 @@ anyone. Send only emails Cloud has verified.
   **Sending `register_human` again is safe**, and on the codes above that say so, or a 504 from
   the edge, it is what to do: the same params with a new `request_id`, about 3 times at most,
   waiting longer each time; then stop and give the operator the last `request_id`. Each try the
-  frontdesk does not answer holds IO.cloud, which serves one request at a time (§6), for 20 s.
+  frontdesk does not answer holds SY.cloud, which serves one request at a time (§6), for 20 s.
   One email is one account, so a retry takes over the temporary identity an earlier attempt
   left, or answers `existing: true` when that attempt completed after all.
 
@@ -503,7 +504,7 @@ Executive's email; ASCII case-insensitive, surrounding spaces ignored). No tenan
 | request | answer |
 |---|---|
 | `ilk_id` | `{"exists":true,"ilk":{…summary…}}`, whatever tenant it is charged to |
-| `email` | a Digital Executive's email first, whatever tenant the ED is charged to, then the account: `{"exists":true,"ilk":{…},"matches":[{…}]}`; nobody: `exists:false` |
+| `email` | a Digital Executive's email first, whatever tenant the ED is charged to, then the account: `{"exists":true,"ilk":{…}}`; nobody: `{"exists":false,"ilk":null}` |
 
 The summary is `{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup,
 virtual}`; `tenant_id` is what the person is charged to, and `pending_signup` is `true` for a signup
@@ -514,19 +515,19 @@ sending a signup's proof code, ask `get_ilk` by its email, and send none to an E
 refuses its email anyway, `ADDRESS_TAKEN`). A removed ED is not found (`exists: false`), while
 `register_human` answers its email `ILK_DELETED` until the operator purges it.
 
-`matches` holds more than one entry only for an email several people still hold from before
-0.1.65 (the operator resolves those); then `ilk` is `null`:
+**By email, one identity at most** (from 0.1.182, FINDINGS A-399): the ED whose email it is, else
+the Fluxbee Cloud account, which lives in the whole hive whatever tenant the person is charged to,
+else nothing. The answer has no `matches`:
 
 ```json
-{"result":{"exists":true,"ilk":{…},"matches":[{…}]}}          // the account (the usual case)
-{"result":{"exists":true,"ilk":null,"matches":[{…},{…}]}}     // several people, before 0.1.65
-{"result":{"exists":false,"ilk":null,"matches":[]}}           // first time: register_human
+{"result":{"exists":true,"ilk":{…}}}        // the ED, or the account (the usual case)
+{"result":{"exists":false,"ilk":null}}      // first time: register_human
 ```
 
-By email, an envelope `tenant_id` is optional. With one, IO.cloud looks for an ED's email, then
-the account in the whole hive, then in that tenant, and answers `{exists, ilk}` without `matches`.
-An email that were both an ED's and an account (identity refuses it both ways) answers the ED
-alone.
+By email, an envelope `tenant_id` is optional. One is checked as rule 3 says (canonical, never the
+root tenant) and changes nothing in the answer. An email held only inside one tenant, a leftover
+from before 0.1.65, is not found: the operator resolves those. An email that were both an ED's and
+an account (identity refuses it both ways) answers the ED alone.
 
 #### `list_ilks` (local, fast)
 
@@ -537,8 +538,9 @@ nodes' identities too; `cd_tree` says which parts are each ED's.
 
 #### `get_ilk_details` (relay)
 
-`params.ilk_id` **or** `params.email` (the account). No tenant needed. The full record from the
-registry's database:
+`params.ilk_id` **or** `params.email` (the account). No tenant needed; by email, an envelope
+`tenant_id` is checked and changes nothing, as for `get_ilk`. The full record from the registry's
+database:
 
 ```jsonc
 {"status":"ok","op":"get_ilk_details","result":{
@@ -722,7 +724,7 @@ until it reloads; revoking the credential at the provider is what makes it usele
 | `params.node_name` | required | **must start with `IO.`**; a `@hive` suffix picks the server (omit it if unsure) |
 | `params.runtime` | send it | what to run (e.g. `io.api`). Omitted, it is derived from the name's first two segments, which rarely exists |
 | `params.runtime_version` | optional | default `"current"`, or a version to pin the node to. What a new version of the runtime does to the node is below the error table |
-| `params.config` | optional | object; IO.cloud overwrites `config.tenant_id` with the envelope's `tenant_id` |
+| `params.config` | optional | object; SY.cloud overwrites `config.tenant_id` with the envelope's `tenant_id` |
 | `params.add_channels` | optional | `[{"ich_id":"ich:…","type":…,"address":…}]` |
 | `params.identity_change_reason` | optional | text |
 
@@ -740,7 +742,6 @@ until it reloads; revoking the credential at the provider is what makes it usele
 | `TENANT_NOT_ACTIVE` | the tenant is pending or suspended: it starts no node |
 | `RUNTIME_NOT_AVAILABLE` | the runtime or version cannot be resolved |
 | `RUNTIME_NOT_PRESENT` | that version has not reached the node's hive yet: retry later |
-| `CORE_IO_NAME_MISMATCH` / `TENANT_ROOT_REQUIRED` | the runtime is one of the hive's core IO runtimes (`io.cloud`, `io.blob`, `io.web`), or the name is one of their nodes (`IO.cloud@motherbee`…): each runs only as its one node, in the root tenant |
 | `INVALID_REQUEST` | not `IO.*`, runtime not derivable, bad version; a `params.config` with a `_system` or `config` key at its top (the config is the node's own keys, since 0.1.144) |
 | `IDENTITY_UPDATE_FAILED` | `add_channels` or `identity_change_reason` could not be applied (a channel another identity holds, for example); the launch is undone |
 | `SERVICE_FAILED` | the hive's systemd did not answer whether the node runs: nothing was launched. Since 0.1.133 nothing of the node stays either: send it again (in 0.1.132 a retry answers `NODE_ALREADY_EXISTS`: ask the operator) |
@@ -870,7 +871,7 @@ renewed. The answer does not name them.
 | `TIMER_PURGE_FAILED` | `delete_node` stopped the node (it stays stopped), but its timers could not be removed, and nothing else was: send `delete_node` again |
 | `NODE_INSTANCE_PURGE_FAILED`, `ILK_MAPPING_REMOVE_FAILED` | `delete_node` stopped the node, but its removal stopped partway on its hive: give the operator the `request_id` |
 
-IO.cloud passes the hive's text as `error_detail`, with no retry flag: match on the code.
+SY.cloud passes the hive's text as `error_detail`, with no retry flag: match on the code.
 
 To cut a node's access without stopping it, take its credential away (`assign_token`) or delete
 the credential (`delete_token`); to cut a whole tenant, suspend it (`update_tenant`).
@@ -1000,7 +1001,7 @@ to, for example. No op of this list reads them or takes them down.
   the pages stay up until they expire, and no answer Cloud gets names them. Sooner, only the node
   that published a page, or the operator, can take it down.
 - **Cloud can neither list them nor take them down.** Listing and taking down your tenant's pages
-  through IO.cloud is planned with the Cloud track, not scheduled yet.
+  through SY.cloud is planned with the Cloud track, not scheduled yet.
 - **Each publisher takes down its own pages, and only its own** (0.1.137): an `IO.*` or `WF.*` node
   can take down a page it published, as an agent can, and is refused another's. Up to 0.1.136 only
   the agents could. Cloud gets no op for pages with it.
@@ -1012,8 +1013,8 @@ upstream. Cloud publishes it, opens it for a while, and lets a person in with a 
 person then browses that host with a session the hive keeps in a cookie on that host alone. Only
 Cloud publishes, opens, closes and removes exposures, and only Cloud asks for links.
 
-- **Reachable from 0.1.148.** Up to 0.1.146 IO.cloud answers these ops `INVALID_REQUEST` (an
-  unknown op); in 0.1.147 IO.cloud knows them, and the hive answers `UNAUTHORIZED`.
+- **Reachable from 0.1.148.** Up to 0.1.146 the door answers these ops `INVALID_REQUEST` (an
+  unknown op); in 0.1.147 it knows them, and the hive answers `UNAUTHORIZED`.
   `list_cloud_actions` lists them from 0.1.148.
 - **No tenant.** An exposure is the installation's, not a tenant's: any envelope `tenant_id` but
   `null` is refused with `INVALID_REQUEST`, not ignored (§3). Each op takes the params listed for
@@ -1037,7 +1038,7 @@ Cloud publishes, opens, closes and removes exposures, and only Cloud asks for li
 | `issue_exposure_link` | `exposure_id` | `{exposure_id, url, expires_at, link_id}` |
 | `list_exposures` | none | `{exposures, count, max: 16}` |
 
-`exposure_id` is `exp:<uuid>`, as `publish_exposure` answered it: IO.cloud refuses another spelling
+`exposure_id` is `exp:<uuid>`, as `publish_exposure` answered it: SY.cloud refuses another spelling
 (`INVALID_REQUEST`), which would name no exposure.
 
 #### The exposure's view
@@ -1060,7 +1061,7 @@ entry of `list_exposures`' `exposures`:
 | `state` | `closed`, or `enabled` until `enabled_until` (RFC 3339, UTC), when it closes by itself |
 | `certificate` | whether browsers accept the host: below |
 | `route.state` | `acknowledged`: the hive's door serves the host. `pending`: not confirmed yet, and the hive tells the door again every minute. `no_edge`: the hive has no door for it: the operator's |
-| `io_web.state` | io.web, the hive's web node, checks the links and sessions. `acknowledged`: it holds the hive's current set of exposures. `pending`: it has not acknowledged the current set (it is stopped, restarting or slow), and the hive tells it again every minute. `absent`: io.web was never launched in the hive, the same condition as `IO_WEB_ABSENT`: the operator's |
+| `io_web.state` | SY.web, the hive's web node, checks the links and sessions. `acknowledged`: it holds the hive's current set of exposures. `pending`: it has not acknowledged the current set (it is stopped, restarting or slow), and the hive tells it again every minute |
 
 | `certificate.state` | what it means |
 |---|---|
@@ -1118,8 +1119,8 @@ Fluxbee's own ports are refused for every kind: 22, 80, 443, 3000, 8080, 8384, 9
 - It opens the exposure until `enabled_until`; then the exposure closes by itself. Each enable
   makes a new enablement with a new secret, which never leaves the hive: Cloud holds nothing secret
   of an exposure.
-- The answer says whether io.web has taken it: `exposure.io_web.state` `acknowledged`, or
-  `pending`, and the hive tells it again every minute. Until io.web holds the new secret, a link
+- The answer says whether SY.web has taken it: `exposure.io_web.state` `acknowledged`, or
+  `pending`, and the hive tells it again every minute. Until SY.web holds the new secret, a link
   answers `IO_WEB_UNAVAILABLE`: ask again shortly.
 - **A renewal** is another `enable_exposure` before `enabled_until`: `renewed: true`, and the
   exposure stays open with no gap. From 0.1.151 a renewal interrupts nobody: a person's session
@@ -1165,7 +1166,7 @@ its newest enablement.
 | `disable_exposure` | closes it: every link and session of it stops working, and from 0.1.151 what is open is cut at once (a page's live stream, a request still waiting, a WebSocket). It stays published, and can be enabled again |
 | `unpublish_exposure` | removes it: closed, and its host answers 404. The label can be published again, as a new exposure with a new id |
 
-- Both take effect at io.web as soon as it answers: `io_web` `acknowledged` in the answer. With
+- Both take effect at SY.web as soon as it answers: `io_web` `acknowledged` in the answer. With
   `pending`, the hive tells it again every minute, and the enablement's own end closes it in any
   case.
 - `disable_exposure` of a closed exposure answers ok with `was_enabled: false`.
@@ -1213,13 +1214,12 @@ needs, and what Cloud must keep:
 | `NO_MAIN_HOST` | publish | the hive has no public host to put the label under | the operator |
 | `HIVE_ADDRESS_REFUSED` | publish | from 0.1.152: the upstream `hive` is a worker the hive records at an address it never leads an exposure to (public, loopback, link-local, the hive's own, none, or a name that does not resolve now); `error_detail` names the worker, the address and the rule. Before 0.1.152 such an exposure was published and answered 502 | the operator. When the worker is recorded by a name that did not resolve, or not in time (DNS, as `error_detail` says), sending it again later may pass; another send of a lasting refusal answers the same code, and changes nothing |
 | `EXPOSURE_CLOSED` | link | the exposure is not enabled | enable it first |
-| `IO_WEB_ABSENT` | enable | io.web, the hive's web node, was never launched in the hive (`io_web.state` `absent`) | the operator |
 | `BUSY` | publish, enable, disable, unpublish | another of these four is running. Only they answer it: `issue_exposure_link` and `list_exposures` never do | send it again |
 | `VAULT_UNAVAILABLE` | enable | the new secret could not be stored: nothing changed | send it again |
 | `RECORD_FAILED` | publish, enable, disable, unpublish | the hive could not record it: nothing was opened | send it again; if it stays, the operator's |
-| `IO_WEB_UNAVAILABLE` | link | io.web did not answer, or does not hold the secret yet | send it again |
+| `IO_WEB_UNAVAILABLE` | link | SY.web did not answer, or does not hold the secret yet | send it again |
 
-Match on the code: IO.cloud passes the hive's text as `error_detail`, with no retry flag (§5.4).
+Match on the code: SY.cloud passes the hive's text as `error_detail`, with no retry flag (§5.4).
 
 **Sending one again after `ADMIN_UNAVAILABLE`** (§6), when the first may have completed:
 
@@ -1259,7 +1259,7 @@ founds it, and one for each connection (and each capability) it has. Its `groupi
 own `ilk_id`.
 
 - **Reachable from 0.1.160**, the connections from 0.1.168, the birth with no connection from
-  0.1.180 (§9). Before 0.1.160 IO.cloud answers
+  0.1.180 (§9). Before 0.1.160 the door answers
   these ops `INVALID_REQUEST` (an unknown op).
 - **Your tenant, always.** Each op takes the envelope `tenant_id` (rule 3) and acts on that tenant
   alone: a deployment or an ED of another tenant answers `NOT_FOUND`, `cd_list` and `cd_tree` list
@@ -1778,8 +1778,8 @@ ED was made never shows there.
 | `DEPLOY_UNAVAILABLE` | any | SY.deploy did not answer the hive within 10 s: unknown, as `ADMIN_UNAVAILABLE` is | a `cd_deploy` again with the same `request_key`; read `cd_get` before a `cd_remove` again |
 | `REPLY_TOO_LARGE` | list, tree | the answer does not fit one frame (§4.4) | `cd_list` with a smaller `limit`, or with `grouping_id` |
 
-`TENANT_ROOT_PROTECTED`, `UNAUTHORIZED` and `ADMIN_UNAVAILABLE` are IO.cloud's (§4.3). Match on the
-code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest of the hive's answer.
+`TENANT_ROOT_PROTECTED`, `UNAUTHORIZED` and `ADMIN_UNAVAILABLE` are SY.cloud's (§4.3). Match on the
+code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest of the hive's answer.
 
 #### What is not there yet
 
@@ -1805,7 +1805,7 @@ code: IO.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
 
 ```text
 you / the edge wait   30 s
-IO.cloud waits        20 s for the hive (25 s for provision_node, stop_node, delete_node and get_usage)
+SY.cloud waits        20 s for the hive (25 s for provision_node, stop_node, delete_node and get_usage)
 register_human        10 s for the identity registry, then 20 s for the frontdesk (§5.2)
 ```
 
@@ -1833,121 +1833,112 @@ completing inside**. Treat it as **unknown**, not failed:
   `cd_tree`) are safe. Before a `cd_remove` again, read `cd_get`: a removal that went through reads
   `removing` or `removed`.
 
-**IO.cloud serves one request at a time.** Concurrent calls queue, and a queued one can spend the
+**SY.cloud serves one request at a time.** Concurrent calls queue, and a queued one can spend the
 edge's 30 s and get a 504. Serialize your calls.
 
 **A `SERVICE_FAILED` from a node op is not unknown** (0.1.133): on `provision_node`, `start_node`,
 `stop_node` or `delete_node` it says nothing was done (§5.4). Send it again.
 
 **From the edge, a 502 `HANDLER_UNREACHABLE` is not unknown either:** the request never reached
-IO.cloud (§7). Send it again after a pause, whatever the op. A 504 is unknown, as
+SY.cloud (§7). Send it again after a pause, whatever the op. A 504 is unknown, as
 `ADMIN_UNAVAILABLE` is.
 
 ---
 
 ## 7. Operator checklist
 
-IO.cloud runs on every hive's motherbee as a base node. Opening the door is one admin action, on the
-motherbee:
+SY.cloud runs on the motherbee, a service of the hive that the package installs and keeps
+running. Until its door is published it trusts no edge and drops every Cloud request (below).
+Opening the door is one admin action, on the motherbee:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8080/hives/motherbee/cloud/endpoint \
      -H 'Content-Type: application/json' -d '{"edge_node":"SY.edge@ingress1"}'
 ```
 
-It records the edge in IO.cloud's config, then publishes IO.cloud's channel on that edge, mints the
-token and stores it in the vault, and answers with `url` (`/e/<ich>`) and `token`. **The token is
-shown only here.** Give Cloud `https://<public host><url>` and the token. Since 0.1.139 the record
-comes first, so a publish that fails at it mints nothing (FINDINGS A-317); `edge_node` must be
-`SY.edge@<hive>`, and anything else is refused before anything is read or recorded. One publish
-runs at a time: one asked while another runs is refused at once, `409 BUSY` with
-`payload.retryable: true`, nothing read, recorded or minted, so the token Cloud holds works as
-before; ask again once the other has answered (since 0.1.139; before, it waited for it).
+It publishes SY.cloud's channel on that edge, mints the token, stores it in the vault, and answers
+with `url` (`/e/<ich>`) and `token`. **The token is shown only here.** Give Cloud
+`https://<public host><url>` and the token. A publish goes in this order:
 
-IO.cloud trusts that edge at once, the first time and whenever the door moves to another edge
-(0.1.133, FINDINGS A-255; in 0.1.132 only once IO.cloud restarts, or by the `CONFIG_SET` below):
-once the door is open, SY.admin applies the edge it recorded to the running IO.cloud, a
-`CONFIG_SET` of its live config with that edge at its `config_version` + 1. A `CONFIG_SET` refused
-as stale (another config reached IO.cloud between the read and the write) or not answered is tried
-once more on the config read again, within 30 s in all. The answer says so with
-`edge_applied: true`. With `edge_applied: false` it carries a `warning` that says why, and which
-case it is:
+1. **The checks,** before anything is read or recorded: `edge_node` must be `SY.edge@<hive>`,
+   `cloud_origins` as "Inside Cloud's iframe" says (§5.8), and SY.cloud's channel must be there
+   and enabled (SY.cloud registers it when it starts). Each answers `400 INVALID_REQUEST`.
+2. **One publish at a time:** one asked while another runs is refused at once, `409 BUSY` with
+   `payload.retryable: true`, nothing read, recorded or minted, so the token Cloud holds works as
+   before. Ask again once the other has answered.
+3. **The record, which is also the apply** (FINDINGS A-255, A-317): SY.admin reads SY.cloud's
+   config (`CONFIG_GET`) and, unless it names that edge already, sets the edge in it: a
+   `CONFIG_SET` of that config with `io.edge_node`, at its `config_version` + 1. SY.cloud keeps it
+   in its own config file and trusts the edge at once, with no restart. A read or a write that is
+   not answered or does not arrive, or a write refused as stale (another config reached SY.cloud
+   between the read and the write), is tried once more, within 30 s in all.
+4. **The door:** SY.admin publishes the channel on the edge, mints the token and stores it in the
+   vault for that edge.
+5. **Cloud's origins,** when the publish names them (§5.8): kept, then handed to the edge and
+   SY.web, once the door is open.
+6. **The old door,** when the door moved from another edge: closed (below).
 
-- the edge is recorded but not applied yet: IO.cloud refused the read or the `CONFIG_SET`, and it
-  reads the record when it starts;
-- SY.admin could not check whether IO.cloud trusts the edge: IO.cloud did not answer in time (it
-  serves one message at a time, §6) or does not run. A rotation that finds it busy says this, and
-  IO.cloud still trusts the edge it trusted;
-- another config reached IO.cloud meanwhile, neither try took the edge, and that config may have
-  replaced the record: publish again.
-
-Until IO.cloud takes the edge, it drops every Cloud request through it (a 504 for Cloud); a
-`CONFIG_SET` of `io.edge_node` applies it at once (`node_control_config_set`, its
-`node_control_config_get` config with the edge, `config_version` one above).
+The answer's `payload` holds `url`, `ich`, `owner_l2_name` (`SY.cloud@motherbee`), `edge_node` and
+`token`; on a move, `previous_edge_node` and `previous_edge_closed`; `cloud_origins`, the origins
+kept, and `cloud_origins_persisted` when the publish named them; and a `warning` when something is
+left for the operator.
 
 - **Rotate:** run it again on the same edge. A new token is minted; the previous one works 10 more
-  minutes, or until the edge restarts or another rotation comes within them (§2). IO.cloud already
+  minutes, or until the edge restarts or another rotation comes within them (§2). SY.cloud already
   trusts that edge: nothing in it changes.
-- **Move** (0.1.139, FINDINGS A-317): run it with another edge. The door opens there with a new
-  token, IO.cloud takes that edge, and then the door on the edge IO.cloud's config named before is
-  closed (`EDGE_CLOSE_URL`, asked once more at once if it does not close): the previous token stops
-  at once, with no 10 minutes, and the old URL answers 404. Give Cloud the new URL, on the new
-  edge's host, and the token at once. The answer names the old edge in `previous_edge_node`, and
-  `previous_edge_closed: true` says its door closed. With `previous_edge_closed: false` (that edge
-  refused or did not answer, twice) the `warning` says how to close it once that edge answers:
-  `unexternalize`, that is `POST /channels/unexternalize` with
+- **Move** (FINDINGS A-317): run it with another edge. The record comes first, so from that moment
+  SY.cloud drops what still comes through the old door, a few seconds before that door closes
+  (Cloud gets a 504 for such a request). The door then opens on the new edge with a new token, and
+  the door on the old edge is closed (`EDGE_CLOSE_URL`, asked once more at once if it does not
+  close): the previous token stops at once, with no 10 minutes, and the old URL answers 404. Give
+  Cloud the new URL, on the new edge's host, and the token at once. The answer names the old edge
+  in `previous_edge_node`, and `previous_edge_closed: true` says its door closed. With
+  `previous_edge_closed: false` (that edge refused or did not answer, twice) the `warning` says how
+  to close it once that edge answers: `unexternalize`, that is `POST /channels/unexternalize` with
   `{"ich": "<ich>", "edge_node": "<old edge>"}`; a hive removed has no door left to close.
-  Meanwhile the old door still takes the previous token and forwards to IO.cloud, which drops what
-  comes from an edge it does not trust; once that edge restarts, it refuses every token. Up to
-  0.1.138 nothing closed it.
-- **A move IO.cloud did not take** (`edge_applied: false`, the cases above) leaves the old door
-  open, not asked to close (0.1.139, A-317's review): IO.cloud may still trust the old edge, and
-  that door, with the previous token, is then Cloud's only way in, until the old edge restarts.
-  `previous_edge_closed: false`, and the `warning` says so: once IO.cloud trusts the new edge (its
-  `node_control_config_get` names it as `io.edge_node`) and Cloud has the new URL and token, close
-  the old door with the `unexternalize` above.
-- **A publish that answers `CONFIG_RECORD_FAILED`** (502) did nothing else (0.1.139, FINDINGS
-  A-317): the record comes first, IO.cloud's config read and the edge written in it, each tried
-  once more at once (0.1.137), so no token was minted and no door opened or closed: the token Cloud
-  holds works as before. Fix the cause the answer's detail names (the motherbee's orchestrator not
-  answering, say), then run the publish again, on the motherbee's HTTP API or through Archi, which
-  since 0.1.139 shows the token once and keeps it masked (FINDINGS A-124; before, never through
-  Archi).
-  When a try of the write got no answer, it may have been written all the same, and only then
-  does the detail say so (A-317's review): `GET /hives/motherbee/nodes/IO.cloud@motherbee/config`
-  shows the edge IO.cloud's config names, which IO.cloud reads only when it starts. On a move, a
-  config that names the new edge goes back to the old one first (`set_node_config` of
-  `io.edge_node`, as the detail says): from its next start IO.cloud would trust an edge with no
-  door, and a publish again would take that edge for the door's place and close no old door. Up to
-  0.1.138 the token was minted first, and this answer left the door open with a new token nobody
-  received.
+  Meanwhile the old door still takes the previous token and forwards to SY.cloud, which drops what
+  comes from an edge it does not trust; once that edge restarts, it refuses every token.
+- **A publish that answers `CONFIG_RECORD_FAILED`** (502) did nothing else (FINDINGS A-317): the
+  record comes first, so no token was minted and no door opened or closed: the token Cloud holds
+  works as before. Fix the cause the answer's detail names (SY.cloud not answering, say), then run
+  the publish again, on the motherbee's HTTP API or through Archi, which shows the token once and
+  keeps it masked (FINDINGS A-124). When a write got no answer, SY.cloud may have applied it all
+  the same, and only then does the detail say so: `node_control_config_get` of
+  `SY.cloud@motherbee` (`POST /hives/motherbee/nodes/SY.cloud@motherbee/control/config-get`) names
+  the edge it trusts, `io.edge_node`. On a move, put it back to the old edge first
+  (`node_control_config_set`, as the detail says): while SY.cloud trusts the new edge, where no
+  door is open, it drops every Cloud request through the old door, and a publish again would take
+  the new edge for the door's place and close no old door.
 - **A publish whose door does not open** (the externalize's error: the vault or the edge refused,
-  or the edge did not answer) puts IO.cloud's config back as it was before the publish, tried once
-  more at once, and the error's detail says so (0.1.139). One it cannot put back is named there:
-  IO.cloud's config then still names the edge whose door did not open, which IO.cloud reads when it
-  starts. When the edge refused the open or did not answer it, the vault had already taken the
-  token the publish minted, for that edge, and nobody received it: the hive rolls the vault back to
-  the token before it, the one Cloud holds, and the detail says so (0.1.139, the operator's call of
-  2026-11-12, FINDINGS A-317). On a rotation on the same edge, when the edge refused the open (or
-  was not reached), Cloud's token goes on working, the edge reading it again when it restarts. An
-  edge that did not answer the open may have taken it all the same: it answers an open and then
-  reads its token from the vault, and the rollback does not reach its memory. It then serves the
-  new token, which nobody received, until it restarts; on a rotation Cloud's goes on working beside
-  it only for up to 10 minutes after the open (its grace), and again once the edge restarts and
-  reads it from the vault. The detail says so (0.1.139's integration review): publish again, on an
-  edge that answers, and give Cloud the new token at once. On a move the old edge, whose door
-  Cloud uses, reads none once it restarts, as a deploy does, since the vault's key stays the new
-  edge's: publish again, on an edge that answers, and give Cloud the new token at once. A rollback
-  that fails is said in the detail too, and nothing asks again: the token Cloud holds then works at
-  most until the edge the door was on restarts, so publish again the same way.
+  or the edge did not answer) puts the record back as it was before the publish: SY.cloud trusts
+  the edge it trusted before, or none (on a rotation nothing changed). The error's detail says so.
+  One it cannot put back is named there: SY.cloud may then still trust the edge whose door did not
+  open, and drop every Cloud request through the door that is open; put `io.edge_node` back with
+  `node_control_config_set`, or publish again on an edge that answers. When the edge refused the
+  open or did not answer it, the vault had already taken the token the publish minted, for that
+  edge, and nobody received it: the hive rolls the vault back to the token before it, the one Cloud
+  holds, and the detail says so (the operator's call of 2026-11-12, FINDINGS A-317). On a rotation
+  on the same edge, when the edge refused the open (or was not reached), Cloud's token goes on
+  working, the edge reading it again when it restarts. An edge that did not answer the open may
+  have taken it all the same: it answers an open and then reads its token from the vault, and the
+  rollback does not reach its memory. It then serves the new token, which nobody received, until
+  it restarts; on a rotation Cloud's goes on working beside it only for up to 10 minutes after the
+  open (its grace), and again once the edge restarts and reads it from the vault. The detail says
+  so: publish again, on an edge that answers, and give Cloud the new token at once. On a move the
+  old edge, whose door Cloud uses, reads none once it restarts, as a deploy does, since the vault's
+  key stays the new edge's: publish again, on an edge that answers, and give Cloud the new token at
+  once. A rollback that fails is said in the detail too, and nothing asks again: the token Cloud
+  holds then works at most until the edge the door was on restarts, so publish again the same way.
 - **Check:** `curl 'http://127.0.0.1:8080/channels/externalized?edge_node=SY.edge@ingress1'` lists a
-  row owned by `IO.cloud@motherbee`.
-- **IO.cloud's own state** (FINDINGS A-91): while it trusts no edge, it drops every Cloud request,
-  so `GET /hives/motherbee/nodes/IO.cloud@motherbee/status` says `health_state: DEGRADED` with
+  row owned by `SY.cloud@motherbee`.
+- **SY.cloud's own state** (FINDINGS A-91): while it trusts no edge, it drops every Cloud request,
+  so `GET /hives/motherbee/nodes/SY.cloud@motherbee/status` says `health_state: DEGRADED` with
   `last_error.code: missing_edge_node`, and its `CONFIG_GET` (`node_control_config_get`) is not
-  `ok`, with the same reason, `state: UNCONFIGURED`. A `CONFIG_SET` that names no edge is applied,
-  and its answer gives the same reason (`node_error` in SY.admin's 200). A publish that answers
-  `edge_applied: true` changes that at once. Trusting the edge, it is `HEALTHY` and `CONFIGURED`.
+  `ok`, with the same reason, `state: UNCONFIGURED`. Its config has one field, `io.edge_node`,
+  kept in SY.cloud's own directory on the motherbee; any other field is dropped,
+  `io.inbound_family` among them. A `CONFIG_SET` that names no edge is applied,
+  and its answer gives the same reason (`node_error` in SY.admin's 200). A publish that answers ok
+  changes that at once: trusting the edge, it is `HEALTHY` and `CONFIGURED`.
 - **Smoke test** (no token needed for the first three):
 
 ```bash
@@ -1960,11 +1951,11 @@ post '{"op":"list_cloud_actions"}'
 
 | Cloud sees | likely cause on the hive |
 |---|---|
-| **404** | the endpoint was never published, or the hive was reinstalled: publish again. Or the request named a host other than the hive's (§2), or the door moved to another edge, which closed the old one (0.1.139): the operator gives you the new URL |
+| **404** | the endpoint was never published, or the hive was reinstalled: publish again. Or the request named a host other than the hive's (§2), or the door moved to another edge, which closed the old one: the operator gives you the new URL |
 | **401** with the right token | the door was published again (new token), or the edge could not read the token from the vault (`could not fetch channel secret from vault` in its log), or a publish whose door did not open (§7): the edge did not answer it, and from 10 minutes after it may serve only the new token; or the hive could not roll the vault back, or it was a move, and the edge restarted since. The operator publishes again |
-| **502** `HANDLER_UNREACHABLE` | IO.cloud is not running (restarting, for example), or the edge's hive cannot reach the motherbee: the request never reached IO.cloud |
-| **502** `HANDLER_ERROR` | among other causes, since 0.1.143: IO.cloud had 1,024 requests (or 8 MiB of them) waiting already and took this one nowhere. Nothing of it ran (IO.cloud's journal warns `rpc command channel full`): send it again after a pause |
-| **504** | IO.cloud is busy (§6) or does not answer, or it does not trust this edge: a publish that answered `edge_applied: false` (its `warning` says why). IO.cloud's journal says `IO.cloud dropped a request for its channel` for a request from an edge it does not trust |
+| **502** `HANDLER_UNREACHABLE` | SY.cloud is not running (restarting, for example), or the edge's hive cannot reach the motherbee: the request never reached SY.cloud |
+| **502** `HANDLER_ERROR` | among other causes, since 0.1.143: SY.cloud had 1,024 requests (or 8 MiB of them) waiting already and took this one nowhere. Nothing of it ran (SY.cloud's journal warns `rpc command channel full`): send it again after a pause |
+| **504** | SY.cloud is busy (§6) or does not answer, or it does not trust this edge: the door was never published on it, or it moved to another edge and the old door had not closed yet. SY.cloud's journal says `SY.cloud dropped a request for its channel` for a request from an edge it does not trust |
 
 ---
 
@@ -1996,6 +1987,33 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.182
+
+- **IO.cloud is SY.cloud** (docs/io-to-sy-v1.md): the door is a service of the hive itself, on its
+  motherbee, which the package installs and keeps running. The ops, their params, their answers
+  and the door's rules stay the same; `handled_by` names `SY.cloud@motherbee` (§4.2).
+- **The door's URL and token change.** The door's channel is SY.cloud's own, so its ICH is now
+  `ich:c0036cdf-e50d-5003-98e5-6f8058090a92` (§2), and the operator publishes it again with a new
+  token. Take the new URL and the new token together, as the operator hands them over: the old URL
+  no longer leads to the hive's door.
+- **`get_ilk` by email answers one identity at most** (FINDINGS A-399): the ED, else the account,
+  else nothing, as `{exists, ilk}`. `matches` is gone, with or without a tenant; an envelope
+  `tenant_id` is checked and changes nothing (§5.2). An email held only inside one tenant, from
+  before 0.1.65, is no longer found.
+- **SY.cloud's config has `io.edge_node` alone:** `io.inbound_family` is gone.
+- **The exposures' web node is SY.web,** a service of the hive that always runs: `IO_WEB_ABSENT`
+  is gone, and `io_web.state` is `acknowledged` or `pending`, never `absent` (§5.8).
+- **An exposure enabled before 0.1.182 needs a new enable.** Its key belongs to IO.web, and SY.web
+  takes only keys of its own, so its links and sessions fail closed, while `list_exposures` still
+  says `enabled`. An `enable_exposure` (a renewal) gives it a key SY.web takes. The exposures, their
+  hosts and Cloud's origins stay as they were.
+- **`publish_cloud_endpoint`** (the operator's, §7): `cloud_node` and `edge_applied` are gone. The
+  record is SY.cloud's own config, set before the door, so an ok answer means SY.cloud trusts the
+  edge. On a move SY.cloud drops what comes through the old door from the record on, a few seconds
+  before that door closes, and the old door is always asked to close.
+- **`provision_node`** no longer answers `CORE_IO_NAME_MISMATCH` or `TENANT_ROOT_REQUIRED`: no IO
+  runtime belongs to the hive itself any more (§5.4).
 
 ### 0.1.181
 
