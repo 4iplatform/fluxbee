@@ -99,13 +99,11 @@ const USER_KIND: &str = "user";
 
 /// The channel type of SY.cloud's door and of a Fluxbee Cloud account's email (`register_human`
 /// provisions it so, installation-wide).
-const CLOUD_CHANNEL_TYPE: &str = "cloud";
+const CLOUD_CHANNEL_TYPE: &str = fluxbee_sdk::cloud::CLOUD_DOOR_CHANNEL_TYPE;
 
-/// FROZEN channel identity: the address of SY.cloud's door, `(cloud, door)` in the root tenant's
-/// scope, the identity of the public URL. Not the `cloud`/`demo` key IO.cloud registered: that one
-/// stays reserved by IO.cloud's retired identity (docs/io-to-sy-v1.md §2, decision 8). Never an
-/// email, so no account's key can take it (`register_human` requires an address with `@`).
-const DOOR_ADDRESS: &str = "door";
+/// FROZEN channel identity: the address of SY.cloud's door (`fluxbee_sdk::cloud::CLOUD_DOOR_ADDRESS`),
+/// `(cloud, door)` in the root tenant's scope, the identity of the public URL.
+const DOOR_ADDRESS: &str = fluxbee_sdk::cloud::CLOUD_DOOR_ADDRESS;
 
 /// How many times SY.cloud tries to register its door channel at start, 2 s apart, before it exits
 /// for systemd to start it again.

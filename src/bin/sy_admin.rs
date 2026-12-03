@@ -176,7 +176,10 @@ const ADMIN_EXECUTOR_PILOT_ACTIONS: &[&str] = &[
 // Single source of truth in fluxbee_sdk::cloud (shared with SY.cloud, a crate of its own in
 // nodes/sy/cloud); a test there pins it to the CLOUD_OP_ACTIONS map so the relay gate and Cloud's
 // op translation can never drift (FIX-12).
-use fluxbee_sdk::cloud::{is_cloud_door_node, CLOUD_DOOR_NODE, CLOUD_EXPOSED_ACTIONS};
+use fluxbee_sdk::cloud::{
+    is_cloud_door_node, CLOUD_DOOR_ADDRESS, CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NODE,
+    CLOUD_EXPOSED_ACTIONS,
+};
 use fluxbee_sdk::stream::{is_stream_node_name, MSG_STREAM_STATUS, MSG_STREAM_STATUS_RESPONSE};
 
 #[derive(Debug, Deserialize)]
@@ -9309,14 +9312,6 @@ fn is_cloud_door_edge(edge: &str) -> bool {
     edge.split_once('@')
         .is_some_and(|(name, hive)| name == "SY.edge" && is_valid_hive_id(hive))
 }
-
-/// The type of SY.cloud's door channel (nodes/sy/cloud, `CLOUD_CHANNEL_TYPE`), which a Fluxbee
-/// Cloud account's email channel shares.
-const CLOUD_DOOR_CHANNEL_TYPE: &str = "cloud";
-
-/// The address of SY.cloud's door channel (nodes/sy/cloud, `DOOR_ADDRESS`): never an email, so no
-/// account's channel holds it (docs/io-to-sy-v1.md §2, decision 8).
-const CLOUD_DOOR_ADDRESS: &str = "door";
 
 /// SY.cloud's door channel, the ICH `publish_cloud_endpoint` opens on an edge: the channel of type
 /// `cloud` and address `door` that `CLOUD_DOOR_NODE` owns, which SY.cloud registers on its own

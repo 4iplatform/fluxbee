@@ -22,6 +22,16 @@ pub fn is_cloud_door_node(sender: &str) -> bool {
     sender.trim() == CLOUD_DOOR_NODE
 }
 
+/// The type of the door's channel, the ICH `publish_cloud_endpoint` opens on an edge, which
+/// [`CLOUD_DOOR_NODE`] registers on its own system ILK; a Fluxbee Cloud account's email channel
+/// shares the type (`register_human` provisions it so, installation-wide).
+pub const CLOUD_DOOR_CHANNEL_TYPE: &str = "cloud";
+
+/// The address of the door's channel, in the root tenant's scope: never an email, so no account's
+/// channel holds it. Not the `cloud`/`demo` key IO.cloud registered, which stays reserved by
+/// IO.cloud's retired identity (docs/io-to-sy-v1.md §2, decision 8).
+pub const CLOUD_DOOR_ADDRESS: &str = "door";
+
 /// Cloud op → admin action mapping. SY.cloud accepts these ops and relays each as the mapped admin
 /// action; SY.admin authorizes ONLY the mapped actions over the SY.cloud relay. Adding a Cloud
 /// capability = add one row here (plus the op's param-translation in SY.cloud and, if the action is
@@ -258,7 +268,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "publish_exposure", "category": "relay",
           "summary": "Publish a web host of the hive, <label>.<hive public host>, that leads to one fixed upstream. No envelope tenant_id: an exposure is the installation's (one is refused). params.label (lowercase ASCII letters, digits and hyphens, 1 to 63, starting and ending with a letter or a digit, never '--' as its 3rd and 4th characters; taken as given, never lowered) + params.upstream: {kind: archi}, {kind: hive, hive, port} (a worker, by its hive id) or {kind: address, address, port} (a private IP literal); Fluxbee's own ports are refused. Returns {exposure: the view, created}: the same label and upstream again answers created false; another upstream EXPOSURE_EXISTS; EXPOSURE_LIMIT at 16; NO_MAIN_HOST is the operator's; BUSY and RECORD_FAILED: send it again. A new exposure is closed: read list_exposures until its certificate.state is covered before you let anyone in." },
         { "op": "enable_exposure", "category": "relay",
-          "summary": "Open an exposure until enabled_until. No envelope tenant_id. params.exposure_id (exp:<uuid>) + params.duration_s (60 to 28800). Each enable is a new enablement with a new secret that never leaves the hive; one before enabled_until renews it (renewed true), with no gap. At most two stay live: renew once, well before the end, and send it again only after ADMIN_UNAVAILABLE. Returns {exposure: the view (state enabled, enabled_until, io_web.state acknowledged or pending), renewed}. IO_WEB_ABSENT is the operator's; VAULT_UNAVAILABLE, RECORD_FAILED and BUSY: nothing changed, send it again; EXPOSURE_NOT_FOUND." },
+          "summary": "Open an exposure until enabled_until. No envelope tenant_id. params.exposure_id (exp:<uuid>) + params.duration_s (60 to 28800). Each enable is a new enablement with a new secret that never leaves the hive; one before enabled_until renews it (renewed true), with no gap. At most two stay live: renew once, well before the end, and send it again only after ADMIN_UNAVAILABLE. Returns {exposure: the view (state enabled, enabled_until, io_web.state acknowledged or pending), renewed}. VAULT_UNAVAILABLE, RECORD_FAILED and BUSY: nothing changed, send it again; EXPOSURE_NOT_FOUND." },
         { "op": "issue_exposure_link", "category": "relay",
           "summary": "A one-time link into an enabled exposure, from its newest enablement. No envelope tenant_id. params.exposure_id. Returns {exposure_id, url, expires_at (RFC 3339), link_id}: open url once, top-level, in Cloud's own tab, within about 120 s; never fetch, log or store it (log link_id). EXPOSURE_CLOSED: enable it first; IO_WEB_UNAVAILABLE: send it again shortly; EXPOSURE_NOT_FOUND. Never BUSY." },
         { "op": "disable_exposure", "category": "relay",
@@ -266,7 +276,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "unpublish_exposure", "category": "relay",
           "summary": "Remove an exposure: it closes and its host answers 404; its label can be published again, as a new exposure. No envelope tenant_id. params.exposure_id. Returns {exposure_id, host, removed, route, io_web, persisted}. EXPOSURE_NOT_FOUND: no such exposure (after an unpublish sent again, done). BUSY and RECORD_FAILED: send it again." },
         { "op": "list_exposures", "category": "relay",
-          "summary": "Every published exposure, the closed ones included: {exposures: [view], count, max: 16}. Each view: exposure_id, label, host, url, upstream, state (closed, or enabled with enabled_until), published_at, certificate.state (covered, pending, waiting_dns, failed, held, off), route.state (acknowledged, pending, no_edge) and io_web.state (acknowledged, pending, absent). No envelope tenant_id, no params. Never BUSY." },
+          "summary": "Every published exposure, the closed ones included: {exposures: [view], count, max: 16}. Each view: exposure_id, label, host, url, upstream, state (closed, or enabled with enabled_until), published_at, certificate.state (covered, pending, waiting_dns, failed, held, off), route.state (acknowledged, pending, no_edge) and io_web.state (acknowledged, pending: SY.web's). No envelope tenant_id, no params. Never BUSY." },
         { "op": "cd_deploy", "category": "relay",
           "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package (plain-ed) into params.grouping {kind: ed}, born with its email (its blank email: unique in the installation, ADDRESS_TAKEN otherwise; prove the user holds it before you order) and no connection. Each connection (an email connection carries the ED's email, ADDRESS_NOT_THE_EDS otherwise; one email connection per ED, ONE_EMAIL_PER_ED), and each capability, is an order of its own into the ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; a connection that did not connect (CONNECTION_FAILED: its IO was retired; the ED stays as it is) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS, ONE_EMAIL_PER_ED, NUMBER_TAKEN, REQUEST_KEY_REUSED: change the request. RUNTIME_NOT_AVAILABLE (a package's runtime this installation does not hold): not retryable. HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a new installation whose hive holds no package yet) and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
         { "op": "cd_get", "category": "relay",
@@ -488,10 +498,7 @@ mod tests {
                 "publish_exposure",
                 &["EXPOSURE_EXISTS", "EXPOSURE_LIMIT", "NO_MAIN_HOST", "BUSY"],
             ),
-            (
-                "enable_exposure",
-                &["IO_WEB_ABSENT", "VAULT_UNAVAILABLE", "RECORD_FAILED"],
-            ),
+            ("enable_exposure", &["VAULT_UNAVAILABLE", "RECORD_FAILED"]),
             (
                 "issue_exposure_link",
                 &["EXPOSURE_CLOSED", "IO_WEB_UNAVAILABLE", "Never BUSY"],
@@ -501,7 +508,10 @@ mod tests {
                 "unpublish_exposure",
                 &["EXPOSURE_NOT_FOUND", "RECORD_FAILED"],
             ),
-            ("list_exposures", &["waiting_dns", "absent", "Never BUSY"]),
+            (
+                "list_exposures",
+                &["waiting_dns", "pending: SY.web's", "Never BUSY"],
+            ),
         ];
         for (op, names) in codes {
             assert_eq!(
