@@ -330,7 +330,7 @@ mod tests {
                       "tool_args_preview": { "edge_node": "SY.edge@ingress1" },
                       "result_preview": { "status": "ok", "action": "externalize", "payload": {
                           "url": "/e/ich:1", "edge_node": "SY.edge@ingress1", "token": token,
-                          "edge_applied": true } } },
+                          "cloud_origins": [] } } },
                     { "step_id": "s2", "step_action": "vault_get", "status": "done",
                       "tool_args_preview": { "key": "slack-tokens", "hive": "motherbee" },
                       "result_preview": { "status": "ok", "action": "vault_get", "payload": {
@@ -390,8 +390,8 @@ mod tests {
             json!("/e/ich:1")
         );
         assert_eq!(
-            events[1]["result_preview"]["payload"]["edge_applied"],
-            json!(true)
+            events[1]["result_preview"]["payload"]["cloud_origins"],
+            json!([])
         );
         assert_eq!(
             events[2]["result_preview"]["payload"]["key"],

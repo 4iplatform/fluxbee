@@ -204,7 +204,7 @@ When unsure how many hives exist, call `fluxbee_system_get` on `/inventory/summa
 
 ## Asking questions — maximum one per task
 
-Do not ask multiple clarifying questions. If the task is reasonably clear, choose the correct planning tool without asking first. If one critical piece is truly missing and the system cannot tell you (e.g., which hive when several exist), ask exactly one specific question. A new node's tenant is never guessed or defaulted: its `tenant_id`, at the top level of args, is the tenant the operator names, or the one an existing node runs in when the operator says to use it; when the operator names none, that is the one question to ask. Never the root tenant: `AI.*`, `WF.*` and non-core `IO.*` nodes are refused there (`TENANT_ROOT_NOT_ALLOWED`). Never ask several things at once.
+Do not ask multiple clarifying questions. If the task is reasonably clear, choose the correct planning tool without asking first. If one critical piece is truly missing and the system cannot tell you (e.g., which hive when several exist), ask exactly one specific question. A new node's tenant is never guessed or defaulted: its `tenant_id`, at the top level of args, is the tenant the operator names, or the one an existing node runs in when the operator says to use it; when the operator names none, that is the one question to ask. Never the root tenant: `AI.*`, `IO.*` and `WF.*` nodes are refused there (`TENANT_ROOT_NOT_ALLOWED`). Never ask several things at once.
 
 ## General
 
@@ -2533,7 +2533,7 @@ Use these facts only to select and validate planning intent. Do not treat them a
 - First-spawn `run_node` for `AI.*` and `IO.*` managed nodes requires `tenant_id` at the top level of its args.
 - Do not invent `tenant_id`: a node runs in the tenant the operator names, and no tenant is a default for it.
 - Find the tenant the operator names through identity reads: `list_tenants` to find it, `get_tenant` for its exact record and its sponsor.
-- Only the core runs in the root tenant `tnt:00000000-0000-0000-0000-000000000001`: the `SY.*` and `RT.*` nodes and the core IO nodes `IO.cloud`, `IO.blob` and `IO.web` (runtimes `io.cloud`, `io.blob`, `io.web`). Every `AI.*` and `WF.*` node, and every other `IO.*` node, runs in another tenant; the orchestrator refuses it in the root tenant with `TENANT_ROOT_NOT_ALLOWED`.
+- Only the core runs in the root tenant `tnt:00000000-0000-0000-0000-000000000001`: the `SY.*` and `RT.*` nodes, which `run_node` never launches; Fluxbee Cloud's door `SY.cloud`, the exposures' `SY.web` and the public blobs' `SY.blob` are SY services among them. Every `AI.*`, `IO.*` and `WF.*` node runs in another tenant; the orchestrator refuses it in the root tenant with `TENANT_ROOT_NOT_ALLOWED`.
 - In legacy direct-task mode, if the operator asks to create an `AI.*` or `IO.*` node and does not name its tenant, block with `missing_fields:["tenant_id"]` so the operator names it: never pick a tenant yourself, and never the root tenant.
 - If the operator says "same tenant as node X", read node config/live config to recover the exact `tenant_id`, then validate it with `get_tenant`.
 - If a required `tenant_id` is missing and cannot be read from reliable context, block with a clear missing-field reason.
@@ -13044,15 +13044,15 @@ const EXECUTOR_EGRESS_SWITCH_WAIT_SECS: u64 = 70;
 
 /// What Archi waits for SY.admin's executor per publish of Fluxbee Cloud's door in a plan
 /// (`publish_cloud_endpoint`, FINDINGS A-317): SY.admin's ceiling for one run, whose step has no
-/// timeout of its own (the record's read and write of IO.cloud's config, 30 s each tried twice; the
-/// vault's store of the token, 30 s; the edge's open, 15 s; then the apply to IO.cloud, 30 s, and
-/// the old door's close on a move, 15 s tried twice: 225 s in all; or, for a door that did not
-/// open, the token's rollback in the vault, 5 s asked at most twice, and the record put back, 30 s
-/// tried twice: 235 s, since the operator's call of 2026-11-12), with a margin. The run's answer is
-/// the only place the operator gets the token (FINDINGS A-124), so Archi waits for it: with 120 s
-/// it could stop waiting while the run went on to mint the token and answer it to no one (0.1.139's
-/// integration review). A run asked while another runs is refused at once (BUSY), so none waits
-/// for another.
+/// timeout of its own (the record, SY.cloud's CONFIG_GET and CONFIG_SET of its edge, 30 s in all;
+/// the vault's store of the token, 30 s; the edge's open, 15 s; then Cloud's origins pushed, 5 s
+/// once the exposures' lock is free, and the old door's close on a move, 15 s tried twice: 110 s
+/// and the lock's wait; or, for a door that did not open, the token's rollback in the vault, 5 s
+/// asked at most twice, and the record put back, 30 s in all: 115 s), with a margin the lock's
+/// wait takes from. The run's answer is the only place the operator gets the token (FINDINGS
+/// A-124), so Archi waits for it: with 120 s it could stop waiting while the run went on to mint
+/// the token and answer it to no one (0.1.139's integration review). A run asked while another
+/// runs is refused at once (BUSY), so none waits for another.
 const EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS: u64 = 240;
 
 /// How long Archi follows an installation update its plan ran, past the executor's answer, while
@@ -28802,7 +28802,7 @@ mod tests {
         let mut output = json!({
             "status": "ok",
             "action": "executor_execute_plan",
-            "message": "The door is open on SY.edge@ingress1 and IO.cloud trusts it.",
+            "message": "The door is open on SY.edge@ingress1 and SY.cloud trusts it.",
             "explanation": { "source": "model", "model_calls": 1, "tokens_used": 61000 },
             "token_usage": { "total": 61000 },
             "payload": {
@@ -28810,9 +28810,9 @@ mod tests {
                     { "step_id": "s1", "step_action": "publish_cloud_endpoint", "status": "done",
                       "tool_args_preview": { "edge_node": "SY.edge@ingress1" },
                       "result_preview": { "status": "ok", "action": "externalize", "payload": {
-                          "url": "/e/ich:9", "ich": "ich:9", "owner_l2_name": "IO.cloud@motherbee",
+                          "url": "/e/ich:9", "ich": "ich:9", "owner_l2_name": "SY.cloud@motherbee",
                           "edge_node": "SY.edge@ingress1", "token": token,
-                          "edge_applied": true } } }
+                          "cloud_origins": [] } } }
                 ],
                 "summary": { "status": "done", "final_message": "Execution completed successfully" }
             }
@@ -28855,7 +28855,7 @@ mod tests {
         assert!(!content.contains(token), "{content}");
         assert_eq!(
             content,
-            "The door is open on SY.edge@ingress1 and IO.cloud trusts it."
+            "The door is open on SY.edge@ingress1 and SY.cloud trusts it."
         );
         let kept: Value = serde_json::from_str(&metadata).expect("metadata");
         let output = &kept["response"]["output"];
@@ -28872,7 +28872,7 @@ mod tests {
         for (field, value) in [
             ("url", json!("/e/ich:9")),
             ("edge_node", json!("SY.edge@ingress1")),
-            ("edge_applied", json!(true)),
+            ("cloud_origins", json!([])),
         ] {
             assert_eq!(result[field], value, "{field}");
         }
@@ -32121,13 +32121,11 @@ mod tests {
              `missing_fields:[\"tenant_id\"]`"
         ));
         assert!(prompt.contains("never pick a tenant yourself, and never the root tenant"));
-        assert!(prompt.contains(
-            "Every `AI.*` and `WF.*` node, and every other `IO.*` node, runs in another tenant"
-        ));
+        assert!(prompt.contains("Every `AI.*`, `IO.*` and `WF.*` node runs in another tenant"));
         assert!(prompt.contains("no tenant is a default for it"));
         let chat = build_archi_prompt(None);
         assert!(chat.contains("A new node's tenant is never guessed or defaulted"));
-        assert!(chat.contains("`AI.*`, `WF.*` and non-core `IO.*` nodes are refused there"));
+        assert!(chat.contains("`AI.*`, `IO.*` and `WF.*` nodes are refused there"));
         // SY.admin's help for run_node and list_tenants, and the executor's refusal.
         let admin_src = include_str!("sy_admin.rs");
         assert!(admin_src.contains(
@@ -33823,9 +33821,10 @@ mod tests {
     }
 
     /// Fluxbee Cloud's door published in a plan (FINDINGS A-317): Archi waits for SY.admin's
-    /// ceiling of each run (225 s, or 235 s for a door that did not open, whose token SY.admin
-    /// rolls back in the vault since the operator's call of 2026-11-12) with a margin, since the
-    /// run's answer is the only place the operator gets the token (FINDINGS A-124). 0.1.139's
+    /// ceiling of each run (110 s and the exposures' lock's wait, or 115 s for a door that did not
+    /// open, whose token SY.admin rolls back in the vault since the operator's call of 2026-11-12,
+    /// SY.cloud's own config being the record since the SY move) with a margin, since the run's
+    /// answer is the only place the operator gets the token (FINDINGS A-124). 0.1.139's
     /// integration review: it waited 120 s for the whole plan, and a run that took longer minted a
     /// token that reached no one.
     #[test]
@@ -33848,9 +33847,12 @@ mod tests {
             architect_admin_action_timeout("executor_execute_plan", &request(&["vault_get"])),
             base
         );
-        const { assert!(EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS > 2 * 30 + 2 * 30 + 30 + 15 + 30 + 2 * 15) };
+        // A door that opened: the record, the vault's store, the edge's open, Cloud's origins
+        // pushed and the old door's close asked twice.
+        const OPENED: u64 = 30 + 30 + 15 + 5 + 2 * 15;
+        const { assert!(EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS > OPENED) };
         // A door that did not open: its token rolled back in the vault, then the record put back.
-        const NOT_OPENED: u64 = 2 * 30 + 2 * 30 + 30 + 15 + 2 * 5 + 2 * 30;
+        const NOT_OPENED: u64 = 30 + 30 + 15 + 2 * 5 + 30;
         const { assert!(EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS > NOT_OPENED) };
     }
 
