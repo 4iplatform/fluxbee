@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; points 1 to 3 decided. Nothing is built before the
+**Status:** the operator's talk, opened 2026-12-02; points 1 to 4 decided. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -66,10 +66,22 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      The old managed nodes on an installation are the move's (point 7).
    - **`nodes/io` keeps the IO skeleton and the channel IOs alone:** `io-common` goes, and the
      skeleton's guard (`scripts/check_io_skeleton.py`) loses its one exception, these three.
+4. **Their configuration** (the operator, 2026-12-02: *"sí, me cierra"*): as the SY nodes that have
+   one (SY.architect, SY.cognition, SY.storage, SY.identity):
+   - only through `CONFIG_GET` and `CONFIG_SET` from SY.admin (nothing without the admin, and
+     Archi reaches it);
+   - kept in the node's own directory, `/var/lib/fluxbee/nodes/SY/<node>/config.json`
+     (`architect_node_dir`, `src/bin/sy_architect.rs`); without one, its defaults;
+   - the same contracts as today: SY.cloud's `edge_node` (written by SY.admin's door publish,
+     never a secret), SY.blob's optional `max_bytes` and `admin_hive`, SY.web's none;
+   - what goes: the orchestrator's seed and the managed node's keys (`tenant_id`); the shared code,
+     a store and the two answers sized for these three contracts, lives in `sy-common`, not the
+     IO control plane carried over whole;
+   - the health of decision 2 stays: SY.cloud DEGRADED with `missing_edge_node` until the door is
+     published. IO.cloud's `edge_node` on an installation is the move's (point 7).
 
 ## 3. To talk, one at a time (outside in)
 
-4. **Their configuration:** today the common IO control plane; how an SY node gets its own.
 5. **Identity and authority:** their identities (an SY node computes its ILK from its name,
    `deterministic_system_ilk_id`; IO.cloud's sits in the root tenant today); what each may do, so
    that being SY gives none of them more than it does today (SY.cloud's bounded relay above all);
