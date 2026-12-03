@@ -1302,6 +1302,18 @@ fn authorize_edge_service_command(msg: &Message, action: &str) -> Result<(), Str
     }
 }
 
+/// Whom an externalized row may forward to: a fully-qualified `IO.*` node, or exactly SY.cloud
+/// (`SY.cloud@<hive>`), the one SY node the router admits on the edge's data path
+/// (`edge_data_path_allowed`, `src/router/mod.rs`).
+fn is_row_owner(owner: &str) -> bool {
+    match owner.split_once('@') {
+        Some((role, hive)) if !hive.is_empty() => {
+            (role.starts_with("IO.") && role.len() > "IO.".len()) || role == "SY.cloud"
+        }
+        _ => false,
+    }
+}
+
 fn validate_endpoint_row_for_open(row: &EndpointRow) -> Result<(), String> {
     if row.ich.trim().is_empty() {
         return Err("ich must not be empty".to_string());
@@ -1334,11 +1346,12 @@ fn validate_endpoint_row_for_open(row: &EndpointRow) -> Result<(), String> {
         }
         return Ok(());
     }
-    // Ordinary unicast row: a single fully-qualified IO.* owner.
+    // Ordinary unicast row: a single fully-qualified IO.* owner, or exactly SY.cloud, Fluxbee
+    // Cloud's door since the SY move (docs/io-to-sy-v1.md §2, decision 6); no other SY node.
     let owner = row.owner_l2_name.trim();
-    if owner.is_empty() || !owner.starts_with("IO.") || !owner.contains('@') {
+    if !is_row_owner(owner) {
         return Err(format!(
-            "owner_l2_name must be a fully-qualified IO.* node, got '{owner}'"
+            "owner_l2_name must be a fully-qualified IO.* node or SY.cloud, got '{owner}'"
         ));
     }
     if row.auth_mode == AuthMode::SharedSecret
@@ -6382,6 +6395,31 @@ mod tests {
     use fluxbee_sdk::mesh::{HiveRegistry, HiveRole, MeshCa};
     use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
+    /// An externalized row forwards to a fully-qualified `IO.*` node or exactly SY.cloud, the door
+    /// of Fluxbee Cloud since the SY move (docs/io-to-sy-v1.md §2, decision 6); no other SY node.
+    #[test]
+    fn a_row_owner_is_an_io_node_or_sy_cloud_alone() {
+        for owner in [
+            "IO.api@worker1",
+            "IO.wapp.sales@worker1",
+            "SY.cloud@motherbee",
+        ] {
+            assert!(is_row_owner(owner), "{owner}");
+        }
+        for owner in [
+            "",
+            "IO.@worker1",
+            "IO.api",
+            "IO.api@",
+            "SY.cloud",
+            "SY.web@motherbee",
+            "SY.admin@motherbee",
+            "SY.cloudy@motherbee",
+            "AI.sales@worker1",
+        ] {
+            assert!(!is_row_owner(owner), "{owner}");
+        }
+    }
     #[test]
     fn parse_query_params_decodes_webhook_challenge() {
         let m = parse_query_params(
@@ -6795,13 +6833,13 @@ mod tests {
     #[test]
     fn registry_file_parses_ich_rows() {
         let raw = r#"{"endpoints":[
-            {"ich":"ich:1111","owner_l2_name":"IO.cloud@motherbee","inbound_family":"user","auth_mode":"public","methods":["POST"]},
+            {"ich":"ich:1111","owner_l2_name":"SY.cloud@motherbee","inbound_family":"user","auth_mode":"public","methods":["POST"]},
             {"ich":"ich:2222","owner_l2_name":"IO.web@motherbee","inbound_family":"text","auth_mode":"shared-secret","secret":"s3cr3t"}
         ]}"#;
         let parsed: EndpointsFile = serde_json::from_str(raw).expect("parse");
         assert_eq!(parsed.endpoints.len(), 2);
         assert_eq!(parsed.endpoints[0].ich, "ich:1111");
-        assert_eq!(parsed.endpoints[0].owner_l2_name, "IO.cloud@motherbee");
+        assert_eq!(parsed.endpoints[0].owner_l2_name, "SY.cloud@motherbee");
         assert_eq!(parsed.endpoints[0].inbound_family, "user");
         assert_eq!(parsed.endpoints[0].auth_mode, AuthMode::Public);
         assert_eq!(parsed.endpoints[1].auth_mode, AuthMode::SharedSecret);
@@ -6813,7 +6851,7 @@ mod tests {
         // The EDGE_OPEN_URL payload IS one row; open_url upserts it by ich.
         let row: EndpointRow = serde_json::from_value(json!({
             "ich": " ich:1 ",
-            "owner_l2_name": " IO.cloud@motherbee ",
+            "owner_l2_name": " SY.cloud@motherbee ",
             "inbound_family": " user ",
             "auth_mode": "shared-secret",
             "secret": "s3cr3t",
@@ -6823,7 +6861,7 @@ mod tests {
         .unwrap();
         let (ich, entry) = row_to_entry(row);
         assert_eq!(ich, "ich:1");
-        assert_eq!(entry.owner_l2_name, "IO.cloud@motherbee");
+        assert_eq!(entry.owner_l2_name, "SY.cloud@motherbee");
         assert_eq!(entry.inbound_family, "user");
         assert_eq!(
             entry.secret_ref.as_deref(),
@@ -6851,12 +6889,12 @@ mod tests {
     #[test]
     fn rows_to_registry_indexes_by_ich() {
         let rows: Vec<EndpointRow> = serde_json::from_value(json!([
-            {"ich":"ich:abc","owner_l2_name":"IO.cloud@motherbee","inbound_family":"user","auth_mode":"public"}
+            {"ich":"ich:abc","owner_l2_name":"SY.cloud@motherbee","inbound_family":"user","auth_mode":"public"}
         ]))
         .unwrap();
         let reg = rows_to_registry(rows);
         let entry = reg.get("ich:abc").expect("indexed");
-        assert_eq!(entry.owner_l2_name, "IO.cloud@motherbee");
+        assert_eq!(entry.owner_l2_name, "SY.cloud@motherbee");
         assert_eq!(entry.inbound_family, "user");
     }
 
@@ -6891,7 +6929,7 @@ mod tests {
         )
         .is_err());
         assert!(authorize_edge_service_command(
-            &edge_command_from(Some("IO.cloud@motherbee")),
+            &edge_command_from(Some("SY.cloud@motherbee")),
             MSG_EDGE_OPEN_URL
         )
         .is_err());
@@ -6904,7 +6942,7 @@ mod tests {
     fn open_url_payload_rejects_non_io_owner_and_system_family() {
         let good: EndpointRow = serde_json::from_value(json!({
             "ich": "ich:ok",
-            "owner_l2_name": "IO.cloud@motherbee",
+            "owner_l2_name": "SY.cloud@motherbee",
             "inbound_family": "user",
             "auth_mode": "public"
         }))
@@ -6922,7 +6960,7 @@ mod tests {
 
         let system_family: EndpointRow = serde_json::from_value(json!({
             "ich": "ich:bad",
-            "owner_l2_name": "IO.cloud@motherbee",
+            "owner_l2_name": "SY.cloud@motherbee",
             "inbound_family": " System ",
             "auth_mode": "public"
         }))
@@ -6931,7 +6969,7 @@ mod tests {
 
         let no_secret: EndpointRow = serde_json::from_value(json!({
             "ich": "ich:bad",
-            "owner_l2_name": "IO.cloud@motherbee",
+            "owner_l2_name": "SY.cloud@motherbee",
             "inbound_family": "user",
             "auth_mode": "shared-secret",
             "secret_ref": "   "
@@ -8281,7 +8319,7 @@ mod tests {
         ] {
             for origin in [
                 Some("SY.admin@ingress1"),
-                Some("IO.cloud@motherbee"),
+                Some("SY.cloud@motherbee"),
                 Some(""),
                 None,
             ] {
@@ -9198,7 +9236,7 @@ mod tests {
             &table,
             None,
             &edge_command(
-                Some("IO.cloud@motherbee"),
+                Some("SY.cloud@motherbee"),
                 MSG_EDGE_WEB_ROUTES,
                 routes_payload(&[]),
             ),
