@@ -144,6 +144,13 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      leftovers of 0.1.65's scope migration; on 8.x all twelve Cloud logins are installation-wide.
      `get_ilk` by email answers the ED, else the installation-wide account, else nothing: one
      identity at most, and `matches` goes.
+   - **The operator's brake on the exposures** (the operator, 2026-12-02: *"A, hacelo en esta
+     release con el handbook"*): IO.web's brake was `kill_node IO.web@motherbee`
+     (docs/io-web-v2-stage-2-1.md, decision 3), which an SY node does not take. It becomes an
+     operator action of SY.admin, `close_all_exposures`: every enabled exposure closed at once, as
+     `disable_exposure` closes one (links and sessions cut, the exposures still published, Cloud
+     enables them again), on the operator's word alone (loopback, or a step of Archi's plan with
+     CONFIRM).
    - **FINDINGS A-398, closed as documented behavior:** the identity SHM holds active identities
      alone, by design (every node reads it), so a removed ED's email answers `exists: false` to
      `get_ilk` while `register_human` answers `ILK_DELETED` until the operator purges it; the
