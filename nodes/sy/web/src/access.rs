@@ -2,9 +2,9 @@
 //! their MACs and their times.
 //!
 //! Both are signed with keys derived from the enablement's secret `K`, which SY.admin puts in the
-//! vault and io.web alone reads (§3.1). Neither is kept in a table: a link's single use is the
+//! vault and SY.web alone reads (§3.1). Neither is kept in a table: a link's single use is the
 //! redeemed set's (`exposures`), and a session's state is the cookie itself, so sessions survive a
-//! restart of io.web. Every tag is compared in constant time (`Mac::verify_slice`).
+//! restart of SY.web. Every tag is compared in constant time (`Mac::verify_slice`).
 
 use std::fmt;
 
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// How long a link may be redeemed after io.web minted it, in seconds (§3.2).
+/// How long a link may be redeemed after SY.web minted it, in seconds (§3.2).
 pub const LINK_LIFETIME_S: u64 = 120;
 /// A session ends after this long without a request, in seconds (§3.3).
 pub const SESSION_IDLE_S: u64 = 30 * 60;
@@ -23,7 +23,8 @@ pub const SESSION_SLIDE_S: u64 = 60;
 pub const SESSION_COOKIE: &str = "__Host-fluxbee_session";
 
 /// The labels that derive the link's and the session's keys from `K` (§3.1). Two keys, so a link
-/// never verifies as a cookie, nor a cookie as a link.
+/// never verifies as a cookie, nor a cookie as a link. The spec's constants, named when the node
+/// was IO.web, and kept.
 const LINK_KEY_LABEL: &[u8] = b"fluxbee io.web link v1";
 const SESSION_KEY_LABEL: &[u8] = b"fluxbee io.web session v1";
 
@@ -31,7 +32,7 @@ const LINK_FORMAT: &str = "L1";
 const SESSION_FORMAT: &str = "S1";
 
 /// An enablement's two keys, derived once from its secret `K`, which is not kept (§3.1). Only the
-/// tests compare two of them: io.web compares tags, in constant time, never keys.
+/// tests compare two of them: SY.web compares tags, in constant time, never keys.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct EnablementKeys {
@@ -76,7 +77,7 @@ fn verifies(key: &[u8], message: &[u8], tag: &[u8; 32]) -> bool {
 }
 
 /// A link's code (§3.2), `L1.<x>.<e>.<jti>.<iat>.<tag>`: `x` and `e` the exposure's and the
-/// enablement's uuids in 32 hex, `jti` 16 random bytes in hex, `iat` when io.web minted it in Unix
+/// enablement's uuids in 32 hex, `jti` 16 random bytes in hex, `iat` when SY.web minted it in Unix
 /// seconds, and `tag` the MAC of the host and the rest under `K_link`. The host is in the MAC and
 /// not in the code, so a code redeemed on another host fails.
 #[derive(Clone, PartialEq, Eq)]

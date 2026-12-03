@@ -1,14 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! `IO.cloud` — the in-mesh adapter for the external system that is Fluxbee Cloud
-//! (same species as `IO.linkedhelper`/`io-api`). It lives inside the mesh, talks to
-//! `SY.admin` for scoped commands (its relay set), and is the only inbound path from
-//! Fluxbee Cloud into the mesh (I2).
+//! `SY.cloud` — Fluxbee Cloud's door into the mesh, an SY service of Fluxbee
+//! (docs/io-to-sy-v1.md). It takes Cloud's requests from SY.edge, relays its bounded set to
+//! SY.admin, answers the identity reads itself, and hands `register_human` to the frontdesk; it is
+//! the only inbound path from Fluxbee Cloud into the mesh (I2).
 //!
 //! The Cloud control-plane surface is deliberately small:
-//! - it CONNECTS to the mesh as `IO.cloud`;
-//! - it registers its OWN shared-secret, POST-only ICH on `SY.identity` (so a later,
-//!   admin-driven `publish_cloud_endpoint` can resolve and externalize it on `SY.edge`);
+//! - it CONNECTS to the mesh as `SY.cloud@motherbee`, on the motherbee alone (`SyNode`);
+//! - it registers its OWN door channel on its own system ILK in SY.identity (`ensure_own_channel`),
+//!   so that SY.admin's `publish_cloud_endpoint` can resolve it and externalize it on `SY.edge`;
 //! - it accepts Cloud operations only when the router-stamped source is the CURRENTLY
 //!   configured `SY.edge` (`config.io.edge_node`) and the request targets that exact ICH;
 //! - it relays the bounded Cloud set (`fluxbee_sdk::cloud::CLOUD_OP_ACTIONS`) to `SY.admin` and
@@ -20,35 +20,27 @@
 //! - SY.deploy's orders (`cd_*`, docs/digital-executive-v1-stage-2.md §2) carry the claimed tenant
 //!   and only the params the SDK lists for each (`cloud_deploy_op_params`).
 //!
-//! # Configuration: managed CONFIG plane, NOT env
+//! # Configuration
 //!
-//! io.cloud is a FIRST-CLASS MANAGED IO node (like io.api / io.slack). Its single operator
-//! field — `config.io.edge_node`, the `SY.edge` it trusts for inbound traffic — is read from
-//! the managed CONFIG_SET/GET control plane (`IoCloudAdapterConfigContract`), never from an env
-//! var. `publish_cloud_endpoint` (an admin action) normally records the edge into this node's
-//! config as part of publishing; `CONFIG_SET` is the manual override. There is deliberately NO
-//! secret field: the endpoint token is minted by `SY.admin` into the vault.
-//!
-//! Both reach the running node. `publish_cloud_endpoint` records the edge with `set_node_config`,
-//! which writes the node's `config.json` (read when io.cloud starts), and then applies it with a
-//! `CONFIG_SET` of the live config with that edge, at its `config_version` + 1, unless io.cloud
-//! trusts that edge already (FINDINGS A-255). A `CONFIG_SET` of `io.edge_node` reaches the live
-//! control plane, and the next request is judged by it.
+//! Its single field, `io.edge_node`, the `SY.edge` it trusts for inbound traffic
+//! (`sy_common::cloud_config`), comes only by CONFIG_GET and CONFIG_SET from SY.admin@motherbee,
+//! kept in its own directory (`sy_common::config`), never from an env var. `publish_cloud_endpoint`
+//! applies the edge it publishes on with a `CONFIG_SET` of the live config with that edge, at its
+//! `config_version` + 1, unless SY.cloud trusts that edge already (FINDINGS A-255); `CONFIG_SET` is
+//! the manual override. There is deliberately NO secret field: the endpoint token is minted by
+//! `SY.admin` into the vault. A `CONFIG_SET` reaches the live config, and the next request is
+//! judged by it.
 //!
 //! Its defaults do not cover its work: with no edge to trust it drops every Cloud request. So it
-//! is CONFIGURED only while its config names an edge (`require_trusted_edge`, FINDINGS A-91); the
-//! orchestrator's seed alone, or a config without `io.edge_node`, is UNCONFIGURED with
-//! `missing_edge_node` as its reason, which NODE_STATUS_GET (DEGRADED) and CONFIG_GET both give,
-//! and so does the answer to a CONFIG_SET that leaves it so.
+//! is CONFIGURED only while its config names an edge (FINDINGS A-91); with no config, or one
+//! without `io.edge_node`, it is UNCONFIGURED with `missing_edge_node` as its reason, which
+//! NODE_STATUS_GET (DEGRADED) and CONFIG_GET both give, and so does the answer to a CONFIG_SET that
+//! leaves it so.
 //!
-//! Two decisions that separate io.cloud from io.api:
-//! - **Motherbee-only, fail-closed in the binary.** io.cloud used to be a packaged systemd
-//!   unit gated by an `ExecCondition`; as a managed runtime that gate is gone, so the binary
-//!   itself refuses to start on a non-motherbee hive.
-//! - **Externalize is admin-driven.** io.cloud registers its own ICH at boot but does NOT
-//!   self-externalize — `publish_cloud_endpoint` owns opening the public door on `SY.edge`.
+//! **Externalize is admin-driven.** SY.cloud registers its own door channel at start but does NOT
+//! self-externalize — `publish_cloud_endpoint` owns opening the public door on `SY.edge`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,81 +50,66 @@ use fluxbee_sdk::cloud::{
 use fluxbee_sdk::identity::{
     IdentityIchOption, IdentityIlkOption, IdentityShmError, ResolvedIdentityOption,
 };
-use fluxbee_sdk::managed_control_plane::{
-    build_node_status_response_payload, ControlPlaneErrorInfo, ManagedNodeLifecycleState,
-    DEFAULT_MANAGED_NODES_ROOT,
-};
-use fluxbee_sdk::node_config::NodeConfigSetPayload;
+use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, MSG_NODE_STATUS_GET,
-    MSG_NODE_STATUS_GET_RESPONSE, MSG_TTL_EXCEEDED, MSG_UNREACHABLE, SYSTEM_KIND,
+    MSG_NODE_STATUS_GET_RESPONSE, MSG_TTL_EXCEEDED, MSG_UNREACHABLE, PRIMARY_HIVE_ID, SYSTEM_KIND,
     WEB_EXPOSURE_ID_PREFIX,
 };
 use fluxbee_sdk::rpc::AdminCommandRequest;
 use fluxbee_sdk::vault::{is_cloud_reserved_vault_key, CLOUD_RESERVED_VAULT_KEY_PREFIXES};
 use fluxbee_sdk::{
-    managed_node_config_path, NodeConfig, NodeSender, NodeUuidMode, OperationalRouteProfile,
-    PendingMatcher, RouteMatch, RouteTarget, RouterDispatcher, RpcCommandReceiver,
-    RpcRequestLabels, FLUXBEE_NODE_NAME_ENV,
+    NodeSender, OperationalRouteProfile, PendingMatcher, RouteMatch, RouteTarget, RouterDispatcher,
+    RpcCommandReceiver, RpcRequestLabels,
 };
 use serde_json::{json, Value};
+use sy_common::cloud_config::{trusted_edge_node, CloudConfig};
+use sy_common::config::{is_config_request, ConfigCommand, ConfigState, ConfigStore, NODES_ROOT};
 use sy_common::frontdesk_contract::{
-    FrontdeskHandoffPayload, FRONTDESK_HANDOFF_MSG, FRONTDESK_HANDOFF_PAYLOAD_TYPE,
+    frontdesk_response_contract, FrontdeskHandoffPayload, DEFAULT_FRONTDESK_TARGET,
+    FRONTDESK_HANDOFF_MSG, FRONTDESK_HANDOFF_PAYLOAD_TYPE, FRONTDESK_OPERATION_REGISTER,
     FRONTDESK_SCHEMA_VERSION_V1,
 };
-use sy_common::frontdesk_gate::{
-    frontdesk_response_contract, DEFAULT_FRONTDESK_TARGET, FRONTDESK_OPERATION_REGISTER,
-};
-use sy_common::identity::ResolveOrCreateInput;
-use sy_common::io_adapter_config::{
-    apply_adapter_config_replace, build_io_adapter_contract_payload, IoAdapterConfigContract,
-};
-use sy_common::io_cloud_adapter_config::{trusted_edge_node, IoCloudAdapterConfigContract};
-use sy_common::io_context::{parse_structured_response_payload, set_response_envelope};
-use sy_common::io_control_plane::{
-    build_io_config_get_response_payload, build_io_config_response_message,
-    build_io_config_set_error_payload, build_io_config_set_ok_payload,
-    ensure_config_version_advances, parse_and_validate_io_control_plane_request, IoConfigSource,
-    IoControlPlaneErrorInfo, IoControlPlaneRequest, IoControlPlaneState, IoNodeLifecycleState,
-};
-use sy_common::io_control_plane_bootstrap::bootstrap_io_control_plane_state_with_root;
-use sy_common::io_control_plane_logging::{
-    log_config_get_served, log_config_set_applied, log_config_set_persist_error,
-    log_config_set_stale_rejected, log_control_plane_request_rejected,
-};
-use sy_common::io_control_plane_metrics::IoControlPlaneMetrics;
-use sy_common::io_control_plane_store::persist_io_control_plane_state;
+use sy_common::node::SyNode;
 use sy_common::provision::{
-    ensure_own_ich, provision_ilk_in_scope, strict_provision_ilk, IdentityProvisionConfig,
+    ensure_own_ich, provision_ilk, IdentityError, IdentityProvisionConfig, ProvisionInput,
     ProvisionOutcome,
 };
+use sy_common::response_envelope::{parse_structured_response_payload, set_response_envelope};
 use sy_common::router_message::{build_user_message, new_trace_id, DEFAULT_TTL};
-use tokio::sync::RwLock;
 use tokio::time::timeout;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
 type DynError = Box<dyn std::error::Error + Send + Sync>;
 
+/// The name SY.cloud connects under; it runs as `SY.cloud@motherbee`.
+const NODE_BASE_NAME: &str = "SY.cloud";
+
 const RPC_CH_INCOMING: &str = "incoming";
 
-/// io.cloud is motherbee-only. As a managed runtime there is no systemd `ExecCondition` gate
-/// anymore, so the binary enforces it (fail-closed self-check at boot).
-const MOTHERBEE_HIVE: &str = "motherbee";
-
-/// FROZEN channel identity, NOT operator config (the contract deliberately omits it): the family
-/// under which the edge forwards inbound Cloud requests, mirrored by the family gate in `run_loop`.
+/// FROZEN channel identity, NOT operator config: the family under which the edge forwards inbound
+/// Cloud requests, mirrored by the family gate in `run_loop`.
 const CLOUD_INBOUND_FAMILY: &str = "user";
 
 /// The msg_type of a mesh USER message — the kind the frontdesk replies in. Kept SEPARATE from
 /// `CLOUD_INBOUND_FAMILY` (which happens to share the value today) so the frontdesk-reply matcher is
-/// decoupled from the inbound-family gate. Mirrors io.api's `USER_KIND`.
+/// decoupled from the inbound-family gate.
 const USER_KIND: &str = "user";
 
-/// FROZEN channel identity: the `(channel_type, channel_address)` io.cloud registers its own ICH
-/// under. These are the identity of the public URL, not something an operator tunes.
+/// The channel type of SY.cloud's door and of a Fluxbee Cloud account's email (`register_human`
+/// provisions it so, installation-wide).
 const CLOUD_CHANNEL_TYPE: &str = "cloud";
-const CLOUD_CHANNEL_ADDRESS: &str = "demo";
+
+/// FROZEN channel identity: the address of SY.cloud's door, `(cloud, door)` in the root tenant's
+/// scope, the identity of the public URL. Not the `cloud`/`demo` key IO.cloud registered: that one
+/// stays reserved by IO.cloud's retired identity (docs/io-to-sy-v1.md §2, decision 8). Never an
+/// email, so no account's key can take it (`register_human` requires an address with `@`).
+const DOOR_ADDRESS: &str = "door";
+
+/// How many times SY.cloud tries to register its door channel at start, 2 s apart, before it exits
+/// for systemd to start it again.
+const REGISTER_ATTEMPTS: u32 = 30;
 
 /// The channel type of an ED's email, SY.identity's `EMAIL_CHANNEL` (`src/bin/sy_identity.rs`): an
 /// ED is born with its email as an `email` channel in the installation-wide scope
@@ -140,154 +117,107 @@ const CLOUD_CHANNEL_ADDRESS: &str = "demo";
 /// (docs/digital-executive-v1-stage-4.md §1.1, §1.2).
 const ED_EMAIL_CHANNEL_TYPE: &str = "email";
 
-/// Fallback tenant for the self-provisioned ICH when the orchestrator did not inject one.
-const DEFAULT_SELF_TENANT: &str = "tnt:00000000-0000-0000-0000-000000000001";
-
-/// Boot configuration — infra + wiring only. The one OPERATOR field (`io.edge_node`) lives in the
-/// managed CONFIG plane, never here. Mirrors `io-api`'s `Config`, dropping the `IO_CLOUD_*` config
-/// envs: infra comes from the managed spawn config (with the generic env overrides io.api also
-/// honours), and the admin/orchestrator/identity targets are derived from the hive.
-#[derive(Clone)]
-struct Config {
-    node_name: String,
+/// Who SY.cloud is, and the nodes it answers to: never config (a `node.*_target` a config could
+/// name would point Cloud's relay, put_token's values among it, at another node: FINDINGS A-350).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Node {
+    name: String,
     hive_id: String,
-    node_version: String,
-    router_socket: PathBuf,
-    uuid_persistence_dir: PathBuf,
-    config_dir: PathBuf,
-    spawn_config_path: PathBuf,
     identity_target: String,
+    /// SY.admin lives on the primary hive alone.
     admin_target: String,
-    orchestrator_target: String,
 }
 
-struct SpawnConfig {
-    path: PathBuf,
-    doc: Value,
+impl Node {
+    fn of(node: &SyNode) -> Self {
+        Self {
+            name: node.name.clone(),
+            hive_id: node.hive_id.clone(),
+            identity_target: format!("SY.identity@{}", node.hive_id),
+            admin_target: format!("SY.admin@{PRIMARY_HIVE_ID}"),
+        }
+    }
 }
 
-/// Shared runtime state, mirroring io-api's `RuntimeState`: the live control plane behind an
-/// `RwLock` so a `CONFIG_SET` hot-applies (the trusted edge is read from here on every request).
+/// Shared runtime state: the config store holds the live config, so a `CONFIG_SET` hot-applies
+/// (the trusted edge is read from it on every request).
 struct RuntimeState {
-    config: Config,
+    node: Node,
     own_ich: String,
-    control_plane: Arc<RwLock<IoControlPlaneState>>,
-    control_metrics: Arc<IoControlPlaneMetrics>,
-    adapter_contract: Arc<dyn IoAdapterConfigContract>,
+    config: ConfigStore,
     dispatcher: Arc<RouterDispatcher>,
 }
 
 #[tokio::main]
 async fn main() -> Result<(), DynError> {
-    let config = Config::from_env()?;
+    let log_level = std::env::var("JSR_LOG_LEVEL").unwrap_or_else(|_| "info".to_string());
     fluxbee_sdk::logging::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,io_cloud=debug,sy_common=info,fluxbee_sdk=info")
-        }))
+        .with_env_filter(EnvFilter::new(log_level))
         .init();
 
-    // Motherbee-only backstop (fail-closed). io.cloud used to be a packaged systemd unit gated
-    // by an ExecCondition; as a managed runtime that gate is gone, so the binary refuses to run on
-    // any other hive rather than trusting the deploy to place it correctly.
-    if config.hive_id != MOTHERBEE_HIVE {
-        tracing::error!(
-            node_name = %config.node_name,
-            hive_id = %config.hive_id,
-            "IO.cloud is motherbee-only; refusing to start on a non-motherbee hive"
-        );
-        return Err(format!(
-            "IO.cloud must run on '{MOTHERBEE_HIVE}' (resolved hive '{}')",
-            config.hive_id
-        )
-        .into());
-    }
+    // The motherbee alone: on another role SY.cloud does not run.
+    let Some(sy_node) = SyNode::on_the_motherbee(NODE_BASE_NAME)? else {
+        return Ok(());
+    };
+    let node = Node::of(&sy_node);
 
-    // Single-config model: boot reads ONLY the node-dir config.json and validates it through the
-    // adapter contract via the SDK (mirrors io.api). An io.cloud with no edge is a valid node that
-    // cannot do its work yet: it is UNCONFIGURED, and says it misses `io.edge_node`
-    // (`boot_control_plane`, FINDINGS A-91).
-    let adapter_contract: Arc<dyn IoAdapterConfigContract> = Arc::new(IoCloudAdapterConfigContract);
-    let boot_state = boot_control_plane(
-        &config.node_name,
-        adapter_contract.as_ref(),
-        Path::new(DEFAULT_MANAGED_NODES_ROOT),
-    );
+    // Its config from its own directory: with none, or one without an edge, it is a valid node
+    // that cannot do its work yet, UNCONFIGURED, and says it misses `io.edge_node` (FINDINGS A-91).
+    let config = ConfigStore::open(&node.name, Path::new(NODES_ROOT), CloudConfig);
+    let boot = config.state();
 
     tracing::info!(
-        node_name = %config.node_name,
-        runtime_version = %config.node_version,
-        hive_id = %config.hive_id,
-        router_socket = %config.router_socket.display(),
-        spawn_config_path = %config.spawn_config_path.display(),
-        identity_target = %config.identity_target,
-        admin_target = %config.admin_target,
-        orchestrator_target = %config.orchestrator_target,
-        lifecycle_state = %boot_state.current_state.as_str(),
-        trusted_edge = ?trusted_edge_node(boot_state.effective_config.as_ref()),
-        last_error = ?boot_state.last_error,
-        "IO.cloud starting (managed in-mesh Fluxbee Cloud adapter)"
+        node_name = %node.name,
+        hive_id = %node.hive_id,
+        identity_target = %node.identity_target,
+        admin_target = %node.admin_target,
+        config = %config.path().display(),
+        lifecycle_state = %boot.lifecycle.as_str(),
+        trusted_edge = ?trusted_edge_node(boot.effective.as_ref()),
+        last_error = ?boot.last_error,
+        "SY.cloud starting (Fluxbee Cloud's door)"
     );
 
-    let profile = io_cloud_route_profile()?;
     let dispatcher = RouterDispatcher::connect_with_retry(
-        NodeConfig {
-            name: config.node_name.clone(),
-            router_socket: config.router_socket.clone(),
-            uuid_persistence_dir: config.uuid_persistence_dir.clone(),
-            uuid_mode: NodeUuidMode::Persistent,
-            config_dir: config.config_dir.clone(),
-            version: config.node_version.clone(),
-        },
+        sy_node.router_config(env!("CARGO_PKG_VERSION")),
         Duration::from_secs(1),
-        profile,
+        cloud_route_profile()?,
     )
     .await?;
     let sender = dispatcher.sender_snapshot();
     let full_name = sender.full_name().to_string();
-    tracing::info!(full_name = %full_name, "IO.cloud connected to router");
+    tracing::info!(full_name = %full_name, "SY.cloud connected to router");
 
-    // ICH self-provision (KEPT). io.cloud still needs its OWN durable channel/ICH so that the
-    // admin-driven `publish_cloud_endpoint` can resolve it later and externalize it on SY.edge.
-    // Boot self-externalize is intentionally GONE — publishing is now an admin action, not a boot
-    // side effect. As an enabled boot node, io.cloud may come up before the mesh (SY.identity) is
-    // ready, so the registration retries; if it can't land, exit non-zero so the orchestrator
-    // restarts us for a fresh attempt (io.cloud with no ICH is useless anyway).
-    let self_tenant =
-        fluxbee_sdk::read_self_tenant_from_env().unwrap_or_else(|| DEFAULT_SELF_TENANT.to_string());
+    // Its door channel, on its own system ILK, so that the admin-driven `publish_cloud_endpoint`
+    // can resolve it and externalize it on SY.edge. SY.cloud starts with the core and may come up
+    // before SY.identity answers, so the registration retries; if it cannot land, SY.cloud exits
+    // non-zero and systemd starts it again for a fresh attempt (SY.cloud with no door is useless).
     let own_ich = match ensure_own_channel_with_retry(
         &dispatcher,
-        &config.identity_target,
-        &self_tenant,
-        CLOUD_CHANNEL_TYPE,
-        CLOUD_CHANNEL_ADDRESS,
+        &node.identity_target,
+        &sy_node.ilk(),
     )
     .await
     {
         Ok(ich_id) => {
             tracing::info!(
                 ich_id = %ich_id,
-                tenant = %self_tenant,
                 channel_type = %CLOUD_CHANNEL_TYPE,
-                address = %CLOUD_CHANNEL_ADDRESS,
-                "IO.cloud own channel ICH enabled — ready for admin-driven externalize on SY.edge"
+                address = %DOOR_ADDRESS,
+                "SY.cloud door channel enabled — ready for admin-driven externalize on SY.edge"
             );
             ich_id
         }
         Err(err) => {
-            tracing::error!(error = %err, "IO.cloud channel registration exhausted retries; exiting for restart");
+            tracing::error!(error = %err, "SY.cloud door channel registration exhausted retries; exiting for restart");
             return Err(err.into());
         }
     };
 
     let state = Arc::new(RuntimeState {
-        config,
+        node,
         own_ich,
-        control_plane: Arc::new(RwLock::new(boot_state.clone())),
-        control_metrics: Arc::new(IoControlPlaneMetrics::with_initial_state(
-            boot_state.current_state.as_str(),
-            boot_state.config_version,
-        )),
-        adapter_contract,
+        config,
         dispatcher,
     });
 
@@ -301,69 +231,11 @@ async fn main() -> Result<(), DynError> {
 /// The dispatcher's routes. Broad catch-all: unsolicited traffic (edge-forwarded requests under any
 /// family, plus system messages incl. CONFIG_GET/SET) lands on `incoming`. Admin responses to our
 /// own outbound RPCs are correlated by trace_id in the pending map first, so they never leak here.
-fn io_cloud_route_profile() -> Result<OperationalRouteProfile, fluxbee_sdk::RpcError> {
+fn cloud_route_profile() -> Result<OperationalRouteProfile, fluxbee_sdk::RpcError> {
     OperationalRouteProfile::builder()
         .command_channel(RPC_CH_INCOMING)
         .post_pending_rule(RouteMatch::Any, RouteTarget::Command(RPC_CH_INCOMING))
         .build()
-}
-
-/// The control plane at boot, from the node's `config.json`: the SDK validates operator content
-/// through the contract (FAILED_CONFIG, with no config in use, when it refuses it), then
-/// `require_trusted_edge` decides whether io.cloud can do its work.
-fn boot_control_plane(
-    node_name: &str,
-    contract: &dyn IoAdapterConfigContract,
-    nodes_root: &Path,
-) -> IoControlPlaneState {
-    let mut state = bootstrap_io_control_plane_state_with_root(node_name, contract, nodes_root)
-        .unwrap_or_else(|err| IoControlPlaneState {
-            current_state: IoNodeLifecycleState::FailedConfig,
-            config_source: IoConfigSource::None,
-            schema_version: 1,
-            config_version: 0,
-            effective_config: None,
-            last_error: Some(IoControlPlaneErrorInfo {
-                code: "config_bootstrap_failed".to_string(),
-                message: err.to_string(),
-            }),
-        });
-    require_trusted_edge(&mut state);
-    state
-}
-
-/// The reason io.cloud gives while it trusts no edge (FINDINGS A-91).
-const MISSING_EDGE_NODE: &str = "missing_edge_node";
-
-/// io.cloud's rule on top of its contract (FINDINGS A-91, the operator's call: a node that does not
-/// work on its defaults says what it misses). The one thing it cannot do without its config is its
-/// work, relaying Cloud's requests, which it drops while no edge is trusted. So it is CONFIGURED
-/// only while its config names the edge to trust (`io.edge_node`); with none, the orchestrator's
-/// seed alone or a config the contract accepts without it, it is UNCONFIGURED, with
-/// `missing_edge_node` as its reason. A config the contract refused stays FAILED_CONFIG, with the
-/// contract's.
-///
-/// The reason says how the edge gets there: `publish_cloud_endpoint` records the edge it publishes
-/// on and applies it to the running io.cloud at once (FINDINGS A-255), and so does a CONFIG_SET of
-/// `io.edge_node`.
-fn require_trusted_edge(state: &mut IoControlPlaneState) {
-    if state.current_state == IoNodeLifecycleState::FailedConfig {
-        return;
-    }
-    if trusted_edge_node(state.effective_config.as_ref()).is_some() {
-        state.current_state = IoNodeLifecycleState::Configured;
-        state.last_error = None;
-    } else {
-        state.current_state = IoNodeLifecycleState::Unconfigured;
-        state.last_error = Some(IoControlPlaneErrorInfo {
-            code: MISSING_EDGE_NODE.to_string(),
-            message: "IO.cloud trusts no SY.edge (config io.edge_node), so it drops every Cloud \
-                      request. publish_cloud_endpoint publishes its channel on an edge and applies \
-                      that edge here at once; or set the edge with CONFIG_SET io.edge_node \
-                      (node_control_config_set)"
-                .to_string(),
-        });
-    }
 }
 
 fn is_node_status_request(message: &Message) -> bool {
@@ -371,32 +243,13 @@ fn is_node_status_request(message: &Message) -> bool {
         && message.meta.msg.as_deref() == Some(MSG_NODE_STATUS_GET)
 }
 
-/// NODE_STATUS_GET: the SDK's managed answer for the config (FINDINGS A-91), as io.web's and
-/// io.blob's: HEALTHY only while CONFIGURED, which io.cloud is while it trusts an edge; otherwise
-/// DEGRADED, never ERROR, with the reason in `last_error` (`missing_edge_node`, or the contract's
-/// for a refused config). The orchestrator's `get_node_status` reports `health_state` and
-/// `last_error`.
-fn node_status_payload(control: &IoControlPlaneState) -> Value {
-    let lifecycle = match control.current_state {
-        IoNodeLifecycleState::Unconfigured => ManagedNodeLifecycleState::Unconfigured,
-        IoNodeLifecycleState::Configured => ManagedNodeLifecycleState::Configured,
-        IoNodeLifecycleState::FailedConfig => ManagedNodeLifecycleState::FailedConfig,
-    };
-    let last_error = control
-        .last_error
-        .as_ref()
-        .map(|error| ControlPlaneErrorInfo {
-            code: error.code.clone(),
-            message: error.message.clone(),
-        });
-    build_node_status_response_payload(lifecycle, last_error.as_ref())
-}
-
-/// The answer to NODE_STATUS_GET (FINDINGS A-91): `node_status_payload` of the live control plane,
-/// to whoever asked, on its trace. The receive loop gives it before anything else, never through
-/// the SDK's default handler, which says HEALTHY whatever the state
-/// (`the_receive_loop_answers_node_status_from_the_config_state`).
-fn node_status_reply(own_uuid: &str, request: &Message, control: &IoControlPlaneState) -> Message {
+/// The answer to NODE_STATUS_GET (FINDINGS A-91): the status of the live config
+/// (`ConfigState::status_payload`: HEALTHY only while CONFIGURED, which SY.cloud is while it
+/// trusts an edge; otherwise DEGRADED, never ERROR, with the reason in `last_error`,
+/// `missing_edge_node` or the contract's for a refused config), to whoever asked, on its trace. The
+/// receive loop gives it before anything else, never through the SDK's default handler, which says
+/// HEALTHY whatever the state (`the_receive_loop_answers_node_status_from_the_config_state`).
+fn node_status_reply(own_uuid: &str, request: &Message, config: &ConfigState) -> Message {
     Message {
         routing: Routing {
             src: own_uuid.to_string(),
@@ -411,7 +264,7 @@ fn node_status_reply(own_uuid: &str, request: &Message, control: &IoControlPlane
             action: Some(MSG_NODE_STATUS_GET_RESPONSE.to_string()),
             ..Meta::default()
         },
-        payload: node_status_payload(control),
+        payload: config.status_payload(),
     }
 }
 
@@ -429,18 +282,24 @@ async fn run_loop(
         };
 
         if is_node_status_request(&msg) {
-            let reply = node_status_reply(sender.uuid(), &msg, &*state.control_plane.read().await);
+            let reply = node_status_reply(sender.uuid(), &msg, &state.config.state());
             sender.send(reply).await?;
             continue;
         }
 
-        // Control-plane branch FIRST (mirror io.api run_router_loop), BEFORE the edge gate: a
-        // CONFIG_GET/SET from the configured Admin or Orchestrator is answered here and hot-applies
-        // without a restart. It must precede the edge gate because it comes from SY.admin /
-        // SY.orchestrator, not from the edge — the edge gate would otherwise drop it.
-        if is_config_command(&msg) {
-            let response = handle_control_message(state, &msg).await;
-            sender.send(response).await?;
+        // The config branch FIRST, BEFORE the edge gate: a CONFIG_GET/SET from SY.admin@motherbee
+        // is answered here and hot-applies without a restart. It must precede the edge gate
+        // because it comes from SY.admin, not from the edge — the edge gate would otherwise drop
+        // it.
+        if is_config_request(&msg) {
+            let payload = handle_config(state, &msg);
+            sender
+                .send(build_node_config_response_message(
+                    &msg,
+                    sender.uuid(),
+                    payload,
+                ))
+                .await?;
             continue;
         }
 
@@ -448,12 +307,11 @@ async fn run_loop(
         // CONFIG_SET that changes `io.edge_node` takes effect on the very next message, no restart,
         // and so does the edge `publish_cloud_endpoint` publishes on, which SY.admin applies with
         // one (FINDINGS A-255).
-        let effective = state.control_plane.read().await.effective_config.clone();
-        let cloud_edge_node = trusted_edge_node(effective.as_ref());
+        let cloud_edge_node = trusted_edge_node(state.config.state().effective.as_ref());
         let cloud_edge_node = cloud_edge_node.as_deref();
 
         // RouteMatch::Any also receives unsolicited mesh notifications (for example VAULT changes).
-        // They are not Cloud requests and must not get a reply from IO.cloud.
+        // They are not Cloud requests and must not get a reply from SY.cloud.
         if !message_from_configured_edge(&msg, cloud_edge_node) {
             if msg.meta.ich.as_deref() == Some(state.own_ich.as_str()) {
                 // A request for its own channel from an edge it does not trust, or while it
@@ -464,20 +322,20 @@ async fn run_loop(
                     trace_id = %msg.routing.trace_id,
                     src_l2_name = ?msg.routing.src_l2_name,
                     trusted_edge = ?cloud_edge_node,
-                    "IO.cloud dropped a request for its channel: its live config io.edge_node does \
+                    "SY.cloud dropped a request for its channel: its live config io.edge_node does \
                      not name the SY.edge it came through"
                 );
             } else {
                 tracing::debug!(
                     trace_id = %msg.routing.trace_id,
                     src_l2_name = ?msg.routing.src_l2_name,
-                    "IO.cloud ignored a non-edge mesh message"
+                    "SY.cloud ignored a non-edge mesh message"
                 );
             }
             continue;
         }
 
-        // FIX-16: family gate (mirrors io.api). The channel is registered under `inbound_family`;
+        // FIX-16: family gate. The channel is externalized under `inbound_family`;
         // the edge forwards legitimate requests stamped with that family, so a frame of any other
         // msg_type is not a Cloud request — skip it. Defense-in-depth on top of src_l2_name + ich.
         if !msg.meta.msg_type.eq_ignore_ascii_case(CLOUD_INBOUND_FAMILY) {
@@ -485,13 +343,13 @@ async fn run_loop(
                 trace_id = %msg.routing.trace_id,
                 msg_type = %msg.meta.msg_type,
                 expected = %CLOUD_INBOUND_FAMILY,
-                "IO.cloud skipped a frame whose msg_type != configured inbound_family"
+                "SY.cloud skipped a frame whose msg_type != configured inbound_family"
             );
             continue;
         }
 
         // A request the edge forwarded under our channel. `meta.ich` = which channel (§4/§7.5).
-        // IO.cloud is the internal Fluxbee Cloud relay (spec §3): the body is `{op, tenant_id,
+        // SY.cloud is the internal Fluxbee Cloud relay (spec §3): the body is `{op, tenant_id,
         // params}` and we translate it into the matching ADMIN_COMMAND(s), returning the result.
         let ich = msg.meta.ich.clone().unwrap_or_default();
         let op = msg
@@ -517,7 +375,7 @@ async fn run_loop(
             op = %op,
             request_id = ?request_id,
             routed_from = %msg.routing.src,
-            "IO.cloud received a Cloud request"
+            "SY.cloud received a Cloud request"
         );
 
         let mut response = match authorize_cloud_message(&msg, &state.own_ich, cloud_edge_node) {
@@ -527,8 +385,8 @@ async fn run_loop(
             Ok(()) if tenant_in_params(&msg.payload) => {
                 cloud_error("tenant_id goes at the envelope root, next to op, never inside params")
             }
-            // io.cloud-LOCAL ops (CLOUD_LOCAL_OPS: register_human, list_cloud_actions) are handled
-            // here — io.cloud does the work itself and NEVER touches SY.admin. The local-vs-relay
+            // SY.cloud-LOCAL ops (CLOUD_LOCAL_OPS: register_human, list_cloud_actions) are handled
+            // here — SY.cloud does the work itself and NEVER touches SY.admin. The local-vs-relay
             // decision comes from the declared SDK set, not a magic string. Everything else is the
             // bounded SY.admin relay (dispatch_cloud_op, which also errors on an unknown op).
             Ok(()) if is_cloud_local_op(&op) => {
@@ -537,8 +395,8 @@ async fn run_loop(
             Ok(()) => {
                 dispatch_cloud_op(
                     &state.dispatcher,
-                    &state.config.admin_target,
-                    &state.config.hive_id,
+                    &state.node.admin_target,
+                    &state.node.hive_id,
                     &msg.payload,
                 )
                 .await
@@ -548,7 +406,7 @@ async fn run_loop(
                     trace_id = %msg.routing.trace_id,
                     src_l2_name = ?msg.routing.src_l2_name,
                     ich = ?msg.meta.ich,
-                    "IO.cloud rejected request outside the authenticated edge channel"
+                    "SY.cloud rejected request outside the authenticated edge channel"
                 );
                 cloud_error_code("UNAUTHORIZED", detail)
             }
@@ -589,7 +447,7 @@ async fn run_loop(
                 .and_then(|r| r.get("tenant_id"))
                 .and_then(|v| v.as_str()),
             elapsed_ms = %started.elapsed().as_millis(),
-            "IO.cloud Cloud op completed"
+            "SY.cloud Cloud op completed"
         );
 
         let reply = Message {
@@ -613,238 +471,45 @@ async fn run_loop(
 }
 
 // ---------------------------------------------------------------------------
-// Managed control plane (CONFIG_GET/SET). Mirrors io-api, REUSING sy_common helpers.
+// Config (CONFIG_GET/SET from SY.admin@motherbee: sy_common::config).
 // ---------------------------------------------------------------------------
 
-fn is_config_command(message: &Message) -> bool {
-    message.meta.msg_type.eq_ignore_ascii_case(SYSTEM_KIND)
-        && matches!(
-            message.meta.msg.as_deref(),
-            Some(command)
-                if command.eq_ignore_ascii_case("CONFIG_GET")
-                    || command.eq_ignore_ascii_case("CONFIG_SET")
-        )
-}
-
-fn control_caller_authorized(state: &RuntimeState, message: &Message) -> bool {
-    let caller = message.routing.src_l2_name.as_deref().map(str::trim);
-    caller == Some(state.config.admin_target.as_str())
-        || caller == Some(state.config.orchestrator_target.as_str())
-}
-
-async fn handle_control_message(state: &Arc<RuntimeState>, message: &Message) -> Message {
-    let payload = if !control_caller_authorized(state, message) {
-        tracing::warn!(
-            trace_id = %message.routing.trace_id,
-            source = ?message.routing.src_l2_name,
-            command = ?message.meta.msg,
-            "IO.cloud rejected configuration command from non-authority"
-        );
-        let snapshot = state.control_plane.read().await.clone();
-        build_io_config_set_error_payload(
-            &state.config.node_name,
-            &snapshot,
-            "unauthorized",
-            "CONFIG_GET/SET requires the configured Admin or Orchestrator origin",
-        )
-    } else {
-        match parse_and_validate_io_control_plane_request(message, &state.config.node_name) {
-            Ok(IoControlPlaneRequest::Get(_)) => build_config_get_payload(state, message).await,
-            Ok(IoControlPlaneRequest::Set(set)) => apply_config_set(state, &set).await,
-            Err(err) => {
-                log_control_plane_request_rejected(
-                    &message.routing.trace_id,
-                    &state.config.node_name,
-                    err.code(),
-                    &err.to_string(),
-                );
-                let snapshot = state.control_plane.read().await.clone();
-                build_io_config_set_error_payload(
-                    &state.config.node_name,
-                    &snapshot,
-                    err.code(),
-                    err.to_string(),
-                )
+/// CONFIG_GET and CONFIG_SET (`ConfigStore::take`), each answer with SY.cloud's runtime view. A
+/// CONFIG_SET taken is in use at once: `run_loop` reads the trusted edge from the live config on
+/// every request, so a new `io.edge_node` is authoritative on the next message with no restart.
+fn handle_config(state: &RuntimeState, message: &Message) -> Value {
+    let mut answer = match state.config.take(message) {
+        ConfigCommand::Get => state.config.get_answer(&state.config.state()),
+        ConfigCommand::Set { before, after } => {
+            let trusted_before = trusted_edge_node(before.effective.as_ref());
+            let trusted_after = trusted_edge_node(after.effective.as_ref());
+            let mut hot_applied = Vec::new();
+            if trusted_before != trusted_after {
+                hot_applied.push("io.edge_node".to_string());
             }
-        }
-    };
-    let mut response = build_io_config_response_message(message, payload);
-    response.routing.src = state.dispatcher.sender_snapshot().uuid().to_string();
-    response
-}
-
-async fn build_config_get_payload(state: &RuntimeState, message: &Message) -> Value {
-    let snapshot = state.control_plane.read().await.clone();
-    log_config_get_served(
-        &message.routing.trace_id,
-        &state.config.node_name,
-        &snapshot,
-    );
-    let mut payload = config_get_answer(
-        &state.config.node_name,
-        &snapshot,
-        state.adapter_contract.as_ref(),
-    );
-    inject_runtime_status(&mut payload, state).await;
-    payload
-}
-
-/// The CONFIG_GET answer: the IO family's, `ok` only while io.cloud can do its work (CONFIGURED),
-/// and otherwise with the reason its status gives as `error`, `missing_edge_node` or the contract's
-/// for a refused config, in place of the family's bare `node_not_configured` (FINDINGS A-91).
-/// SY.admin turns a CONFIG_GET that is not `ok` into its error (`error_code`, `error_detail`).
-fn config_get_answer(
-    node_name: &str,
-    snapshot: &IoControlPlaneState,
-    contract: &dyn IoAdapterConfigContract,
-) -> Value {
-    let mut payload = build_io_config_get_response_payload(
-        node_name,
-        snapshot,
-        build_io_adapter_contract_payload(contract, snapshot.effective_config.as_ref()),
-    );
-    if snapshot.current_state != IoNodeLifecycleState::Configured {
-        payload["ok"] = json!(false);
-        if let Some(error) = snapshot.last_error.as_ref() {
-            payload["error"] = json!(error);
-        }
-    }
-    payload
-}
-
-async fn apply_config_set(state: &Arc<RuntimeState>, payload: &NodeConfigSetPayload) -> Value {
-    let current = state.control_plane.read().await.clone();
-    if let Err(err) = ensure_config_version_advances(payload.config_version, current.config_version)
-    {
-        log_config_set_stale_rejected(
-            &state.config.node_name,
-            payload.config_version,
-            current.config_version,
-        );
-        state.control_metrics.record_config_set_error(
-            current.current_state.as_str(),
-            current.config_version,
-            err.code(),
-        );
-        return build_io_config_set_error_payload(
-            &state.config.node_name,
-            &current,
-            err.code(),
-            err.to_string(),
-        );
-    }
-    let effective =
-        match apply_adapter_config_replace(state.adapter_contract.as_ref(), &payload.config) {
-            Ok(value) => value,
-            Err(err) => {
-                state.control_metrics.record_config_set_error(
-                    current.current_state.as_str(),
-                    current.config_version,
-                    err.code(),
-                );
-                return build_io_config_set_error_payload(
-                    &state.config.node_name,
-                    &current,
-                    err.code(),
-                    err.to_string(),
+            if let Some(error) = after.last_error.as_ref() {
+                // Applied, and SY.cloud cannot work on it: said where the operator looks, with the
+                // reason its status and this answer give (FINDINGS A-91's review).
+                tracing::warn!(
+                    node_name = %state.node.name,
+                    config_version = after.config_version,
+                    reason = %error.code,
+                    "SY.cloud applied a config that names no SY.edge (io.edge_node): it drops \
+                     every Cloud request until it trusts one"
                 );
             }
-        };
-    let next = config_set_state(payload, effective.clone());
-    if let Err(err) = persist_io_control_plane_state(&state.config.node_name, &next) {
-        log_config_set_persist_error(
-            &state.config.node_name,
-            payload.schema_version,
-            payload.config_version,
-            &err.to_string(),
-        );
-        return build_io_config_set_error_payload(
-            &state.config.node_name,
-            &current,
-            "config_persist_error",
-            err.to_string(),
-        );
-    }
-    // Hot-apply: swap the live control plane. `run_loop` reads the trusted edge from here on every
-    // request, so the new `io.edge_node` is authoritative on the next message with no restart.
-    *state.control_plane.write().await = next.clone();
-    state
-        .control_metrics
-        .record_config_set_ok(next.current_state.as_str(), next.config_version);
-
-    let mut hot_applied = Vec::new();
-    if section_changed(
-        current.effective_config.as_ref(),
-        &effective,
-        &["io", "edge_node"],
-    ) {
-        hot_applied.push("io.edge_node".to_string());
-    }
-    log_config_set_applied(
-        &state.config.node_name,
-        payload.schema_version,
-        payload.config_version,
-        &hot_applied,
-        &[],
-        &[],
-    );
-    if let Some(error) = next.last_error.as_ref() {
-        // Applied, and io.cloud cannot work on it: said where the operator looks, with the reason
-        // its status and this answer give (FINDINGS A-91's review).
-        tracing::warn!(
-            node_name = %state.config.node_name,
-            config_version = next.config_version,
-            reason = %error.code,
-            "IO.cloud applied a config that names no SY.edge (io.edge_node): it drops every \
-             Cloud request until it trusts one"
-        );
-    }
-
-    let mut response = config_set_answer(&state.config.node_name, &next, &hot_applied);
-    inject_runtime_status(&mut response, state).await;
-    response
-}
-
-/// What a CONFIG_SET leaves: the config it carries, as the contract materialized it, in use whatever
-/// it names, and CONFIGURED only with an edge to trust (`require_trusted_edge`, FINDINGS A-91).
-fn config_set_state(payload: &NodeConfigSetPayload, effective: Value) -> IoControlPlaneState {
-    let mut next = IoControlPlaneState {
-        current_state: IoNodeLifecycleState::Configured,
-        config_source: IoConfigSource::Dynamic,
-        schema_version: payload.schema_version,
-        config_version: payload.config_version,
-        effective_config: Some(effective),
-        last_error: None,
+            state.config.set_answer(&after, &hot_applied)
+        }
+        ConfigCommand::Refused(answer) => return answer,
     };
-    require_trusted_edge(&mut next);
-    next
-}
-
-/// The CONFIG_SET answer: the IO family's `ok`, since the config is applied and persisted, with its
-/// hot apply; and, when that config leaves io.cloud unable to work, the reason as `error`
-/// (`missing_edge_node`, what its status and CONFIG_GET give), where the family's is null (FINDINGS
-/// A-91's review). SY.admin's `node_control_config_set` answers an `ok` with its 200, and gives this
-/// `error` as `node_error`.
-fn config_set_answer(node_name: &str, next: &IoControlPlaneState, hot_applied: &[String]) -> Value {
-    let mut answer = build_io_config_set_ok_payload(node_name, next);
-    answer["apply"] = json!({
-        "mode": "hot_reload",
-        "hot_applied": hot_applied,
-        "reinit_performed": [],
-        "restart_required": [],
-    });
-    if let Some(error) = next.last_error.as_ref() {
-        answer["error"] = json!(error);
-    }
+    inject_runtime_status(&mut answer, state);
     answer
 }
 
-/// Attach a small runtime block to CONFIG responses (mirrors io.api's `inject_runtime_status`,
-/// minus the publication/credential machinery io.cloud no longer owns): the trusted edge read from
-/// the live config, the node's own ICH, that externalize is admin-driven, and the control metrics.
-async fn inject_runtime_status(payload: &mut Value, state: &RuntimeState) {
-    let control = state.control_plane.read().await.clone();
-    let trusted_edge = trusted_edge_node(control.effective_config.as_ref());
+/// A small runtime block on the CONFIG answers: the trusted edge read from the live config, the
+/// node's own door channel, and that externalize is admin-driven.
+fn inject_runtime_status(payload: &mut Value, state: &RuntimeState) {
+    let trusted_edge = trusted_edge_node(state.config.state().effective.as_ref());
     if let Some(object) = payload.as_object_mut() {
         object.insert(
             "runtime".to_string(),
@@ -855,117 +520,64 @@ async fn inject_runtime_status(payload: &mut Value, state: &RuntimeState) {
                 "own_ich":state.own_ich,
                 "trusted_edge":trusted_edge,
                 "externalize":"admin_driven",
-                "control_plane_metrics":state.control_metrics.snapshot(),
             }),
         );
     }
 }
 
-fn section_changed(previous: Option<&Value>, current: &Value, path: &[&str]) -> bool {
-    value_at_path(previous, path) != value_at_path(Some(current), path)
-}
-
-fn value_at_path<'a>(root: Option<&'a Value>, path: &[&str]) -> Option<&'a Value> {
-    let mut value = root?;
-    for segment in path {
-        value = value.get(*segment)?;
-    }
-    Some(value)
-}
-
-/// Retry `ensure_own_channel` while the mesh is still starting (SY.identity not yet reachable).
-/// Bounded so a genuinely broken deploy exits (orchestrator restarts) rather than hanging forever.
-/// Tunable via `IO_CLOUD_REGISTER_ATTEMPTS` (default 30) at 2s apart.
+/// Retry `ensure_own_channel` while the mesh is still starting (SY.identity not yet reachable):
+/// `REGISTER_ATTEMPTS` tries, 2 s apart, so a genuinely broken deploy exits (systemd starts it
+/// again) rather than hanging forever.
 async fn ensure_own_channel_with_retry(
     dispatcher: &Arc<RouterDispatcher>,
     identity_target: &str,
-    self_tenant: &str,
-    channel_type: &str,
-    channel_address: &str,
+    own_ilk: &str,
 ) -> Result<String, String> {
-    let max_attempts: u32 = env("IO_CLOUD_REGISTER_ATTEMPTS")
-        .and_then(|v| v.parse().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(30);
     let mut last_err = String::new();
-    for attempt in 1..=max_attempts {
-        match ensure_own_channel(
-            dispatcher,
-            identity_target,
-            self_tenant,
-            channel_type,
-            channel_address,
-        )
-        .await
-        {
+    for attempt in 1..=REGISTER_ATTEMPTS {
+        match ensure_own_channel(dispatcher, identity_target, own_ilk).await {
             Ok(ich) => return Ok(ich),
             Err(err) => {
-                tracing::warn!(attempt, max = max_attempts, error = %err, "IO.cloud channel registration failed; mesh may still be starting — retrying");
+                tracing::warn!(attempt, max = REGISTER_ATTEMPTS, error = %err, "SY.cloud door channel registration failed; mesh may still be starting — retrying");
                 last_err = err;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
     }
     Err(format!(
-        "channel registration failed after {max_attempts} attempts: {last_err}"
+        "door channel registration failed after {REGISTER_ATTEMPTS} attempts: {last_err}"
     ))
 }
 
-/// Ensure IO.cloud owns a channel/ICH in SY.identity, self-provisioning its ilk when the
-/// orchestrator did not inject one (`FLUXBEE_NODE_ILK_ID`). Returns the ICH id — the stable
-/// identity of the public URL that `publish_cloud_endpoint` will bind to an edge endpoint.
+/// SY.cloud's door channel in SY.identity, `(cloud, door)` in the root tenant's scope, on its own
+/// system ILK, the one SY.identity seeds from its name: it never provisions an ILK for itself
+/// (docs/io-to-sy-v1.md §2, decisions 5 and 8). Returns the ICH id, the stable identity of the
+/// public URL that `publish_cloud_endpoint` binds to an edge endpoint.
 async fn ensure_own_channel(
     dispatcher: &Arc<RouterDispatcher>,
     identity_target: &str,
-    self_tenant: &str,
-    channel_type: &str,
-    channel_address: &str,
+    own_ilk: &str,
 ) -> Result<String, String> {
     let cfg = IdentityProvisionConfig {
         target: identity_target.to_string(),
         timeout: Duration::from_secs(10),
     };
-    // Our own ilk: injected by the orchestrator at spawn, else self-provisioned. IO nodes
-    // are authorized for ILK_PROVISION (`IO.` prefix), so an unmanaged run can still stand
-    // up a real registered ilk to hang the owned channel on.
-    let self_ilk = match fluxbee_sdk::read_self_ilk_from_env() {
-        Some(ilk) => {
-            tracing::info!(ilk = %ilk, "IO.cloud using orchestrator-provided self ilk");
-            ilk
-        }
-        None => {
-            let input = ResolveOrCreateInput {
-                channel: channel_type.to_string(),
-                external_id: format!("{channel_address}-owner"),
-                src_ilk_override: None,
-                tenant_id: Some(self_tenant.to_string()),
-                tenant_hint: None,
-                attributes: json!({ "source": "io.cloud", "role": "self" }),
-                ilk_type: Some("agent".to_string()),
-            };
-            let ilk = strict_provision_ilk(dispatcher, &cfg, identity_target, &input)
-                .await
-                .map_err(|e| format!("self-provision ilk failed: {e}"))?;
-            tracing::info!(ilk = %ilk, "IO.cloud self-provisioned its ilk");
-            ilk
-        }
-    };
     let result = ensure_own_ich(
         dispatcher,
         &cfg,
-        identity_target,
-        &self_ilk,
-        self_tenant,
-        channel_type,
-        channel_address,
+        own_ilk,
+        fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+        CLOUD_CHANNEL_TYPE,
+        DOOR_ADDRESS,
     )
     .await
     .map_err(|e| format!("ensure_own_ich failed: {e}"))?;
     tracing::info!(
+        ilk = %own_ilk,
         ich_id = %result.ich_id,
         owner_l2_name = ?result.owner_l2_name,
         enabled = result.enabled,
-        "IO.cloud own ICH ensured"
+        "SY.cloud door channel ensured"
     );
     Ok(result.ich_id)
 }
@@ -1174,8 +786,8 @@ fn copy_optional_field(
     }
 }
 
-/// The identity SHM reads io.cloud answers Cloud from. A trait so that what the reads decide is
-/// tested on plain data (`shm_read_answer`); io.cloud itself reads its hive's region
+/// The identity SHM reads SY.cloud answers Cloud from. A trait so that what the reads decide is
+/// tested on plain data (`shm_read_answer`); SY.cloud itself reads its hive's region
 /// (`HiveIdentityShm`).
 trait IdentityShm {
     /// The ILK that holds `(channel_type, address)` in `scope`, by the region's index (the key
@@ -1192,8 +804,8 @@ trait IdentityShm {
     fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError>;
 }
 
-/// The identity SHM region of io.cloud's hive, the motherbee's, which SY.identity's primary
-/// writes. The SDK's strict readers: a region io.cloud cannot read is an error, never "it does not
+/// The identity SHM region of SY.cloud's hive, the motherbee's, which SY.identity's primary
+/// writes. The SDK's strict readers: a region SY.cloud cannot read is an error, never "it does not
 /// exist" (an authoritative read API).
 struct HiveIdentityShm<'a>(&'a str);
 
@@ -1818,7 +1430,7 @@ fn translate_cloud_op(
 }
 
 /// Translate a Cloud request (`{op, tenant_id, params}`) into the matching ADMIN_COMMAND and
-/// return the response payload. IO.cloud is the internal Fluxbee Cloud relay (spec §3): it injects
+/// return the response payload. SY.cloud is the internal Fluxbee Cloud relay (spec §3): it injects
 /// the (trusted for the MVP — §1.2) tenant claim into each admin call and relays over the same
 /// `send_admin_rpc` seam it already uses. The op→action pairs come from the shared
 /// `fluxbee_sdk::cloud::CLOUD_OP_ACTIONS` (SY.admin's relay allowlist derives from the same table);
@@ -1903,7 +1515,7 @@ async fn dispatch_cloud_op(
             request_id,
             // Launching a node, tearing one down and reading the usage records (SY.admin waits up to
             // 20 s for SY.storage) take the longest; all stay under the edge's 30 s. An exposure op
-            // takes about 15 s at most, a link that finds io.web's set older: three calls of 5 s
+            // takes about 15 s at most, a link that finds SY.web's set older: three calls of 5 s
             // (docs/io-web-v2-stage-2-1.md §5.1).
             timeout: Duration::from_secs(match action {
                 "run_node" | "kill_node" | "get_llm_usage" => 25,
@@ -2056,7 +1668,7 @@ fn cloud_view(op: &str, payload: Value) -> Value {
     }
 }
 
-/// Dispatch an io.cloud-LOCAL Cloud op (one of `CLOUD_LOCAL_OPS`) — io.cloud does the work itself;
+/// Dispatch an SY.cloud-LOCAL Cloud op (one of `CLOUD_LOCAL_OPS`) — SY.cloud does the work itself;
 /// these NEVER relay to SY.admin. `op` was already confirmed local by `is_cloud_local_op` upstream.
 async fn handle_local_cloud_op(
     sender: &NodeSender,
@@ -2088,7 +1700,7 @@ async fn handle_local_cloud_op(
 /// `pending` holds the pending signups (see `pending_signups`). `virtual` is the identity SHM's
 /// flag (FINDINGS A-396): `true` for an ED, a virtual person, and `false` for anyone else. It is
 /// always there, as `pending_signup` is, so Cloud tells an ED from a person by it, and both from
-/// an older IO.cloud's answer, which has no `virtual`.
+/// an older SY.cloud's answer, which has no `virtual`.
 fn ilk_shm_subset(i: &IdentityIlkOption, pending: &std::collections::HashSet<String>) -> Value {
     json!({
         "ilk_id": i.ilk_id,
@@ -2117,8 +1729,8 @@ fn pending_signups(options: &[IdentityIchOption]) -> std::collections::HashSet<S
         .collect()
 }
 
-/// FAST io.cloud-LOCAL identity reads served straight from the local identity SHM (io.cloud
-/// co-resides with SY.identity on motherbee) — the io.api read pattern, NO mesh round-trip. They
+/// FAST SY.cloud-LOCAL identity reads served straight from the local identity SHM (SY.cloud
+/// co-resides with SY.identity on motherbee), NO mesh round-trip. They
 /// return the SHM subset (identity + tenant + status + name + whether it is an ED); the full
 /// `identification` PII lives behind the `get_ilk_details` relay.
 fn handle_shm_read(state: &Arc<RuntimeState>, msg: &Message, op: &str) -> Value {
@@ -2133,7 +1745,7 @@ fn handle_shm_read(state: &Arc<RuntimeState>, msg: &Message, op: &str) -> Value 
         .get("tenant_id")
         .filter(|value| !value.is_null());
     shm_read_answer(
-        &HiveIdentityShm(&state.config.hive_id),
+        &HiveIdentityShm(&state.node.hive_id),
         &params,
         envelope_tenant,
         op,
@@ -2374,7 +1986,7 @@ fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
 /// A provision SY.identity refused keeps its code (an ambiguous email, a reserved channel, a
 /// deleted person, a Digital Executive's email: FINDINGS A-378); anything else is the identity
 /// service being unreachable.
-fn provision_error_reply(err: &sy_common::identity::IdentityError) -> Value {
+fn provision_error_reply(err: &IdentityError) -> Value {
     const PASSED_THROUGH: &[&str] = &[
         "ACCOUNT_AMBIGUOUS",
         "ILK_DELETED",
@@ -2384,7 +1996,7 @@ fn provision_error_reply(err: &sy_common::identity::IdentityError) -> Value {
         "ADDRESS_TAKEN",
     ];
     let refused = match err {
-        sy_common::identity::IdentityError::Other(message) => message
+        IdentityError::Other(message) => message
             .strip_prefix("provision rejected: ")
             .map(str::trim)
             .filter(|code| PASSED_THROUGH.contains(code)),
@@ -2399,7 +2011,7 @@ fn provision_error_reply(err: &sy_common::identity::IdentityError) -> Value {
     )
 }
 
-/// The two fields io.cloud must read off the Cloud request to relay a human registration: the
+/// The two fields SY.cloud must read off the Cloud request to relay a human registration: the
 /// verbatim `frontdesk_handoff` payload it forwards, plus the tenant + email it provisions on.
 #[derive(Debug)]
 struct RegisterHumanRequest {
@@ -2409,7 +2021,7 @@ struct RegisterHumanRequest {
     request_id: Option<String>,
 }
 
-/// Validate a `register_human` Cloud request and extract what io.cloud needs. io.cloud owns NO
+/// Validate a `register_human` Cloud request and extract what SY.cloud needs. SY.cloud owns NO
 /// format decision: it only checks the payload will reach the deterministic frontdesk path (it
 /// parses as the frontdesk's handoff) and carries the tenant + email required to provision. On
 /// failure it returns the JSON error to relay straight back to Cloud (the flow dies there).
@@ -2446,7 +2058,7 @@ fn parse_register_human_request(payload: &Value) -> Result<RegisterHumanRequest,
     }
     // tenant_id lives in the ROOT of the envelope, like the relay ops (io-cloud-api.md §4) — NOT in
     // params — and is validated (canonical tnt:<uuid>) BEFORE any provisioning so a bad tenant never
-    // mints an orphan ilk. io.cloud injects it into the handoff below so the frontdesk gets it.
+    // mints an orphan ilk. SY.cloud injects it into the handoff below so the frontdesk gets it.
     let tenant_id = require_tenant_id(
         payload.get("tenant_id").and_then(Value::as_str),
         "register_human",
@@ -2462,7 +2074,7 @@ fn parse_register_human_request(payload: &Value) -> Result<RegisterHumanRequest,
     }
     // The email is the person's account key, in the whole hive: the handler provisions its `cloud`
     // channel installation-wide, so one email is one account. Require a real address so a bare
-    // token can never collide with io.cloud's own channel keys.
+    // token can never collide with SY.cloud's own channel keys.
     let Some(email) = handoff
         .get("subject")
         .and_then(|s| s.get("email"))
@@ -2561,18 +2173,19 @@ fn frontdesk_reply_matcher() -> PendingMatcher {
 
 /// Op `register_human` — the automatic Fluxbee Cloud -> frontdesk human-registration relay. UNLIKE
 /// the admin-relay ops (create_tenant / put_token / provision_node), this NEVER touches SY.admin:
-///   1. io.cloud mints a TEMPORARY human ilk (ILK_PROVISION — IO nodes are authorized for it), then
+///   1. SY.cloud mints a TEMPORARY human ilk (ILK_PROVISION, which SY.identity takes from it by
+///      name), then
 ///   2. hands the Cloud `frontdesk_handoff` payload (VERBATIM) to the frontdesk via UNICAST to the
 ///      CONFIGURED registrar (`DEFAULT_FRONTDESK_TARGET` = `government.identity_frontdesk`). Unicast —
 ///      not the router's temporary-only Resolve force — because an explicit handoff must reach the
 ///      frontdesk for ANY ilk status: a repeat/idempotent registration of an already-`complete` human
-///      still lands, and `ILK_REGISTER` no-ops to success. io.cloud has no target discretion (it uses
+///      still lands, and `ILK_REGISTER` no-ops to success. SY.cloud has no target discretion (it uses
 ///      the one configured frontdesk); the force rule stays the safety net for IMPLICIT first-contact
-///      senders (io.slack/io.wapp). The `response_envelope` makes the frontdesk emit its STRUCTURED
+///      senders (the channel IOs). The `response_envelope` makes the frontdesk emit its STRUCTURED
 ///      `{success, human_message, error_code}` verdict instead of plain text; a synthetic thread_id
 ///      satisfies the frontdesk's user-message pre-gate (there is no conversation).
 ///
-/// io.cloud CONSTRUCTS no handoff — the JSON is a Cloud<->frontdesk contract; it reads only the tenant
+/// SY.cloud CONSTRUCTS no handoff — the JSON is a Cloud<->frontdesk contract; it reads only the tenant
 /// and email it provisions on, and stamps the verdict it relays with the ilk_id it minted.
 async fn handle_register_human(
     sender: &NodeSender,
@@ -2580,7 +2193,7 @@ async fn handle_register_human(
     msg: &Message,
 ) -> Value {
     // Validate the request (fail -> JSON error straight back to Cloud, flow dies) and extract the
-    // fields io.cloud needs. Cloud owns the format.
+    // fields SY.cloud needs. Cloud owns the format.
     let RegisterHumanRequest {
         handoff,
         tenant_id,
@@ -2593,29 +2206,19 @@ async fn handle_register_human(
 
     // (1) Provision the person's account: the `cloud` channel (the email) in the installation-wide
     // scope, so one email is one account, and the person charged to the requesting tenant
-    // (docs/ilk-tenant-model-v1.md §2.1). The same primitive every IO node uses for first contact.
+    // (docs/ilk-tenant-model-v1.md §2.1).
     let cfg = IdentityProvisionConfig {
-        target: state.config.identity_target.clone(),
+        target: state.node.identity_target.clone(),
         timeout: Duration::from_secs(10),
     };
-    let input = ResolveOrCreateInput {
-        channel: CLOUD_CHANNEL_TYPE.to_string(),
-        external_id: email,
-        src_ilk_override: None,
-        tenant_id: Some(tenant_id),
-        tenant_hint: None,
-        attributes: json!({ "source": "io.cloud", "role": "human" }),
-        ilk_type: Some("human".to_string()),
+    let input = ProvisionInput {
+        channel_type: CLOUD_CHANNEL_TYPE.to_string(),
+        address: email,
+        scope: fluxbee_sdk::DEFAULT_ROOT_TENANT_ID.to_string(),
+        tenant_id,
+        ilk_type: "human".to_string(),
     };
-    let outcome = match provision_ilk_in_scope(
-        &state.dispatcher,
-        &cfg,
-        &state.config.identity_target,
-        &input,
-        Some(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID),
-    )
-    .await
-    {
+    let outcome = match provision_ilk(&state.dispatcher, &cfg, &input).await {
         Ok(outcome) => outcome,
         Err(err) => return provision_error_reply(&err),
     };
@@ -2676,7 +2279,7 @@ async fn handle_register_human(
     };
 
     // (3) Parse the frontdesk's structured verdict and relay it to Cloud, stamped with the ilk_id
-    // io.cloud minted (the frontdesk's minimal contract omits it, but io.cloud knows it). An error
+    // SY.cloud minted (the frontdesk's minimal contract omits it, but SY.cloud knows it). An error
     // the frontdesk sends in its place reaches Cloud by its `retryable` (FINDINGS A-293).
     if reply.payload.get("type").and_then(Value::as_str) == Some("error") {
         let answer = frontdesk_error_reply(&temp_ilk, &reply.payload);
@@ -2689,7 +2292,7 @@ async fn handle_register_human(
             frontdesk_code = ?reply.payload.get("code").and_then(|v| v.as_str()),
             retryable = ?reply.payload.get("retryable").and_then(|v| v.as_bool()),
             error_code = ?answer.get("error_code").and_then(|v| v.as_str()),
-            "IO.cloud got an error from the frontdesk in place of its verdict"
+            "SY.cloud got an error from the frontdesk in place of its verdict"
         );
         return answer;
     }
@@ -2711,7 +2314,7 @@ async fn handle_register_human(
 /// `retryable` picks the code, never its text:
 /// - `retryable: true`: nothing was done that sending the request again would repeat, and the
 ///   cause may pass (the frontdesk was busy). That is `FRONTDESK_UNAVAILABLE`, the code of a
-///   frontdesk that does not answer within IO.cloud's 20 s, on which Cloud sends the request
+///   frontdesk that does not answer within SY.cloud's 20 s, on which Cloud sends the request
 ///   again: one code for one action.
 /// - anything else, `retryable` false or missing: `FRONTDESK_REJECTED`. The frontdesk failed on
 ///   this registration and does not say the same request would pass; a handler that failed may
@@ -2745,7 +2348,7 @@ fn frontdesk_error_reply(temp_ilk: &str, error: &Value) -> Value {
 }
 
 /// Cloud's answer from the frontdesk's structured verdict. `ilk_id` is where the person ended up:
-/// after a merge by email, the ILK that already had the email (the temporary io.cloud provisioned
+/// after a merge by email, the ILK that already had the email (the temporary SY.cloud provisioned
 /// is then only an alias of it), reported with `merged` and `merged_from_ilk_id`.
 fn register_human_reply(temp_ilk: &str, structured: &serde_json::Map<String, Value>) -> Value {
     let success = structured
@@ -2788,114 +2391,12 @@ fn register_human_reply(temp_ilk: &str, structured: &serde_json::Map<String, Val
     reply
 }
 
-impl Config {
-    /// Build the boot config the io.api way: node_name + identity from the managed spawn, infra from
-    /// the managed spawn config (with the generic env overrides io.api also honours), and the
-    /// admin/orchestrator/identity targets derived from the hive. NO `IO_CLOUD_*` config envs.
-    fn from_env() -> Result<Self, DynError> {
-        let node_name = env(FLUXBEE_NODE_NAME_ENV).ok_or_else(|| {
-            format!("missing required env {FLUXBEE_NODE_NAME_ENV} for managed spawn")
-        })?;
-        let hive_id = hive_from_node_name(&node_name).ok_or_else(|| {
-            format!("invalid {FLUXBEE_NODE_NAME_ENV}='{node_name}': expected <name>@<hive>")
-        })?;
-        let spawn_cfg = load_spawn_config(&node_name)?;
-        tracing::info!(path = %spawn_cfg.path.display(), "io-cloud loaded managed spawn config");
-        Self::from_spawn(node_name, hive_id, spawn_cfg)
-    }
-
-    /// The config from the node's name, its hive and its managed config.json.
-    fn from_spawn(
-        node_name: String,
-        hive_id: String,
-        spawn_cfg: SpawnConfig,
-    ) -> Result<Self, DynError> {
-        let spawn_doc = &spawn_cfg.doc;
-
-        Ok(Self {
-            node_name,
-            hive_id: hive_id.clone(),
-            node_version: env("NODE_VERSION")
-                .or_else(|| json_get_string(spawn_doc, "_system.runtime_version"))
-                .unwrap_or_else(|| "0.1.0".to_string()),
-            router_socket: PathBuf::from(
-                env("ROUTER_SOCKET")
-                    .or_else(|| json_get_string(spawn_doc, "node.router_socket"))
-                    .unwrap_or_else(|| "/var/run/fluxbee/routers".to_string()),
-            ),
-            uuid_persistence_dir: PathBuf::from(
-                env("UUID_PERSISTENCE_DIR")
-                    .or_else(|| json_get_string(spawn_doc, "node.uuid_persistence_dir"))
-                    .unwrap_or_else(|| "/var/lib/fluxbee/state/nodes".to_string()),
-            ),
-            config_dir: PathBuf::from(
-                env("CONFIG_DIR")
-                    .or_else(|| json_get_string(spawn_doc, "node.config_dir"))
-                    .unwrap_or_else(|| "/etc/fluxbee".to_string()),
-            ),
-            spawn_config_path: spawn_cfg.path,
-            // The nodes it answers to are never config: a `node.*_target` a config patch wrote
-            // would point Cloud's relay, put_token's values among it, at another node after a
-            // restart (FINDINGS A-350). SY.admin lives on the primary hive alone.
-            identity_target: format!("SY.identity@{hive_id}"),
-            admin_target: format!("SY.admin@{}", fluxbee_sdk::protocol::PRIMARY_HIVE_ID),
-            orchestrator_target: format!("SY.orchestrator@{hive_id}"),
-        })
-    }
-}
-
-fn load_spawn_config(node_name: &str) -> Result<SpawnConfig, DynError> {
-    let path = managed_node_config_path(node_name)
-        .map_err(|err| format!("failed to resolve managed config path: {err}"))?;
-    let raw = std::fs::read_to_string(&path).map_err(|err| {
-        format!(
-            "failed to read managed config file {}: {err}",
-            path.display()
-        )
-    })?;
-    let doc = serde_json::from_str::<Value>(&raw).map_err(|err| {
-        format!(
-            "failed to parse managed config JSON {}: {err}",
-            path.display()
-        )
-    })?;
-    Ok(SpawnConfig { path, doc })
-}
-
-fn hive_from_node_name(node_name: &str) -> Option<String> {
-    node_name
-        .split_once('@')
-        .map(|(_, hive)| hive.trim())
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-}
-
-fn env(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
-fn json_get_string(root: &Value, dotted_path: &str) -> Option<String> {
-    json_get_path(root, dotted_path)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-}
-
-fn json_get_path<'a>(root: &'a Value, dotted_path: &str) -> Option<&'a Value> {
-    let mut current = root;
-    for segment in dotted_path.split('.') {
-        current = current.get(segment)?;
-    }
-    Some(current)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluxbee_sdk::managed_control_plane::ManagedNodeLifecycleState;
+    use std::path::PathBuf;
+    use sy_common::cloud_config::MISSING_EDGE_NODE;
 
     /// FINDINGS A-390: an order sent again whose connection failed for good answers with its
     /// failure, the IO's word and a certificate's fingerprint among it, not as text only.
@@ -2935,27 +2436,6 @@ mod tests {
         assert_eq!(plain["error_detail"]["x"], 1);
     }
 
-    /// FINDINGS A-350: the nodes io.cloud answers to never come from its config.json, which a
-    /// config patch writes: a `node.*_target` there would point Cloud's relay at another node.
-    #[test]
-    fn a_config_names_none_of_the_nodes_io_cloud_answers_to() {
-        let rogue = "AI.rogue@worker1";
-        let doc = json!({ "node": {
-            "admin_target": rogue, "identity_target": rogue, "orchestrator_target": rogue } });
-        let config = Config::from_spawn(
-            "IO.cloud@motherbee".to_string(),
-            "motherbee".to_string(),
-            SpawnConfig {
-                path: PathBuf::from("/nonexistent/config.json"),
-                doc,
-            },
-        )
-        .expect("config");
-        assert_eq!(config.admin_target, "SY.admin@motherbee");
-        assert_eq!(config.identity_target, "SY.identity@motherbee");
-        assert_eq!(config.orchestrator_target, "SY.orchestrator@motherbee");
-    }
-
     /// The exposure ops (docs/io-web-v2-stage-2-1.md §5.3), each relayed to the action of its own
     /// name, with no tenant.
     const EXPOSURE_OPS: [&str; 6] = [
@@ -2969,7 +2449,7 @@ mod tests {
     /// An exposure id as SY.admin mints it, `exp:<uuid v4>`.
     const EXPOSURE_ID: &str = "exp:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 
-    /// The fields each exposure op takes, with values io.cloud relays as they are.
+    /// The fields each exposure op takes, with values SY.cloud relays as they are.
     fn exposure_op_fields(op: &str) -> Value {
         match op {
             "publish_exposure" => json!({
@@ -2984,7 +2464,7 @@ mod tests {
 
     #[test]
     fn translate_cloud_op_actions_match_the_shared_sdk_vocabulary() {
-        // FIX-12: io.cloud's op→action translation must agree with the single source in
+        // FIX-12: SY.cloud's op→action translation must agree with the single source in
         // fluxbee_sdk::cloud (which SY.admin's relay gate also derives from). Every exposed op maps
         // to its shared action, and every produced action is in the enforced allowlist.
         use fluxbee_sdk::cloud::{
@@ -3158,7 +2638,7 @@ mod tests {
         assert_eq!(ok.tenant_id, tnt);
         assert_eq!(ok.email, "juan@acme.com"); // trimmed
         assert_eq!(ok.request_id.as_deref(), Some("req-1"));
-        // The root tenant_id is injected into the handoff io.cloud forwards to the frontdesk.
+        // The root tenant_id is injected into the handoff SY.cloud forwards to the frontdesk.
         assert_eq!(
             ok.handoff.get("tenant_id").and_then(Value::as_str),
             Some(tnt)
@@ -3233,7 +2713,7 @@ mod tests {
             "company_name": null, "attributes": {"crm_customer_id": "crm-123"}, "nickname": 7
         })))
         .expect("a handoff the frontdesk reads");
-        // What io.cloud forwards is a handoff the frontdesk parses, with its own contract.
+        // What SY.cloud forwards is a handoff the frontdesk parses, with its own contract.
         assert!(gov_common::frontdesk_contract::parse_frontdesk_handoff(
             Some(FRONTDESK_HANDOFF_MSG),
             &ok.handoff
@@ -3241,22 +2721,22 @@ mod tests {
         .is_some());
     }
 
-    /// FINDINGS A-293: IO.cloud's gate reads the handoff with io-common's copy of the frontdesk's
+    /// FINDINGS A-293: SY.cloud's gate reads the handoff with sy-common's copy of the frontdesk's
     /// contract, and SY.frontdesk.gov parses it with gov-common's. A field made required, or given
     /// another type, in one copy alone would let the gate pass a handoff the frontdesk takes for a
     /// conversation, whose retryable answers read to Cloud as FRONTDESK_UNAVAILABLE on every
     /// attempt. The two copies take the same shapes, to the same handoff.
     #[test]
-    fn io_commons_handoff_contract_is_the_frontdesks() {
+    fn sy_commons_handoff_contract_is_the_frontdesks() {
         use gov_common::frontdesk_contract as frontdesk;
-        use sy_common::frontdesk_contract as io;
+        use sy_common::frontdesk_contract as sy;
         assert_eq!(
-            io::FRONTDESK_HANDOFF_PAYLOAD_TYPE,
+            sy::FRONTDESK_HANDOFF_PAYLOAD_TYPE,
             frontdesk::FRONTDESK_HANDOFF_PAYLOAD_TYPE
         );
-        assert_eq!(io::FRONTDESK_HANDOFF_MSG, frontdesk::FRONTDESK_HANDOFF_MSG);
+        assert_eq!(sy::FRONTDESK_HANDOFF_MSG, frontdesk::FRONTDESK_HANDOFF_MSG);
         assert_eq!(
-            io::FRONTDESK_SCHEMA_VERSION_V1,
+            sy::FRONTDESK_SCHEMA_VERSION_V1,
             frontdesk::FRONTDESK_SCHEMA_VERSION_V1
         );
 
@@ -3267,7 +2747,7 @@ mod tests {
                 "phone": "+54 9 11 0000-0000", "company_name": "ACME",
                 "attributes": {"crm_customer_id": "crm-123"}
             },
-            "tenant_id": TEST_TENANT, "context": {"source": "io.cloud"}
+            "tenant_id": TEST_TENANT, "context": {"source": "SY.cloud"}
         });
         let with = |field: &str, value: Value| {
             let mut shape = handoff.clone();
@@ -3323,8 +2803,8 @@ mod tests {
         ];
         let mut handoffs = 0;
         for shape in &shapes {
-            let ours = io::parse_frontdesk_handoff_payload(shape)
-                .map(|parsed| serde_json::to_value(parsed).expect("io-common's handoff"));
+            let ours = sy::parse_frontdesk_handoff_payload(shape)
+                .map(|parsed| serde_json::to_value(parsed).expect("sy-common's handoff"));
             let theirs = frontdesk::parse_frontdesk_handoff_payload(shape)
                 .map(|parsed| serde_json::to_value(parsed).expect("gov-common's handoff"));
             handoffs += usize::from(theirs.is_some());
@@ -3528,7 +3008,7 @@ mod tests {
         assert!(!tenant_in_params(
             &json!({"op": "get_ilk", "tenant_id": "tnt:x", "params": {}})
         ));
-        // Every error io.cloud writes has a code.
+        // Every error SY.cloud writes has a code.
         assert_eq!(cloud_error("x")["error_code"], "INVALID_REQUEST");
     }
 
@@ -3939,7 +3419,7 @@ mod tests {
         }
     }
 
-    /// io.web's stage 2.1 (docs/io-web-v2-stage-2-1.md §5.3): each exposure op relays to the action
+    /// SY.web's stage 2.1 (docs/io-web-v2-stage-2-1.md §5.3): each exposure op relays to the action
     /// of its own name with its own fields only, dropping the rest as the other relay ops do, and
     /// refuses an envelope tenant, whichever, rather than ignore it. SY.admin checks the values.
     #[test]
@@ -4191,7 +3671,7 @@ mod tests {
             routing: Routing {
                 src: "edge-uuid".to_string(),
                 src_l2_name: Some("SY.edge@ingress1".to_string()),
-                dst: Destination::Unicast("IO.cloud@motherbee".to_string()),
+                dst: Destination::Unicast("SY.cloud@motherbee".to_string()),
                 ttl: 16,
                 trace_id: "trace".to_string(),
             },
@@ -4223,13 +3703,12 @@ mod tests {
         assert!(authorize_cloud_message(&msg, "ich:other", None).is_err());
     }
 
-    const NODE: &str = "IO.cloud@motherbee";
-    const ROOT_TENANT: &str = "tnt:00000000-0000-0000-0000-000000000001";
+    const NODE: &str = "SY.cloud@motherbee";
 
-    /// A fresh managed-nodes root of the test's own under the system's temp dir.
+    /// A fresh nodes root of the test's own under the system's temp dir.
     fn nodes_root(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "io-cloud-nodes-{label}-{}-{}",
+            "sy-cloud-nodes-{label}-{}-{}",
             std::process::id(),
             Uuid::new_v4()
         ));
@@ -4237,42 +3716,67 @@ mod tests {
         dir
     }
 
-    fn write_config(root: &Path, config: &Value) {
-        let path = fluxbee_sdk::managed_node_config_path_with_root(NODE, root).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, config.to_string()).unwrap();
+    /// SY.cloud's `config.json` as its store writes it, with `config` at `config_version`.
+    fn write_config(root: &Path, config_version: u64, config: &Value) {
+        let dir = sy_common::config::node_dir(root, NODE);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = json!({"schema_version": 1, "config_version": config_version, "config": config});
+        std::fs::write(dir.join("config.json"), file.to_string()).unwrap();
     }
 
-    fn boot(root: &Path) -> IoControlPlaneState {
-        boot_control_plane(NODE, &IoCloudAdapterConfigContract, root)
+    fn store(root: &Path) -> ConfigStore {
+        ConfigStore::open(NODE, root, CloudConfig)
     }
 
-    /// FINDINGS A-91: io.cloud's defaults do not cover its work, so the orchestrator's seed alone,
-    /// and no config.json at all, boot UNCONFIGURED, naming what it misses, `io.edge_node`; never
-    /// a silent UNCONFIGURED. The reason says how the edge gets there: the publish applies it to
-    /// the running io.cloud at once (FINDINGS A-255), as a CONFIG_SET does, so it names no restart.
+    /// A CONFIG_SET of `config` at `config_version`, from the router-stamped `caller`.
+    fn config_set(caller: &str, config_version: u64, config: Value) -> Message {
+        use fluxbee_sdk::node_config::{
+            build_node_config_set_message, NodeConfigEnvelopeOptions, NodeConfigSetPayload,
+        };
+        let mut message = build_node_config_set_message(
+            "uuid-of-the-caller",
+            NODE,
+            &NodeConfigSetPayload {
+                node_name: NODE.to_string(),
+                config_version,
+                config,
+                ..NodeConfigSetPayload::default()
+            },
+            &NodeConfigEnvelopeOptions::default(),
+            "trace-config-set",
+        )
+        .expect("a CONFIG_SET");
+        message.routing.src_l2_name = Some(caller.to_string());
+        message
+    }
+
+    /// FINDINGS A-350: the nodes SY.cloud answers to are its hive's, never config: a
+    /// `node.*_target` a config could name would point Cloud's relay at another node.
     #[test]
-    fn the_seed_alone_boots_unconfigured_naming_the_missing_edge() {
-        let root = nodes_root("seed");
-        let state = boot(&root);
-        assert_eq!(state.current_state, IoNodeLifecycleState::Unconfigured);
-        assert_eq!(state.effective_config, None);
+    fn the_nodes_sy_cloud_answers_to_are_its_hives() {
+        let node = Node::of(&SyNode::on_hive(NODE_BASE_NAME, "motherbee"));
         assert_eq!(
-            state.last_error.as_ref().map(|error| error.code.as_str()),
-            Some(MISSING_EDGE_NODE)
+            node,
+            Node {
+                name: NODE.to_string(),
+                hive_id: "motherbee".to_string(),
+                identity_target: "SY.identity@motherbee".to_string(),
+                admin_target: "SY.admin@motherbee".to_string(),
+            }
         );
+    }
 
-        let seed = json!({
-            "tenant_id": ROOT_TENANT,
-            "_system": {"config_version": 3, "ilk_id": "ilk:11111111-2222-3333-4444-555555555555"},
-        });
-        write_config(&root, &seed);
-        let state = boot(&root);
-        assert_eq!(state.current_state, IoNodeLifecycleState::Unconfigured);
-        assert_eq!(
-            state.config_version, 3,
-            "kept, so CONFIG_SET stays monotonic"
-        );
+    /// FINDINGS A-91: SY.cloud's defaults do not cover its work, so with no config.json, or one
+    /// without an edge, it is UNCONFIGURED, naming what it misses, `io.edge_node`; never a silent
+    /// UNCONFIGURED. The reason says how the edge gets there: the publish applies it to the running
+    /// SY.cloud at once (FINDINGS A-255), as a CONFIG_SET does, so it names no restart.
+    #[test]
+    fn no_config_boots_unconfigured_naming_the_missing_edge() {
+        let root = nodes_root("defaults");
+        let state = store(&root).state();
+        assert_eq!(state.lifecycle, ManagedNodeLifecycleState::Unconfigured);
+        assert_eq!(state.effective, Some(json!({"io": {}})));
+        assert_eq!(state.config_version, 0);
         let error = state.last_error.expect("what it misses");
         assert_eq!(error.code, MISSING_EDGE_NODE);
         for what in [
@@ -4289,125 +3793,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// What `publish_cloud_endpoint` records (`set_node_config` of `io.edge_node`, written to
-    /// config.json) boots CONFIGURED on that edge. A config the contract accepts without an edge is
-    /// still UNCONFIGURED, missing it, and so is a CONFIG_SET without one; a config the contract
-    /// refuses is FAILED_CONFIG with the contract's reason.
+    /// What `publish_cloud_endpoint` applies (a CONFIG_SET of `io.edge_node`, persisted) boots
+    /// CONFIGURED on that edge. A config the contract takes without an edge is still UNCONFIGURED,
+    /// missing it; a config the contract refuses is FAILED_CONFIG with the contract's reason.
     #[test]
     fn only_a_config_that_names_an_edge_is_configured() {
         let root = nodes_root("edge");
-        write_config(
-            &root,
-            &json!({
-                "io": {"edge_node": "SY.edge@ingress1"},
-                "tenant_id": ROOT_TENANT,
-                "_system": {"config_version": 4},
-            }),
-        );
-        let state = boot(&root);
-        assert_eq!(state.current_state, IoNodeLifecycleState::Configured);
+        write_config(&root, 4, &json!({"io": {"edge_node": "SY.edge@ingress1"}}));
+        let state = store(&root).state();
+        assert_eq!(state.lifecycle, ManagedNodeLifecycleState::Configured);
         assert_eq!(
-            trusted_edge_node(state.effective_config.as_ref()).as_deref(),
+            trusted_edge_node(state.effective.as_ref()).as_deref(),
             Some("SY.edge@ingress1")
         );
         assert_eq!(state.last_error, None);
 
-        write_config(&root, &json!({"io": {}, "_system": {"config_version": 5}}));
-        let state = boot(&root);
-        assert_eq!(state.current_state, IoNodeLifecycleState::Unconfigured);
-        assert_eq!(state.effective_config, Some(json!({"io": {}})));
+        write_config(&root, 5, &json!({"io": {}}));
+        let state = store(&root).state();
+        assert_eq!(state.lifecycle, ManagedNodeLifecycleState::Unconfigured);
+        assert_eq!(state.effective, Some(json!({"io": {}})));
         assert_eq!(
             state.last_error.as_ref().map(|error| error.code.as_str()),
             Some(MISSING_EDGE_NODE)
         );
 
-        write_config(
-            &root,
-            &json!({"io": {"edge_node": "AI.x@motherbee"}, "_system": {"config_version": 6}}),
-        );
-        let state = boot(&root);
-        assert_eq!(state.current_state, IoNodeLifecycleState::FailedConfig);
-        assert_eq!(state.effective_config, None);
+        write_config(&root, 6, &json!({"io": {"edge_node": "AI.x@motherbee"}}));
+        let state = store(&root).state();
+        assert_eq!(state.lifecycle, ManagedNodeLifecycleState::FailedConfig);
+        assert_eq!(state.effective, None);
+        assert_eq!(state.config_version, 6);
         let error = state.last_error.expect("why");
         assert_eq!(error.code, "invalid_config");
         assert!(error.message.contains("SY.edge"), "{}", error.message);
         let _ = std::fs::remove_dir_all(root);
-
-        let mut set = IoControlPlaneState {
-            current_state: IoNodeLifecycleState::Configured,
-            config_source: IoConfigSource::Dynamic,
-            schema_version: 1,
-            config_version: 7,
-            effective_config: Some(json!({"io": {}})),
-            last_error: None,
-        };
-        require_trusted_edge(&mut set);
-        assert_eq!(set.current_state, IoNodeLifecycleState::Unconfigured);
-        assert_eq!(set.effective_config, Some(json!({"io": {}})), "applied");
-        set.effective_config = Some(json!({"io": {"edge_node": "SY.edge@ingress1"}}));
-        require_trusted_edge(&mut set);
-        assert_eq!(set.current_state, IoNodeLifecycleState::Configured);
-        assert_eq!(set.last_error, None);
     }
 
-    /// FINDINGS A-91: the status is HEALTHY only while io.cloud trusts an edge, where the SDK's
-    /// default handler said HEALTHY always, and CONFIG_GET is `ok` only then; otherwise both give
-    /// the same reason: `missing_edge_node`, or the contract's for a refused config.
+    /// FINDINGS A-91: the status is HEALTHY only while SY.cloud trusts an edge, and CONFIG_GET is
+    /// `ok` only then; otherwise both give the same reason: `missing_edge_node`, or the contract's
+    /// for a refused config.
     #[test]
     fn the_status_and_the_config_answer_name_what_is_missing() {
         let root = nodes_root("answers");
-        let missing = boot(&root);
-        let _ = std::fs::remove_dir_all(root);
-
-        let status = node_status_payload(&missing);
+        let missing = store(&root);
+        let status = missing.state().status_payload();
         assert_eq!(status["status"], "ok");
         assert_eq!(status["health_state"], "DEGRADED");
         assert_eq!(status["lifecycle_state"], "UNCONFIGURED");
         assert_eq!(status["last_error"]["code"], MISSING_EDGE_NODE);
-        let answer = config_get_answer(NODE, &missing, &IoCloudAdapterConfigContract);
+        let answer = missing.get_answer(&missing.state());
         assert_eq!(answer["ok"], false);
         assert_eq!(answer["state"], "UNCONFIGURED");
-        assert_eq!(answer["error"]["code"], MISSING_EDGE_NODE);
         assert_eq!(answer["error"], status["last_error"]);
+        assert_eq!(answer["contract"]["node_kind"], "SY.cloud");
+        assert_eq!(
+            answer["contract"]["optional_fields"],
+            json!(["config.io.edge_node"])
+        );
 
-        let no_edge = IoControlPlaneState {
-            effective_config: Some(json!({"io": {}})),
-            config_source: IoConfigSource::Dynamic,
-            ..missing.clone()
-        };
-        let answer = config_get_answer(NODE, &no_edge, &IoCloudAdapterConfigContract);
-        assert_eq!(answer["ok"], false, "a config in use, and still no edge");
-        assert_eq!(answer["error"]["code"], MISSING_EDGE_NODE);
-
-        let refused = IoControlPlaneState {
-            current_state: IoNodeLifecycleState::FailedConfig,
-            last_error: Some(IoControlPlaneErrorInfo {
-                code: "invalid_config".to_string(),
-                message: "io.edge_node must be an SY.edge L2 name (got 'AI.x@motherbee')"
-                    .to_string(),
-            }),
-            ..missing.clone()
-        };
-        let status = node_status_payload(&refused);
+        write_config(&root, 2, &json!({"io": {"edge_node": "AI.x@motherbee"}}));
+        let refused = store(&root);
+        let status = refused.state().status_payload();
         assert_eq!(status["health_state"], "DEGRADED");
         assert_eq!(status["lifecycle_state"], "FAILED_CONFIG");
         assert_eq!(status["last_error"]["code"], "invalid_config");
-        let answer = config_get_answer(NODE, &refused, &IoCloudAdapterConfigContract);
+        let answer = refused.get_answer(&refused.state());
         assert_eq!(answer["ok"], false);
         assert_eq!(answer["error"]["code"], "invalid_config");
 
-        let configured = IoControlPlaneState {
-            current_state: IoNodeLifecycleState::Configured,
-            config_source: IoConfigSource::OrchestratorFallback,
-            effective_config: Some(json!({"io": {"edge_node": "SY.edge@ingress1"}})),
-            last_error: None,
-            ..missing
-        };
-        let status = node_status_payload(&configured);
+        write_config(&root, 3, &json!({"io": {"edge_node": "SY.edge@ingress1"}}));
+        let configured = store(&root);
+        let _ = std::fs::remove_dir_all(root);
+        let status = configured.state().status_payload();
         assert_eq!(status["health_state"], "HEALTHY");
         assert_eq!(status["lifecycle_state"], "CONFIGURED");
         assert!(status.get("last_error").is_none());
-        let answer = config_get_answer(NODE, &configured, &IoCloudAdapterConfigContract);
+        let answer = configured.get_answer(&configured.state());
         assert_eq!(answer["ok"], true);
         assert_eq!(answer["state"], "CONFIGURED");
         assert_eq!(answer["error"], Value::Null);
@@ -4417,46 +3877,34 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-91's review: a CONFIG_SET that names no edge is applied (`ok`, the config in use
-    /// and persisted), and its answer says what io.cloud still misses, as its status does, where the
-    /// family's answer had a null `error`; SY.admin gives it as `node_error` with its 200. One that
-    /// names an edge is CONFIGURED, with no error, and says it applied the edge.
-    #[test]
-    fn a_config_set_without_an_edge_is_applied_and_its_answer_says_what_is_missing() {
-        let set = |config: Value, config_version: u64| NodeConfigSetPayload {
-            node_name: NODE.to_string(),
-            config_version,
-            config,
-            ..NodeConfigSetPayload::default()
-        };
-        let contract = IoCloudAdapterConfigContract;
+    /// FINDINGS A-91's review and A-255, through the handler, as `publish_cloud_endpoint` applies
+    /// the edge: a CONFIG_SET that names no edge is applied (`ok`, the config in use and
+    /// persisted), and its answer says what SY.cloud still misses, as its status does; one that
+    /// names an edge is CONFIGURED, with no error, says it applied the edge, and the next request
+    /// is judged by it. Only SY.admin@motherbee configures it.
+    #[tokio::test]
+    async fn a_config_set_reaches_the_live_config_and_says_what_is_missing() {
+        let root = nodes_root("config-set");
+        let (state, _router) = sy_cloud_on_a_test_router_with(store(&root));
+        let admin = sy_common::config::CONFIG_AUTHORITY;
 
-        let no_edge = set(json!({"io": {"inbound_family": "user"}}), 8);
-        let effective = apply_adapter_config_replace(&contract, &no_edge.config).expect("valid");
-        let next = config_set_state(&no_edge, effective);
-        assert_eq!(next.current_state, IoNodeLifecycleState::Unconfigured);
-        assert_eq!(next.config_source, IoConfigSource::Dynamic);
-        assert_eq!(next.config_version, 8);
-        assert_eq!(
-            next.effective_config,
-            Some(json!({"io": {"inbound_family": "user"}})),
-            "applied"
-        );
-        let answer = config_set_answer(NODE, &next, &[]);
-        assert_eq!(answer["ok"], true, "applied and persisted");
+        let answer = handle_config(&state, &config_set(admin, 8, json!({"io": {}})));
+        assert_eq!(answer["ok"], true, "applied and persisted: {answer}");
         assert_eq!(answer["state"], "UNCONFIGURED");
         assert_eq!(answer["config_version"], 8);
         assert_eq!(answer["error"]["code"], MISSING_EDGE_NODE);
-        assert_eq!(answer["error"], node_status_payload(&next)["last_error"]);
+        assert_eq!(
+            answer["error"],
+            state.config.state().status_payload()["last_error"]
+        );
         assert_eq!(answer["apply"]["mode"], "hot_reload");
         assert_eq!(answer["apply"]["hot_applied"], json!([]));
+        assert_eq!(answer["runtime"]["trusted_edge"], Value::Null);
 
-        let edge = set(json!({"io": {"edge_node": "SY.edge@ingress1"}}), 9);
-        let effective = apply_adapter_config_replace(&contract, &edge.config).expect("valid");
-        let next = config_set_state(&edge, effective);
-        assert_eq!(next.current_state, IoNodeLifecycleState::Configured);
-        assert_eq!(next.last_error, None);
-        let answer = config_set_answer(NODE, &next, &["io.edge_node".to_string()]);
+        let answer = handle_config(
+            &state,
+            &config_set(admin, 9, json!({"io": {"edge_node": "SY.edge@ingress1"}})),
+        );
         assert_eq!(answer["ok"], true);
         assert_eq!(answer["state"], "CONFIGURED");
         assert_eq!(answer["error"], Value::Null);
@@ -4465,6 +3913,25 @@ mod tests {
             answer["effective_config"]["io"]["edge_node"],
             "SY.edge@ingress1"
         );
+        assert_eq!(answer["runtime"]["trusted_edge"], "SY.edge@ingress1");
+        assert_eq!(
+            trusted_edge_node(state.config.state().effective.as_ref()).as_deref(),
+            Some("SY.edge@ingress1"),
+            "the live config the next request is judged by"
+        );
+        assert_eq!(store(&root).state(), state.config.state(), "persisted");
+
+        for caller in [
+            "SY.orchestrator@motherbee",
+            "SY.admin@worker1",
+            "SY.edge@ingress1",
+        ] {
+            let answer = handle_config(&state, &config_set(caller, 10, json!({"io": {}})));
+            assert_eq!(answer["ok"], false, "{caller}");
+            assert_eq!(answer["error"]["code"], "unauthorized", "{caller}");
+        }
+        assert_eq!(state.config.state().config_version, 9);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn status_request(trace_id: &str) -> Message {
@@ -4486,17 +3953,19 @@ mod tests {
     }
 
     /// FINDINGS A-91's review: NODE_STATUS_GET is answered to whoever asked, on its trace, as
-    /// NODE_STATUS_GET_RESPONSE, with the status of the live control plane it is given.
+    /// NODE_STATUS_GET_RESPONSE, with the status of the live config it is given.
     #[test]
     fn node_status_is_answered_to_the_asker_from_the_live_state() {
         let request = status_request("trace-status-1");
         assert!(is_node_status_request(&request));
         let root = nodes_root("status-reply");
-        let missing = boot(&root);
+        let missing = store(&root).state();
+        write_config(&root, 1, &json!({"io": {"edge_node": "SY.edge@ingress1"}}));
+        let trusting = store(&root).state();
         let _ = std::fs::remove_dir_all(root);
 
-        let reply = node_status_reply("uuid-of-io-cloud", &request, &missing);
-        assert_eq!(reply.routing.src, "uuid-of-io-cloud");
+        let reply = node_status_reply("uuid-of-sy-cloud", &request, &missing);
+        assert_eq!(reply.routing.src, "uuid-of-sy-cloud");
         let Destination::Unicast(dst) = &reply.routing.dst else {
             panic!("a reply goes to whoever asked: {:?}", reply.routing.dst);
         };
@@ -4507,16 +3976,11 @@ mod tests {
             reply.meta.msg.as_deref(),
             Some(MSG_NODE_STATUS_GET_RESPONSE)
         );
-        assert_eq!(reply.payload, node_status_payload(&missing));
+        assert_eq!(reply.payload, missing.status_payload());
         assert_eq!(reply.payload["health_state"], "DEGRADED");
         assert_eq!(reply.payload["last_error"]["code"], MISSING_EDGE_NODE);
 
-        let mut trusting = IoControlPlaneState {
-            effective_config: Some(json!({"io": {"edge_node": "SY.edge@ingress1"}})),
-            ..missing
-        };
-        require_trusted_edge(&mut trusting);
-        let reply = node_status_reply("uuid-of-io-cloud", &request, &trusting);
+        let reply = node_status_reply("uuid-of-sy-cloud", &request, &trusting);
         assert_eq!(reply.payload["health_state"], "HEALTHY");
         assert_eq!(reply.payload["lifecycle_state"], "CONFIGURED");
     }
@@ -4525,10 +3989,9 @@ mod tests {
     /// its first branch, ahead of the config commands and the edge gate, and the SDK's default
     /// handler, which says HEALTHY whatever the state, is called nowhere.
     ///
-    /// It is pinned by reading the source because the property is one of ORDER, as io.slack's
-    /// `control_traffic_never_reaches_the_path_out_to_slack`: a test on `node_status_reply` alone
-    /// passes just as happily with the default handler put back ahead of it. The literals are
-    /// split with `concat!` so this test cannot find ITSELF.
+    /// It is pinned by reading the source because the property is one of ORDER: a test on
+    /// `node_status_reply` alone passes just as happily with the default handler put back ahead
+    /// of it. The literals are split with `concat!` so this test cannot find ITSELF.
     #[test]
     fn the_receive_loop_answers_node_status_from_the_config_state() {
         let src = include_str!("main.rs");
@@ -4548,7 +4011,7 @@ mod tests {
         let receive = in_loop(concat!("incoming.", "recv()"));
         let status = in_loop(concat!("if is_node_status_", "request(&msg) {"));
         let reply = in_loop(concat!("node_status_", "reply(sender.uuid(), &msg, "));
-        let config = in_loop(concat!("if is_config_", "command(&msg) {"));
+        let config = in_loop(concat!("if is_config_", "request(&msg) {"));
         let edge_gate = in_loop(concat!("if !message_from_", "configured_edge("));
         assert!(
             receive < status && status < reply && reply < config && config < edge_gate,
@@ -4561,16 +4024,16 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-255: the edge `publish_cloud_endpoint` publishes on reaches the running io.cloud
-    /// (SY.admin applies it with a CONFIG_SET), so no text of io.cloud tells the operator to restart
-    /// it after a publish any more, as `missing_edge_node`'s reason and the line logged for a
+    /// FINDINGS A-255: the edge `publish_cloud_endpoint` publishes on reaches the running SY.cloud
+    /// (SY.admin applies it with a CONFIG_SET), so no text of SY.cloud tells the operator to
+    /// restart it after a publish, as `missing_edge_node`'s reason and the line logged for a
     /// dropped request did in 0.1.131. Read from the source, the literals split so this test cannot
     /// find itself.
     #[test]
-    fn no_text_of_io_cloud_asks_for_a_restart_after_a_publish() {
+    fn no_text_of_sy_cloud_asks_for_a_restart_after_a_publish() {
         let src = include_str!("main.rs");
         for gone in [
-            concat!("restart IO", ".cloud"),
+            concat!("restart SY", ".cloud"),
             concat!("trusted after its ", "restart"),
             concat!("reads only when it ", "starts"),
             concat!("(restart", "_node)"),
@@ -4637,7 +4100,6 @@ mod tests {
 
     #[test]
     fn a_refused_account_keeps_its_code() {
-        use sy_common::identity::IdentityError;
         for code in ["ACCOUNT_AMBIGUOUS", "ADDRESS_TAKEN"] {
             let reply =
                 provision_error_reply(&IdentityError::Other(format!("provision rejected: {code}")));
@@ -4996,41 +4458,40 @@ mod tests {
     /// The temporary ILK SY.identity gives the person in the tests through the handler.
     const TEST_TEMP_ILK: &str = "ilk:33333333-3333-4333-8333-333333333333";
 
-    /// An io.cloud whose router is the test: the SDK's in-process harness, with the receive loop's
-    /// routes. The test plays SY.identity and the frontdesk.
-    fn io_cloud_on_a_test_router() -> (Arc<RuntimeState>, fluxbee_sdk::RouterDispatcherTestHarness)
+    /// An SY.cloud whose router is the test: the SDK's in-process harness, with the receive loop's
+    /// routes, on its defaults. The test plays SY.identity, SY.admin and the frontdesk.
+    fn sy_cloud_on_a_test_router() -> (Arc<RuntimeState>, fluxbee_sdk::RouterDispatcherTestHarness)
     {
+        sy_cloud_on_a_test_router_with(ConfigStore::open(
+            NODE,
+            Path::new("/nonexistent/sy-cloud-tests"),
+            CloudConfig,
+        ))
+    }
+
+    /// The same, with `config`.
+    fn sy_cloud_on_a_test_router_with(
+        config: ConfigStore,
+    ) -> (Arc<RuntimeState>, fluxbee_sdk::RouterDispatcherTestHarness) {
         let (dispatcher, router) = fluxbee_sdk::RouterDispatcherTestHarness::new(
-            "IO.cloud@motherbee",
-            io_cloud_route_profile().expect("the routes"),
+            NODE,
+            cloud_route_profile().expect("the routes"),
         );
-        let control_plane = IoControlPlaneState::default();
         let state = Arc::new(RuntimeState {
-            config: Config {
-                node_name: "IO.cloud@motherbee".to_string(),
-                hive_id: MOTHERBEE_HIVE.to_string(),
-                node_version: "test".to_string(),
-                router_socket: PathBuf::new(),
-                uuid_persistence_dir: PathBuf::new(),
-                config_dir: PathBuf::new(),
-                spawn_config_path: PathBuf::new(),
-                identity_target: "SY.identity@motherbee".to_string(),
-                admin_target: "SY.admin@motherbee".to_string(),
-                orchestrator_target: "SY.orchestrator@motherbee".to_string(),
-            },
-            own_ich: "ich:14b66389-d425-531c-a140-a591d25e8f39".to_string(),
-            control_metrics: Arc::new(IoControlPlaneMetrics::with_initial_state(
-                control_plane.current_state.as_str(),
-                control_plane.config_version,
-            )),
-            control_plane: Arc::new(RwLock::new(control_plane)),
-            adapter_contract: Arc::new(IoCloudAdapterConfigContract),
+            node: Node::of(&SyNode::on_hive(NODE_BASE_NAME, "motherbee")),
+            own_ich: fluxbee_sdk::stable_ich_id(
+                CLOUD_CHANNEL_TYPE,
+                DOOR_ADDRESS,
+                fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+            )
+            .expect("the door's ICH"),
+            config,
             dispatcher,
         });
         (state, router)
     }
 
-    /// A peer's answer to one of io.cloud's requests: the same trace, back to io.cloud.
+    /// A peer's answer to one of SY.cloud's requests: the same trace, back to SY.cloud.
     fn answer_to(request: &Message, msg_type: &str, msg: Option<&str>, payload: Value) -> Message {
         Message {
             routing: Routing {
@@ -5058,13 +4519,13 @@ mod tests {
         .await
     }
 
-    /// Cloud's `register_human` of one person, as the edge hands it to io.cloud.
+    /// Cloud's `register_human` of one person, as the edge hands it to SY.cloud.
     fn register_human_request() -> Message {
         Message {
             routing: Routing {
                 src: "uuid-of-the-edge".to_string(),
                 src_l2_name: Some("SY.edge@ingress1".to_string()),
-                dst: Destination::Unicast("IO.cloud@motherbee".to_string()),
+                dst: Destination::Unicast("SY.cloud@motherbee".to_string()),
                 ttl: 16,
                 trace_id: "trace-of-the-cloud-request".to_string(),
             },
@@ -5086,14 +4547,14 @@ mod tests {
     /// The same, with the handoff answered by the message `answer` makes of it: the frontdesk's,
     /// or the router's in its place.
     async fn register_human_answered_with(answer: impl FnOnce(&Message) -> Message) -> Value {
-        let (state, mut router) = io_cloud_on_a_test_router();
+        let (state, mut router) = sy_cloud_on_a_test_router();
         let sender = state.dispatcher.sender_snapshot();
         let request = register_human_request();
         let peers = async {
             let provision = router
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("io.cloud provisions the person first");
+                .expect("SY.cloud provisions the person first");
             assert_eq!(
                 provision.meta.msg.as_deref(),
                 Some(fluxbee_sdk::MSG_ILK_PROVISION)
@@ -5111,25 +4572,20 @@ mod tests {
             let handoff = router
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("then io.cloud hands the person to the frontdesk");
+                .expect("then SY.cloud hands the person to the frontdesk");
             assert_eq!(handoff.meta.msg.as_deref(), Some(FRONTDESK_HANDOFF_MSG));
             assert!(matches!(
                 &handoff.routing.dst,
                 Destination::Unicast(target) if target == DEFAULT_FRONTDESK_TARGET
             ));
             // The frontdesk runs it as a handoff, by gov-common's own reading (FINDINGS A-293): a
-            // `user` message with its mark and shape, from an IO node.
+            // `user` message with its mark and shape.
             assert_eq!(handoff.meta.msg_type, USER_KIND);
             assert!(gov_common::frontdesk_contract::parse_frontdesk_handoff(
                 handoff.meta.msg.as_deref(),
                 &handoff.payload
             )
             .is_some());
-            assert!(
-                gov_common::frontdesk_contract::frontdesk_handoff_sender_allowed(Some(
-                    state.config.node_name.as_str()
-                ))
-            );
             router
                 .inject(answer(&handoff))
                 .await
@@ -5145,14 +4601,14 @@ mod tests {
     /// frontdesk.
     #[tokio::test]
     async fn an_eds_email_reaches_cloud_as_address_taken() {
-        let (state, mut router) = io_cloud_on_a_test_router();
+        let (state, mut router) = sy_cloud_on_a_test_router();
         let sender = state.dispatcher.sender_snapshot();
         let request = register_human_request();
         let identity = async {
             let provision = router
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("io.cloud provisions the person first");
+                .expect("SY.cloud provisions the person first");
             assert_eq!(
                 provision.meta.msg.as_deref(),
                 Some(fluxbee_sdk::MSG_ILK_PROVISION)
@@ -5319,7 +4775,7 @@ mod tests {
         let unavailable = json!({
             "status": "error", "action": "issue_exposure_link", "request_id": "req-link",
             "payload": {"retryable": true}, "error_code": "IO_WEB_UNAVAILABLE",
-            "error_detail": "io.web did not answer",
+            "error_detail": "SY.web did not answer",
         });
         for (answer, cloud_sees) in [
             (
@@ -5331,10 +4787,10 @@ mod tests {
             (
                 unavailable,
                 json!({"status": "error", "op": "issue_exposure_link", "request_id": "req-link",
-                       "error_code": "IO_WEB_UNAVAILABLE", "error_detail": "io.web did not answer"}),
+                       "error_code": "IO_WEB_UNAVAILABLE", "error_detail": "SY.web did not answer"}),
             ),
         ] {
-            let (state, mut router) = io_cloud_on_a_test_router();
+            let (state, mut router) = sy_cloud_on_a_test_router();
             let request = json!({
                 "op": "issue_exposure_link", "request_id": "req-link",
                 "params": {"exposure_id": EXPOSURE_ID, "duration_s": 600},
@@ -5343,7 +4799,7 @@ mod tests {
                 let command = router
                     .next_outgoing_within(Duration::from_secs(5))
                     .await
-                    .expect("io.cloud asks SY.admin");
+                    .expect("SY.cloud asks SY.admin");
                 assert_eq!(
                     command.meta.msg.as_deref(),
                     Some(fluxbee_sdk::MSG_ADMIN_COMMAND)
@@ -5371,8 +4827,8 @@ mod tests {
             let (seen, ()) = tokio::join!(
                 dispatch_cloud_op(
                     &state.dispatcher,
-                    &state.config.admin_target,
-                    &state.config.hive_id,
+                    &state.node.admin_target,
+                    &state.node.hive_id,
                     &request
                 ),
                 admin
@@ -5382,25 +4838,25 @@ mod tests {
     }
 
     /// A numeric envelope tenant on each exposure op, through the relay: refused with
-    /// INVALID_REQUEST at once, and no ADMIN_COMMAND leaves io.cloud. The tenant is read by its
+    /// INVALID_REQUEST at once, and no ADMIN_COMMAND leaves SY.cloud. The tenant is read by its
     /// presence (`envelope_tenant`); read as absent, the op would go to SY.admin, which the test
     /// never answers.
     #[tokio::test]
     async fn a_numeric_envelope_tenant_on_an_exposure_op_never_reaches_sy_admin() {
-        let (state, mut router) = io_cloud_on_a_test_router();
+        let (state, mut router) = sy_cloud_on_a_test_router();
         for op in EXPOSURE_OPS {
             let request = json!({"op": op, "tenant_id": 5, "params": exposure_op_fields(op)});
             let answer = timeout(
                 Duration::from_secs(3),
                 dispatch_cloud_op(
                     &state.dispatcher,
-                    &state.config.admin_target,
-                    &state.config.hive_id,
+                    &state.node.admin_target,
+                    &state.node.hive_id,
                     &request,
                 ),
             )
             .await
-            .unwrap_or_else(|_| panic!("{op}: io.cloud answers at once, asking SY.admin nothing"));
+            .unwrap_or_else(|_| panic!("{op}: SY.cloud answers at once, asking SY.admin nothing"));
             assert_eq!(answer["status"], "error", "{op}");
             assert_eq!(answer["error_code"], "INVALID_REQUEST", "{op}");
             assert!(
@@ -5408,7 +4864,7 @@ mod tests {
                     .next_outgoing_within(Duration::from_millis(200))
                     .await
                     .is_none(),
-                "{op}: no ADMIN_COMMAND leaves io.cloud"
+                "{op}: no ADMIN_COMMAND leaves SY.cloud"
             );
         }
     }

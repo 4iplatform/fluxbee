@@ -8,12 +8,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
-async-trait.workspace = true
 fluxbee-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The hive file (`node::load_hive`): the version fluxbee_sdk reads its YAML with.
+serde_yaml = "0.9"
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true

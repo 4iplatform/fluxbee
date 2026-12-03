@@ -1,9 +1,9 @@
-//! Where io.web dials each exposure's upstream, and how (docs/io-web-v2-stage-2-2.md §4.2).
+//! Where SY.web dials each exposure's upstream, and how (docs/io-web-v2-stage-2-2.md §4.2).
 //!
 //! - **`archi`:** where Archi listens: hive.yaml's `architect.listen`, read once at boot from
-//!   io.web's config dir, else `127.0.0.1:3000`, Archi's own default. A listen on `0.0.0.0` or
+//!   SY.web's config dir, else `127.0.0.1:3000`, Archi's own default. A listen on `0.0.0.0` or
 //!   `[::]` is dialled on loopback, any other address as it is. Archi's env override,
-//!   `JSR_ARCHITECT_LISTEN`, lives in Archi's unit, which io.web cannot read.
+//!   `JSR_ARCHITECT_LISTEN`, lives in Archi's unit, which SY.web cannot read.
 //! - **`hive`:** a connected worker of the hive registry, at the `address` the registry records for
 //!   it, read at each request. A DNS name is resolved then, and what it resolves to is checked as
 //!   SY.admin checks an `address` upstream: a private range, never loopback, link-local,
@@ -11,7 +11,7 @@
 //! - **`address`:** the IP literal SY.admin took, checked again the same way.
 //! - **Never one of Fluxbee's own ports**, whatever the kind: a misconfigured listen can never make
 //!   Archi's exposure reach a Fluxbee service.
-//! - **The connection:** plain TCP for HTTP/1.1, one per request, reached within 5 s, io.web's own
+//! - **The connection:** plain TCP for HTTP/1.1, one per request, reached within 5 s, SY.web's own
 //!   reachability, with TCP keepalive. There is no other wait: none for the head, no cut for
 //!   silence.
 
@@ -36,8 +36,8 @@ const ARCHI_PORT: u16 = 3000;
 
 /// Fluxbee's own ports, never an upstream's, whatever its kind (§2.2), with where each is set. A
 /// copy of SY.admin's `REFUSED_UPSTREAM_PORTS` (src/bin/sy_admin/exposures.rs) until the next Rust
-/// SDK release moves the list into the SDK, shared by both (FINDINGS A-355): SY.admin and io.web
-/// build in different cargo workspaces.
+/// SDK release moves the list into the SDK, shared by both (FINDINGS A-355): SY.admin's lives in the
+/// root crate, which SY.web does not depend on.
 const REFUSED_UPSTREAM_PORTS: &[(u16, &str)] = &[
     (22, "SSH"),
     (80, "the edge"),
@@ -52,13 +52,13 @@ const REFUSED_UPSTREAM_PORTS: &[(u16, &str)] = &[
     (9000, "the WAN"),
     // src/bin/sy_identity.rs: identity's sync between hives.
     (9100, "identity sync"),
-    (IO_WEB_PORT, "io.web"),
+    (IO_WEB_PORT, "SY.web"),
     (21027, "Syncthing discovery"),
     // src/bin/sy_orchestrator.rs: Syncthing's sync.
     (22000, "Syncthing"),
 ];
 
-/// TCP keepalive on every socket io.web holds, the edge's and the upstreams' (§3.1, §4.2). With no
+/// TCP keepalive on every socket SY.web holds, the edge's and the upstreams' (§3.1, §4.2). With no
 /// wait of its own left, a peer gone without a FIN or a RST (power lost, a partition) would
 /// otherwise hold a stream, a WebSocket or a pending answer for ever. The kernel probes an idle
 /// connection after 60 s, every 10 s, and drops it after 6 probes unanswered: about two minutes. A
@@ -75,11 +75,11 @@ pub fn keep_alive(tcp: &TcpStream) {
         .with_interval(KEEPALIVE_INTERVAL)
         .with_retries(KEEPALIVE_PROBES);
     if let Err(err) = SockRef::from(tcp).set_tcp_keepalive(&params) {
-        tracing::debug!(error = %err, "IO.web could not turn TCP keepalive on for a socket");
+        tracing::debug!(error = %err, "SY.web could not turn TCP keepalive on for a socket");
     }
 }
 
-/// Why an upstream was not reached. The client gets io.web's fixed 502 page; the log gets the kind
+/// Why an upstream was not reached. The client gets SY.web's fixed 502 page; the log gets the kind
 /// and the detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -121,7 +121,7 @@ impl Upstreams {
         }
     }
 
-    /// Archi's address, or why io.web has none: the boot's log says it.
+    /// Archi's address, or why SY.web has none: the boot's log says it.
     pub fn archi(&self) -> Result<SocketAddr, &str> {
         self.archi.as_ref().copied().map_err(String::as_str)
     }
@@ -154,7 +154,7 @@ impl Upstreams {
         reached
     }
 
-    /// The address io.web dials for `upstream` (§4.2's table).
+    /// The address SY.web dials for `upstream` (§4.2's table).
     pub async fn address(&self, upstream: &WebExposureUpstream) -> Result<SocketAddr, Failure> {
         match upstream {
             WebExposureUpstream::Archi {} => self
@@ -295,7 +295,7 @@ fn is_dns_name(name: &str) -> bool {
         })
 }
 
-/// hive.yaml's sections io.web reads: Archi's `listen` alone. Any other key is Archi's or the
+/// hive.yaml's sections SY.web reads: Archi's `listen` alone. Any other key is Archi's or the
 /// hive's, and stays unread.
 #[derive(Debug, Deserialize)]
 struct HiveYaml {
@@ -309,7 +309,7 @@ struct ArchitectSection {
 
 /// Where Archi listens, from `<config_dir>/hive.yaml` as Archi reads it (§4.2): `architect.listen`
 /// when it is set and not blank, else `127.0.0.1:3000` (`archi_address`). A hive.yaml that cannot
-/// be read or parsed leaves io.web without Archi's address, and Archi's exposure answers 502: Archi
+/// be read or parsed leaves SY.web without Archi's address, and Archi's exposure answers 502: Archi
 /// itself does not start on such a file.
 pub fn archi_from_hive_yaml(config_dir: &Path) -> Result<SocketAddr, String> {
     let path = config_dir.join("hive.yaml");
@@ -324,11 +324,11 @@ pub fn archi_from_hive_yaml(config_dir: &Path) -> Result<SocketAddr, String> {
     archi_address(listen.as_deref().unwrap_or(DEFAULT_ARCHI_LISTEN))
 }
 
-/// The address io.web dials for Archi's `listen`: an IP and a port, the unspecified address on
+/// The address SY.web dials for Archi's `listen`: an IP and a port, the unspecified address on
 /// loopback, never one of Fluxbee's other ports.
 fn archi_address(listen: &str) -> Result<SocketAddr, String> {
     let mut address: SocketAddr = listen.trim().parse().map_err(|_| {
-        format!("architect.listen {listen:?} is not an IP address and a port, which io.web dials")
+        format!("architect.listen {listen:?} is not an IP address and a port, which SY.web dials")
     })?;
     match address.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => address.set_ip(Ipv4Addr::LOCALHOST.into()),
@@ -517,7 +517,7 @@ mod tests {
                 "architect:\n  listen: \"127.0.0.1:8080\"\n",
                 "SY.admin's, one of Fluxbee's own ports",
             ),
-            ("architect:\n  listen: \"0.0.0.0:9200\"\n", "io.web's"),
+            ("architect:\n  listen: \"0.0.0.0:9200\"\n", "SY.web's"),
             ("architect:\n  listen: \"127.0.0.1:22\"\n", "SSH's"),
             (
                 "architect:\n  listen: \"127.0.0.1:0\"\n",

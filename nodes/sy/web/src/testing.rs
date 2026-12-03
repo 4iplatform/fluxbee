@@ -1,4 +1,4 @@
-//! What io.web's tests share: the edge's side of the port (the mesh material, the registry, a TLS
+//! What SY.web's tests share: the edge's side of the port (the mesh material, the registry, a TLS
 //! client, raw and hyper requests), a test upstream, and the requests `respond` takes.
 
 use std::convert::Infallible;
@@ -82,12 +82,12 @@ pub fn material(ca: &MeshCa, hive: &str) -> MeshTlsMaterial {
     MeshTlsMaterial::from_pem(&leaf.cert_pem, &leaf.key_pem, ca.ca_cert_pem()).unwrap()
 }
 
-/// The edge's client: `hive`'s leaf, verifying io.web under its name.
+/// The edge's client: `hive`'s leaf, verifying SY.web under its name.
 pub fn client(ca: &MeshCa, hive: &str) -> Arc<ClientConfig> {
     material(ca, hive).client_config_by_name().unwrap()
 }
 
-/// io.web's limits, with the registry checked every 20 ms.
+/// SY.web's limits, with the registry checked every 20 ms.
 pub fn limits() -> WebLimits {
     WebLimits {
         registry_recheck: Duration::from_millis(20),
@@ -101,7 +101,7 @@ pub fn closed_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 1))
 }
 
-/// io.web answering for `exposures`, with Archi at `archi` and no worker.
+/// SY.web answering for `exposures`, with Archi at `archi` and no worker.
 pub fn proxy(exposures: Arc<Exposures>, archi: SocketAddr) -> Arc<Proxy> {
     Arc::new(Proxy {
         exposures,
@@ -109,7 +109,7 @@ pub fn proxy(exposures: Arc<Exposures>, archi: SocketAddr) -> Arc<Proxy> {
     })
 }
 
-/// io.web's accept loop on a port of its own, over the motherbee leaf `ca` issues, answering with
+/// SY.web's accept loop on a port of its own, over the motherbee leaf `ca` issues, answering with
 /// `proxy`.
 pub async fn start_serving(
     ca: &MeshCa,
@@ -122,7 +122,7 @@ pub async fn start_serving(
     start_with(acceptor, registry, limits, proxy).await
 }
 
-/// io.web's accept loop on a port of its own, over `acceptor`.
+/// SY.web's accept loop on a port of its own, over `acceptor`.
 pub async fn start_with(
     acceptor: TlsAcceptor,
     registry: &HiveRegistry,
@@ -143,7 +143,7 @@ pub async fn start_with(
     (listen, status)
 }
 
-/// A connection to io.web under its name, as the edge dials it.
+/// A connection to SY.web under its name, as the edge dials it.
 pub async fn dial(
     listen: SocketAddr,
     client: Arc<ClientConfig>,
@@ -231,7 +231,7 @@ pub async fn ended(stream: &mut TlsStream<TcpStream>, within: Duration) -> bool 
     .is_ok()
 }
 
-/// The edge's side of one request, as the edge sends it: a connection of its own to io.web,
+/// The edge's side of one request, as the edge sends it: a connection of its own to SY.web,
 /// hyper's client on it with upgrades, and the answer's head; the connection's task beside.
 pub async fn edge_send<B>(
     listen: SocketAddr,
@@ -307,7 +307,7 @@ pub const UNTIL: u64 = BOOT + 8 * 3600;
 pub const CLOUD: &str = "https://cloud.fluxbee.ai";
 const A: WebExposureKeySlot = WebExposureKeySlot::A;
 
-/// io.web holding `exposures`, every exposure's upstream the site's own test upstream (Archi's
+/// SY.web holding `exposures`, every exposure's upstream the site's own test upstream (Archi's
 /// kind, at its address).
 pub struct Site {
     pub upstream: TestUpstream,
@@ -344,7 +344,7 @@ impl Site {
     }
 }
 
-/// io.web booted at `boot`, holding `shop` and `erp`, each enabled until `UNTIL` (or `shop`
+/// SY.web booted at `boot`, holding `shop` and `erp`, each enabled until `UNTIL` (or `shop`
 /// until `shop_until`) with its key, and Cloud's `origins`.
 pub async fn enabled_with(label: &str, boot: u64, shop_until: u64, origins: &[&str]) -> Site {
     let keys = MapKeys::new();

@@ -1,10 +1,10 @@
-//! io.web's port (docs/io-web-v2.md §11.2 item 3, docs/io/io-web.md): HTTPS on
+//! SY.web's port (docs/io-web-v2.md §11.2 item 3, docs/io/io-web.md): HTTPS on
 //! `0.0.0.0:IO_WEB_PORT` with the motherbee's mesh leaf, for the edge on a connected ingress only,
 //! and nothing over plaintext, ever.
 //!
 //! - **Who:** the client verifier (`server_config_for_roles`) admits a certificate from the mesh CA
 //!   whose hive the registry lists as a connected ingress, read at each handshake: every one is a
-//!   full handshake, since io.web keeps no TLS session to resume. Any other client, one with no
+//!   full handshake, since SY.web keeps no TLS session to resume. Any other client, one with no
 //!   certificate included, fails inside the handshake, so none of its requests is ever read. The
 //!   registry is read once more after the handshake, before the connection is served.
 //! - **For how long:** each connection checks the registry every `registry_recheck`, and is cut
@@ -13,7 +13,7 @@
 //! - **What:** HTTP/1.1 only, with a head-read timeout and upgrades. Each request is answered by its
 //!   host, its session cookie and its path (`respond`, docs/io-web-v2-stage-2-1.md §5.5): a
 //!   request whose session serves goes to its exposure's upstream (`proxy`,
-//!   docs/io-web-v2-stage-2-2.md §4); any other gets one of io.web's own answers, from its headers
+//!   docs/io-web-v2-stage-2-2.md §4); any other gets one of SY.web's own answers, from its headers
 //!   alone, before a byte of its body is read.
 //! - **When:** once its config is in use and its exposures are loaded, the file's set and its keys
 //!   (`run`).
@@ -56,7 +56,7 @@ use crate::headers::{self, Framing};
 use crate::proxy::{self, BoxError, Exchange, Proxy, RequestBody, Tunnels, UpstreamBody};
 use crate::upstream;
 
-/// Why io.web serves nobody: NODE_STATUS_GET's `last_error.code`. The motherbee's mesh material
+/// Why SY.web serves nobody: NODE_STATUS_GET's `last_error.code`. The motherbee's mesh material
 /// (`ca.crt`, `cert.crt`, `cert.key`) cannot be read or used.
 pub const MESH_TLS_UNAVAILABLE: &str = "mesh_tls_unavailable";
 /// The hive registry cannot be read, so every handshake would fail.
@@ -73,7 +73,7 @@ const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 /// Connections closed at the cap are logged at most once per interval, with their count.
 const REFUSED_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
-/// What a connection may hold. io.web's only client is the edge, which keeps caps of its own
+/// What a connection may hold. SY.web's only client is the edge, which keeps caps of its own
 /// (docs/io-web-v2.md §11.2 item 2); these bound what any host of the internal network can hold.
 #[derive(Debug, Clone)]
 pub struct WebLimits {
@@ -96,11 +96,11 @@ pub struct WebLimits {
     /// `handshake_timeout`, never the connections served (FINDINGS A-89).
     pub max_handshakes: usize,
     pub max_handshakes_per_source: usize,
-    /// How long io.web waits before trying its material and its port again.
+    /// How long SY.web waits before trying its material and its port again.
     pub retry: Duration,
 }
 
-/// io.web's limits. The registry is checked as often as the router's WAN checks it.
+/// SY.web's limits. The registry is checked as often as the router's WAN checks it.
 pub const LIMITS: WebLimits = WebLimits {
     handshake_timeout: Duration::from_secs(3),
     header_read_timeout: Duration::from_secs(30),
@@ -111,7 +111,7 @@ pub const LIMITS: WebLimits = WebLimits {
     retry: Duration::from_secs(30),
 };
 
-/// Where io.web serves from, and with what.
+/// Where SY.web serves from, and with what.
 #[derive(Debug, Clone)]
 pub struct WebSetup {
     pub listen: SocketAddr,
@@ -149,7 +149,7 @@ impl WebSetup {
     }
 }
 
-/// What io.web's port is doing.
+/// What SY.web's port is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebState {
     /// Not serving yet: its config is not in use, or its first attempt is running.
@@ -199,13 +199,13 @@ impl WebStatus {
         match &state {
             WebState::Serving => tracing::info!(
                 listen = %listen,
-                "IO.web serving: it admits only a connected ingress, over the mesh's mutual TLS"
+                "SY.web serving: it admits only a connected ingress, over the mesh's mutual TLS"
             ),
             WebState::Unavailable { code, message } => tracing::error!(
                 listen = %listen,
                 code = %code,
                 detail = %message,
-                "IO.web serves nobody, and nothing over plaintext"
+                "SY.web serves nobody, and nothing over plaintext"
             ),
             WebState::Starting => {}
         }
@@ -213,7 +213,7 @@ impl WebStatus {
     }
 }
 
-/// io.web's port for the life of the process. It opens once the config is in use (`configured`;
+/// SY.web's port for the life of the process. It opens once the config is in use (`configured`;
 /// a config cannot fall out of use: a refused CONFIG_SET keeps the one in use) and the exposures
 /// are loaded, its file's set and their keys (`loaded`, docs/io-web-v2-stage-2-1.md §5.5): opened
 /// before, it would refuse the sessions they hold. Until the material and the port are there, it
@@ -307,7 +307,7 @@ pub(crate) async fn serve(
                 let (tcp, peer) = match accepted {
                     Ok(pair) => pair,
                     Err(err) => {
-                        tracing::warn!(error = %err, "IO.web accept failed");
+                        tracing::warn!(error = %err, "SY.web accept failed");
                         tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
                         continue;
                     }
@@ -323,7 +323,7 @@ pub(crate) async fn serve(
                             refused = count,
                             max_handshakes = setup.limits.max_handshakes,
                             max_handshakes_per_source = setup.limits.max_handshakes_per_source,
-                            "IO.web at its handshake cap; closing new connections"
+                            "SY.web at its handshake cap; closing new connections"
                         );
                     }
                     continue;
@@ -379,7 +379,7 @@ async fn connection(
     connections: Arc<Semaphore>,
     proxy: Arc<Proxy>,
 ) {
-    // With no wait of io.web's own on a request, an edge gone without a FIN would otherwise hold
+    // With no wait of SY.web's own on a request, an edge gone without a FIN would otherwise hold
     // this connection, and its upstream's, for ever (stage 2.2 §3.1).
     upstream::keep_alive(&tcp);
     let handshaken = tokio::time::timeout(limits.handshake_timeout, acceptor.accept(tcp)).await;
@@ -388,11 +388,11 @@ async fn connection(
         Ok(Ok(tls)) => tls,
         Ok(Err(err)) => {
             // A refused hive is logged by the verifier itself (fluxbee_sdk::mesh), with its role.
-            tracing::debug!(peer = %peer, error = %err, "IO.web TLS handshake failed");
+            tracing::debug!(peer = %peer, error = %err, "SY.web TLS handshake failed");
             return;
         }
         Err(_) => {
-            tracing::debug!(peer = %peer, "IO.web TLS handshake timed out");
+            tracing::debug!(peer = %peer, "SY.web TLS handshake timed out");
             return;
         }
     };
@@ -400,7 +400,7 @@ async fn connection(
         tracing::warn!(
             peer = %peer,
             max_connections = limits.max_connections,
-            "IO.web at its connection cap; closing a connection past its handshake"
+            "SY.web at its connection cap; closing a connection past its handshake"
         );
         return;
     };
@@ -421,25 +421,25 @@ async fn connection(
         tracing::warn!(
             peer = %peer,
             hive = %hive,
-            "IO.web closed a connection after its handshake: its hive is not a connected ingress"
+            "SY.web closed a connection after its handshake: its hive is not a connected ingress"
         );
         return;
     }
-    tracing::debug!(peer = %peer, hive = %hive, "IO.web connection admitted");
+    tracing::debug!(peer = %peer, hive = %hive, "SY.web connection admitted");
     let demoted = registry.until_not(&hive, limits.registry_recheck, |registry, hive| {
         registry.role(hive) == Some(HiveRole::Ingress)
     });
     tokio::select! {
         served = serve_http(tls, limits.header_read_timeout, proxy) => {
             if let Err(err) = served {
-                tracing::debug!(peer = %peer, hive = %hive, error = %err, "IO.web connection ended");
+                tracing::debug!(peer = %peer, hive = %hive, error = %err, "SY.web connection ended");
             }
         }
         () = demoted => {
             tracing::info!(
                 peer = %peer,
                 hive = %hive,
-                "IO.web cut a connection: its hive is no longer a connected ingress"
+                "SY.web cut a connection: its hive is no longer a connected ingress"
             );
         }
     }
@@ -535,7 +535,7 @@ pub(crate) const FORBIDDEN_PAGE: &str = r#"<!doctype html>
 "#;
 
 /// The fixed 502 page (stage 2.2 §4.2): the exposure's upstream was not reached, or gave no answer
-/// io.web can pass. What failed, the log alone holds.
+/// SY.web can pass. What failed, the log alone holds.
 pub(crate) const BAD_GATEWAY_PAGE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
@@ -550,10 +550,10 @@ pub(crate) const BAD_GATEWAY_PAGE: &str = r#"<!doctype html>
 </html>
 "#;
 
-/// The paths io.web keeps for itself on every host (§5.5): no session needed, and never an
+/// The paths SY.web keeps for itself on every host (§5.5): no session needed, and never an
 /// upstream's.
 const RESERVED_PREFIX: &str = "/.fluxbee/";
-/// io.web's health check, under the reserved prefix so that it never shadows an upstream's own.
+/// SY.web's health check, under the reserved prefix so that it never shadows an upstream's own.
 const HEALTHZ_PATH: &str = "/.fluxbee/healthz";
 
 /// What a 405 names: what a web host serves, every method an application uses but `CONNECT` and
@@ -563,7 +563,7 @@ const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE";
 const TEXT: &str = "text/plain; charset=utf-8";
 const HTML: &str = "text/html; charset=utf-8";
 
-/// An answer's body: one of io.web's own, whole, or an upstream's, streamed
+/// An answer's body: one of SY.web's own, whole, or an upstream's, streamed
 /// (`proxy::UpstreamBody`).
 pub enum WebBody {
     Own(Full<Bytes>),
@@ -607,7 +607,7 @@ impl Body for WebBody {
     }
 }
 
-/// io.web's answer to one request at `now`, from its host, its session cookie and its path
+/// SY.web's answer to one request at `now`, from its host, its session cookie and its path
 /// (docs/io-web-v2-stage-2-1.md §3, §5.5; docs/io-web-v2-stage-2-2.md §4.1). A refusal comes from
 /// the headers alone, before a byte of the body is read.
 ///
@@ -618,12 +618,12 @@ impl Body for WebBody {
 ///   first).
 /// - Any other request needs a valid session: without one, the fixed 401 page, which clears a
 ///   session cookie that is not valid (more than one is not valid; one whose enablement is live
-///   but whose key io.web has not read yet is kept, §3.4).
+///   but whose key SY.web has not read yet is kept, §3.4).
 /// - Then the Origin check (`origin_refusal`): a write or a WebSocket from another page answers
 ///   the fixed 403 page.
 /// - Then the request goes to its exposure's upstream, whatever its method (`proxy::forward`).
 ///
-/// io.web's own answers carry `headers::set_own_headers`; the upstream's, §13.7's table.
+/// SY.web's own answers carry `headers::set_own_headers`; the upstream's, §13.7's table.
 pub async fn respond(
     proxy: &Proxy,
     request: Request<RequestBody>,
@@ -740,7 +740,7 @@ fn origin_refusal(method: &Method, headers: &HeaderMap, host: &str) -> Option<St
 }
 
 /// The fixed 401 page for a session cookie that does not serve, its reason in the request's line
-/// (stage 2.1 §5.10). It clears the cookie, unless the cookie may serve once io.web reads its
+/// (stage 2.1 §5.10). It clears the cookie, unless the cookie may serve once SY.web reads its
 /// enablement's key (`SessionRefusal::kept`, §3.4).
 fn refused_session(
     mut exchange: Exchange,
@@ -751,7 +751,7 @@ fn refused_session(
     unauthorized((!refusal.kept).then(session_clear_cookie), framing)
 }
 
-/// One of io.web's own answers: `headers::set_own_headers` for the set's origins, and
+/// One of SY.web's own answers: `headers::set_own_headers` for the set's origins, and
 /// `set_cookie` when there is one.
 fn answer(
     status: StatusCode,
@@ -883,7 +883,7 @@ mod tests {
 
     const A: WebExposureKeySlot = WebExposureKeySlot::A;
 
-    /// io.web holding no exposure, which never writes its file, and no upstream it could reach.
+    /// SY.web holding no exposure, which never writes its file, and no upstream it could reach.
     fn idle() -> Arc<Proxy> {
         let exposures = Arc::new(Exposures::new(
             PathBuf::from("never-written/exposures.json"),
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(body(response).await, UPSTREAM_PAGE.as_bytes(), "{case}");
     }
 
-    /// io.web's accept loop on a port of its own, over the motherbee leaf `ca` issues, holding no
+    /// SY.web's accept loop on a port of its own, over the motherbee leaf `ca` issues, holding no
     /// exposure.
     async fn start(
         ca: &MeshCa,
@@ -1061,7 +1061,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(registry.root());
     }
 
-    /// A-87 on io.web's port: a connection that sends one byte and no head is closed at the head
+    /// A-87 on SY.web's port: a connection that sends one byte and no head is closed at the head
     /// timeout, with no answer.
     #[tokio::test]
     async fn a_connection_without_a_head_is_closed_at_the_head_timeout() {
@@ -1139,7 +1139,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(registry.root());
     }
 
-    /// Without its material io.web binds nothing, so nothing is served, over TLS or plaintext,
+    /// Without its material SY.web binds nothing, so nothing is served, over TLS or plaintext,
     /// and its state says why.
     #[tokio::test]
     async fn without_its_material_it_binds_nothing_and_says_why() {
@@ -1175,7 +1175,7 @@ mod tests {
         }
         assert!(
             TcpStream::connect(listen).await.is_err(),
-            "nothing listens on io.web's port"
+            "nothing listens on SY.web's port"
         );
         task.abort();
         let _ = std::fs::remove_dir_all(registry.root());
@@ -1264,7 +1264,7 @@ mod tests {
             .to_string()
     }
 
-    /// Every route by host, cookie and path. io.web's own answers carry the strict set; a valid
+    /// Every route by host, cookie and path. SY.web's own answers carry the strict set; a valid
     /// session reaches the upstream, whose answer carries the application's column of §13.7's
     /// table and none of the strict set (stage 2.2 §4.4).
     #[tokio::test]
@@ -1433,7 +1433,7 @@ mod tests {
         assert_eq!(host_of(&[""]), None);
     }
 
-    /// io.web's own pages render under their own policy, which loads nothing, and name no version
+    /// SY.web's own pages render under their own policy, which loads nothing, and name no version
     /// and nothing internal.
     #[test]
     fn the_pages_load_nothing_and_name_nothing_internal() {
@@ -1456,7 +1456,7 @@ mod tests {
                 "version",
                 "motherbee",
                 "ingress",
-                "io.web",
+                "sy.web",
                 "upstream",
                 "9200",
                 "exp:",
@@ -1722,9 +1722,9 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// A link minted before io.web's boot is refused after it, one minted in the very second
-    /// io.web started again included; one it mints since redeems (§3.2, §3.4). In the second it
-    /// started io.web mints none: dated at its boot, such a link, once spent, would redeem again at
+    /// A link minted before SY.web's boot is refused after it, one minted in the very second
+    /// SY.web started again included; one it mints since redeems (§3.2, §3.4). In the second it
+    /// started SY.web mints none: dated at its boot, such a link, once spent, would redeem again at
     /// a successor started within that same second, whose boot is the same.
     #[tokio::test]
     async fn a_link_is_refused_from_before_the_boot() {
@@ -1735,7 +1735,7 @@ mod tests {
         let earlier = link(&before, SHOP_ID, SHOP_ENB, BOOT + 10);
         let last_second = link(&before, SHOP_ID, SHOP_ENB, BOOT + 20);
 
-        // io.web starts again within BOOT + 20, and loads its set and its keys.
+        // SY.web starts again within BOOT + 20, and loads its set and its keys.
         let started = BOOT + 20;
         let file = before.file().to_path_buf();
         let after = Arc::new(Exposures::new(
@@ -1925,7 +1925,7 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// A session waits for its key (§3.4): io.web restarted and could not read the key yet, as
+    /// A session waits for its key (§3.4): SY.web restarted and could not read the key yet, as
     /// with SY.vault or identity not ready, so the session gets the 401 page with its cookie kept,
     /// not cleared; once the retry reads the key, the same cookie reaches the upstream again.
     #[tokio::test]
@@ -2061,7 +2061,7 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// io.web's health check moved under the reserved prefix, on every host, whose other paths are
+    /// SY.web's health check moved under the reserved prefix, on every host, whose other paths are
     /// 404; `/healthz` is now a path like any other, which a session guards.
     #[tokio::test]
     async fn healthz_moved_under_the_reserved_prefix() {
@@ -2093,9 +2093,9 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// §13.7's table, Fluxbee's column (stage 2.2 §4.5): every one of io.web's own answers, the
+    /// §13.7's table, Fluxbee's column (stage 2.2 §4.5): every one of SY.web's own answers, the
     /// 401, the 403, the 502, the link's page, a 404, carries the strict set, `Permissions-Policy`
-    /// and a `frame-ancestors` naming Cloud's origins, the ones that pass io.web's check; `'none'`
+    /// and a `frame-ancestors` naming Cloud's origins, the ones that pass SY.web's check; `'none'`
     /// without one.
     #[tokio::test]
     async fn io_web_s_own_answers_frame_only_for_cloud_s_origins() {

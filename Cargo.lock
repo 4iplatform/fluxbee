@@ -5809,13 +5809,11 @@ dependencies = [
 name = "sy-common"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "async-trait",
  "fluxbee-sdk",
  "serde",
  "serde_json",
+ "serde_yaml",
  "thiserror 1.0.69",
- "tokio",
  "tracing",
  "uuid",
 ]

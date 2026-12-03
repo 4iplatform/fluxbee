@@ -1,3 +1,7 @@
+//! The frontdesk's handoff, as SY.cloud hands a `register_human` to SY.frontdesk.gov: its
+//! payload, held to gov-common's copy, the one the frontdesk parses with (FINDINGS A-293), the
+//! frontdesk's name, and the reply contract that asks for its STRUCTURED verdict.
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -6,6 +10,27 @@ pub const FRONTDESK_HANDOFF_PAYLOAD_TYPE: &str = "frontdesk_handoff";
 /// with it (docs/control-path-hardening-v1.md §7).
 pub const FRONTDESK_HANDOFF_MSG: &str = "frontdesk_handoff";
 pub const FRONTDESK_SCHEMA_VERSION_V1: u32 = 1;
+/// The handoff's operation: complete a person's registration.
+pub const FRONTDESK_OPERATION_REGISTER: &str = "complete_registration";
+
+/// The registrar: the frontdesk the router names in `government.identity_frontdesk`.
+pub const DEFAULT_FRONTDESK_TARGET: &str = "SY.frontdesk.gov@motherbee";
+
+/// The reply contract SY.cloud puts in its handoff's `response_envelope`, so the frontdesk emits
+/// its STRUCTURED verdict (`{success, human_message, error_code?}`) instead of plain text.
+pub fn frontdesk_response_contract() -> Value {
+    serde_json::json!({
+        "kind": "json_object_v1",
+        "required": ["success", "human_message"],
+        "properties": {
+            "success": {"type": "boolean"},
+            "human_message": {"type": "string"},
+            "error_code": {"type": "string"},
+            "ilk_id": {"type": "string"},
+            "merged": {"type": "boolean"}
+        }
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrontdeskHandoffPayload {
@@ -64,7 +89,7 @@ mod tests {
             },
             "tenant_id": "tnt:acme",
             "context": {
-                "source_node": "IO.api.frontdesk@motherbee"
+                "source_node": "SY.cloud@motherbee"
             }
         });
 

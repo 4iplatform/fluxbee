@@ -1,68 +1,50 @@
-#![forbid(unsafe_code)]
+//! SY.cloud's requests to SY.identity: the temporary person a `register_human` provisions
+//! (`provision_ilk`, `ILK_PROVISION`), and its own door channel on its own system ILK
+//! (`ensure_own_ich`, `ILK_ADD_CHANNEL` then `ICH_SET_ENABLED`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use fluxbee_sdk::protocol::{
     Destination, Message as WireMessage, Meta, Routing, MSG_TTL_EXCEEDED, MSG_UNREACHABLE,
     SYSTEM_KIND,
 };
 use fluxbee_sdk::{
     stable_ich_id, PendingMatcher, RouteMatch, RouterDispatcher, RpcError, RpcRequestLabels,
-    DEFAULT_ROOT_TENANT_ID, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE, MSG_ILK_ADD_CHANNEL,
-    MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
+    MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE, MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION,
+    MSG_ILK_PROVISION_RESPONSE,
 };
-
-use crate::identity::{IdentityError, IdentityProvisioner, ResolveOrCreateInput};
+use thiserror::Error;
 
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 
+/// Why a request to SY.identity got no answer to use.
+#[derive(Debug, Error)]
+pub enum IdentityError {
+    #[error("timeout")]
+    Timeout,
+    #[error("unavailable")]
+    Unavailable,
+    #[error("other: {0}")]
+    Other(String),
+}
+
+/// Where the requests go, and how long each waits.
 #[derive(Debug, Clone)]
 pub struct IdentityProvisionConfig {
     pub target: String,
     pub timeout: Duration,
 }
 
-impl Default for IdentityProvisionConfig {
-    fn default() -> Self {
-        Self {
-            target: "SY.identity@motherbee".to_string(),
-            timeout: Duration::from_secs(10),
-        }
-    }
-}
-
-/// Identity provisioner backed by the canonical `RouterDispatcher`. Replaces
-/// the previous `RouterInbox`-based plumbing.
-pub struct FluxbeeIdentityProvisioner {
-    dispatcher: Arc<RouterDispatcher>,
-    config: IdentityProvisionConfig,
-}
-
-impl FluxbeeIdentityProvisioner {
-    pub fn new(dispatcher: Arc<RouterDispatcher>, config: IdentityProvisionConfig) -> Self {
-        Self { dispatcher, config }
-    }
-
-    async fn call_provision_target(
-        &self,
-        target: &str,
-        input: &ResolveOrCreateInput,
-    ) -> Result<String, IdentityError> {
-        strict_provision_ilk(&self.dispatcher, &self.config, target, input).await
-    }
-}
-
-pub async fn strict_provision_ilk(
-    dispatcher: &Arc<RouterDispatcher>,
-    config: &IdentityProvisionConfig,
-    target: &str,
-    input: &ResolveOrCreateInput,
-) -> Result<String, IdentityError> {
-    provision_ilk_in_scope(dispatcher, config, target, input, None)
-        .await
-        .map(|outcome| outcome.ilk_id)
+/// A person to provision: their channel and the scope it lives in (the seed of its ICH id), the
+/// tenant they are charged to, and their ILK type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvisionInput {
+    pub channel_type: String,
+    pub address: String,
+    pub scope: String,
+    pub tenant_id: String,
+    pub ilk_type: String,
 }
 
 /// What ILK_PROVISION answered: the ILK, whether it was created now, its registration status and
@@ -75,54 +57,50 @@ pub struct ProvisionOutcome {
     pub tenant_id: Option<String>,
 }
 
-/// ILK_PROVISION with an explicit channel `scope`: the namespace the address lives in, and the
-/// seed of its ICH id. `None` is the input's tenant, which is what every IO node uses; only
-/// IO.cloud names another one, the installation-wide scope of a Fluxbee Cloud account's email.
-pub async fn provision_ilk_in_scope(
+/// ILK_PROVISION of `input` to `config.target`.
+pub async fn provision_ilk(
     dispatcher: &Arc<RouterDispatcher>,
     config: &IdentityProvisionConfig,
-    target: &str,
-    input: &ResolveOrCreateInput,
-    scope: Option<&str>,
+    input: &ProvisionInput,
 ) -> Result<ProvisionOutcome, IdentityError> {
-    let normalized_channel = normalize_identity_field(&input.channel, true);
-    let normalized_address = normalize_identity_field(&input.external_id, true);
-    let scope = scope.map(str::trim).filter(|value| !value.is_empty());
-    let ich_id = stable_ich_id(
-        &normalized_channel,
-        &normalized_address,
-        scope.unwrap_or_else(|| input.tenant_id.as_deref().unwrap_or("")),
-    )
-    .map_err(|err| IdentityError::Other(format!("invalid provision ICH seed: {err}")))?;
-    let mut payload = serde_json::json!({
-        "ich_id": ich_id,
-        "channel_type": normalized_channel,
-        "address": normalized_address,
-    });
-    if let Some(scope) = scope {
-        payload["scope"] = serde_json::json!(scope);
-    }
-    if let Some(tenant_id) = input
-        .tenant_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        payload["tenant_id"] = serde_json::json!(tenant_id);
-    }
-    if let Some(ilk_type) = input
-        .ilk_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        payload["ilk_type"] = serde_json::json!(ilk_type);
-    }
     let sender = dispatcher.sender_snapshot();
-    let req = WireMessage {
+    let request = provision_request(&sender.full_name(), &config.target, input)?;
+    let matcher = system_request_matcher(MSG_ILK_PROVISION_RESPONSE);
+    let labels = RpcRequestLabels::new(
+        &config.target,
+        MSG_ILK_PROVISION,
+        MSG_ILK_PROVISION_RESPONSE,
+    );
+    let msg = dispatcher
+        .send_with_matcher(request, matcher, labels, config.timeout)
+        .await
+        .map_err(map_rpc_err)?;
+    tracing::debug!(
+        target = %config.target,
+        channel = %input.channel_type,
+        response_msg = %msg.meta.msg.as_deref().unwrap_or(""),
+        "identity provision response matched"
+    );
+    parse_provision_response(msg)
+}
+
+/// The `ILK_PROVISION` of `input`, from `sender` to `target`: `{ich_id, channel_type, address,
+/// scope, tenant_id, ilk_type}`, the channel's type and address trimmed and lowercased as
+/// identity keys them, its ICH id the stable one of that channel in `scope`.
+fn provision_request(
+    sender: &str,
+    target: &str,
+    input: &ProvisionInput,
+) -> Result<WireMessage, IdentityError> {
+    let channel_type = normalize(&input.channel_type);
+    let address = normalize(&input.address);
+    let scope = input.scope.trim();
+    let ich_id = stable_ich_id(&channel_type, &address, scope)
+        .map_err(|err| IdentityError::Other(format!("invalid provision ICH seed: {err}")))?;
+    Ok(WireMessage {
         routing: Routing {
             src: String::new(),
-            src_l2_name: Some(sender.full_name().to_string()),
+            src_l2_name: Some(sender.to_string()),
             dst: Destination::Unicast(target.to_string()),
             ttl: 16,
             trace_id: String::new(),
@@ -132,24 +110,18 @@ pub async fn provision_ilk_in_scope(
             msg: Some(MSG_ILK_PROVISION.to_string()),
             ..Meta::default()
         },
-        payload,
-    };
-    let matcher = system_request_matcher(MSG_ILK_PROVISION_RESPONSE);
-    let labels = RpcRequestLabels::new(target, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE);
-    let msg = dispatcher
-        .send_with_matcher(req, matcher, labels, config.timeout)
-        .await
-        .map_err(map_rpc_err)?;
-    tracing::debug!(
-        target = %target,
-        channel = %normalized_channel,
-        address = %normalized_address,
-        response_msg = %msg.meta.msg.as_deref().unwrap_or(""),
-        "identity provision response matched"
-    );
-    parse_provision_response(msg)
+        payload: serde_json::json!({
+            "ich_id": ich_id,
+            "channel_type": channel_type,
+            "address": address,
+            "scope": scope,
+            "tenant_id": input.tenant_id.trim(),
+            "ilk_type": input.ilk_type.trim(),
+        }),
+    })
 }
 
+/// The node's own channel as identity holds it, after `ensure_own_ich`.
 #[derive(Debug, Clone)]
 pub struct EnsureOwnIchResult {
     pub ilk_id: String,
@@ -158,8 +130,8 @@ pub struct EnsureOwnIchResult {
     pub enabled: bool,
 }
 
-/// A channel an IO adds to an ILK with `ILK_ADD_CHANNEL`: the ILK, and the channel's stable id,
-/// type and address as identity keys them (trimmed; the type and the address lowercased).
+/// A channel added to an ILK with `ILK_ADD_CHANNEL`: the ILK, and the channel's stable id, type
+/// and address as identity keys them (trimmed; the type and the address lowercased).
 #[derive(Debug, Clone, PartialEq)]
 struct ChannelToAdd {
     ilk_id: String,
@@ -169,9 +141,8 @@ struct ChannelToAdd {
 }
 
 impl ChannelToAdd {
-    /// The `ILK_ADD_CHANNEL` that adds it, from `sender` (the IO's node name) to `target`:
-    /// `{ilk_id, channel: {ich_id, type, address}}`. It names no scope: identity places the
-    /// channel, in the ILK's tenant or, for an IO that works for its ED, in the installation's.
+    /// The `ILK_ADD_CHANNEL` that adds it, from `sender` to `target`:
+    /// `{ilk_id, channel: {ich_id, type, address}}`.
     fn request(&self, sender: &str, target: &str) -> WireMessage {
         WireMessage {
             routing: Routing {
@@ -198,117 +169,60 @@ impl ChannelToAdd {
     }
 }
 
-/// The IO's own channel on its own ILK, in its own tenant's scope (`ensure_own_ich`).
+/// The node's own channel on its own ILK, its ICH id the stable one of `(channel_type, address)`
+/// in `tenant_id`'s scope.
 fn own_ich_channel(
-    self_ilk_id: &str,
-    self_tenant_id: &str,
+    own_ilk_id: &str,
+    tenant_id: &str,
     channel_type: &str,
     address: &str,
 ) -> Result<ChannelToAdd, IdentityError> {
-    let normalized_channel = normalize_identity_field(channel_type, true);
-    let normalized_address = normalize_identity_field(address, true);
-    let normalized_self_ilk_id = self_ilk_id.trim();
-    let normalized_self_tenant_id = self_tenant_id.trim();
-    if normalized_self_ilk_id.is_empty()
-        || normalized_self_tenant_id.is_empty()
-        || normalized_channel.is_empty()
-        || normalized_address.is_empty()
+    let channel_type = normalize(channel_type);
+    let address = normalize(address);
+    let own_ilk_id = own_ilk_id.trim();
+    let tenant_id = tenant_id.trim();
+    if own_ilk_id.is_empty()
+        || tenant_id.is_empty()
+        || channel_type.is_empty()
+        || address.is_empty()
     {
         return Err(IdentityError::Other(
-            "self_ilk_id, self_tenant_id, channel_type and address must be non-empty".to_string(),
+            "own_ilk_id, tenant_id, channel_type and address must be non-empty".to_string(),
         ));
     }
-    let ich_id = stable_ich_id(
-        &normalized_channel,
-        &normalized_address,
-        normalized_self_tenant_id,
-    )
-    .map_err(|err| IdentityError::Other(format!("invalid own ICH seed: {err}")))?;
+    let ich_id = stable_ich_id(&channel_type, &address, tenant_id)
+        .map_err(|err| IdentityError::Other(format!("invalid own ICH seed: {err}")))?;
     Ok(ChannelToAdd {
-        ilk_id: normalized_self_ilk_id.to_string(),
-        ich_id,
-        channel_type: normalized_channel,
-        address: normalized_address,
-    })
-}
-
-pub async fn ensure_own_ich(
-    dispatcher: &Arc<RouterDispatcher>,
-    config: &IdentityProvisionConfig,
-    target: &str,
-    self_ilk_id: &str,
-    self_tenant_id: &str,
-    channel_type: &str,
-    address: &str,
-) -> Result<EnsureOwnIchResult, IdentityError> {
-    let channel = own_ich_channel(self_ilk_id, self_tenant_id, channel_type, address)?;
-    add_channel(dispatcher, config, target, channel).await
-}
-
-/// The IO's own address added to the person it carries (docs/digital-executive-v1-stage-4.md
-/// §1.2, §3.1): an `ILK_ADD_CHANNEL` of `{ilk_id: person_ilk, channel: {ich_id, type, address}}`
-/// to `config.target`. The IO calls it once identity confirms its person.
-///
-/// - **Its channel id** is the stable id of `(channel_type, address)` in the installation's scope,
-///   the root tenant's id (`DEFAULT_ROOT_TENANT_ID`): the id identity minted for the ED's
-///   identifying email at its birth, so the IO's call takes that channel over as its owner rather
-///   than adding a second one.
-/// - **Its scope** is identity's to choose: an ED's address goes in the installation's scope, and
-///   only from an IO that works for the ED as its `channel`.
-/// - **It requires** `status` `ok`, with the ILK; a channel identity holds disabled is enabled
-///   with `ICH_SET_ENABLED`, as `ensure_own_ich` does. A refusal reads as `IdentityError::Other`
-///   with identity's code (`ILK_ADD_CHANNEL rejected: <code>`).
-pub async fn register_own_address(
-    dispatcher: &Arc<RouterDispatcher>,
-    config: &IdentityProvisionConfig,
-    person_ilk: &str,
-    channel_type: &str,
-    address: &str,
-) -> Result<EnsureOwnIchResult, IdentityError> {
-    let channel = own_address_channel(person_ilk, channel_type, address)?;
-    add_channel(dispatcher, config, &config.target, channel).await
-}
-
-/// The channel `register_own_address` adds: the IO's address on its person, with the channel id
-/// of the installation's scope.
-fn own_address_channel(
-    person_ilk: &str,
-    channel_type: &str,
-    address: &str,
-) -> Result<ChannelToAdd, IdentityError> {
-    let channel_type = normalize_identity_field(channel_type, true);
-    let address = normalize_identity_field(address, true);
-    let person_ilk = person_ilk.trim();
-    if person_ilk.is_empty() || channel_type.is_empty() || address.is_empty() {
-        return Err(IdentityError::Other(
-            "person_ilk, channel_type and address must be non-empty".to_string(),
-        ));
-    }
-    let ich_id = stable_ich_id(&channel_type, &address, DEFAULT_ROOT_TENANT_ID)
-        .map_err(|err| IdentityError::Other(format!("invalid own address ICH seed: {err}")))?;
-    Ok(ChannelToAdd {
-        ilk_id: person_ilk.to_string(),
+        ilk_id: own_ilk_id.to_string(),
         ich_id,
         channel_type,
         address,
     })
 }
 
-/// Sends `channel`'s `ILK_ADD_CHANNEL` to `target` and reads identity's answer: `status` `ok`
-/// with the ILK, the channel's owner, and whether it is enabled; a disabled one is enabled with
-/// `ICH_SET_ENABLED`.
-async fn add_channel(
+/// The node's own channel on its own ILK (`own_ich_channel`), added with `ILK_ADD_CHANNEL` to
+/// `config.target`: it requires `status` `ok`, with the ILK, the channel's owner and whether it is
+/// enabled; a channel identity holds disabled is enabled with `ICH_SET_ENABLED`. A refusal reads as
+/// `IdentityError::Other` with identity's code (`ILK_ADD_CHANNEL rejected: <code>`).
+pub async fn ensure_own_ich(
     dispatcher: &Arc<RouterDispatcher>,
     config: &IdentityProvisionConfig,
-    target: &str,
-    channel: ChannelToAdd,
+    own_ilk_id: &str,
+    tenant_id: &str,
+    channel_type: &str,
+    address: &str,
 ) -> Result<EnsureOwnIchResult, IdentityError> {
+    let channel = own_ich_channel(own_ilk_id, tenant_id, channel_type, address)?;
     let sender = dispatcher.sender_snapshot();
-    let req = channel.request(&sender.full_name(), target);
+    let request = channel.request(&sender.full_name(), &config.target);
     let matcher = system_request_matcher(MSG_ILK_ADD_CHANNEL_RESPONSE);
-    let labels = RpcRequestLabels::new(target, MSG_ILK_ADD_CHANNEL, MSG_ILK_ADD_CHANNEL_RESPONSE);
+    let labels = RpcRequestLabels::new(
+        &config.target,
+        MSG_ILK_ADD_CHANNEL,
+        MSG_ILK_ADD_CHANNEL_RESPONSE,
+    );
     let msg = dispatcher
-        .send_with_matcher(req, matcher, labels, config.timeout)
+        .send_with_matcher(request, matcher, labels, config.timeout)
         .await
         .map_err(map_rpc_err)?;
     if msg.meta.msg.as_deref() != Some(MSG_ILK_ADD_CHANNEL_RESPONSE) {
@@ -356,7 +270,7 @@ async fn add_channel(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if !enabled {
-        enabled = set_ich_enabled(dispatcher, config, target, &channel.ich_id, true).await?;
+        enabled = set_ich_enabled(dispatcher, config, &channel.ich_id).await?;
     }
     Ok(EnsureOwnIchResult {
         ilk_id,
@@ -366,19 +280,18 @@ async fn add_channel(
     })
 }
 
-pub async fn set_ich_enabled(
+/// `ICH_SET_ENABLED` of `ich_id` to `config.target`: whether identity holds it enabled now.
+async fn set_ich_enabled(
     dispatcher: &Arc<RouterDispatcher>,
     config: &IdentityProvisionConfig,
-    target: &str,
     ich_id: &str,
-    enabled: bool,
 ) -> Result<bool, IdentityError> {
     let sender = dispatcher.sender_snapshot();
     let req = WireMessage {
         routing: Routing {
             src: String::new(),
             src_l2_name: Some(sender.full_name().to_string()),
-            dst: Destination::Unicast(target.to_string()),
+            dst: Destination::Unicast(config.target.clone()),
             ttl: 16,
             trace_id: String::new(),
         },
@@ -389,11 +302,15 @@ pub async fn set_ich_enabled(
         },
         payload: serde_json::json!({
             "ich_id": ich_id,
-            "enabled": enabled,
+            "enabled": true,
         }),
     };
     let matcher = system_request_matcher(MSG_ICH_SET_ENABLED_RESPONSE);
-    let labels = RpcRequestLabels::new(target, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE);
+    let labels = RpcRequestLabels::new(
+        &config.target,
+        MSG_ICH_SET_ENABLED,
+        MSG_ICH_SET_ENABLED_RESPONSE,
+    );
     let msg = dispatcher
         .send_with_matcher(req, matcher, labels, config.timeout)
         .await
@@ -427,43 +344,7 @@ pub async fn set_ich_enabled(
         .payload
         .get("enabled")
         .and_then(|v| v.as_bool())
-        .unwrap_or(enabled))
-}
-
-#[async_trait]
-impl IdentityProvisioner for FluxbeeIdentityProvisioner {
-    async fn provision(
-        &self,
-        input: &ResolveOrCreateInput,
-    ) -> Result<Option<String>, IdentityError> {
-        match self.call_provision_target(&self.config.target, input).await {
-            Ok(src_ilk) => Ok(Some(src_ilk)),
-            // The error itself used to be dropped here, so the only trace of a failed
-            // provisioning was the word "unavailable" — which covers a disconnected router, a
-            // missing node, an authorization refusal and a malformed response alike. Every
-            // external user then entered the mesh with a null src_ilk and nothing said why.
-            Err(error @ (IdentityError::Unavailable | IdentityError::Other(_))) => {
-                tracing::warn!(
-                    target = %self.config.target,
-                    channel = %input.channel,
-                    external_id = %input.external_id,
-                    error = %error,
-                    "identity provision failed; falling back to null src_ilk"
-                );
-                Ok(None)
-            }
-            Err(IdentityError::Timeout) | Err(IdentityError::Miss) => {
-                tracing::warn!(
-                    target = %self.config.target,
-                    channel = %input.channel,
-                    external_id = %input.external_id,
-                    timeout_ms = self.config.timeout.as_millis() as u64,
-                    "identity provision timeout/miss; falling back to null src_ilk"
-                );
-                Ok(None)
-            }
-        }
-    }
+        .unwrap_or(true))
 }
 
 fn system_request_matcher(response_msg: &str) -> PendingMatcher {
@@ -536,133 +417,85 @@ fn parse_provision_response(msg: WireMessage) -> Result<ProvisionOutcome, Identi
     ))
 }
 
-fn normalize_identity_field(value: &str, lowercase: bool) -> String {
-    let trimmed = value.trim();
-    if lowercase {
-        trimmed.to_ascii_lowercase()
-    } else {
-        trimmed.to_string()
-    }
+fn normalize(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
     use serde_json::json;
 
-    const PERSON: &str = "ilk:9c4e2a10-0000-4b1c-8d2e-0000000000ed";
     const TENANT: &str = "tnt:9c4e2a10-0000-4b1c-8d2e-0000000000aa";
-    const IO_NODE: &str = "IO.imap.laura@worker1";
+    const SY_CLOUD: &str = "SY.cloud@motherbee";
     const IDENTITY: &str = "SY.identity@motherbee";
 
-    /// docs/digital-executive-v1-stage-4.md §1.2, §3.1: the IO's address goes to its person with
-    /// the channel id of the installation's scope, the one identity mints for the ED's identifying
-    /// email, and the request names no scope: identity places the channel.
+    /// SY.cloud's door channel: on its own ILK, with the channel id of `(cloud, door)` in the root
+    /// tenant's scope, the one `publish_cloud_endpoint` externalizes.
     #[test]
-    fn an_own_address_goes_to_the_person_with_the_installations_channel_id() {
-        let channel =
-            own_address_channel(&format!(" {PERSON} "), " Email ", " Laura@Acme.Example ")
-                .expect("a channel");
-        let installation_id =
-            stable_ich_id("email", "laura@acme.example", DEFAULT_ROOT_TENANT_ID).unwrap();
+    fn the_own_channel_goes_to_the_own_ilk_with_the_scopes_channel_id() {
+        let own_ilk = fluxbee_sdk::deterministic_system_ilk_id(SY_CLOUD);
+        let channel = own_ich_channel(
+            &format!(" {own_ilk} "),
+            DEFAULT_ROOT_TENANT_ID,
+            "Cloud",
+            " Door ",
+        )
+        .expect("a channel");
+        let door = stable_ich_id("cloud", "door", DEFAULT_ROOT_TENANT_ID).unwrap();
         assert_eq!(
             channel,
             ChannelToAdd {
-                ilk_id: PERSON.to_string(),
-                ich_id: installation_id.clone(),
-                channel_type: "email".to_string(),
-                address: "laura@acme.example".to_string(),
+                ilk_id: own_ilk.clone(),
+                ich_id: door.clone(),
+                channel_type: "cloud".to_string(),
+                address: "door".to_string(),
             }
         );
-        assert_ne!(
-            channel.ich_id,
-            stable_ich_id("email", "laura@acme.example", TENANT).unwrap(),
-            "never the id of a tenant's scope"
-        );
-
-        let request = channel.request(IO_NODE, IDENTITY);
+        let request = channel.request(SY_CLOUD, IDENTITY);
         assert!(matches!(
             request.routing.dst,
             Destination::Unicast(ref dst) if dst == IDENTITY
         ));
-        assert_eq!(request.routing.src_l2_name.as_deref(), Some(IO_NODE));
+        assert_eq!(request.routing.src_l2_name.as_deref(), Some(SY_CLOUD));
         assert_eq!(request.meta.msg_type, SYSTEM_KIND);
         assert_eq!(request.meta.msg.as_deref(), Some(MSG_ILK_ADD_CHANNEL));
         assert_eq!(
             request.payload,
             json!({
-                "ilk_id": PERSON,
-                "channel": {
-                    "ich_id": installation_id,
-                    "type": "email",
-                    "address": "laura@acme.example"
-                }
+                "ilk_id": own_ilk,
+                "channel": {"ich_id": door, "type": "cloud", "address": "door"}
             })
         );
-    }
-
-    #[test]
-    fn an_own_address_needs_a_person_a_type_and_an_address() {
-        for (person, channel_type, address) in [
-            ("", "email", "laura@acme.example"),
-            ("  ", "email", "laura@acme.example"),
-            (PERSON, " ", "laura@acme.example"),
-            (PERSON, "email", ""),
-        ] {
-            let err = own_address_channel(person, channel_type, address).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("person_ilk, channel_type and address must be non-empty"),
-                "{err}"
-            );
-        }
-    }
-
-    /// `ensure_own_ich` asks as before: the IO's own ILK, with the channel id of its own tenant's
-    /// scope.
-    #[test]
-    fn an_ios_own_channel_keeps_the_channel_id_of_its_tenant() {
-        let channel =
-            own_ich_channel(" ilk:io ", &format!(" {TENANT} "), "Slack", " T1:C1 ").expect("ok");
-        assert_eq!(
-            channel.request(IO_NODE, IDENTITY).payload,
-            json!({
-                "ilk_id": "ilk:io",
-                "channel": {
-                    "ich_id": stable_ich_id("slack", "t1:c1", TENANT).unwrap(),
-                    "type": "slack",
-                    "address": "t1:c1"
-                }
-            })
-        );
-        let err = own_ich_channel("ilk:io", " ", "slack", "T1:C1").unwrap_err();
+        let err = own_ich_channel("ilk:x", " ", "cloud", "door").unwrap_err();
         assert!(err.to_string().contains("must be non-empty"), "{err}");
     }
 
+    /// A person's ILK_PROVISION names their channel in the scope given, with that scope's channel
+    /// id, the tenant they are charged to and their type.
     #[test]
-    fn stable_ich_id_is_deterministic() {
-        let a =
-            stable_ich_id("sim-new", "user.provision.abc1", "tnt:tenant-a").expect("stable ich id");
-        let b =
-            stable_ich_id("sim-new", "user.provision.abc1", "tnt:tenant-a").expect("stable ich id");
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn stable_ich_id_changes_when_input_changes() {
-        let a =
-            stable_ich_id("sim-new", "user.provision.abc1", "tnt:tenant-a").expect("stable ich id");
-        let b =
-            stable_ich_id("sim-new", "user.provision.abc2", "tnt:tenant-a").expect("stable ich id");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn stable_ich_id_changes_when_tenant_changes() {
-        let a =
-            stable_ich_id("sim-new", "user.provision.abc1", "tnt:tenant-a").expect("stable ich id");
-        let b =
-            stable_ich_id("sim-new", "user.provision.abc1", "tnt:tenant-b").expect("stable ich id");
-        assert_ne!(a, b);
+    fn a_provision_names_the_channel_in_its_scope_and_the_tenant() {
+        let input = ProvisionInput {
+            channel_type: "cloud".to_string(),
+            address: " Juan@Acme.com ".to_string(),
+            scope: DEFAULT_ROOT_TENANT_ID.to_string(),
+            tenant_id: TENANT.to_string(),
+            ilk_type: "human".to_string(),
+        };
+        let request = provision_request(SY_CLOUD, IDENTITY, &input).expect("a request");
+        assert_eq!(request.routing.src_l2_name.as_deref(), Some(SY_CLOUD));
+        assert_eq!(request.meta.msg.as_deref(), Some(MSG_ILK_PROVISION));
+        assert_eq!(
+            request.payload,
+            json!({
+                "ich_id": stable_ich_id("cloud", "juan@acme.com", DEFAULT_ROOT_TENANT_ID).unwrap(),
+                "channel_type": "cloud",
+                "address": "juan@acme.com",
+                "scope": DEFAULT_ROOT_TENANT_ID,
+                "tenant_id": TENANT,
+                "ilk_type": "human",
+            })
+        );
     }
 }

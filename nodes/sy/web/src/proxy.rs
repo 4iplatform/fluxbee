@@ -5,7 +5,7 @@
 //! - **The request** keeps the edge's headers and its body, streamed as it comes (`headers`).
 //! - **The answer** streams back frame by frame, never gathered and never compressed, with
 //!   §13.7's headers and the session's cookie when it slides or moves.
-//! - **A WebSocket** is tunnelled: io.web answers 101 and copies bytes both ways, inside its
+//! - **A WebSocket** is tunnelled: SY.web answers 101 and copies bytes both ways, inside its
 //!   connection's scope (`Tunnels`, `web::serve_http`).
 //! - **No wait of its own:** only reaching the upstream is bounded (`upstream`). A request waits
 //!   for its upstream as long as the application takes, and an answer streams as long as it lasts.
@@ -44,13 +44,13 @@ use crate::web::{self, WebBody};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A request's body as io.web forwards it: the edge's, streamed (hyper's `Incoming` on the port).
+/// A request's body as SY.web forwards it: the edge's, streamed (hyper's `Incoming` on the port).
 pub type RequestBody = UnsyncBoxBody<Bytes, BoxError>;
 
 /// What a tunnel copies at a time, each way.
 const TUNNEL_BUFFER: usize = 16 * 1024;
 
-/// What io.web's port needs to answer a request: the exposures, and where each upstream is.
+/// What SY.web's port needs to answer a request: the exposures, and where each upstream is.
 pub struct Proxy {
     pub exposures: Arc<Exposures>,
     pub upstreams: Upstreams,
@@ -87,7 +87,7 @@ pub enum Ending {
     Cut,
     Refused401,
     Refused403,
-    /// The upstream was not reached, or gave no answer io.web can pass: its 502, with the kind.
+    /// The upstream was not reached, or gave no answer SY.web can pass: its 502, with the kind.
     UpstreamFailed(&'static str),
 }
 
@@ -184,7 +184,7 @@ impl Exchange {
         }
     }
 
-    /// io.web's refusal, `status` 401 or 403, with why; logged when dropped.
+    /// SY.web's refusal, `status` 401 or 403, with why; logged when dropped.
     pub fn refuse(&mut self, status: u16, reason: String, enablement_id: Option<String>) {
         self.status = Some(status);
         self.detail = Some(reason);
@@ -218,8 +218,8 @@ impl Drop for Exchange {
             .ended
             .unwrap_or_else(|| (Ending::ClientClosed, Instant::now()));
         let message = match ending {
-            Ending::Refused401 | Ending::Refused403 => "IO.web refused a request",
-            _ => "IO.web proxied a request",
+            Ending::Refused401 | Ending::Refused403 => "SY.web refused a request",
+            _ => "SY.web proxied a request",
         };
         tracing::info!(
             request_id = %self.request_id,
@@ -243,7 +243,7 @@ impl Drop for Exchange {
 
 /// A request whose session serves, `admitted`, to its upstream (§4.2-§4.4): its answer, streamed;
 /// a WebSocket's 101, its tunnel left in `tunnels`; the 401 page when the exposure is cut while it
-/// waits; io.web's 502 page when the upstream is not reached or answers what io.web cannot pass.
+/// waits; SY.web's 502 page when the upstream is not reached or answers what SY.web cannot pass.
 pub async fn forward(
     proxy: &Proxy,
     admitted: Admitted,
@@ -307,7 +307,7 @@ pub async fn forward(
                 exchange,
                 Failure::new(
                     "switched",
-                    "the upstream switched protocols to what io.web did not ask for, or answered \
+                    "the upstream switched protocols to what SY.web did not ask for, or answered \
                      a WebSocket's handshake without one Upgrade: websocket and one \
                      Sec-WebSocket-Accept",
                 ),
@@ -355,14 +355,14 @@ async fn handshake(tcp: TcpStream) -> Result<(SendRequest<CountedBody>, Driver),
         if let Err(err) = connection.with_upgrades().await {
             tracing::debug!(
                 error = %error_chain(&err),
-                "IO.web: a connection to an upstream ended with an error"
+                "SY.web: a connection to an upstream ended with an error"
             );
         }
     });
     Ok((sender, Driver(driver)))
 }
 
-/// The cut of a request still waiting for its upstream (§4.7): io.web's 401 page, which clears
+/// The cut of a request still waiting for its upstream (§4.7): SY.web's 401 page, which clears
 /// the cookie of an access that has ended; the upstream's connection drops with the request.
 fn cut_while_waiting(mut exchange: Exchange, framing: &Framing) -> Response<WebBody> {
     exchange.status = Some(StatusCode::UNAUTHORIZED.as_u16());
@@ -371,7 +371,7 @@ fn cut_while_waiting(mut exchange: Exchange, framing: &Framing) -> Response<WebB
 }
 
 /// A request whose client's body broke on its way (`CountedBody`): the edge has answered the
-/// client itself, so nobody reads io.web's answer; it is logged `client_closed`, with no status,
+/// client itself, so nobody reads SY.web's answer; it is logged `client_closed`, with no status,
 /// and counted nowhere.
 fn client_gone(mut exchange: Exchange, framing: &Framing) -> Response<WebBody> {
     exchange.detail = Some("the client's body broke on its way to the upstream".to_string());
@@ -379,7 +379,7 @@ fn client_gone(mut exchange: Exchange, framing: &Framing) -> Response<WebBody> {
     web::bad_gateway(framing)
 }
 
-/// io.web's fixed 502 page for an upstream not reached, or one whose answer io.web cannot pass,
+/// SY.web's fixed 502 page for an upstream not reached, or one whose answer SY.web cannot pass,
 /// logged with the failure's kind and detail.
 fn unreachable(mut exchange: Exchange, failure: Failure, framing: &Framing) -> Response<WebBody> {
     exchange.status = Some(StatusCode::BAD_GATEWAY.as_u16());
@@ -407,7 +407,7 @@ fn switch(
     if let Some(open) = exchange.open.as_mut() {
         open.now(Class::WebSocket);
     }
-    exchange.log_open("IO.web WebSocket opened");
+    exchange.log_open("SY.web WebSocket opened");
     let upstream = hyper::upgrade::on(answer);
     tunnels.put(Box::pin(tunnel(
         exchange, downstream, upstream, cut, driver,
@@ -437,7 +437,7 @@ fn pass_on(
     // An answer that announces no length (chunked, or until the connection closes) is a stream,
     // as SSE is: its end may be long in coming, so it says when it opens.
     if !body.is_end_stream() && body.size_hint().exact().is_none() {
-        exchange.log_open("IO.web stream opened");
+        exchange.log_open("SY.web stream opened");
     }
     Response::from_parts(
         parts,
@@ -466,7 +466,7 @@ fn attach_session(headers: &mut HeaderMap, slide: Slide, exchange: &Exchange) {
             enablement_id = %moved.to,
             max_age = moved.max_age,
             request_id = %exchange.request_id,
-            "IO.web moved a session to its exposure's newest enablement"
+            "SY.web moved a session to its exposure's newest enablement"
         );
     }
 }
@@ -549,7 +549,7 @@ impl Body for UpstreamBody {
                 this.upstream = None;
                 this.exchange.end(Ending::Cut);
                 return Poll::Ready(Some(Err(
-                    "io.web cut the answer: its exposure is left without access".into(),
+                    "SY.web cut the answer: its exposure is left without access".into(),
                 )));
             }
         }
@@ -725,7 +725,7 @@ mod tests {
 
     const A: WebExposureKeySlot = WebExposureKeySlot::A;
     const B: WebExposureKeySlot = WebExposureKeySlot::B;
-    /// ERP's renewal, whose key io.web never reads.
+    /// ERP's renewal, whose key SY.web never reads.
     const ERP_RENEWED: &str = "enb:3d4e5f6a-7b8c-4d9e-8fa0-b1c2d3e4f5a6";
     const SHOP_ORIGIN: &str = "https://shop.hive-k3m9x7q2.fluxbee.ai";
     const WEBSOCKET_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
@@ -760,7 +760,7 @@ mod tests {
         )
     }
 
-    /// io.web live on the real clock: SHOP and ERP enabled for an hour, booted 10 s ago, on a port
+    /// SY.web live on the real clock: SHOP and ERP enabled for an hour, booted 10 s ago, on a port
     /// of its own; a session on SHOP.
     struct Live {
         site: Site,
@@ -824,7 +824,7 @@ mod tests {
         {
             let (response, driver) =
                 edge_send(self.listen, client(&self.ca, "ingress1"), request).await;
-            (response.expect("io.web answers"), driver)
+            (response.expect("SY.web answers"), driver)
         }
 
         /// A WebSocket's handshake on SHOP over a raw TLS connection, its 101 read.
@@ -1055,7 +1055,7 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// An answer streams frame by frame through io.web's port: the first event arrives alone, the
+    /// An answer streams frame by frame through SY.web's port: the first event arrives alone, the
     /// next only once the upstream writes it, with no wait cutting the silence between them.
     #[tokio::test]
     async fn the_answer_streams_frame_by_frame() {
@@ -1214,7 +1214,7 @@ mod tests {
     /// A renewal moves a session at its next request (stage 2.2 §4.6): the cookie is minted again
     /// under the newest enablement at once, its `sid` and `issued` kept and `active` now, its
     /// `Max-Age` the slide's under the new end. The old cookie still serves while its enablement
-    /// lives, the moved one after it. A newest enablement whose key io.web does not hold moves
+    /// lives, the moved one after it. A newest enablement whose key SY.web does not hold moves
     /// nobody.
     #[tokio::test]
     async fn a_renewal_moves_a_session_to_the_new_enablement() {
@@ -1361,7 +1361,7 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// A disable cuts at once everything open on the exposure, through io.web's port: a request
+    /// A disable cuts at once everything open on the exposure, through SY.web's port: a request
     /// waiting for its upstream gets the 401 page, a stream ends with an error, a WebSocket loses
     /// both sides; the upstream sees each one go. The other exposure is not touched.
     #[tokio::test]
@@ -1432,7 +1432,7 @@ mod tests {
         live.remove();
     }
 
-    /// io.web's own clock cuts what is open at the last enablement's end, within a second of it;
+    /// SY.web's own clock cuts what is open at the last enablement's end, within a second of it;
     /// and a request whose session was checked with a time just before the end, once the clock has
     /// cut, is refused at its registration (§4.7's no race).
     #[tokio::test]
@@ -1489,7 +1489,7 @@ mod tests {
         remove(site.exposures());
     }
 
-    /// An upstream not reached answers io.web's fixed 502 page, with io.web's own headers, and is
+    /// An upstream not reached answers SY.web's fixed 502 page, with SY.web's own headers, and is
     /// counted: Archi's port closed, a hive gone from the registry, an address SY.admin would
     /// refuse, and an upstream that switches protocols unasked.
     #[tokio::test]
@@ -1531,7 +1531,7 @@ mod tests {
             assert_eq!(
                 failed.headers()["cache-control"],
                 "no-store",
-                "{case}: io.web's own headers"
+                "{case}: SY.web's own headers"
             );
             assert_eq!(
                 body_of(failed).await,
@@ -1540,7 +1540,7 @@ mod tests {
             );
         }
         // An upstream that answers 101 to a plain request, or a handshake's 101 without its
-        // `Sec-WebSocket-Accept`: io.web passes no switch it did not ask for, nor a broken one.
+        // `Sec-WebSocket-Accept`: SY.web passes no switch it did not ask for, nor a broken one.
         let upstream = TestUpstream::start().await;
         let switching = proxy(Arc::clone(&exposures), upstream.address);
         let unasked = answer_to(
@@ -1571,7 +1571,7 @@ mod tests {
     }
 
     /// An upstream's chunked answer that also says `Content-Length` loses the length: hyper's
-    /// client decodes the chunks but keeps the header, which io.web's server would take for the
+    /// client decodes the chunks but keeps the header, which SY.web's server would take for the
     /// length. The edge gets the whole body, framed again.
     #[tokio::test]
     async fn an_upstream_s_chunked_answer_loses_its_content_length() {
@@ -1696,7 +1696,7 @@ mod tests {
     }
 
     /// A client's body the edge could not finish (an aborted upload, a client below its pace)
-    /// reaches io.web as a body that errors: the edge answered the client itself, so io.web drops
+    /// reaches SY.web as a body that errors: the edge answered the client itself, so SY.web drops
     /// the request, `client_closed`, and counts no upstream failure.
     #[tokio::test]
     async fn a_client_body_that_breaks_drops_its_request() {

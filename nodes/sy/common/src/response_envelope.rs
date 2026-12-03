@@ -1,54 +1,16 @@
-#![forbid(unsafe_code)]
+//! The reply contract a message asks for, in its `meta.context` (`response_envelope`), and the
+//! reading of a structured reply against it: SY.cloud asks the frontdesk for its STRUCTURED verdict
+//! on a `register_human` this way (`frontdesk_contract::frontdesk_response_contract`), and reads it
+//! back with `parse_structured_response_payload`.
 
 use fluxbee_sdk::payload::TextV1Payload;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 pub const RESPONSE_ENVELOPE_FIELD: &str = "response_envelope";
-pub const FINAL_RESPONSE_CONTRACT_FIELD: &str = "final_response_contract";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IoContext {
-    pub channel: String,
-    pub entrypoint: PartyRef,
-    pub sender: PartyRef,
-    pub conversation: ConversationRef,
-    pub message: MessageRef,
-    pub reply_target: ReplyTarget,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PartyRef {
-    pub kind: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConversationRef {
-    pub kind: String,
-    pub id: String,
-    #[serde(default)]
-    pub thread_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MessageRef {
-    pub id: String,
-    #[serde(default)]
-    pub timestamp: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReplyTarget {
-    pub kind: String,
-    pub address: String,
-    #[serde(default)]
-    pub params: Value,
-}
 
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum IoResponseContractError {
+pub enum ResponseContractError {
     #[error("invalid meta.context: {0}")]
     InvalidMetaContext(String),
     #[error("invalid response contract: {0}")]
@@ -57,60 +19,41 @@ pub enum IoResponseContractError {
     InvalidStructuredResponse(String),
 }
 
-pub fn wrap_in_meta_context(io: &IoContext) -> Value {
-    serde_json::json!({ "io": io })
-}
-
+/// `meta_context` with `envelope`, a valid response contract, as its `response_envelope`.
 pub fn set_response_envelope(
     meta_context: Option<Value>,
     envelope: Value,
-) -> Result<Value, IoResponseContractError> {
-    set_context_contract_field(meta_context, RESPONSE_ENVELOPE_FIELD, envelope)
+) -> Result<Value, ResponseContractError> {
+    validate_response_contract(&envelope)?;
+    let mut context = match meta_context {
+        None => Map::new(),
+        Some(Value::Object(map)) => map,
+        Some(_) => {
+            return Err(ResponseContractError::InvalidMetaContext(
+                "meta.context must be a JSON object".to_string(),
+            ))
+        }
+    };
+    context.insert(RESPONSE_ENVELOPE_FIELD.to_string(), envelope);
+    Ok(Value::Object(context))
 }
 
-pub fn set_final_response_contract(
-    meta_context: Option<Value>,
-    contract: Value,
-) -> Result<Value, IoResponseContractError> {
-    set_context_contract_field(meta_context, FINAL_RESPONSE_CONTRACT_FIELD, contract)
-}
-
-pub fn extract_io_context(meta_context: &Value) -> Option<IoContext> {
-    let io = meta_context.get("io")?.clone();
-    serde_json::from_value(io).ok()
-}
-
-pub fn extract_reply_target(meta_context: &Value) -> Option<ReplyTarget> {
-    let reply_target = meta_context.get("io")?.get("reply_target")?.clone();
-    serde_json::from_value(reply_target).ok()
-}
-
-pub fn extract_response_envelope(
-    meta_context: &Value,
-) -> Result<Option<Value>, IoResponseContractError> {
-    extract_context_contract_field(meta_context, RESPONSE_ENVELOPE_FIELD)
-}
-
-pub fn extract_final_response_contract(
-    meta_context: &Value,
-) -> Result<Option<Value>, IoResponseContractError> {
-    extract_context_contract_field(meta_context, FINAL_RESPONSE_CONTRACT_FIELD)
-}
-
-pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseContractError> {
+/// A response contract, `json_object_v1`: its `required` fields among its `properties`, each of a
+/// scalar type, an `enum` only on a string.
+pub fn validate_response_contract(contract: &Value) -> Result<(), ResponseContractError> {
     let obj = contract.as_object().ok_or_else(|| {
-        IoResponseContractError::InvalidResponseContract(
+        ResponseContractError::InvalidResponseContract(
             "response contract must be a JSON object".to_string(),
         )
     })?;
 
     let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
-        IoResponseContractError::InvalidResponseContract(
+        ResponseContractError::InvalidResponseContract(
             "response contract.kind is required".to_string(),
         )
     })?;
     if kind != "json_object_v1" {
-        return Err(IoResponseContractError::InvalidResponseContract(format!(
+        return Err(ResponseContractError::InvalidResponseContract(format!(
             "unsupported response contract kind: {kind}"
         )));
     }
@@ -119,12 +62,12 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
         .get("required")
         .and_then(Value::as_array)
         .ok_or_else(|| {
-            IoResponseContractError::InvalidResponseContract(
+            ResponseContractError::InvalidResponseContract(
                 "response contract.required is required".to_string(),
             )
         })?;
     if required.is_empty() {
-        return Err(IoResponseContractError::InvalidResponseContract(
+        return Err(ResponseContractError::InvalidResponseContract(
             "response contract.required must not be empty".to_string(),
         ));
     }
@@ -133,29 +76,29 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
         .get("properties")
         .and_then(Value::as_object)
         .ok_or_else(|| {
-            IoResponseContractError::InvalidResponseContract(
+            ResponseContractError::InvalidResponseContract(
                 "response contract.properties is required".to_string(),
             )
         })?;
     if properties.is_empty() {
-        return Err(IoResponseContractError::InvalidResponseContract(
+        return Err(ResponseContractError::InvalidResponseContract(
             "response contract.properties must not be empty".to_string(),
         ));
     }
 
     for field in required {
         let field_name = field.as_str().ok_or_else(|| {
-            IoResponseContractError::InvalidResponseContract(
+            ResponseContractError::InvalidResponseContract(
                 "response contract.required entries must be strings".to_string(),
             )
         })?;
         if field_name.trim().is_empty() {
-            return Err(IoResponseContractError::InvalidResponseContract(
+            return Err(ResponseContractError::InvalidResponseContract(
                 "response contract.required must not contain empty names".to_string(),
             ));
         }
         if !properties.contains_key(field_name) {
-            return Err(IoResponseContractError::InvalidResponseContract(format!(
+            return Err(ResponseContractError::InvalidResponseContract(format!(
                 "required field '{field_name}' is missing from response contract.properties"
             )));
         }
@@ -163,7 +106,7 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
 
     for (field_name, field_schema) in properties {
         let field_obj = field_schema.as_object().ok_or_else(|| {
-            IoResponseContractError::InvalidResponseContract(format!(
+            ResponseContractError::InvalidResponseContract(format!(
                 "response contract.properties.{field_name} must be an object"
             ))
         })?;
@@ -171,7 +114,7 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| {
-                IoResponseContractError::InvalidResponseContract(format!(
+                ResponseContractError::InvalidResponseContract(format!(
                     "response contract.properties.{field_name}.type is required"
                 ))
             })?;
@@ -179,7 +122,7 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
         match field_type {
             "string" | "boolean" | "integer" | "number" => {}
             other => {
-                return Err(IoResponseContractError::InvalidResponseContract(format!(
+                return Err(ResponseContractError::InvalidResponseContract(format!(
                     "unsupported type '{other}' for response contract property '{field_name}'"
                 )));
             }
@@ -187,17 +130,17 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
 
         if let Some(enum_value) = field_obj.get("enum") {
             let enum_items = enum_value.as_array().ok_or_else(|| {
-                IoResponseContractError::InvalidResponseContract(format!(
+                ResponseContractError::InvalidResponseContract(format!(
                     "response contract.properties.{field_name}.enum must be an array"
                 ))
             })?;
             if field_type != "string" {
-                return Err(IoResponseContractError::InvalidResponseContract(format!(
+                return Err(ResponseContractError::InvalidResponseContract(format!(
                     "enum is only supported for string property '{field_name}'"
                 )));
             }
             if !enum_items.iter().all(|item| item.as_str().is_some()) {
-                return Err(IoResponseContractError::InvalidResponseContract(format!(
+                return Err(ResponseContractError::InvalidResponseContract(format!(
                     "response contract.properties.{field_name}.enum entries must be strings"
                 )));
             }
@@ -207,30 +150,32 @@ pub fn validate_response_contract(contract: &Value) -> Result<(), IoResponseCont
     Ok(())
 }
 
+/// A structured reply, the JSON object in `text`, read against `contract`.
 pub fn parse_structured_response_text(
     text: &str,
     contract: &Value,
-) -> Result<Map<String, Value>, IoResponseContractError> {
+) -> Result<Map<String, Value>, ResponseContractError> {
     validate_response_contract(contract)?;
     let parsed: Value = serde_json::from_str(text).map_err(|err| {
-        IoResponseContractError::InvalidStructuredResponse(format!(
+        ResponseContractError::InvalidStructuredResponse(format!(
             "response is not valid JSON: {err}"
         ))
     })?;
     validate_structured_response_value(&parsed, contract)
 }
 
+/// A structured reply in a text payload, read against `contract`: its inline content only.
 pub fn parse_structured_response_payload(
     payload: &Value,
     contract: &Value,
-) -> Result<Map<String, Value>, IoResponseContractError> {
+) -> Result<Map<String, Value>, ResponseContractError> {
     let parsed = TextV1Payload::from_value(payload).map_err(|err| {
-        IoResponseContractError::InvalidStructuredResponse(format!(
+        ResponseContractError::InvalidStructuredResponse(format!(
             "response payload is not valid text payload: {err}"
         ))
     })?;
     let Some(content) = parsed.content.as_deref() else {
-        return Err(IoResponseContractError::InvalidStructuredResponse(
+        return Err(ResponseContractError::InvalidStructuredResponse(
             "response payload uses content_ref; inline content is required for structured response parsing"
                 .to_string(),
         ));
@@ -238,58 +183,17 @@ pub fn parse_structured_response_payload(
     parse_structured_response_text(content, contract)
 }
 
-fn set_context_contract_field(
-    meta_context: Option<Value>,
-    field: &str,
-    contract: Value,
-) -> Result<Value, IoResponseContractError> {
-    validate_response_contract(&contract)?;
-    let mut context_obj = into_context_object(meta_context)?;
-    context_obj.insert(field.to_string(), contract);
-    Ok(Value::Object(context_obj))
-}
-
-fn extract_context_contract_field(
-    meta_context: &Value,
-    field: &str,
-) -> Result<Option<Value>, IoResponseContractError> {
-    let context_obj = meta_context.as_object().ok_or_else(|| {
-        IoResponseContractError::InvalidMetaContext(
-            "meta.context must be a JSON object".to_string(),
-        )
-    })?;
-    match context_obj.get(field) {
-        None => Ok(None),
-        Some(value) => {
-            validate_response_contract(value)?;
-            Ok(Some(value.clone()))
-        }
-    }
-}
-
-fn into_context_object(
-    meta_context: Option<Value>,
-) -> Result<Map<String, Value>, IoResponseContractError> {
-    match meta_context {
-        None => Ok(Map::new()),
-        Some(Value::Object(map)) => Ok(map),
-        Some(_) => Err(IoResponseContractError::InvalidMetaContext(
-            "meta.context must be a JSON object".to_string(),
-        )),
-    }
-}
-
 fn validate_structured_response_value(
     value: &Value,
     contract: &Value,
-) -> Result<Map<String, Value>, IoResponseContractError> {
+) -> Result<Map<String, Value>, ResponseContractError> {
     let response_obj = value.as_object().ok_or_else(|| {
-        IoResponseContractError::InvalidStructuredResponse(
+        ResponseContractError::InvalidStructuredResponse(
             "response JSON must be an object".to_string(),
         )
     })?;
     let contract_obj = contract.as_object().ok_or_else(|| {
-        IoResponseContractError::InvalidResponseContract(
+        ResponseContractError::InvalidResponseContract(
             "response contract must be a JSON object".to_string(),
         )
     })?;
@@ -307,7 +211,7 @@ fn validate_structured_response_value(
             .as_str()
             .expect("validated required field name");
         if !response_obj.contains_key(field_name) {
-            return Err(IoResponseContractError::InvalidStructuredResponse(format!(
+            return Err(ResponseContractError::InvalidStructuredResponse(format!(
                 "response is missing required field '{field_name}'"
             )));
         }
@@ -315,7 +219,7 @@ fn validate_structured_response_value(
 
     for field_name in response_obj.keys() {
         if !properties.contains_key(field_name) {
-            return Err(IoResponseContractError::InvalidStructuredResponse(format!(
+            return Err(ResponseContractError::InvalidStructuredResponse(format!(
                 "response contains unsupported field '{field_name}'"
             )));
         }
@@ -336,7 +240,7 @@ fn validate_field_value(
     field_name: &str,
     field_value: &Value,
     field_schema: &Map<String, Value>,
-) -> Result<(), IoResponseContractError> {
+) -> Result<(), ResponseContractError> {
     let field_type = field_schema
         .get("type")
         .and_then(Value::as_str)
@@ -350,14 +254,14 @@ fn validate_field_value(
         _ => false,
     };
     if !type_matches {
-        return Err(IoResponseContractError::InvalidStructuredResponse(format!(
+        return Err(ResponseContractError::InvalidStructuredResponse(format!(
             "response field '{field_name}' does not match expected type '{field_type}'"
         )));
     }
 
     if let Some(enum_items) = field_schema.get("enum").and_then(Value::as_array) {
         let field_str = field_value.as_str().ok_or_else(|| {
-            IoResponseContractError::InvalidStructuredResponse(format!(
+            ResponseContractError::InvalidStructuredResponse(format!(
                 "response field '{field_name}' must be a string to match enum"
             ))
         })?;
@@ -365,7 +269,7 @@ fn validate_field_value(
             .iter()
             .any(|candidate| candidate.as_str() == Some(field_str))
         {
-            return Err(IoResponseContractError::InvalidStructuredResponse(format!(
+            return Err(ResponseContractError::InvalidStructuredResponse(format!(
                 "response field '{field_name}' contains unsupported enum value '{field_str}'"
             )));
         }
@@ -392,51 +296,41 @@ mod tests {
     }
 
     #[test]
-    fn set_and_extract_response_envelope_roundtrip() {
+    fn set_response_envelope_keeps_the_context_and_adds_the_contract() {
         let context = set_response_envelope(
-            Some(json!({"io": {"channel": "test"}})),
+            Some(json!({"io": {"conversation": {"thread_id": "thread:x"}}})),
             sample_response_contract(),
         )
         .expect("set envelope");
-        let extracted = extract_response_envelope(&context)
-            .expect("extract ok")
-            .expect("envelope present");
-        assert_eq!(extracted, sample_response_contract());
-        assert!(context.get("io").is_some());
-    }
-
-    #[test]
-    fn set_final_response_contract_roundtrip() {
-        let context =
-            set_final_response_contract(None, sample_response_contract()).expect("set contract");
-        let extracted = extract_final_response_contract(&context)
-            .expect("extract ok")
-            .expect("contract present");
-        assert_eq!(extracted, sample_response_contract());
+        assert_eq!(context[RESPONSE_ENVELOPE_FIELD], sample_response_contract());
+        assert_eq!(context["io"]["conversation"]["thread_id"], "thread:x");
+        let context = set_response_envelope(None, sample_response_contract()).expect("no context");
+        assert_eq!(
+            context,
+            json!({RESPONSE_ENVELOPE_FIELD: sample_response_contract()})
+        );
     }
 
     #[test]
     fn set_response_envelope_rejects_non_object_meta_context() {
         let err = set_response_envelope(Some(json!("bad")), sample_response_contract())
             .expect_err("should reject non-object context");
-        assert!(matches!(
-            err,
-            IoResponseContractError::InvalidMetaContext(_)
-        ));
+        assert!(matches!(err, ResponseContractError::InvalidMetaContext(_)));
     }
 
     #[test]
-    fn extract_response_envelope_rejects_invalid_contract_shape() {
-        let err = extract_response_envelope(&json!({
-            "response_envelope": {
+    fn set_response_envelope_rejects_an_invalid_contract() {
+        let err = set_response_envelope(
+            None,
+            json!({
                 "kind": "json_object_v1",
                 "required": ["ok"]
-            }
-        }))
+            }),
+        )
         .expect_err("should reject invalid contract");
         assert!(matches!(
             err,
-            IoResponseContractError::InvalidResponseContract(_)
+            ResponseContractError::InvalidResponseContract(_)
         ));
     }
 
@@ -460,7 +354,7 @@ mod tests {
                 .expect_err("missing required field");
         assert!(matches!(
             err,
-            IoResponseContractError::InvalidStructuredResponse(_)
+            ResponseContractError::InvalidStructuredResponse(_)
         ));
     }
 
@@ -473,7 +367,7 @@ mod tests {
         .expect_err("optional field present as null should fail");
         assert!(matches!(
             err,
-            IoResponseContractError::InvalidStructuredResponse(_)
+            ResponseContractError::InvalidStructuredResponse(_)
         ));
     }
 
@@ -486,7 +380,7 @@ mod tests {
         .expect_err("unexpected property should fail");
         assert!(matches!(
             err,
-            IoResponseContractError::InvalidStructuredResponse(_)
+            ResponseContractError::InvalidStructuredResponse(_)
         ));
     }
 

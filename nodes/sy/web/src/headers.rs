@@ -1,4 +1,4 @@
-//! The headers io.web sets and strips (docs/io-web-v2.md §13.7; docs/io-web-v2-stage-2-2.md
+//! The headers SY.web sets and strips (docs/io-web-v2.md §13.7; docs/io-web-v2-stage-2-2.md
 //! §4.3-§4.5): on its own answers, on the request it forwards to an upstream, and on the upstream's
 //! answer.
 //!
@@ -9,7 +9,7 @@
 //!   again, `Connection: close` or a WebSocket's pair, and `Cookie` without Fluxbee's own pairs.
 //! - **The upstream's answer:** its headers untouched but the hop-by-hop ones, Fluxbee's own
 //!   cookies, `Server` and `X-Powered-By`; `nosniff` when missing, and a `frame-ancestors` policy of
-//!   io.web's own beside the application's.
+//!   SY.web's own beside the application's.
 //!
 //! An origin is written into a header only once it passes `is_frame_origin`, so nothing Cloud's set
 //! carries is ever injected into one.
@@ -21,12 +21,12 @@ use hyper::header::{
 };
 use hyper::Method;
 
-/// io.web's own answers' policy before its `frame-ancestors`: it loads nothing, its own origin
+/// SY.web's own answers' policy before its `frame-ancestors`: it loads nothing, its own origin
 /// included; no `<base>` and no form target. `base-uri`, `form-action` and `frame-ancestors` do not
 /// fall back to `default-src`, so each is named.
 pub const OWN_POLICY: &str = "default-src 'none'; base-uri 'none'; form-action 'none'";
 
-/// Every feature a page can ask for, off (io-web-v2 §13.7): io.web's own pages are text and use
+/// Every feature a page can ask for, off (io-web-v2 §13.7): SY.web's own pages are text and use
 /// none. Never on an application's answer, where it could turn off something the application uses.
 /// The edge's own answers carry the same value (src/bin/sy_edge.rs): the two stay the same.
 pub const PERMISSIONS_POLICY: &str = "accelerometer=(), ambient-light-sensor=(), autoplay=(), \
@@ -49,7 +49,7 @@ pub const SECURITY_HEADERS: [(&str, &str); 5] = [
 ];
 
 /// The hop-by-hop headers (RFC 9110 §7.6.1, and the older `Keep-Alive` and `Proxy-Connection`), as
-/// the edge strips them: they describe one connection, so they never cross io.web in either
+/// the edge strips them: they describe one connection, so they never cross SY.web in either
 /// direction, and neither does any header a `Connection` header names (`strip_hop_by_hop`).
 const HOP_BY_HOP_HEADERS: [&str; 9] = [
     "connection",
@@ -70,15 +70,15 @@ const FLUXBEE_COOKIE_PREFIX: &[u8] = b"__host-fluxbee_";
 
 const X_POWERED_BY: &str = "x-powered-by";
 
-/// What Cloud's origins give io.web's headers (§4.4, §4.5), built once per set.
+/// What Cloud's origins give SY.web's headers (§4.4, §4.5), built once per set.
 #[derive(Debug, Clone)]
 pub struct Framing {
     /// The origins written in the headers: Cloud's, those that pass `is_frame_origin`.
     pub origins: Vec<String>,
-    /// io.web's own answers' policy: `OWN_POLICY`, then `frame-ancestors` naming the origins, or
+    /// SY.web's own answers' policy: `OWN_POLICY`, then `frame-ancestors` naming the origins, or
     /// `'none'` without one, so a 401 shows inside Cloud's frame and nowhere else.
     pub own_policy: HeaderValue,
-    /// The application's answers' header of io.web's own: `frame-ancestors 'self'` and the
+    /// The application's answers' header of SY.web's own: `frame-ancestors 'self'` and the
     /// origins. `'self'` keeps an application able to frame its own pages; the browser enforces
     /// every policy header, so the application's own stay as they are.
     pub application: HeaderValue,
@@ -126,7 +126,7 @@ impl Default for Framing {
 }
 
 /// Whether `origin` may be written into a header (§4.4): `https://`, then a lowercase host of LDH
-/// labels and dots, then an optional `:port`. SY.admin checks Cloud's origins too; io.web checks
+/// labels and dots, then an optional `:port`. SY.admin checks Cloud's origins too; SY.web checks
 /// again what it writes.
 pub fn is_frame_origin(origin: &str) -> bool {
     let Some(authority) = origin.strip_prefix("https://") else {
@@ -161,7 +161,7 @@ fn is_ldh_host(host: &str) -> bool {
         })
 }
 
-/// io.web's own answer's headers: the policy for `framing`'s origins, then `SECURITY_HEADERS`.
+/// SY.web's own answer's headers: the policy for `framing`'s origins, then `SECURITY_HEADERS`.
 pub fn set_own_headers(headers: &mut HeaderMap, framing: &Framing) {
     headers.insert(CONTENT_SECURITY_POLICY, framing.own_policy.clone());
     for (name, value) in SECURITY_HEADERS {
@@ -172,7 +172,7 @@ pub fn set_own_headers(headers: &mut HeaderMap, framing: &Framing) {
     }
 }
 
-/// A WebSocket handshake that io.web tunnels (§4.3), as the edge passes one: a GET whose
+/// A WebSocket handshake that SY.web tunnels (§4.3), as the edge passes one: a GET whose
 /// `Connection` names `upgrade`, with exactly one `Upgrade`, `websocket`. Any other upgrade goes on
 /// as a plain request, its `Upgrade` stripped as a hop-by-hop header.
 pub fn is_websocket_handshake(method: &Method, headers: &HeaderMap) -> bool {
@@ -312,11 +312,11 @@ fn sets_fluxbee_cookie(set_cookie: &[u8]) -> bool {
     }
 }
 
-/// The upstream's answer's headers as io.web sends them on (§4.4, §13.7's table, the
+/// The upstream's answer's headers as SY.web sends them on (§4.4, §13.7's table, the
 /// application's column):
 ///
 /// - a `Content-Length` that a `Transfer-Encoding` overrides goes (RFC 9112 §6.3): hyper's client
-///   decodes by `Transfer-Encoding` but keeps the `Content-Length` beside it, which io.web's
+///   decodes by `Transfer-Encoding` but keeps the `Content-Length` beside it, which SY.web's
 ///   server would take for the length; then the hop-by-hop headers go, and hyper frames the body
 ///   again, as the edge does;
 /// - every `Set-Cookie` of one of Fluxbee's own cookies goes (`sets_fluxbee_cookie`);
@@ -350,14 +350,14 @@ pub fn set_application_headers(headers: &mut HeaderMap, framing: &Framing) {
     headers.append(CONTENT_SECURITY_POLICY, framing.application.clone());
 }
 
-/// Whether the upstream's 101 answers a WebSocket's handshake, the one upgrade io.web asks for:
+/// Whether the upstream's 101 answers a WebSocket's handshake, the one upgrade SY.web asks for:
 /// exactly one `Upgrade`, `websocket`, and one `Sec-WebSocket-Accept`, which the edge passes on and
 /// a browser requires (RFC 6455 §4.1). Any other 101 is the upstream's failure, answered 502 here.
 pub fn upgrades_to_websocket(headers: &HeaderMap) -> bool {
     is_websocket(headers) && headers.get_all(SEC_WEBSOCKET_ACCEPT).iter().count() == 1
 }
 
-/// The headers of io.web's 101 to a WebSocket's handshake (§4.3, §3.1): `Upgrade: websocket` and
+/// The headers of SY.web's 101 to a WebSocket's handshake (§4.3, §3.1): `Upgrade: websocket` and
 /// `Connection: upgrade`, which hyper adds to no 101, and the upstream's `Sec-WebSocket-Accept`,
 /// `-Protocol` and `-Extensions`, as it sent them. Nothing else of a 101 crosses the edge.
 pub fn websocket_answer_headers(upstream: &HeaderMap) -> HeaderMap {
@@ -691,7 +691,7 @@ mod tests {
         );
     }
 
-    /// io.web's own answers carry the strict set, `Permissions-Policy` and the policy for the
+    /// SY.web's own answers carry the strict set, `Permissions-Policy` and the policy for the
     /// set's origins.
     #[test]
     fn own_answers_carry_the_strict_set_and_the_origins() {

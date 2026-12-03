@@ -1,25 +1,25 @@
-//! io.web's exposures (docs/io-web-v2-stage-2-1.md §2.3, §3, §5.5): the set SY.admin pushes, the
-//! keys of its live enablements, the one-time links io.web mints and redeems, and its sessions.
+//! SY.web's exposures (docs/io-web-v2-stage-2-1.md §2.3, §3, §5.5): the set SY.admin pushes, the
+//! keys of its live enablements, the one-time links SY.web mints and redeems, and its sessions.
 //!
 //! - **The set** comes whole with `IO_WEB_EXPOSURES`, from SY.admin alone (`main.rs` checks the
 //!   origin). A lower generation than the one held is refused; an equal one is acknowledged without
 //!   reading anything; a higher one replaces the set in memory at once, so whatever it no longer
 //!   holds (a disable, an unpublish, the oldest enablement of a renewal) fails at the next request.
-//!   Then the set is written to `exposures.json`, beside io.web's `config.json`, mode 0600, and the
-//!   keys io.web does not hold yet are read.
+//!   Then the set is written to `exposures.json`, beside SY.web's `config.json`, mode 0600, and the
+//!   keys SY.web does not hold yet are read.
 //! - **The keys.** Each live enablement's secret `K` is read from the vault as its owner, within
-//!   3 s, and taken only as SY.admin wrote it: a `web_session_key` owned by io.web, at the
+//!   3 s, and taken only as SY.admin wrote it: a `web_session_key` owned by SY.web, at the
 //!   enablement's `key_version` (§3.1). A key that cannot be read or does not match is unavailable:
-//!   its links and sessions fail closed, and io.web reads it again every 30 s.
-//! - **At boot** io.web loads its file, then the keys, before its port opens (`main.rs`).
-//! - **Links and sessions** (`access`): io.web mints a link for an exposure's current enablement
-//!   when SY.admin asks, redeems it once, on its host, within 120 s and only if minted since io.web's
+//!   its links and sessions fail closed, and SY.web reads it again every 30 s.
+//! - **At boot** SY.web loads its file, then the keys, before its port opens (`main.rs`).
+//! - **Links and sessions** (`access`): SY.web mints a link for an exposure's current enablement
+//!   when SY.admin asks, redeems it once, on its host, within 120 s and only if minted since SY.web's
 //!   boot, and answers with a session cookie that it checks on every request (§3.2, §3.3). A
 //!   session moves to its exposure's newest enablement at its next request (stage 2.2 §4.6).
 //! - **Cloud's origins** come with the set, and the file keeps them (stage 2.2 §4.6a): the pages
 //!   that may frame the exposures (`headers::Framing`).
 //! - **What is open** on each exposure is registered with the session's check, and cut once the
-//!   exposure is left without access: by a push, or by io.web's own clock at its last
+//!   exposure is left without access: by a push, or by SY.web's own clock at its last
 //!   enablement's end (`open`, `run_access_clock`; stage 2.2 §4.7).
 
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ use crate::open::{self, Gate, Registration};
 pub const KEY_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a key that is unavailable is read again (§5.5).
 pub const KEY_RETRY: Duration = Duration::from_secs(30);
-/// io.web's copy of the set, beside its `config.json` (§2.3).
+/// SY.web's copy of the set, beside its `config.json` (§2.3).
 pub const EXPOSURES_FILE: &str = "exposures.json";
 /// The path a link opens, reserved on every host (§3.2, §5.5).
 pub const ENTER_PATH: &str = "/.fluxbee/enter";
@@ -75,9 +75,9 @@ pub fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// io.web's boot as links count it: the first whole second after `now`, the moment io.web starts.
+/// SY.web's boot as links count it: the first whole second after `now`, the moment SY.web starts.
 /// A link that an earlier process minted carries an `iat` no later than the second this one started
-/// in, so `iat ≥ boot` refuses every one of them (§3.2, §3.4); io.web mints none before it.
+/// in, so `iat ≥ boot` refuses every one of them (§3.2, §3.4); SY.web mints none before it.
 pub fn boot_second(now: u64) -> u64 {
     now.saturating_add(1)
 }
@@ -85,42 +85,36 @@ pub fn boot_second(now: u64) -> u64 {
 /// A key as `VAULT_GET` answers it, or why there is none. Never carries the key in its error.
 pub type KeyRead = Pin<Box<dyn Future<Output = Result<VaultValueResponse, String>> + Send>>;
 
-/// Where io.web reads its keys: SY.vault, as io.web (`VaultKeys`); a fixed map in the tests.
+/// Where SY.web reads its keys: SY.vault, as SY.web (`VaultKeys`); a fixed map in the tests.
 pub trait KeySource: Send + Sync {
-    /// The ILK io.web reads as, which owns its keys; `None` when io.web has none.
-    fn owner(&self) -> Option<&str>;
+    /// The ILK SY.web reads as, which owns its keys.
+    fn owner(&self) -> &str;
     /// The current version of `vault_key`.
     fn read(&self, vault_key: &str) -> KeyRead;
 }
 
-/// SY.vault, asked as io.web with its own ILK, as io.slack reads its key (§3.1).
+/// SY.vault, asked as SY.web with its own system ILK (§3.1).
 pub struct VaultKeys {
-    client: Option<VaultClient>,
-    ilk: Option<String>,
+    client: VaultClient,
+    ilk: String,
 }
 
 impl VaultKeys {
-    /// `ilk` is io.web's own (`FLUXBEE_NODE_ILK_ID`): without one io.web can read no key, and
-    /// every enablement is unavailable.
-    pub fn new(dispatcher: Arc<RouterDispatcher>, node_name: &str, ilk: Option<String>) -> Self {
-        let client = ilk.as_ref().map(|ilk| {
-            VaultClient::for_primary(dispatcher, VaultCallerOwned::new(ilk.clone(), node_name))
-        });
+    /// `ilk` is SY.web's own, its system ILK, which owns the keys SY.admin writes for it.
+    pub fn new(dispatcher: Arc<RouterDispatcher>, node_name: &str, ilk: String) -> Self {
+        let client =
+            VaultClient::for_primary(dispatcher, VaultCallerOwned::new(ilk.clone(), node_name));
         Self { client, ilk }
     }
 }
 
 impl KeySource for VaultKeys {
-    fn owner(&self) -> Option<&str> {
-        self.ilk.as_deref()
+    fn owner(&self) -> &str {
+        &self.ilk
     }
 
     fn read(&self, vault_key: &str) -> KeyRead {
-        let Some(client) = self.client.clone() else {
-            return Box::pin(std::future::ready(Err(
-                "io.web has no ILK (FLUXBEE_NODE_ILK_ID), so it reads no key".to_string(),
-            )));
-        };
+        let client = self.client.clone();
         let vault_key = vault_key.to_string();
         Box::pin(async move {
             client
@@ -131,11 +125,11 @@ impl KeySource for VaultKeys {
     }
 }
 
-/// The set, as io.web holds it, with what it does with it.
+/// The set, as SY.web holds it, with what it does with it.
 pub struct Exposures {
     file: PathBuf,
     keys: Arc<dyn KeySource>,
-    /// `boot_second` of this process: links minted before it are refused, and io.web mints none
+    /// `boot_second` of this process: links minted before it are refused, and SY.web mints none
     /// before it (§3.2).
     boot: u64,
     held: RwLock<Held>,
@@ -163,7 +157,7 @@ struct Held {
     exposures: Vec<HeldExposure>,
     /// As SY.admin pushed them: what the file keeps and the status shows.
     cloud_origins: Vec<String>,
-    /// What they give the headers: only the origins that pass io.web's own check.
+    /// What they give the headers: only the origins that pass SY.web's own check.
     framing: Arc<Framing>,
 }
 
@@ -193,7 +187,7 @@ struct HeldEnablement {
 #[derive(Clone)]
 enum KeyState {
     Ready(EnablementKeys),
-    /// Why io.web holds no key: never the key.
+    /// Why SY.web holds no key: never the key.
     Unavailable(String),
 }
 
@@ -212,7 +206,7 @@ impl KeyState {
     }
 }
 
-/// A live enablement whose key io.web does not hold, to read.
+/// A live enablement whose key SY.web does not hold, to read.
 struct KeyWant {
     exposure_id: String,
     host: String,
@@ -229,9 +223,9 @@ enum KeyLog {
     Changes,
 }
 
-/// io.web's file: the set without secrets (§2.3), and Cloud's origins (stage 2.2 §4.6a), so a
+/// SY.web's file: the set without secrets (§2.3), and Cloud's origins (stage 2.2 §4.6a), so a
 /// restart keeps them and SY.admin's next push of the same generation is acknowledged without a
-/// read. Absent while there are none, so an io.web before 2.2 still reads a file with none.
+/// read. Absent while there are none.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExposuresFile {
@@ -284,7 +278,7 @@ impl LinkRefusal {
 pub struct SessionRefusal {
     pub reason: &'static str,
     pub enablement_id: Option<String>,
-    /// The cookie is kept: its enablement is live, but io.web does not hold its key yet (a
+    /// The cookie is kept: its enablement is live, but SY.web does not hold its key yet (a
     /// restart before the vault answered, §3.4), and it serves again once the retry reads it. Any
     /// other refusal is final, and the answer clears the cookie.
     pub kept: bool,
@@ -328,7 +322,7 @@ impl Held {
     /// A session cookie's value on `host` (§3.3): its exposure while its tag verifies over the
     /// host, its enablement is live with its key held and it was active within 30 min; with the
     /// cookie again once its last activity is 60 s old, or at once when the exposure's newest
-    /// enablement is another one whose key io.web holds (stage 2.2 §4.6). Otherwise why not, and
+    /// enablement is another one whose key SY.web holds (stage 2.2 §4.6). Otherwise why not, and
     /// whether the cookie is kept: only while its enablement is live and its key not read yet
     /// (§3.4).
     fn session(
@@ -360,18 +354,18 @@ impl Held {
             .iter()
             .find(|enablement| enablement.e.as_deref() == Some(token.e))
         else {
-            return Err(refused("its enablement is not one io.web holds", None));
+            return Err(refused("its enablement is not one SY.web holds", None));
         };
         if now >= enablement.wire.until {
             return Err(refused("its enablement has ended", Some(enablement)));
         }
         let KeyState::Ready(keys) = &enablement.key else {
             // Its key may yet be read (every 30 s): the cookie is kept, to serve then, as a session
-            // survives a restart of io.web whose first read of the key failed (§3.4).
+            // survives a restart of SY.web whose first read of the key failed (§3.4).
             return Err(SessionRefusal {
                 kept: true,
                 ..refused(
-                    "io.web holds no key for its enablement yet",
+                    "SY.web holds no key for its enablement yet",
                     Some(enablement),
                 )
             });
@@ -453,7 +447,7 @@ impl Held {
     }
 
     /// Sets the key `want` asked for, if its enablement is still held at the same slot and
-    /// version, and io.web does not hold its key yet; the key it replaced. A key held stays: a
+    /// version, and SY.web does not hold its key yet; the key it replaced. A key held stays: a
     /// retry's read, which holds no lock (`Exposures::retry`), may end after a push read it.
     fn set_key(&mut self, want: &KeyWant, key: KeyState) -> Option<KeyState> {
         let enablement = self
@@ -472,7 +466,7 @@ impl Held {
 }
 
 impl HeldExposure {
-    /// `wire` as io.web holds it, with the keys `previous` holds for the enablements that stay at
+    /// `wire` as SY.web holds it, with the keys `previous` holds for the enablements that stay at
     /// the same slot and version (the others wait for their read), and `previous`'s gate, or a new
     /// one, closed until `install` opens it.
     fn new(wire: IoWebExposure, previous: Option<&HeldExposure>) -> Self {
@@ -549,12 +543,12 @@ fn uuid_hex(id: &str, prefix: &str) -> Option<String> {
 }
 
 /// The enablement's keys from the vault's answer, once it is the key SY.admin wrote for it
-/// (§3.1): a `web_session_key` owned by io.web and assigned to no other node, at the enablement's
+/// (§3.1): a `web_session_key` owned by SY.web and assigned to no other node, at the enablement's
 /// version, whose value is `{secret: <64 hex>}`. Otherwise why not, never the value.
 fn take_key(
     answer: &VaultValueResponse,
     enablement: &IoWebEnablement,
-    owner: Option<&str>,
+    owner: &str,
 ) -> Result<EnablementKeys, String> {
     let metadata = answer.metadata.as_ref();
     let resource_type = metadata.and_then(|metadata| metadata.resource_type.as_deref());
@@ -584,8 +578,8 @@ fn take_key(
         .map(str::trim)
         .find(|ilk| !ilk.is_empty())
     });
-    if owner.is_none() || key_owner != owner {
-        return Err("the key is not io.web's own".to_string());
+    if key_owner != Some(owner) {
+        return Err("the key is not SY.web's own".to_string());
     }
     // Nobody else reads `K` (§3.1): a key that other nodes may read too is not the one SY.admin
     // wrote.
@@ -603,7 +597,7 @@ fn take_key(
 }
 
 impl Exposures {
-    /// No exposure yet. `file` is io.web's copy of the set, `keys` where it reads the keys, and
+    /// No exposure yet. `file` is SY.web's copy of the set, `keys` where it reads the keys, and
     /// `boot` its `boot_second`.
     pub fn new(file: PathBuf, keys: Arc<dyn KeySource>, boot: u64) -> Self {
         Self {
@@ -635,7 +629,7 @@ impl Exposures {
     }
 
     /// At boot, before the port opens: the set of its file, then the keys of its live
-    /// enablements. A file that cannot be read leaves io.web with no exposure, which fails closed,
+    /// enablements. A file that cannot be read leaves SY.web with no exposure, which fails closed,
     /// until SY.admin's next push.
     pub async fn load_at_boot(&self, now: u64) {
         let _change = self.changes.lock().await;
@@ -649,18 +643,18 @@ impl Exposures {
                         path = %path,
                         generation,
                         exposures = count,
-                        "IO.web loaded its exposures from its file"
+                        "SY.web loaded its exposures from its file"
                     );
                 }
             }
             Ok(None) => tracing::info!(
                 path = %path,
-                "IO.web has no exposures file yet: it holds none until SY.admin pushes its set"
+                "SY.web has no exposures file yet: it holds none until SY.admin pushes its set"
             ),
             Err(err) => tracing::error!(
                 path = %path,
                 error = %err,
-                "IO.web cannot read its exposures file: it holds none until SY.admin pushes its set"
+                "SY.web cannot read its exposures file: it holds none until SY.admin pushes its set"
             ),
         }
         self.clock.notify_one();
@@ -675,12 +669,12 @@ impl Exposures {
             tracing::warn!(
                 generation = set.generation,
                 held,
-                "IO.web refused a set older than the one it holds"
+                "SY.web refused a set older than the one it holds"
             );
             return IoWebExposuresResponse::Error {
                 error_code: IO_WEB_ERROR_STALE_GENERATION.to_string(),
                 error_detail: format!(
-                    "io.web holds generation {held}, newer than {}",
+                    "SY.web holds generation {held}, newer than {}",
                     set.generation
                 ),
             };
@@ -703,7 +697,7 @@ impl Exposures {
             enabled = %view["enabled"],
             keys_unavailable = %view["keys_unavailable"],
             cloud_origins = %view["cloud_origins"],
-            "IO.web applied its exposures"
+            "SY.web applied its exposures"
         );
         self.answer(changed, now)
     }
@@ -743,7 +737,7 @@ impl Exposures {
             tracing::info!(
                 exposure_id = %gone.wire.exposure_id,
                 host = %gone.host,
-                "IO.web dropped an exposure: its links and sessions fail from now on"
+                "SY.web dropped an exposure: its links and sessions fail from now on"
             );
             if let Some(open) = gone.gate.close() {
                 log_cut(gone, open, "the set no longer holds the exposure");
@@ -763,7 +757,7 @@ impl Exposures {
                             .iter()
                             .map(|enablement| (&enablement.enablement_id, enablement.until))
                             .collect::<Vec<_>>(),
-                        "IO.web holds an exposure"
+                        "SY.web holds an exposure"
                     );
                 }
                 HeldExposure::new(wire, previous)
@@ -780,7 +774,7 @@ impl Exposures {
         for origin in &skipped {
             tracing::warn!(
                 origin = ?origin,
-                "IO.web writes none of Cloud's origins that is not https://<lowercase host>[:port] \
+                "SY.web writes none of Cloud's origins that is not https://<lowercase host>[:port] \
                  into a header: this one frames nothing"
             );
         }
@@ -788,7 +782,7 @@ impl Exposures {
             tracing::info!(
                 cloud_origins = ?set.cloud_origins,
                 framing = ?framing.origins,
-                "IO.web holds Cloud's origins: the pages that may frame the exposures"
+                "SY.web holds Cloud's origins: the pages that may frame the exposures"
             );
         }
         *held = Held {
@@ -825,7 +819,7 @@ impl Exposures {
             .min()
     }
 
-    /// Reads the key of every live enablement whose key io.web does not hold (`read_keys`).
+    /// Reads the key of every live enablement whose key SY.web does not hold (`read_keys`).
     async fn read_missing_keys(&self, now: u64, log: KeyLog) {
         let wanted = self.held().missing_keys(now);
         self.read_keys(&wanted, log).await;
@@ -908,7 +902,7 @@ impl Exposures {
     }
 
     /// Writes the set held to the file. When that fails, the old file goes too, so that a restart
-    /// never brings back what this set took away: io.web would then start with no exposure until
+    /// never brings back what this set took away: SY.web would then start with no exposure until
     /// SY.admin's next push.
     fn save(&self) {
         let file = {
@@ -936,7 +930,7 @@ impl Exposures {
                     path = %self.file.display(),
                     error = %err,
                     old_file_gone,
-                    "IO.web could not write its exposures file: it serves the set it holds and \
+                    "SY.web could not write its exposures file: it serves the set it holds and \
                      writes the file again at the next push or retry"
                 );
             }
@@ -950,13 +944,13 @@ impl Exposures {
     }
 
     /// `IO_WEB_ACCESS_LINK` (§3.2, §5.5): a one-time link to the exposure's current enablement,
-    /// which must be live, with its key held, from io.web's boot on.
+    /// which must be live, with its key held, from SY.web's boot on.
     pub fn issue_link(
         &self,
         request: &IoWebAccessLinkRequest,
         now: u64,
     ) -> IoWebAccessLinkResponse {
-        // `host` is the exposure's, empty when io.web holds no such exposure.
+        // `host` is the exposure's, empty when SY.web holds no such exposure.
         let refused = |host: &str, error_code: &str, error_detail: String| {
             tracing::warn!(
                 exposure_id = %request.exposure_id,
@@ -964,7 +958,7 @@ impl Exposures {
                 enablement_id = %request.enablement_id,
                 error_code,
                 detail = %error_detail,
-                "IO.web issued no link"
+                "SY.web issued no link"
             );
             IoWebAccessLinkResponse::Error {
                 error_code: error_code.to_string(),
@@ -981,7 +975,7 @@ impl Exposures {
                 "",
                 IO_WEB_ERROR_EXPOSURE_UNKNOWN,
                 format!(
-                    "io.web's set (generation {}) holds no exposure {}",
+                    "SY.web's set (generation {}) holds no exposure {}",
                     held.generation, request.exposure_id
                 ),
             );
@@ -993,7 +987,7 @@ impl Exposures {
                 &exposure.host,
                 IO_WEB_ERROR_ENABLEMENT_UNKNOWN,
                 format!(
-                    "{} is not the live current enablement of {} in io.web's set (generation {}; \
+                    "{} is not the live current enablement of {} in SY.web's set (generation {}; \
                      asked at generation {})",
                     request.enablement_id, request.exposure_id, held.generation, request.generation
                 ),
@@ -1008,10 +1002,10 @@ impl Exposures {
             return refused(
                 &exposure.host,
                 IO_WEB_ERROR_KEY_UNAVAILABLE,
-                format!("io.web holds no key for {}: {why}", request.enablement_id),
+                format!("SY.web holds no key for {}: {why}", request.enablement_id),
             );
         };
-        // io.web mints from its boot on (§3.2). In the second it started, `iat = now` would be
+        // SY.web mints from its boot on (§3.2). In the second it started, `iat = now` would be
         // before its boot, so the link would never redeem; `iat = boot` would let a successor
         // started within that same second, whose boot is the same, redeem a code spent here.
         if now < self.boot {
@@ -1019,7 +1013,7 @@ impl Exposures {
                 &exposure.host,
                 IO_WEB_ERROR_KEY_UNAVAILABLE,
                 format!(
-                    "io.web started within the last second and mints links from {} on",
+                    "SY.web started within the last second and mints links from {} on",
                     self.boot
                 ),
             );
@@ -1036,7 +1030,7 @@ impl Exposures {
             host = %exposure.host,
             enablement_id = %current.wire.enablement_id,
             expires_at,
-            "IO.web link issued"
+            "SY.web link issued"
         );
         IoWebAccessLinkResponse::Ok {
             url: format!("https://{}{ENTER_PATH}?code={code}", exposure.host),
@@ -1061,7 +1055,7 @@ impl Exposures {
         })
     }
 
-    /// What Cloud's origins give io.web's own answers' headers.
+    /// What Cloud's origins give SY.web's own answers' headers.
     pub fn framing(&self) -> Arc<Framing> {
         Arc::clone(&self.held().framing)
     }
@@ -1088,7 +1082,7 @@ impl Exposures {
                     expires_at = entered.expires_at,
                     request_id = %trace.request_id,
                     forwarded_for = %trace.forwarded_for,
-                    "IO.web link redeemed"
+                    "SY.web link redeemed"
                 );
                 tracing::info!(
                     sid = %sid_prefix(&entered.sid),
@@ -1096,7 +1090,7 @@ impl Exposures {
                     host = %host,
                     enablement_id = %entered.enablement_id,
                     max_age = entered.max_age,
-                    "IO.web session minted"
+                    "SY.web session minted"
                 );
                 Some(entered.set_cookie)
             }
@@ -1111,7 +1105,7 @@ impl Exposures {
                     enablement_id = refusal.enablement_id.as_deref().unwrap_or_default(),
                     request_id = %trace.request_id,
                     forwarded_for = %trace.forwarded_for,
-                    "IO.web link refused"
+                    "SY.web link refused"
                 );
                 None
             }
@@ -1137,29 +1131,29 @@ impl Exposures {
         if exposure.x.as_deref() != Some(code.x) {
             return Err(refusal.because("the code is another exposure's"));
         }
-        // (4) Its enablement is a live one of the exposure, whose key io.web holds.
+        // (4) Its enablement is a live one of the exposure, whose key SY.web holds.
         let Some(enablement) = exposure
             .enablements
             .iter()
             .find(|enablement| enablement.e.as_deref() == Some(code.e))
         else {
-            return Err(refusal.because("its enablement is not one io.web holds"));
+            return Err(refusal.because("its enablement is not one SY.web holds"));
         };
         refusal.enablement_id = Some(enablement.wire.enablement_id.clone());
         if now >= enablement.wire.until {
             return Err(refusal.because("its enablement has ended"));
         }
         let KeyState::Ready(keys) = &enablement.key else {
-            return Err(refusal.because("io.web holds no key for its enablement"));
+            return Err(refusal.because("SY.web holds no key for its enablement"));
         };
         // (5) The tag verifies, in constant time.
         if !code.verifies(keys, host) {
             return Err(refusal.because("its tag does not verify"));
         }
-        // (6) Minted since io.web's boot, and at most 120 s ago.
+        // (6) Minted since SY.web's boot, and at most 120 s ago.
         let expires_at = code.iat.saturating_add(LINK_LIFETIME_S);
         if code.iat < self.boot {
-            return Err(refusal.because("it was minted before io.web's boot"));
+            return Err(refusal.because("it was minted before SY.web's boot"));
         }
         if now > expires_at {
             return Err(refusal.because("it expired"));
@@ -1265,7 +1259,7 @@ impl Exposures {
     }
 }
 
-/// io.web's own clock (stage 2.2 §4.7): it sleeps until the earliest end of an exposure's access,
+/// SY.web's own clock (stage 2.2 §4.7): it sleeps until the earliest end of an exposure's access,
 /// cuts what is open on the exposures ended by then (`Exposures::close_ended`), and sleeps again;
 /// each set installed wakes it to read the new ends. It reads the wall clock at least every
 /// `CLOCK_RECHECK`.
@@ -1298,7 +1292,7 @@ fn log_cut(exposure: &HeldExposure, open: open::Held, why: &'static str) {
             exposure_id = %exposure.wire.exposure_id,
             host = %exposure.host,
             why,
-            "IO.web closed an exposure with nothing open on it"
+            "SY.web closed an exposure with nothing open on it"
         );
         return;
     }
@@ -1309,7 +1303,7 @@ fn log_cut(exposure: &HeldExposure, open: open::Held, why: &'static str) {
         streams = open.streams,
         websockets = open.websockets,
         why,
-        "IO.web cut what was open on an exposure: it is left without access"
+        "SY.web cut what was open on an exposure: it is left without access"
     );
 }
 
@@ -1321,7 +1315,7 @@ fn log_key(want: &KeyWant, key: &KeyState) {
             enablement_id = %want.enablement.enablement_id,
             slot = want.enablement.slot.as_str(),
             key_version = want.enablement.key_version,
-            "IO.web key ready"
+            "SY.web key ready"
         ),
         KeyState::Unavailable(detail) => tracing::warn!(
             exposure_id = %want.exposure_id,
@@ -1330,12 +1324,12 @@ fn log_key(want: &KeyWant, key: &KeyState) {
             slot = want.enablement.slot.as_str(),
             key_version = want.enablement.key_version,
             detail = %detail,
-            "IO.web key unavailable: its links and sessions fail closed, and it is read again every 30 s"
+            "SY.web key unavailable: its links and sessions fail closed, and it is read again every 30 s"
         ),
     }
 }
 
-/// io.web's file, if there is one.
+/// SY.web's file, if there is one.
 fn read_file(path: &Path) -> Result<Option<IoWebExposuresPayload>, String> {
     let text = match std::fs::read(path) {
         Ok(text) => text,
@@ -1384,14 +1378,14 @@ fn write_file(path: &Path, file: &ExposuresFile) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! A set, its keys and its file, for the tests of io.web.
+    //! A set, its keys and its file, for the tests of SY.web.
 
     use super::*;
     use fluxbee_sdk::protocol::WebExposureKeySlot;
     use fluxbee_sdk::VaultMetadata;
     use std::sync::atomic::AtomicUsize;
 
-    pub const IO_WEB_ILK: &str = "ilk:7d3f0c1e-9a2b-4c5d-8e6f-0a1b2c3d4e5f";
+    pub const SY_WEB_ILK: &str = "ilk:7d3f0c1e-9a2b-4c5d-8e6f-0a1b2c3d4e5f";
     pub const SHOP: &str = "shop.hive-k3m9x7q2.fluxbee.ai";
     pub const ERP: &str = "erp.hive-k3m9x7q2.fluxbee.ai";
     pub const SHOP_ID: &str = "exp:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
@@ -1402,7 +1396,7 @@ pub(crate) mod testing {
 
     /// Keys as SY.vault would answer them, from a map; it counts its reads.
     pub struct MapKeys {
-        owner: Option<String>,
+        owner: String,
         answers: Mutex<HashMap<String, Result<VaultValueResponse, String>>>,
         pub reads: AtomicUsize,
         /// Open, each read answers at once; closed, it waits until the gate opens, as a vault that
@@ -1413,7 +1407,7 @@ pub(crate) mod testing {
     impl MapKeys {
         pub fn new() -> Arc<Self> {
             Arc::new(Self {
-                owner: Some(IO_WEB_ILK.to_string()),
+                owner: SY_WEB_ILK.to_string(),
                 answers: Mutex::new(HashMap::new()),
                 reads: AtomicUsize::new(0),
                 gate: tokio::sync::watch::Sender::new(true),
@@ -1429,7 +1423,7 @@ pub(crate) mod testing {
             self.gate.send_replace(true);
         }
 
-        /// SY.admin's put: `secret` in the exposure's `slot`, at `version`, owned by io.web.
+        /// SY.admin's put: `secret` in the exposure's `slot`, at `version`, owned by SY.web.
         pub fn put(&self, exposure_id: &str, slot: WebExposureKeySlot, version: i64, secret: u8) {
             let key = web_exposure_vault_key(exposure_id, slot).expect("a minted id");
             let answer = vault_answer(&key, version, &[secret; 32]);
@@ -1449,8 +1443,8 @@ pub(crate) mod testing {
     }
 
     impl KeySource for MapKeys {
-        fn owner(&self) -> Option<&str> {
-            self.owner.as_deref()
+        fn owner(&self) -> &str {
+            &self.owner
         }
 
         fn read(&self, vault_key: &str) -> KeyRead {
@@ -1475,7 +1469,7 @@ pub(crate) mod testing {
     }
 
     /// What `VAULT_GET` answers for a key SY.admin put: `{secret: <64 hex>}`, a
-    /// `web_session_key` in the root tenant, owned by io.web.
+    /// `web_session_key` in the root tenant, owned by SY.web.
     pub fn vault_answer(vault_key: &str, version: i64, secret: &[u8; 32]) -> VaultValueResponse {
         VaultValueResponse {
             status: "ok".to_string(),
@@ -1485,7 +1479,7 @@ pub(crate) mod testing {
                 tenant_id: "tnt:00000000-0000-0000-0000-000000000001".to_string(),
                 owner_ilk: String::new(),
                 resource_type: Some(WEB_SESSION_KEY_RESOURCE_TYPE.to_string()),
-                ilk: Some(IO_WEB_ILK.to_string()),
+                ilk: Some(SY_WEB_ILK.to_string()),
                 assigned_ilks: Vec::new(),
                 description: None,
                 created_by: Some("SY.admin@motherbee".to_string()),
@@ -1531,7 +1525,7 @@ pub(crate) mod testing {
         }
     }
 
-    /// A fresh directory of its own, and the file io.web would keep in it.
+    /// A fresh directory of its own, and the file SY.web would keep in it.
     pub fn file(label: &str) -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -1544,7 +1538,7 @@ pub(crate) mod testing {
         dir.join(EXPOSURES_FILE)
     }
 
-    /// io.web booted at `boot`, holding `set` with the keys `keys` has.
+    /// SY.web booted at `boot`, holding `set` with the keys `keys` has.
     pub async fn holding(
         label: &str,
         keys: Arc<MapKeys>,
@@ -1668,7 +1662,7 @@ mod tests {
         remove(&exposures);
     }
 
-    /// Through the vault as io.web reads it (its own ILK, its own name, SY.vault on the
+    /// Through the vault as SY.web reads it (its own ILK, its own name, SY.vault on the
     /// motherbee): a key at another version than the enablement's is unavailable, and so the
     /// enablement gives no link (§3.1).
     #[tokio::test]
@@ -1677,11 +1671,11 @@ mod tests {
             .command_channel("exposures")
             .build()
             .expect("profile");
-        let (dispatcher, mut vault) = RouterDispatcherTestHarness::new("IO.web@motherbee", profile);
+        let (dispatcher, mut vault) = RouterDispatcherTestHarness::new("SY.web@motherbee", profile);
         let keys = Arc::new(VaultKeys::new(
             dispatcher,
-            "IO.web@motherbee",
-            Some(IO_WEB_ILK.to_string()),
+            "SY.web@motherbee",
+            SY_WEB_ILK.to_string(),
         ));
         let exposures = Arc::new(Exposures::new(file("version"), keys, BOOT));
         let pushed = tokio::spawn({
@@ -1696,7 +1690,7 @@ mod tests {
         let asked = vault
             .next_outgoing_within(Duration::from_secs(2))
             .await
-            .expect("io.web asks the vault for the key");
+            .expect("SY.web asks the vault for the key");
         let vault_key = web_exposure_vault_key(SHOP_ID, WebExposureKeySlot::A).unwrap();
         assert_eq!(asked.meta.msg.as_deref(), Some(MSG_VAULT_GET));
         assert!(
@@ -1704,10 +1698,10 @@ mod tests {
             "{:?}",
             asked.routing.dst
         );
-        assert_eq!(asked.meta.src_ilk.as_deref(), Some(IO_WEB_ILK));
+        assert_eq!(asked.meta.src_ilk.as_deref(), Some(SY_WEB_ILK));
         assert_eq!(
             asked.routing.src_l2_name.as_deref(),
-            Some("IO.web@motherbee")
+            Some("SY.web@motherbee")
         );
         assert_eq!(asked.payload, json!({ "key": vault_key }));
         vault
@@ -1760,7 +1754,7 @@ mod tests {
         let wanted = enablement(SHOP_ENB, UNTIL, WebExposureKeySlot::A, 4);
         let good = vault_answer(&vault_key, 4, &[9; 32]);
         assert_eq!(
-            take_key(&good, &wanted, Some(IO_WEB_ILK)).unwrap(),
+            take_key(&good, &wanted, SY_WEB_ILK).unwrap(),
             EnablementKeys::derive(&[9; 32])
         );
 
@@ -1776,17 +1770,16 @@ mod tests {
         let mut no_version = good.clone();
         no_version.version = None;
         for (answer, owner, why) in [
-            (&other_type, Some(IO_WEB_ILK), "resource type is slack"),
-            (&pooled, Some(IO_WEB_ILK), "not io.web's own"),
+            (&other_type, SY_WEB_ILK, "resource type is slack"),
+            (&pooled, SY_WEB_ILK, "not SY.web's own"),
             (
                 &good,
-                Some("ilk:00000000-0000-4000-8000-000000000000"),
-                "not io.web's own",
+                "ilk:00000000-0000-4000-8000-000000000000",
+                "not SY.web's own",
             ),
-            (&good, None, "not io.web's own"),
-            (&shared, Some(IO_WEB_ILK), "assigned to other nodes"),
-            (&not_hex, Some(IO_WEB_ILK), "{secret: <64 hex>}"),
-            (&no_version, Some(IO_WEB_ILK), "no version"),
+            (&shared, SY_WEB_ILK, "assigned to other nodes"),
+            (&not_hex, SY_WEB_ILK, "{secret: <64 hex>}"),
+            (&no_version, SY_WEB_ILK, "no version"),
         ] {
             let err = take_key(answer, &wanted, owner).expect_err(why);
             assert!(err.contains(why), "{err}");
@@ -1796,11 +1789,11 @@ mod tests {
         let mut legacy = good.clone();
         let metadata = legacy.metadata.as_mut().unwrap();
         metadata.ilk = None;
-        metadata.owner_ilk = IO_WEB_ILK.to_string();
-        assert!(take_key(&legacy, &wanted, Some(IO_WEB_ILK)).is_ok());
+        metadata.owner_ilk = SY_WEB_ILK.to_string();
+        assert!(take_key(&legacy, &wanted, SY_WEB_ILK).is_ok());
     }
 
-    /// What io.web holds comes back from its file at boot, mode 0600, with its keys read again,
+    /// What SY.web holds comes back from its file at boot, mode 0600, with its keys read again,
     /// so a session minted before a restart still serves after it (§3.4).
     #[tokio::test]
     async fn the_set_reloads_from_its_file_at_boot() {
@@ -1842,7 +1835,7 @@ mod tests {
             "{slid}"
         );
 
-        // A file that cannot be read leaves io.web with no exposure, which fails closed.
+        // A file that cannot be read leaves SY.web with no exposure, which fails closed.
         std::fs::write(&path, b"not json").unwrap();
         let unreadable = Exposures::new(path, keys, BOOT + 200);
         unreadable.load_at_boot(BOOT + 200).await;
@@ -1999,8 +1992,8 @@ mod tests {
         remove(&exposures);
     }
 
-    /// A set io.web cannot write takes the old file away, so that a restart cannot bring back
-    /// what the set dropped; io.web writes it again at the next retry.
+    /// A set SY.web cannot write takes the old file away, so that a restart cannot bring back
+    /// what the set dropped; SY.web writes it again at the next retry.
     #[tokio::test]
     async fn a_set_it_cannot_write_takes_the_old_file_away() {
         let keys = MapKeys::new();

@@ -5,7 +5,7 @@
 //!   until it closes. Each holds a `Registration`, which counts it and carries the exposure's cut
 //!   signal.
 //! - **The cut:** once the exposure is left without access (a push takes away its last live
-//!   enablement, or the exposure itself; or io.web's clock passes its last enablement's end), its
+//!   enablement, or the exposure itself; or SY.web's clock passes its last enablement's end), its
 //!   `Gate` closes: every registration's signal fires at once, and nothing registers until a push
 //!   gives the exposure access again.
 //! - **No race:** a gate is closed only under the held set's write lock (a push, the clock), and a
@@ -38,7 +38,7 @@ pub struct Gate {
     counts: Counts,
 }
 
-/// What a gate counts (§4.8): what is open now, and what ended how since io.web started.
+/// What a gate counts (§4.8): what is open now, and what ended how since SY.web started.
 #[derive(Default)]
 struct Counts {
     waiting: AtomicU64,

@@ -1,4 +1,5 @@
-#![forbid(unsafe_code)]
+//! A person's `user` message, as SY.cloud sends a `register_human`'s handoff to the frontdesk on
+//! the temporary person's behalf.
 
 use fluxbee_sdk::message_writer::{Writer, WRITER_KEY};
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
@@ -11,12 +12,13 @@ pub fn new_trace_id() -> String {
     Uuid::new_v4().to_string()
 }
 
-/// A person's message as an IO node sends it: `src_ilk` is the person, who wrote it, and the
-/// message names them as its writer (`meta.context.writer`, docs/cognition-hands-v1.md §5). The SDK
-/// fills their name from the identity as it sends it.
+/// A person's message: `src_ilk` is the person, who wrote it, and the message names them as its
+/// writer (`meta.context.writer`, docs/cognition-hands-v1.md §5); the SDK fills their name from
+/// the identity as it sends it. Its thread is `context.io.conversation.thread_id`, carried in
+/// `meta.thread_id` alone.
 pub fn build_user_message(
     src_node_uuid: &str,
-    dst_node_uuid: Option<String>,
+    dst_node: Option<String>,
     ttl: u32,
     trace_id: String,
     src_ilk: Option<String>,
@@ -36,7 +38,6 @@ pub fn build_user_message(
         "dst_ilk".to_string(),
         dst_ilk.clone().map(Value::String).unwrap_or(Value::Null),
     );
-    let ich = extract_ich_from_context_obj(&context_obj);
     let thread_id = extract_thread_id_from_context_obj(&context_obj);
     // Keep thread_id only in canonical meta.thread_id carrier.
     context_obj.remove("thread_id");
@@ -51,7 +52,7 @@ pub fn build_user_message(
         routing: Routing {
             src: src_node_uuid.to_string(),
             src_l2_name: None,
-            dst: dst_node_uuid
+            dst: dst_node
                 .map(Destination::Unicast)
                 .unwrap_or(Destination::Resolve),
             ttl: ttl.try_into().unwrap_or(u8::MAX),
@@ -62,7 +63,6 @@ pub fn build_user_message(
             msg: None,
             src_ilk,
             dst_ilk,
-            ich,
             thread_id,
             scope: None,
             target: None,
@@ -86,40 +86,6 @@ fn extract_thread_id_from_context_obj(context_obj: &Map<String, Value>) -> Optio
         .map(ToString::to_string)
 }
 
-fn extract_ich_from_context_obj(context_obj: &Map<String, Value>) -> Option<String> {
-    let io = context_obj.get("io")?;
-    let channel = io
-        .get("channel")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let entrypoint_id = io
-        .get("entrypoint")
-        .and_then(|entrypoint| entrypoint.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    Some(format!("{channel}://{entrypoint_id}"))
-}
-
-pub fn build_inbound_user_message_to_router(
-    src_node_uuid: &str,
-    src_ilk: String,
-    context: Value,
-    payload: Value,
-) -> Message {
-    build_user_message(
-        src_node_uuid,
-        None,
-        DEFAULT_TTL,
-        new_trace_id(),
-        Some(src_ilk),
-        None,
-        context,
-        payload,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +95,7 @@ mod tests {
     fn build_user_message_reads_thread_id_only_from_io_conversation() {
         let msg = build_user_message(
             "src-node",
-            Some("AI.echo@motherbee".to_string()),
+            Some("SY.frontdesk.gov@motherbee".to_string()),
             DEFAULT_TTL,
             "trace-1".to_string(),
             Some("ilk:src".to_string()),
@@ -139,9 +105,6 @@ mod tests {
                 "io": {
                     "conversation": {
                         "thread_id": "thread:canonical-io"
-                    },
-                    "sender": {
-                        "id": "U123"
                     }
                 }
             }),
@@ -161,10 +124,10 @@ mod tests {
     }
 
     #[test]
-    fn build_user_message_does_not_promote_legacy_flat_context_thread_id() {
+    fn build_user_message_does_not_promote_a_flat_context_thread_id() {
         let msg = build_user_message(
             "src-node",
-            Some("AI.echo@motherbee".to_string()),
+            Some("SY.frontdesk.gov@motherbee".to_string()),
             DEFAULT_TTL,
             "trace-1".to_string(),
             Some("ilk:src".to_string()),
@@ -178,41 +141,6 @@ mod tests {
         assert_eq!(msg.meta.thread_id, None);
     }
 
-    #[test]
-    fn build_user_message_promotes_ich_from_io_channel_and_entrypoint() {
-        let msg = build_user_message(
-            "src-node",
-            Some("AI.echo@motherbee".to_string()),
-            DEFAULT_TTL,
-            "trace-1".to_string(),
-            Some("ilk:src".to_string()),
-            None,
-            json!({
-                "io": {
-                    "channel": "slack",
-                    "entrypoint": {
-                        "id": "T123"
-                    },
-                    "conversation": {
-                        "thread_id": "thread:canonical-io"
-                    }
-                }
-            }),
-            json!({"type":"text","content":"hi"}),
-        );
-
-        assert_eq!(msg.meta.ich.as_deref(), Some("slack://T123"));
-        assert_eq!(msg.meta.thread_id.as_deref(), Some("thread:canonical-io"));
-        assert_eq!(
-            msg.meta
-                .context
-                .as_ref()
-                .and_then(|ctx| ctx.get("ich"))
-                .and_then(Value::as_str),
-            None
-        );
-    }
-
     /// A person's message names them as its writer (docs/cognition-hands-v1.md §5); the SDK fills
     /// their name as it sends it. A message with no person names no writer.
     #[test]
@@ -220,12 +148,12 @@ mod tests {
         let build = |src_ilk: Option<&str>| {
             build_user_message(
                 "src-node",
-                Some("WF.soporte@worker1".to_string()),
+                Some("SY.frontdesk.gov@motherbee".to_string()),
                 DEFAULT_TTL,
                 "trace-1".to_string(),
                 src_ilk.map(ToString::to_string),
                 None,
-                json!({"io": {"channel": "slack"}}),
+                json!({"io": {"conversation": {"thread_id": "thread:cloud:x"}}}),
                 json!({"type": "text", "content": "hi"}),
             )
         };
@@ -234,7 +162,10 @@ mod tests {
             fluxbee_sdk::message_writer::writer_of(msg.meta.context.as_ref()),
             Some(Writer::new(Some("ilk:ana"), None))
         );
-        assert_eq!(msg.meta.context.as_ref().unwrap()["io"]["channel"], "slack");
+        assert_eq!(
+            msg.meta.context.as_ref().unwrap()["io"]["conversation"]["thread_id"],
+            "thread:cloud:x"
+        );
         assert_eq!(
             build(None).meta.context.as_ref().unwrap().get("writer"),
             None
