@@ -494,9 +494,14 @@ dist:
 
     /// The nodes a release added to a role's list since the lists moved into the code: the role,
     /// the node, and the node it starts after. SY.deploy, the CD node, runs on the motherbee only
-    /// (docs/digital-executive-v1-stage-2.md §10.1); no start waits for it.
-    const ADDED_SINCE: [(HiveRole, &str, &str); 1] =
-        [(HiveRole::Motherbee, "SY.deploy", "SY.wf-rules")];
+    /// (docs/digital-executive-v1-stage-2.md §10.1); so do SY.cloud, SY.web and SY.blob, the SY
+    /// services that were IO nodes (docs/io-to-sy-v1.md). No start waits for them.
+    const ADDED_SINCE: [(HiveRole, &str, &str); 4] = [
+        (HiveRole::Motherbee, "SY.deploy", "SY.wf-rules"),
+        (HiveRole::Motherbee, "SY.cloud", "SY.frontdesk.gov"),
+        (HiveRole::Motherbee, "SY.web", "SY.cloud"),
+        (HiveRole::Motherbee, "SY.blob", "SY.web"),
+    ];
 
     #[test]
     fn the_table_holds_the_system_nodes_the_example_shipped() {
