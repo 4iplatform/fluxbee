@@ -5497,7 +5497,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "31";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "32";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -6302,6 +6302,15 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         requires_target: false,
         allow_legacy_hive_id: false,
     },
+    // The operator's brake on the exposures: every enabled one closed at once
+    // (`exposures::handle_close_all_exposures`), answered by its own arm of
+    // `dispatch_internal_admin_command`.
+    InternalActionSpec {
+        action: "close_all_exposures",
+        route: InternalActionRoute::Command("close_all_exposures"),
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
     // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): the motherbee's SY.deploy
     // answers them, whatever hive a caller names.
     InternalActionSpec {
@@ -6424,6 +6433,9 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // An exposure opened to the internet, and its way in: Fluxbee Cloud's alone
         // (docs/io-web-v2-stage-2-1.md §5.1, Q3).
         action if exposures::EXPOSURE_CLOUD_ACTIONS.contains(&action) => MeshAccess::Cloud,
+        // Every enabled exposure closes at once, whoever is in one cut: the operator's brake, on
+        // the operator's word alone, never Fluxbee Cloud's (the operator, 2026-12-02).
+        "close_all_exposures" => MeshAccess::Nobody,
         // A worker's default route and IPv6 change, and its agents' internet with them: the
         // operator's word (docs/edge-egress-nat-spec.md §15, FINDINGS A-219).
         "set_hive_egress" | "clear_hive_egress" => MeshAccess::Nobody,
@@ -11153,6 +11165,15 @@ async fn dispatch_internal_admin_command(
         // A read of SY.admin's own registry, so not in the audit log. The registry is the
         // motherbee's, whatever hive a caller names as the target (Archi names its own).
         "list_exposures" => return Ok(exposures::handle_list_exposures(ctx, &params)),
+        // The operator's brake on the exposures: the mesh table closes it to every caller, so the
+        // HTTP API and the executor alone reach this arm. Audited as the exposures' writes are.
+        "close_all_exposures" => {
+            let logged_params = admin_command_log_params(&params);
+            let started = Instant::now();
+            let result = Ok(exposures::handle_close_all_exposures(ctx, client, &params).await);
+            append_internal_dispatch_log(ctx, action, origin, logged_params, started, &result);
+            return result;
+        }
         "unexternalize" => {
             let logged_params = admin_command_log_params(&params);
             let started = Instant::now();
@@ -13290,8 +13311,8 @@ async fn handle_http(
             .await?;
             respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
         }
-        // The exposures (docs/io-web-v2-stage-2-1.md §5.1): the read alone. Their changes have
-        // no route: they are Fluxbee Cloud's, through its door, SY.cloud.
+        // The exposures (docs/io-web-v2-stage-2-1.md §5.1): the read, and the operator's brake.
+        // Their changes have no route: they are Fluxbee Cloud's, through its door, SY.cloud.
         ("GET", "/web/exposures") => {
             let internal = dispatch_internal_admin_command(
                 ctx,
@@ -13299,6 +13320,25 @@ async fn handle_http(
                 "list_exposures",
                 None,
                 serde_json::json!({}),
+                AdminOrigin::Http,
+            )
+            .await?;
+            respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
+        }
+        // The operator's brake: every enabled exposure closed at once. No body: one with a field
+        // is refused.
+        ("POST", "/web/exposures/close") => {
+            let payload = if body.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_slice(&body)?
+            };
+            let internal = dispatch_internal_admin_command(
+                ctx,
+                client,
+                "close_all_exposures",
+                None,
+                payload,
                 AdminOrigin::Http,
             )
             .await?;
@@ -17627,6 +17667,7 @@ fn admin_action_is_read_only(action: &str) -> bool {
             | "unpublish_exposure"
             // It mints a one-time way in to an exposure.
             | "issue_exposure_link"
+            | "close_all_exposures"
             // SY.deploy's writes: a deployment made, or ended (docs/digital-executive-v1-stage-2.md
             // §2), and a package published to its catalog, or withdrawn (stage 3, §3).
             | "cd_deploy"
@@ -17700,6 +17741,8 @@ fn admin_action_requires_confirmation(action: &str) -> bool {
             // A worker's default route and IPv6 change, and its agents' internet with them.
             | "set_hive_egress"
             | "clear_hive_egress"
+            // Every enabled exposure closes at once, and whoever is in one is cut.
+            | "close_all_exposures"
             // A Digital Executive born (a person, its nodes, its keys assigned), or retired.
             | "cd_deploy"
             | "cd_remove"
@@ -17909,6 +17952,7 @@ fn admin_action_summary(action: &str) -> &'static str {
         "unpublish_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal.",
         "issue_exposure_link" => "Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged.",
         "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states.",
+        "close_all_exposures" => "The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms.",
         "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
         "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said.",
         "cd_list" => "List SY.deploy's deployments, by tenant, grouping kind or grouping.",
@@ -18171,8 +18215,10 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "acme_test" => vec!["POST /acme/test"],
         "acme_reload" => vec!["POST /acme/reload"],
         "web_status" => vec!["GET /web/status"],
-        // The exposures' changes have no route: Fluxbee Cloud's alone, over the mesh.
+        // Fluxbee Cloud's changes of the exposures have no route: its alone, over the mesh. The
+        // operator's brake has its own.
         "list_exposures" => vec!["GET /web/exposures"],
+        "close_all_exposures" => vec!["POST /web/exposures/close"],
         "cd_deploy" => vec!["POST /cd/deployments"],
         "cd_get" => vec!["GET /cd/deployments/{deployment_id}"],
         "cd_list" => vec!["GET /cd/deployments"],
@@ -20342,6 +20388,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "acme_reload" => "curl -X POST /acme/reload",
         "web_status" => "curl -X GET /web/status",
         "list_exposures" => "curl -X GET /web/exposures",
+        "close_all_exposures" => "curl -X POST /web/exposures/close",
         "cd_deploy" => {
             r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"3"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
         }
@@ -21160,9 +21207,9 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "io_web.exposures is SY.web's side of the exposures' pushes (IO_WEB_EXPOSURES, at each change and every 60 s): pushed_generation, acknowledged_generation (the set SY.web holds), last_answer (taken with each live enablement's key ready or unavailable, refused with its error_code, no_answer, or absent: no SY.web was reached) and since when it answers that way.",
         ],
         "publish_exposure" | "enable_exposure" | "disable_exposure" | "unpublish_exposure" | "issue_exposure_link" => vec![
-            "Fluxbee Cloud's alone (docs/io-web-v2-stage-2-1.md §5.1): SY.admin takes it only from Fluxbee Cloud's door, SY.cloud@motherbee. Any other caller, Archi, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route.",
+            "Fluxbee Cloud's alone (docs/io-web-v2-stage-2-1.md §5.1): SY.admin takes it only from Fluxbee Cloud's door, SY.cloud@motherbee. Any other caller, Archi, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route. The operator's own close is close_all_exposures, every enabled exposure at once.",
             "SY.cloud relays only the action's own fields, and never a tenant_id: an exposure is the installation's, not a tenant's.",
-            "One exposure change at a time (publish, enable, disable, unpublish): another one asked meanwhile answers 409 BUSY with payload.retryable true, nothing read or changed. issue_exposure_link and list_exposures take no lock and never answer BUSY.",
+            "One exposure change at a time (publish, enable, disable, unpublish, and the operator's close_all_exposures): another one asked meanwhile answers 409 BUSY with payload.retryable true, nothing read or changed. issue_exposure_link and list_exposures take no lock and never answer BUSY.",
             "The answer's exposure is the view list_exposures gives: exposure_id, label, host, url, upstream, state (closed or enabled), enabled_until, published_at, certificate {state: covered, pending, waiting_dns, failed, held or off; detail; retry_at}, route {state: acknowledged, pending or no_edge} and io_web, SY.web's, {state: acknowledged or pending}.",
             "publish_exposure {label, upstream} answers {exposure, created}: 409 NO_MAIN_HOST (admin.public_base_url gives no host), HIVE_ADDRESS_REFUSED (the upstream hive is a worker the hive registry records at an address SY.web never dials: outside 10/8, 172.16/12, 192.168/16 and fc00::/7, loopback, link-local, the motherbee's own, none, or a name that does not resolve; the detail names the hive, the address and the rule; payload.retryable true only when the name did not resolve or not within 5 s, DNS, which may pass when asked again; the same label and upstream published already answers created false with no such check), EXPOSURE_EXISTS (the label with another upstream, or a second archi), EXPOSURE_LIMIT (16 published); 500 RECORD_FAILED when the registry cannot be written, nothing published. It wakes the ACME client: a host the certificate misses is ordered within a minute once its DNS name answers the main name's addresses.",
             "enable_exposure {exposure_id, duration_s} answers {exposure, renewed}: 502 VAULT_UNAVAILABLE (nothing changed), 500 RECORD_FAILED. Each enable mints a new key, which SY.web's system ILK owns in the vault; a renewal keeps the previous enablement's sessions to its own end. At most two enablements live: a retried enable (after a lost answer) makes one more, and the one before the enablement it renews ends at once.",
@@ -21174,7 +21221,15 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Takes no body. The answer is {exposures: [view], count, max: 16}, each view as the exposure actions answer it (docs/io-web-v2-stage-2-1.md §6).",
             "state is closed or enabled (enabled_until set). certificate.state: covered (the served leaf names the host), pending (an order is due or running), waiting_dns (the host's DNS name does not answer the main name's addresses yet; resolved again every 5 min), failed (the CA refused it: detail, retry_at), held (the ACME budget or a hold: retry_at, or the operator's POST /acme/renew) or off (no ACME: the operator certifies by hand).",
             "route.state: acknowledged (the edge holds the host), pending, or no_edge. io_web.state, SY.web's: acknowledged (SY.web answered ok at the current generation) or pending (it has not: stopped, restarting, or slow).",
-            "Read by Fluxbee Cloud's door, SY.cloud, and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
+            "Read by Fluxbee Cloud's door, SY.cloud, and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone, but the operator's brake, close_all_exposures, which closes every enabled one at once.",
+        ],
+        "close_all_exposures" => vec![
+            "Confirm with the operator first: every enabled exposure closes at once, and whoever is in one is cut, every link and session of them failing at the next request. It is the operator's brake, run only on the operator's word.",
+            "Closed to the mesh, Archi included, and never Fluxbee Cloud's, whose door cannot relay it (403 UNAUTHORIZED): the operator runs it on the loopback HTTP API, or Archi stages it with fluxbee_plan_compiler, one step with no args, and the executor runs it once the operator confirms.",
+            "Takes no body: it closes every enabled exposure, none by name, and a field is refused with 400 INVALID_REQUEST. Closing one exposure (disable_exposure) is Fluxbee Cloud's alone.",
+            "Each exposure with a live enablement (enabled in its view, or closed while the enablement its last one renewed still runs sessions) is closed as disable_exposure closes one: its enablements cleared, SY.web's set pushed once for them all (SY.web drops their keys), then the registry written. They stay published, their hosts and routes kept, closed until Fluxbee Cloud enables them again.",
+            "The answer: payload {closed, count, persisted}: closed holds each closed exposure's view, as list_exposures gives it, and count how many. With none enabled, nothing is pushed or written, and count is 0. persisted false: the registry's write failed, memory holds the change and SY.web was pushed it, and the write is tried again every minute. A view's io_web.state pending: SY.web did not take the set within 5 s (stopped, restarting or slow), and it is pushed again every minute.",
+            "409 BUSY (payload.retryable true) while another exposure change holds the exposures' lock, one of Fluxbee Cloud's or another close: nothing was read or changed, ask again once it has answered. 500 RECORD_FAILED when the exposures registry could not be read at SY.admin's start: nothing was changed, and SY.admin pushes SY.web empty sets meanwhile; the operator removes the file, never repairs it, then restarts SY.admin.",
         ],
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
@@ -24182,9 +24237,9 @@ async fn handle_send_node_message(
     {
         return invalid("COGNITION_CLEAR is sent only by cognition_clear");
     }
-    // SY.web's commands go only through the exposure actions, Fluxbee Cloud's alone: SY.web takes
-    // them from SY.admin@motherbee, and sent as a plain message they would pass as SY.admin's own
-    // (docs/io-web-v2-stage-2-1.md §5.1).
+    // SY.web's commands go only through the exposure actions, Fluxbee Cloud's and the operator's
+    // brake: SY.web takes them from SY.admin@motherbee, and sent as a plain message they would
+    // pass as SY.admin's own (docs/io-web-v2-stage-2-1.md §5.1).
     if req.msg.as_deref().map(str::trim).is_some_and(|msg| {
         [MSG_IO_WEB_EXPOSURES, MSG_IO_WEB_ACCESS_LINK]
             .iter()
@@ -41729,7 +41784,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "31");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "32");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over

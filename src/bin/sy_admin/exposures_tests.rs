@@ -1,7 +1,8 @@
 //! The tests of SY.web's exposures in SY.admin (docs/io-web-v2-stage-2-1.md §5.1, §5.6, §6): the
-//! registry, the five actions only Fluxbee Cloud's door asks for, the read of them all, and Cloud's
-//! origins in the pushes (docs/io-web-v2-stage-2-2.md §2). A scripted mesh answers for the edge,
-//! SY.web and SY.vault; the time is paused, so a call that goes unanswered waits its 5 s at once.
+//! registry, the five actions only Fluxbee Cloud's door asks for, the read of them all, the
+//! operator's brake on them all, and Cloud's origins in the pushes (docs/io-web-v2-stage-2-2.md
+//! §2). A scripted mesh answers for the edge, SY.web and SY.vault; the time is paused, so a call
+//! that goes unanswered waits its 5 s at once.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,14 +12,19 @@ use fluxbee_sdk::protocol::{
     MSG_EDGE_WEB_ROUTES_RESPONSE, MSG_UNREACHABLE,
 };
 use fluxbee_sdk::RouterDispatcherTestHarness;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 use super::*;
 use crate::tests::{dst_of, mesh_test_admin, reply_to, test_temp_dir, write_registry_entry};
 use crate::{
-    admin_action_body_required, admin_action_body_required_fields, admin_action_is_read_only,
-    admin_action_path_patterns, admin_action_timeout, authorize_mesh_caller,
-    dispatch_internal_admin_command, enforce_cloud_relay_content, handle_send_node_message,
-    mesh_access, resolve_internal_action_spec, CallerHive, MeshAccess, WebRoutes,
+    admin_action_body_required, admin_action_body_required_fields, admin_action_example_scmd,
+    admin_action_is_read_only, admin_action_path_patterns, admin_action_request_notes,
+    admin_action_timeout, admin_methods_allowed_for_path, authorize_mesh_caller,
+    build_admin_action_doc, dispatch_internal_admin_command, enforce_cloud_relay_content,
+    executor_visible_action_specs, handle_send_node_message, mesh_access, parse_executor_plan,
+    resolve_internal_action_spec, serve_http_connection, CallerHive, InternalActionRoute,
+    MeshAccess, WebRoutes, ADMIN_EXECUTOR_PLAN_KIND, ADMIN_EXECUTOR_PLAN_VERSION,
 };
 
 const RELAY: &str = CLOUD_DOOR_NODE;
@@ -414,6 +420,30 @@ impl Admin {
             .as_array()
             .expect("the views")
             .clone()
+    }
+
+    /// The operator's brake with `params`, asked through the dispatcher from `origin`: the
+    /// answer, and what SY.admin sent for it.
+    async fn close_all(
+        &mut self,
+        params: Value,
+        origin: AdminOrigin<'_>,
+    ) -> (InternalAdminDispatchResult, Vec<Message>) {
+        let Admin {
+            ctx, harness, mesh, ..
+        } = self;
+        let (answer, ()) = tokio::join!(
+            dispatch_internal_admin_command(
+                ctx,
+                &ctx.rpc,
+                CLOSE_ALL_EXPOSURES,
+                None,
+                params,
+                origin
+            ),
+            serve(harness, mesh)
+        );
+        (answer.expect("answered"), std::mem::take(&mut mesh.sent))
     }
 }
 
@@ -1981,7 +2011,7 @@ async fn the_hosts_follow_the_main_name_at_each_start() {
 }
 
 /// A file that cannot be read is kept as it is for the operator; the sets pushed are empty, and
-/// every exposure write is refused, 500 RECORD_FAILED, with nothing sent.
+/// every exposure write is refused, 500 RECORD_FAILED, with nothing sent: the operator's brake too.
 #[tokio::test(start_paused = true)]
 async fn an_unreadable_registry_is_kept_pushes_empty_sets_and_refuses_writes() {
     let mut admin = exposures_admin("web21-unreadable", Some(EDGE));
@@ -2016,6 +2046,10 @@ async fn an_unreadable_registry_is_kept_pushes_empty_sets_and_refuses_writes() {
             assert_eq!(error_code(&answer), "RECORD_FAILED");
             assert!(sent.is_empty(), "{action}");
         }
+        let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Http).await;
+        assert_eq!(answer.http_status, 500, "the brake: {}", answer.envelope);
+        assert_eq!(error_code(&answer), "RECORD_FAILED");
+        assert!(sent.is_empty(), "the brake");
         assert!(admin.views().is_empty());
         assert_eq!(
             fs::read_to_string(&admin.mesh.registry).expect("kept"),
@@ -2178,8 +2212,9 @@ async fn send_node_message_never_carries_a_protected_action_or_a_vault_write() {
         .is_none());
 }
 
-/// §5.1: one exposure write at a time. Another is answered at once, 409 BUSY and retryable, after
-/// its field checks and before anything is read or sent. The link and the list take no lock.
+/// §5.1: one exposure write at a time, the operator's brake included. Another is answered at once,
+/// 409 BUSY and retryable, after its field checks and before anything is read or sent. The link
+/// and the list take no lock.
 #[tokio::test(start_paused = true)]
 async fn a_busy_exposure_lock_answers_busy_and_reads_nothing() {
     let mut admin = exposures_admin("web21-busy", Some(EDGE));
@@ -2217,6 +2252,20 @@ async fn a_busy_exposure_lock_answers_busy_and_reads_nothing() {
         "INVALID_REQUEST",
         "the field checks first"
     );
+    let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Http).await;
+    assert_eq!(answer.http_status, 409, "the brake: {}", answer.envelope);
+    assert_eq!(error_code(&answer), "BUSY");
+    assert_eq!(answer.envelope["payload"]["retryable"], true);
+    assert!(sent.is_empty(), "the brake");
+    let (answer, _) = admin
+        .close_all(json!({ "exposure_id": id }), AdminOrigin::Http)
+        .await;
+    assert_eq!(
+        error_code(&answer),
+        "INVALID_REQUEST",
+        "the brake's check of its body first"
+    );
+    assert_eq!(admin.views()[0]["state"], "enabled", "nothing closed");
 
     admin.mesh.answer_links(vec![link_ok(START_SECS + 120)]);
     let (answer, _) = admin
@@ -2290,6 +2339,293 @@ async fn list_exposures_answers_every_view_and_takes_no_parameter() {
         .next_outgoing_within(Duration::from_millis(50))
         .await
         .is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// close_all_exposures, the operator's brake
+// ---------------------------------------------------------------------------------------------
+
+/// The brake closes every exposure with a live enablement, as a disable closes one, and only them:
+/// an enabled one, and one whose renewal ended while the enablement it renewed still runs its
+/// sessions (closed in its view); not one never enabled, nor one whose window ended. One push of
+/// SY.web's set for them all, while the file still holds them, then the file; they stay published,
+/// no route changed, and one WARN line names them. Again, with none enabled: nothing pushed or
+/// written, and it counts 0.
+#[tokio::test(start_paused = true)]
+async fn close_all_exposures_closes_the_enabled_ones_in_one_push_and_keeps_them_published() {
+    let captured = crate::tests::LogCapture::start();
+    let mut admin = exposures_admin("brake-closes", Some(EDGE));
+    let shop = admin.publish("shop", shop_upstream()).await;
+    let archi = admin.publish("archi", json!({ "kind": "archi" })).await;
+    let docs = admin
+        .publish(
+            "docs",
+            json!({ "kind": "address", "address": "10.0.0.99", "port": 8443 }),
+        )
+        .await;
+    admin
+        .publish(
+            "blog",
+            json!({ "kind": "address", "address": "10.0.0.99", "port": 8444 }),
+        )
+        .await;
+    // shop for 8 h, renewed ten minutes later for one: at the renewal's end its first enablement
+    // still runs its sessions, and its view says closed. docs' minute ends.
+    admin.enable(&shop, 8 * 3_600).await;
+    admin.enable(&docs, 60).await;
+    admin.advance(600);
+    admin.enable(&shop, 3_600).await;
+    admin.enable(&archi, 3 * 3_600).await;
+    admin.advance(3_600);
+    let states: Vec<Value> = admin
+        .views()
+        .iter()
+        .map(|view| view["state"].clone())
+        .collect();
+    assert_eq!(states, ["closed", "enabled", "closed", "closed"]);
+    let before = admin.on_disk();
+    admin.mesh.on_disk_at_push.clear();
+
+    let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Http).await;
+    assert_eq!(answer.http_status, 200, "{}", answer.envelope);
+    assert_eq!(answer.envelope["action"], CLOSE_ALL_EXPOSURES);
+    let payload = &answer.envelope["payload"];
+    assert_eq!(payload["count"], 2);
+    assert_eq!(payload["persisted"], true);
+    let closed = payload["closed"].as_array().expect("the closed views");
+    let ids: Vec<&str> = closed
+        .iter()
+        .map(|view| view["exposure_id"].as_str().expect("an id"))
+        .collect();
+    assert_eq!(ids, [shop.as_str(), archi.as_str()], "in publish order");
+    for view in closed {
+        assert_eq!(view["state"], "closed", "{view}");
+        assert_eq!(view["enabled_until"], Value::Null, "{view}");
+        assert_eq!(view["route"]["state"], "acknowledged", "{view}");
+        assert_eq!(view["io_web"]["state"], "acknowledged", "{view}");
+    }
+    assert_eq!(
+        names_of(&sent),
+        [MSG_IO_WEB_EXPOSURES],
+        "one push, no route"
+    );
+    let set = set_of(&sent[0]);
+    assert_eq!(set.exposures.len(), 4, "every exposure still published");
+    assert!(set
+        .exposures
+        .iter()
+        .all(|exposure| exposure.enablements.is_empty()));
+    assert_eq!(
+        admin.mesh.on_disk_at_push,
+        vec![Some(before.clone())],
+        "pushed before the write"
+    );
+    let after = admin.on_disk();
+    assert!(after.generation > before.generation);
+    assert_eq!(after.exposures.len(), 4);
+    assert!(after
+        .exposures
+        .iter()
+        .all(|exposure| exposure.enablements.is_empty()));
+    assert_eq!(admin.ctx.exposures.hosts().len(), 4);
+    assert!(admin.views().iter().all(|view| view["state"] == "closed"));
+    let text = captured.text();
+    let warned: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("the operator's brake"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{text}");
+    for words in [
+        "count=2",
+        shop.as_str(),
+        archi.as_str(),
+        SHOP,
+        "archi.hive-1.example.com",
+    ] {
+        assert!(warned[0].contains(words), "{words}: {}", warned[0]);
+    }
+    assert!(!warned[0].contains(docs.as_str()), "{}", warned[0]);
+
+    let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Executor).await;
+    assert_eq!(answer.http_status, 200, "{}", answer.envelope);
+    assert_eq!(
+        answer.envelope["payload"],
+        json!({ "closed": [], "count": 0, "persisted": true })
+    );
+    assert!(sent.is_empty());
+    assert_eq!(admin.on_disk(), after);
+    assert_eq!(
+        captured
+            .text()
+            .lines()
+            .filter(|line| line.contains("the operator's brake"))
+            .count(),
+        1,
+        "no line for nothing closed"
+    );
+}
+
+/// The brake is the operator's alone (the operator, 2026-12-02): the table closes it to the whole
+/// mesh, Archi and Fluxbee Cloud's door included, neither of Cloud's lists names it, and the rule
+/// of Cloud's actions (`cloud_alone`) is not its: the HTTP API and the executor run it. A mesh
+/// caller is refused, 403 UNAUTHORIZED, with nothing read, sent or closed.
+#[tokio::test(start_paused = true)]
+async fn close_all_exposures_is_the_operator_s_alone() {
+    assert_eq!(mesh_access(CLOSE_ALL_EXPOSURES), Some(MeshAccess::Nobody));
+    for caller in [
+        ARCHI,
+        RELAY,
+        "SY.deploy@motherbee",
+        "SY.wf-rules@worker1",
+        "AI.support@motherbee",
+        "IO.api.x@motherbee",
+        SY_WEB,
+    ] {
+        assert!(!mesh_admits(caller, CLOSE_ALL_EXPOSURES), "{caller}");
+    }
+    assert!(!EXPOSURE_CLOUD_ACTIONS.contains(&CLOSE_ALL_EXPOSURES));
+    assert!(!fluxbee_sdk::cloud::CLOUD_EXPOSED_ACTIONS.contains(&CLOSE_ALL_EXPOSURES));
+    assert_eq!(relay_fields(CLOSE_ALL_EXPOSURES), None);
+
+    let mut admin = exposures_admin("brake-who", Some(EDGE));
+    let id = admin.publish("shop", shop_upstream()).await;
+    admin.enable(&id, 3600).await;
+    let enabled = admin.on_disk();
+    for caller in [ARCHI, RELAY] {
+        let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Mesh(caller)).await;
+        assert_eq!(answer.http_status, 403, "{caller}: {}", answer.envelope);
+        assert_eq!(error_code(&answer), "UNAUTHORIZED");
+        assert!(sent.is_empty(), "{caller}");
+        assert_eq!(admin.on_disk(), enabled, "{caller}");
+    }
+    let (answer, sent) = admin.close_all(json!({}), AdminOrigin::Executor).await;
+    assert_eq!(answer.http_status, 200, "{}", answer.envelope);
+    assert_eq!(answer.envelope["payload"]["count"], 1);
+    assert_eq!(names_of(&sent), [MSG_IO_WEB_EXPOSURES]);
+}
+
+/// The brake in the catalog: a write the operator confirms first, at POST /web/exposures/close
+/// with no body, its summary, notes and example given; the executor runs it as a step with no
+/// args, and a step that names an exposure is refused. Its one push answers well within the time
+/// its caller waits.
+#[test]
+fn close_all_exposures_is_registered_with_its_contract() {
+    let spec = resolve_internal_action_spec(CLOSE_ALL_EXPOSURES).expect("the brake");
+    assert!(matches!(
+        spec.route,
+        InternalActionRoute::Command("close_all_exposures")
+    ));
+    assert!(!spec.requires_target);
+    let doc = build_admin_action_doc(spec);
+    assert_eq!(doc["read_only"], false);
+    assert_eq!(doc["confirmation_required"], true);
+    assert_eq!(doc["executor_available"], true);
+    assert_eq!(doc["path_patterns"], json!(["POST /web/exposures/close"]));
+    assert_ne!(doc["summary"], "Admin action.");
+    assert_eq!(doc["request_contract"]["method"], "POST");
+    assert_eq!(doc["request_contract"]["body"]["kind"], "none");
+    assert_eq!(
+        admin_action_example_scmd(CLOSE_ALL_EXPOSURES).as_deref(),
+        Some("curl -X POST /web/exposures/close")
+    );
+    assert!(admin_action_request_notes(CLOSE_ALL_EXPOSURES).len() >= 5);
+    assert_eq!(
+        admin_methods_allowed_for_path("/web/exposures/close"),
+        vec!["POST"]
+    );
+    assert_eq!(
+        admin_methods_allowed_for_path("/web/exposures"),
+        vec!["GET"]
+    );
+    let schema = &doc["executor_contract"]["function_schema"];
+    assert_eq!(schema["properties"], json!({}));
+    assert_eq!(schema["required"], json!([]));
+    let executor_actions: Vec<&str> = executor_visible_action_specs(None)
+        .into_iter()
+        .map(|spec| spec.action)
+        .collect();
+    assert!(executor_actions.contains(&CLOSE_ALL_EXPOSURES));
+    let plan = |args: Value| {
+        parse_executor_plan(json!({
+            "plan_version": ADMIN_EXECUTOR_PLAN_VERSION,
+            "kind": ADMIN_EXECUTOR_PLAN_KIND,
+            "metadata": { "name": "close_all_exposures", "target_hive": "motherbee" },
+            "execution": {
+                "strict": true,
+                "stop_on_error": true,
+                "allow_help_lookup": true,
+                "steps": [{ "id": "s1", "action": CLOSE_ALL_EXPOSURES, "args": args }]
+            }
+        }))
+    };
+    assert!(plan(json!({})).is_ok());
+    let id = format!("{WEB_EXPOSURE_ID_PREFIX}{}", Uuid::new_v4());
+    let named = plan(json!({ "exposure_id": id })).expect_err("it names no exposure");
+    assert!(named.contains("unexpected field 'exposure_id'"), "{named}");
+    assert!(EXPOSURE_CALL_TIMEOUT < admin_action_timeout(CLOSE_ALL_EXPOSURES));
+}
+
+/// The operator's route, POST /web/exposures/close, runs the brake as the HTTP API: with no body
+/// it closes every enabled exposure; a body that names a field is refused, 400, nothing closed.
+#[test]
+fn the_brake_s_route_closes_every_enabled_exposure() {
+    // handle_http's frames run deep in a debug build: the server runs on a worker thread with room
+    // for them, as SY.admin's own HTTP tests do, and the requests from the test's own thread.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(32 * 1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut admin = exposures_admin("brake-route", Some(EDGE));
+        let id = admin.publish("shop", shop_upstream()).await;
+        admin.enable(&id, 3600).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let addr = listener.local_addr().expect("its address");
+        let server_ctx = admin.ctx.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.expect("a connection");
+                serve_http_connection(stream, &server_ctx, &server_ctx.rpc).await;
+            }
+        });
+        let ask = |body: &'static str| async move {
+            let mut stream = tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("connected");
+            let request = format!(
+                "POST /web/exposures/close HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.expect("sent");
+            let mut answer = Vec::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut answer))
+                .await
+                .expect("answered")
+                .expect("an answer");
+            String::from_utf8(answer).expect("text")
+        };
+        let body_of = |answer: &str| -> Value {
+            let (_, body) = answer.split_once("\r\n\r\n").expect("a body");
+            serde_json::from_str(body).expect("JSON")
+        };
+
+        let refused = ask(r#"{"exposure_id":"exp:shop"}"#).await;
+        assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+        assert_eq!(body_of(&refused)["error_code"], "INVALID_REQUEST");
+        assert_eq!(admin.views()[0]["state"], "enabled", "nothing closed");
+
+        let (answer, ()) = tokio::join!(ask(""), serve(&mut admin.harness, &mut admin.mesh));
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        let body = body_of(&answer);
+        assert_eq!(body["action"], CLOSE_ALL_EXPOSURES);
+        assert_eq!(body["payload"]["count"], 1);
+        assert_eq!(body["payload"]["closed"][0]["exposure_id"], id.as_str());
+        assert!(admin.on_disk().exposures[0].enablements.is_empty());
+        server.await.expect("the server");
+    });
 }
 
 // ---------------------------------------------------------------------------------------------

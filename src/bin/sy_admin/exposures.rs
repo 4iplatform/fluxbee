@@ -6,14 +6,18 @@
 //!
 //! - **The registry** ([`Exposures`]): `state_dir/sy-admin/exposures.json`, written as
 //!   `publications.json` is, and held in memory. Opening (publish, enable) writes the file before
-//!   it opens anything; closing (disable, unpublish) acts first and writes after, a failed write
-//!   retried every minute. Its `generation` never goes back, even when the file is lost (§2.3).
+//!   it opens anything; closing (disable, unpublish, the operator's brake) acts first and writes
+//!   after, a failed write retried every minute. Its `generation` never goes back, even when the
+//!   file is lost (§2.3).
 //! - **The pushes**: the edge's routes (`EDGE_WEB_ROUTES`, through [`super::WebRoutes`]) and
 //!   SY.web's set (`IO_WEB_EXPOSURES`), at each change and every 60 s.
 //! - **The actions**: `publish_exposure`, `enable_exposure`, `disable_exposure`,
 //!   `unpublish_exposure` and `issue_exposure_link`, Fluxbee Cloud's alone, through its door
 //!   ([`handle_exposure_write`]), and `list_exposures`, read by the door and Archi
 //!   ([`handle_list_exposures`]).
+//! - **The operator's brake**: `close_all_exposures` closes every enabled exposure at once, as a
+//!   disable closes one, and leaves them published; the operator's alone, on loopback or as a step
+//!   of a plan the operator confirms ([`handle_close_all_exposures`]).
 //! - **Cloud's origins** (docs/io-web-v2-stage-2-2.md §2): the origins of the Fluxbee Cloud page
 //!   that may frame the exposures, which the operator names in `publish_cloud_endpoint`
 //!   ([`cloud_origins_param`], [`Exposures::set_cloud_origins`]). Both pushes carry them.
@@ -69,6 +73,11 @@ pub(crate) const EXPOSURE_CLOUD_ACTIONS: &[&str] = &[
 /// The read of every exposure: Fluxbee Cloud's, through its door, and Archi's over the mesh, the
 /// operator's over HTTP (`GET /web/exposures`).
 pub(crate) const LIST_EXPOSURES: &str = "list_exposures";
+
+/// The operator's brake: every enabled exposure closed at once. Never Fluxbee Cloud's: on the
+/// loopback HTTP API (`POST /web/exposures/close`), or as a step of a plan Archi stages and the
+/// operator confirms; closed to the whole mesh, Archi included.
+pub(crate) const CLOSE_ALL_EXPOSURES: &str = "close_all_exposures";
 
 /// At most this many exposures (§2.1): each is a name on the one certificate the edge serves, and
 /// Let's Encrypt allows 100.
@@ -258,9 +267,9 @@ pub(crate) struct Exposures {
     /// host served is its exposure's label under it. None: no exposure host is served.
     main: Option<String>,
     registry: RwLock<Registry>,
-    /// One exposure write at a time (`exposure_lock`, §5.1): publish, enable, disable and
-    /// unpublish. Another one is refused at once, `409 BUSY`, nothing read. The link and the list
-    /// take no lock.
+    /// One exposure write at a time (`exposure_lock`, §5.1): publish, enable, disable, unpublish
+    /// and the operator's brake. Another one is refused at once, `409 BUSY`, nothing read. The
+    /// link and the list take no lock.
     write_lock: tokio::sync::Mutex<()>,
     sy_web: Mutex<SyWebSync>,
 }
@@ -1659,8 +1668,8 @@ fn busy(action: &str) -> InternalAdminDispatchResult {
         action,
         409,
         "BUSY",
-        "another exposure change (publish, enable, disable or unpublish) is running, one at a \
-         time: nothing was read or changed. Ask again once it has answered.",
+        "another exposure change (publish, enable, disable, unpublish or close_all_exposures) is \
+         running, one at a time: nothing was read or changed. Ask again once it has answered.",
     )
 }
 
@@ -1766,6 +1775,98 @@ pub(crate) fn handle_list_exposures(
             "exposures": views,
         }),
     )
+}
+
+/// `close_all_exposures`, the operator's brake (no parameters): every exposure with a live
+/// enablement closed at once, as `disable_exposure` closes one ([`close_enablements`]): one change
+/// and one push of SY.web's set for them all, so SY.web cuts every link and session of them at
+/// once. They stay published, closed until Fluxbee Cloud enables them again. With none enabled,
+/// nothing is pushed or written. `{closed: [view], count, persisted}`. The operator's alone, on
+/// loopback or as a step of a plan Archi stages and the operator confirms: the mesh table closes it
+/// to every caller, Archi and Fluxbee Cloud's door included (`MeshAccess::Nobody`).
+pub(crate) async fn handle_close_all_exposures(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    params: &Value,
+) -> InternalAdminDispatchResult {
+    let action = CLOSE_ALL_EXPOSURES;
+    if let Some(field) = unexpected_parameter(params) {
+        return invalid(
+            action,
+            format!(
+                "{action} takes no parameters: it closes every enabled exposure, none by name (got \
+                 {field})"
+            ),
+        );
+    }
+    let Some(_one_write) = ctx.exposures.try_lock() else {
+        return busy(action);
+    };
+    if let Some(reason) = ctx.exposures.unreadable() {
+        return registry_unreadable(action, &registry_path(&ctx.state_dir), &reason);
+    }
+    let now = ctx.exposures.now_secs();
+    let enabled: Vec<ExposureRecord> = ctx
+        .exposures
+        .file()
+        .exposures
+        .into_iter()
+        .filter(|exposure| exposure.current(now).is_some())
+        .collect();
+    let ids: Vec<&str> = enabled
+        .iter()
+        .map(|exposure| exposure.exposure_id.as_str())
+        .collect();
+    if !ids.is_empty() {
+        close_enablements(ctx, client, &ids).await;
+        let hosts: Vec<&str> = enabled
+            .iter()
+            .map(|exposure| exposure.host.as_str())
+            .collect();
+        tracing::warn!(
+            count = ids.len(),
+            exposure_ids = %ids.join(","),
+            hosts = %hosts.join(","),
+            "the operator's brake: every enabled exposure closed at once, their links and sessions \
+             cut; they stay published, closed until Fluxbee Cloud enables them again"
+        );
+    }
+    let file = ctx.exposures.file();
+    let facts = ViewFacts::of(ctx, file.generation);
+    let closed: Vec<Value> = file
+        .exposures
+        .iter()
+        .filter(|record| ids.contains(&record.exposure_id.as_str()))
+        .map(|record| exposure_view(ctx, record, &facts))
+        .collect();
+    let count = closed.len();
+    answer_ok(
+        action,
+        json!({
+            "closed": closed,
+            "count": count,
+            "persisted": ctx.exposures.persisted(),
+        }),
+    )
+}
+
+/// A disable's closing change (§2.3) for each exposure of `ids`: its enablements cleared in memory,
+/// in one change for them all, SY.web's set pushed once, then the file written (a failed write is
+/// kept and tried again every minute). The caller holds the exposure lock.
+async fn close_enablements(ctx: &AdminContext, client: &RouterDispatcher, ids: &[&str]) {
+    ctx.exposures.close_change(|file| {
+        for record in file
+            .exposures
+            .iter_mut()
+            .filter(|record| ids.contains(&record.exposure_id.as_str()))
+        {
+            record.enablements.clear();
+        }
+    });
+    ctx.exposures
+        .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+        .await;
+    let _ = ctx.exposures.persist();
 }
 
 /// The route's state in an answer, from the push that answer made: `acknowledged`, `no_edge` or
@@ -2150,7 +2251,7 @@ async fn enable(
 }
 
 /// `disable_exposure {exposure_id}` (§5.1): the enablements cleared in memory, SY.web's set
-/// pushed, then the file written; `{exposure, was_enabled, persisted}`.
+/// pushed, then the file written ([`close_enablements`]); `{exposure, was_enabled, persisted}`.
 async fn disable(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -2182,19 +2283,7 @@ async fn disable(
     };
     let was_enabled = exposure.current(now).is_some();
     if was_enabled {
-        ctx.exposures.close_change(|file| {
-            if let Some(record) = file
-                .exposures
-                .iter_mut()
-                .find(|record| record.exposure_id == request.exposure_id)
-            {
-                record.enablements.clear();
-            }
-        });
-        ctx.exposures
-            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
-            .await;
-        let _ = ctx.exposures.persist();
+        close_enablements(ctx, client, &[request.exposure_id.as_str()]).await;
         tracing::info!(
             exposure_id = %exposure.exposure_id,
             host = %exposure.host,
