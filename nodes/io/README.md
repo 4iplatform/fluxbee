@@ -9,17 +9,17 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 | Directory | Crate | What it is |
 | --- | --- | --- |
 | `skeleton` | `io-skeleton` | the main every channel IO node runs |
-| `common` | `io-common` | the system IO nodes' library; no channel IO depends on it |
-| `io-blob`, `io-cloud`, `io-web` | | system IO nodes, which become SY nodes |
 | `io-<name>` | `io-<name>` | a channel IO node |
 | `<name>` | `io-<name>` | a family or provider crate, once two nodes share a kind of channel or a provider |
 
 The channel IO nodes written before the skeleton are set aside in `TOMIGRATE/` and are no reference.
+Fluxbee's own services (SY.cloud, SY.web, SY.blob) are SY nodes in `nodes/sy/`, with their library
+`sy-common` ([nodes/sy/common/README.md](../sy/common/README.md)), on which no channel IO depends.
 
 ## Writing a channel IO node
 
 **1. Its crate,** `nodes/io/io-<name>`, named in the workspace's members. It depends on
-`io-skeleton` and its family or provider crates, never on `io-common` or `fluxbee-sdk`:
+`io-skeleton` and its family or provider crates, never on `sy-common` or `fluxbee-sdk`:
 
 ```toml
 [package]
@@ -105,6 +105,6 @@ running on the whole system, on 8.x.
 ## The guard
 
 `scripts/check_io_skeleton.py` runs with the posture guards on every push. It fails when a channel IO
-node does not depend on `io-skeleton`, depends on `io-common` or `fluxbee-sdk`, or does not run
-`io_skeleton::run`; when `io-skeleton` or a library other than `io-common` depends on `io-common`;
-or when the workspace's members and the directories differ.
+node does not depend on `io-skeleton`, depends on `sy-common` or `fluxbee-sdk`, or does not run
+`io_skeleton::run`; when `io-skeleton` or a library depends on `sy-common`; or when the workspace's
+members and the directories differ.

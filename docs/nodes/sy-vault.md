@@ -178,7 +178,7 @@ lists with `limit: 1` (newest `updated_at` first) and then gets that key.
 | `VAULT_LIST`, `VAULT_GET_METADATA` | anyone; metadata only (comment "Model D': list is open" in `VaultStore::list`; `handle_get`) |
 
 Operators and Fluxbee Cloud write through SY.admin, which adds its own gates in
-`src/bin/sy_admin.rs`: the IO.cloud relay may only put, list, assign and delete inside the
+`src/bin/sy_admin.rs`: the SY.cloud relay may only put, list, assign and delete inside the
 tenant it claims, never the root tenant, never a reserved key, and never set `metadata.ilk`,
 `owner_ilk` or `owner_l2` (`enforce_cloud_relay_content`); no admin-API caller, the operator
 included, touches an `acme_account*` key (see [Reserved keys](#reserved-keys)). When a node is
@@ -253,7 +253,7 @@ is measured serialized against the frame less the router's 1 KiB reserve (`max`)
 case-insensitive, `is_cloud_reserved_vault_key`). These are not vault rules: SY.vault checks none
 of them. SY.admin enforces them in its admin API (`src/bin/sy_admin.rs`):
 
-- The IO.cloud relay may not put, assign or delete any of these keys
+- The SY.cloud relay may not put, assign or delete any of these keys
   (`enforce_cloud_relay_content`). SY.admin itself stores `edge_channel_secret:<ich>` and the
   fanout verify token, owned by the edge node.
 - `acme_account*` holds SY.admin's ACME accounts, owned by SY.admin, one per directory URL:
@@ -265,16 +265,17 @@ of them. SY.admin enforces them in its admin API (`src/bin/sy_admin.rs`):
 - `edge_channel_secret:*`, `edge_tls*` and `edge_fanout_verify:*` are each owned by an edge, which
   alone reads them. No admin-API caller, the operator included, reads the value of one
   (`vault_get`) or assigns one to a node (`vault_assign`): each is refused with
-  `403 RESERVED_KEY` before anything reaches SY.vault (`refuse_edge_secret_read_back`, FINDINGS
+  `403 RESERVED_KEY` before anything reaches SY.vault (`refuse_node_secret_read_back`, FINDINGS
   A-316, since 0.1.139), since an assign naming SY.admin's own ILK let a read through SY.admin
   return the bearer. Their metadata stays readable; the operator still puts, rotates, rolls back
   and deletes them.
-- `web_exposure_key:<exposure uuid>:<a|b>` is the namespace of io.web's session keys, two per
+- `web_exposure_key:<exposure uuid>:<a|b>` is the namespace of SY.web's session keys, two per
   exposure ([io.web stage 2.1](../io-web-v2-stage-2-1.md) §3.1; `web_exposure_vault_key` names
-  them): SY.admin is to put one at each enable, `resource_type: web_session_key`, in the root
-  tenant and owned by `IO.web@motherbee`, which alone reads it. It is reserved since 0.1.145
-  (planned, the Rust SDK alone), before anything writes one. SY.admin's own refusal of
-  `vault_get` and `vault_assign` of these keys comes with its stage 2.1 release (§5.6).
+  them): SY.admin puts one at each enable, `resource_type: web_session_key`, in the root tenant,
+  owned by SY.web's system ILK (`deterministic_system_ilk_id` of `SY.web@motherbee`), and SY.web
+  alone reads it ([SY.web](sy-web.md)). No admin-API caller, the operator included, reads the
+  value of one or assigns one: `403 RESERVED_KEY` (`refuse_node_secret_read_back`, stage 2.1
+  §5.6).
 
 ## VAULT_SECRET_CHANGED
 

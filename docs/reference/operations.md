@@ -78,14 +78,15 @@ Every role also runs `rt-gateway` (started first) and `sy-orchestrator`. The nod
       root tenant `tnt:00000000-0000-0000-0000-000000000001`) with
       `POST /hives/<hive>/vault/secrets`;
    4. restarts `sy-vault`, then `sy-storage` and `sy-identity` so they read it, then the
-      orchestrator, until `GET /hives` answers `status: ok` (up to six attempts);
-   5. launches one instance of each `boot: true` runtime of `base-nodes.json` in the root
-      tenant: `IO.blob@motherbee`, `CONFIGURED` on its defaults, and `IO.cloud@motherbee`,
-      `UNCONFIGURED` and `DEGRADED` (`missing_edge_node`) until it trusts the ingress' edge,
-      which `publish_cloud_endpoint` records in its config and applies to it at once (FINDINGS
-      A-91, A-255);
-   6. prints what is still missing: the AI provider key for the core (`openai` or `anthropic`
-      in the root tenant), the per-tenant secrets of IO nodes, and IO.cloud's edge (the publish).
+      orchestrator, until `GET /hives` answers `status: ok` (up to six attempts). It launches no
+      runtime: SY.cloud, SY.web and SY.blob are system nodes of the motherbee, started with the
+      others;
+   5. prints what is still missing: the AI provider key for the core (`openai` or `anthropic`
+      in the root tenant), a tenant's node secrets in that tenant, and SY.cloud's edge (the
+      publish): SY.cloud stays `UNCONFIGURED` and `DEGRADED` (`missing_edge_node`) until it
+      trusts the ingress' edge, which `publish_cloud_endpoint` records in its config and applies
+      to it at once (FINDINGS A-91, A-255). SY.web is `DEGRADED` until it can serve, and SY.blob
+      is `HEALTHY` on its defaults.
 
 On a development host, `scripts/install.sh [<version>]` does steps 1 and 3 from the local checkout:
 it builds the package with `packaging/build-deb.sh` and installs it with
@@ -99,7 +100,7 @@ it builds the package with `packaging/build-deb.sh` and installs it with
 | 3000/tcp | SY.architect UI/API | `127.0.0.1` (`architect.listen`) | `packaging/hive.yaml.example` |
 | 9000/tcp | WAN between hives (gateway router) | `wan.listen`; set on the motherbee only | [rt-gateway](../nodes/rt-gateway.md) |
 | 9100/tcp | identity sync | `0.0.0.0`, motherbee only | [SY.identity](../nodes/sy-identity.md) |
-| 9200/tcp | IO.web, for the ingress' edge only (mutual TLS, a connected ingress) | `0.0.0.0`, motherbee only, once the operator starts it | [IO.web](../io/io-web.md) |
+| 9200/tcp | SY.web, for the ingress' edge only (mutual TLS, a connected ingress) | `0.0.0.0`, motherbee only | [SY.web](../nodes/sy-web.md) |
 | 22000/tcp | Syncthing | the motherbee; spokes dial it and listen on `127.0.0.1` | `SYNCTHING_SYNC_PORT_TCP` in `src/bin/sy_orchestrator.rs` |
 | 8384/tcp | Syncthing REST | `127.0.0.1` | Syncthing unit written by the orchestrator |
 | 5432/tcp | PostgreSQL | the distribution's default; `fluxbee-firstboot` uses `127.0.0.1` | `packaging/fluxbee-firstboot` |
@@ -842,13 +843,10 @@ orchestrator). SY nodes and the router are not managed this way and cannot be la
 | remove a stopped instance | `DELETE /hives/{hive}/nodes/{name}/instance` | refused while running (`NODE_INSTANCE_RUNNING`), and while systemd does not answer whether it runs (`SERVICE_FAILED`, nothing removed; FINDINGS A-271) |
 | config, state, status | `GET`/`PUT /hives/{hive}/nodes/{name}/config`, `GET .../state`, `GET .../status` | for an SY node or the router, `status` reads its packaged unit (`sy-<name>`, `rt-gateway`) and the router's LSA, with `config` and `state` not managed; a core node this hive's role does not run answers `NODE_NOT_FOUND`. A status read writes nothing, for any node, and has no `status_version` since 0.1.133 (FINDINGS A-240): `observed_at` dates it. `lifecycle_state` is `RUNNING`, `STARTING` (its unit runs, the router does not see it yet), `STOPPED`, `FAILED` or `UNKNOWN`: systemd gave no full answer for its unit, whether it runs or, when it does not run, whether it failed (FINDINGS A-271, since 0.1.133; read it again, never take it for `STOPPED`), or a managed node whose unit does not run has no config or state left (every time) |
 
-`run_node` refuses: `SY.*`/`RT.*` names; any node in the root tenant except the core IO runtimes
-`io.cloud`, `io.blob`, `io.web` (`TENANT_ROOT_NOT_ALLOWED`, `genesis_refusal`); a core IO runtime
-under any name but its own, `IO.cloud@motherbee`, `IO.blob@motherbee`, `IO.web@motherbee`, or one of
-those names on another runtime (`CORE_IO_NAME_MISMATCH`), and a core IO node outside the root
-tenant (`TENANT_ROOT_REQUIRED`; both `core_io_refusal`); a tenant that is not active; a `WF.*` node
-whose runtime is not a workflow package (`WF_RUNTIME_PACKAGE_REQUIRED`). Start, restart and the
-boot relaunch refuse the same root-tenant cases.
+`run_node` refuses: `SY.*`/`RT.*` names; any node in the root tenant, which holds the `SY.*` and
+`RT.*` nodes alone (`TENANT_ROOT_NOT_ALLOWED`, `genesis_refusal`); a tenant that is not active; a
+`WF.*` node whose runtime is not a workflow package (`WF_RUNTIME_PACKAGE_REQUIRED`). Start, restart
+and the boot relaunch refuse the same root-tenant case.
 
 Each `SERVICE_FAILED` above that says systemd did not answer (asked again for up to a second)
 carries `retryable: true` in the orchestrator's payload: nothing was done, and the same action
@@ -946,7 +944,7 @@ answer it stops at its start, when it lists the hives, before it changes anythin
    made, though no removal waits for one (FINDINGS A-242). SY.admin lists them (`GET /artifacts`,
    `list_published_artifacts`, each by its `publication_id`, never by its link's key) and the
    reset takes each down (`POST /artifacts/unpublish`): the edge stops serving its
-   `/public/<key>` link, and IO.blob releases its copy in `blob/public/`. It lists again until
+   `/public/<key>` link, and SY.blob releases its copy in `blob/public/`. It lists again until
    none is left, so a page published meanwhile goes too. When SY.admin answers but does not list
    them (an older SY.admin without the route answers 404, or its ledger cannot be read), the reset
    goes on, counts it as a problem, and names the pages that stay public from SY.admin's ledger
@@ -955,8 +953,8 @@ answer it stops at its start, when it lists the hives, before it changes anythin
 2. deletes every workflow with `force` on motherbee and worker hives; a delete whose purge left
    versions of its package in the motherbee's dist is done, and the reset names each (`left in
    the motherbee's dist: ...`), which a re-run does not remove;
-3. kills and purges every node not in the system set (`SY.*`, `RT.*` and the `boot: true`
-   instances of `base-nodes.json`), on every hive, each once;
+3. kills and purges every node not in the system set (`SY.*` and `RT.*`), on every hive, each
+   once;
 4. marks and purges every non-system ILK, deletes every vault secret except
    `storage_postgres_url`, `edge_channel_secret:*` and `edge_tls*`, marks and purges every tenant
    but the root;
@@ -978,7 +976,7 @@ and NAT tables, which their orchestrators keep applying), routes, VPNs, taps and
 SY.admin's publication ledger included: its rows say how each page went down, for 30 days after
 it did (FINDINGS A-231). It never touches the blob store: the blobs the nodes wrote stay in
 `blob/active/` and `blob/staging/`; only the pages' copies in `blob/public/` go with their pages
-(IO.blob removes a copy once no page shares it). Re-running is safe; a summary line goes to
+(SY.blob removes a copy once no page shares it). Re-running is safe; a summary line goes to
 `/var/lib/fluxbee/state/factory-reset.log`, with `packages_left=<n>` beside `problems=<n>`.
 
 ## Certificates (ACME)
@@ -1032,7 +1030,7 @@ vault as the previous version, and the edge reloads. From then on the check rene
 The same call certifies a new name after `public_base_url` changed and SY.admin restarted.
 
 **The web hosts on the certificate** ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.2).
-The web hosts are the exposures Fluxbee Cloud publishes through IO.cloud, each
+The web hosts are the exposures Fluxbee Cloud publishes through SY.cloud, each
 `<label>.<main name>` ([SY.admin](../nodes/sy-admin.md#the-exposures)), Archi's among them.
 hive.yaml no longer declares any: a `web:` key left there is ignored, with one warning at
 SY.admin's start. One certificate carries the main name and every published host, and SY.admin
@@ -1097,9 +1095,10 @@ public name's certificate expiry, run from outside the installation, covers that
 
 ## The web door
 
-The public edge serves each host Fluxbee Cloud publishes (an exposure, through IO.cloud) only
-through io.web ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md)): the edge on the ingress takes
-the request and proxies it to `IO.web@motherbee`. A `web:` key left in hive.yaml is ignored, with
+The public edge serves each host Fluxbee Cloud publishes (an exposure, through SY.cloud) only
+through SY.web ([SY.web](../nodes/sy-web.md), [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md)):
+the edge on the ingress takes the request and proxies it to `SY.web@motherbee`, an SY service of
+the motherbee that always runs. A `web:` key left in hive.yaml is ignored, with
 one warning at SY.admin's start. `GET /web/status` on the motherbee shows the four pieces of the
 door, each a state, never an error, and each exposure's view in `exposures`
 ([SY.admin](../nodes/sy-admin.md#the-web-doors-status)):
@@ -1108,14 +1107,14 @@ door, each a state, never an error, and each exposure's view in `exposures`
 | --- | --- | --- |
 | `web`: the hosts | `state: published`, the published hosts in `hosts` | `none`: Fluxbee Cloud published no exposure; `unreadable`: SY.admin could not read its registry at its start (`reason` says why) and refuses every exposure change: remove the file, never repair it, and restart SY.admin; Fluxbee Cloud then publishes again ([SY.admin](../nodes/sy-admin.md#the-exposures)) |
 | `certificate` | `hosts_missing: []` | each host is ordered by itself once its DNS name answers ("The web hosts on the certificate" in [Certificates](#certificates-acme)), and each exposure's `certificate.state` says where it stands. `served` is the leaf at the ACME client's last look; `GET /acme/status` asks the edge afresh |
-| `routes`: the edge's answer to the last push | `state: acknowledged`, `acknowledged_at` within the last minutes (SY.admin pushes every 60 s), and `upstream.state: ready`, the edge's way to io.web | `no_edge`: no `admin.public_edge_node` and not exactly one connected ingress (`detail` says which); `no_answer`: the edge is down or older than 0.1.84; `refused`: the edge's journal says why; `upstream.state: unavailable`: the edge has no way to io.web and answers every web host 502, `upstream.reason` says what is missing on the ingress (its mesh TLS material, `hive_id`, `wan.uplinks`), then restart `sy-edge` there. `upstream.last_failure` is the last request io.web did not answer (`at`, `kind`); the edge's journal says why (`io.web did not answer proxied requests`) |
-| `io_web` | `state: running`, `answer.health_state: HEALTHY` | `absent`: io.web starts only by an explicit launch, once ([Node lifecycle](#node-lifecycle)): `POST /hives/motherbee/nodes` with `node_name: IO.web@motherbee`, `runtime: io.web` and the root tenant as `tenant_id`; `stopped`: `start_node`; `failed` or `silent`: `journalctl -u fluxbee-node-IO.web-motherbee`, then `restart_node`; `unknown`: the orchestrator did not answer (`view_error`), or its `lifecycle_state` is `UNKNOWN` (systemd did not answer for io.web's unit), retry. `exposures.last_answer` `refused` with `STALE_GENERATION`: the registry file was repaired or restored in place and io.web refuses every set until Fluxbee Cloud's next change (an ERROR in SY.admin's log) |
+| `routes`: the edge's answer to the last push | `state: acknowledged`, `acknowledged_at` within the last minutes (SY.admin pushes every 60 s), and `upstream.state: ready`, the edge's way to SY.web | `no_edge`: no `admin.public_edge_node` and not exactly one connected ingress (`detail` says which); `no_answer`: the edge is down or older than 0.1.84; `refused`: the edge's journal says why; `upstream.state: unavailable`: the edge has no way to SY.web and answers every web host 502, `upstream.reason` says what is missing on the ingress (its mesh TLS material, `hive_id`, `wan.uplinks`), then restart `sy-edge` there. `upstream.last_failure` is the last request SY.web did not answer (`at`, `kind`); the edge's journal says why (`io.web did not answer proxied requests`, the edge's name for SY.web's upstream) |
+| `io_web`: SY.web | `state: running`, `answer.health_state: HEALTHY` | `DEGRADED` in `answer`: its `last_error` says why ([SY.web](../nodes/sy-web.md)); `stopped`, `failed` or `silent`: `journalctl -u sy-web` on the motherbee, then `systemctl restart sy-web`; `absent`: the motherbee's orchestrator lists no SY.web for its role (`NODE_NOT_FOUND`); `unknown`: the orchestrator did not answer (`view_error`), or its `lifecycle_state` is `UNKNOWN` (systemd did not answer for SY.web's unit), retry. `exposures.last_answer` `refused` with `STALE_GENERATION`: the registry file was repaired or restored in place and SY.web refuses every set until Fluxbee Cloud's next change (an ERROR in SY.admin's log) |
 
-With all four ready, the edge's upstream included, each published host answers through io.web
+With all four ready, the edge's upstream included, each published host answers through SY.web
 from outside, with a valid certificate; a person enters an enabled exposure with the one-time link
 Fluxbee Cloud issues. A recent `routes.upstream.last_failure` with
-everything else ready means io.web refused the edge or did not answer it: the edge's journal on the
-ingress and io.web's on the motherbee say why.
+everything else ready means SY.web refused the edge or did not answer it: the edge's journal on the
+ingress and SY.web's on the motherbee say why.
 
 ## Health checks
 
@@ -1132,7 +1131,7 @@ ingress and io.web's on the motherbee say why.
 | `GET /hives/{hive}/streams` | the router streams' backlog and sinks |
 | `GET /drift-alerts`, `GET /hives/{hive}/drift-alerts` | the history the motherbee's orchestrator records (`category` `core`, `egress`, `posture`, `syncthing`, about the motherbee itself, apart from a spoke's `core` `post_sync_mismatch`; `syncthing` `api_unanswered_restart` when the watchdog restarts Syncthing because its REST API gives no answer, FINDINGS A-283), and conditions, a row with `state: open` when one opens and an `info` row with `state: closed` when it closes: `syncthing` `api_unanswered`, the orchestrator's own, while Syncthing's REST API gives no answer, for every folder or at its port (`API port refused`, a port that refuses the connection or takes none within 2 s; FINDINGS A-283, since 0.1.137), and `certificate`, SY.admin's certificate conditions (`record_drift_alert`). A spoke's own checks stay in the spoke's file until the system's log (FINDINGS A-175), and the answer's `note` says so |
 | `GET /acme/status` | the edge's certificate: ACME's configuration, the names, the open conditions ([Certificates](#certificates-acme)) |
-| `GET /web/status` | the web door: the published hosts and each exposure's view, the certificate's names, the edge's answer to the web routes with its way to io.web, io.web ([The web door](#the-web-door)) |
+| `GET /web/status` | the web door: the published hosts and each exposure's view, the certificate's names, the edge's answer to the web routes with its way to SY.web, SY.web ([The web door](#the-web-door)) |
 | `GET /config/storage/metrics` | SY.storage's inbox |
 | `systemctl --failed`, `journalctl -u <unit>` | per host. A Rust binary writes each record as one line of at most 16 KiB (the Rust SDK's `logging`; since 0.1.143; FINDINGS A-269): its control characters escaped as Rust's `Debug` shows them (`\n`, `\u{1b}`), so a field with a newline stays inside its record's line, and a longer record cut, its line ending `... (cut: N bytes)`. In a record's message, ESC, BEL, BS, FF and DEL show as tracing-subscriber escapes them (`\x1b`, `\x07`, `\x08`, `\x0c`, `\x7f`): a message's ESC is `\x1b`, a field's `\u{1b}`, so a search for an escape takes both forms. The Go nodes (SY.timer, SY.wf-rules, SY.opa.rules, the WF engine) print through Go's `log`, which escapes nothing |
 
@@ -1151,20 +1150,20 @@ web        exposures=1 enabled=1 cert=covered:1 route=acknowledged io.web=runnin
 - `web` (`GET /web/status`; [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.10): the exposures
   Fluxbee Cloud published, how many are enabled, their certificates by state (`covered`,
   `pending`, `waiting_dns`, `failed`, `held`, `off`), the edge's answer to the routes
-  (`routes.state`), and io.web's state, with its health when it reports one other than `HEALTHY`,
+  (`routes.state`), and SY.web's state, with its health when it reports one other than `HEALTHY`,
   and the generation of the exposures' set it acknowledged of the one SY.admin pushed last
   (`ack <held> of <pushed>`). Since 0.1.151 ([io-web-v2-stage-2-2](../io-web-v2-stage-2-2.md) §5)
-  it adds what io.web holds open (`open`: requests waiting, streams and WebSockets, summed over
+  it adds what SY.web holds open (`open`: requests waiting, streams and WebSockets, summed over
   the exposures), the upstream failures it counted (`fail`) and how many origins of Cloud's page
   may frame the exposures (`origins`). ` registry=unreadable` when SY.admin cannot read its
-  `exposures.json`. It never fails the check: io.web runs only once the operator starts it, and
-  the edge and io.web answer again within a minute of a restart.
+  `exposures.json`. It never fails the check: the edge and SY.web answer again within a minute
+  of a restart.
 
 `lab/ops.py versions` and `lab/ops.py opa-status` print the version and policy view per hive.
 
 ### Long lists and the mesh frame
 
-Over HTTP on the motherbee an answer has no size limit. Over the mesh (Archi, IO.cloud, any
+Over HTTP on the motherbee an answer has no size limit. Over the mesh (Archi, SY.cloud, any
 node's `ADMIN_COMMAND`) an answer is one frame, at most 128 KiB (FINDINGS A-198):
 
 - **A list that grows with the installation answers in pages** when asked to: `/inventory`,
@@ -1203,5 +1202,5 @@ node's `ADMIN_COMMAND`) an answer is one frame, at most 128 KiB (FINDINGS A-198)
 
 - [docs/host-posture-and-exposure-spec-v1.md](../host-posture-and-exposure-spec-v1.md): ports,
   exposure and what is still open.
-- `packaging/base-nodes.json`: the base node set (which runtimes ship, which boot).
+- `packaging/base-nodes.json`: the runtimes the package ships.
 - `lab/ops.py`: the operator's routine on the lab.

@@ -79,25 +79,22 @@ none), else `SY.frontdesk.gov@<hive>` (`src/config/mod.rs`).
 
 **Direct senders.**
 
-- `IO.cloud` for Cloud's `register_human` (below).
+- `SY.cloud@motherbee`, Fluxbee Cloud's door, for Cloud's `register_human` (below).
 - `IO.api` sends a handoff when its target is the frontdesk or its subject is not complete
   (`build_frontdesk_handoff_request` in `nodes/io/io-api/src/main.rs`; target
   `IO_API_FRONTDESK_TARGET`, default `SY.frontdesk.gov@motherbee`).
-- IO nodes that use the shared gate (`gate_then_forward` in `nodes/io/common/src/frontdesk_gate.rs`,
-  off unless `io.frontdesk.enabled`). Its handoff carries no email, only the channel in
-  `subject.attributes`.
 
 A handoff is a `user` message its producer marks as one, `meta.msg` = `frontdesk_handoff`, whose
 payload parses as one (`parse_frontdesk_handoff` in `nodes/gov/common/src/frontdesk_contract.rs`).
 The payload's shape alone is not enough, since an IO node may relay a payload someone else wrote:
 an unmarked one goes to the conversation, and the log says `frontdesk: not a handoff`.
 
-A handoff is taken only from an IO node: the router-stamped `routing.src_l2_name` must start with
-`IO.` (`frontdesk_handoff_sender_allowed`). Any other sender (an AI or WF node, an SY node, a
-message without a stamped name) gets `INVALID_REQUEST`, nothing is registered or stored, and the
-log says `frontdesk handoff refused: the sender is not an IO node`. The IO node answers for the
-subject it sends, its email included ([control-path hardening](../control-path-hardening-v1.md)
-§7).
+A handoff is taken only from an IO node or Fluxbee Cloud's door: the router-stamped
+`routing.src_l2_name` must start with `IO.` or be exactly `SY.cloud@motherbee` (`CLOUD_DOOR_NODE`,
+`frontdesk_handoff_sender_allowed`). Any other sender (an AI or WF node, another SY node, a message
+without a stamped name) gets `INVALID_REQUEST`, nothing is registered or stored, and the log says
+`frontdesk handoff refused: the sender is not an IO node`. The sender answers for the subject it
+sends, its email included ([control-path hardening](../control-path-hardening-v1.md) §7).
 
 ## Handling a message
 
@@ -140,7 +137,7 @@ subject it sends, its email included ([control-path hardening](../control-path-h
   SDK's retries, no connection, none in time, an answer with no text, or the model's refusal),
   the person gets the fixed text in English that ai.generic gives, `PROVIDER_FAILURE_TEXT`, and
   the journal the error (`AI runtime request failed`; FINDINGS A-184).
-  - io.api and io.cloud send a response envelope, so they get the error payload they read
+  - io.api and SY.cloud send a response envelope, so they get the error payload they read
     instead, with the same text in `reply`: its codes are ai.generic's (`missing_ai_api_key`,
     `provider_rate_limited`, `provider_auth_error`, …). The frontdesk takes no WF menu.
 - The reply to the person is the model's text. The result code
@@ -184,9 +181,9 @@ The contract (`frontdesk_contract.rs`):
   complete the registration right now. Please try again in a moment."
   (`frontdesk_missing_fields_message`, `build_frontdesk_result_from_register_response`).
 
-**`register_human` from Fluxbee Cloud.** Cloud → SY.edge → `IO.cloud` (`handle_register_human`
-in `nodes/io/io-cloud/src/main.rs`). It is a local IO.cloud operation that never goes through
-SY.admin (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). IO.cloud:
+**`register_human` from Fluxbee Cloud.** Cloud → SY.edge → `SY.cloud` (`handle_register_human`
+in `nodes/sy/cloud/src/main.rs`). It is a local SY.cloud operation that never goes through
+SY.admin (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). SY.cloud:
 
 1. validates the request; the root tenant is refused (`TENANT_ROOT_NOT_REGISTRABLE`);
 2. provisions a temporary human ILK in the tenant Cloud named (`provision_ilk_in_scope`); an
@@ -309,7 +306,7 @@ The email goes in exactly one of the two keys (`person_identification`, with the
 
 | Path | Key |
 | --- | --- |
-| A handoff's own `subject.email` (io.api, IO.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity merges it into a person of the tenant who already has it, and refuses a Digital Executive's, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
+| A handoff's own `subject.email` (io.api, SY.cloud's `register_human`), or the one an earlier handoff of the case left (`read_vouched_email`) | `email`: vouched. SY.identity merges it into a person of the tenant who already has it, and refuses a Digital Executive's, in any tenant (`ADDRESS_TAKEN`: `register_failed` in the verdict). |
 | An email typed in the conversation, or one a handoff takes from the thread state, when it is not the vouched one | `claimed_email`: stored and shown, never indexed, looked up or merged. |
 
 On the identity side `ILK_REGISTER` is accepted only from names starting with
@@ -405,7 +402,7 @@ Environment: `RUST_LOG`; `GOV_IDENTITY_TARGET`, `GOV_IDENTITY_FALLBACK_TARGET`,
     most 8 of those places, so SY.identity gets the registrations of at most 8 handoffs at once
     and a burst of them never stops a status or config request. Past its places a message is
     dropped unanswered, and its sender's own timeout reports it: io.api's
-    `frontdesk_unavailable` after 10 s, IO.cloud's `FRONTDESK_UNAVAILABLE` after 20 s.
+    `frontdesk_unavailable` after 10 s, SY.cloud's `FRONTDESK_UNAVAILABLE` after 20 s.
 - **An answer over the frame limit** (128 KiB) fails its message alone (since 0.1.142, FINDINGS
   A-294): it is not sent, and the node goes on. A conversation's or a handoff's sender gets the
   error `ai_runtime_reply_too_large` (`retryable: false`) in its place, unless that does not fit
@@ -453,6 +450,6 @@ Environment: `RUST_LOG`; `GOV_IDENTITY_TARGET`, `GOV_IDENTITY_FALLBACK_TARGET`,
 - [The router](rt-gateway.md): the forced route to the frontdesk.
 - [ILK and tenant model](../ilk-tenant-model-v1.md): temporary ILKs, tenants as cost centers.
 - [Frontdesk spec](../ai-frontdesk-gov-spec.md): the design.
-- [IO.cloud API](../io-cloud-api.md): `register_human`.
+- [SY.cloud API](../io-cloud-api.md): `register_human`.
 - [Router stream](../router-stream-v1.md): usage records (§7).
 - `nodes/gov/ai-frontdesk-gov/README.md`: the node's README.

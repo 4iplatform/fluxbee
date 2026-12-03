@@ -3,6 +3,10 @@
 **Status:** the record of the IO talk, opened on 2026-11-30. Each decision is the operator's, dated.
 Each fact is read in the code on the date given. Nothing is built from it yet.
 
+io.cloud, io.web and io.blob are SY services since 0.1.182, SY.cloud, SY.web and SY.blob, and
+`io-common` is their `sy-common` ([io-to-sy-v1](../io-to-sy-v1.md)); this record names them as they
+were.
+
 ---
 
 ## 1. Where it comes from

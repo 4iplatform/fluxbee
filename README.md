@@ -84,8 +84,7 @@ Examples: `SY.identity@motherbee`, `AI.billing@motherbee`, `IO.slack.support@mot
   a company: Fluxbee Cloud maps its companies to tenants. Changing an ILK's tenant grants or
   revokes nothing. A tenant that is not active gets no secrets and no new nodes.
 - **Root tenant** (`tnt:00000000-0000-0000-0000-000000000001`): the installation's own. Only the
-  core runs there (`SY.*`, the router, `IO.cloud`, `IO.blob`, `IO.web`). Every other node runs in a tenant
-  you create.
+  core runs there (`SY.*` and the router). Every other node runs in a tenant you create.
 
 A new person arrives in two steps: an IO node provisions a `temporary` ILK for a sender it does
 not know, and `SY.frontdesk.gov` completes the registration. `SY.identity` on the motherbee is the
@@ -173,11 +172,11 @@ assigned by name pattern; outside the system nodes, only nodes in the same VPN r
 - Every model call (agents, cognition, the frontdesk, Archi) leaves a usage record charged to a
   tenant, in the `llm_usage` table. Read it with `GET /hives/motherbee/usage`, filtered by
   `tenant_id`, `from`, `to` and `group_by`. Fluxbee Cloud reads its tenants' records through
-  `IO.cloud`.
+  `SY.cloud`.
 
 ### SY.admin and Archi
 
-- **SY.admin** is the door for every change. Operators, Archi, Fluxbee Cloud (through `IO.cloud`)
+- **SY.admin** is the door for every change. Operators, Archi, Fluxbee Cloud (through `SY.cloud`)
   and `SY.wf-rules` all act through it. Its HTTP API listens on `127.0.0.1:8080` on the motherbee.
 - **Archi** (`SY.architect`) is the operator's AI architect: a chat at `http://127.0.0.1:3000` on
   the motherbee. It designs a solution, asks you to confirm, applies it through SY.admin, and
@@ -242,13 +241,11 @@ and memory packages (`jsr-memory-<hive>`).
 |---|---|
 | `ai.generic` | The AI agent runtime. |
 | `wf.engine` | The workflow engine. WF nodes run workflow packages on it. |
-| `io.api` | An HTTP API channel for a tenant, published through SY.edge with its own bearer token. |
-| `io.slack` | Slack over Socket Mode, one node per workspace and channel binding. |
-| `io.wapp` | WhatsApp, one node per number. Test-grade. |
-| `io.imap` | A Digital Executive's mailbox: IMAP to read, SMTP to send, one node per mailbox. |
-| `io.linkedhelper` | LinkedHelper. Test-grade. |
-| `io.cloud` | The relay for Fluxbee Cloud. Motherbee, root tenant, started at boot. |
-| `io.blob` | Public files served through SY.edge. Motherbee, root tenant, started at boot. |
+
+The channel IO runtimes were set aside on 2026-12-01; they come back built on the IO skeleton
+([docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)). Fluxbee's own services on the motherbee
+are SY nodes: `SY.cloud`, the relay for Fluxbee Cloud; `SY.web`, the web node behind the edge for
+the exposures Cloud publishes; and `SY.blob`, the curator of the public files SY.edge serves.
 
 Software lives in `/var/lib/fluxbee/dist/`. Only the motherbee writes it, and Syncthing carries it
 to the other hives.
@@ -311,8 +308,8 @@ sudo fluxbee-firstboot
 ```
 
 `fluxbee-firstboot` starts PostgreSQL and creates the databases, starts the orchestrator, stores
-the database URL in SY.vault, waits for the hive to be ready, and starts `IO.cloud` and `IO.blob`.
-Those two run degraded until you configure them.
+the database URL in SY.vault, and waits for the hive to be ready. `SY.cloud`, Fluxbee Cloud's door,
+runs degraded until the door is published (`publish_cloud_endpoint`).
 
 Then load the AI key the core uses (Archi, cognition, the frontdesk) into the root tenant:
 
@@ -552,7 +549,7 @@ calls use `/hives/motherbee/...`.
 |---|---|---|
 | 9000/tcp | motherbee | WAN links between routers. The shipped `hive.yaml` requires mutual TLS (`wan.mtls: required`). |
 | 9100/tcp | motherbee | Identity sync to the worker replicas, with a per-hive HMAC (`identity.sync.auth: required`). |
-| 9200/tcp | motherbee | IO.web, once the operator starts it: only the ingress' `SY.edge` dials it, over the mesh's mutual TLS, to proxy the web hosts (`archi.<id>`). |
+| 9200/tcp | motherbee | SY.web: only the ingress' `SY.edge` dials it, over the mesh's mutual TLS, to proxy the web hosts (`archi.<id>`). |
 | 22000/tcp | motherbee | Syncthing, for software and blobs. Once a hive switches to the owned options (host posture stage 3), spokes only dial out, and discovery, relays and UDP are off. |
 | 443/tcp | ingress | `SY.edge`, the public HTTPS door. |
 | 8080/tcp | motherbee, 127.0.0.1 | SY.admin. |
@@ -583,7 +580,7 @@ calls use `/hives/motherbee/...`.
 | An agent's cognitive definition | [docs/identity-v2.1-agent-definition-addendum.md](docs/identity-v2.1-agent-definition-addendum.md) |
 | Router stream: message log, memory, usage | [docs/router-stream-v1.md](docs/router-stream-v1.md) |
 | The user policy on every hive | [docs/opa-distribution.md](docs/opa-distribution.md) |
-| IO.cloud, the API for Fluxbee Cloud | [docs/io-cloud-api.md](docs/io-cloud-api.md) |
+| SY.cloud, the API for Fluxbee Cloud | [docs/io-cloud-api.md](docs/io-cloud-api.md) |
 | SY.edge, the public door | [docs/edge-ingress-spec-v6.md](docs/edge-ingress-spec-v6.md) |
 | Host posture and exposure | [docs/host-posture-and-exposure-spec-v1.md](docs/host-posture-and-exposure-spec-v1.md) |
 | Secrets | [docs/history/sy-vault-spec.md](docs/history/sy-vault-spec.md) |

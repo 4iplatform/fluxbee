@@ -8,7 +8,8 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
 
 - **An IO is a channel node:** it carries messages between Fluxbee and someone outside, a person or a
   system ([io-family-v1](io-family-v1.md) §5). One node per binding: an account, a number, a mailbox.
-  io.cloud, io.blob and io.web are not channel IOs. They become SY nodes.
+  io.cloud, io.blob and io.web were not channel IOs: they are SY nodes since 0.1.182, SY.cloud,
+  SY.blob and SY.web ([io-to-sy-v1](../io-to-sy-v1.md)).
 - **What Fluxbee asks of every IO** is the list of [io-family-v1](io-family-v1.md) §7, whose rows
   §4 below follows. The operator agreed its general idea; the ED's details and kinds of
   communication that change the messages' timing come later (§8 there).
@@ -16,8 +17,8 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   cualquier dev de ir por ahí"*. §8 makes it hold.
 - **R2. From zero** (2026-12-01): *"no quiero nada de los IO viejos en las nuevas librerías ni en el
   skeleton nuevo, todo desde cero"*. The skeleton and every new IO library depend on `fluxbee-sdk`
-  only. They never depend on `io-common`, which is the system IO nodes' library
-  ([sy-common](../../nodes/sy/common/README.md), the SY services' library since the SY move).
+  only. They never depend on `sy-common`, the SY services' library
+  ([sy-common](../../nodes/sy/common/README.md)).
 - **R3. Our own development,** in Rust, one binary and one process per node. No bridge, no program in
   another language, no module uploaded to a hive by someone else.
 - **R4. The code's layout** (the operator, 2026-11-28, carried here):
@@ -48,7 +49,7 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
 | 3 | a node (`nodes/io/io-<name>`) | its channel (§3) |
 
 - A node's `Cargo.toml` names `io-skeleton` and its family or provider crates. It never names
-  `fluxbee-sdk` or `io-common`, so it cannot call them.
+  `fluxbee-sdk` or `sy-common`, so it cannot call them.
 - `io-skeleton` re-exports what a node needs (its types, and `async_trait`, `anyhow`, `tracing`), and
   never re-exports the SDK whole.
 
@@ -476,10 +477,9 @@ identity lookups through a trait the test answers.
 2. **The compiler:** a node names only `io-skeleton` and its family or provider crates (§2).
 3. **A guard in CI,** `scripts/check_io_skeleton.py`, run with the posture guards on every push. It
    reads `nodes/io`'s manifests, where a directory named `io-*` is a node:
-   - **every node** other than io-blob, io-cloud and io-web (the system nodes) depends on
-     `io-skeleton`, on neither `io-common` nor `fluxbee-sdk` (in any dependency table, renamed or
-     not), and calls `io_skeleton::run::<..>()` in its `main`;
-   - **`io-skeleton` and every library** but `io-common` depend on no `io-common`;
+   - **every node** depends on `io-skeleton`, on neither `sy-common` nor `fluxbee-sdk` (in any
+     dependency table, renamed or not), and calls `io_skeleton::run::<..>()` in its `main`;
+   - **`io-skeleton` and every library** depend on no `sy-common`;
    - **the workspace's members** are the directories that hold a crate.
 
    Its `--self-test` breaks a small tree one rule at a time, eight ways, and fails unless each is

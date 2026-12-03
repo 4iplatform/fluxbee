@@ -24,7 +24,7 @@ page and the code disagree, the code wins. Detailed pages are listed in §11.
 │ AI, IO and WF nodes │   │ SY.admin   Archi   SY.vault    │   │ outbound NAT     │
 │ SY.identity replica │   │ SY.identity (primary)          │   │ for the workers  │
 │ SY.cognition        │   │ SY.storage   PostgreSQL        │   └──────────────────┘
-└─────────────────────┘   │ IO.cloud   IO.blob             │
+└─────────────────────┘   │ SY.cloud   SY.web   SY.blob    │
                           └────────────────────────────────┘
 
 Every hive also runs RT.gateway, SY.orchestrator, SY.config.routes and SY.opa.rules.
@@ -82,7 +82,7 @@ core update, and a core rollback takes it back.
 
 | Role | System nodes (the release's list) | Created by | Purpose |
 | --- | --- | --- | --- |
-| `motherbee` | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.architect, SY.storage, SY.cognition, SY.timer, SY.wf-rules, SY.deploy, SY.frontdesk.gov, SY.vault | the `.deb` and `fluxbee-firstboot` | control plane, secrets, PostgreSQL, the Cloud relay |
+| `motherbee` | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.architect, SY.storage, SY.cognition, SY.timer, SY.wf-rules, SY.deploy, SY.frontdesk.gov, SY.cloud, SY.web, SY.blob, SY.vault | the `.deb` and `fluxbee-firstboot` | control plane, secrets, PostgreSQL, the Cloud relay, the exposures, the public blobs |
 | `worker` | SY.config.routes, SY.identity, SY.opa.rules, SY.cognition, SY.timer, SY.wf-rules | `add_hive` | room for AI, IO and WF nodes |
 | `ingress` | SY.config.routes, SY.opa.rules, SY.edge | `add_hive` with `role: ingress` | the public HTTPS door |
 | `egress` | SY.config.routes, SY.opa.rules | `add_hive` with `role: egress` | outbound NAT for the workers |
@@ -97,8 +97,9 @@ The table's tests hold each list to its rules (`check_system_nodes`). It must st
 run it. Only `SY.*` names are accepted.
 
 Some binaries also check the role themselves. SY.admin and SY.storage exit unless the role is
-`motherbee`. SY.identity refuses any role but `motherbee` and `worker`. IO.cloud, IO.blob and IO.web
-refuse to run off the motherbee. SY.edge opens its public port only when the role is `ingress`
+`motherbee`. SY.identity refuses any role but `motherbee` and `worker`. SY.cloud, SY.web and SY.blob
+exit off the motherbee (`SyNode::on_the_motherbee` in `nodes/sy/common/src/node.rs`), and their
+units run on the motherbee alone. SY.edge opens its public port only when the role is `ingress`
 (`resolve_http_listen` in `src/bin/sy_edge.rs`).
 
 ### 2.3 How a hive is created
@@ -118,9 +119,9 @@ package.
 3. The operator edits `hive.yaml` and runs `sudo fluxbee-firstboot` (`packaging/fluxbee-firstboot`).
    It creates the PostgreSQL role and the `fluxbee`, `fluxbee_identity` and `fluxbee_storage`
    databases, starts the orchestrator, stores the PostgreSQL URL in SY.vault through the admin API
-   (`storage_postgres_url`), restarts SY.vault, SY.storage and SY.identity, waits until `GET /hives`
-   answers `ok`, and launches each `boot: true` runtime in the root tenant: `IO.blob@motherbee`,
-   `IO.cloud@motherbee` (`POST /hives/<hive>/nodes`).
+   (`storage_postgres_url`), restarts SY.vault, SY.storage and SY.identity, and waits until
+   `GET /hives` answers `ok`. It launches no runtime: the motherbee's system nodes, SY.cloud, SY.web
+   and SY.blob among them, are the orchestrator's (§2.2).
 
 **Spokes: `add_hive`.** Every other hive is joined from the motherbee with `add_hive`
 (`POST /hives`). `accept_add_hive` checks the request and answers at once; the join runs in the
@@ -219,7 +220,7 @@ treatment in code:
 | `RT` | the router and its own nodes (`RT.gateway@<hive>`, its stream) | The router refuses a `HELLO` with an `RT.` name unless the socket's peer process is the router itself (`rt_name_allowed`, from `peer_cred`). `run_node` refuses `RT.*` (`managed_spawn_disallowed_reason`). |
 | `SY` | system services | systemd unit `sy-<name>` (`name_to_service`: `SY.config.routes` → `sy-config-routes`). Never launched by `run_node`. Each computes its ILK from its name (`deterministic_system_ilk_id` in `crates/fluxbee_sdk/src/identity.rs`). |
 | `AI` | agents | The router treats `AI.*` as agents: cognition copies and memory packages (`is_agent_node`). |
-| `IO` | channels to the outside world | Only `IO.*` may provision identities (`ILK_PROVISION` in `IdentityRuntime::new`, `src/bin/sy_identity.rs`). The edge's data path runs only to and from `IO.*` (`edge_data_path_allowed`). |
+| `IO` | channels to the outside world | Only `IO.*` may provision identities (`ILK_PROVISION` in `IdentityRuntime::new`, `src/bin/sy_identity.rs`), and `SY.cloud@motherbee` by its exact name, for `register_human`. The edge's data path runs only to and from `IO.*` nodes and SY.cloud, no other SY node (`edge_data_path_allowed`). |
 | `WF` | workflows | Must run a `workflow` package (`WF_RUNTIME_PACKAGE_REQUIRED`). |
 
 Where each kind's code lives is in [nodes/README.md](../../nodes/README.md). A new SY service
@@ -272,9 +273,7 @@ AI, IO and WF nodes are managed: the orchestrator launches them from runtimes.
 - **Instances.** `run_node` (`POST /hives/{hive}/nodes`, `run_node_flow`) creates one. For another
   hive, the motherbee's orchestrator forwards the request. On the target hive it:
   1. refuses a node that is not core in the root tenant (`genesis_refusal`,
-     `TENANT_ROOT_NOT_ALLOWED`), a core IO runtime anywhere but as its own node in the root tenant
-     (`core_io_refusal`: `CORE_IO_NAME_MISMATCH`, `TENANT_ROOT_REQUIRED`) and a node whose tenant
-     is not active (`tenant_gate_refusal`);
+     `TENANT_ROOT_NOT_ALLOWED`) and a node whose tenant is not active (`tenant_gate_refusal`);
   2. resolves the runtime version (`current` by default) and its `bin/start.sh`
      (`resolve_runtime_spawn_entrypoint`);
   3. registers the node's ILK with SY.identity on the motherbee (`ILK_REGISTER`,
@@ -293,26 +292,22 @@ AI, IO and WF nodes are managed: the orchestrator launches them from runtimes.
 
 ### 3.5 Base nodes
 
-`packaging/base-nodes.json` is the one list of what the `.deb` ships beyond the core.
-`packaging/build-deb.sh` builds and publishes each runtime; `packaging/fluxbee-firstboot` launches
-the `boot: true` ones. Its `singletons` list is empty: IO.blob and IO.cloud are runtimes.
+`packaging/base-nodes.json` is the one list of the runtimes the `.deb` ships beyond the core.
+`packaging/build-deb.sh` builds and publishes each one, and the install registers them in the
+runtime manifest, retiring the ones the package no longer brings (`fluxbee-seed-runtimes`, FINDINGS
+A-413). None starts with the install.
 
-| Runtime | Binary | Launched by `fluxbee-firstboot` |
-| --- | --- | --- |
-| `io.api` | `io-api` | no |
-| `io.blob` | `io-blob` | yes, as `IO.blob@motherbee` |
-| `io.cloud` | `io-cloud` | yes, as `IO.cloud@motherbee` |
-| `io.slack` | `io-slack` | no |
-| `io.wapp` | `io-wapp` | no |
-| `io.web` | `io-web` | no: the operator starts `IO.web@motherbee` ([io-web.md](../io/io-web.md)) |
-| `ai.generic` | `ai_node_runner` | no |
-| `wf.engine` | `wf-generic` (Go) | no |
-| `io.linkedhelper` | `io-linkedhelper` | no |
+| Runtime | Binary |
+| --- | --- |
+| `ai.generic` | `ai_node_runner` |
+| `wf.engine` | `wf-generic` (Go) |
+
+An SY service is no base node: SY.cloud, SY.web and SY.blob are on the motherbee's list (§2.2),
+each with its unit, as every SY node.
 
 Only the core runs in the root tenant (`tnt:00000000-0000-0000-0000-000000000001`,
-`DEFAULT_ROOT_TENANT_ID` in `crates/fluxbee_sdk/src/identity.rs`): `SY.*`, `RT.*` and the IO
-runtimes `io.cloud`, `io.blob` and `io.web` (`is_core_node`, `CORE_IO_RUNTIMES`). Every other node
-is launched for a tenant.
+`DEFAULT_ROOT_TENANT_ID` in `crates/fluxbee_sdk/src/identity.rs`): the `SY.*` and `RT.*` nodes
+(`is_core_node`). Every other node is launched for a tenant.
 
 ## 4. Routers
 
@@ -508,30 +503,30 @@ otherwise the edge fetches its TLS certificate and key from SY.vault (`edge.tls_
 
 | Path | What |
 | --- | --- |
-| `/e/<ich>`, `/e/<ich>/...` | An externalized channel. The edge starts with no rows; SY.admin opens each one with `EDGE_OPEN_URL` (admin action `externalize`, `handle_externalize` in `src/bin/sy_admin.rs`). A row maps the channel's ICH to its owner node, the message family, the allowed methods and the auth mode (public or shared secret). The edge forwards the request by name to the owner, an `IO.*` node, and waits for its reply (`HANDLER_TIMEOUT_MS`, default 30 s). Rows persist in `/etc/fluxbee/edge.endpoints.json`. |
-| `/public/<key>` | A public artifact, `GET` or `HEAD`, where `<key>` is 64 lowercase hex characters (`serve_public_artifact`). On the motherbee, SY.admin has IO.blob copy the bytes into `blob/public/` (`BLOB_CURATE`), Syncthing carries that folder to the ingress, and SY.admin registers the key on the edge (`EDGE_PUBLISH_BLOB`). An expired key answers 404. |
+| `/e/<ich>`, `/e/<ich>/...` | An externalized channel. The edge starts with no rows; SY.admin opens each one with `EDGE_OPEN_URL` (admin action `externalize`, `handle_externalize` in `src/bin/sy_admin.rs`). A row maps the channel's ICH to its owner node, the message family, the allowed methods and the auth mode (public or shared secret). The edge forwards the request by name to the owner, an `IO.*` node or SY.cloud (no other SY node), and waits for its reply (`HANDLER_TIMEOUT_MS`, default 30 s). Rows persist in `/etc/fluxbee/edge.endpoints.json`. |
+| `/public/<key>` | A public artifact, `GET` or `HEAD`, where `<key>` is 64 lowercase hex characters (`serve_public_artifact`). On the motherbee, SY.admin has SY.blob copy the bytes into `blob/public/` (`BLOB_CURATE`), Syncthing carries that folder to the ingress, and SY.admin registers the key on the edge (`EDGE_PUBLISH_BLOB`). An expired key answers 404. |
 | `/healthz` | Liveness. |
-| any path on a web host | A host SY.admin declares (`archi.<id>`, `EDGE_WEB_ROUTES`) goes to io.web, never to the routes above (`WebProxy::forward`, [io-web-v2](../io-web-v2.md) §11). The edge dials `IO.web@motherbee` itself: TCP to the host of its first `wan.uplinks` on port 9200 (`IO_WEB_PORT`), mutual TLS over the mesh CA with io.web's name verified, one connection per request. io.web admits only a hive the registry lists as a connected ingress ([io.web](../io/io-web.md)). |
+| any path on a web host | A host SY.admin declares (`archi.<id>`, `EDGE_WEB_ROUTES`) goes to SY.web, never to the routes above (`WebProxy::forward`, [io-web-v2](../io-web-v2.md) §11; the route's upstream value is `io.web`, a protocol name). The edge dials `SY.web@motherbee` itself: TCP to the host of its first `wan.uplinks` on port 9200 (`IO_WEB_PORT`), mutual TLS over the mesh CA with the motherbee's name verified (`IO_WEB_SERVER_NAME`), one connection per request. SY.web admits only a hive the registry lists as a connected ingress ([SY.web](../nodes/sy-web.md)). |
 
 The router fences the edge: only `SY.admin@motherbee` may command it, and its data path over the
-router runs only to and from `IO.*` nodes and never carries system messages (`vpn_allows_between`,
-`edge_service_control_allowed`, `edge_data_path_allowed`, `edge_vault_read_allowed`). The proxy to
-io.web is the one path that does not cross the router: a direct mTLS TCP connection from the
-ingress to the motherbee's port 9200. Design and history:
+router runs only to and from `IO.*` nodes and SY.cloud, no other SY node, and never carries
+system messages (`vpn_allows_between`, `edge_service_control_allowed`, `edge_data_path_allowed`,
+`edge_vault_read_allowed`). The proxy to SY.web is the one path that does not cross the router: a
+direct mTLS TCP connection from the ingress to the motherbee's port 9200. Design and history:
 [edge-ingress-spec-v6.md](../edge-ingress-spec-v6.md).
 
-### 6.2 IO.cloud, the relay for Fluxbee Cloud
+### 6.2 SY.cloud, the relay for Fluxbee Cloud
 
-`IO.cloud@motherbee` (`nodes/io/io-cloud/src/main.rs`) is the one door from Fluxbee Cloud into the
-mesh. Cloud posts `{op, tenant_id, params}` to `https://<public host>/e/<ich>` with a bearer token.
-SY.edge checks the token and forwards the request to IO.cloud. IO.cloud accepts traffic only from the
-SY.edge it trusts (`config.io.edge_node`), answers the identity reads in `CLOUD_LOCAL_OPS` itself,
-and relays the operations in `CLOUD_OP_ACTIONS` (`crates/fluxbee_sdk/src/cloud.rs`) to SY.admin as
-`ADMIN_COMMAND`s. SY.admin admits from IO.cloud those actions and checks what each carries again
-(`enforce_cloud_relay_content`). Beside them, its A-62 table (`authorize_mesh_caller`) admits
-from IO.cloud only what any IO node may ask on its own behalf: `externalize`, `unexternalize` and
-`list_externalized` of its own channel, `publish_artifact`, and, since 0.1.137 (FINDINGS A-243),
-`unpublish_artifact` of its own pages. The admin action `publish_cloud_endpoint` opens the door.
+`SY.cloud@motherbee` (`nodes/sy/cloud/src/main.rs`), an SY service of the motherbee, is the one
+door from Fluxbee Cloud into the mesh. Cloud posts `{op, tenant_id, params}` to
+`https://<public host>/e/<ich>` with a bearer token, where `<ich>` is SY.cloud's door channel,
+`(cloud, door)` on its system ILK. SY.edge checks the token and forwards the request to SY.cloud.
+SY.cloud accepts traffic only from the SY.edge it trusts (`config.io.edge_node`), answers the
+identity reads in `CLOUD_LOCAL_OPS` itself, and relays the operations in `CLOUD_OP_ACTIONS`
+(`crates/fluxbee_sdk/src/cloud.rs`) to SY.admin as `ADMIN_COMMAND`s. SY.admin admits SY.cloud by
+its exact name (`CLOUD_DOOR_NODE`) for those actions alone (`CLOUD_EXPOSED_ACTIONS`) and checks
+what each carries again (`enforce_cloud_relay_content`); no `IO.*` rule reaches it, so it
+externalizes and publishes nothing itself. The admin action `publish_cloud_endpoint` opens the door.
 The contract for Cloud developers is [io-cloud-api.md](../io-cloud-api.md).
 
 ## 7. The control plane
@@ -546,7 +541,7 @@ SY.admin (`src/bin/sy_admin.rs`) runs on the motherbee only. It has two doors:
   (`admin_action_path_patterns`), for example `POST /hives/{hive}/nodes` for `run_node`.
 - **`ADMIN_COMMAND`** messages over the mesh (`meta.type: "admin"`).
   `dispatch_internal_admin_command` admits a mesh caller only by the A-62 table
-  (`authorize_mesh_caller`): Archi for every action, IO.cloud for the Cloud-exposed ones, and
+  (`authorize_mesh_caller`): Archi for every action, SY.cloud for the Cloud-exposed ones, and
   SY.wf-rules, the orchestrators and the IO, AI and WF nodes each for their own few; a caller on an
   ingress or egress hive for nothing. The HTTP API and the executor are trusted by their entry
   point ([SY.admin](../nodes/sy-admin.md#who-may-call-what)).
@@ -612,7 +607,7 @@ only from SY.admin and SY.architect (`handle_put` and its siblings in `src/bin/s
   [ilk-tenant-model-v1.md](../ilk-tenant-model-v1.md).
 - **The message log.** The router where a message enters copies it to its stream under
   `storage.turns`, for every kind except `system`, `admin` and `query_response`, and never a
-  message of Fluxbee Cloud's channel, sent by IO.cloud or addressed to it by name (FINDINGS A-349)
+  message of Fluxbee Cloud's channel, sent by SY.cloud or addressed to it by name (FINDINGS A-349)
   (`should_publish_turn`). Every hive's streams deliver `storage.*` subjects to
   `SY.storage@motherbee` (`sinks_for`), which writes the `fluxbee_storage` database (table `turns`).
   Design: [router-stream-v1.md](../router-stream-v1.md); storage: [13-storage.md](storage.md).
@@ -640,7 +635,7 @@ only from SY.admin and SY.architect (`handle_put` and its siblings in `src/bin/s
 | --- | --- | --- | --- |
 | 9000/tcp | motherbee | `rt-gateway`, `wan.listen` | WAN; spokes dial it; transport per `wan.mtls` (§5.1) |
 | 9100/tcp | motherbee | SY.identity, `0.0.0.0:<identity.sync.port>` | identity replicas; per-hive HMAC (§5.3) |
-| 9200/tcp | motherbee | IO.web, `0.0.0.0:9200` (`IO_WEB_PORT`) | the edge's proxy, from the ingress only: mutual TLS, a client the registry lists as a connected ingress (§6.1) |
+| 9200/tcp | motherbee | SY.web, `0.0.0.0:9200` (`IO_WEB_PORT`) | the edge's proxy, from the ingress only: mutual TLS, a client the registry lists as a connected ingress (§6.1) |
 | 22000/tcp | motherbee; spokes on 127.0.0.1 after the stage-3 switch | Syncthing | software and blobs (§5.4) |
 | 443/tcp | ingress | SY.edge, `edge.listen` | the public HTTPS door (§6.1) |
 | 8080/tcp | motherbee, 127.0.0.1 | SY.admin | no authentication |

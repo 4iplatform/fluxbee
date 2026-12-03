@@ -694,7 +694,7 @@ secret in SY.vault, credentials and host only (a URL with a database name is ref
 503 `messages_db_not_configured`. The list is newest first, default 200 rows, at most 500; the
 stream (`/api/messages/stream`) polls every second. Every row keeps the whole message as the router
 copied it (`turns.message`): the sender, the size and the detail come from it. Fluxbee Cloud's
-traffic is not there: the router copies no message IO.cloud sends nor one addressed to it by name
+traffic is not there: the router copies no message SY.cloud sends nor one addressed to it by name
 (FINDINGS A-349, [rt-gateway](rt-gateway.md)); rows stored before stay. A message copied
 before routers stamped names (the rows backfilled at 0.1.76) shows the sender's ILK, and a
 resolved destination, which the message carries as null, the destination ILK.
@@ -845,9 +845,12 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
   past SY.admin's 550 s ceiling for it, and then up to 600 s following the update to its end; 70 s
   more for each worker put behind the egress or taken back (`EXECUTOR_EGRESS_SWITCH_WAIT_SECS`);
   240 s more for each `publish_cloud_endpoint` step (`EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS`, since
-  0.1.139's integration review), past SY.admin's ceiling for a run, 225 s for a door that opens
-  and 235 s for one that does not (its vault rollback, the operator's call of 2026-11-12), whose
-  answer is the only place the operator gets the Cloud's token (FINDINGS A-124, A-317); 35 s for
+  0.1.139's integration review), past SY.admin's ceiling for a run: about 110 s for a door that
+  opens (SY.cloud's record by its CONFIG_GET and CONFIG_SET, 30 s in all; the vault's store, 30 s;
+  the edge's open, 15 s; Cloud's origins, 5 s, plus the exposures' lock's wait; the old door's
+  close on a move, 15 s asked twice), and about 115 s for one that does not (its vault rollback,
+  the operator's call of 2026-11-12, then the record put back), whose answer is the only place the
+  operator gets the Cloud's token (FINDINGS A-124, A-317); 35 s for
   `get_installation`, past SY.admin's own 30 s read of `/versions`; 30 s default
   (`JSR_ADMIN_ORCH_TIMEOUT_SECS`) (`architect_admin_action_timeout`).
   While a plan that joins hives runs, the chat's execution hint says so (`execution_hint` on the

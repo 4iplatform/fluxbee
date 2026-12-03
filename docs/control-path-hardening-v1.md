@@ -55,7 +55,7 @@ types a registered person's email is merged into that person.
 | --- | --- |
 | any caller on an ingress or egress hive | nothing (checked before every row below) |
 | `SY.architect@motherbee` | everything (the operator's agent), but what is closed to the mesh: since A-160, `cognition_clear`, since A-122, `reset_base_runtime`, since stage 3c of [hive-config-update-v1](hive-config-update-v1.md), `set_installation_ai`, and since its stage 4, `update_installation`, which Archi stages in a plan the operator confirms; their reads, `get_installation` and `get_installation_update`, are Archi's. Nor Fluxbee Cloud's (`MeshAccess::Cloud`, since io.web's stage 2.1): `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure` and `issue_exposure_link`; their read, `list_exposures`, is Archi's |
-| `IO.cloud@motherbee` | the Cloud-exposed actions, io.web's exposure actions among them once Cloud's catalog lists them; externalize, unexternalize and list for its own channel; as an IO node, `publish_artifact`, and `unpublish_artifact` of its own publications (it publishes none) |
+| `SY.cloud@motherbee` | by its exact name (`CLOUD_DOOR_NODE`), the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions among them, and nothing else: no `IO.*` row reaches it (since 0.1.182; IO.cloud, as an IO node, also had its own channel's externalize and `publish_artifact`) |
 | `SY.wf-rules@H` | node actions; package actions; `sync_hint` (detailed below) |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` (new, below) |
 | `IO.*@H` | externalize, unexternalize and list for its own channels (checked in the handler, as today) |
@@ -80,8 +80,8 @@ types a registered person's email is merged into that person.
 **Callers and roles:**
 
 - **Only from Archi and the HTTP API:** `executor_*` and `publish_cloud_endpoint`.
-- **Fluxbee Cloud's alone** ([io-web-v2-stage-2-1](io-web-v2-stage-2-1.md) §5.1): io.web's five
-  exposure actions pass three checks. The table's `Cloud` class admits `IO.cloud@motherbee` alone,
+- **Fluxbee Cloud's alone** ([io-web-v2-stage-2-1](io-web-v2-stage-2-1.md) §5.1): the five
+  exposure actions pass three checks. The table's `Cloud` class admits `SY.cloud@motherbee` alone,
   for the actions Cloud's catalog lists, and never Archi; the relay's content check takes each
   action's own fields and no `tenant_id`; and the handler refuses every other origin, the HTTP API
   and the executor included, `403 UNAUTHORIZED`. They have no HTTP route.
@@ -206,7 +206,8 @@ Full default-deny on every role stays parked.
 
 **The frontdesk:**
 
-- accepts a handoff only from a router-stamped `IO.*` sender;
+- accepts a handoff only from a router-stamped `IO.*` sender, or exactly `SY.cloud@motherbee`,
+  Fluxbee Cloud's door, for `register_human` (since 0.1.182);
 - treats the handoff's `subject.email` as vouched;
 - treats an email typed in the conversation as claimed;
 - never upgrades a typed email to vouched when a handoff arrives without one.
@@ -265,7 +266,7 @@ Full default-deny on every role stays parked.
 
 These remain after the batch and are recorded, not fixed:
 
-- **The ingress terminates TLS,** so its root sees every bearer and can act as SY.edge toward IO.cloud.
+- **The ingress terminates TLS,** so its root sees every bearer and can act as SY.edge toward SY.cloud.
   The Cloud surface is as strong as the ingress host.
 - **Its own SY.\* nodes can read the root tenant's general secrets,** such as the AI provider key the
   workers' agents already use.

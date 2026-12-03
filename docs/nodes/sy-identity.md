@@ -96,10 +96,10 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
   protected: it cannot be deleted (`TENANT_ROOT_PROTECTED`) and holds the system.
 - **ICH:** `(ich_id, channel_type, address, scope, owner, enabled)`. The lookup key is
   `(channel_type, address, scope)`, lowercased (`canonical_ich_key`). The scope is normally the
-  tenant; only `IO.cloud@<hive>` may name the installation-wide scope, and only for the `cloud`
-  channel type (`resolve_channel_scope`). A Digital Executive's addresses live there too, of any
-  type: its identifying email, and what the IOs that work for it add (below). A key names one ILK
-  and nothing takes it over:
+  tenant; only `SY.cloud@motherbee` (`CLOUD_DOOR_NODE`) may name the installation-wide scope, and
+  only for the `cloud` channel type (`resolve_channel_scope`). A Digital Executive's addresses live
+  there too, of any type: its identifying email, and what the IOs that work for it add (below). A
+  key names one ILK and nothing takes it over:
   `ILK_UPDATE` and `ILK_ADD_CHANNEL` answer `ICH_CONFLICT` for a key another
   ILK holds and `ILK_DELETED` for one a marked ILK keeps reserved (`check_channel_free`); the
   temporary an `ILK_ADD_CHANNEL` merges may hold it, and provisioning answers its holder.
@@ -126,8 +126,8 @@ Identity is created in two steps:
    channel in the installation-wide scope) keeps its own path, which recharges an abandoned
    signup, and first refuses an ED's email, its `email` channel or its vouched email, in any
    letter case (`check_email_not_an_eds`, FINDINGS A-378): `ADDRESS_TAKEN`, naming the form,
-   never the address, or `ILK_DELETED` for a marked ED, with nothing made. IO.cloud passes the
-   code to Cloud. Cloud sends its proof code before this provision, so it asks first: IO.cloud's
+   never the address, or `ILK_DELETED` for a marked ED, with nothing made. SY.cloud passes the
+   code to Cloud. Cloud sends its proof code before this provision, so it asks first: SY.cloud's
    `get_ilk` by email finds an ED's email and marks it `virtual` (FINDINGS A-394), and Cloud sends
    no code to it.
 2. The router sends any message without an ILK, or with a `temporary` one, to the identity
@@ -167,7 +167,7 @@ Identity is created in two steps:
 - Readers include the router (frontdesk pre-resolve and policy data), SY.vault (caller binding
   and tenant status, `src/bin/sy_vault.rs`), SY.timer and SY.wf-rules at startup (their own
   ILK, `go/fluxbee-go-sdk/identity_shm.go`) and IO nodes resolving a channel to an ILK
-  (`fluxbee_sdk::resolve_ilk_from_hive_id`, called from `nodes/io/common/src/identity.rs`).
+  (`fluxbee_sdk::resolve_ilk_from_hive_id`, called from `nodes/io/skeleton/src/inbound.rs`).
 
 ## Sync between hives (TCP 9100)
 
@@ -279,9 +279,9 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 
 | Message | Allowed senders | Primary only |
 | --- | --- | --- |
-| `ILK_PROVISION` | `IO.*` | yes |
+| `ILK_PROVISION` | `IO.*`; `SY.cloud@motherbee`, for `register_human` | yes |
 | `ILK_REGISTER` | `SY.frontdesk.gov@`, `SY.orchestrator@` (its own hive's nodes), the configured `government.identity_frontdesk`, `SY.identity@<hive>` | yes |
-| `ILK_ADD_CHANNEL` | `IO.*`, `SY.frontdesk.gov@`, the configured frontdesk | yes |
+| `ILK_ADD_CHANNEL` | `IO.*`, `SY.frontdesk.gov@`, the configured frontdesk; `SY.cloud@motherbee`, its own door channel on its own system ILK alone | yes |
 | `ILK_UPDATE` | `SY.orchestrator@` (its own hive's nodes), `SY.identity@<hive>` | yes |
 | `ILK_SET_DEFINITION` | `SY.admin@`, `SY.architect@`, `SY.identity@<hive>` | yes |
 | `ILK_SET_TENANT` | `SY.admin@`, `SY.architect@` | yes |
@@ -292,7 +292,7 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 | `ILK_CREATE_VIRTUAL` | `SY.admin@motherbee` only | yes |
 | `ILK_SET_WORKS_FOR` | `SY.admin@motherbee` only | yes |
 | `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only | yes |
-| `ICH_SET_ENABLED` | `IO.*` (only for an ICH it owns), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@`, the configured frontdesk | yes |
+| `ICH_SET_ENABLED` | `IO.*` and `SY.cloud@motherbee` (only for an ICH it owns), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@`, the configured frontdesk | yes |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` | yes |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` | yes |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` | no |
@@ -343,7 +343,8 @@ request gets `UNAUTHORIZED_REGISTRAR`.
   caller learns why at once and a write's deltas still go out (`send_system_response`).
 
 The callers in the code: IO nodes provision against `SY.identity@motherbee`
-(`nodes/io/common/src/provision.rs`); the orchestrator registers the ILK of each node it
+(`nodes/io/skeleton/src/inbound.rs`), and so does SY.cloud (`nodes/sy/common/src/provision.rs`);
+the orchestrator registers the ILK of each node it
 launches as type `agent`, and marks and purges it when the launch fails; on teardown it asks
 SY.admin's `teardown_node`, which deletes the node's secrets, then marks and purges the ILK
 (`src/bin/sy_orchestrator.rs`);
@@ -424,7 +425,8 @@ sends no delta.
 virtual person, with no merge (a merge stays `ILK_VIRTUAL`), is `add_virtual_channel`:
 
 - only from an IO whose own ILK, found by its node name, works for the ED as its `channel`:
-  `NOT_ITS_CHANNEL` for anyone else, the frontdesk and the Cloud relay included;
+  `NOT_ITS_CHANNEL` for anyone else, the frontdesk included (SY.cloud, the Cloud relay, is refused
+  before, `UNAUTHORIZED`: it adds a channel to its own ILK alone);
 - always in the installation-wide scope (`INVALID_SCOPE` for another), never a `cloud` channel
   (`CLOUD_CHANNEL_RESERVED`), and the address unique as the email is (`ADDRESS_TAKEN`);
 - the key the ED already holds, its identifying email, is taken over: its owner becomes the IO and

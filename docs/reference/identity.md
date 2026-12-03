@@ -153,9 +153,9 @@ tenant moves no key.
 - `ILK_UPDATE` (the orchestrator adding a node's own channels): always the ILK's tenant; another
   scope answers `INVALID_SCOPE`. A virtual person takes none this way (`ILK_VIRTUAL`).
 - The **installation-wide scope** is the root tenant's id (`INSTALLATION_SCOPE`). Only the Cloud
-  relay (`IO.cloud@<primary hive>`) may name it, and only for channel type `cloud`. The other
-  channels there are a Digital Executive's addresses, of any type (§2.10), and those of the root
-  tenant's own IOs, whose tenant's scope it is.
+  relay (`SY.cloud@motherbee`, `CLOUD_DOOR_NODE`) may name it, and only for channel type `cloud`.
+  The other channels there are a Digital Executive's addresses, of any type (§2.10), and SY.cloud's
+  own door channel, `(cloud, door)` on its system ILK, whose tenant's scope it is.
 - A `cloud` channel from any other caller answers `CLOUD_CHANNEL_RESERVED`. `ILK_UPDATE` never
   takes one.
 - Any other requested scope answers `INVALID_SCOPE`.
@@ -175,7 +175,7 @@ tenant moves no key.
 - A new channel's `ich_id` must be nobody else's (`check_ich_id_free`, `ICH_ID_CONFLICT`). IO
   nodes derive it from the channel type, the address and the scope (the tenant when no scope is
   named) with `stable_ich_id` (`crates/fluxbee_sdk/src/identity.rs`,
-  `nodes/io/common/src/provision.rs`).
+  `nodes/io/skeleton/src/inbound.rs`).
 - A new channel starts with `enabled: false`; a Digital Executive's identifying email starts enabled
   (§2.10).
 - `ICH_SET_ENABLED` turns it on or off. An IO caller may only change a channel whose
@@ -185,12 +185,10 @@ tenant moves no key.
 
 ### 2.6 How a new person arrives
 
-1. **An IO node sees an unknown sender.** Its shared inbound path (`nodes/io/common/src/inbound.rs`)
-   charges the sender to the tenant that launched the node (`InboundConfig::self_tenant_id`). It
-   looks `(channel, address, tenant)` up in its hive's identity SHM first
-   (`resolve_ilk_from_hive_id`, `nodes/io/common/src/identity.rs`). On a miss it sends
-   `ILK_PROVISION` to `SY.identity@motherbee` (the default target in
-   `nodes/io/common/src/provision.rs`).
+1. **An IO node sees an unknown sender.** The IO skeleton's inbound (`Inbound::writer_ilk`,
+   `nodes/io/skeleton/src/inbound.rs`) charges the sender to the node's tenant. It looks
+   `(channel, address, tenant)` up in its hive's identity SHM first (`resolve_ilk_from_hive_id`).
+   On a miss it sends `ILK_PROVISION` to `SY.identity@motherbee` (`IDENTITY_TARGET`).
 2. **SY.identity provisions** (`provision_temporary_ilk`), looking the sender up in this order
    ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.3). Every provision
    does, but the Cloud relay's of an account (a `cloud` channel in the installation-wide scope),
@@ -262,24 +260,24 @@ tenant moves no key.
      (§2.7). A `claimed_email` never does: the registration completes, with the same answer
      whether or not someone holds that email, an ED included.
 
-**Fluxbee Cloud's `register_human`** (`handle_register_human` in `nodes/io/io-cloud/src/main.rs`)
+**Fluxbee Cloud's `register_human`** (`handle_register_human` in `nodes/sy/cloud/src/main.rs`)
 runs the same steps without a conversation:
 
-1. IO.cloud provisions the person's `cloud` channel (the email) in the installation-wide scope,
+1. SY.cloud provisions the person's `cloud` channel (the email) in the installation-wide scope,
    charged to the requesting tenant (`provision_ilk_in_scope`). One email is one account.
    - **A Digital Executive's email is refused first** (`check_email_not_an_eds`, FINDINGS A-378):
      the mailbox is read by the ED's conscious, where Cloud's proof code would go. An ED that
      holds it, as its `email` channel or its vouched email, in any tenant and any letter case,
      answers `ADDRESS_TAKEN`, whose detail names the form, never the address; a marked ED,
      `ILK_DELETED` until it is purged. A signup that already holds the key is not answered either.
-     Nothing is made, and IO.cloud gives Cloud the code (`provision_error_reply`), with no
+     Nothing is made, and SY.cloud gives Cloud the code (`provision_error_reply`), with no
      handoff to the frontdesk. A person's vouched email, in any tenant, is no ED's: it signs up.
 2. A complete account that already holds the email answers `existing: true`, and nothing is
    created (`existing_account_reply`).
 3. A temporary from an abandoned signup in another tenant is charged to the requesting tenant,
    with a history row (`provision_temporary_ilk`, `TenantChange`).
-4. IO.cloud unicasts the handoff to `SY.frontdesk.gov@motherbee` (`DEFAULT_FRONTDESK_TARGET` in
-   `nodes/io/common/src/frontdesk_gate.rs`) and relays its structured verdict.
+4. SY.cloud unicasts the handoff to `SY.frontdesk.gov@motherbee` (`DEFAULT_FRONTDESK_TARGET` in
+   `nodes/sy/common/src/frontdesk_contract.rs`) and relays its structured verdict.
 
 A `cloud` channel held by a node answers `CLOUD_CHANNEL_RESERVED`. An email the scope migration
 left ambiguous answers `ACCOUNT_AMBIGUOUS` (`ambiguous_account_emails`, `report_account_scopes`).
@@ -290,7 +288,7 @@ Only an email the channel vouches for joins two ILKs, and only within one tenant
 ([control-path hardening](../control-path-hardening-v1.md) §7, A-42).
 
 - **Vouched or claimed.** A vouched email is `identification.email`: the IO node's handoff
-  (io.api, whose integrator holds the bearer; IO.cloud, for the login Fluxbee Cloud
+  (io.api, whose integrator holds the bearer; SY.cloud, for the login Fluxbee Cloud
   authenticated). An email a person typed is `identification.claimed_email`. A claim is stored and
   shown, never indexed, looked up or merged: a typed email can neither take over a registered
   person nor reserve an address for a later merge. If the claimant is the same person, joining
@@ -553,7 +551,7 @@ get secrets and start (§3.4). LLM usage is recorded per tenant (`llm_usage`, `d
 
 - **Status:** `pending`, `active` or `suspended`. `create_tenant` and `update_tenant` refuse any
   other value with `INVALID_REQUEST`.
-- **Default status:** `TNT_CREATE` without a status creates `pending`. IO.cloud sends `active`
+- **Default status:** `TNT_CREATE` without a status creates `pending`. SY.cloud sends `active`
   unless Cloud asks otherwise (`translate_cloud_op`, `create_tenant`).
 - **Create is idempotent** (`create_tenant`, `find_tenant_by_hint`): a tenant with the same
   domain, then the same name (trimmed, lowercased), is returned with `created: false` and
@@ -574,15 +572,9 @@ get secrets and start (§3.4). LLM usage is recorded per tenant (`llm_usage`, `d
 - `TNT_UPDATE`, `TNT_DELETE`, `TNT_RESTORE` and `TNT_PURGE` on it answer `TENANT_ROOT_PROTECTED`
   (`update_tenant`, `tenant_record_for_lifecycle`).
 - No person registers into it (§2.6). `ILK_SET_TENANT` cannot target it (`TENANT_ROOT_PROTECTED`).
-- **Only the core runs there.** The orchestrator refuses any other node in the root tenant with
-  `TENANT_ROOT_NOT_ALLOWED` (`genesis_refusal`, `is_core_node` in `src/bin/sy_orchestrator.rs`).
-  The core is:
-  - `SY.*` and `RT.*` names;
-  - `IO.*` nodes on the runtimes `io.cloud`, `io.blob` and `io.web` (`CORE_IO_RUNTIMES`).
-- **The core IO runtimes run only there, each as its own node** (`core_io_refusal`):
-  `IO.cloud@motherbee`, `IO.blob@motherbee`, `IO.web@motherbee`. One outside the root tenant is
-  `TENANT_ROOT_REQUIRED`; one under another name, or one of those names on another runtime, is
-  `CORE_IO_NAME_MISMATCH`.
+- **Only the core runs there:** the `SY.*` and `RT.*` names. The orchestrator refuses any other
+  node in the root tenant with `TENANT_ROOT_NOT_ALLOWED` (`genesis_refusal`, `is_core_node` in
+  `src/bin/sy_orchestrator.rs`).
 - SY.vault treats it as always active (`ensure_tenant_active`).
 
 ### 3.4 What a tenant that is not active cannot do
@@ -761,7 +753,8 @@ workers, so an agent with a definition runs on a worker too.
   `ILK_RETIRE_HIVE` (§2.9).
 
 A replica answers them with `NOT_PRIMARY`; it does not forward them. The callers target
-`SY.identity@motherbee` directly (`IdentityProvisionConfig` in `nodes/io/common/src/provision.rs`;
+`SY.identity@motherbee` directly (`IDENTITY_TARGET` in `nodes/io/skeleton/src/inbound.rs`,
+`IdentityProvisionConfig` in `nodes/sy/common/src/provision.rs`;
 `resolve_identity_primary_hive_id` in the orchestrator). A replica answers the reads
 (`ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`) from its copy, to its own hive's callers: it takes
 no admin request from another hive's SY.admin (F-07). So SY.admin sends every identity action,
@@ -932,8 +925,8 @@ of it could only be as new or older. So that is all it sends, and all the primar
 | SY.storage | The tenant a usage record is charged to (`identity_tenant`, the motherbee's region). |
 | SY.frontdesk.gov | The tenant of a case (`identity_shm_ilk_tenant`), read again while the region cannot be read or lacks SY.identity's own ILK (FINDINGS A-303). |
 | SY.admin | A caller's ILK by name; channel owners (`list_ich_options_from_hive_config`). |
-| IO nodes | A sender's ILK before provisioning (`resolve_ilk_from_hive_id`); with `io.person_ilk` set, their own ILK's `works_for` and `work_role` and the person's tenant (`IdentityResolver::ilk_entry`, `nodes/io/common`). |
-| IO.cloud | Its fast `get_ilk` and `list_ilks` reads (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). |
+| IO nodes | A sender's ILK before provisioning (`resolve_ilk_from_hive_id`); with `io.person_ilk` set, their own ILK's `works_for` and `work_role` and the person's tenant (`person_rule`, `nodes/io/skeleton/src/inbound.rs`). |
+| SY.cloud | Its fast `get_ilk` and `list_ilks` reads (`CLOUD_LOCAL_OPS` in `crates/fluxbee_sdk/src/cloud.rs`). |
 | ai.generic | Its own ILK and definition hashes. |
 | AI SDK runtime | With `RuntimeConfig.speaks_as` set, its own ILK's `works_for` and `work_role`, every 10 s (`crates/fluxbee_ai_sdk/src/speaks_as.rs`); the ED's capabilities, the ILKs whose `work_role` is `capability` for the ED or for nobody of its node's tenant, for `ask_capability` and for a capability's result (`crates/fluxbee_ai_sdk/src/capabilities.rs`, [digital-executive-v1-stage-3](../digital-executive-v1-stage-3.md) §2, §6). |
 | Go SDK | `go/fluxbee-go-sdk/identity_shm.go`: an ILK's facts by its id (`LookupIlk`) or its node's name (`LookupIlkByNode`), its tenant among them, and whether a node is a person's conscious (`IsConsciousOf`), which a capability's door checks. |
@@ -951,9 +944,9 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 
 | Message | Allowed callers |
 | --- | --- |
-| `ILK_PROVISION` | `IO.*`, any hive |
+| `ILK_PROVISION` | `IO.*`, any hive; `SY.cloud@motherbee` |
 | `ILK_REGISTER` | `SY.frontdesk.gov@` (same hive), `SY.orchestrator@` (its own hive's nodes), the configured frontdesk, `SY.identity@<hive>` |
-| `ILK_ADD_CHANNEL` | `IO.*`, `SY.frontdesk.gov@` (same hive), the configured frontdesk |
+| `ILK_ADD_CHANNEL` | `IO.*`, `SY.frontdesk.gov@` (same hive), the configured frontdesk; `SY.cloud@motherbee`, to its own ILK only, with no merge (its door channel) |
 | `ILK_UPDATE` | `SY.orchestrator@` (its own hive's nodes), `SY.identity@<hive>` |
 | `ILK_SET_DEFINITION` | `SY.admin@`, `SY.architect@` (same hive), `SY.identity@<hive>` |
 | `ILK_SET_TENANT` | `SY.admin@`, `SY.architect@` (same hive) |
@@ -962,7 +955,7 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 | `ILK_PURGE` | `SY.admin@` (same hive), `SY.orchestrator@` (its own hive's nodes, never a system ILK) |
 | `ILK_RETIRE_HIVE` | `SY.admin@motherbee` only |
 | `ILK_CREATE_VIRTUAL`, `ILK_SET_WORKS_FOR`, `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only (§2.10) |
-| `ICH_SET_ENABLED` | `IO.*` (its own channel only), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@` (same hive), the configured frontdesk |
+| `ICH_SET_ENABLED` | `IO.*` and `SY.cloud@motherbee` (its own channel only), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@` (same hive), the configured frontdesk |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` (same hive) |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` (same hive) |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` (same hive) |
@@ -1021,7 +1014,7 @@ on the motherbee, so `{hive}` is `motherbee` in practice.
 
 ### 7.3 Fluxbee Cloud
 
-The contract is `docs/io-cloud-api.md`. Cloud reaches identity through IO.cloud:
+The contract is `docs/io-cloud-api.md`. Cloud reaches identity through SY.cloud:
 
 - **Relayed to SY.admin** (`CLOUD_OP_ACTIONS` in `crates/fluxbee_sdk/src/cloud.rs`):
   - `get_ilk_details` → `get_ilk`;
@@ -1029,15 +1022,16 @@ The contract is `docs/io-cloud-api.md`. Cloud reaches identity through IO.cloud:
   - `create_tenant`, `update_tenant`, `get_tenant`, `list_tenants`, `delete_tenant`,
     `restore_tenant`;
   - `list_nodes` → `list_tenant_nodes`.
-- **Local to IO.cloud** (`CLOUD_LOCAL_OPS`): `register_human` (§2.6), and the fast `get_ilk` and
-  `list_ilks` reads from the identity SHM (`shm_read_answer` in `nodes/io/io-cloud/src/main.rs`).
+- **Local to SY.cloud** (`CLOUD_LOCAL_OPS`): `register_human` (§2.6), and the fast `get_ilk` and
+  `list_ilks` reads from the identity SHM (`shm_read_answer` in `nodes/sy/cloud/src/main.rs`).
   - Their summary of an ILK carries `virtual`, the SHM's flag: `true` for an ED, `false` for anyone
     else, always present (FINDINGS A-396).
   - `get_ilk` by email looks for an ED's email first: an `email` channel in the installation-wide
     scope held by a virtual person, whatever tenant the ED is charged to (`ed_by_email`). Then it
-    looks for the Fluxbee Cloud account: the `cloud` channel in the installation-wide scope, then in
-    the claimed tenant's scope. Without a tenant, the last step is the `cloud` channels in every
-    scope. So Cloud can ask before it sends a signup's proof code to an address (FINDINGS A-394).
+    looks for the Fluxbee Cloud account: the `cloud` channel in the installation-wide scope
+    (`account_by_email`); else nothing. It answers one identity at most, `{exists, ilk}` (FINDINGS
+    A-399): a tenant at the envelope is checked as every op's and changes nothing. So Cloud can ask
+    before it sends a signup's proof code to an address (FINDINGS A-394).
     Should an email ever be both an ED's and a login, which SY.identity refuses both ways (§2.6,
     §2.10), the ED answers alone.
   - `get_ilk_details` by email still names an account only.

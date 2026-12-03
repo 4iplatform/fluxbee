@@ -15,11 +15,12 @@ motherbee only — see [07-operaciones.md](history/07-operaciones.md) for the de
 
 - The **core** (`SY.*`): rt-gateway, sy-admin, sy-config-routes, sy-architect, sy-vault,
   sy-orchestrator, sy-storage, sy-identity, sy-cognition, sy-edge, sy-deploy (Rust) +
-  sy-opa-rules, sy-timer, sy-wf-rules (Go) + sy-frontdesk-gov. Each core
+  sy-opa-rules, sy-timer, sy-wf-rules (Go) + sy-frontdesk-gov + sy-cloud, sy-web, sy-blob (Rust
+  crates of their own in `nodes/sy/`, the motherbee's alone). Each core
   binary travels in `/usr/bin` **and** in `/var/lib/fluxbee/dist/core/bin` (this copy is the one the
   dist-sync replicates to the spokes; its hashes are baked into `dist/core/manifest.json`).
   wf-generic (Go) is not core since 0.1.124: it ships only as the `wf.engine` runtime below.
-- The **base IO/AI nodes**, defined declaratively in
+- The **base runtimes** (`ai.generic`, `wf.engine`), defined declaratively in
   [`packaging/base-nodes.json`](../packaging/base-nodes.json) (the single source of truth).
 - The **system solutions** ([digital-executive-v1-stage-3](digital-executive-v1-stage-3.md) §3):
   the deployable packages that ship with Fluxbee, `packaging/solutions/<id>/<version>.json` in the
@@ -44,14 +45,11 @@ There are **two layers**:
 **There are no separate apt packages (core vs nodes)**: the runtimes channel already provides the
 separate, versioned and hash-verified lifecycle; a second package would be redundant.
 
-### Node classes
+### What an entry is
 
-Each entry of `base-nodes.json` declares its class:
-
-| Class | What it is | How it starts |
-|-------|--------|--------------|
-| **singleton** | (empty class today) motherbee-only infra node with a baked systemd unit — IO.blob/IO.cloud moved to managed runtime | — |
-| **runtime** | instanced node, spawnable per tenant via `run_node` from `dist/runtimes/<runtime>/<ver>` | if `boot: true`, `fluxbee-firstboot` auto-spawns a default instance in the root tenant (only io.cloud and io.blob, see §2); if `false`, it stays baked in and spawnable on demand |
+Each entry of `base-nodes.json` is a **runtime**: an instanced node, spawnable per tenant via
+`run_node` from `dist/runtimes/<runtime>/<ver>`. It stays baked in and spawnable on demand: the
+install starts none. An SY service is no entry: it is installed as every SY node (§3).
 
 ---
 
@@ -59,30 +57,26 @@ Each entry of `base-nodes.json` declares its class:
 
 Defined in `packaging/base-nodes.json`:
 
-| Node | Class | At boot |
-|------|-------|---------|
-| IO.blob | runtime (boot=true) | running, CONFIGURED on its defaults (HEALTHY) |
-| IO.cloud | runtime (boot=true, role: motherbee) | running, UNCONFIGURED and DEGRADED (`missing_edge_node`) until it trusts the ingress' edge, which publishing a Fluxbee Cloud's door records and applies to it at once (the Cloud is another repo) |
-| io.web | runtime (core IO) | baked in, NOT at boot: the operator starts `IO.web@motherbee` once, in the root tenant ([io-web.md](io/io-web.md)) |
-| ai.generic | runtime | baked in, NOT at boot: the `AI.*` instances are created with `run_node` when they are needed |
-| wf.engine | runtime | baked in, NOT at boot — the WF.* nodes are spawned from a **workflow package** that runs on this runtime, not by `run_node` on the bare runtime (that gives `WF_RUNTIME_PACKAGE_REQUIRED`) |
+| Runtime | At boot |
+|---------|---------|
+| ai.generic | baked in, NOT at boot: the `AI.*` instances are created with `run_node` when they are needed |
+| wf.engine | baked in, NOT at boot — the WF.* nodes are spawned from a **workflow package** that runs on this runtime, not by `run_node` on the bare runtime (that gives `WF_RUNTIME_PACKAGE_REQUIRED`) |
 
 The channel IO runtimes (io.api, io.slack, io.wapp, io.imap, io.linkedhelper) are no longer in
 the base set: they were set aside in TOMIGRATE/ on 2026-12-01, and channel IOs come back built on
 the IO skeleton ([io-skeleton-v1](io/io-skeleton-v1.md)).
 
-Only IO.cloud and IO.blob start with the install, in the root tenant
-`tnt:00000000-0000-0000-0000-000000000001` (operator decision 2026-10-02, A-43).
-They start **running** (FINDINGS A-91). IO.blob's defaults cover everything it does, so it boots
-CONFIGURED on them, HEALTHY. IO.cloud drops every Cloud request while it trusts no edge, so it is
-UNCONFIGURED, its status DEGRADED and its CONFIG_GET naming `missing_edge_node`, until it trusts an
-`SY.edge`: `publish_cloud_endpoint` records the edge in its config and applies it to the running
-IO.cloud at once (FINDINGS A-255, [io-cloud-api](io-cloud-api.md) §7).
-IO.web, the third IO node of the root tenant, starts only when the operator launches it there with
-`run_node` ([io-web-v2](io-web-v2.md) §11.2). The other IO runtimes
-stay baked in and spawnable: a tenant launches them (or an operator, for that tenant) with `run_node`.
-In the root tenant (the genesis one) only the core is born: the SY.\*, the RT.\* and the core IO nodes (io.cloud,
-io.blob, io.web). The orchestrator defines this and rejects any other node there (IO, AI or WF) with
+The install starts no runtime. Fluxbee Cloud's door, the exposures' web node and the public
+blobs' curator are SY nodes of the motherbee: SY.cloud, SY.web and SY.blob
+([io-to-sy-v1](io-to-sy-v1.md)). Each has its unit and starts with the core, always running, and
+says why while it cannot serve (FINDINGS A-91). SY.blob's defaults cover everything it does, so it
+is CONFIGURED on them, HEALTHY. SY.cloud drops every Cloud request while it trusts no edge, so it
+is UNCONFIGURED, its status DEGRADED and its CONFIG_GET naming `missing_edge_node`, until it
+trusts an `SY.edge`: `publish_cloud_endpoint` records the edge in its config and applies it to the
+running SY.cloud at once (FINDINGS A-255, [io-cloud-api](io-cloud-api.md) §7). SY.web is DEGRADED
+until its port serves ([SY.web](nodes/sy-web.md)).
+In the root tenant (the genesis one) only the core is born: the SY.\* and the RT.\*. The
+orchestrator defines this and rejects any other node there (IO, AI or WF) with
 `TENANT_ROOT_NOT_ALLOWED` (operator decision 2026-10-14, `docs/ilk-tenant-model-v1.md` D10).
 
 ---
@@ -92,26 +86,23 @@ io.blob, io.web). The orchestrator defines this and rejects any other node there
 **It is a one-line edit** in `packaging/base-nodes.json`:
 
 ```json
-{ "runtime": "io.foo", "crate": "io-foo", "bin": "io-foo", "workspace": "nodes/io", "boot": false }
+{ "runtime": "io.foo", "crate": "io-foo", "bin": "io-foo", "workspace": "nodes/io" }
 ```
 
 Requirements:
 1. The crate exists (e.g. `nodes/io/io-foo`, a member of the `nodes/io` workspace).
-2. Add the entry to the manifest (above). `boot: false` = baked in and spawnable: a
-   tenant launches it with `run_node`. `boot: true` (with `instance`) makes `fluxbee-firstboot` start a
-   default instance in the root tenant; only io.cloud and io.blob use it, because the orchestrator
-   rejects in the root tenant everything that is not core (`TENANT_ROOT_NOT_ALLOWED`, A-43 and D10).
-3. For a new **singleton** (rare; only 1-per-hive infra): add it to `singletons`, create its
-   systemd unit, and add it to its role's list in `src/release_settings.rs` (the release's, which
-   reaches every hive with the core update). That list holds `SY.*` nodes only
-   (`check_system_nodes`), so a node of another name needs that rule changed first.
+2. Add the entry to the manifest (above): baked in and spawnable, a tenant launches it with
+   `run_node`. Nothing starts it at the install, and the orchestrator rejects in the root tenant
+   everything that is not core (`TENANT_ROOT_NOT_ALLOWED`, A-43 and D10).
 
-`build-deb.sh` compiles the crate and bakes/publishes it according to its class; `fluxbee-firstboot` spawns the
-ones that have `boot: true`. **There is no need to touch the build script.**
+`build-deb.sh` compiles the crate and publishes it as a runtime. **There is no need to touch the
+build script.**
 
 **An SY service** is not a `base-nodes.json` entry: its crate goes in `nodes/sy/<name>`
 ([nodes/README.md](../nodes/README.md)), `build-deb.sh` builds and stages its binary and gives it a
-unit, and its hive role lists it in `src/release_settings.rs`.
+unit, and its hive role lists it in `src/release_settings.rs` (the release's, which reaches every
+hive with the core update; it holds `SY.*` nodes only, `check_system_nodes`). SY.cloud, SY.web and
+SY.blob are installed so.
 
 **Taking a runtime out of the install** is the same one-line edit, the other way. At the upgrade
 dpkg deletes the version the previous package brought, and `fluxbee-seed-runtimes` retires the
@@ -240,16 +231,14 @@ package from the local checkout with `packaging/build-deb.sh` and installs it wi
 
 `fluxbee-firstboot` (idempotent): boots PostgreSQL + creates the role/DBs, starts the orchestrator,
 does the `vault_put` of the postgres secret (the **DB connection is resolved on its own in the
-vault**), reconnects the consumers and auto-spawns in the root tenant the boot managed runtimes
-(IO.blob/IO.cloud). When it finishes it prints the **next steps**.
+vault**) and reconnects the consumers; it spawns no runtime. When it finishes it prints the **next
+steps**.
 
-After the firstboot these are left **running**: the `SY.*` core + IO.blob + IO.cloud. IO.blob is
-CONFIGURED on its defaults; IO.cloud is **degraded** (`missing_edge_node`) until it trusts the
-ingress' edge, and the core's AI until its provider key is in the vault. (io.api, io.wapp,
-io.imap, io.slack, io.linkedhelper, io.web, `ai.generic` and
-`wf.engine` stay **baked in but NOT at boot** — `boot:false` in `base-nodes.json`; their instances
-are created on demand: the IO channel ones from their tenant, IO.web by the operator in the root
-tenant.)
+After the firstboot the `SY.*` core is left **running**, SY.cloud, SY.web and SY.blob among it.
+SY.blob is CONFIGURED on its defaults; SY.cloud is **degraded** (`missing_edge_node`) until it
+trusts the ingress' edge, SY.web until its port serves, and the core's AI until its provider key is
+in the vault. (`ai.generic` and `wf.engine` stay **baked in but NOT at boot**; their nodes are
+created on demand, for a tenant.)
 
 A hive installed before 0.1.56 may have `IO.api@motherbee` and `IO.wapp.default@motherbee` in
 the root tenant. The orchestrator no longer starts, restarts or relaunches them at boot
@@ -285,7 +274,7 @@ Both listen only on loopback (they have no authentication, FINDINGS A-46). From 
 use an SSH tunnel that carries both ports (the Archi UI says to call the admin on 8080):
 `ssh -L 3000:127.0.0.1:3000 -L 8080:127.0.0.1:8080 <user>@<motherbee>` and open `http://127.0.0.1:3000`.
 
-`IO.cloud` runs even if no Fluxbee Cloud is configured (the Cloud lives in another repo); that is
+`SY.cloud` runs even if no Fluxbee Cloud is configured (the Cloud lives in another repo); that is
 the problem of whoever connects a Cloud, not of the backend.
 
 ---
@@ -296,7 +285,7 @@ the problem of whoever connects a Cloud, not of the backend.
 - [`packaging/solutions/`](../packaging/solutions) — the system solutions, one
   `<id>/<version>.json` each, which `build-deb.sh` installs at `/usr/share/fluxbee/solutions/`.
 - [`packaging/build-deb.sh`](../packaging/build-deb.sh) — build of the `.deb` (reads the manifest).
-- [`packaging/fluxbee-firstboot`](../packaging/fluxbee-firstboot) — bootstrap + auto-spawn.
+- [`packaging/fluxbee-firstboot`](../packaging/fluxbee-firstboot) — bootstrap.
 - [`packaging/fluxbee-seed-runtimes`](../packaging/fluxbee-seed-runtimes) — registers the base runtimes
   in the **live** manifest at install time (merge, not replacement). It is also the
   operator's repair surface: `sudo fluxbee-seed-runtimes`.

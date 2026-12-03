@@ -60,7 +60,7 @@ admin:
 #   contact: "mailto:ops@example.com"   # optional
 #   trust_anchor: "/etc/fluxbee/acme-ca.pem"   # only for a private CA
 
-# The web hosts are not set here: they are the exposures Fluxbee Cloud publishes through IO.cloud,
+# The web hosts are not set here: they are the exposures Fluxbee Cloud publishes through SY.cloud,
 # each <label>.<the host of public_base_url>, Archi's among them (docs/io-web-v2-stage-2-1.md).
 # A `web:` key is ignored, with one warning at SY.admin's start.
 
@@ -118,10 +118,10 @@ dist:
 # owner_node MUST be the edge's fully-qualified name so the dedicated-owner read
 # authorizes (the edge has no identity SHM; authz is by its deterministic ilk). The
 # name must start with "edge_tls".
-# The web hosts (`web:` on the motherbee) go through the edge to io.web on the motherbee: the
+# The web hosts (the exposures) go through the edge to SY.web on the motherbee: the
 # host of this hive's wan.uplinks[0], port 9200, over the mesh's mutual TLS with the material in
-# /var/lib/fluxbee/tls/<hive_id> (docs/nodes/sy-edge.md, "The proxy to io.web").
-# web_max_inflight caps the requests in flight to io.web, each with its own connection to the
+# /var/lib/fluxbee/tls/<hive_id> (docs/nodes/sy-edge.md, "The proxy to SY.web").
+# web_max_inflight caps the requests in flight to SY.web, each with its own connection to the
 # motherbee until its response ends; one more gets a quick 503 (default 128; 0 turns it off).
 # edge:
 #   listen: "0.0.0.0:443"

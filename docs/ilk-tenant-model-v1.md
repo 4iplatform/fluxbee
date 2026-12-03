@@ -87,7 +87,7 @@ minor findings, all folded in below). PROD had nothing to migrate that day: no p
     value).
   - `ILK_ADD_CHANNEL`: the channel's `scope` if it names one, else the target ILK's current tenant
     (today's value).
-  - The installation-wide scope (the root tenant's) is IO.cloud@motherbee's, for channel type
+  - The installation-wide scope (the root tenant's) is SY.cloud@motherbee's, for channel type
     `cloud` only. A `cloud` channel from any other caller is refused (`CLOUD_CHANNEL_RESERVED`), so
     no IO node can squat an account's email. The same holds on every other path: `ILK_UPDATE` (the
     orchestrator adding a node's own channels) takes no `cloud` channel, and a tenant's IO node
@@ -121,7 +121,7 @@ minor findings, all folded in below). PROD had nothing to migrate that day: no p
   joins a channel entry to its ILK entry by tenant.
 
 **One Cloud account per email.**
-- IO.cloud provisions the `cloud` channel in the installation-wide scope, with the ICH id seeded
+- SY.cloud provisions the `cloud` channel in the installation-wide scope, with the ICH id seeded
   from that scope. The new ILK is charged to the request's tenant: only the channel is
   installation-wide, so the rule that no person registers into the root tenant is untouched.
 - `ILK_PROVISION` answers `{created, registration_status, tenant_id}`.
@@ -133,20 +133,20 @@ minor findings, all folded in below). PROD had nothing to migrate that day: no p
     to the requesting tenant, with a history row, and the registration continues. An abandoned
     signup never locks an email out. Only the relay's provisioning in the installation-wide scope
     re-charges: no other scope is shared across tenants.
-  - **A node's own `cloud` channel holds it** (IO.cloud's own, `demo`): a person's signup answers
-    `CLOUD_CHANNEL_RESERVED`.
+  - **A node's own `cloud` channel holds it** (SY.cloud's door, `door`, or the `demo` one IO.cloud's
+    retired identity keeps): a person's signup answers `CLOUD_CHANNEL_RESERVED`.
   - **A person charged to the root tenant holds it** (registered before 0.1.54): it answers
     `ACCOUNT_IN_ROOT_TENANT` until the operator reassigns or purges that person.
   - **An email the migration left ambiguous:** it answers `ACCOUNT_AMBIGUOUS`, whoever holds the
     key.
-- IO.cloud's email reads (`get_ilk` and `get_ilk_details` by email) look in the installation-wide
-  scope first, then in the claimed tenant's. That covers leftovers and the version skew between the
-  core and the managed IO.cloud runtime.
+- SY.cloud's email reads (`get_ilk` and `get_ilk_details` by email) find an account in the
+  installation-wide scope alone; a tenant Cloud names is checked and changes nothing (FINDINGS
+  A-399).
 - An email is evidence because Cloud authenticated that login. Other channels (Slack, a phone) are
   never joined to a person automatically; linking them needs an explicit step, later.
 
 **Reassignment: `ILK_SET_TENANT`.**
-- It runs on the primary. Callers: SY.admin and SY.architect; Cloud reaches it through IO.cloud.
+- It runs on the primary. Callers: SY.admin and SY.architect; Cloud reaches it through SY.cloud.
 - It takes only an active, complete human ILK.
 - **The target** must exist, be active (not pending or suspended), not be deleted, and not be the
   root tenant.
@@ -154,7 +154,7 @@ minor findings, all folded in below). PROD had nothing to migrate that day: no p
   Email is still unique per tenant in memory and in the DB, so this is checked before anything
   changes.
 - **Channels keep their scope.** A history row (ILK, from, to, when, by whom: the operator or
-  IO.cloud, as SY.admin relays it) is written in the same transaction.
+  SY.cloud, as SY.admin relays it) is written in the same transaction.
 - `ILK_REGISTER` no longer changes a human's tenant: that was a second, unrecorded reassignment
   path. Node ILKs keep today's behaviour.
 
@@ -245,11 +245,11 @@ out. The genesis tenant always counts as active.
   another system outside Fluxbee. Which node uses a person's secret is assigned explicitly when the
   case comes; for the vault, the person being an ILK is enough. Changing the person's tenant
   changes nothing about who reads it.
-- **Only the core is born in the genesis tenant:** SY.\*, RT.\* and the core IO runtimes (io.cloud,
-  io.blob, io.web). The orchestrator defines the core, since it is who gives out the genesis tenant,
-  and refuses every other node there. Today it refuses other IO nodes only, and an AI or WF node can
-  still be launched there, a leftover of the tests. Cloud never acts on the genesis tenant (rule
-  3).
+- **Only the core is born in the genesis tenant:** SY.\* and RT.\*, Fluxbee Cloud's door, the web
+  node and the blob curator among them since 0.1.182 ([io-to-sy-v1](io-to-sy-v1.md)). The
+  orchestrator defines the core, since it is who gives out the genesis tenant, and refuses every
+  other node there, AI and WF nodes included (`TENANT_ROOT_NOT_ALLOWED`, `genesis_refusal`). Cloud
+  never acts on the genesis tenant (rule 3).
 - **No access groups and no installation-wide key.**
 
 **What changes:**
@@ -262,7 +262,7 @@ out. The genesis tenant always counts as active.
   the vault refuses it, so A-35's fallback was dead; the docs that promise it change.
 - **Identity and the orchestrator:** a node's tenant is fixed, and only the core is born in the
   genesis tenant.
-- **Cloud (IO.cloud and SY.admin):**
+- **Cloud (SY.cloud and SY.admin):**
   - `put_token` with an owner node, with nodes, or general. A person as owner goes through the
     operator for now; Cloud's surface for it comes with the case;
   - a new value keeps who uses the secret unless the put names it, so a refresh never turns a
@@ -377,8 +377,8 @@ that is, wrote to its WhatsApp, its Slack or its API. The channel, each company'
   *"Dependiendo de la info que tenemos se disparan triggers para mergear, mientras se convive con dos
   ilks distintos."*
   - **Only an email the channel vouches for (A-42, 0.1.83):** the `subject.email` of a handoff
-    from an IO node (io.api's integrator, IO.cloud for a login Cloud authenticated), registered as
-    `identification.email`. An email a person types is a claim, `identification.claimed_email`:
+    from an IO node (io.api's integrator) or SY.cloud, for a login Cloud authenticated, registered
+    as `identification.email`. An email a person types is a claim, `identification.claimed_email`:
     stored and shown, never a key and never merged, so typing someone's email takes over nobody
     (`docs/control-path-hardening-v1.md` §7).
   - **Today, within one tenant:** an `ILK_REGISTER` whose vouched email a person of that tenant
@@ -405,10 +405,10 @@ Decided with the operator on 2026-10-15.
   nodo lo lanza porque sino el token no se puede cargar"*.
 - **Not Cloud's:** the infrastructure is the operator's, through Archi: solutions, configuration,
   routing, rules, starting and stopping nodes Cloud did not launch.
-- **Every Cloud op is an admin action** that IO.cloud relays to SY.admin. Three IO exceptions
+- **Every Cloud op is an admin action** that SY.cloud relays to SY.admin. Three exceptions
   stay:
-  - `register_human` provisions the person's temporary and hands the case to the frontdesk, as
-    every IO node does;
+  - `register_human` provisions the person's temporary and hands the case to the frontdesk, as an
+    IO node does;
   - the fast reads of the identity SHM;
   - a node reads its own credential from SY.vault.
 
@@ -439,7 +439,7 @@ the same node), assign, list, delete.
     its identity and its timers go, and the name is free again. Secrets only assigned to it stay:
     they are the tenant's.
 - **Who launched a node is recorded:** `_system.launched_by`, which SY.admin stamps: `cloud` for
-  the IO.cloud relay. Cloud's start, stop and delete answer `NODE_NOT_FOUND` for any other node,
+  the SY.cloud relay. Cloud's start, stop and delete answer `NODE_NOT_FOUND` for any other node,
   as for another tenant's key.
 - **The reads:**
   - `list_nodes`: every node charged to its tenant on every hive, with name, hive, runtime and
@@ -461,7 +461,7 @@ the same node), assign, list, delete.
     checks it before forwarding (it reads the node's config there), and `list_nodes` lists that
     hive as outdated instead of passing on what its router sees;
   - the node actions Cloud relays (`get_node_status`, `start_node`, `kill_node`) and the tenant
-    reads stay open to every other mesh caller, as they were (A-62 is parked); only IO.cloud is
+    reads stay open to every other mesh caller, as they were (A-62 is parked); only SY.cloud is
     bound by Cloud's rules.
 
 **Cutting access, from the narrowest to the widest:**

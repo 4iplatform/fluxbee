@@ -1,17 +1,17 @@
 # SY.edge
 
 SY.edge is the public door of a Fluxbee mesh. On the ingress hive it serves HTTPS and turns each
-request on an externalized channel (`/e/<ich>`) into a mesh message for the IO node that owns the
-channel, then returns that node's reply. It also serves the static files that `SY.admin` published
-for producers (`/public/<key>`). It resolves no identity: it forwards by the owner name SY.admin
-gave it, and it takes commands only from `SY.admin@motherbee`. Its certificate comes from SY.vault;
-it swaps a new one in place and answers the ACME TLS-ALPN-01 challenge SY.admin arms when it
-orders one ([ACME design](../acme-edge-certificates-v1.md) §4). It chooses each request's host
-before any path: only its main name, an IP literal or no host reach `/e/` and `/public/`; the web
-hosts, those of the exposures Fluxbee Cloud publishes through io.cloud, go to io.web on the
-motherbee, through a transparent reverse proxy over the mesh's mutual TLS, its third surface
-([io.web v2](../io-web-v2.md) §11.2, §13; [stage 2.2](../io-web-v2-stage-2-2.md) §3); any other host
-answers 404.
+request on an externalized channel (`/e/<ich>`) into a mesh message for the node that owns the
+channel, an IO node or SY.cloud, then returns that node's reply. It also serves the static files
+that `SY.admin` published for producers (`/public/<key>`). It resolves no identity: it forwards by
+the owner name SY.admin gave it, and it takes commands only from `SY.admin@motherbee`. Its
+certificate comes from SY.vault; it swaps a new one in place and answers the ACME TLS-ALPN-01
+challenge SY.admin arms when it orders one ([ACME design](../acme-edge-certificates-v1.md) §4). It
+chooses each request's host before any path: only its main name, an IP literal or no host reach
+`/e/` and `/public/`; the web hosts, those of the exposures Fluxbee Cloud publishes through
+SY.cloud, go to SY.web on the motherbee, through a transparent reverse proxy over the mesh's mutual
+TLS, its third surface ([io.web v2](../io-web-v2.md) §11.2, §13;
+[stage 2.2](../io-web-v2-stage-2-2.md) §3); any other host answers 404.
 
 Source: `src/bin/sy_edge.rs`; the certificate checks it shares with SY.admin are in
 `src/tls_material.rs`. The URL commands it receives are sent by `SY.admin`
@@ -25,7 +25,7 @@ Source: `src/bin/sy_edge.rs`; the certificate checks it shares with SY.admin are
 | Role | ingress (the release's list for the role, `src/release_settings.rs`) |
 | systemd unit | `sy-edge.service`: `After=network.target rt-gateway.service`, `Wants=rt-gateway.service`, `Restart=always`, `RestartSec=5`, `TimeoutStopSec=15` |
 | Listens on | `edge.listen` from hive.yaml, ingress role only (`resolve_http_listen`); `add_hive` asks for it, e.g. `0.0.0.0:443` |
-| Dials | io.web, for the web hosts only: the host of `wan.uplinks[0].address` on port 9200 (`IO_WEB_PORT`), over the mesh's mutual TLS (see The proxy to io.web) |
+| Dials | SY.web, for the web hosts only: the host of `wan.uplinks[0].address` on port 9200 (`IO_WEB_PORT`), over the mesh's mutual TLS (see The proxy to SY.web) |
 | State | `/etc/fluxbee/edge.endpoints.json`, `/var/lib/fluxbee/state/sy-edge/publications.json`, `/var/lib/fluxbee/state/sy-edge/web_routes.json`, reads `/var/lib/fluxbee/blob/public` |
 
 ## Where it runs
@@ -102,8 +102,8 @@ Every request is dispatched by its host first, before any path (`Door::handle`):
    at all (HTTP/1.0, an empty `Host`), an IP literal, and the edge's main name on any port. The
    main name comes from the certificate served (`main_certified_name`, see Web hosts) and is never
    a web host.
-3. **A web host** (Web hosts below) goes to io.web for every path, `/healthz` included (The proxy
-   to io.web below): it never reaches `/e/` or `/public/` (io-web-v2 D13). Only on its own port:
+3. **A web host** (Web hosts below) goes to SY.web for every path, `/healthz` included (The proxy
+   to SY.web below): it never reaches `/e/` or `/public/` (io-web-v2 D13). Only on its own port:
    the same host with any port but 443 is an unknown host (io-web-v2 §11.1, "other ports never
    match a route"), and gets the 404 below, never the door's routes either.
 4. **Any other host** answers `404 NOT_FOUND` while a certificate is served. With none
@@ -122,7 +122,7 @@ Every request is dispatched by its host first, before any path (`Door::handle`):
 Routing is per request, never by SNI. Each connection goes through the acceptor of the TLS
 section below (`accept_tls`) unless the mode is `plaintext`, then HTTP (`serve_http`): hyper's
 HTTP/1 server only. There is no protocol sniffing and no HTTP/2 (an h2 preface is refused as a bad
-HTTP/1 request). The one upgrade is a web host's WebSocket (see The proxy to io.web), which then
+HTTP/1 request). The one upgrade is a web host's WebSocket (see The proxy to SY.web), which then
 runs in its connection's scope. The main `ServerConfig` has no client authentication and an empty
 ALPN list. The plaintext mode runs the same server, with the same limits, without TLS.
 
@@ -146,7 +146,7 @@ Limits on the door (`serve_door`, `serve_http`, `DoorLimits`):
   never above 30 s (`DOOR_PACE`, `Pace`). A peer that moves nothing for 30 s, or keeps moving less
   than 1 KiB/s, gets an I/O error that ends the connection, its handler and the permits they hold
   (a download slot, an `/e/` slot, a proxied request's slot). The time the edge spends on its own
-  work (a channel's handler, io.web) is never charged: hyper keeps reading to notice an end of file
+  work (a channel's handler, SY.web) is never charged: hyper keeps reading to notice an end of file
   while a request is served, and only the request body sets the demand (`BodyDemand`,
   `DemandBody`). hyper reads a body's first bytes before the handler runs, so the read leaves its
   waker on the demand, and the handler's first wait wakes it: a body that never starts is cut too.
@@ -154,7 +154,7 @@ Limits on the door (`serve_door`, `serve_http`, `DoorLimits`):
   (`track_delivery`, Linux), so it reports itself writable only once less than that is still
   unsent. Otherwise Linux wakes a writer when its send queue drains to two thirds of a buffer that
   grows with the congestion window, and one wait on a slow mobile link could outlast the credit.
-- **TCP keepalive (stage 2.2 §3.1):** each accepted socket, and each socket to io.web, probes its
+- **TCP keepalive (stage 2.2 §3.1):** each accepted socket, and each socket to SY.web, probes its
   peer after 60 s with nothing received, every 10 s, and the sixth probe left unanswered ends the
   connection: two minutes (`TCP_KEEPALIVE`, `keep_alive`). The proxy puts no wait of its own on
   an answer, so a peer gone without a FIN or a reset (power lost, a partition) would otherwise hold
@@ -173,7 +173,7 @@ which goes to the edge's log only (A-88).
 
 The door's headers (`with_security_headers` in `Door::handle`; io-web-v2 §13.7, stage 2.2 §3.2):
 
-- **HSTS on every answer of a TLS door,** on every host, the edge's own and io.web's:
+- **HSTS on every answer of a TLS door,** on every host, the edge's own and SY.web's:
   `Strict-Transport-Security: max-age=31536000` (`HSTS`), unless the answer carries its own. There
   is no `includeSubDomains`: a main host that is an own domain's apex would bind every name under
   it for a year, and each exposure host gets its own from its own answers. A `plaintext` door
@@ -199,7 +199,7 @@ The door's headers (`with_security_headers` in `Door::handle`; io-web-v2 §13.7,
   (`WebRouteTable::framed_content_policy`), so an edge error inside Fluxbee Cloud's frame shows
   the edge's page, not the browser's. With none, they keep `'none'`, as the main host and every
   other host always do.
-- **An answer from io.web** (`IoWebAnswer`) gets HSTS and nothing else: io.web sets its own
+- **An answer from SY.web** (`IoWebAnswer`) gets HSTS and nothing else: SY.web sets its own
   headers and the application's (stage 2.2 §4.4, §4.5). The edge adds no content policy, no
   `nosniff` and no `Cache-Control` to it, so the application's page runs as it does on its own
   port.
@@ -252,25 +252,26 @@ The door's headers (`with_security_headers` in `Door::handle`; io-web-v2 §13.7,
 
 - **public**: no check at the door.
 - **shared-secret**: the request needs `Authorization: Bearer <token>`, compared in constant time
-  (`bearer_matches`, `constant_time_eq`). An empty stored secret never matches. After a rotation
-  the previous token stays valid for 10 minutes (`SHARED_SECRET_GRACE_MS`, set in
-  `apply_open_url`, kept in RAM only). The edge keeps one previous token, the current one an open
-  replaces: a second rotation within the 10 minutes drops the first token at once, and a restart
-  ends the grace. Nothing extends it (FINDINGS A-317, the operator's call of 2026-11-12). A door
-  that moves to another edge keeps no grace on the old one: since 0.1.139 SY.admin's
-  `publish_cloud_endpoint` sends the old edge `EDGE_CLOSE_URL` once the new door is open and
-  IO.cloud trusts the new edge (A-317), so the previous token stops at once. Until IO.cloud trusts
-  it, the old door is left open, since it may be the Cloud's only way in. The vault keeps the
-  channel's new token for the new edge, and an old door left open refuses every token once its
-  edge restarts. A door that does not open after the vault took the new token (the edge refused
-  `EDGE_OPEN_URL` or did not answer it) has SY.admin roll the vault's key back to the token before
-  it (since 0.1.139, the operator's call of 2026-11-12), so the edge that serves the Cloud's token
-  reads it again when it restarts; on a move the key's owner stays the new edge, and the old
-  edge reads none (FINDINGS A-317). The rollback reaches the vault, not an edge's memory: an edge
-  that took the open but whose answer SY.admin never got (`apply_open_url` answers, then
-  `resolve_secrets` reads the new token at once) serves the new token until it restarts, with the
-  one before it for its 10 minutes, since a `VAULT_SECRET_CHANGED` re-reads only an entry that
-  holds no secret. SY.admin's answer says so (0.1.139's integration review).
+  (`bearer_matches`, `constant_time_eq`). An empty stored secret never matches. After a rotation the
+  previous token stays valid for 10 minutes (`SHARED_SECRET_GRACE_MS`, set in `apply_open_url`, kept
+  in RAM only). The edge keeps one previous token, the current one an open replaces: a second
+  rotation within the 10 minutes drops the first token at once, and a restart ends the grace.
+  Nothing extends it (FINDINGS A-317, the operator's call of 2026-11-12). A door that moves to
+  another edge keeps no grace on the old one. SY.admin's `publish_cloud_endpoint` first records the
+  new edge in SY.cloud's config, which SY.cloud trusts at once, then opens the new door and sends
+  the old edge `EDGE_CLOSE_URL`, asked twice (A-317), so the previous token stops at once. An old
+  door that did not close (the answer's `warning` names it) forwards what it takes to SY.cloud,
+  which drops it, and refuses every token once its edge restarts, the vault keeping the channel's
+  token for the new edge. A door that does not open after the vault took the new token (the edge
+  refused `EDGE_OPEN_URL` or did not answer it) has SY.admin roll the vault's key back to the token
+  before it (since 0.1.139, the operator's call of 2026-11-12), so the edge that serves the Cloud's
+  token reads it again when it restarts; on a move the key's owner stays the new edge, and the old
+  edge reads none (FINDINGS A-317). SY.admin then puts SY.cloud's config back to the edge it trusted
+  before, or none. The rollback reaches the vault, not an edge's memory: an edge that took the open
+  but whose answer SY.admin never got (`apply_open_url` answers, then `resolve_secrets` reads the
+  new token at once) serves the new token until it restarts, with the one before it for its 10
+  minutes, since a `VAULT_SECRET_CHANGED` re-reads only an entry that holds no secret. SY.admin's
+  answer says so (0.1.139's integration review).
 
 Where the token comes from (`handle_externalize` in `src/bin/sy_admin.rs`): SY.admin mints one
 (`mint_entry_token`, two UUIDv4 in hex) unless the caller sent `secret`, stores it in SY.vault as
@@ -306,18 +307,18 @@ Allowed content (`validate_public_artifact_row`): `sandboxed-html-v1` with
 (`allowed_static_content_type`); `download-v1` with `application/octet-stream` as an attachment.
 
 The bytes reach the ingress through Syncthing, not through the mesh. SY.admin's
-`publish_artifact` asks `IO.blob@motherbee` to curate the file, then sends `EDGE_PUBLISH_BLOB`; the
+`publish_artifact` asks `SY.blob@motherbee` to curate the file, then sends `EDGE_PUBLISH_BLOB`; the
 edge acks only after the file shows up under the public root with the right size and SHA-256
 (`wait_for_public_artifact_ready`, polling every 250 ms up to `public_ready_timeout_ms`, default
 60 000).
 
-### The proxy to io.web
+### The proxy to SY.web
 
 The door's third surface ([io.web v2](../io-web-v2.md) §11.2): every request for a web host, on
-any path, goes to io.web on the motherbee (`WebProxy::forward`). Nothing else is reached through
+any path, goes to SY.web on the motherbee (`WebProxy::forward`). Nothing else is reached through
 it, never a host or a port that a request or a route names. Since stage 2.2 it is a transparent
 pass-through ([io.web v2](../io-web-v2.md) §13.1, decision 3; [stage 2.2](../io-web-v2-stage-2-2.md)
-§3): every method but CONNECT and TRACE, with its body streamed, and WebSockets; once io.web is
+§3): every method but CONNECT and TRACE, with its body streamed, and WebSockets; once SY.web is
 reached the edge puts no time of its own on the answer, and the application's own rule decides
 how long it takes (A-142 for the proxy).
 
@@ -326,21 +327,21 @@ how long it takes (A-142 for the proxy).
 - **Where:** the host this hive's router dials, the host of `wan.uplinks[0].address` in hive.yaml
   (on PROD `10.10.10.10`), on `IO_WEB_PORT` (9200, `fluxbee_sdk::mesh`).
 - **TLS, mutual, over the mesh:** the edge presents its hive's leaf from
-  `/var/lib/fluxbee/tls/<hive_id>/` (`MESH_TLS_DIR`), and verifies io.web's certificate inside the
+  `/var/lib/fluxbee/tls/<hive_id>/` (`MESH_TLS_DIR`), and verifies SY.web's certificate inside the
   handshake with rustls' WebPki verifier over the mesh CA, under the name `motherbee`
   (`IO_WEB_SERVER_NAME`, `MeshTlsMaterial::client_config_by_name`), never the address it dials. A
-  leaf of another hive from the same CA fails the handshake. It never resumes a TLS session: io.web
+  leaf of another hive from the same CA fails the handshake. It never resumes a TLS session: SY.web
   checks the registry only on a full handshake.
 - **One connection per proxied request:** TCP with keepalive (see the door's limits), TLS, then
   hyper's HTTP/1 client, which hands its stream over on a WebSocket's 101 (`with_upgrades`),
   closed when the response ends, or the WebSocket. Nothing is pooled: on the LAN a handshake costs
-  milliseconds, and no request can desync another on its way to io.web.
+  milliseconds, and no request can desync another on its way to SY.web.
 - **Without the material, a valid `hive_id` or an uplink,** the edge logs why at boot (ERROR) and
   every web host answers the 502 below. It never falls back to plaintext, or to the router's
   CA-only verifier. Its answer to `EDGE_WEB_ROUTES` says so (`upstream`, see Web hosts), so
   SY.admin's `GET /web/status` shows it.
 
-**The route's policy** (`web_policy_refusal`), applied before anything reaches io.web. Every other
+**The route's policy** (`web_policy_refusal`), applied before anything reaches SY.web. Every other
 method passes, an extension method (WebDAV's, say) included, each with its body:
 
 | Request | Answer |
@@ -349,12 +350,12 @@ method passes, an extension method (WebDAV's, say) included, each with its body:
 | an `Upgrade` that is no WebSocket handshake: a protocol but `websocket`, two `Upgrade`s or a list, a method but GET, no `Connection` naming `upgrade` (`is_websocket_handshake`) | `400 UPGRADE_NOT_ALLOWED` |
 | a WebSocket handshake its connection cannot upgrade (HTTP/1.0: hyper upgrades HTTP/1.1 only) | `400 UPGRADE_NOT_ALLOWED` |
 
-Who may write is io.web's to decide: it answers 401 without a session, from the headers and before
+Who may write is SY.web's to decide: it answers 401 without a session, from the headers and before
 reading a byte of the body, and 403 to a write from another origin (io-web-v2 §13.8). The method
 overrides never reach it (`DROPPED_REQUEST_HEADERS`), so no GET reaches an upstream as a write past
 that check.
 
-**What io.web gets** (`io_web_request`, `io_web_request_headers`):
+**What SY.web gets** (`io_web_request`, `io_web_request_headers`):
 
 - the method, and the target in origin form (`/path?query`) whatever form the client sent;
 - the client's headers, first without the hop-by-hop ones (`Connection`, `Keep-Alive`,
@@ -369,7 +370,7 @@ that check.
   `X-Forwarded-Proto` (`https`, or `http` on a plaintext door), `X-Forwarded-Host` (the web
   host), `Forwarded` (RFC 7239, `for=<peer>;proto=<proto>;host=<host>`, an IPv6 peer as
   `"[<address>]"`) and a fresh `X-Request-Id` (a UUID);
-- `Connection: close`, so io.web closes first (see Errors and limits); a WebSocket handshake gets
+- `Connection: close`, so SY.web closes first (see Errors and limits); a WebSocket handshake gets
   `Connection: upgrade` and `Upgrade: websocket` in its place, and its `Sec-WebSocket-*` headers
   pass as the client sent them;
 - every cookie pair the client sent whose name is a token, whatever the name and whatever the value
@@ -379,33 +380,33 @@ that check.
   send values with spaces, commas and quotes. The split at every `;` and the name's check are the
   safety, so only a pair whose name is not a token (a space or a separator in it, or no name at
   all: no `=`, or `=value`) stays out, and the pairs beside it pass. Fluxbee's own cookies
-  (`__Host-fluxbee_*`) reach io.web too, which checks the session (stage 2.1 §4) and removes them
+  (`__Host-fluxbee_*`) reach SY.web too, which checks the session (stage 2.1 §4) and removes them
   before any upstream (stage 2.2 §4.3). Every `*.fluxbee.ai` host is one site (io-web-v2 §13.1,
   decision 4): a cookie that Fluxbee Cloud, or any host of the site, sets with `Domain=fluxbee.ai`
   reaches every exposure and so every upstream, which is why Cloud's own credentials must be
   host-only `__Host-` cookies. The edge reads no session and logs no cookie. The main name's
   routes get no cookie (`/e/`'s allowlist);
-- the client's body, as it comes (`DemandBody`, so the door's pace still applies while io.web waits
+- the client's body, as it comes (`DemandBody`, so the door's pace still applies while SY.web waits
   for it), never gathered. hyper frames it again: `Content-Length` when its size is known,
   chunked otherwise. hyper's client takes a GET or a HEAD of unknown size for bodiless and would
   drop its body, so the edge asks for chunked itself whenever the size is unknown; and hyper sends
   no `Content-Length` for an empty body, which some servers answer 411 on a POST, so a client's
   `Content-Length: 0` goes on as it came on any method but GET and HEAD (`io_web_request`). A
-  client's `Expect: 100-continue` is answered by the edge's own server when io.web starts reading
+  client's `Expect: 100-continue` is answered by the edge's own server when SY.web starts reading
   the body. `Authorization` passes as the client sent it.
 
-**What the client gets** (`from_io_web`): io.web's status and headers, without the hop-by-hop ones
-and those io.web's `Connection` names, and without a `Content-Length` that a `Transfer-Encoding`
-overrode (`strip_io_web_response_headers`). The body streams frame by frame as io.web sends it,
+**What the client gets** (`from_io_web`): SY.web's status and headers, without the hop-by-hop ones
+and those SY.web's `Connection` names, and without a `Content-Length` that a `Transfer-Encoding`
+overrode (`strip_io_web_response_headers`). The body streams frame by frame as SY.web sends it,
 through the door's paced stream, never gathered and never compressed, and hyper frames it again.
 The edge adds HSTS on a TLS door and nothing else (see the door's headers above): the table's
-headers are io.web's (stage 2.2 §4.4, §4.5). An error in io.web's body (io.web's cut, io-web-v2
+headers are SY.web's (stage 2.2 §4.4, §4.5). An error in SY.web's body (SY.web's cut, io-web-v2
 §13.4) ends the client's connection.
 
 **WebSockets** (stage 2.2 §3.1): `Upgrade: websocket` on a GET whose `Connection` names `upgrade`
-reaches io.web with the handshake's pair. On io.web's 101 to it, and only when that 101 switches to
-`websocket`, the client gets a 101 with io.web's headers (as above), `Sec-WebSocket-Accept`,
-`-Protocol` and `-Extensions` as io.web sent them, and `Upgrade: websocket` and
+reaches SY.web with the handshake's pair. On SY.web's 101 to it, and only when that 101 switches to
+`websocket`, the client gets a 101 with SY.web's headers (as above), `Sec-WebSocket-Accept`,
+`-Protocol` and `-Extensions` as SY.web sent them, and `Upgrade: websocket` and
 `Connection: upgrade`, which the strip removes and hyper never adds to a 101
 (`switched_to_websocket`). Any other 101 is the fixed 502 below. Then the tunnel (`tunnel`) copies
 bytes both ways as they come, each piece flushed at once:
@@ -414,53 +415,54 @@ bytes both ways as they come, each piece flushed at once:
   resolves the moment it hands its stream over, which would drop the door's permit and the
   address's slot, and the 101's empty body would give the request's slots back (A-90). So the
   tunnel runs where the connection ran and holds all four until it ends.
-- **The first end ends both sides,** the client's or io.web's, a close or an error: io.web's side
+- **The first end ends both sides,** the client's or SY.web's, a close or an error: SY.web's side
   is dropped at once, and the client's stream is closed, a close the door's pace bounds.
   `copy_bidirectional` would half-close and wait for the other side, and a client that never
-  closed would keep its slots. io.web's cut is such an end.
+  closed would keep its slots. SY.web's cut is such an end.
 - **The pace** applies to what the edge writes to the client, never to what it waits to read: an
   idle WebSocket is never taken for a slow client, and one that stops reading what the edge writes
   is cut after 30 s.
 
 **Errors and limits:**
 
-- **Any failure to get io.web's response head** answers `502 UPSTREAM_UNAVAILABLE`, with a fixed
+- **Any failure to get SY.web's response head** answers `502 UPSTREAM_UNAVAILABLE`, with a fixed
   message and the request id, in the body (`request_id`) and in `X-Request-Id`
   (`io_web_unavailable`). That is: no upstream, a refused connection, a TLS handshake the edge
-  refuses (io.web's certificate does not verify), io.web refusing the edge's certificate, a reset
+  refuses (SY.web's certificate does not verify), SY.web refusing the edge's certificate, a reset
   or a close before the head, a `101` to what is no WebSocket handshake or one that switches to
-  anything but a WebSocket, and the connect timeout. In TLS 1.3 io.web's refusal
+  anything but a WebSocket, and the connect timeout. In TLS 1.3 SY.web's refusal
   (`access_denied`) is the first thing the edge reads after it sends the request: the edge's
   connect succeeds first. The detail (`IoWebFailure`) goes to the edge's log only.
-- **The client's own body failing before io.web's head** is no failure of io.web's: it is not
+- **The client's own body failing before SY.web's head** is no failure of SY.web's: it is not
   counted, not in `last_failure`, and logged at DEBUG. The client gets `408 BODY_TIMEOUT` when the
   door's pace cut the body, as on `/e/`, and `400 BODY_INCOMPLETE` otherwise (a framing that does
   not parse, or a client gone mid-body, whose answer then reaches nobody) (`client_body_failed`).
 - **`IO_WEB_CONNECT_TIMEOUT`, 5 s:** the TCP connection and the TLS handshake, together. Reaching
-  io.web is the edge's own work, and the only time it puts on io.web.
+  SY.web is the edge's own work, and the only time it puts on SY.web.
 - **No wait of its own after that** (stage 2.2 §3.1; 2.1's 30 s for the head and 30 s of silence in
-  the body are gone): the edge waits for io.web's head, and between its frames, as long as the
-  client stays. A request ends when the client or io.web ends it, or its connection's peer stops
+  the body are gone): the edge waits for SY.web's head, and between its frames, as long as the
+  client stays. A request ends when the client or SY.web ends it, or its connection's peer stops
   answering TCP keepalive. Archi's chat turn, which may take minutes (A-142), reaches the client.
 - **`web_max_inflight`, 128 by default (0 turns it off):** the proxied requests in flight at
-  once, each with its own connection to io.web, each held from the request to the response's last
+  once, each with its own connection to SY.web, each held from the request to the response's last
   byte, or to the end of its WebSocket, or to the end of the client's connection. A stream or a
   WebSocket holds its slot all its life; Archi's page holds one stream. One more gets a quick
-  `503 WEB_BUSY` and never reaches io.web; the refusals are logged at most once per 10 s, with their
+  `503 WEB_BUSY` and never reaches SY.web; the refusals are logged at most once per 10 s, with their
   count.
 - **`web_max_inflight_per_ip`, 16 by default (0 turns it off):** the share of those one client
   address holds, its IPv6 /64 as one (`PeerSlots`, A-90). One more gets a quick
-  `429 WEB_PEER_BUSY` and never reaches io.web.
-- **`Connection: close` to io.web:** io.web closes each proxied request's connection first, with
+  `429 WEB_PEER_BUSY` and never reaches SY.web.
+- **`Connection: close` to SY.web:** SY.web closes each proxied request's connection first, with
   its TLS close_notify. The edge then drops it with that close_notify unread, so the connection
   ends in resets and neither side keeps a TIME_WAIT. No port of the ingress toward the motherbee
   waits after a request (A-90; seen on the wire on 8.x with 0.1.99). A WebSocket's connection ends
   with the WebSocket, by whichever side ends first.
-- **hyper's buffer** on a connection to io.web is 64 KiB (`IO_WEB_MAX_BUF`), as on the door's
+- **hyper's buffer** on a connection to SY.web is 64 KiB (`IO_WEB_MAX_BUF`), as on the door's
   own connections.
 
-**Logs:** one INFO line per request io.web answers, `sy-edge proxied a request to io.web`. A
-request io.web does not answer is counted, and the failures are logged at most once per 10 s, as
+**Logs:** the edge's lines name SY.web `io.web`, its name in the protocol. One INFO line per
+request SY.web answers, `sy-edge proxied a request to io.web`. A
+request SY.web does not answer is counted, and the failures are logged at most once per 10 s, as
 the refusals at the cap are: the WARN `sy-edge: io.web did not answer proxied requests (502): ...`
 carries `failed` (how many since the last line) and the last one's `error`. Each line carries
 `request_id`, `method`, `host`, `path` without its query (stage 2's exchange code rides the query,
@@ -469,8 +471,8 @@ is not in it) and `peer`, the WARN those of the last failure. A WebSocket logs o
 when it closes, `sy-edge: a WebSocket through io.web closed`, with the same `request_id`, `host`
 and `peer`, `bytes_from_client` and `bytes_to_client`, `lifetime_ms`, `ended` (`client` or
 `io.web`, the side whose end, or failure, ended it) and `error` (empty for a clean close). A
-request the route's policy refuses, and a client's body that fails, are DEBUG lines. io.web logs
-the same request under the same `request_id` (stage 2.2 §4.8), so the edge's lines and io.web's
+request the route's policy refuses, and a client's body that fails, are DEBUG lines. SY.web logs
+the same request under the same `request_id` (stage 2.2 §4.8), so the edge's lines and SY.web's
 join by it.
 
 ## Mesh messages
@@ -508,18 +510,19 @@ addresses the notices about the edge's own secrets to it as a unicast; the route
 SY.vault's broadcast out of the DMZ (A-78, [SY.vault](sy-vault.md)).
 
 Row checks on open (`validate_endpoint_row_for_open`): `ich` not empty; `inbound_family` not
-empty and not `system`; a unicast row needs a fully-qualified `IO.*` `owner_l2_name` and, for
-`shared-secret`, a `secret` or `secret_ref`; a fanout row needs an `IO.*` glob with `@` and a
-`verify_token` or `verify_token_ref`.
+empty and not `system`; a unicast row's `owner_l2_name` must be a fully-qualified `IO.*` node or
+SY.cloud, Fluxbee Cloud's door, and no other SY node (`is_row_owner`), and, for `shared-secret`, it
+needs a `secret` or `secret_ref`; a fanout row needs an `IO.*` glob with `@` and a `verify_token`
+or `verify_token_ref`.
 
 Who may open what is decided in SY.admin before the edge is asked: an `IO.*` node only for a
-channel it owns (`authorize_channel_command`), the operator for any channel, and fanout rows only
-by the operator. See [SY.admin](sy-admin.md).
+channel it owns (`authorize_channel_command`), the operator for any channel (SY.cloud's door with
+`publish_cloud_endpoint`), and fanout rows only by the operator. See [SY.admin](sy-admin.md).
 
 ## Web hosts
 
-The hosts the door serves only through io.web ([io.web v2](../io-web-v2.md) §11.1): the hosts of
-the exposures Fluxbee Cloud publishes through io.cloud, each `<label>.<main name>`
+The hosts the door serves only through SY.web ([io.web v2](../io-web-v2.md) §11.1): the hosts of
+the exposures Fluxbee Cloud publishes through SY.cloud, each `<label>.<main name>`
 ([io.web stage 2.1](../io-web-v2-stage-2-1.md) §2). SY.admin pushes them with `EDGE_WEB_ROUTES` at
 each publish and unpublish, and every minute. Archi's host, `archi.<id>`, is one of them once
 Cloud publishes it; SY.admin's `web:` declaration in hive.yaml is retired (stage 2.1 §0). The edge
@@ -540,8 +543,8 @@ is refused, and the one served stays, when:
 - a host is not a DNS name once in `canonical_host` form: a port other than 443, a wildcard, an
   IP literal (`validate_web_routes`, `is_dns_host_name`);
 - a host appears twice;
-- an `upstream` is anything but `"io.web"` (`WebUpstream` admits no other; the edge never
-  connects to a host or a port a route names);
+- an `upstream` is anything but `"io.web"`, SY.web's name in the protocol (`WebUpstream` admits
+  no other; the edge never connects to a host or a port a route names);
 - a host is the edge's main name, which would take `/e/` and `/public/` off it. The edge tells
   its main name from the certificate it serves (`main_certified_name`): its only DNS name (PROD
   before the combined certificate), or the one every other name lies under (after it, every web
@@ -557,17 +560,17 @@ is refused, and the one served stays, when:
 The answer is `{status: "ok", routes, frame_origins, changed, persisted, upstream}`: the set served
 from now on, in canonical form and sorted, its frame origins as given (`[]` for none), whether it
 differs from the one before (a change of the origins alone is one), whether the file holds it, and
-the proxy's way to io.web (`WebProxy::upstream_status`), which SY.admin shows as `routes.upstream`
+the proxy's way to SY.web (`WebProxy::upstream_status`), which SY.admin shows as `routes.upstream`
 in `GET /web/status`:
 
 - `state`: `ready`, or `unavailable` when the edge found no upstream at its boot; then `reason`
   says what is missing (the mesh TLS material, `hive_id`, `wan.uplinks`), and every web host
   answers 502 until it is fixed and the edge restarts;
-- `last_failure`: the last proxied request io.web did not answer, `{at, kind}` (Unix seconds, and
+- `last_failure`: the last proxied request SY.web did not answer, `{at, kind}` (Unix seconds, and
   `no_upstream`, `connect`, `handshake`, `connect_timeout`, `http_handshake`, `head`, or
   `switched_protocols` for a 101 to what is no WebSocket handshake or one that switches to anything
   but a WebSocket; `IoWebFailure::kind`), or null; never anything of the request. Since stage 2.2
-  there is no `head_timeout`: the edge puts no time on io.web's head. A client's own body that
+  there is no `head_timeout`: the edge puts no time on SY.web's head. A client's own body that
   fails is never one.
 
 The set is written to `web_routes_path` through a synced temporary file and a rename, only when
@@ -754,7 +757,7 @@ Environment only: `CONFIG_DIR` (default `/etc/fluxbee`), `NODE_NAME`, `NODE_VERS
 (1024), `RUST_LOG`.
 
 hive.yaml only, outside `edge:`, for the proxy: `hive_id` (its mesh TLS material,
-`/var/lib/fluxbee/tls/<hive_id>/`) and `wan.uplinks[0].address` (io.web's host), the ones
+`/var/lib/fluxbee/tls/<hive_id>/`) and `wan.uplinks[0].address` (SY.web's host), the ones
 add_hive writes for the ingress. Neither has an environment override: the upstream is never
 anything but the motherbee the router dials.
 
@@ -802,15 +805,15 @@ is answered as `restart_required` and not applied. `CONFIG_GET` returns the curr
   404). An invalid publications file starts an empty public table. An unreadable or invalid web
   routes file starts with no web host, so a web host is an unknown host (404) until SY.admin's
   next push, within a minute.
-- **io.web down or refusing.** Each proxied request answers the fixed 502 with its request id, and
+- **SY.web down or refusing.** Each proxied request answers the fixed 502 with its request id, and
   the edge logs why, at most once per 10 s with the count; nothing restarts. No mesh TLS material,
   `hive_id` or uplink at boot: every web host answers 502 until it is fixed and the edge restarts
   (the boot ERROR says which, and so does `upstream` in the answer to `EDGE_WEB_ROUTES`). More than
   `web_max_inflight` requests at once: a quick 503; more than `web_max_inflight_per_ip` from one
   address: a quick 429.
-- **io.web slow or silent.** Waited for as long as the client stays, its head and between its
+- **SY.web slow or silent.** Waited for as long as the client stays, its head and between its
   frames: the edge puts no time of its own on it (stage 2.2 §3.1). A request, a stream or a
-  WebSocket ends when the client or io.web ends it, io.web's cut included, or when TCP keepalive
+  WebSocket ends when the client or SY.web ends it, SY.web's cut included, or when TCP keepalive
   finds its peer gone, within two minutes. Until then it holds its slots.
 - **Slow, stalled or greedy clients.** A client below the door's pace loses its connection, and
   the download, `/e/` or proxied slot it held: one that stops reading what the edge writes (a
@@ -831,8 +834,8 @@ is answered as `restart_required` and not applied. `CONFIG_GET` returns the curr
 - One certificate for every name: the edge chooses no certificate by SNI. SY.admin's ACME client
   orders one that names the main host and every web host, and the edge terminates TLS for all of
   them (io-web-v2 §5, O6; §11.1).
-- The proxy keeps no connection to io.web between requests: each one is a new TCP connection and
-  TLS handshake, closed by io.web once its response ends (A-90).
+- The proxy keeps no connection to SY.web between requests: each one is a new TCP connection and
+  TLS handshake, closed by SY.web once its response ends (A-90).
 - A web host is one host and one port: an application that serves its WebSocket on a port of its
   own (Odoo with workers) needs a second route, a change to the exposures' model decided when it
   comes (io-web-v2 §13.5).
@@ -849,9 +852,9 @@ is answered as `restart_required` and not applied. `CONFIG_GET` returns the curr
 - `EDGE_TLS_STATUS` (sent by SY.admin) says what the door serves, or why it awaits.
 - The proxy: `sy-edge web proxy ready: web hosts go to io.web` at boot names the upstream, and
   each proxied request leaves its line, and each WebSocket one more when it closes (see The proxy
-  to io.web). On the motherbee, `GET /web/status` shows its upstream and last failure
+  to SY.web). On the motherbee, `GET /web/status` shows its upstream and last failure
   (`routes.upstream`), and the frame origins the edge took. Through the edge,
-  `curl -s https://<exposure host>/.fluxbee/healthz` asks io.web's own health check
+  `curl -s https://<exposure host>/.fluxbee/healthz` asks SY.web's own health check
   ([io.web stage 2.1](../io-web-v2-stage-2-1.md) §5.5); `archi.<id>` answers 404 until Cloud
   publishes it.
 - The open channels: `GET /channels/externalized?edge_node=SY.edge@<ingress>` on SY.admin
@@ -867,6 +870,6 @@ is answered as `restart_required` and not applied. `CONFIG_GET` returns the curr
   checks and the three TLS commands.
 - [The router](rt-gateway.md): the system policy that admits the `EDGE_*` commands.
 - [Edge ingress spec v6](../edge-ingress-spec-v6.md): the design (ICH model, invariants).
-- [io.web v2](../io-web-v2.md): the web hosts and the proxy to io.web (§11).
-- [IO.blob spec](../io-blob-spec-v1.md): curation and the public folder.
+- [io.web v2](../io-web-v2.md): the web hosts and the proxy to SY.web (§11).
+- [Blob publication spec](../io-blob-spec-v1.md): curation and the public folder (SY.blob's).
 - [Host posture spec](../host-posture-and-exposure-spec-v1.md): what is exposed on each role.

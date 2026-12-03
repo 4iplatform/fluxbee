@@ -264,7 +264,7 @@ consumes itself (HELLO, STREAM_APPEND, OPA_RELOAD). Conversational text uses `te
 | --- | --- | --- |
 | `system` | The control plane: handshake, errors, config, status, vault, identity, SY services. `meta.msg` is the verb. | Compared case-insensitively (`is_system_kind`). Protected verbs are gated (§7). Not copied to the stream, no memory package. |
 | `admin` | `ADMIN_COMMAND` and `ADMIN_COMMAND_RESPONSE` with SY.admin (§6.5). | Not copied to the stream, no memory package, no `action_class` stamp. |
-| `user` | Conversation turns: what IO nodes deliver (`build_user_message`, `nodes/io/common/src/router_message.rs`) and what agents answer. | A turn (§5.2). |
+| `user` | Conversation turns: what IO nodes deliver (`Inbound::message`, `nodes/io/skeleton/src/inbound.rs`) and what agents answer. | A turn (§5.2). |
 | `command`, `command_response`, `query`, `query_response` | A verb in `meta.action`. SY.admin uses them toward SY.wf-rules (`send_l2_action_request`, `src/bin/sy_admin.rs`); Go has `BuildCommandResponse` and `BuildQueryResponse`. | `query_response` is treated like `admin`; the other three are turns. |
 
 Any other string is accepted and treated as a turn. Send `system` in lowercase: the router
@@ -287,7 +287,7 @@ compares it case-insensitively, but the SDK reply matchers (`RouteMatch`, §10) 
 
 Each router keeps a short, best-effort log, its stream (`docs/router-stream-v1.md`). The router a
 message enters by copies it there when its kind is not `system`, `admin` or `query_response`
-and it is not on Fluxbee Cloud's channel, sent by IO.cloud or addressed to it by name (FINDINGS
+and it is not on Fluxbee Cloud's channel, sent by SY.cloud or addressed to it by name (FINDINGS
 A-349) (`should_publish_turn`; subject `storage.turns`, delivered to `SY.storage@motherbee`). When an
 `AI.*` node sends or receives a turn that has a `thread_id` and is neither a broadcast nor a tap
 copy, the agent's router also copies it for the hive's SY.cognition (`is_communication_turn`,
@@ -367,7 +367,7 @@ the payload of the answer. It is a protected verb (§7).
 - The AI nodes (ai.generic, SY.frontdesk.gov) add their AI runtime's load to the managed answer
   (since 0.1.142, FINDINGS A-290; `RuntimeLoad::add_to_status`, `crates/fluxbee_ai_sdk`):
   `extensions.ai_runtime`, and `DEGRADED` with `last_error` `ai_runtime_saturated` while the
-  runtime turned work away in its last 30 s. io.web adds `extensions.web` the same way.
+  runtime turned work away in its last 30 s. SY.web adds `extensions.web` the same way.
 
 `NODE_HELP` (`MSG_NODE_HELP`, `crates/fluxbee_sdk/src/protocol.rs`) asks a node to describe itself
 ([agent-tools-v1](../agent-tools-v1.md) §3.3). It travels as `NODE_STATUS_GET` does: SY.admin's
@@ -400,8 +400,10 @@ builders take `ttl` from `NodeConfigEnvelopeOptions` and raise 0 to 1.
 
 The answer (`build_node_config_response_message`) goes to the request's `src` with its
 `trace_id`: `msg` and `meta.action` `CONFIG_RESPONSE`, `meta.target` `node_config_control`. A
-managed node's payload (`build_io_config_*_payload` in `nodes/io/common/src/io_control_plane.rs`
-for the IO nodes; `nodes/ai/ai-generic/src/bin/ai_node_runner.rs` for ai-generic): `ok`,
+managed node's payload (`config_get_payload` and `config_set` in `nodes/io/skeleton/src/control.rs`
+for the IO nodes; `nodes/ai/ai-generic/src/bin/ai_node_runner.rs` for ai-generic; and, for
+SY.cloud, SY.web and SY.blob, `ConfigStore::get_answer` and `set_answer` in
+`nodes/sy/common/src/config.rs`): `ok`,
 `node_name`, `state` (`UNCONFIGURED`, `CONFIGURED` or `FAILED_CONFIG`), `schema_version`,
 `config_version`, `effective_config` (secrets redacted; null unless configured), `error`
 (`{code, message}` or null) and, on CONFIG_GET, `contract`: `required_fields`, `optional_fields`,
@@ -411,8 +413,9 @@ for the IO nodes; `nodes/ai/ai-generic/src/bin/ai_node_runner.rs` for ai-generic
 - A node writes an accepted config to its `config.json` and keeps the orchestrator's `_system`
   block (`persist_effective_config_with_root`; Go `PersistManagedConfig`).
 - The version rule still differs by family, with code `stale_config_version`: the IO and WF nodes
-  require a `config_version` greater than the current one (`ensure_config_version_advances`,
-  `nodes/io/common/src/io_control_plane.rs`; `go/nodes/wf/wf-generic/node/config_control.go`);
+  require a `config_version` greater than the current one (`nodes/io/skeleton/src/control.rs`,
+  and SY.cloud, SY.web and SY.blob in `nodes/sy/common/src/config.rs`;
+  `go/nodes/wf/wf-generic/node/config_control.go`);
   ai-generic refuses a lower one and answers an equal one already in effect with `ok`
   (`apply_config_set`, `nodes/ai/ai-generic/src/bin/ai_node_runner.rs`).
 
@@ -497,8 +500,8 @@ unknown sender), `ILK_REGISTER`, `ILK_ADD_CHANNEL`, `ILK_UPDATE`, `ILK_SET_DEFIN
 `src/bin/sy_identity.rs` also answers list, get, delete, restore and purge verbs.
 These verbs are not in the router's protected list: SY.identity checks each one against its own
 allowlist of senders by the router-stamped `src_l2_name` (`is_authorized`; `ILK_PROVISION` is open
-to `IO.*`). Reading identity needs no message: a node reads `/jsr-identity-<hive>`
-(`resolve_ilk_from_shm_name`). Details: [SY.identity](../nodes/sy-identity.md) and
+to `IO.*` and `SY.cloud@motherbee`). Reading identity needs no message: a node reads
+`/jsr-identity-<hive>` (`resolve_ilk_from_shm_name`). Details: [SY.identity](../nodes/sy-identity.md) and
 [the identity reference](identity.md).
 
 ### 6.9 Defined, but not for nodes
@@ -507,10 +510,11 @@ to `IO.*`). Reading identity needs no message: a node reads `/jsr-identity-<hive
 - `CONFIG_CHANGED`: from `SY.admin@motherbee` to SY.opa.rules, carrying the operator's OPA policy
   (`docs/opa-distribution.md`); protected.
 - `IO_WEB_EXPOSURES` and `IO_WEB_ACCESS_LINK`, each answered `<msg>_RESPONSE`: from
-  `SY.admin@motherbee` to `IO.web@motherbee`, the set of exposures and a one-time link
-  ([io.web stage 2.1](../io-web-v2-stage-2-1.md) §5.5). `protocol.rs` holds their names, their
-  payloads (`IoWebExposuresPayload`, `IoWebAccessLinkRequest`) and their answers since 0.1.145
-  (planned); io.web answers them, and the router protects them (§7), from their own releases on.
+  `SY.admin@motherbee` to `SY.web@motherbee`, the set of exposures and a one-time link
+  ([SY.web](../nodes/sy-web.md); [io.web stage 2.1](../io-web-v2-stage-2-1.md) §5.5). The
+  messages keep their protocol names. `protocol.rs` holds their names, their payloads
+  (`IoWebExposuresPayload`, `IoWebAccessLinkRequest`) and their answers; SY.web answers them, and
+  the router protects them (§7).
 
 ### 6.10 NOT_TAKEN
 
@@ -624,7 +628,7 @@ Conversational text is `TextV1Payload` (`crates/fluxbee_sdk/src/payload.rs`):
   a change 10 s after it (`fsWatcherDelayS`), so the message comes first. Today ai.generic and
   SY.frontdesk.gov read a `content_ref` at once (`ModelInputOptions::default()`, no
   `resolve_retry`), io.slack and io.wapp wait 5 s (`resolve_text_v1_text_only_for_outbound`), and
-  a WF, io.api, io.web and io.linkedhelper read none: such a text fails at a reader on another hive.
+  a WF, io.api and io.linkedhelper read none: such a text fails at a reader on another hive.
   That holds for an agent's long answer (the Rust SDK, over about 62 KiB) and, since 0.1.141, for a
   WF's text over the frame (the Go SDK), which could not be sent at all before. Getting the blob to
   the reader's hive in time is a topic of its own (FINDINGS A-338).
@@ -648,14 +652,14 @@ DirectPair         v2|kind=direct_pair|channel_type=C|entrypoint_id=E|party_a=LO
 
 Every value is trimmed and `channel_type` lowercased; a missing `entrypoint_id` is `-`; the two
 parties of `DirectPair` are sorted, so their order does not matter; an empty required value is
-`ThreadIdError::MissingField`. The node that knows the medium computes it: io-slack uses
-`NativeThread` inside a Slack thread and `PersistentChannel` outside one, io-wapp
-`PersistentChannel` (`nodes/io/common/src/io_context.rs`). The Go SDK has no equivalent.
+`ThreadIdError::MissingField`. The node that knows the medium computes it: an IO on the skeleton
+uses `NativeThread` inside a native thread, `PersistentChannel` in a channel and `DirectPair` for
+two parties (`Inbound::message`, `nodes/io/skeleton/src/inbound.rs`). The Go SDK has no equivalent.
 
 ### 9.2 ich
 
-`meta.ich` names the channel. IO nodes set `<channel>://<entrypoint id>` from `context.io`
-(`extract_ich_from_context_obj`, `nodes/io/common/src/router_message.rs`); SY.edge stamps the
+`meta.ich` names the channel. IO nodes set `<channel>://<entrypoint id>` (`Inbound::message`,
+`nodes/io/skeleton/src/inbound.rs`); SY.edge stamps the
 ICH of its public URL on every request it forwards (`src/bin/sy_edge.rs`). The identity layer's
 ICH ids are `ich:<uuid v5>` of `(tenant, channel_type, address)` (`stable_ich_id`). The router does
 not read `ich`.

@@ -143,7 +143,7 @@ that had joined before.
 
 | Role | SY nodes, in start order | `wait_for` |
 | --- | --- | --- |
-| motherbee | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.architect, SY.storage, SY.cognition, SY.timer, SY.wf-rules, SY.deploy, SY.frontdesk.gov, SY.vault | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.cognition, SY.timer, SY.vault |
+| motherbee | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.architect, SY.storage, SY.cognition, SY.timer, SY.wf-rules, SY.deploy, SY.frontdesk.gov, SY.cloud, SY.web, SY.blob, SY.vault | SY.config.routes, SY.identity, SY.opa.rules, SY.admin, SY.cognition, SY.timer, SY.vault |
 | worker | SY.config.routes, SY.identity, SY.opa.rules, SY.cognition, SY.timer, SY.wf-rules | SY.config.routes, SY.identity, SY.opa.rules, SY.cognition, SY.timer |
 | egress | SY.config.routes, SY.opa.rules | SY.config.routes |
 | ingress | SY.config.routes, SY.opa.rules, SY.edge | SY.config.routes |
@@ -195,12 +195,8 @@ shows those nodes the same way, with `managed: false`.
    forwarded; the same tenant in both, or one alone, goes on (FINDINGS A-213). So is a `config`
    that is not the node's own keys (`parse_config_patch`: no object, or a `_system` or `config`
    key at its top; FINDINGS A-346, since 0.1.144, below). A node may not run
-   in the root tenant unless it is core: `SY.*`, `RT.*`, or an `IO.*` node on `io.cloud`,
-   `io.blob` or `io.web` (`is_core_node`, `genesis_refusal`:
-   `TENANT_ROOT_NOT_ALLOWED`). The mirror (`core_io_refusal`): a core IO runtime runs only as its
-   own node, `IO.cloud@motherbee`, `IO.blob@motherbee` or `IO.web@motherbee`, and none of those
-   names runs another runtime (`CORE_IO_NAME_MISMATCH`); and only in the root tenant
-   (`TENANT_ROOT_REQUIRED`). A tenant that is not active is refused (`TENANT_NOT_ACTIVE`). Start,
+   in the root tenant unless it is core, `SY.*` or `RT.*` (`is_core_node`, `genesis_refusal`:
+   `TENANT_ROOT_NOT_ALLOWED`). A tenant that is not active is refused (`TENANT_NOT_ACTIVE`). Start,
    restart and the boot relaunch check the same rules (a refused node that still runs is left
    running).
 3. A node for another hive is forwarded to that hive's orchestrator as `SPAWN_NODE`.

@@ -3773,7 +3773,8 @@ const MAX_WEB_ROUTES: usize = 64;
 /// A requested set of web hosts in canonical form (sorted, each host in `canonical_host` form),
 /// or why it is refused: more than `MAX_WEB_ROUTES` hosts, a host that is not a DNS name (a port
 /// other than 443, a wildcard, an IP literal), one named twice, the edge's main name, or a frame
-/// origin `is_frame_origin` refuses. The upstream is io.web, the only one `WebUpstream` admits.
+/// origin `is_frame_origin` refuses. The upstream is `io.web`, SY.web's name in the protocol, the
+/// only one `WebUpstream` admits.
 /// The frame origins stay as given, in their order.
 ///
 /// `certified`: the DNS names of the certificate the door serves (none while it serves none),

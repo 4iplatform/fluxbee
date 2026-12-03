@@ -1,5 +1,8 @@
 # io.web stage 2.1: exposures and access (build design, decided 2026-11-13)
 
+*IO.web and IO.cloud are SY.web and SY.cloud, SY services, since 0.1.182
+([io-to-sy-v1](io-to-sy-v1.md)); this design names them as they were.*
+
 Base: `daily_onworking_coa` at `74ededeb`, 0.1.144 live. This is the build design of
 docs/io-web-v2.md §12.6 step 1. Every claim about existing code carries `file:line`, read on
 2026-11-13. Built: R1 to R4 (§8), live in 0.1.145 and 0.1.146 (2026-11-13), 0.1.147 and 0.1.148 (2026-11-18); §7's gate

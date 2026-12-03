@@ -1,9 +1,10 @@
 //! SY.cloud's configuration contract: one field, `io.edge_node`, the SY.edge it trusts for
 //! Fluxbee Cloud's requests.
 //!
-//! **Who writes it:** normally nobody by hand. SY.admin's `publish_cloud_endpoint` publishes the
-//! door on an edge and, as part of that same order, applies that edge here with a CONFIG_SET. The
-//! operator can read it with CONFIG_GET and change it with CONFIG_SET.
+//! **Who writes it:** normally nobody by hand. SY.admin's `publish_cloud_endpoint` records the
+//! edge here before it opens the door on that edge: a CONFIG_GET, then a CONFIG_SET of the config
+//! in use with `io.edge_node` set, which is also the apply (SY.cloud keeps it and trusts that edge
+//! at once). The operator can read it with CONFIG_GET and change it with CONFIG_SET.
 //!
 //! **There is no secret field, on purpose.** The door's token is minted by SY.admin into the
 //! vault; neither the operator nor this node chooses it or sees it.
@@ -72,8 +73,8 @@ impl ConfigContract for CloudConfig {
     }
 
     /// No edge to trust: SY.cloud drops every Cloud request. The reason says how the edge gets
-    /// there: `publish_cloud_endpoint` applies the edge it publishes on at once (FINDINGS A-255),
-    /// and so does a CONFIG_SET of `io.edge_node`.
+    /// there: `publish_cloud_endpoint` records the edge it publishes on before the door, and the
+    /// record is the apply (FINDINGS A-255, A-317); so does a CONFIG_SET of `io.edge_node`.
     fn missing(&self, effective: &Value) -> Option<ControlPlaneErrorInfo> {
         trusted_edge_node(Some(effective))
             .is_none()

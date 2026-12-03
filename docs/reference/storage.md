@@ -117,8 +117,8 @@ directory is not usable, the router carries on and the stream keeps records in m
 1. **Turn copy** (`turn_copy`, `src/router/mod.rs`): the router where a message comes in copies it
    as `storage.turns`, with the real name of the sender in `routing.src_l2_name`. It does not copy
    the `system`, `admin` or `query_response` types (`should_publish_turn`), nor Fluxbee Cloud's
-   channel: no message IO.cloud sends and none addressed to it by name, so neither Cloud's
-   requests (`put_token`'s credential values) nor IO.cloud's answers reach `turns` (FINDINGS
+   channel: no message SY.cloud sends and none addressed to it by name, so neither Cloud's
+   requests (`put_token`'s credential values) nor SY.cloud's answers reach `turns` (FINDINGS
    A-349, `on_cloud_channel`; what was stored before stays). Each message is copied only once, on
    the router of its sender.
 2. **Copy for cognition** (`cognition_copy`): the router where an agent (`AI.*`) is connected
@@ -446,7 +446,7 @@ The `llm_usage` records (`answer_usage_query`, `plan_usage_query`, `usage_query_
   translates the `error_code` of SY.storage: `INVALID_REQUEST` is 400, the rest 503.
 - Over the mesh, the `get_llm_usage` action: all tenants at once only for Archi
   (`authorize_llm_usage_scope`); any other sender names a tenant.
-- Cloud: the `get_usage` op of IO.cloud, always with the tenant it claims, never all of them and
+- Cloud: the `get_usage` op of SY.cloud, always with the tenant it claims, never all of them and
   never the root (`enforce_cloud_relay_content`). Contract: `docs/io-cloud-api.md`.
 
 ---

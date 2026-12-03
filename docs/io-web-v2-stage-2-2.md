@@ -1,5 +1,8 @@
 # io.web stage 2.2: the transparent proxy, straight to Cloud's iframe (build design, 2026-11-19)
 
+*IO.web and IO.cloud are SY.web and SY.cloud, SY services, since 0.1.182
+([io-to-sy-v1](io-to-sy-v1.md)); this design names them as they were.*
+
 Base: `daily_onworking_coa` at `31126b57`, 0.1.149 live. This is the build design of
 [io-web-v2.md](io-web-v2.md) §13, the operator's decisions of 2026-11-19. Every claim about existing
 code carries `file:line`, read on 2026-11-19.
