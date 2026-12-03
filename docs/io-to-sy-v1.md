@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; points 1 to 5 decided. Nothing is built before the
+**Status:** the operator's talk, opened 2026-12-02; points 1 to 6 decided. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -102,12 +102,21 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      SY.cloud's system ILK, the narrow rule: SY.cloud adds and enables its own door channel, on
      its own ILK, and nothing else (FINDINGS A-387 recorded that changing a system ILK is
      unguarded).
+6. **The edge** (the operator, 2026-12-02: *"sí, me cierra"*):
+   - **SY.cloud, Cloud's door:** two rules admit `IO.*` alone today: the edge's row owner
+     (`src/bin/sy_edge.rs`, `owner_l2_name must be a fully-qualified IO.* node`) and the router's
+     edge data path (EDGE-05, `edge_data_path_allowed`, `src/router/mod.rs`: data only, never a
+     SYSTEM frame). Both admit, besides `IO.*`, exactly `SY.cloud@motherbee`; EDGE-05's guard
+     stays. The door stays an externalized channel: the same `/e/<ich>`, the same token in the
+     vault; Cloud changes nothing. Not redesigned as a fixed route of the edge.
+   - **SY.web, the exposures:** the edge reaches it over TLS straight to the motherbee's host on its
+     own port (9200), not by the router's messages; the node's name plays no part. The constants
+     may be renamed (`IO_WEB_PORT` to `SY_WEB_PORT`), the port stays.
+   - **SY.blob, the public blobs:** not on the edge's path: the edge serves `/public/<sha256>` from
+     the files Syncthing copies to the ingress. Nothing changes.
 
 ## 3. To talk, one at a time (outside in)
 
-6. **The edge:** Cloud's door, the exposures and the public blobs reaching SY nodes; the edge's
-   externalize rule, and its data path, which runs only to and from `IO.*` today
-   (`edge_data_path_allowed`).
 7. **The move:** one release on an installation that runs the old nodes (8.x, Cloud's development
    on it): the old managed nodes retired, the door's URL and token, the exposures and the public
    blobs kept working.
