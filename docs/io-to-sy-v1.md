@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; points 1 to 7 decided. Nothing is built before the
+**Status:** the operator's talk, 2026-12-02: all eight points decided; consolidated with the build (§3) and the release (§4). Development started on `coa/io-to-sy`. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -130,8 +130,69 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      once it runs) and SY.blob's files (the same paths). Anything that does not, Cloud redoes.
    - **A new installation** has nothing to move: SY.cloud stays DEGRADED with `missing_edge_node`
      until the operator publishes the door, as today.
+8. **Cloud and Archi** (the operator, 2026-12-02: *"sí, me cierran los tres"*):
+   - **The texts:** everything that names IO.cloud, IO.web or IO.blob moves with them: Cloud's
+     contract, Archi's handbook (its instruction to start IO.web by hand goes), the nodes' docs,
+     `list_cloud_actions`' summaries, Cloud's page.
+   - **The door's URL changes too, not only its token:** the old door channel stays reserved by
+     IO.cloud's identity, which is marked and never purged (a marked ILK keeps its keys,
+     `check_channel_free`, `src/bin/sy_identity.rs`), so SY.cloud registers its own under another
+     address. Cloud takes the new URL and the new token together.
+   - **FINDINGS A-399, fixed by deletion:** `get_ilk` by email without a tenant scanned the `cloud`
+     channels of every scope and grouped them by the charged tenant, which the SHM's index does
+     not key by. The scan, and the tenant scope's fallback (`account_by_email`), served only the
+     leftovers of 0.1.65's scope migration; on 8.x all twelve Cloud logins are installation-wide.
+     `get_ilk` by email answers the ED, else the installation-wide account, else nothing: one
+     identity at most, and `matches` goes.
+   - **FINDINGS A-398, closed as documented behavior:** the identity SHM holds active identities
+     alone, by design (every node reads it), so a removed ED's email answers `exists: false` to
+     `get_ilk` while `register_human` answers `ILK_DELETED` until the operator purges it; the
+     contract says so, and `register_human`'s answer is the one that counts. Changing what the
+     SHM holds would be a talk of its own.
 
-## 3. To talk, one at a time (outside in)
+---
 
-8. **Cloud and Archi:** the contract's and the handbook's texts; FINDINGS A-398 and A-399 (IO.cloud's
-   `get_ilk`) fixed inside the move.
+## 3. The build, by parts
+
+One branch, `coa/io-to-sy`, a commit per part, CI green on each (`lab/logbook/METHOD.md`
+§9); one release at the end. Each part leaves the tree building and its tests
+passing; the system works whole only at the release.
+
+1. **The move:** `nodes/io/{io-cloud,io-web,io-blob,common}` go to `nodes/sy/{cloud,web,blob,common}`
+   as crates `sy-cloud`, `sy-web`, `sy-blob` and `sy-common`, members of the root workspace;
+   `nodes/io` keeps the IO skeleton alone. The build, the CI and `base-nodes.json` follow the new
+   paths. No behavior changes.
+2. **The SY body,** each of the three: its name `SY.<x>@<hive>` from the hive file, as SY.architect;
+   the motherbee alone; its config as decision 4 (a small store in `sy-common`: `CONFIG_GET` and
+   `CONFIG_SET` from SY.admin, `/var/lib/fluxbee/nodes/SY/<node>/config.json`, defaults); the IO
+   control plane's managed pieces gone; its health as decision 2. SY.cloud's door channel on its
+   system ILK under its new address; A-399's deletion.
+3. **The install:** `packaging/build-deb.sh` builds and stages `sy-cloud`, `sy-web` and `sy-blob`,
+   each with its unit gated to the motherbee; `src/release_settings.rs` lists them on the
+   motherbee; `base-nodes.json` drops `io.cloud`, `io.blob` and `io.web` (the seed retires them,
+   A-413); the orchestrator's core-IO rule (`CORE_IO_RUNTIMES`, `core_io_refusal`) goes, and so do
+   `fluxbee-firstboot`'s boot instances of them.
+4. **Least authority, by exact name** (decisions 5 and 6): SY.admin (Cloud's relay and door,
+   the exposures' and the blobs' commands, the web status), SY.identity (`ILK_PROVISION`, and
+   SY.cloud's own channel on its own ILK alone), the router (Cloud's channel rule, EDGE-05's data
+   path), SY.edge (the row owner), the system Rego where it names them, the web port's constant;
+   none of the three matches an `IO.*` rule any more.
+5. **The texts** (decision 8): Cloud's contract, Archi's handbook and catalog texts, the nodes'
+   docs (`docs/io/io-web.md` and `docs/io/io-common.md` among them), `list_cloud_actions`'
+   summaries, the skeleton's guard without its exception.
+
+## 4. The release on 8.x
+
+1. Build, publish, `ops deploy` with its snapshot.
+2. After the deploy, the old nodes go: `IO.cloud@motherbee`, `IO.web@motherbee` and
+   `IO.blob@motherbee` stopped and removed (units, records, node directories), their ILKs marked.
+3. SY.web takes its port; SY.cloud waits DEGRADED (`missing_edge_node`); SY.blob serves.
+4. The door published again on SY.cloud: the new token into a 0600 file, its path to the
+   operator; the new URL with it.
+5. The gate: the smoke; Cloud's door through the edge with the new token (`list_cloud_actions`,
+   `get_ilk` by email in its new shape, a `cd_*` read, `register_human`'s refusal of an ED's
+   email); the exposures (`web_status`, an enabled exposure answering through the edge); a
+   public blob published and fetched from the edge; each node's health; times.
+6. Cloud's page: the new URL and token (the token by the operator's private channel), the
+   renames, `matches` gone.
+
