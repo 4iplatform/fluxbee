@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; points 1 to 4 decided. Nothing is built before the
+**Status:** the operator's talk, opened 2026-12-02; points 1 to 5 decided. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -79,14 +79,32 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      IO control plane carried over whole;
    - the health of decision 2 stays: SY.cloud DEGRADED with `missing_edge_node` until the door is
      published. IO.cloud's `edge_node` on an installation is the move's (point 7).
+5. **Identity and authority** (the operator, 2026-12-02: *"sí, me cierra"*). Read in the code: being
+   SY grants nothing by itself; the system Rego (`policy/system.rego`), SY.identity (a list of
+   callers per message) and SY.admin (`mesh_access`: Cloud's door is `IO.cloud@motherbee`'s relay
+   alone) name their callers exactly. What the three get today only for being `IO.`:
+   `ILK_PROVISION`, `ILK_ADD_CHANNEL`, `ICH_SET_ENABLED`, publishing artifacts, externalizing
+   their own channels, sending across hives.
+   - **Identities:** each gets the system ILK SY.identity seeds from its name for every SY node of
+     its role's list, in the root tenant (`ensure_system_ilks_from_hive`, `src/bin/sy_identity.rs`):
+     nothing to build. The old IO nodes' ILKs are retired by the move (point 7), never deleted.
+   - **Least authority, by exact name:** they leave every `IO.*` rule, and each gets back by its
+     exact name only what it uses today:
+     - SY.cloud: SY.admin's Cloud relay, its bounded set as today; in SY.identity,
+       `ILK_PROVISION` (for `register_human`) and its own door channel; the router's rule that
+       copies nothing of Cloud's channel to cognition (FINDINGS A-349);
+     - SY.web: SY.admin's exposure commands alone (already `SY.admin@motherbee` only); its data
+       over the edge's TLS port (point 6);
+     - SY.blob: SY.admin's commands alone.
+     None ends with more than today: fewer (IO.cloud, as an `IO.*`, could provision a temporary
+     person in any tenant, or add a channel to anyone).
+   - **The door's channel:** IO.cloud registers it on its own ILK, and the edge externalizes it. On
+     SY.cloud's system ILK, the narrow rule: SY.cloud adds and enables its own door channel, on
+     its own ILK, and nothing else (FINDINGS A-387 recorded that changing a system ILK is
+     unguarded).
 
 ## 3. To talk, one at a time (outside in)
 
-5. **Identity and authority:** their identities (an SY node computes its ILK from its name,
-   `deterministic_system_ilk_id`; IO.cloud's sits in the root tenant today); what each may do, so
-   that being SY gives none of them more than it does today (SY.cloud's bounded relay above all);
-   the rules that name `IO.`: the router's, SY.admin's, and SY.identity's (only `IO.*` may
-   `ILK_PROVISION`, which IO.cloud does for `register_human`).
 6. **The edge:** Cloud's door, the exposures and the public blobs reaching SY nodes; the edge's
    externalize rule, and its data path, which runs only to and from `IO.*` today
    (`edge_data_path_allowed`).
