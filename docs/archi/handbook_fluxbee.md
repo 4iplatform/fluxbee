@@ -434,8 +434,8 @@ Common guards:
     - On another hive the blob comes through Syncthing, about 10 s or more after the message. Today
       the readers do not wait that long: ai.generic reads it at once, and io.slack and io.wapp wait
       5 s. Such a text then fails at the reader, and io.slack does not post it.
-    - A WF that receives it sees only the `content_ref`, as with an agent's long answer. io.api,
-      io.web and io.linkedhelper do not read a `content_ref`.
+    - A WF that receives it sees only the `content_ref`, as with an agent's long answer. io.api
+      and io.linkedhelper do not read a `content_ref`.
     - A text of about 95 to 128 KiB reaches its reader, but not the conversation's turns or
       cognition (FINDINGS A-253).
   - A message the WF writes to an agent or a WF carries the instance's person: the `src_ilk` and
@@ -1257,7 +1257,7 @@ The ownership and call path are fixed:
 2. The same producer calls `SY.admin@<hive>` with
    `RouterDispatcher::send_admin_rpc(AdminCommandRequest { action: "publish_artifact", target: None, ... })`.
 3. The router-stamped producer identity is authoritative. Admin resolves its tenant, authorizes and
-   records the publication, `IO.blob` curates the bytes, and `SY.edge` serves `/public/<key>`.
+   records the publication, `SY.blob` curates the bytes, and `SY.edge` serves `/public/<key>`.
 4. To revoke the link before it expires, the same producer calls `unpublish_artifact` on its own
    publication, with the returned `publication_id` or the key of the link (`/public/<key>`). Each
    publisher takes its own pages down, an `AI.*`, `IO.*` or `WF.*` node alike, and only its own
@@ -1333,12 +1333,12 @@ Rules for Archi:
 - If expiration is not specified, Admin defaults to 24 hours and clamps requested lifetimes to the
   supported range. Do not build independent expiry policy into the producer.
 
-### 4.3.2 Web exposures (io.web)
+### 4.3.2 Web exposures (SY.web)
 
 An exposure is one host on the public edge, `<label>.<main name>`, leading to one fixed upstream
-(Archi, a worker and a port, or a private address and a port) through `IO.web@motherbee`, and
-opened for a window by an enablement. A person enters with a one-time link, then a session
-cookie. Design: [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md).
+(Archi, a worker and a port, or a private address and a port) through `SY.web@motherbee`, the
+hive's web node, and opened for a window by an enablement. A person enters with a one-time link,
+then a session cookie. Design: [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md).
 
 The label is one DNS label: 1 to 63 lowercase letters, digits and hyphens, a letter or a digit at
 each end, never hyphens as its 3rd and 4th characters (a reserved `??--` label, as `xn--` is,
@@ -1346,9 +1346,10 @@ which the CA refuses). Anything else is refused at publish, `400 INVALID_REQUEST
 folded to lowercase.
 
 **Fluxbee Cloud alone changes them.** `publish_exposure`, `enable_exposure`, `disable_exposure`,
-`unpublish_exposure` and `issue_exposure_link` reach SY.admin only through IO.cloud's relay. For
-you, the operator and the executor each answers `403 UNAUTHORIZED`: never stage one in a plan,
-and if one comes back `UNAUTHORIZED`, say that the change is Fluxbee Cloud's and never retry it.
+`unpublish_exposure` and `issue_exposure_link` reach SY.admin only through SY.cloud, Fluxbee
+Cloud's door. For you, the operator and the executor each answers `403 UNAUTHORIZED`: never stage
+one in a plan, and if one comes back `UNAUTHORIZED`, say that the change is Fluxbee Cloud's and
+never retry it.
 When the operator wants an exposure published, opened, closed, removed or a link, it is done in
 Fluxbee Cloud. You never see a link, and never ask for one.
 
@@ -1373,32 +1374,25 @@ answers 200). Its `exposures` part holds each exposure's view:
   - `off`: no ACME client, or it is off (`/acme/status` says why): the operator certifies by hand.
 - `route.state`: `acknowledged` (the edge serves the host), `pending` (pushed again every minute),
   or `no_edge` (no public edge resolves);
-- `io_web.state`: `acknowledged` (io.web holds the current set), `pending` (io.web has not taken
-  it: stopped, restarting or slow; it gets it within a minute of its return), or `absent`
-  (`IO.web@motherbee` was never launched).
+- `io_web.state`, SY.web's: `acknowledged` (SY.web holds the current set), or `pending` (SY.web
+  has not taken it: stopped, restarting or slow; it gets it within a minute of its return).
 
 `web` lists the published hosts (`state` `published`, `none`, or `unreadable`: the registry file
 could not be read at SY.admin's start, `reason` says why, and every change is refused until the
 operator removes the file and restarts SY.admin; Fluxbee Cloud then publishes again). The file is
-removed, never repaired: a repaired one keeps its older generation, and io.web refuses every set
+removed, never repaired: a repaired one keeps its older generation, and SY.web refuses every set
 SY.admin pushes (`io_web.exposures.last_answer`: `refused`, `STALE_GENERATION`) until Fluxbee
-Cloud's next change. `io_web.exposures` says what io.web last answered and whether it holds each
+Cloud's next change. `io_web.exposures` says what SY.web last answered and whether it holds each
 open exposure's key. `/acme/status` shows the certificate's names and DNS resolutions.
 
 **What the operator does:**
 
-- An exposure Cloud cannot enable because io.web is absent (`IO_WEB_ABSENT`): stage
-  `run_node IO.web@motherbee` in the root tenant, in a plan the operator confirms.
 - An exposure Cloud cannot publish to a worker (`409 HIVE_ADDRESS_REFUSED`, since 0.1.152): the
-  hive registry records that worker at an address io.web never dials, one outside 10/8,
+  hive registry records that worker at an address SY.web never dials, one outside 10/8,
   172.16/12, 192.168/16 and fc00::/7, loopback, link-local, one of the motherbee's own, none, or a
   name that does not resolve; the detail names the worker, the address and the rule, and
   `get_hive` shows the address recorded. An upstream is reached at a private address only: tell
   the operator.
-- **The brake** is `kill_node IO.web@motherbee`, in a plan the operator confirms: every exposure's
-  host then answers the edge's 502, and the exposures stay published. `start_node IO.web@motherbee`
-  brings io.web back (its instance stays, so `run_node` would answer `NODE_ALREADY_EXISTS`), and
-  it gets the set within a minute.
 - hive.yaml's `web:` section is retired: Archi's own host is the exposure Cloud publishes with the
   upstream `archi`. A `web:` left in hive.yaml is ignored.
 
@@ -2523,7 +2517,7 @@ Notes:
 - `node_name` uses type prefix + `@hive`
 - `runtime` is lowercase and has no `@hive`
 - `tenant_id` is a top-level arg, required for `AI.*` / `IO.*` first spawn; do not bury it inside `config`
-- only the core runs in the hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: the `SY.*` and `RT.*` nodes and the core IO nodes `IO.cloud`, `IO.blob` and `IO.web`. `run_node` of an `AI.*`, a `WF.*` or any other `IO.*` node with that tenant fails with `TENANT_ROOT_NOT_ALLOWED` (§8.2)
+- only the core runs in the hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: the `SY.*` and `RT.*` nodes. `run_node` of an `AI.*`, a `WF.*` or an `IO.*` node with that tenant fails with `TENANT_ROOT_NOT_ALLOWED` (§8.2)
 - For `WF.*`, do not use `runtime: "wf.engine"` in `run_node`; first publish/apply the workflow through `wf_rules_compile_apply` and spawn the resulting concrete runtime (`wf.<workflow_name>`).
 
 ### 8.1.1 Tenant discovery before first spawn
@@ -2592,11 +2586,12 @@ Rules:
 
 An IO channel node (`io.api`, `io.slack`, `io.wapp`, `io.linkedhelper`, ...) is launched by the
 tenant that needs it, or by an operator for that tenant, and runs with that tenant. None runs in the
-hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: only the core IO nodes run there,
-`IO.cloud`, `IO.blob` and `IO.web`. The base install starts `IO.cloud` and `IO.blob` (operator
-decision 2026-10-02); `IO.web@motherbee` starts only when the operator launches it. The
-orchestrator refuses any other IO node in the root tenant with `TENANT_ROOT_NOT_ALLOWED`. Every
-binding is its own instance of its runtime:
+hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: only the core is born there, the
+`SY.*` and `RT.*` nodes. Fluxbee Cloud's door, the web node behind the exposures and the public
+blobs' curator are SY services, `SY.cloud`, `SY.web` and `SY.blob`: the package installs them and
+they always run on the motherbee, so you never launch them. The orchestrator refuses any IO node
+in the root tenant with `TENANT_ROOT_NOT_ALLOWED`. Every binding is its own instance of its
+runtime:
 
 - `IO.slack.T126@motherbee` — one Slack binding, named after its tenant or workspace token
 - `IO.wapp.acme@motherbee` — one WhatsApp number of the tenant `acme`

@@ -4,7 +4,7 @@ SY.admin is the control-plane gateway of a Fluxbee mesh. The operator's actions,
 actions that nodes ask for, reach it two ways: an HTTP API on the motherbee's loopback, and the
 `ADMIN_COMMAND` message over the mesh. SY.admin does little work itself. For each action it finds
 the node that owns it (SY.orchestrator, SY.config.routes, SY.identity, SY.vault, SY.opa.rules,
-SY.wf-rules, SY.timer, SY.storage, SY.cognition, SY.edge, IO.blob), forwards the request, and
+SY.wf-rules, SY.timer, SY.storage, SY.cognition, SY.edge, SY.blob), forwards the request, and
 returns one envelope. It also runs the executor, which carries out executor plans one step at a
 time with an LLM.
 
@@ -81,8 +81,8 @@ fails with `missing_ai_api_key`.
    600 s, `run_publication_expiry_sweep`), the ACME check (2 min after the start, then about
    every 6 h, `AcmeService::run`, woken when the published hosts change; see
    [The ACME client](#the-acme-client)), the web routes push (at once, then every 60 s,
-   `WebRoutes::run`; see [The web routes](#the-web-routes)), io.web's set (at once, then every
-   60 s, `Exposures::run_io_web`; see [The exposures](#the-exposures)) and the installation
+   `WebRoutes::run`; see [The web routes](#the-web-routes)), SY.web's set (at once, then every
+   60 s, `Exposures::run_sy_web`; see [The exposures](#the-exposures)) and the installation
    update's background task, which picks an open update up from disk
    (`installation_update::run_background`; see
    [The installation's update](#the-installations-update)).
@@ -185,8 +185,8 @@ Before 0.1.123 the caller then waited to its own timeout, with no reason (FINDIN
     the next page (`next`) and the field of its rows (`rows`), with `suggested_limit`, about how
     many rows fit half a frame at the size the reply's rows had;
   - `http`, for a read that does not page: its route, since HTTP on the motherbee has no frame.
-    Never to Fluxbee Cloud's relay (`IO.cloud@motherbee`), which reaches SY.admin only through
-    IO.cloud: it is told the pages, or that the answer has no smaller form over the mesh
+    Never to Fluxbee Cloud's door (`SY.cloud@motherbee`), Cloud's only way to SY.admin: it is
+    told the pages, or that the answer has no smaller form over the mesh
     (`admin_reply_hint_reach`);
   - `outcome`: the action's own `status` and `error_code`, and the ids its payload named
     (`request_id`, `execution_id`, `ilk_id`, `tenant_id`, `node_name`, `hive_id`, `key`,
@@ -293,12 +293,12 @@ caller and the action; a command with no stamped caller is refused too.
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
 | `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
-| `IO.cloud@motherbee` | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), io.web's exposure actions among them once the SDK's catalog lists them, and SY.deploy's six orders; payload rules apply (next section) | `enforce_cloud_relay_content`, `stamp_relay_facts` |
+| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions and SY.deploy's six orders among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `stamp_relay_facts` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
-| `IO.*@H` (IO.cloud included) | `externalize` and `unexternalize` of a channel it owns; `list_externalized` shows only its rows | `authorize_channel_command`, `filter_externalized_channels_for_caller` |
-| `AI.*@H`, `IO.*@H` (IO.cloud included), `WF.*@H` | `publish_artifact` (the caller needs a complete identity registration; its tenant owns the publication), and `unpublish_artifact` of its own publications only (FINDINGS A-243, since 0.1.137, where only `AI.*@H` might) | `authorize_artifact_publisher`, `resolve_artifact_publisher`, `handle_unpublish_artifact` |
+| `IO.*@H` | `externalize` and `unexternalize` of a channel it owns; `list_externalized` shows only its rows | `authorize_channel_command`, `filter_externalized_channels_for_caller` |
+| `AI.*@H`, `IO.*@H`, `WF.*@H` | `publish_artifact` (the caller needs a complete identity registration; its tenant owns the publication), and `unpublish_artifact` of its own publications only (FINDINGS A-243, since 0.1.137, where only `AI.*@H` might) | `authorize_artifact_publisher`, `resolve_artifact_publisher`, `handle_unpublish_artifact` |
 
 - **The table lives next to the catalog.** `mesh_access`, right after `INTERNAL_ACTION_REGISTRY`,
   gives every action of the catalog and every mesh command off it its row. An action it does not
@@ -315,13 +315,12 @@ caller and the action; a command with no stamped caller is refused too.
   `publish_cloud_endpoint`. The executor then runs every step of the plan as the operator.
 - **Fluxbee Cloud's alone** ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.1): the five
   exposure actions pass three checks. The A-62 table gives them `MeshAccess::Cloud`, which admits
-  `IO.cloud@motherbee` alone, for the actions `CLOUD_EXPOSED_ACTIONS` lists, and never Archi;
-  IO.cloud's relay carries each one's own fields and no `tenant_id`
-  (`enforce_cloud_relay_content`); and the handler refuses every origin but IO.cloud@motherbee's,
-  the HTTP API and the executor included, `403 UNAUTHORIZED` (`cloud_alone`). A plan step that
-  names one reaches the handler and gets that refusal. They have no HTTP route; their read,
-  `list_exposures`, is Archi's and the operator's (`GET /web/exposures`), and IO.cloud's once the
-  catalog lists it ([The exposures](#the-exposures)).
+  `SY.cloud@motherbee` alone, for the actions `CLOUD_EXPOSED_ACTIONS` lists, and never Archi;
+  SY.cloud carries each one's own fields and no `tenant_id` (`enforce_cloud_relay_content`); and
+  the handler refuses every origin but SY.cloud@motherbee's, the HTTP API and the executor
+  included, `403 UNAUTHORIZED` (`cloud_alone`). A plan step that names one reaches the handler and
+  gets that refusal. They have no HTTP route; their read, `list_exposures`, is Archi's, the
+  operator's (`GET /web/exposures`) and SY.cloud's ([The exposures](#the-exposures)).
 - **Closed to the whole mesh,** Archi included: `cognition_clear`, `reset_base_runtime`,
   `set_installation_ai`, `update_installation`, `set_hive_egress` and `clear_hive_egress`
   (`MeshAccess::Nobody`). The operator asks for them on loopback, or Archi stages them in a plan
@@ -384,9 +383,9 @@ Other checks:
 - **The secrets only their node reads are never read back** (FINDINGS A-316, since 0.1.139): an
   externalized endpoint's bearer (`edge_channel_secret:<ich>`, the Cloud's door among them), the
   edge's TLS key (`edge_tls*`) and a fanout's verify token (`edge_fanout_verify:<ich>`), each owned
-  by its edge, and io.web's key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
-  owned by io.web; [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.6), which signs its links
-  and sessions. `vault_get` and `vault_assign` of one answer `403 RESERVED_KEY` before anything
+  by its edge, and SY.web's key of an exposure's enablement (`web_exposure_key:<uuid>:<slot>`,
+  owned by SY.web's system ILK; [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.6), which
+  signs its links and sessions. `vault_get` and `vault_assign` of one answer `403 RESERVED_KEY` before anything
   reaches SY.vault (`refuse_node_secret_read_back`, `NODE_ONLY_VAULT_KEY_PREFIXES`), whoever asks:
   the operator, the executor, Archi, Cloud. A `vault_assign` naming SY.admin's own ILK, then a `vault_get` through SY.admin, read
   the Cloud's bearer back, and through Archi it reached the AI provider (A-124). Their metadata
@@ -405,16 +404,17 @@ Other checks:
 
 ### Cloud relay rules
 
-Fluxbee Cloud reaches SY.admin through `IO.cloud@motherbee` (Cloud → SY.edge → IO.cloud →
-SY.admin). `CLOUD_EXPOSED_ACTIONS` is the one list that both `list_cloud_actions` advertises and
-the A-62 table admits from IO.cloud (`authorize_mesh_caller`): `create_tenant`, `vault_put`,
+Fluxbee Cloud reaches SY.admin through its door, `SY.cloud@motherbee` (Cloud → SY.edge →
+SY.cloud → SY.admin), named once in the SDK as `CLOUD_DOOR_NODE`. `CLOUD_EXPOSED_ACTIONS` is the
+one list that both `list_cloud_actions` advertises and the A-62 table admits from SY.cloud
+(`authorize_mesh_caller`): `create_tenant`, `vault_put`,
 `run_node`, `get_ilk`, `delete_ilk`, `restore_ilk`, `delete_tenant`, `restore_tenant`,
 `vault_list`, `vault_delete`, `update_tenant`, `set_ilk_tenant`, `vault_assign`, `get_tenant`,
 `list_tenants`, `list_tenant_nodes`, `get_node_status`, `start_node`, `kill_node`,
-`get_llm_usage`, io.web's exposure actions, and SY.deploy's orders `cd_deploy`, `cd_get`,
-`cd_list`, `cd_remove`, `cd_catalog` and `cd_tree`.
+`get_llm_usage`, the exposure actions (`list_exposures` among them), and SY.deploy's orders
+`cd_deploy`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and `cd_tree`.
 
-`enforce_cloud_relay_content` re-checks what IO.cloud sends, so a compromised relay cannot widen
+`enforce_cloud_relay_content` re-checks what SY.cloud sends, so a compromised door cannot widen
 it:
 
 - The tenant actions, `set_ilk_tenant`, `get_llm_usage`, the node actions and the vault actions
@@ -433,7 +433,7 @@ it:
 - `update_tenant` sets `status` only to `active` or `suspended`; `get_llm_usage` never reads all
   tenants.
 - SY.deploy's orders name the tenant Cloud claims and carry only the params the SDK lists for each
-  (`CLOUD_DEPLOY_OP_PARAMS`, the list IO.cloud's translation reads), besides `tenant_id`.
+  (`CLOUD_DEPLOY_OP_PARAMS`, the list SY.cloud's translation reads), besides `tenant_id`.
 - Most actions accept only a fixed set of fields (`only_fields`). The exposure actions carry
   their own and never a `tenant_id`: `publish_exposure` `label` and `upstream`;
   `enable_exposure` `exposure_id` and `duration_s`; `disable_exposure`, `unpublish_exposure` and
@@ -476,13 +476,13 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `cognition_clear` | `SY.cognition@<hive>` | `COGNITION_CLEAR` → `COGNITION_CLEAR_RESPONSE` (`handle_cognition_clear`) |
 | `node_control_config_get/set`, `send_node_message` | the node; a bare name is a node of the path's hive, and a name of another hive is refused (`node_name_on_hive`, FINDINGS A-127) | `CONFIG_GET`, `CONFIG_SET`; the message as given, with no answer awaited |
 | `externalize`, `unexternalize`, `list_externalized` | `SY.edge@<hive>` | `EDGE_OPEN_URL`, `EDGE_CLOSE_URL`, `EDGE_LIST_URLS` |
-| `publish_cloud_endpoint` | `SY.orchestrator@motherbee` (the record), then `SY.vault@motherbee` and the edge (its externalize, the token's mint), then `IO.cloud@motherbee` and, when the run names `cloud_origins`, the public edge and `IO.web@motherbee`, then, when the door moved, the edge it moved from | the record first (FINDINGS A-317, since 0.1.139): `get_node_config` of IO.cloud, then `set_node_config` of its `io` with `io.edge_node`, the rest of it as read (`msg_type: admin`; each tried once more at once, `record_cloud_edge`); then `VAULT_*`, `EDGE_OPEN_URL`; then `CONFIG_GET` and, unless IO.cloud trusts that edge already, a `CONFIG_SET` of its live config with the edge at its `config_version` + 1; a `CONFIG_SET` refused as stale or not answered is tried once more on the config read again; 30 s in all (`apply_cloud_edge`, FINDINGS A-255); last, when the config named another edge before and the running IO.cloud trusts the new one, `EDGE_CLOSE_URL` of IO.cloud's channel to that edge, tried once more at once (`settle_moved_cloud_door`, `close_moved_cloud_door`). One run at a time (`cloud_door_lock`, in SY.admin's context): one asked while another runs is refused at once, `409 BUSY` with `payload.retryable: true`, nothing read, recorded or minted (`cloud_door_busy`, since 0.1.139's integration review; it waited for the lock with no bound, past what a plan's run waits, and then answered a token no one read). `edge_node` must be `SY.edge@<hive>`, and a `cloud_node` that is not IO.cloud is refused, before anything is read or recorded. The answer says `edge_applied`; `false` comes with a `warning` that says why: the edge recorded but not applied yet, SY.admin unable to check what IO.cloud trusts, or another config that reached IO.cloud meanwhile and may have replaced the record. A door moved to another edge: `previous_edge_node` names the edge it moved from and `previous_edge_closed` says whether its door closed; one that did not close is in the `warning` too, with the `unexternalize` that closes it once that edge answers. When IO.cloud did not take the new edge, or SY.admin could not tell (`edge_applied: false`), the old door is left open, not asked to close (A-317's review): IO.cloud may still trust the old edge, whose door is then the Cloud's only way in; the `warning` says to close it once IO.cloud trusts the new edge and the Cloud has the new URL and token. The previous token stops at once on a move; on a rotation on the same edge it works for up to 10 minutes (SY.edge's grace, in its memory: the edge keeps one previous token, and a restart or another run ends it sooner). Nothing extends it. A record whose read or write fails twice answers `502 CONFIG_RECORD_FAILED` before anything is minted (FINDINGS A-273, A-317): no token, no door opened or closed, IO.cloud not asked, so a token the Cloud holds works as before. Only when a try of the write got no answer (HTTP 504, or none at all) does the detail say it may have been written all the same, and on a move to put `io.edge_node` back to the old edge first (`cloud_edge_maybe_written`): IO.cloud would otherwise trust, from its next start, an edge with no door. The cause is fixed first, then `publish_cloud_endpoint` runs again, on the motherbee's HTTP API (`POST /hives/motherbee/cloud/endpoint`) or through Archi, which since 0.1.139 shows the token once and keeps it masked (FINDINGS A-124; before, never through Archi). Up to 0.1.138 the record came after the token, and that answer left the door open with a token no one received. A door that does not open (the externalize's error) puts the record back as it was, tried once more at once (`put_back_cloud_edge_record`), and the error's detail says so, or that IO.cloud's config still names the edge. When the edge refused the open or did not answer it, the vault had already taken the token this run minted, which no one received: SY.admin first rolls `edge_channel_secret:<ich>` back to the token before it (`VAULT_ROLLBACK` to SY.vault, 5 s, `roll_back_cloud_token`; the operator's call of 2026-11-12 on FINDINGS A-317), so the vault holds the token the door served before the run, and the detail says it rolled back (`cloud_token_said`): on a rotation on the same edge, when the edge refused the open or the router did not reach it, the token that edge serves and reads again when it restarts; on a move, the old edge's, though the key stays the new edge's (this run's put made it the owner, and a rollback does not change it), so the old edge reads none once it restarts and the run goes again on an edge that answers. An edge that did not answer the open (`StoredChannelToken`'s `open_unanswered`: any error of `EDGE_OPEN_URL` but the router's `UNREACHABLE` or `TTL_EXCEEDED`, `never_reached`; a 15 s timeout above all) may have taken it all the same: SY.edge answers an open, then reads its token from the vault, and the rollback reaches the vault, not the edge's memory (a `VAULT_SECRET_CHANGED` re-reads only an entry with no token). It then serves this run's token until it restarts, and on a rotation the Cloud's beside it only for up to 10 minutes after the open (its grace); the detail says so, and that the run goes again on an edge that answers (0.1.139's integration review). A rollback SY.vault refused, or that did not reach it, changed nothing and is asked once more at once; one SY.vault did not answer in time is not asked again, since a rollback swaps the token and the one before it; `NO_PREVIOUS_VERSION` means no token before this run. Each of these is logged, nothing asks again later, and the detail says the vault then holds (or, unanswered, may hold) the token no one received, which the edge the door was on reads when it restarts (after a move it reads none, the key being the new edge's). Such a run takes up to 235 s by its bounds, within Archi's 240 s. A token goes out once, only in an ok answer, and in no error or log line. When the run names `cloud_origins`, once its door is open and beside the apply to IO.cloud: the exposure lock waited for, the exposures registry written, then `EDGE_WEB_ROUTES` (with `frame_origins`) and `IO_WEB_EXPOSURES` (with `cloud_origins`) together, 5 s each ([Cloud's origins](#clouds-origins)); beside the apply's 30 s, they add nothing to the run's bounds |
-| `publish_artifact` | the producer's hive's `SY.orchestrator` when the blob is not on the motherbee yet, then `IO.blob@motherbee`, then the public edge | `SYSTEM_SYNC_HINT`, `BLOB_CURATE`, `EDGE_PUBLISH_BLOB` |
-| `unpublish_artifact` | the publication's edge, then `IO.blob@motherbee` | `EDGE_UNPUBLISH_BLOB`, `BLOB_RELEASE` ([Publications](#publications-and-the-audit-log)) |
+| `publish_cloud_endpoint` | `SY.cloud@motherbee` (the record), then `SY.vault@motherbee` and the edge (its externalize, the token's mint), then, when the run names `cloud_origins`, the public edge and `SY.web@motherbee`, then, when the door moved, the edge it moved from | the record first (FINDINGS A-255, A-317): `CONFIG_GET` to SY.cloud and, unless its config names that edge already, a `CONFIG_SET` of that config with `io.edge_node`, at its `config_version` + 1, which SY.cloud keeps in its own config file and trusts at once; a read not answered, or a write refused as stale, not delivered or not answered, is tried once more, 30 s in all (`record_cloud_edge`, `set_cloud_edge`); then `VAULT_*`, `EDGE_OPEN_URL`; last, when the record named another edge, `EDGE_CLOSE_URL` of SY.cloud's channel to that edge, 15 s, tried once more at once (`close_moved_cloud_door`). The door is SY.cloud's channel (type `cloud`, address `door`, on its system ILK), read from identity's shared memory: none, or one disabled, answers `400 INVALID_REQUEST` (`resolve_cloud_door_ich`). One run at a time (`cloud_door_lock`, in SY.admin's context): one asked while another runs is refused at once, `409 BUSY` with `payload.retryable: true`, nothing read, recorded or minted (`cloud_door_busy`). `edge_node` must be `SY.edge@<hive>` (`is_cloud_door_edge`), before anything is read or recorded. The answer is the externalize's (`url`, `ich`, `owner_l2_name`, `edge_node`, `token`), with `cloud_origins`, `cloud_origins_persisted` when the run named them, and, on a move, `previous_edge_node` and `previous_edge_closed`; an old door that did not close, asked twice, is in a `warning`, with the `unexternalize` that closes it once that edge answers (`moved_cloud_door_warning`). On a move SY.cloud drops what comes through the old door from the record on, a few seconds before that door closes. The previous token stops at once on a move; on a rotation on the same edge it works for up to 10 minutes (SY.edge's grace, in its memory: the edge keeps one previous token, and a restart or another run ends it sooner). Nothing extends it. A record that fails answers `502 CONFIG_RECORD_FAILED` before anything is minted (FINDINGS A-273, A-317): no token, no door opened or closed, so a token the Cloud holds works as before. Only when a `CONFIG_SET` got no answer does the detail say SY.cloud may have applied it all the same, and on a move to put `io.edge_node` back to the old edge with `node_control_config_set` first (`cloud_edge_maybe_written`): meanwhile SY.cloud drops every Cloud request through the old door. The cause is fixed first, then `publish_cloud_endpoint` runs again, on the motherbee's HTTP API (`POST /hives/motherbee/cloud/endpoint`) or through Archi, which shows the token once and keeps it masked (FINDINGS A-124). A door that does not open (the externalize's error) puts the record back as it was, a `CONFIG_SET` of the edge SY.cloud trusted before or of none, 30 s in all (`put_back_cloud_edge_record`), and the error's detail says so, or that SY.cloud may still trust the run's edge and how to put it back. When the edge refused the open or did not answer it, the vault had already taken the token this run minted, which no one received: SY.admin first rolls `edge_channel_secret:<ich>` back to the token before it (`VAULT_ROLLBACK` to SY.vault, 5 s, `roll_back_cloud_token`; the operator's call of 2026-11-12 on FINDINGS A-317), so the vault holds the token the door served before the run, and the detail says it rolled back (`cloud_token_said`): on a rotation on the same edge, when the edge refused the open or the router did not reach it, the token that edge serves and reads again when it restarts; on a move, the old edge's, though the key stays the new edge's (this run's put made it the owner, and a rollback does not change it), so the old edge reads none once it restarts and the run goes again on an edge that answers. An edge that did not answer the open (`StoredChannelToken`'s `open_unanswered`: any error of `EDGE_OPEN_URL` but the router's `UNREACHABLE` or `TTL_EXCEEDED`, `never_reached`; a 15 s timeout above all) may have taken it all the same: SY.edge answers an open, then reads its token from the vault, and the rollback reaches the vault, not the edge's memory (a `VAULT_SECRET_CHANGED` re-reads only an entry with no token). It then serves this run's token until it restarts, and on a rotation the Cloud's beside it only for up to 10 minutes after the open (its grace); the detail says so, and that the run goes again on an edge that answers (0.1.139's integration review). A rollback SY.vault refused, or that did not reach it, changed nothing and is asked once more at once; one SY.vault did not answer in time is not asked again, since a rollback swaps the token and the one before it; `NO_PREVIOUS_VERSION` means no token before this run. Each of these is logged, nothing asks again later, and the detail says the vault then holds (or, unanswered, may hold) the token no one received, which the edge the door was on reads when it restarts (after a move it reads none, the key being the new edge's). A run takes up to 110 s by its bounds, and the exposure lock's wait when it names `cloud_origins`; one whose door does not open, up to 115 s; Archi waits 240 s for it. A token goes out once, only in an ok answer, and in no error or log line. When the run names `cloud_origins`, once its door is open: the exposure lock waited for, the exposures registry written, then `EDGE_WEB_ROUTES` (with `frame_origins`) to the public edge and `IO_WEB_EXPOSURES` (with `cloud_origins`) to SY.web together, 5 s each ([Cloud's origins](#clouds-origins)) |
+| `publish_artifact` | the producer's hive's `SY.orchestrator` when the blob is not on the motherbee yet, then `SY.blob@motherbee`, then the public edge | `SYSTEM_SYNC_HINT`, `BLOB_CURATE`, `EDGE_PUBLISH_BLOB` |
+| `unpublish_artifact` | the publication's edge, then `SY.blob@motherbee` | `EDGE_UNPUBLISH_BLOB`, `BLOB_RELEASE` ([Publications](#publications-and-the-audit-log)) |
 | `list_published_artifacts` | answered by SY.admin from its publication ledger | |
 | `acme_status`, `acme_renew`, `acme_test`, `acme_reload` | answered by SY.admin's ACME client, which asks the public edge, SY.vault, the CA and SY.orchestrator | `EDGE_TLS_STATUS`, `EDGE_TLS_RELOAD`, `EDGE_ACME_CHALLENGE`, `VAULT_*`, `record_drift_alert` ([The ACME client](#the-acme-client)) |
-| `web_status` | answered by SY.admin from what it holds (the exposures registry, the edge's and io.web's last answers, the ACME client), plus two reads of io.web: `SY.orchestrator@motherbee` and `IO.web@motherbee` | `get_node_status` (`msg_type: admin`), `NODE_STATUS_GET` ([The web door's status](#the-web-doors-status)) |
-| `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link` | `SY.vault@motherbee` (an enable's key), the public edge (a publish's and an unpublish's routes) and `IO.web@motherbee` | `VAULT_PUT`, `EDGE_WEB_ROUTES`, `IO_WEB_EXPOSURES`, `IO_WEB_ACCESS_LINK`, each waited 5 s ([The exposures](#the-exposures)) |
+| `web_status` | answered by SY.admin from what it holds (the exposures registry, the edge's and SY.web's last answers, the ACME client), plus two reads of SY.web: `SY.orchestrator@motherbee` and `SY.web@motherbee` | `get_node_status` (`msg_type: admin`), `NODE_STATUS_GET` ([The web door's status](#the-web-doors-status)) |
+| `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link` | `SY.vault@motherbee` (an enable's key), the public edge (a publish's and an unpublish's routes) and `SY.web@motherbee` | `VAULT_PUT`, `EDGE_WEB_ROUTES`, `IO_WEB_EXPOSURES`, `IO_WEB_ACCESS_LINK`, each waited 5 s ([The exposures](#the-exposures)) |
 | `list_exposures` | answered by SY.admin from its registry | |
 | `cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
 | catalog, help, `list_recent_commands` | answered by SY.admin | |
@@ -504,7 +504,7 @@ around a push, answers within 15),
 `kill_node` and `remove_node_instance` 180 (a purge waits for the node's teardown: the
 orchestrator gives `teardown_node` 120 s, and the motherbee gives a spoke's purge 150 s),
 catalog/help/timer/`hive_status`/`list_streams`/`web_status` 5 (`JSR_ADMIN_TIMEOUT_SECS`; for
-`web_status`, its read of the orchestrator's view of io.web), everything else 30
+`web_status`, its read of the orchestrator's view of SY.web), everything else 30
 (`JSR_ADMIN_ORCH_TIMEOUT_SECS`). The `wf_rules_*` actions, the check included, wait 75 for
 SY.wf-rules (`JSR_ADMIN_WF_RULES_TIMEOUT_SECS`, `wf_rules_request_timeout`). SY.deploy's orders wait
 10 for SY.deploy, which answers before any step (`JSR_ADMIN_DEPLOY_TIMEOUT_SECS`,
@@ -691,10 +691,10 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   for anything of another tenant, and `cd_list` and `cd_tree` list only that one. A request that
   carries `_caller` is refused with `400 INVALID_REQUEST` before anything else, and nothing is sent.
 - **Who asks:** the operator's HTTP API, the executor, Archi (`MeshAccess::Archi`), and Fluxbee Cloud
-  through IO.cloud's relay, the six in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
-  `CLOUD_DEPLOY_OP_PARAMS`. That list does not name `cd_deploy`'s `connections` yet: IO.cloud and
-  `enforce_cloud_relay_content` refuse an ED's birth from Cloud until the SDK lists it (an SDK
-  change, shipped with IO.cloud); the operator's and Archi's orders carry it now. The catalog's two writes, `cd_publish` and `cd_unpublish`, are Archi's,
+  through its door, SY.cloud, the six in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
+  `CLOUD_DEPLOY_OP_PARAMS`. An ED is born with its email and no connection: `cd_deploy` names no
+  `connections`, and SY.deploy refuses one that does, whoever asks
+  ([digital-executive-v1](../digital-executive-v1.md) §61). The catalog's two writes, `cd_publish` and `cd_unpublish`, are Archi's,
   the HTTP API's and the executor's alone: Fluxbee Cloud reads the catalog and never writes it
   (neither is in `CLOUD_EXPOSED_ACTIONS`). SY.deploy itself may ask for no order.
 - **Refused before SY.deploy is asked** (`deploy_order_request_error`): a payload that is no JSON
@@ -737,7 +737,7 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   them; the reads are not. A publish is logged by its package's `id`, `version`, `kind`, `origin`
   and size (`bytes`), never the package whole (`deploy_order_log_params`).
 - **SY.deploy's row** (§8, agreed by the operator on 2026-11-26): `SY.deploy@motherbee`, its name
-  exactly, has a clause of its own in `authorize_mesh_caller`, next to Archi's and IO.cloud's,
+  exactly, has a clause of its own in `authorize_mesh_caller`, next to Archi's and SY.cloud's,
   admitting the actions of `DEPLOY_STEP_ACTIONS` and nothing else (`authorize_deploy_step`):
   `kill_node` plain or with `retire_instance`, refused with a `purge_instance` that is not `false`;
   no purge of a node or of an ILK, and nothing the whole installation shares (routes, VPN rules, the
@@ -1089,7 +1089,7 @@ other hives keep theirs.
   (`clear_cognitions` in `packaging/fluxbee-factory-reset`).
 - **Only this action clears:** `send_node_message` refuses a `COGNITION_CLEAR`, which would pass as
   SY.admin's own message without its name or its confirmation. It refuses as well every protected
-  SYSTEM action (the router's list: the edge's commands, io.web's, `CONFIG_SET`, the node
+  SYSTEM action (the router's list: the edge's commands, SY.web's, `CONFIG_SET`, the node
   lifecycle's) and SY.vault's writes (`VAULT_PUT`, `VAULT_DELETE`, `VAULT_ROTATE`,
   `VAULT_ROLLBACK`, `VAULT_ASSIGN`): each has its own action with its own checks (FINDINGS A-352).
 
@@ -1682,17 +1682,17 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
 
 ## Publications and the audit log
 
-- **Public artifacts.** `publish_artifact` (mesh-only) has `IO.blob` curate a blob, records it in
+- **Public artifacts.** `publish_artifact` (mesh-only) has `SY.blob` curate a blob, records it in
   `/var/lib/fluxbee/state/sy-admin/publications.json`, and asks the public edge to serve it under
   `/public/<key>` (`handle_publish_artifact`). The edge is `admin.public_edge_node`, or the one
   connected ingress hive (`resolve_public_edge_node`). Expiry: default 1 day, 60 s to 30 days
   (`PUBLICATION_*_SECS`). The sweep retires expired ones every 600 s; it asks no edge whose hive
   the hive registry no longer lists, and releases only the page's copy, as a take-down does
   (`publication_edge_hive_gone`, FINDINGS A-242). It holds the publication lock only to read a
-  page's row and to write each of its states, never across the edge's or IO.blob's call (30 s
+  page's row and to write each of its states, never across the edge's or SY.blob's call (30 s
   each), and writes a state only while the row is still at the one it read, so a state another
   writer recorded meanwhile stays (`retire_expired_publication`, `advance_publication`, FINDINGS
-  A-260): the sweep's own calls, even to an edge that is listed but down or to a slow IO.blob,
+  A-260): the sweep's own calls, even to an edge that is listed but down or to a slow SY.blob,
   hold up no publish or take-down. A publish still holds the lock across its curate and the
   edge's publish (up to 110 s; a failed one lets it go before its clean-up, FINDINGS A-280,
   below), and each of the sweep's reads and writes waits for it. A take-down holds the lock as
@@ -1707,18 +1707,18 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
   (`SYSTEM_SYNC_HINT` to its `SY.orchestrator`, `fluxbee-blob`, `wait_for_idle: false`, 10 s at
   most, in a task of its own) while it looks for the blob every half second for up to 30 s
   (`await_producer_blob`). A producer on the motherbee gets the looks only. Either way the curate
-  answers for the blob. Any curate error, a lost answer included, releases what `IO.blob` may
+  answers for the blob. Any curate error, a lost answer included, releases what `SY.blob` may
   have curated, after the answer (`fail_publish`, below).
 - **One budget of 110 s** covers a whole `publish_artifact`, under the 120 s ai.generic waits for
   its answer: the wait for the blob, the publication lock, the curate (30 s at most) and the
   edge's publish (75 s at most) each get what is left. A step with nothing left answers
   `TIMEOUT`. A publish that fails once it asked for the curate answers at once and lets the
   publication lock go (`fail_publish`, FINDINGS A-280, since 0.1.137); its clean-up runs after
-  the answer, in a task of its own: IO.blob's release of what it may have curated (`BLOB_RELEASE`),
+  the answer, in a task of its own: SY.blob's release of what it may have curated (`BLOB_RELEASE`),
   after the edge's unpublish (`EDGE_UNPUBLISH_BLOB`) when the edge took the page and the last
   ledger write failed, each within its own 30 s, a failed step logged. It ends with one info line,
   `a failed publish's clean-up ended`, whatever its steps did: the `publication_id`, the `edge`
-  and its `edge_unpublish` (`not_asked`, `ok` or `failed`), IO.blob's `release` (`ok` or
+  and its `edge_unpublish` (`not_asked`, `ok` or `failed`), SY.blob's `release` (`ok` or
   `failed`) with its `released` and `ref_count`, its `ledger_row` (below), and `elapsed_ms`, the
   clean-up's own time (FINDINGS A-280's review). Before, the clean-up ran under the lock and
   before the answer: up to 60 s more against every take-down and sweep, and an answer past
@@ -1728,7 +1728,7 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
   `ledger_row` `removed`; `kept` when a step failed, the row left for a take-down or the expiry
   sweep, which finish it as any page stopped half-way; `none` when the publish wrote no row or a
   take-down moved it on first; `failed` when the ledger could not be written. In 0.1.137 the
-  publish removed its row before its answer, so a stop of SY.admin during IO.blob's release (up
+  publish removed its row before its answer, so a stop of SY.admin during SY.blob's release (up
   to 30 s, a deploy say) left a copy no row names, which nothing collects. A publish that succeeds
   is unchanged.
 - **A page outlives its publisher** (FINDINGS A-242). A purge of the node while its publish is
@@ -1754,7 +1754,7 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
     or past its `expires_at`, which the edge no longer serves. That last one keeps its row for the
     expiry sweep, which takes it down and records it `expired`;
   - otherwise `EDGE_UNPUBLISH_BLOB` to the publication's edge (the row goes to `edge_removed`),
-    then `BLOB_RELEASE` to `IO.blob@motherbee` (the row goes to `unpublished`), each with 30 s,
+    then `BLOB_RELEASE` to `SY.blob@motherbee` (the row goes to `unpublished`), each with 30 s,
     and the answer is `unpublished: true`. A failed step answers `EDGE_UNPUBLISH_FAILED` or
     `BLOB_RELEASE_FAILED`; the same request again finishes it;
   - a row at `edge_removed`, a take-down past its edge (stopped there, or under way), has had its
@@ -1769,8 +1769,8 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
     edge asked.
 
   A take-down holds the publication lock only to read the row and to write each of its states,
-  never across the edge's or IO.blob's call, as the expiry sweep (FINDINGS A-274): its own calls,
-  even to an edge that is listed but down or to a slow IO.blob, hold up no publish, no other
+  never across the edge's or SY.blob's call, as the expiry sweep (FINDINGS A-274): its own calls,
+  even to an edge that is listed but down or to a slow SY.blob, hold up no publish, no other
   take-down and no sweep, and neither do the factory reset's take-downs. A publish still holds the
   lock across its curate and the edge's publish (up to 110 s; a failed one lets it go before its
   clean-up, FINDINGS A-280): each of the take-down's holds, its read and each of its writes,
@@ -1795,7 +1795,7 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
   (`live_publication_rows`). A row is built field by field (`published_artifact_row`):
   `publication_id`, `status` (`published`; `curated`, a publish under way or stopped half-way,
   which the edge may serve; `edge_removed`, a take-down under way or stopped half-way, which the
-  edge no longer serves and whose copy IO.blob still holds), `filename_original`,
+  edge no longer serves and whose copy SY.blob still holds), `filename_original`,
   `content_type`, `presentation`, `size`, `tenant_id` and `publisher_l2_name` (the producer and
   its tenant when it published), `edge_node`, `created_at` and `expires_at` (epoch seconds).
   **No row carries a link's key, whole or in part:** the key is the permission to read the page,
@@ -1805,7 +1805,7 @@ Plan shape (`AdminExecutorPlan`, unknown fields refused):
   `publication_place`) while pages follow, `total`; a cursor the list did not give answers
   `INVALID_CURSOR`. It reads the ledger without the publication lock, which a publish holds for up
   to 110 s (the file is replaced whole), asks no one, and, a read, is not in the command log.
-  Archi reads it (`GET /artifacts` through `fluxbee_system_get`); the Cloud's relay does not.
+  Archi reads it (`GET /artifacts` through `fluxbee_system_get`); Cloud's door, SY.cloud, does not.
 - **No removal is refused for a page** (FINDINGS A-242, the operator's call of 2026-11-10). A
   page has a fixed expiry that never renews, past which the edge serves it no more and the sweep
   retires it, so it outlives its node, its tenant and its hive until then; the operator takes it
@@ -2076,9 +2076,9 @@ The names after the main one follow the exposures Fluxbee Cloud publishes
 
 ## The exposures
 
-io.web's exposures ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §2, §5.1, §6): one host on
-the public edge, `<label>.<main name>`, leading to one fixed upstream, opened for a window by an
-enablement whose key signs its links and sessions. Fluxbee Cloud alone publishes, enables,
+The exposures that SY.web serves ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §2, §5.1, §6;
+[SY.web](sy-web.md)): one host on the public edge, `<label>.<main name>`, leading to one fixed
+upstream, opened for a window by an enablement whose key signs its links and sessions. Fluxbee Cloud alone publishes, enables,
 disables and unpublishes them and asks for their links ([Who may call what](#who-may-call-what)).
 Source: `src/bin/sy_admin/exposures.rs`.
 
@@ -2094,12 +2094,12 @@ Source: `src/bin/sy_admin/exposures.rs`.
   fails answers `persisted: false` and is tried again every minute. Each host is derived again
   at boot from its label and the main name SY.admin starts with, so a change of
   `admin.public_base_url` moves every host at the restart (the next write keeps it); with no main
-  name, no exposure's host is routed, pushed to io.web or ordered, and the file keeps them. A file
+  name, no exposure's host is routed, pushed to SY.web or ordered, and the file keeps them. A file
   that cannot be read at boot is kept as it is: SY.admin logs an ERROR, pushes empty sets (they
   fail closed) and answers every exposure change `500 RECORD_FAILED` until the operator removes
   it and restarts SY.admin, which starts an empty registry past every set pushed (Fluxbee Cloud
   publishes again). It is never repaired in place: a repaired file loads with its older
-  generation, below the empty sets pushed meanwhile, and io.web refuses every push
+  generation, below the empty sets pushed meanwhile, and SY.web refuses every push
   (`STALE_GENERATION`, an ERROR in SY.admin's log that names this cause) until Fluxbee Cloud's
   next change. The generation is never moved at load.
 - **The checks**, before anything is read: a label is one DNS label (1 to 63 lowercase letters,
@@ -2117,15 +2117,15 @@ Source: `src/bin/sy_admin/exposures.rs`.
   21027, 22000); each of these answers `400 INVALID_REQUEST`. At most 16 exposures
   (`409 EXPOSURE_LIMIT`).
 - **A worker's recorded address** (since 0.1.152, FINDINGS A-358; `check_hive_address`), after
-  those checks: io.web dials a `hive` upstream at the `address` the registry's `info.yaml`
+  those checks: SY.web dials a `hive` upstream at the `address` the registry's `info.yaml`
   records for the worker, read at each request, and refuses (502, `address_refused`) one outside
   the `address` kind's ranges above (a private range, never loopback, link-local, unspecified,
   multicast or broadcast, nor one of the motherbee's own addresses). SY.admin reads that address
   at publish from the same registry and the same field (`/var/lib/fluxbee/hives`, beside its
-  state directory, where io.web reads `HIVE_REGISTRY_DIR`), as io.web reads it: an IP written
+  state directory, where SY.web reads `HIVE_REGISTRY_DIR`), as SY.web reads it: an IP written
   bare, bracketed or with a port (dropped), or a DNS name, resolved then by the host's resolver
   (`AdminContext::name_resolver`, the ACME client's too) within 5 s; a name passes when one of
-  its addresses does, as io.web dials the first that passes. A worker recorded with no such
+  its addresses does, as SY.web dials the first that passes. A worker recorded with no such
   address, at a name that does not resolve, or at an address outside those ranges answers
   `409 HIVE_ADDRESS_REFUSED`, nothing locked, written or pushed, and the detail names the hive,
   the address (and what a name resolved to) and the rule: the operator's. Only DNS is transient:
@@ -2133,71 +2133,67 @@ Source: `src/bin/sy_admin/exposures.rs`.
   and asking again may pass; any other refusal stays until the registry changes. The same label
   with the same upstream, published already, answers `created: false` with no such check (a
   retry after a lost answer must not be refused by a DNS failure or an address changed since).
-  io.web keeps its own check: the registry's address can change after publish.
+  SY.web keeps its own check: the registry's address can change after publish.
 - **One change at a time** (the exposure lock): a publish, enable, disable or unpublish asked
   while another runs answers `409 BUSY` with `payload.retryable: true` at once, after its field
   checks, nothing read or changed. `issue_exposure_link` and `list_exposures` take no lock and
   never answer `BUSY`.
 - **publish_exposure** `{label, upstream}`: the host; the same label with the same upstream
   answers the same exposure (`created: false`, nothing written or pushed), another upstream under
-  it, or a second Archi, `409 EXPOSURE_EXISTS`; the file; the edge's routes and io.web's set,
+  it, or a second Archi, `409 EXPOSURE_EXISTS`; the file; the edge's routes and SY.web's set,
   pushed together; the ACME client woken ([Published hosts](#published-hosts)); the answer
   `{exposure, created}`.
-- **enable_exposure** `{exposure_id, duration_s}` (60 to 28800 s): io.web's ILK from identity
-  (`409 IO_WEB_ABSENT` without one: `run_node IO.web@motherbee` in the root tenant first); a new
-  key, 32 bytes from the OS as 64 hex, put first in the slot the current enablement does not use,
+- **enable_exposure** `{exposure_id, duration_s}` (60 to 28800 s): a new key, 32 bytes from the
+  OS as 64 hex, put first in the slot the current enablement does not use,
   `web_exposure_key:<uuid>:<a|b>`, as `{secret}` with `resource_type: web_session_key`, the root
-  tenant and `metadata.ilk` io.web's ILK; then the file and io.web's set; the answer
+  tenant and `metadata.ilk` SY.web's system ILK, which SY.identity seeds from its name, so it
+  always exists (`sy_web_ilk`); then the file and SY.web's set; the answer
   `{exposure, renewed}`. A put unanswered or refused changes nothing: `502 VAULT_UNAVAILABLE`. A
   renewal keeps the enablement it renews, whose sessions run to its own end. With at most two
   live, a retried enable (after a lost answer) makes one more, and the enablement before the
   renewed one ends at once.
-- **disable_exposure** `{exposure_id}` clears the enablements, pushes io.web's set, then writes:
+- **disable_exposure** `{exposure_id}` clears the enablements, pushes SY.web's set, then writes:
   `{exposure, was_enabled, persisted}`. **unpublish_exposure** `{exposure_id}` removes the
-  exposure, pushes the edge's routes and io.web's set, then writes: `{exposure_id, host, removed,
+  exposure, pushes the edge's routes and SY.web's set, then writes: `{exposure_id, host, removed,
   route, io_web, persisted}`; its keys stay in the vault, and its name on the certificate until
   the renewal. An id no exposure has answers `404 EXPOSURE_NOT_FOUND`: after an unpublish whose
   answer was lost, it means done.
-- **issue_exposure_link** `{exposure_id}` asks io.web for a link to the last enablement, the
-  one io.web mints links from (`IO_WEB_ACCESS_LINK {exposure_id, enablement_id, generation}`):
-  `409 EXPOSURE_CLOSED` while closed. When io.web's set is older (`ENABLEMENT_UNKNOWN`, `EXPOSURE_UNKNOWN`) SY.admin pushes it
+- **issue_exposure_link** `{exposure_id}` asks SY.web for a link to the last enablement, the
+  one SY.web mints links from (`IO_WEB_ACCESS_LINK {exposure_id, enablement_id, generation}`):
+  `409 EXPOSURE_CLOSED` while closed. When SY.web's set is older (`ENABLEMENT_UNKNOWN`, `EXPOSURE_UNKNOWN`) SY.admin pushes it
   and asks once more. The answer, `{exposure_id, url, expires_at, link_id}` with `expires_at` in
-  RFC 3339, is given once; io.web issuing none (`KEY_UNAVAILABLE`, `UNAUTHORIZED`) or not
+  RFC 3339, is given once; SY.web issuing none (`KEY_UNAVAILABLE`, `UNAUTHORIZED`) or not
   answering is `503 IO_WEB_UNAVAILABLE` with `payload.retryable: true`.
 - **Each call waits 5 s** (`EXPOSURE_CALL_TIMEOUT`): a vault put, a push, a link. A push
   unanswered in an action comes back `pending` in its answer, for the loops to send again.
-- **io.web's set** (`IO_WEB_EXPOSURES`: the whole set with its generation and Cloud's origins,
+- **SY.web's set** (`IO_WEB_EXPOSURES`: the whole set with its generation and Cloud's origins,
   never a secret) goes at
-  each change and every 60 s from the start (`Exposures::run_io_web`, 20 s each), which first
-  writes, under the exposure lock, what a closing change left unwritten. io.web's answer is kept:
+  each change and every 60 s from the start (`Exposures::run_sy_web`, 20 s each), which first
+  writes, under the exposure lock, what a closing change left unwritten. SY.web's answer is kept:
   the generation it holds and whether it holds each live enablement's key; the answer to a push a
-  newer one overtook is not. A change of answer is logged (no io.web while nothing is published at
-  INFO), and each enablement whose key io.web lacks, by its exposure and host.
+  newer one overtook is not. A change of answer is logged (no SY.web while nothing is published at
+  INFO), and each enablement whose key SY.web lacks, by its exposure and host.
 - **The view**, in every answer, in `list_exposures` and in `web_status`: `exposure_id`, `label`,
   `host`, `url`, `upstream`, `state` (`enabled` with `enabled_until` while the last enablement,
-  the one io.web mints links from, is live; else `closed`, even while the enablement it renewed
+  the one SY.web mints links from, is live; else `closed`, even while the enablement it renewed
   runs its sessions to its own end, which a disable closes too), `published_at`,
   `certificate {state, detail, retry_at}` ([Published hosts](#published-hosts)),
   `route {state}` (`acknowledged` once the edge acknowledged a set with the host, `pending`, or
-  `no_edge`) and `io_web {state}`: `acknowledged` once io.web answered ok at the current
-  generation (whether it holds the keys is in `web_status`), `pending` while it has not (stopped,
-  after `kill_node IO.web@motherbee`, restarting, or slow), `absent` while IO.web@motherbee has no
-  ILK (never launched: what `enable_exposure` answers `IO_WEB_ABSENT` for). `list_exposures`
-  answers `{exposures, count, max: 16}`. Times are RFC 3339.
+  `no_edge`) and `io_web {state}`, SY.web's: `acknowledged` once SY.web answered ok at the
+  current generation (whether it holds the keys is in `web_status`), `pending` while it has not
+  (stopped, restarting, or slow). `list_exposures` answers `{exposures, count, max: 16}`. Times
+  are RFC 3339.
 - **The logs** name each exposure by its id and host, never a key, a link or a code:
   `exposure published`, `exposure enabled` (its end, slot and version), `exposure disabled`,
-  `exposure unpublished`, `link issued` (its `link_id`), `io.web issued no link`, and io.web's
+  `exposure unpublished`, `link issued` (its `link_id`), `SY.web issued no link`, and SY.web's
   answers when they change. The five actions are in the audit log with their params; the link an
   answer carries never is.
-- **The brake** is the operator's `kill_node IO.web@motherbee`: every exposure's host then answers
-  the edge's 502 until `start_node IO.web@motherbee` runs it again (its instance stays, so
-  `run_node` answers `NODE_ALREADY_EXISTS`).
 
 ## Cloud's origins
 
 The origins of the Fluxbee Cloud page that manages the hive, which may frame its exposures
 ([io-web-v2](../io-web-v2.md) §13.7, [io-web-v2-stage-2-2](../io-web-v2-stage-2-2.md) §2): the
-edge and io.web name them in the `frame-ancestors` of their answers, and nobody else frames. The
+edge and SY.web name them in the `frame-ancestors` of their answers, and nobody else frames. The
 operator names them in `publish_cloud_endpoint`, since 0.1.150; the upstreams behind the
 exposures, Archi's website among them, never see them. Source: `handle_publish_cloud_endpoint` and `keep_cloud_origins` in `src/bin/sy_admin.rs`,
 `cloud_origins_param`, `check_cloud_origin` and `Exposures::set_cloud_origins` in
@@ -2214,21 +2210,22 @@ exposures, Archi's website among them, never see them. Source: `handle_publish_c
   before anything is read or minted, as `edge_node`'s check is.
 - **An origin outside the hive's own domain** is taken, but frames a page whose session cookie
   does not travel: Cloud's page and every exposure host under `fluxbee.ai` are one site, and
-  io.web's cookie (`__Host-`, `SameSite=Strict`) crosses to no other site (io-web-v2 §13.1,
+  SY.web's cookie (`__Host-`, `SameSite=Strict`) crosses to no other site (io-web-v2 §13.1,
   decision 4). The answer says nothing of it.
 - **Where they are kept**: the exposures registry, as `cloud_origins` beside the exposures. Its
   schema stays 1: a file written before 2.2 names none, and loads with none.
-- **When**: once the run's door is open, beside the apply to IO.cloud. The two run together, so the
-  run stays within the 240 s Archi waits for it. A door that does not open changes none of them.
+- **When**: once the run's door is open, before the old door closes on a move. They add 5 s and
+  the exposure lock's wait to the run, within the 240 s Archi waits for it. A door that does not
+  open changes none of them.
 - **The write** waits for the exposure lock, where an exposure change answers `409 BUSY`: the token
   has rotated by then, so the run does not give its origins up, and an exposure change holds the
-  lock only for its own calls, 5 s each. Memory takes them with a new generation, so io.web's
+  lock only for its own calls, 5 s each. Memory takes them with a new generation, so SY.web's
   shortcut for a set of the generation it holds never hides them, then the file. A write that
   fails is kept in memory, pushed, and written again every minute, as a closing change's is.
 - **An unreadable registry**: while the registry could not be read at SY.admin's start, it is never
   written, so a run that names them is refused, `500 RECORD_FAILED`, before anything is read or
   minted. The token the Cloud holds works as before.
-- **The pushes** follow the write at once, the edge's routes and io.web's set together, 5 s each,
+- **The pushes** follow the write at once, the edge's routes and SY.web's set together, 5 s each,
   as the exposure actions push them; every push after them carries them too:
   - `EDGE_WEB_ROUTES` carries them as `frame_origins` beside `routes`, only when there is one. An
     edge before 2.2 refuses any field it does not know and keeps its last set, so every edge runs
@@ -2239,7 +2236,7 @@ exposures, Archi's website among them, never see them. Source: `handle_publish_c
 - **Changing them is a run**, so it rotates Cloud's token, which the Cloud gets at once: on a hive
   whose door is published, one rotation when 2.2 arrives, then one each time Cloud's page moves.
 - **`GET /web/status`** shows them (`web.cloud_origins`) and the `frame_origins` the edge
-  acknowledged (`routes.acknowledged_frame_origins`). io.web takes them with the generation it
+  acknowledged (`routes.acknowledged_frame_origins`). SY.web takes them with the generation it
   acknowledges (`io_web.exposures.acknowledged_generation`).
 - **The log**: one line per run that names them, `publish_cloud_endpoint: Fluxbee Cloud's origins
   kept and pushed`, with the origins, the generation, whether the file holds them and each push's
@@ -2248,7 +2245,7 @@ exposures, Archi's website among them, never see them. Source: `handle_publish_c
 ## The web routes
 
 SY.admin pushes the published exposures' hosts to the public edge, which serves them only through
-io.web, never through `/e/` or `/public/` ([docs/io-web-v2.md](../io-web-v2.md) §11.1,
+SY.web, never through `/e/` or `/public/` ([docs/io-web-v2.md](../io-web-v2.md) §11.1,
 [io-web-v2-stage-2-1](../io-web-v2-stage-2-1.md) §5.1). Source: `WebRoutes` in
 `src/bin/sy_admin.rs`.
 
@@ -2258,6 +2255,7 @@ io.web, never through `/e/` or `/public/` ([docs/io-web-v2.md](../io-web-v2.md) 
 - **The push** (`WebRoutes::push_once`): at the start and every 60 s, SY.admin's own loop
   (`WebRoutes::run`, 20 s each; the ACME check runs every 6 h), and at each publish and unpublish
   (5 s), SY.admin sends `EDGE_WEB_ROUTES {routes: [{host, upstream: "io.web"}], frame_origins}`
+  (the protocol keeps the name `io.web` for SY.web)
   with every published host to the public edge as the ACME client resolves it
   (`admin.public_edge_node`, else the one connected ingress). `frame_origins`, Cloud's origins
   ([Cloud's origins](#clouds-origins)), goes only when there is one: an edge before 2.2 refuses
@@ -2268,8 +2266,8 @@ io.web, never through `/e/` or `/public/` ([docs/io-web-v2.md](../io-web-v2.md) 
 - **The answer** is kept in memory: the edge, `acknowledged`, `refused`, `no_answer` or `no_edge`
   with its detail, since when, when the edge last acknowledged a set, that set's hosts and the
   `frame_origins` the acknowledgement names beside its routes (none from an edge that names none).
-  An acknowledgement also carries the edge's proxy to io.web (`upstream`: `ready` or `unavailable`
-  with its reason, and the last request io.web did not answer, its time and kind), kept with that
+  An acknowledgement also carries the edge's proxy to SY.web (`upstream`: `ready` or `unavailable`
+  with its reason, and the last request SY.web did not answer, its time and kind), kept with that
   push (`EdgeWebUpstream`). Only a change of edge or of answer is logged, the detail included (a
   timeout reads `no answer in 20s`, so repeated ones are no change), never a change of upstream:
   INFO when acknowledged, and for no edge while nothing is published; WARN otherwise, with the
@@ -2279,19 +2277,19 @@ io.web, never through `/e/` or `/public/` ([docs/io-web-v2.md](../io-web-v2.md) 
 ## The web door's status
 
 `GET /web/status` (`web_status`) is the operator's view of the web door
-([docs/io-web-v2.md](../io-web-v2.md) §11.2): what SY.admin holds, plus two reads of io.web. It
-takes no body and always answers 200: no exposure, no edge, and a missing or silent io.web are
-states, named in the answer. Source: `handle_web_status` and `io_web_status` in
+([docs/io-web-v2.md](../io-web-v2.md) §11.2): what SY.admin holds, plus two reads of SY.web. It
+takes no body and always answers 200: no exposure, no edge, and a stopped or silent SY.web are
+states, named in the answer. Source: `handle_web_status` and `sy_web_status` in
 `src/bin/sy_admin.rs`, `AcmeService::web_certificate` in `src/bin/sy_admin/acme.rs`, the views in
 `src/bin/sy_admin/exposures.rs`.
 
 | Part | What it says | From |
 | --- | --- | --- |
 | `web` | `state`: `published` (with `hosts`, the published exposures' hosts), `none`, or `unreadable` (the registry could not be read at boot; `reason` says why); `cloud_origins`, the origins of Cloud's page that may frame the exposures ([Cloud's origins](#clouds-origins)) | the exposures registry |
-| `exposures` | each exposure's view ([The exposures](#the-exposures)) | the registry, the ACME client, the routes' and io.web's last answers |
+| `exposures` | each exposure's view ([The exposures](#the-exposures)) | the registry, the ACME client, the routes' and SY.web's last answers |
 | `certificate` | `acme` (the client's `config.state`); `names`, the names it certifies (the main one, then the published hosts); `served`, the `names` and `not_after` of the leaf the edge served at the client's last look; `last_answer_at`, the edge's last answer to the client; `hosts_missing`, the published hosts that leaf does not cover (null without a leaf) | the ACME client, with no call to the edge: `config.names` and `edge.last_seen` of `GET /acme/status`, which asks the edge afresh |
-| `routes` | `state`: `acknowledged`, `refused`, `no_answer`, `no_edge`, or `not_pushed` before the first push; `edge`, `set` (the full set every push carries), `detail`, `since_at` and `acknowledged_at`; `acknowledged_frame_origins`, the `frame_origins` the edge's last acknowledgement named (null before one); `upstream`, the edge's way to io.web as its acknowledgement reported it (null for any other answer): `state` `ready` or `unavailable` (then every web host answers 502), `reason` (what the edge found missing at its boot), `last_failure` (`at`, `kind` of the last request io.web did not answer, or null) | the last push ([The web routes](#the-web-routes)) |
-| `io_web` | `node` (`IO.web@motherbee`), `state`; `lifecycle_state` and `runtime_version`, the orchestrator's view; `answer`, the node's own `NODE_STATUS_GET` answer; `view_error` and `answer_error`; `exposures`, io.web's side of the exposures' pushes: `pushed_generation`, `acknowledged_generation` (the set io.web holds), `last_answer` (`taken` with each live enablement's key `ready` or `unavailable`, `refused` with its `error_code`, `no_answer`, or `absent`: no io.web was reached) and `since` | `get_node_status` to `SY.orchestrator@motherbee` (5 s) and `NODE_STATUS_GET` to `IO.web@motherbee` (3 s), sent together; `exposures` from SY.admin's memory |
+| `routes` | `state`: `acknowledged`, `refused`, `no_answer`, `no_edge`, or `not_pushed` before the first push; `edge`, `set` (the full set every push carries), `detail`, `since_at` and `acknowledged_at`; `acknowledged_frame_origins`, the `frame_origins` the edge's last acknowledgement named (null before one); `upstream`, the edge's way to SY.web as its acknowledgement reported it (null for any other answer): `state` `ready` or `unavailable` (then every web host answers 502), `reason` (what the edge found missing at its boot), `last_failure` (`at`, `kind` of the last request SY.web did not answer, or null) | the last push ([The web routes](#the-web-routes)) |
+| `io_web` | SY.web (the key keeps the protocol's name): `node` (`SY.web@motherbee`), `state`; `lifecycle_state`, the orchestrator's view; `answer`, the node's own `NODE_STATUS_GET` answer; `view_error` and `answer_error`; `exposures`, SY.web's side of the exposures' pushes: `pushed_generation`, `acknowledged_generation` (the set SY.web holds), `last_answer` (`taken` with each live enablement's key `ready` or `unavailable`, `refused` with its `error_code`, `no_answer`, or `absent`: no SY.web was reached) and `since` | `get_node_status` to `SY.orchestrator@motherbee` (5 s) and `NODE_STATUS_GET` to `SY.web@motherbee` (3 s), sent together; `exposures` from SY.admin's memory |
 
 `io_web.state`:
 
@@ -2299,11 +2297,11 @@ states, named in the answer. Source: `handle_web_status` and `io_web_status` in
   is the health it reports;
 - `silent`: the orchestrator sees it `RUNNING`, but it did not answer in 3 s;
 - `starting`, `stopped`, `failed`: the orchestrator's lifecycle;
-- `absent`: the orchestrator has no `IO.web@motherbee` (`NODE_NOT_FOUND`), never launched or
-  purged. io.web starts only with an explicit `run_node`, in the root tenant;
+- `absent`: the orchestrator knows no `SY.web@motherbee` (`NODE_NOT_FOUND`): its role's list of
+  SY nodes does not name SY.web;
 - `unknown`: neither read says (`view_error`, `answer_error`), or the orchestrator's
-  `lifecycle_state` is `UNKNOWN`: the hive's systemd did not answer for io.web's unit (FINDINGS
-  A-271, since 0.1.133). Read it again.
+  `lifecycle_state` is `UNKNOWN`: the hive's systemd did not answer for SY.web's unit, `sy-web`
+  (FINDINGS A-271). Read it again.
 
 Times are RFC 3339. A read, so it is not in the audit log; over the mesh only Archi may ask for it
 (`mesh_access`).
@@ -2318,7 +2316,7 @@ Times are RFC 3339. A read, so it is not in the audit log; over the mesh only Ar
 | `admin.listen` | HTTP address (env `JSR_ADMIN_LISTEN` wins) |
 | `admin.public_edge_node`, `admin.public_base_url` | public artifacts and the ACME client; the host of `public_base_url` is the certified name (env `SY_ADMIN_PUBLIC_EDGE_NODE`, `SY_ADMIN_PUBLIC_BASE_URL` win) |
 | `acme` | the ACME client ([The ACME client](#the-acme-client)) |
-| `web` | retired (io.web's stage 2.1, Q2 (a)): ignored, with one warning at boot; the web hosts are the published exposures ([The web routes](#the-web-routes)) |
+| `web` | retired (io-web-v2 stage 2.1, Q2 (a)): ignored, with one warning at boot; the web hosts are the published exposures ([The web routes](#the-web-routes)) |
 | `ai` | executor provider and model while the hive holds no installation file; ignored once it holds one |
 | `dist.path` | where the installation file is: `<dist.path>/installation/installation.json`, default `/var/lib/fluxbee/dist` |
 | `blob.path` | blob root, default `/var/lib/fluxbee/blob` |
@@ -2356,7 +2354,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
   the last attempt and test, the last 20 issued certificates, the backoff, the renewal plan, the
   last edge status seen and the conditions. An unreadable file is moved aside
   (`acme.json.unreadable-<time>`) and ACME starts empty.
-- `/var/lib/fluxbee/state/sy-admin/exposures.json`: io.web's exposures, written atomically, never
+- `/var/lib/fluxbee/state/sy-admin/exposures.json`: the exposures, written atomically, never
   a key: the generation, each exposure with its live enablements
   ([The exposures](#the-exposures)) and Cloud's origins ([Cloud's origins](#clouds-origins)). An unreadable file is kept as it is, and every exposure
   change is refused until the operator removes it, never repairs it, and restarts SY.admin.
@@ -2404,7 +2402,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
   and the full set goes again every minute.
 - **Exposures**: a registry that cannot be read refuses every change (`RECORD_FAILED`) and pushes
   empty sets; a closing change whose write fails is done all the same and written again every
-  minute; an io.web that is stopped or silent gets the set within a minute of its return, its
+  minute; a SY.web that is stopped or silent gets the set within a minute of its return, its
   exposures `pending` meanwhile; a vault that does not answer fails the enable alone.
 
 ## Health
@@ -2426,7 +2424,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `hive_status` | `GET /hive/status` | Read the local hive status summary. |
 | `list_hives` | `GET /hives` | List all known hives. |
 | `list_admin_actions` | `GET /admin/actions` | List the admin action catalog: in full over HTTP, compact (each action's name, description and read_only) over the mesh. |
-| `list_cloud_actions` | — (no HTTP route) | List the provisioning actions IO.cloud (Fluxbee Cloud) may invoke — the exposed subset, each with its name, description, read_only and request contract (no HTTP route nor executor schema: Cloud uses neither, and the reply stays within a mesh frame). |
+| `list_cloud_actions` | — (no HTTP route) | List the provisioning actions Fluxbee Cloud may invoke through its door, SY.cloud — the exposed subset, each with its name, description, read_only and request contract (no HTTP route nor executor schema: Cloud uses neither, and the reply stays within a mesh frame). |
 | `get_admin_action_help` | `GET /admin/actions/{action}` | Return help metadata for one admin action. |
 | `publish_runtime_package` | `POST /admin/runtime-packages/publish` | Publish one runtime package into dist/manifest on motherbee. |
 | `publish_artifact` | — (mesh only) | Publish an existing BlobRef through SY.edge. Mesh-only: the router-stamped AI.*, IO.* or WF.* caller, on a worker or the motherbee, becomes the publication owner. |
@@ -2511,7 +2509,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `get_drift_alerts` | `GET /hives/{hive}/drift-alerts` | List historical drift alerts for one hive. |
 | `set_storage` | `PUT /config/storage` | Persist storage configuration changes. |
 | `update` | `POST /hives/{hive}/update` | Run hive update workflow. |
-| `publish_cloud_endpoint` | `POST /hives/{hive}/cloud/endpoint` | Open IO.cloud's public Fluxbee Cloud endpoint on an edge and return its bearer token ONCE (admin mints it, the vault stores it, the edge only ever gets a reference). `cloud_origins` names the origins of the Fluxbee Cloud page that may frame the hive's exposures ([Cloud's origins](#clouds-origins)). |
+| `publish_cloud_endpoint` | `POST /hives/{hive}/cloud/endpoint` | Open Fluxbee Cloud's public door, SY.cloud's channel, on an edge and return its bearer token ONCE (admin mints it, the vault stores it, the edge only ever gets a reference). `cloud_origins` names the origins of the Fluxbee Cloud page that may frame the hive's exposures ([Cloud's origins](#clouds-origins)). |
 | `sync_hint` | `POST /hives/{hive}/sync-hint` | Trigger a sync hint workflow. |
 | `inventory` | `GET /inventory`<br>`GET /inventory/summary`<br>`GET /inventory/{hive}`<br>`GET /hives/{hive}/inventory/summary`<br>`GET /hives/{hive}/status` | Read global or per-hive inventory, including system-wide node visibility. |
 | `opa_compile_apply` | `POST /opa/policy` | Compile the user OPA policy on the motherbee and apply it on every hive (one global policy). |
@@ -2546,13 +2544,13 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `acme_renew` | `POST /acme/renew` | Order the public edge's certificate now (forced: no backoff, no cap). |
 | `acme_test` | `POST /acme/test` | Run a test order against the staging directory with the real names: issued and checked, never stored or installed. |
 | `acme_reload` | `POST /acme/reload` | Make the public edge re-read its certificate from SY.vault (EDGE_TLS_RELOAD), after a manual change or a vault rollback. |
-| `web_status` | `GET /web/status` | Read the web door: the published exposures' hosts and each exposure's view, the certificate's names, the routes pushed to the public edge with its last answer, and io.web's state with its last answer to the exposures. |
-| `publish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): publish an exposure, a host <label>.<main name> on the public edge leading to one fixed upstream (Archi, a worker and a port, or a private address and a port), closed until enabled. |
-| `enable_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): open an exposure for duration_s (60 to 28800 seconds) with a new key, stored for io.web alone; enabling an open one renews it, the previous enablement's sessions running to its own end. |
-| `disable_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): close an exposure at once: io.web drops its enablements and keys, and every link and session of it fails at the next request. |
-| `unpublish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal. |
-| `issue_exposure_link` | — (no HTTP route) | Fluxbee Cloud's alone (IO.cloud's relay): a one-time link to an enabled exposure, minted by io.web, opened once top-level within about 120 s; never logged. |
-| `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io.web states. |
+| `web_status` | `GET /web/status` | Read the web door: the published exposures' hosts and each exposure's view, the certificate's names, the routes pushed to the public edge with its last answer, and SY.web's state with its last answer to the exposures. |
+| `publish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): publish an exposure, a host <label>.<main name> on the public edge leading to one fixed upstream (Archi, a worker and a port, or a private address and a port), closed until enabled. |
+| `enable_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): open an exposure for duration_s (60 to 28800 seconds) with a new key, stored for SY.web alone; enabling an open one renews it, the previous enablement's sessions running to its own end. |
+| `disable_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): close an exposure at once: SY.web drops its enablements and keys, and every link and session of it fails at the next request. |
+| `unpublish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal. |
+| `issue_exposure_link` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged. |
+| `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states. |
 | `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
 | `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said. |
 | `cd_list` | `GET /cd/deployments` | List SY.deploy's deployments, by tenant, grouping kind or grouping. |
@@ -2589,7 +2587,9 @@ Served by `handle_http`, `handle_hive_paths` and `handle_modules_paths` but not 
   [SY.opa.rules](sy-opa-rules.md), [SY.wf-rules](sy-wf-rules.md), [SY.timer](sy-timer.md),
   [SY.storage](sy-storage.md), and [the router](rt-gateway.md) for the system policy.
 - [Admin internal gateway spec](../history/admin-internal-gateway-spec.md): the `ADMIN_COMMAND` contract.
-- [IO.cloud API](../io-cloud-api.md): the Cloud side of the relay.
+- [SY.cloud's contract](../io-cloud-api.md): the Cloud side of the door.
+- [SY.cloud](sy-cloud.md), [SY.web](sy-web.md), [SY.blob](sy-blob.md): the motherbee's SY services
+  behind the Cloud door, the exposures and the public artifacts.
 - [ILK and tenant model](../ilk-tenant-model-v1.md): tenants, Cloud rules.
 - [Host posture spec](../host-posture-and-exposure-spec-v1.md): why SY.admin stays on loopback.
 - [Control-path hardening](../control-path-hardening-v1.md): the A-62 table and `teardown_node`.
