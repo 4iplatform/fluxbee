@@ -268,6 +268,10 @@ header.
 - **Revocation is at once.** Whatever the new set no longer holds (a disabled exposure, an
   unpublished one, the oldest enablement of a renewal) fails at the next request, before any key
   is read. An exposure the set leaves without access is cut at once (§ How access ends).
+- **The operator's brake** (`close_all_exposures`, SY.admin's, since 0.1.182) is one such push:
+  every enabled exposure left without its enablements at once, so every link and session of them
+  fails at the next request, and the exposures stay published, closed. SY.web always runs; it is
+  never stopped to close the exposures ([SY.admin](sy-admin.md#the-exposures)).
 - **The answer** is `{status: ok, generation, changed, enablements: [{enablement_id, key: ready |
   unavailable, detail}]}`, one entry per live enablement. SY.admin's enable waits for it: SY.web
   answers once it has tried to read each key it lacks, `key: ready`, or `key: unavailable` with why

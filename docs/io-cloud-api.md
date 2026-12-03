@@ -1013,6 +1013,12 @@ upstream. Cloud publishes it, opens it for a while, and lets a person in with a 
 person then browses that host with a session the hive keeps in a cookie on that host alone. Only
 Cloud publishes, opens, closes and removes exposures, and only Cloud asks for links.
 
+- **The operator's brake** (from 0.1.182). The hive's operator can close every enabled exposure at
+  once (an incident): each one's links and sessions fail at the next request, and each stays
+  published, `state: closed`, as after a `disable_exposure`. Nothing is sent to Cloud:
+  `list_exposures` shows them closed, and Cloud reopens one with `enable_exposure`. The door never
+  offers this close.
+
 - **Reachable from 0.1.148.** Up to 0.1.146 the door answers these ops `INVALID_REQUEST` (an
   unknown op); in 0.1.147 it knows them, and the hive answers `UNAUTHORIZED`.
   `list_cloud_actions` lists them from 0.1.148.
@@ -2002,6 +2008,9 @@ post '{"op":"list_cloud_actions"}'
   `tenant_id` is checked and changes nothing (§5.2). An email held only inside one tenant, from
   before 0.1.65, is no longer found.
 - **SY.cloud's config has `io.edge_node` alone:** `io.inbound_family` is gone.
+- **The operator's brake on the exposures** (§5.8): the operator can close every enabled exposure
+  at once; Cloud sees each one `closed` in `list_exposures`, still published, and opens it again
+  with `enable_exposure`. It is not an op of the door.
 - **The exposures' web node is SY.web,** a service of the hive that always runs: `IO_WEB_ABSENT`
   is gone, and `io_web.state` is `acknowledged` or `pending`, never `absent` (§5.8).
 - **An exposure enabled before 0.1.182 needs a new enable.** Its key belongs to IO.web, and SY.web

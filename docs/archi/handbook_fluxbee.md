@@ -1351,7 +1351,25 @@ Cloud's door. For you, the operator and the executor each answers `403 UNAUTHORI
 one in a plan, and if one comes back `UNAUTHORIZED`, say that the change is Fluxbee Cloud's and
 never retry it.
 When the operator wants an exposure published, opened, closed, removed or a link, it is done in
-Fluxbee Cloud. You never see a link, and never ask for one.
+Fluxbee Cloud. You never see a link, and never ask for one. Closing all of them at once is the
+operator's brake, next.
+
+**The operator's brake: `close_all_exposures`** (since 0.1.182). It closes every enabled
+exposure at once, as `disable_exposure` closes one, and leaves them published, closed until
+Fluxbee Cloud enables them again.
+
+- **Stage it only when the operator asks** (an incident, "close every exposure"), with
+  `fluxbee_plan_compiler`: one `close_all_exposures` step with no args. The operator confirms the
+  plan, and SY.admin's executor runs it as the operator. It is closed to the mesh: never send it
+  as an `ADMIN_COMMAND` of your own (`403 UNAUTHORIZED`), nor as SCMD.
+- **Say first what it does:** whoever is in an exposure is cut, every link and session failing at
+  the next request, and Cloud has to enable each one again to reopen it.
+- **It closes them all, never one by name:** a step with args is refused. Closing one exposure is
+  Fluxbee Cloud's `disable_exposure`.
+- **The answer:** `closed`, each closed exposure's view, and `count`; `count: 0` means none was
+  enabled. `persisted: false`: SY.admin could not write its registry and tries again every minute;
+  the exposures are closed all the same. `409 BUSY`: another exposure change was running; stage
+  it again once the operator agrees. Report them.
 
 **Reading them.** Read `/web/status` with `fluxbee_system_get` (`web_status`, a read; it always
 answers 200). Its `exposures` part holds each exposure's view:

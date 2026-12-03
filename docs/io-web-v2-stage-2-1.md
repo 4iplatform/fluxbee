@@ -1,7 +1,9 @@
 # io.web stage 2.1: exposures and access (build design, decided 2026-11-13)
 
 *IO.web and IO.cloud are SY.web and SY.cloud, SY services, since 0.1.182
-([io-to-sy-v1](io-to-sy-v1.md)); this design names them as they were.*
+([io-to-sy-v1](io-to-sy-v1.md)); this design names them as they were. Decision 3's brake,
+`kill_node IO.web@motherbee`, is gone with IO.web: since 0.1.182 the operator's own close is
+`close_all_exposures` in SY.admin ([SY.admin](nodes/sy-admin.md#the-exposures)).*
 
 Base: `daily_onworking_coa` at `74ededeb`, 0.1.144 live. This is the build design of
 docs/io-web-v2.md §12.6 step 1. Every claim about existing code carries `file:line`, read on

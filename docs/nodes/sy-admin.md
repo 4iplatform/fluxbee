@@ -292,7 +292,7 @@ caller and the action; a command with no stamped caller is refused too.
 | Caller | May ask for | Checked in |
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
-| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
+| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
 | `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions and SY.deploy's six orders among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `stamp_relay_facts` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
@@ -320,16 +320,18 @@ caller and the action; a command with no stamped caller is refused too.
   the handler refuses every origin but SY.cloud@motherbee's, the HTTP API and the executor
   included, `403 UNAUTHORIZED` (`cloud_alone`). A plan step that names one reaches the handler and
   gets that refusal. They have no HTTP route; their read, `list_exposures`, is Archi's, the
-  operator's (`GET /web/exposures`) and SY.cloud's ([The exposures](#the-exposures)).
+  operator's (`GET /web/exposures`) and SY.cloud's ([The exposures](#the-exposures)). The
+  operator's brake, which closes every enabled one at once, is not Cloud's (next).
 - **Closed to the whole mesh,** Archi included: `cognition_clear`, `reset_base_runtime`,
-  `set_installation_ai`, `update_installation`, `set_hive_egress` and `clear_hive_egress`
-  (`MeshAccess::Nobody`). The operator asks for them on loopback, or Archi stages them in a plan
-  the operator confirms and the executor runs
+  `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress` and
+  `close_all_exposures` (`MeshAccess::Nobody`). The operator asks for them on loopback, or Archi
+  stages them in a plan the operator confirms and the executor runs
   ([A hive's cognition](#a-hives-cognition-the-clear),
   [The installation's ai](#the-installations-ai),
   [The installation's update](#the-installations-update),
-  [A worker behind the egress](#a-worker-behind-the-egress)). Their reads, `get_installation` and
-  `get_installation_update`, are Archi's.
+  [A worker behind the egress](#a-worker-behind-the-egress),
+  [The exposures](#the-exposures)). Their reads, `get_installation`, `get_installation_update`
+  and `list_exposures`, are Archi's.
 - **`remove_runtime_version` keeps a base runtime's `package_version`** (`RUNTIME_PACKAGE_VERSION`):
   it is the way back with `reset_base_runtime` (FINDINGS A-122).
 - **SY.wf-rules@H's packages**, with only the fields its deploys and deletes send
@@ -2080,6 +2082,7 @@ The exposures that SY.web serves ([io-web-v2-stage-2-1](../io-web-v2-stage-2-1.m
 [SY.web](sy-web.md)): one host on the public edge, `<label>.<main name>`, leading to one fixed
 upstream, opened for a window by an enablement whose key signs its links and sessions. Fluxbee Cloud alone publishes, enables,
 disables and unpublishes them and asks for their links ([Who may call what](#who-may-call-what)).
+The operator alone closes every enabled one at once, `close_all_exposures`, the brake.
 Source: `src/bin/sy_admin/exposures.rs`.
 
 - **The registry**, `/var/lib/fluxbee/state/sy-admin/exposures.json` (schema 1), written as
@@ -2134,9 +2137,9 @@ Source: `src/bin/sy_admin/exposures.rs`.
   with the same upstream, published already, answers `created: false` with no such check (a
   retry after a lost answer must not be refused by a DNS failure or an address changed since).
   SY.web keeps its own check: the registry's address can change after publish.
-- **One change at a time** (the exposure lock): a publish, enable, disable or unpublish asked
-  while another runs answers `409 BUSY` with `payload.retryable: true` at once, after its field
-  checks, nothing read or changed. `issue_exposure_link` and `list_exposures` take no lock and
+- **One change at a time** (the exposure lock): a publish, enable, disable, unpublish or
+  `close_all_exposures` asked while another runs answers `409 BUSY` with
+  `payload.retryable: true` at once, after its field checks, nothing read or changed. `issue_exposure_link` and `list_exposures` take no lock and
   never answer `BUSY`.
 - **publish_exposure** `{label, upstream}`: the host; the same label with the same upstream
   answers the same exposure (`created: false`, nothing written or pushed), another upstream under
@@ -2158,6 +2161,18 @@ Source: `src/bin/sy_admin/exposures.rs`.
   route, io_web, persisted}`; its keys stay in the vault, and its name on the certificate until
   the renewal. An id no exposure has answers `404 EXPOSURE_NOT_FOUND`: after an unpublish whose
   answer was lost, it means done.
+- **close_all_exposures**, the operator's brake (since 0.1.182; `handle_close_all_exposures`):
+  every exposure with a live enablement closed at once, as a disable closes one: their
+  enablements cleared in one change, SY.web's set pushed once for them all (SY.web drops their
+  keys, and every link and session of them fails at the next request), then the file written.
+  They stay published, their hosts and routes kept, closed until Fluxbee Cloud enables them
+  again. It takes no body (`POST /web/exposures/close`; a field is `400 INVALID_REQUEST`) and
+  answers `{closed: [view], count, persisted}`; with none enabled, nothing is pushed or written
+  and `count` is 0. "Live" is the disable's test: an exposure closed in its view while the
+  enablement its last one renewed still runs sessions is closed too, and counted. The registry
+  unreadable at SY.admin's start answers `500 RECORD_FAILED`. Closed to the whole mesh, Archi
+  and SY.cloud included (`MeshAccess::Nobody`): the operator runs it on loopback, or Archi stages
+  it, one plan step with no args, and the executor runs it once the operator confirms.
 - **issue_exposure_link** `{exposure_id}` asks SY.web for a link to the last enablement, the
   one SY.web mints links from (`IO_WEB_ACCESS_LINK {exposure_id, enablement_id, generation}`):
   `409 EXPOSURE_CLOSED` while closed. When SY.web's set is older (`ENABLEMENT_UNKNOWN`, `EXPOSURE_UNKNOWN`) SY.admin pushes it
@@ -2186,8 +2201,9 @@ Source: `src/bin/sy_admin/exposures.rs`.
 - **The logs** name each exposure by its id and host, never a key, a link or a code:
   `exposure published`, `exposure enabled` (its end, slot and version), `exposure disabled`,
   `exposure unpublished`, `link issued` (its `link_id`), `SY.web issued no link`, and SY.web's
-  answers when they change. The five actions are in the audit log with their params; the link an
-  answer carries never is.
+  answers when they change; the brake logs one WARN line that names the count, the ids and the
+  hosts, when it closes any. The five actions and the brake are in the audit log with their
+  params; the link an answer carries never is.
 
 ## Cloud's origins
 
@@ -2551,7 +2567,8 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `unpublish_exposure` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal. |
 | `issue_exposure_link` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged. |
 | `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states. |
-| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
+| `close_all_exposures` | `POST /web/exposures/close` | The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms. |
+| `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
 | `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said. |
 | `cd_list` | `GET /cd/deployments` | List SY.deploy's deployments, by tenant, grouping kind or grouping. |
 | `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed. |

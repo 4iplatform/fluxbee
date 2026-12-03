@@ -1116,6 +1116,15 @@ Fluxbee Cloud issues. A recent `routes.upstream.last_failure` with
 everything else ready means SY.web refused the edge or did not answer it: the edge's journal on the
 ingress and SY.web's on the motherbee say why.
 
+**The brake.** To close every enabled exposure at once, the operator asks SY.admin on the
+motherbee for `close_all_exposures`: `POST /web/exposures/close` with no body, or a plan Archi
+stages and the operator confirms. SY.web drops their keys in one push, so every link and session
+of them fails at the next request; the exposures stay published, closed, until Fluxbee Cloud
+enables them again. The answer names each one closed (`closed`, `count`); `count: 0` means none
+was enabled ([SY.admin](../nodes/sy-admin.md#the-exposures)). Up to 0.1.181 the brake was
+stopping IO.web; SY.web is a service of the motherbee that always runs, and is never stopped
+for it.
+
 ## Health checks
 
 | Check | What it tells |
