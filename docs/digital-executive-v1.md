@@ -1587,3 +1587,29 @@ Options (b), a label over several agents, and (c), one node that does everything
      ED's email among its blanks, makes the ED (its person, document and conscious). Every
      connection, the email's too, is added later into the ED's grouping, and carries the ED's
      email. A connection that does not connect no longer stops an ED.
+
+## 62. Notes, 2026-12-03: Fluxbee Cloud's two asks
+
+- **Cloud asked** to edit an ED's information, and to add a connection before its credential. Both
+  are consolidated in [digital-executive-v1-cloud-asks](digital-executive-v1-cloud-asks.md).
+- **Decided (the operator):**
+  1. **Only what is not identity is edited:** the ED's settings (its zone, the country where it
+     works, its region and its default language). Never its names, its email or its persona:
+     *"no identidad"*.
+  2. **The settings live in identity, in the person's document,** and the ED reads them from there:
+     *"imaginaba info guardada del ED como parte de la info de identity, no algo nuevo"*. SY.deploy
+     writes the document at the birth only. Its record keeps what the birth was ordered with.
+  3. **A new field comes with the software change that needs it,** *"no en otro momento"*.
+  4. **Languages: the default only** (*"dejá idioma por defecto"*). This closes A-423 for the ED.
+  5. **The complex layers stay out of identity for now:** roles and structure. Whether some of it
+     moves to layer 1, or the other way, comes later.
+  6. **B:**
+     - a connection may be ordered before its credential;
+     - one that does not connect stays, with its state;
+     - a connection is never edited: its password changes with `put_token` in place, and the rest by
+       removing the connection and adding it again.
+- **Next:**
+  1. The operator reviews the *proposed* details of both docs.
+  2. The skeleton's stage 2 is built, its §6 included.
+  3. The ED's settings go out in a release of their own.
+  4. Then io.imap's talk.

@@ -1,0 +1,252 @@
+# The Digital Executive v1: Fluxbee Cloud's two asks (2026-12-03)
+
+**Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
+point by point.** What is marked *proposed* is a detail for the operator's review before any code.
+Nothing is built.
+
+Fluxbee Cloud asked for two things:
+
+1. **To edit an ED's information.** Today nothing changes an ED after its birth: what it was born
+   with is fixed, since the deployment it was born with cannot be removed alone
+   (`DEPLOYMENT_NOT_REMOVABLE`).
+2. **To add a connection before its credential.** Today the order fails with `CREDENTIAL_MISSING`,
+   and a mailbox is tried when it is added. This clashes with adding a capability first and its
+   connections' credentials later: a WhatsApp token from Meta can take days, and a connector's API
+   key may be in someone else's hands.
+
+The first is answered in §1, the second in §2. Neither touches the IO skeleton's design, except
+one point of its control plane (§2.6), which goes into
+[its stage 2](io/io-skeleton-v1-stage-2.md).
+
+## 1. The ED's settings live in identity
+
+**Decided (the operator, 2026-12-03):**
+
+- **Only what is not identity:** *"solo es cambiar algunas cosas, no todo… zona horaria, y lenguaje
+  tal vez… no identidad"*.
+- **It lives in identity, not in something new:** *"si no están en identity no existen, la idea es
+  que viva todo ahí… imaginaba info guardada del ED como parte de la info de identity, no algo
+  nuevo"*. The deployment's record must not end up saying something else than identity.
+- **A field comes with software:** *"si el campo no existe se debe agregar si se necesita por
+  cambio de software, no en otro momento"*.
+- **Languages: the default only:** *"dejá idioma por defecto"*.
+- **The complex layers stay out for now:** *"para lo más complejo por ahora no lo pensábamos meter
+  en identity porque es más grande que la capacidad de la memoria, crecería mucho, capas de roles,
+  estructura, etc."* Later the operator will see whether some of it moves to layer 1, or the other
+  way (§4).
+
+### 1.1 What the code does today (read 2026-12-03)
+
+- **The person's document is the ED's main layer in identity**
+  ([stage 2 §1.2](digital-executive-v1-stage-2.md)). It holds:
+  - the ED's names and short id;
+  - `personality`: its asset's hash and the settings (`timezone`, `country_code`, `region_code`,
+    `primary_language`, `additional_languages`).
+
+  `set_person_document` writes a new version of it, for SY.deploy, the operator and Archi. The
+  motherbee writes its file in the people folder, the workers receive it, and the identity SHM
+  names its hash.
+- **Cloud already reads the ED from it:** `cd_tree` carries each ED's document.
+- **The conscious does not read it.** It takes its zone and languages from its personality asset,
+  which its definition names.
+  - So the same settings are in three places: the deployment's blanks, the document and the asset.
+  - A document edited today would change what Cloud shows, not what the ED does.
+- **SY.deploy puts its own version of the document back.** It re-sends the document whenever the
+  SHM's hash differs from the one its blanks give (`push_person`). It does so only while the
+  founding deployment runs: at the birth, or when a failed one resumes. An `active` deployment
+  never runs again, but such a run after an edit would undo the edit.
+- **The three live EDs on 8.x** carry `timezone`, `country_code` and `primary_language` in their
+  documents. None carries `additional_languages`.
+
+### 1.2 The settings
+
+- **Which:** the fields of `personality` the system uses:
+  - `timezone`, an IANA name;
+  - `country_code`, the country where the ED works (a nationality is the persona's, in its
+    biography);
+  - `region_code`, optional;
+  - `primary_language`, the language the ED speaks by default.
+- **Identity, never changed this way:** the display name, the company, the email and the short id;
+  and the persona: its description, biography and narrative.
+- **Languages: the default only.** `additional_languages` leaves the plain ED: its blank, its
+  document and its asset.
+  - The model answers in the language it is written in. What the ED needs is its default.
+  - This also closes A-423 for the ED: its string list is what ai.generic refused.
+  - An agent Archi makes keeps its personality's `{code, level}` list, as today.
+- **A new setting** comes with the software change that needs it, and that change fills it in for
+  the EDs already born.
+
+### 1.3 One place for each datum
+
+- **After the birth, the document is the truth.** Cloud reads it (`cd_tree`, as today).
+- **SY.deploy writes the document at the birth only,** when the person has none. A run of the
+  founding deployment no longer compares the hash, so an edit is never undone. The deployment's
+  blanks stay what the birth was ordered with: its history, never the ED's state.
+- **The ED reads its settings from its person's document.**
+  - The conscious already reads its own ILK's entry every 10 s, to confirm the person it speaks as
+    (`speaks_as`). With the person confirmed, it also reads that person's entry and its document's
+    hash.
+  - When the hash changes, it reads the file, `<blob>/people/person-<uuid>_<hash16>.json`, the way it
+    reads agent assets: no link followed, at most 64 KiB. Then it takes the settings, hands its zone
+    over again and composes its prompt again. Live, with no restart.
+  - A file that has not arrived yet (A-338): it keeps what it has and reads again at the next poll.
+  - With no person confirmed, it behaves as without one, as today.
+- **The asset keeps who the ED is:** its name, description, biography and narrative.
+  - The plain ED's next version stops writing the settings into the asset *(proposed: plain-ed 4)*.
+  - An agent that speaks as no person, such as one Archi makes, keeps its settings in its asset, as
+    today. The source depends on the kind of agent; nothing overrides one datum with another.
+- **The prompt** shows the settings as today, and names the language as the default *(proposed:
+  `Default language: es`)*.
+
+### 1.4 The edit
+
+- **One identity action, with a narrow mode** *(proposed)*. `set_person_document` takes exactly one
+  of:
+  - `document`: the whole document, as today. For SY.deploy at the birth, the operator and Archi.
+  - `settings`: only the fields of §1.2. SY.identity writes a new version with those fields changed
+    and every other field as it was. It does so in one step on the primary, so two edits never lose
+    each other.
+- **Who:**
+  - Cloud, through SY.cloud: a relayed op, `set_ed_settings` *(proposed)*, as `update_tenant` is.
+    It takes the `settings` mode only, and only for an ED of the tenant Cloud claims.
+  - Archi and the operator.
+- **Checked:**
+  - The person has a document, so it is an ED that was born.
+  - The zone is an IANA name. A document that names another is refused with `INVALID_REQUEST`, the
+    document check's code, whatever writes it.
+  - At the birth too, the plain ED's blank answers `BLANK_INVALID` for such a zone. Today a typo
+    leaves the ED in UTC, with only a WARN in its log.
+  - Old names still pass: two live EDs use `America/Buenos_Aires`, a link in the zone database.
+- **What the ED does with it:**
+  - It takes the change within 10 s, once the file has reached its hive.
+  - Its pending tasks keep their instants. They already show in the ED's current zone, naming it.
+  - Its memory does not change.
+
+**Example.** Laura, an ED, moves to Madrid. Cloud sends `set_ed_settings` with Laura's ILK and
+`{"timezone": "Europe/Madrid", "country_code": "ES"}`.
+1. Identity writes the second version of her document.
+2. Within seconds her conscious reads it, and her prompt names Europe/Madrid. When Juan asks for
+   "tomorrow at 9", it is Madrid's 9.
+3. A task she set earlier for Friday 09:00 (America/Argentina/Buenos_Aires) now shows as Friday
+   13:00 (Europe/Madrid): the same instant.
+4. Cloud's tree shows the new values.
+
+## 2. A connection that waits for its credential (B)
+
+**Decided (the operator, 2026-12-03):** B.
+- A connection may be ordered before its credential.
+- A connection that does not connect stays, with its state.
+- There is no edit of a connection.
+
+### 2.1 What the code does today (read 2026-12-03)
+
+- **`cd_deploy` checks each credential its blanks name** in the tenant's vault, before anything is
+  recorded: `CREDENTIAL_MISSING` (409). It also guards each key's assignment: a key goes to one
+  node, so it refuses with `CREDENTIAL_IN_USE`.
+- **A connection's steps:**
+  1. Its IO is launched.
+  2. The key is assigned to the IO (`vault_assign`). SY.vault refuses that for a key it does not
+     hold.
+  3. `check_connection` waits up to 90 s for `connected`.
+
+  An `auth_failed`, an `untrusted_certificate`, an `unreachable`, or no answer retires the IO and
+  fails the deployment with `CONNECTION_FAILED`. Such a deployment never resumes: the order goes
+  again under a new request key.
+- **The IO skeleton contradicts itself.** At boot, a credential SY.vault does not hold waits for
+  SY.vault's notice. `CONFIG_SET` refuses the same config (`missing_secret`).
+- **SY.vault broadcasts each change** (`VAULT_SECRET_CHANGED`) to every node but the DMZ's.
+- **Since 0.1.179 Fluxbee ships no connection.** io.imap brings its own (`email-imap`), and
+  WhatsApp's will come with its IO.
+
+### 2.2 The order
+
+- **Taken without its credential:** a credential a blank names no longer answers
+  `CREDENTIAL_MISSING`.
+- **`CREDENTIAL_IN_USE` stays:** a key goes to one node.
+- **The tenant's general AI key is not a connection's:** `AI_KEY_MISSING` stays.
+- **Cloud's flow:** one order, then the credentials, until the connection connects.
+
+### 2.3 The key, when it arrives
+
+- **SY.deploy assigns it when SY.vault holds it** *(proposed)*. On a `put` notice of a key that one
+  of the tenant's deployments waits for, it sends that key's `vault_assign`, and its record notes it.
+- **At its own boot** it reads (`vault_list`) the keys its deployments still wait for, since a
+  notice may have passed while it was down.
+- **The IO** is told by SY.vault's notice of the assignment. It reads the credential and starts its
+  channel.
+
+### 2.4 The connection's state, never a retire
+
+- **The IO reports `extensions.connection.state`:** `waiting_credential` *(new, proposed name)*,
+  `connecting`, `connected`, `auth_failed`, `untrusted_certificate` or `unreachable`.
+- **`check_connection` waits for the first state that is not `connecting`,** up to 90 s, and writes
+  it into the record. The deployment goes `active` whatever the state said *(proposed)*.
+- **No state retires the IO.** `CONNECTION_FAILED` and its "never resumes" go away.
+- **How each state heals:**
+  - `waiting_credential`: Cloud's `put_token`.
+  - `auth_failed`: another `put_token` on the same key. The IO reads it again and connects by
+    itself.
+  - `unreachable`: the IO keeps trying, so a passing outage heals alone. Today an outage during the
+    check at the creation retires the connection.
+  - `untrusted_certificate`, or a wrong host or port: `cd_remove`, and the connection added again
+    with the right data. Its IO comes back with the same identity in 4 to 10 s (0.1.170).
+- **Cloud follows the state** in each node's status (`cd_get`, `cd_tree`), which always shows what
+  is missing.
+
+### 2.5 No edit of a connection
+
+- **A password** changes in place: `put_token` on the same key.
+- **The rest** (a host, a port, a pinned certificate) changes rarely: the connection is removed and
+  added again.
+- **The mail that arrives in that gap** is io.imap's to solve: it continues from the last mail it
+  took. So is the mail a connection that waited days takes when it first connects (today, since its
+  order: `take_since`). Both go to io.imap's talk.
+
+### 2.6 The skeleton's part
+
+`CONFIG_SET` takes a config whose credential SY.vault does not hold, and waits for it as at boot.
+Its status says `waiting_credential` meanwhile. This goes into
+[the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §6.
+
+## 3. How it ships *(proposed)*
+
+- **The ED's settings (§1): a release of their own, before io.imap.** It touches:
+  - SY.identity: the `settings` mode and the IANA check;
+  - SY.admin and SY.cloud: the op;
+  - SY.deploy: the document at the birth only, and the blank's IANA check;
+  - the personality asset's builder (`src/agent_assets.rs`): it accepts an asset without settings,
+    while Archi's tool still asks for them;
+  - ai.generic: it reads the person's document, and takes an asset without settings;
+  - plain-ed 4.
+
+  ai.generic and plain-ed 4 go in the same release: until the former changes, it refuses an asset
+  without settings.
+
+  Its gate on 8.x:
+  1. A live ED's zone is changed through Cloud's door.
+  2. Its conscious takes the zone with no restart.
+  3. A task shows in the new zone.
+  4. The tree shows the change.
+  5. A zone that is not IANA is refused, both at the birth and at the edit.
+- **B (§2.2 to §2.5): with io.imap's first release,** since its `email-imap` package is the first
+  connection since 0.1.179. Its gate:
+  1. A connection is ordered before its credential.
+  2. The credential arrives and the connection connects.
+  3. A wrong password, then its fix.
+- **The skeleton's part (§2.6):** with its stage 2, by CI.
+- **Cloud's contract** ([docs/io-cloud-api.md](io-cloud-api.md)) changes with each release, and
+  Cloud's team gets it with that release:
+  - the new op;
+  - the blank without `additional_languages`;
+  - `BLANK_INVALID` for a zone;
+  - B's states.
+
+## 4. Later
+
+- **The profile** (stage 5: position, boss, responsibilities), with the operator's call that the
+  complex layers (roles, structure) stay out of identity for now. A fact for that talk: the
+  document is a file of at most 64 KiB in the people folder, and the identity SHM carries only its
+  hash.
+- **Layer 1 and layer 2:** which data moves where.
+- **Any other node that reads a credential** a blank names follows B's rule; the skeleton's IOs are
+  the first.

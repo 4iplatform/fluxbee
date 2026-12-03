@@ -23,7 +23,7 @@ channel's need enters the skeleton only as a rule said without that channel's te
 - **An IO's common events and errors are log,** a failed send among them, as today: the 2026-12-01
   call stands. *"yo para todo el sistema me imagino un watchdog AI pero no existe hoy. Es todo
   log."* What is special in a channel (a mail's bounce report) goes to that IO's talk.
-- **A subject links nothing.** Tasks stop writing where they were set (§6). *"un humano te manda
+- **A subject links nothing.** Tasks stop writing where they were set (§7). *"un humano te manda
   CUALQUIER subject, rara vez conecta con lo real del email… que la tarea la largue el agente con su
   descripción propia, cosa de él, su tarea"*.
 - **Agents do not talk through IOs.** Between agents it stays capabilities
@@ -79,7 +79,7 @@ mails from Juan in one thread within a minute reach the ED as two messages, each
 
 **The readers of `meta.context.io` today** (read in the code): `notice` (the AI runtime and the
 runner's block), `reply_target` (answers, tasks, capabilities), `sender` (a hint, the frontdesk),
-`channel` (the tasks' `from`, which §6 removes) and `conversation.thread_id` (the SY nodes' router
+`channel` (the tasks' `from`, which §7 removes) and `conversation.thread_id` (the SY nodes' router
 messages). The way back already exists: `reply_target.params` is the IO's, carried and handed back
 to `send` as it is.
 
@@ -157,7 +157,35 @@ que lo veo, escribilo así pero poné PARA DISCUTIR ANTES DE HACER"*.
 - Its cost, as first seen: the seal (an HMAC) and a key per node. A purged node takes its old
   conversations with it: a task due later gets `not_sent`, logged.
 
-## 6. Found on the way, and the AI SDK's part
+## 6. A credential not there yet (Cloud's B)
+
+**Decided (the operator, 2026-12-03,** [Cloud's asks §2](../digital-executive-v1-cloud-asks.md)**):**
+a connection may be ordered before its credential, and a connection that does not connect stays,
+with its state.
+
+- **Found:** the skeleton contradicts itself.
+  - At boot, a credential SY.vault does not hold waits for SY.vault's notice
+    (`start_with_retries`).
+  - `CONFIG_SET` refuses the same config with `missing_secret`, since it starts the new instance
+    before it takes the config (`try_config_set`).
+- **`CONFIG_SET` takes it and waits, as at boot.**
+  1. The config passes the contract's checks and the channel's.
+  2. It is written, and becomes the effective one.
+  3. The channel stays stopped until SY.vault's notice of the key starts it
+     (`refresh_credentials`).
+- **A read SY.vault refuses** because the key is not assigned to the node yet is `missing_secret`
+  too, so the node waits the same way. SY.vault's notice of the assignment starts it.
+- **The status says so** *(proposed name)*. `extensions.connection.state` is `waiting_credential`
+  whenever the node waits for a credential SY.vault does not hold: at boot, after a `CONFIG_SET`,
+  or after its credential was deleted.
+  - Today the status carries no `connection` while the channel does not run.
+  - SY.deploy and Cloud read this state ([Cloud's asks §2.4](../digital-executive-v1-cloud-asks.md)).
+- **What does not change:**
+  - A config whose channel does not start with the credentials it has, such as a wrong password, is
+    refused, and the running config stays (the operator, 2026-12-01).
+  - When SY.vault does not answer (`vault_unavailable`), the config is refused too.
+
+## 7. Found on the way, and the AI SDK's part
 
 - **A-422: the AI's later answers would be refused.** A task's answer and the answer to a
   capability's late result go by `address_to_conversation`, which writes `meta.context.io` as
@@ -175,17 +203,17 @@ que lo veo, escribilo así pero poné PARA DISCUTIR ANTES DE HACER"*.
   The conversation stays. A pending task's old `from` is ignored, since a payload is read field by
   field.
 
-## 7. How it ships *(proposed)*
+## 8. How it ships *(proposed)*
 
-- **The skeleton (§2 to §5):** CI, as stage 1. The crate ships in no binary until its first channel
+- **The skeleton (§2 to §6):** CI, as stage 1. The crate ships in no binary until its first channel
   IO.
-- **The AI SDK (§6):** in ai.generic, with io.imap's first release. That release's gate on 8.x is
+- **The AI SDK (§7):** in ai.generic, with io.imap's first release. That release's gate on 8.x is
   the real proof: whole messages, a notice, an answer, a task's answer, and a send refused to another
   node. Alone, the release would prove nothing new, since no skeleton IO runs.
 - **Then io.imap,** with its own talk first. Its name is the old one (*"el nombre del nodo ponelo
   como estaba antes"*): IMAP to read, SMTP to send.
 
-## 8. Later
+## 9. Later
 
 - Control 2, the seal: to discuss before building (§5).
 - The ED's side of writing first: a task for a person (§4).
