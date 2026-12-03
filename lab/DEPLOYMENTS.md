@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.183** | 2026-12-03 | `fd9e1181` | motherbee + spokes (core): FINDINGS A-417 (no runtime pin in SY.deploy: a deployment's nodes run the version their package names, `current` unless it names one; the record names none, and `cd_get`, `cd_list` and `cd_tree` name a node's version only in its `status`) and A-418 (a spoke's orchestrator writes needrestart's exclusion of Fluxbee's units with its core units, at each boot and each core update) | ✅ live, gate0283 19 PASS, 0 FAIL (1 SEE: the two old IO.imap nodes keep their pins, stopped); found A-420 | snapshot `pre-nopin-0-1-183` |
 | **0.1.182** | 2026-12-03 | `5ce31a04` | motherbee + spokes (core): io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md): SY.cloud, SY.web and SY.blob @motherbee, units of the .deb with system ILKs; the old IO nodes retired and Cloud's door published again (a new URL and token); `get_ilk` by email answers without `matches` (A-399), A-256 closed by deletion; the operator's brake, `close_all_exposures` | ✅ live, gate0282 34 PASS (2 FAILs of the gate tool, redone); found A-417, A-418, A-419 | snapshot `pre-sy-0-1-182` (the IO nodes are gone: `apt install fluxbee=0.1.181` alone does not bring them back) |
 | **0.1.181** | 2026-12-02 | `b0d5b51c` | motherbee + spokes (core): FINDINGS A-383 (an ED's email is no one else's on `ILK_ADD_CHANNEL` to a person and on a person's restore) and A-414 (a package whose runtime the installation lacks answers `RUNTIME_NOT_AVAILABLE`, not retryable) | ✅ live, gate0281 12 PASS (1 FAIL of the gate tool, redone) | snapshot `pre-a383-0-1-181` · `apt install fluxbee=0.1.180` |
 | **0.1.180** | 2026-12-02 | `81248976` | motherbee + spokes (core): an ED born with its email and no connector (notes §61: `plain-ed` 3, every connection an order of its own, `EMAIL_CONNECTION_REQUIRED` gone); FINDINGS A-412 (`cd_list`'s summary pages), A-413 (removed base runtimes leave the manifest), A-397 (`plain-ed` 1 withdrawn); the old packages unpublished | ✅ live, gate0280 18 PASS; found A-414 | snapshot `pre-ednoconn-0-1-180` · `apt install fluxbee=0.1.179` |
@@ -191,6 +192,63 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.183 — no runtime pin in SY.deploy, and needrestart's exclusion on the spokes (FINDINGS A-417, A-418)
+
+- **Date:** 2026-12-03 · **Previous version:** 0.1.182 · **Commit:** `fd9e1181`.
+- **Scope:** motherbee and the three spokes (core): SY.deploy, the solution package's format
+  (`src/solution_package.rs`) and sy-orchestrator. Branches `coa/spoke-needrestart` (A-418) and
+  `coa/no-runtime-pin` (A-417), CI green on each.
+- **Why:** 0.1.182's timeline found two EDs down since 2026-12-02 07:00Z: SY.deploy had pinned
+  each node to the runtime version current at its deployment, the .deb keeps only the current
+  one, and an unattended upgrade's needrestart on worker1 (no exclusion there, A-418) restarted
+  them onto deleted binaries. The operator decided on 2026-12-03: no pin; *"current es funciona
+  con el que esta ahora"*, a package's author may name a node's exact version case by case, and
+  what the .deb brings is always `current`. The three EDs were lifted before the release, at
+  05:32:56Z, by SY.admin's `set_node_config` (`requested_runtime_version` `current`).
+- **What changed:**
+  - **A-417:** a package's AI or IO node may name `runtime_version`, `current` unless it names one
+    (a WF names none). SY.deploy checks it against the manifest (`RUNTIME_NOT_AVAILABLE` for a
+    version the installation lacks) and launches it as named; its record names no version, the
+    desired state takes it from the package's copy, so the records written before need no
+    conversion. `cd_get`, `cd_list` and `cd_tree` name a node's version only in its `status`.
+    Texts: the ED design's §5.6, stage 2's §3.2, docs/nodes/sy-deploy.md, Archi's handbook (a
+    pin on a runtime of the .deb ends at its next release) and Cloud's contract (§5.9, §9 0.1.183).
+  - **A-418:** a spoke's orchestrator writes `/etc/needrestart/conf.d/fluxbee.conf` (the .deb's
+    bytes, compiled in) with its core units, at each boot and each core update; a motherbee
+    leaves it to the .deb.
+- **Build:** on fb-build 05:54:56–06:15:23Z (20.5 min); published in 13 s.
+- **The deploy:** the mark at 06:15:55Z; `ops deploy 0.1.183 --snapshot pre-nopin-0-1-183 --drop
+  pre-sy-0-1-182` in 254 s: snapshots 32.2 s, the motherbee's apt 122.4 s, its admin on the
+  version 40.1 s, the spokes answering 9.5 s, the installation update call 21.7 s, the hives on
+  the target 15.1 s (worker1 last, 35.6 s after the call), health 6.4 s, clean.
+- **The EDs moved on their own:** worker1's orchestrator, still 0.1.182, saw `current` move and
+  relaunched the three EDs on 0.1.183 at 06:19:12Z, 197 s after the mark, about 0.35 s each and
+  6 s before worker1's core update; the router's restart in that update only reconnected them.
+- **Checked on 8.x (the gate, gate0283, 06:20:30–06:21:36Z; `scratchpad/gate-tools/r183_gate.py`,
+  git-ignored; 19 PASS, 1 SEE; no model call; each step alone):**
+  - **The smoke:** a throwaway node RUNNING in 5.4 s on 0.1.183, stopped; a stopped one reads
+    STOPPED.
+  - **The three EDs** (Pedro Live, AI.ed6dsqkrd6, AI.ed2mgrduqf): RUNNING and HEALTHY, requesting
+    `current`, running ai.generic 0.1.183, untouched by the gate.
+  - **An ED** born through SY.cloud in 4.6 s: its conscious requested `current` and runs 0.1.183;
+    `cd_get`'s nodes are `{ilk_id, node_name, role, runtime, work_role}`; `cd_list` (0.74 s) and
+    `cd_tree` (1.45 s) name no `runtime_version` outside a node's `status`, which says 0.1.183.
+    Removed in 3.4 s.
+  - **needrestart:** the motherbee and the three spokes hold the .deb's bytes; each spoke's
+    orchestrator logged the write once, in its core update (egress1 +202.9 s, ingress1 +207.2 s,
+    worker1 +210.5 s from the mark).
+  - **SEE:** worker1's managed nodes, before and after: every ED's AI follows `current`; the two
+    IO.imap nodes of the old email connections keep their pins to io.imap (gone since 0.1.179),
+    STOPPED as they were.
+- **The timeline (`ops timeline` since the mark):** no ERROR. SY.vault's restart re-announced its
+  secrets, and SY.identity and SY.storage restarted a second time for it, about 5 s after their
+  release restart; SY.cloud's door registration failed four times meanwhile and then held:
+  **A-420** (low), also in 0.1.182's deploy.
+- **Rollback:** snapshot `pre-nopin-0-1-183`. With `apt install fluxbee=0.1.182` alone, its
+  SY.deploy cannot read a record 0.1.183 wrote (a node there names no `runtime_version`, which
+  0.1.182 requires): it lists the file as unreadable and leaves that deployment out. On
+  2026-12-03 that is only the gate's removed ED; the three EDs' records are as 0.1.182 wrote them.
 
 ## 0.1.182 — io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md), and the operator's brake
 
