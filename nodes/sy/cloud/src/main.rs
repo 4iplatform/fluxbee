@@ -853,28 +853,18 @@ fn ed_by_email(
         .filter(|ilk| ilk.is_virtual))
 }
 
-/// The account an email belongs to (docs/ilk-tenant-model-v1.md §2.1): first the installation-wide
-/// scope, where a Fluxbee Cloud account lives; then, when the request names a tenant, that tenant's
-/// own scope, where an email the scope migration left ambiguous (or a core older than this node)
-/// still is.
+/// The Fluxbee Cloud account an email belongs to (docs/ilk-tenant-model-v1.md §2.1): the `cloud`
+/// channel in the installation-wide scope, the root tenant's, where `register_human` provisions it,
+/// whatever tenant the person is charged to. One probe of the index.
 fn account_by_email(
     identity: &impl IdentityShm,
     email: &str,
-    tenant: Option<&str>,
 ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
-    if let Some(found) = identity.resolve(
+    identity.resolve(
         CLOUD_CHANNEL_TYPE,
         email,
         fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
-    )? {
-        return Ok(Some(found));
-    }
-    match tenant {
-        Some(tenant) if tenant != fluxbee_sdk::DEFAULT_ROOT_TENANT_ID => {
-            identity.resolve(CLOUD_CHANNEL_TYPE, email, tenant)
-        }
-        _ => Ok(None),
-    }
+    )
 }
 
 /// The answer to a read the identity SHM could not give: never "it does not exist".
@@ -1450,10 +1440,11 @@ async fn dispatch_cloud_op(
     let mut params = request.get("params").cloned().unwrap_or_else(|| json!({}));
 
     // get_ilk_details accepts an email selector: pre-resolve email -> canonical ilk_id from the
-    // local identity SHM (O(1) probe of the (cloud, email, tenant) index — the account lookup the
-    // LOCAL `get_ilk` email path makes), then relay by ilk_id exactly as before. Admin/identity
-    // never learn about the email selector; the translation below stays pure. The email selects
-    // an account only: an ED's email, which `get_ilk` answers too, is none and answers NOT_FOUND.
+    // local identity SHM (one probe of the index, `account_by_email`: the installation-wide
+    // account, as the LOCAL `get_ilk` email path finds it), then relay by ilk_id exactly as before.
+    // Admin/identity never learn about the email selector; the translation below stays pure. The
+    // email selects an account only: an ED's email, which `get_ilk` answers too, is none and
+    // answers NOT_FOUND.
     if op == "get_ilk_details" {
         // Exactly-one selector, mirroring the local get_ilk arm: both present is ambiguous
         // (a stale ilk_id next to a fresh email would silently win) — fail loud instead.
@@ -1465,18 +1456,17 @@ async fn dispatch_cloud_op(
             );
         }
         if let Some(email) = optional_trimmed(&params, "email") {
-            // A tenant is optional here; when named it must be canonical and not the root one.
-            let tenant = match tenant_id {
-                Some(raw) => match claimed_tenant(Some(raw), "get_ilk_details") {
-                    Ok(v) => Some(v),
-                    Err(e) => return e,
-                },
-                None => None,
-            };
+            // A tenant is optional here; when named it must be canonical and not the root one, and
+            // it changes nothing in what the email selects (FINDINGS A-399).
+            if let Some(raw) = tenant_id {
+                if let Err(refused) = claimed_tenant(Some(raw), "get_ilk_details") {
+                    return refused;
+                }
+            }
             if !email.contains('@') || email.len() < 3 {
                 return cloud_error("params.email must be a valid email address");
             }
-            match account_by_email(&HiveIdentityShm(hive_id), &email, tenant.as_deref()) {
+            match account_by_email(&HiveIdentityShm(hive_id), &email) {
                 Ok(Some(resolved)) => {
                     params["ilk_id"] = json!(resolved.ilk.ilk_id);
                 }
@@ -1825,16 +1815,8 @@ fn shm_read_answer(
     }
 }
 
-/// `get_ilk` by `params.email`, in two modes that the envelope tenant's PRESENCE picks:
-/// - TENANT-SCOPED (0.1.32), with a tenant: `{exists, ilk}`, one ILK at most, by O(1) probes of
-///   the SHM's (channel_type, address, scope) index — the io.api inbound-resolve pattern.
-/// - EMAIL-ONLY, without one (the website's first-login case: the email is the only datum it
-///   has): `{exists, ilk, matches}`. `matches` lists ONE ilk per tenant where the email exists
-///   (identity uniqueness is per (channel, address, scope), never global, so an email the scope
-///   migration left behind can be two ilks in two tenants); `ilk` is set only when the match is
-///   unambiguous (exactly one), the common case.
-///
-/// What it finds, in this order (`email_matches`):
+/// `get_ilk` by `params.email`: `{exists, ilk}`, one identity at most (FINDINGS A-399). What it
+/// finds, in this order (`email_holder`):
 /// 1. An ED's email (FINDINGS A-394, `ed_by_email`), whatever tenant the ED is charged to, as by
 ///    id: Cloud asks before it sends a proof code, which an ED's mailbox would hand to its
 ///    conscious. The subset says so (`virtual: true`). SY.identity keeps an email from being both
@@ -1842,14 +1824,13 @@ fn shm_read_answer(
 ///    `check_email_not_an_eds` at a signup); were both ever found, the ED answers alone: the
 ///    address's mailbox is the ED's, so a code sent there reaches it whoever holds the login, and
 ///    SY.identity's ILK_PROVISION looks for an ED's address first too (`installation_holder_of`).
-/// 2. The account (`account_by_email`): the `cloud` channel in the installation-wide scope, then
-///    in the claimed tenant's own scope.
-/// 3. EMAIL-ONLY: the `cloud` channels in every scope (`accounts_in_every_scope`), for an email
-///    the scope migration left ambiguous (docs/ilk-tenant-model-v1.md §2.1); the tenant is part
-///    of the index key, so no probe exists without it.
+/// 2. The Fluxbee Cloud account (`account_by_email`): the `cloud` channel in the installation-wide
+///    scope, whatever tenant the person is charged to.
+/// 3. Nothing: `exists: false`.
 ///
-/// The resolvers trim and lowercase the email, as the provisions did. A read of the SHM that fails
-/// answers `IDENTITY_SHM_UNAVAILABLE`, never `exists: false`.
+/// A tenant at the envelope root is optional, checked as every op's (`claimed_tenant`), and changes
+/// nothing in the answer. The resolvers trim and lowercase the email, as the provisions did. A read
+/// of the SHM that fails answers `IDENTITY_SHM_UNAVAILABLE`, never `exists: false`.
 fn get_ilk_by_email(
     identity: &impl IdentityShm,
     email: &str,
@@ -1859,98 +1840,34 @@ fn get_ilk_by_email(
     if !email.contains('@') || email.len() < 3 {
         return cloud_error("params.email must be a valid email address");
     }
-    // Branch on KEY PRESENCE, not on parse success: a PRESENT-but-malformed tenant_id (a number,
-    // an empty string, an object) must fail loud via require_tenant_id — never silently widen a
-    // tenant-scoped probe into the hive-wide scan (the caller meant to scope it). Only a truly
-    // absent (or null) tenant_id selects the email-only mode. Checked before any read: a typo'd
-    // tenant would silently hash-miss and report exists:false.
-    let tenant = match envelope_tenant {
-        Some(raw) => match claimed_tenant(raw.as_str(), "get_ilk by email") {
-            Ok(tenant_id) => Some(tenant_id),
-            Err(e) => return e,
-        },
-        None => None,
-    };
-    let matches = match email_matches(identity, email, tenant.as_deref(), pending) {
-        Ok(matches) => matches,
+    // Checked before any read, by its PRESENCE: a present-but-malformed tenant_id (a number, an
+    // empty string, an object) fails loud, never read as absent.
+    if let Some(raw) = envelope_tenant {
+        if let Err(refused) = claimed_tenant(raw.as_str(), "get_ilk by email") {
+            return refused;
+        }
+    }
+    let ilk = match email_holder(identity, email) {
+        Ok(holder) => holder.map(|ilk| ilk_shm_subset(&ilk, pending)),
         Err(err) => return identity_shm_unavailable(err),
     };
-    let ilk = (matches.len() == 1).then(|| matches[0].clone());
-    let mut result = json!({ "exists": !matches.is_empty(), "ilk": ilk });
-    if tenant.is_none() {
-        result["matches"] = json!(matches);
-    }
-    json!({ "status": "ok", "op": "get_ilk", "result": result })
+    json!({
+        "status": "ok",
+        "op": "get_ilk",
+        "result": { "exists": ilk.is_some(), "ilk": ilk },
+    })
 }
 
-/// The subsets `get_ilk` by email answers, in the order `get_ilk_by_email` gives: the ED, else
-/// the account, else (with no tenant) one per tenant from the scan.
-fn email_matches(
+/// The one identity an email names, in the order `get_ilk_by_email` gives: the ED whose address
+/// it is, else the installation-wide account, else none.
+fn email_holder(
     identity: &impl IdentityShm,
     email: &str,
-    tenant: Option<&str>,
-    pending: &std::collections::HashSet<String>,
-) -> Result<Vec<Value>, IdentityShmError> {
+) -> Result<Option<IdentityIlkOption>, IdentityShmError> {
     if let Some(ed) = ed_by_email(identity, email)? {
-        return Ok(vec![ilk_shm_subset(&ed, pending)]);
+        return Ok(Some(ed));
     }
-    if let Some(account) = account_by_email(identity, email, tenant)? {
-        return Ok(vec![ilk_shm_subset(&account.ilk, pending)]);
-    }
-    match tenant {
-        Some(_) => Ok(Vec::new()),
-        None => accounts_in_every_scope(identity, email, pending),
-    }
-}
-
-/// The email-only `get_ilk`'s scan: the `cloud` channels with that address in every scope, ONE
-/// match per tenant, always. Transient identity states (a channel-merge alias window, an address
-/// takeover) can leave TWO active ilks on the same (cloud, email, tenant); the scan would surface
-/// both, but the tenant-scoped probe answers only the mapping winner — so re-probe each ambiguous
-/// tenant and keep the winner, making this mode return exactly what the tenant-scoped call would
-/// for every tenant listed. The channel list propagates SHM errors (no EACCES laundering).
-fn accounts_in_every_scope(
-    identity: &impl IdentityShm,
-    email: &str,
-    pending: &std::collections::HashSet<String>,
-) -> Result<Vec<Value>, IdentityShmError> {
-    let options = identity.channels()?;
-    let needle = email.to_ascii_lowercase();
-    let mut candidates: Vec<IdentityIlkOption> = Vec::new();
-    for opt in &options {
-        if opt.channel_type != CLOUD_CHANNEL_TYPE || opt.address != needle {
-            continue;
-        }
-        for ilk in &opt.ilks {
-            if !candidates.iter().any(|c| c.ilk_id == ilk.ilk_id) {
-                candidates.push(ilk.clone());
-            }
-        }
-    }
-    let mut matches: Vec<Value> = Vec::new();
-    let mut tenants_done: Vec<String> = Vec::new();
-    for cand in &candidates {
-        if tenants_done.iter().any(|t| t == &cand.tenant_id) {
-            continue;
-        }
-        tenants_done.push(cand.tenant_id.clone());
-        let dup = candidates
-            .iter()
-            .filter(|c| c.tenant_id == cand.tenant_id)
-            .count()
-            > 1;
-        if !dup {
-            matches.push(ilk_shm_subset(cand, pending));
-            continue;
-        }
-        match identity.resolve(CLOUD_CHANNEL_TYPE, email, &cand.tenant_id)? {
-            Some(winner) => matches.push(ilk_shm_subset(&winner.ilk, pending)),
-            // Mapping probe missed mid-transition: fall back to the first scanned candidate
-            // rather than dropping the tenant.
-            None => matches.push(ilk_shm_subset(cand, pending)),
-        }
-    }
-    Ok(matches)
+    Ok(account_by_email(identity, email)?.map(|account| account.ilk))
 }
 
 /// An account that already exists answers here, with no frontdesk handoff and nothing created: a
@@ -4315,30 +4232,26 @@ mod tests {
         assert_eq!(list(TEST_TENANT)[0]["virtual"], false);
     }
 
-    /// FINDINGS A-394: get_ilk by email finds an ED's email in both modes, whatever tenant the ED
-    /// is charged to, so Cloud asks before it sends a proof code there.
+    /// FINDINGS A-394: get_ilk by email finds an ED's email, whatever tenant the ED is charged to
+    /// and whatever tenant Cloud names, so Cloud asks before it sends a proof code there.
     #[test]
-    fn get_ilk_by_email_finds_an_eds_email_in_both_modes() {
+    fn get_ilk_by_email_finds_an_eds_email() {
         let shm = an_ed_and_an_account();
         let ed = ilk_shm_subset(
             &shm_ed(ED_ILK, ED_TENANT),
             &std::collections::HashSet::new(),
         );
-        // Email-only: the ED, as the one match. The address in any letter case, as Cloud has it.
-        assert_eq!(
-            get_ilk_by_email_from(&shm, " Ana.ED@Acme.com ", None),
-            json!({ "status": "ok", "op": "get_ilk",
-                    "result": { "exists": true, "ilk": ed, "matches": [ed] } })
-        );
-        // Tenant-scoped: the ED, from the tenant it is charged to or any other.
-        for tenant in [TEST_TENANT, ED_TENANT] {
+        // The address in any letter case, as Cloud has it.
+        for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
             assert_eq!(
-                get_ilk_by_email_from(&shm, ED_EMAIL, Some(tenant)),
+                get_ilk_by_email_from(&shm, " Ana.ED@Acme.com ", tenant),
                 json!({ "status": "ok", "op": "get_ilk",
-                        "result": { "exists": true, "ilk": ed } })
+                        "result": { "exists": true, "ilk": ed } }),
+                "{tenant:?}"
             );
         }
-        // The tenant is still checked first: a malformed or the root one never reads as absent.
+        // A tenant named is still checked first: a malformed or the root one never reads as
+        // absent.
         let refused = shm_read_answer(
             &shm,
             &json!({ "email": ED_EMAIL }),
@@ -4346,32 +4259,34 @@ mod tests {
             "get_ilk",
         );
         assert_eq!(refused["status"], "error");
+        assert_eq!(refused["error_code"], "INVALID_REQUEST");
         let refused =
             get_ilk_by_email_from(&shm, ED_EMAIL, Some(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID));
         assert_eq!(refused["error_code"], "TENANT_ROOT_PROTECTED");
     }
 
-    /// A Fluxbee Cloud account's email answers as before: the account in the installation-wide
-    /// scope, a leftover in a tenant's own scope, one match per tenant from the scan.
+    /// A Fluxbee Cloud account's email: the account in the installation-wide scope, whatever
+    /// tenant Cloud names, which changes nothing in the answer.
     #[test]
-    fn get_ilk_by_email_answers_an_account_as_before() {
+    fn get_ilk_by_email_answers_the_installation_wide_account() {
         let shm = an_ed_and_an_account();
         let none = std::collections::HashSet::new();
         let account = ilk_shm_subset(&shm_person(ACCOUNT_ILK, TEST_TENANT, "complete"), &none);
         assert_eq!(account["virtual"], false);
-        assert_eq!(
-            get_ilk_by_email_from(&shm, "bob@acme.com", None)["result"],
-            json!({ "exists": true, "ilk": account, "matches": [account] })
-        );
-        for tenant in [TEST_TENANT, ED_TENANT] {
+        for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
             assert_eq!(
-                get_ilk_by_email_from(&shm, "BOB@acme.com", Some(tenant))["result"],
-                json!({ "exists": true, "ilk": account })
+                get_ilk_by_email_from(&shm, "BOB@acme.com", tenant)["result"],
+                json!({ "exists": true, "ilk": account }),
+                "{tenant:?}"
             );
         }
+    }
 
-        // An email the scope migration left in two tenants' own scopes: each tenant finds its own,
-        // and the email alone finds both, with no single `ilk`.
+    /// FINDINGS A-399: one identity at most. An email in a tenant's own scope, a leftover of
+    /// 0.1.65's scope migration, is no account: neither the tenant Cloud names nor a scan of every
+    /// scope finds it, and no answer lists `matches`.
+    #[test]
+    fn get_ilk_by_email_finds_no_account_in_a_tenants_scope() {
         let first = shm_person(
             "ilk:77777777-7777-4777-8777-777777777777",
             TEST_TENANT,
@@ -4383,31 +4298,28 @@ mod tests {
             "complete",
         );
         let shm = FakeIdentityShm(vec![
-            shm_channel("cloud", "old@acme.com", TEST_TENANT, first.clone()),
-            shm_channel("cloud", "old@acme.com", ED_TENANT, second.clone()),
+            shm_channel("cloud", "old@acme.com", TEST_TENANT, first),
+            shm_channel("cloud", "old@acme.com", ED_TENANT, second),
         ]);
-        assert_eq!(
-            get_ilk_by_email_from(&shm, "old@acme.com", Some(TEST_TENANT))["result"],
-            json!({ "exists": true, "ilk": ilk_shm_subset(&first, &none) })
-        );
-        assert_eq!(
-            get_ilk_by_email_from(&shm, "old@acme.com", None)["result"],
-            json!({ "exists": true, "ilk": null,
-                    "matches": [ilk_shm_subset(&first, &none), ilk_shm_subset(&second, &none)] })
-        );
+        for tenant in [None, Some(TEST_TENANT), Some(ED_TENANT)] {
+            assert_eq!(
+                get_ilk_by_email_from(&shm, "old@acme.com", tenant)["result"],
+                json!({ "exists": false, "ilk": null }),
+                "{tenant:?}"
+            );
+        }
     }
 
     #[test]
     fn get_ilk_by_an_unknown_email_does_not_exist() {
         let shm = an_ed_and_an_account();
-        assert_eq!(
-            get_ilk_by_email_from(&shm, "nobody@acme.com", None)["result"],
-            json!({ "exists": false, "ilk": null, "matches": [] })
-        );
-        assert_eq!(
-            get_ilk_by_email_from(&shm, "nobody@acme.com", Some(TEST_TENANT))["result"],
-            json!({ "exists": false, "ilk": null })
-        );
+        for tenant in [None, Some(TEST_TENANT)] {
+            assert_eq!(
+                get_ilk_by_email_from(&shm, "nobody@acme.com", tenant)["result"],
+                json!({ "exists": false, "ilk": null }),
+                "{tenant:?}"
+            );
+        }
     }
 
     /// The two choices `get_ilk_by_email` makes about an ED's email: should an email ever be both
@@ -4427,14 +4339,13 @@ mod tests {
             shm_channel("email", ED_EMAIL, root, shm_ed(ED_ILK, ED_TENANT)),
         ]);
         let ed = ilk_shm_subset(&shm_ed(ED_ILK, ED_TENANT), &none);
-        assert_eq!(
-            get_ilk_by_email_from(&shm, ED_EMAIL, None)["result"],
-            json!({ "exists": true, "ilk": ed, "matches": [ed] })
-        );
-        assert_eq!(
-            get_ilk_by_email_from(&shm, ED_EMAIL, Some(TEST_TENANT))["result"],
-            json!({ "exists": true, "ilk": ed })
-        );
+        for tenant in [None, Some(TEST_TENANT)] {
+            assert_eq!(
+                get_ilk_by_email_from(&shm, ED_EMAIL, tenant)["result"],
+                json!({ "exists": true, "ilk": ed }),
+                "{tenant:?}"
+            );
+        }
 
         let shm = FakeIdentityShm(vec![shm_channel(
             "email",
