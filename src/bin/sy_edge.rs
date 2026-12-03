@@ -1302,13 +1302,17 @@ fn authorize_edge_service_command(msg: &Message, action: &str) -> Result<(), Str
     }
 }
 
-/// Whom an externalized row may forward to: a fully-qualified `IO.*` node, or exactly SY.cloud
-/// (`SY.cloud@<hive>`), the one SY node the router admits on the edge's data path
-/// (`edge_data_path_allowed`, `src/router/mod.rs`).
+/// Whom an externalized row may forward to: a fully-qualified `IO.*` node, or Fluxbee Cloud's
+/// door by its exact name (`fluxbee_sdk::cloud::CLOUD_DOOR_NODE`, `SY.cloud@motherbee`), the one
+/// SY node the router admits on the edge's data path (`edge_data_path_allowed`,
+/// `src/router/mod.rs`).
 fn is_row_owner(owner: &str) -> bool {
+    if owner == fluxbee_sdk::cloud::CLOUD_DOOR_NODE {
+        return true;
+    }
     match owner.split_once('@') {
         Some((role, hive)) if !hive.is_empty() => {
-            (role.starts_with("IO.") && role.len() > "IO.".len()) || role == "SY.cloud"
+            role.starts_with("IO.") && role.len() > "IO.".len()
         }
         _ => false,
     }
@@ -6413,6 +6417,8 @@ mod tests {
             "IO.api",
             "IO.api@",
             "SY.cloud",
+            "SY.cloud@worker1",
+            " SY.cloud@motherbee",
             "SY.web@motherbee",
             "SY.admin@motherbee",
             "SY.cloudy@motherbee",

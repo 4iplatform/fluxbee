@@ -628,7 +628,7 @@ It is set in the motherbee's `hive.yaml`, `blob.gc`:
 Conservative semantics:
 
 - The retention of `active/` is based on the file age (mtime) as an approximation of `spool_day`.
-- **Publication pins:** an `active/` blob that a live publication still references is never deleted, whatever its age. The orchestrator reads them from IO.blob's publication ledger (`/var/lib/fluxbee/state/io-blob/publications.json`, or `IO_BLOB_LEDGER_PATH`; `published_blob_names`) and logs a warning when the ledger is missing, then runs on mtime alone.
+- **Publication pins:** an `active/` blob that a live publication still references is never deleted, whatever its age. The orchestrator reads them from SY.blob's publication ledger (`/var/lib/fluxbee/state/io-blob/publications.json`, a fixed path: `fluxbee_sdk::blob::PUBLICATION_LEDGER_PATH`; `published_blob_names`) and logs a warning when the ledger is missing, then runs on mtime alone.
 - The TTL must stay conservative to minimize the risk of deleting blobs that are still referenced.
 
 **Pending future topic:** referential GC beyond publications (check live references in storage/flow before deleting for good).

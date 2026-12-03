@@ -59,10 +59,10 @@ const LEDGER_SCHEMA_VERSION: u32 = 1;
 // FIXED system design paths: NOT operator config and NOT ENV. The dirs are created at install;
 // the node only uses these paths (with `ensure_dir` as a safety net at boot). The ledger keeps the
 // path IO.blob kept, so the publications carry over to SY.blob by themselves (docs/io-to-sy-v1.md
-// §2, decision 7).
+// §2, decision 7); the SDK names it once, for the orchestrator's blob GC too.
 const DEFAULT_BLOB_ROOT: &str = "/var/lib/fluxbee/blob";
 const DEFAULT_PUBLIC_ROOT: &str = "/var/lib/fluxbee/blob/public";
-const DEFAULT_LEDGER_PATH: &str = "/var/lib/fluxbee/state/io-blob/publications.json";
+const DEFAULT_LEDGER_PATH: &str = fluxbee_sdk::blob::PUBLICATION_LEDGER_PATH;
 
 #[derive(Debug, Clone)]
 struct BlobCurator {

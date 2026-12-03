@@ -191,8 +191,9 @@ pub fn admin_action_for_cloud_op(op: &str) -> Option<&'static str> {
 /// Cloud ops SY.cloud handles LOCALLY — it does the work itself instead of relaying to `SY.admin`.
 /// Kept SEPARATE from `CLOUD_OP_ACTIONS` (the admin-relay allowlist SY.admin
 /// enforces) so a local op can NEVER leak into the relay gate: local ops never send an ADMIN_COMMAND.
-/// - `register_human`: provisions a temporary human ilk (`ILK_PROVISION`, IO-only) and hands the
-///   frontdesk_handoff to `SY.frontdesk.gov` — admin can do neither the provision nor the register.
+/// - `register_human`: provisions a temporary human ilk (`ILK_PROVISION`, which SY.identity takes
+///   from IO.* nodes and SY.cloud alone) and hands the frontdesk_handoff to `SY.frontdesk.gov` —
+///   admin can do neither the provision nor the register.
 /// - `list_cloud_actions`: SY.cloud answers Cloud's discovery query from `cloud_action_catalog()`.
 pub const CLOUD_LOCAL_OPS: &[&str] = &[
     "register_human",
@@ -532,7 +533,7 @@ mod tests {
 
     /// SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): each op relays to SY.admin's
     /// action of its own name, names the tenant it acts for, and has its params listed, the one
-    /// list IO.cloud's translation and SY.admin's relay check read. The writes answer accepted and
+    /// list SY.cloud's translation and SY.admin's relay check read. The writes answer accepted and
     /// say what to read next; each names DEPLOY_UNAVAILABLE.
     #[test]
     fn the_deploy_ops_act_for_the_claimed_tenant_and_list_their_params() {

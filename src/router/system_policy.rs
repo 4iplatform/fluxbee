@@ -50,9 +50,10 @@ pub const PROTECTED_SYSTEM_ACTIONS: &[&str] = &[
     "EDGE_ACME_CHALLENGE",
     // The full set of hosts the edge serves only through io.web (docs/io-web-v2.md §11.1).
     "EDGE_WEB_ROUTES",
-    // io.web's own: the set of exposures it serves, with their enablements, and the one-time access
-    // link it mints for one (docs/io-web-v2-stage-2-1.md §5.5): SY.admin@motherbee alone sends them
-    // (`web_service_actions`). io.web is to check the sender as well, in its own release (§5.5).
+    // SY.web's own (the protocol keeps the name io.web): the set of exposures it serves, with their
+    // enablements, and the one-time access link it mints for one (docs/io-web-v2-stage-2-1.md §5.5):
+    // SY.admin@motherbee alone sends them (`web_service_actions`), and SY.web checks the sender too
+    // (`EXPOSURES_AUTHORITY`).
     "IO_WEB_EXPOSURES",
     "IO_WEB_ACCESS_LINK",
     "SPAWN_NODE",
@@ -581,7 +582,7 @@ mod tests {
         "SYSTEM_EGRESS_ROUTE",
     ];
 
-    /// io.web's service commands (`web_service_actions` in `policy/system.rego`,
+    /// SY.web's service commands (`web_service_actions` in `policy/system.rego`,
     /// docs/io-web-v2-stage-2-1.md §5.8).
     const IO_WEB_SERVICE_ACTIONS: [&str; 2] = ["IO_WEB_EXPOSURES", "IO_WEB_ACCESS_LINK"];
 

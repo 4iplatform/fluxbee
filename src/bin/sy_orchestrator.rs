@@ -3853,8 +3853,8 @@ async fn wait_for_lifecycle_nodes(
     timeout: Duration,
 ) -> Result<(), OrchestratorError> {
     // Only router-connected nodes are visible in router SHM. The declarative
-    // lifecycle lists SY authorities only: the managed runtimes (IO.blob, IO.cloud, ...) are
-    // spawned with run_node and are not waited for here.
+    // lifecycle lists SY authorities only: the managed nodes (AI.*, IO.*, WF.*) are spawned with
+    // run_node and are not waited for here.
     let required: Vec<String> = state
         .system_nodes
         .wait_for
@@ -25702,13 +25702,13 @@ fn blob_gc_interval(is_motherbee: bool, blob: &BlobRuntimeConfig) -> Option<u64>
 }
 
 /// FINDINGS A-188: why the blob GC's `active/` pass does not run on this hive; None on the
-/// motherbee. The pass pins the sources of live publications from io.blob's ledger, which only the
+/// motherbee. The pass pins the sources of live publications from SY.blob's ledger, which only the
 /// motherbee holds: a spoke's would run with no pins, and its deletions in `blob/active` would
 /// reach the motherbee's published sources through `fluxbee-blob`, a send-receive folder. A spoke
 /// cleans only its own `blob/staging`, which never leaves it (A-241).
 fn blob_gc_refusal(is_motherbee: bool) -> Option<&'static str> {
     (!is_motherbee).then_some(
-        "the blob GC's active/ pass runs only on the motherbee, where io.blob's publication \
+        "the blob GC's active/ pass runs only on the motherbee, where SY.blob's publication \
          ledger pins the sources of live publications (FINDINGS A-188); this hive cleans only its \
          own blob/staging, every hour, whatever blob.gc says (A-241)",
     )
@@ -25751,23 +25751,17 @@ fn run_blob_gc_housekeeping_as(
         name_max_chars: BLOB_NAME_MAX_CHARS,
         max_blob_bytes: None,
     })?;
-    // FIX-10: pin active blobs still referenced by io.blob's publication ledger so the mtime-based GC
-    // never reaps a source a live publication needs for verify/repair. The ledger lives OUTSIDE
-    // blob_root, so resolve it EXACTLY as io.blob does (IO_BLOB_LEDGER_PATH env, else the absolute
-    // DEFAULT_IO_BLOB_LEDGER_PATH) rather than deriving from blob.path — a custom blob_root must not
-    // silently point the pin lookup at a nonexistent ledger and let the GC reap live sources. A
-    // missing ledger still degrades to legacy mtime-only GC, but is now logged so it is observable.
-    const DEFAULT_IO_BLOB_LEDGER_PATH: &str = "/var/lib/fluxbee/state/io-blob/publications.json";
-    let ledger_path = std::env::var("IO_BLOB_LEDGER_PATH")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_IO_BLOB_LEDGER_PATH));
+    // FIX-10: pin active blobs still referenced by SY.blob's publication ledger so the mtime-based
+    // GC never reaps a source a live publication needs for verify/repair. The ledger lives OUTSIDE
+    // blob_root, at the fixed path SY.blob writes (`fluxbee_sdk::blob::PUBLICATION_LEDGER_PATH`),
+    // never derived from blob.path: a custom blob_root must not point the pin lookup at a
+    // nonexistent ledger and let the GC reap live sources. A missing ledger degrades to mtime-only
+    // GC, logged so it is observable.
+    let ledger_path = PathBuf::from(fluxbee_sdk::blob::PUBLICATION_LEDGER_PATH);
     if !ledger_path.exists() {
         tracing::warn!(
             ledger_path = %ledger_path.display(),
-            "io.blob publication ledger not found; blob GC runs without publication pins (set \
-             IO_BLOB_LEDGER_PATH on sy-orchestrator to match io.blob if it is relocated)"
+            "SY.blob's publication ledger not found; blob GC runs without publication pins"
         );
     }
     let pinned_blob_names = fluxbee_sdk::blob::published_blob_names(&ledger_path);
@@ -51963,7 +51957,7 @@ blob:
     }
 
     /// FINDINGS A-188 and A-241: the blob GC's `active/` pass runs only on the motherbee, where
-    /// io.blob's ledger pins the sources of live publications. A worker, its `blob.gc` turned on by
+    /// SY.blob's ledger pins the sources of live publications. A worker, its `blob.gc` turned on by
     /// hand included, cleans only its own staging and leaves `active/` alone; the motherbee's GC
     /// does both. A worker's join writes no `blob.gc`.
     #[test]
@@ -56538,20 +56532,17 @@ blob:
         );
     }
 
-    /// IO.blob and IO.cloud are MANAGED runtimes, with no systemd unit of their own.
-    ///
-    /// They no longer have their own systemd unit: the orchestrator is their only owner (it
-    /// instantiates them through `run_node` and relaunches them in `reconcile`), and they are
-    /// configured by CONFIG_SET/GET. That is why the adoption sweep HAS to relaunch them: it is
-    /// their only way to start, as for any runtime. The double-owner guard
-    /// (`managed_spawn_disallowed_reason`) blocks SY.* and RT.gateway; no managed runtime has a
-    /// systemd unit competing for the process.
+    /// AI.*, IO.* and WF.* nodes are MANAGED runtimes, with no systemd unit of their own: the
+    /// orchestrator is their only owner (it instantiates them through `run_node` and relaunches them
+    /// in `reconcile`), and they are configured by CONFIG_SET/GET. That is why the adoption sweep
+    /// HAS to relaunch them: it is their only way to start. The double-owner guard
+    /// (`managed_spawn_disallowed_reason`) blocks SY.* and RT.gateway, whose units the package
+    /// installs: SY.cloud, SY.web and SY.blob among them since the SY move (docs/io-to-sy-v1.md), so
+    /// no managed node ever competes with their units for the process.
     #[test]
-    fn io_blob_and_io_cloud_are_adopted_as_managed_runtimes() {
+    fn io_ai_and_wf_nodes_are_adopted_as_managed_runtimes_and_sy_services_never() {
         for name in [
-            "IO.cloud@motherbee",
-            "IO.blob@motherbee",
-            "io.cloud@motherbee",
+            "IO.api@motherbee",
             "IO.slack.default@motherbee",
             "AI.chat@motherbee",
             "WF.router@motherbee",
@@ -56561,6 +56552,17 @@ blob:
                 "{name} is a managed runtime: the boot pass HAS to relaunch it"
             );
             assert!(managed_reconcile_candidate_allowed(name));
+        }
+        for name in [
+            "SY.cloud@motherbee",
+            "SY.web@motherbee",
+            "SY.blob@motherbee",
+        ] {
+            assert!(
+                managed_spawn_disallowed_reason(name).is_some(),
+                "{name} runs under its own unit, never as a managed node"
+            );
+            assert!(!managed_reconcile_candidate_allowed(name));
         }
     }
 

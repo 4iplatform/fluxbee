@@ -7368,9 +7368,12 @@ fn edge_data_path_allowed(meta: &Meta, src_name: &str, dst_name: &str) -> bool {
     if is_system_kind(&meta.msg_type) {
         return false;
     }
-    // SY.cloud, Fluxbee Cloud's door, by its exact role: the owner of the door's row since the SY
-    // move (docs/io-to-sy-v1.md §2, decision 6); no other SY node is on this path.
-    let channel_node = |name: &str| is_io_node(name) || is_cloud_node(name);
+    // SY.cloud, Fluxbee Cloud's door, by its exact name (`SY.cloud@motherbee`, as SY.admin,
+    // SY.identity and the frontdesk check it): the owner of the door's row since the SY move
+    // (docs/io-to-sy-v1.md §2, decision 6); no other SY node, and no SY.cloud of another hive, is on
+    // this path.
+    let channel_node =
+        |name: &str| is_io_node(name) || fluxbee_sdk::cloud::is_cloud_door_node(name);
     (is_edge_node(src_name) && channel_node(dst_name))
         || (channel_node(src_name) && is_edge_node(dst_name))
 }
@@ -7821,7 +7824,9 @@ fn on_cloud_channel(sender: &str, msg: &Message) -> bool {
 }
 
 /// Whether `name` is SY.cloud's, on any hive: `SY.cloud@<hive>` or `SY.cloud@*`. In any case, a
-/// superset of the names that reach it (the router resolves names as written).
+/// superset of the names that reach it (the router resolves names as written): what it decides is
+/// what the router does not copy (A-349), so the wider the safer. The edge's data path admits the
+/// door by its exact name instead (`edge_data_path_allowed`).
 fn is_cloud_node(name: &str) -> bool {
     name.split_once('@')
         .map_or(name, |(role, _)| role)
@@ -10032,6 +10037,10 @@ mod tests {
             "SY.blob@motherbee",
             "SY.admin@motherbee",
             "AI.sales@worker1",
+            // Fluxbee Cloud's door is the motherbee's alone: no SY.cloud of another hive.
+            "SY.cloud@worker1",
+            "SY.cloud@*",
+            "sy.cloud@motherbee",
         ] {
             assert!(
                 !edge_data_path_allowed(&user, "SY.edge@ingress1", peer),
@@ -10347,7 +10356,7 @@ mod tests {
             "SY.admin@worker1",
             "SY.orchestrator@motherbee",
             "SY.orchestrator@ingress1",
-            "IO.web@motherbee",
+            "SY.web@motherbee",
             "SY.cloud@motherbee",
             "SY.edge@ingress1",
             "SY.edge@ingress2",
@@ -10366,7 +10375,7 @@ mod tests {
         for elsewhere in [
             "SY.admin@ingress1",
             "SY.orchestrator@motherbee",
-            "IO.web@motherbee",
+            "SY.web@motherbee",
             "SY.edge@ingress2",
         ] {
             assert!(
@@ -10444,17 +10453,18 @@ mod tests {
         assert!(prepare_local_delivery("worker1", &tapped, false).is_none());
     }
 
-    /// io.web's commands (docs/io-web-v2-stage-2-1.md §5.8), the set of exposures and the access
-    /// link, reach IO.web@motherbee only from SY.admin@motherbee, in any case. SY.admin of another
-    /// hive, Archi and SY.cloud are dropped at delivery, and so are a tap copy of SY.admin's own and
-    /// a sender known only through the hub. io.web's answers go back unchecked: they are no command.
+    /// SY.web's commands (docs/io-web-v2-stage-2-1.md §5.8; the protocol keeps the name io.web), the
+    /// set of exposures and the access link, reach SY.web@motherbee only from SY.admin@motherbee, in
+    /// any case. SY.admin of another hive, Archi and SY.cloud are dropped at delivery, and so are a
+    /// tap copy of SY.admin's own and a sender known only through the hub. SY.web's answers go back
+    /// unchecked: they are no command.
     #[test]
-    fn io_web_commands_reach_io_web_only_from_the_primary_admin() {
+    fn sy_web_commands_reach_sy_web_only_from_the_primary_admin() {
         let delivery = |sender: &str, action: &str| Message {
             routing: Routing {
                 src: Uuid::new_v4().to_string(),
                 src_l2_name: Some(sender.to_string()),
-                dst: Destination::Unicast("IO.web@motherbee".to_string()),
+                dst: Destination::Unicast("SY.web@motherbee".to_string()),
                 ttl: 16,
                 trace_id: Uuid::new_v4().to_string(),
             },
@@ -10497,7 +10507,7 @@ mod tests {
             );
         }
         for answer in ["IO_WEB_EXPOSURES_RESPONSE", "IO_WEB_ACCESS_LINK_RESPONSE"] {
-            let mut back = delivery("IO.web@motherbee", answer);
+            let mut back = delivery("SY.web@motherbee", answer);
             back.routing.dst = Destination::Unicast("SY.admin@motherbee".to_string());
             assert!(prepare_local_delivery("motherbee", &back, false).is_some());
         }

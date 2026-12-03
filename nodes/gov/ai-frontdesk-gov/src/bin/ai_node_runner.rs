@@ -3808,7 +3808,7 @@ fn missing_ai_api_key_payload(provider: AiProvider) -> Value {
 /// The reply to a message whose AI run failed, and which one it is, for the log, as in ai.generic:
 /// when the provider gave no answer (`is_provider_failure`), the person gets
 /// `PROVIDER_FAILURE_TEXT` as the frontdesk's text (FINDINGS A-184), and a response envelope's
-/// sender, io.api or io.cloud, the error payload it reads, whose `reply` is that text. The
+/// sender, io.api or SY.cloud, the error payload it reads, whose `reply` is that text. The
 /// frontdesk takes no WF menu. Any other failure is the error payload
 /// (`ai_chat_failure_payload`).
 fn ai_chat_failure_reply(
@@ -5093,7 +5093,7 @@ mod tests {
     }
 
     /// As in ai.generic: without a key, the person gets the fixed text, never a fatal error; io.api
-    /// and io.cloud, whose messages carry a response envelope, get `missing_ai_api_key` (FINDINGS
+    /// and SY.cloud, whose messages carry a response envelope, get `missing_ai_api_key` (FINDINGS
     /// A-184).
     #[tokio::test]
     #[allow(clippy::await_holding_lock)] // the env lock spans the whole test, awaits included
@@ -5687,7 +5687,7 @@ mod tests {
     }
 
     /// As in ai.generic: when the provider gives no answer, a person gets the fixed text as the
-    /// frontdesk's text, and a response envelope's sender (io.api, io.cloud) the error payload it
+    /// frontdesk's text, and a response envelope's sender (io.api, SY.cloud) the error payload it
     /// reads, whose `reply` is the fixed text (FINDINGS A-184).
     #[test]
     fn a_provider_failure_reaches_the_person_as_the_fixed_text() {

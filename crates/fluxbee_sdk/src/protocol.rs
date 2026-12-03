@@ -705,10 +705,11 @@ pub const MSG_EDGE_ACME_CHALLENGE_RESPONSE: &str = "EDGE_ACME_CHALLENGE_RESPONSE
 // minute; the edge keeps it on disk.
 pub const MSG_EDGE_WEB_ROUTES: &str = "EDGE_WEB_ROUTES";
 pub const MSG_EDGE_WEB_ROUTES_RESPONSE: &str = "EDGE_WEB_ROUTES_RESPONSE";
-// io.web's exposures (SY.admin -> IO.web; docs/io-web-v2-stage-2-1.md §5.5): the whole set of
+// SY.web's exposures (SY.admin -> SY.web; the protocol keeps the name io.web;
+// docs/io-web-v2-stage-2-1.md §5.5): the whole set of
 // exposures with their live enablements (`IoWebExposuresPayload`), and a one-time link to an
 // exposure's current enablement (`IoWebAccessLinkRequest`). Only `SY.admin@motherbee` sends them,
-// as system messages. Neither carries a key: io.web reads each enablement's key from the vault
+// as system messages. Neither carries a key: SY.web reads each enablement's key from the vault
 // itself (`vault::web_exposure_vault_key`). The link's answer carries the one-time code, which no
 // log may hold.
 pub const MSG_IO_WEB_EXPOSURES: &str = "IO_WEB_EXPOSURES";
@@ -716,9 +717,9 @@ pub const MSG_IO_WEB_EXPOSURES_RESPONSE: &str = "IO_WEB_EXPOSURES_RESPONSE";
 pub const MSG_IO_WEB_ACCESS_LINK: &str = "IO_WEB_ACCESS_LINK";
 pub const MSG_IO_WEB_ACCESS_LINK_RESPONSE: &str = "IO_WEB_ACCESS_LINK_RESPONSE";
 
-// IO.blob curator worker plane (SY.admin -> IO.blob). These commands never publish a URL and
+// SY.blob curator worker plane (SY.admin -> SY.blob). These commands never publish a URL and
 // carry no external bytes: admin has already authorized the producer and resolved its tenant;
-// IO.blob only materializes/releases the curated local public copy and reports status.
+// SY.blob only materializes/releases the curated local public copy and reports status.
 pub const MSG_BLOB_CURATE: &str = "BLOB_CURATE";
 pub const MSG_BLOB_CURATE_RESPONSE: &str = "BLOB_CURATE_RESPONSE";
 pub const MSG_BLOB_RELEASE: &str = "BLOB_RELEASE";

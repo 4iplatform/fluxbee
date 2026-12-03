@@ -1443,11 +1443,18 @@ fn sniff_active_content(data: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// Read the set of active `blob_name`s referenced by io.blob's publication ledger (a JSON file at
-/// `ledger_path`), for use as [`BlobGcOptions::pinned_blob_names`] so active GC never reaps a blob a
-/// live publication still needs (FIX-10). Tolerant by design: a missing or malformed ledger yields an
-/// empty set (GC degrades to legacy mtime-only, never crashes). Parsed generically (not against
-/// io.blob's private structs) so the SDK stays decoupled from io.blob's ledger type.
+/// SY.blob's publication ledger, at a fixed path, never configured: SY.blob writes it and the
+/// motherbee's orchestrator pins the sources of live publications from it in the blob GC. The
+/// directory keeps io.blob's name, so the ledger carried over to SY.blob by itself
+/// (docs/io-to-sy-v1.md §2, decision 7).
+pub const PUBLICATION_LEDGER_PATH: &str = "/var/lib/fluxbee/state/io-blob/publications.json";
+
+/// Read the set of active `blob_name`s referenced by SY.blob's publication ledger (a JSON file at
+/// `ledger_path`, [`PUBLICATION_LEDGER_PATH`]), for use as [`BlobGcOptions::pinned_blob_names`] so
+/// active GC never reaps a blob a live publication still needs (FIX-10). Tolerant by design: a
+/// missing or malformed ledger yields an empty set (GC degrades to mtime-only, never crashes).
+/// Parsed generically (not against SY.blob's private structs) so the SDK stays decoupled from its
+/// ledger type.
 pub fn published_blob_names(ledger_path: &Path) -> HashSet<String> {
     let mut names = HashSet::new();
     let Ok(raw) = std::fs::read(ledger_path) else {

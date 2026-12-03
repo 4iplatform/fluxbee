@@ -591,11 +591,11 @@ pub fn vault_key_is_valid(key: &str) -> bool {
 }
 
 /// Vault key namespaces RESERVED for hive infrastructure — the Fluxbee Cloud provisioning relay
-/// (io.cloud `put_token` -> `vault_put`) must NEVER write one. These keys protect the mesh itself,
+/// (SY.cloud `put_token` -> `vault_put`) must NEVER write one. These keys protect the mesh itself,
 /// so letting a semi-trusted (or compromised) Cloud caller overwrite one is a DoS/takeover surface,
 /// not the "store a provider token" operation put_token is for (io.cloud audit, MEDIUM):
 /// - `edge_channel_secret:<ich>` — the shared-secret bearer guarding each externalized endpoint,
-///   INCLUDING io.cloud's own Cloud endpoint; overwriting it breaks/hijacks the very door the
+///   INCLUDING SY.cloud's own Cloud endpoint; overwriting it breaks/hijacks the very door the
 ///   request came through.
 /// - `edge_tls` — the edge's TLS material.
 /// - `ssh:<hive_id>` — held per-spoke SSH recovery keys until D32 removed that mode; nothing
@@ -611,7 +611,7 @@ pub fn vault_key_is_valid(key: &str) -> bool {
 ///   SY.admin could no longer enable the exposure.
 ///
 /// This is NOT a general vault ACL: only the Cloud-relay origin is bound, for writes and deletes
-/// alike (enforced SERVER-SIDE in SY.admin's `enforce_cloud_relay_content`, mirrored in io.cloud
+/// alike (enforced SERVER-SIDE in SY.admin's `enforce_cloud_relay_content`, mirrored in SY.cloud
 /// for a clean early error). SY.* internals still write the edge keys normally. Lives here because both sides ship in different cargo
 /// workspaces and must agree — same reason as [`vault_key_is_valid`].
 pub const CLOUD_RESERVED_VAULT_KEY_PREFIXES: &[&str] = &[
@@ -623,11 +623,11 @@ pub const CLOUD_RESERVED_VAULT_KEY_PREFIXES: &[&str] = &[
     WEB_EXPOSURE_KEY_PREFIX,
 ];
 
-/// The vault namespace of io.web's session keys (docs/io-web-v2-stage-2-1.md §3.1): two keys per
+/// The vault namespace of SY.web's session keys (docs/io-web-v2-stage-2-1.md §3.1): two keys per
 /// exposure, one per slot, named by [`web_exposure_vault_key`]. At each enable SY.admin puts a new
 /// secret of 32 random bytes in the slot the current enablement does not use, as `value {"secret":
 /// <64 hex>}`, resource type [`WEB_SESSION_KEY_RESOURCE_TYPE`], in the root tenant and owned by
-/// `IO.web@motherbee`, and keeps no copy; io.web alone reads it. Cloud may never write one
+/// SY.web's system ILK, and keeps no copy; SY.web alone reads it. Cloud may never write one
 /// ([`CLOUD_RESERVED_VAULT_KEY_PREFIXES`]).
 pub const WEB_EXPOSURE_KEY_PREFIX: &str = "web_exposure_key:";
 
@@ -1095,8 +1095,8 @@ mod tests {
         }
     }
 
-    /// io.web's session keys (docs/io-web-v2-stage-2-1.md §5.6): Cloud's `put_token`, and its
-    /// `assign_token` and `delete_token`, may not touch one. io.cloud refuses them through this
+    /// SY.web's session keys (docs/io-web-v2-stage-2-1.md §5.6): Cloud's `put_token`, and its
+    /// `assign_token` and `delete_token`, may not touch one. SY.cloud refuses them through this
     /// check, and SY.admin again (`enforce_cloud_relay_content`).
     #[test]
     fn web_exposure_keys_are_reserved() {

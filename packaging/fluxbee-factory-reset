@@ -13,7 +13,7 @@ REMOVED (operator decisions, 2026-09-28):
     page is something users made, so the reset takes it down, though no removal waits for one:
     a page outlives its node, its tenant and its hive until it expires (FINDINGS A-242). SY.admin
     lists them (GET /artifacts, each by its publication_id, never by its link's key) and takes
-    each down (unpublish_artifact): the edge stops serving it and IO.blob releases its copy in
+    each down (unpublish_artifact): the edge stops serving it and SY.blob releases its copy in
     blob/public/. A publish under way when its node goes (a workflow's delete, a node's purge, or
     the ILK of a node that died on its own) is not stopped: its page goes up when it ends, within
     SY.admin's 110 s for one publish. So once a node was removed, the reset waits until 120 s
@@ -559,7 +559,7 @@ def unpublish_pages():
             # SY.admin's take-down holds the publication lock up to three times, each briefly: to
             # read the page's row, to write edge_removed and to write unpublished (FINDINGS A-274).
             # Each hold may wait behind the publishes queued at that moment (up to 110 s each), and
-            # the edge's and IO.blob's calls (30 s each) come between them: while nodes publish, a
+            # the edge's and SY.blob's calls (30 s each) come between them: while nodes publish, a
             # take-down can outlast this timeout. It goes on in SY.admin all the same, and a page
             # still up is asked again by the next pass, when this one took a page down, and by [8],
             # which runs whenever [1]-[3] removed a node (a node that publishes is one of them).
@@ -746,7 +746,7 @@ def main():
     # nodes and ILKs the reset removes. Its records go after [3/9], and it starts again.
     deploy_held = hold_down(["sy-deploy.service"])
     print("\n== [0/9] take down the published pages")
-    # First, while SY.admin, the edge and IO.blob run: nothing the reset stops serves the take-down.
+    # First, while SY.admin, the edge and SY.blob run: nothing the reset stops serves the take-down.
     # No removal below waits for a page (FINDINGS A-242); [8] takes down the pages that went up
     # meanwhile.
     pages_done, page_fail = unpublish_pages()

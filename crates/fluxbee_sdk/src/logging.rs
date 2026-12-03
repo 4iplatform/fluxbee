@@ -7,7 +7,7 @@
 //!   validation once read 0 errors that were there.
 //! - **Each record one line** (FINDINGS A-269). journald takes each line a service writes as an
 //!   entry of its own, ends one at a NUL too, and splits a line longer than its `LineMax` (48K by
-//!   default). So a field printed as it came (IO.cloud's `op = %op`, the router's node name) with
+//!   default). So a field printed as it came (Cloud's door's `op = %op`, the router's node name) with
 //!   a newline in it wrote a line of its sender's choosing into the journal: a `WARN`, or the
 //!   router stream's loss alarm that `lab/ops.py health` sums. [`OneLine`] writes each record as
 //!   one line of at most [`RECORD_MAX_BYTES`]: its control characters escaped as Rust's `Debug`
@@ -290,7 +290,7 @@ mod tests {
         String::from_utf8(one_line(record.as_bytes(), colour).into_owned()).expect("UTF-8")
     }
 
-    /// A-269: a field with a newline and a forged WARN after it, as IO.cloud logs the Cloud's `op`
+    /// A-269: a field with a newline and a forged WARN after it, as Cloud's door logs the Cloud's `op`
     /// (`op = %op`), stays inside its record's one line, escaped, through what `fmt` builds.
     #[test]
     fn a_field_with_a_newline_and_a_forged_warn_stays_one_escaped_line() {

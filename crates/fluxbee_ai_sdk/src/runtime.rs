@@ -84,7 +84,7 @@ const _: () = assert!(DEFAULT_DIRECT_USER_CAPACITY < DEFAULT_DIRECT_CAPACITY);
 
 /// How long a message that runs without the model may run by default, in place of the 47 min of an
 /// LLM turn (`DEFAULT_HANDLER_TIMEOUT`). No sender of one waits longer for its answer: SY.admin
-/// waits 25 s for a node's `CONFIG_RESPONSE`, within the 30 s of its action; IO.cloud 20 s and
+/// waits 25 s for a node's `CONFIG_RESPONSE`, within the 30 s of its action; SY.cloud 20 s and
 /// io.api 10 s for a handoff, which registers within 8 s. So the deadline never cuts a message
 /// whose sender still waits for it, and one that reaches it has no sender left waiting.
 pub const DEFAULT_DIRECT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -721,7 +721,7 @@ impl<N: AiNode + 'static> NodeRuntime<N> {
 /// - **The frontdesk's handoff** (`is_frontdesk_handoff`): a `user` message an IO node sends marked
 ///   as one, whose payload parses as one. SY.frontdesk.gov runs it in code
 ///   (`handle_frontdesk_handoff`: an `ILK_REGISTER` to SY.identity, every attempt within 8 s) while
-///   the IO node waits for the answer, 10 s for io.api and 20 s for IO.cloud.
+///   the sender waits for the answer, 10 s for io.api and 20 s for SY.cloud.
 ///   - A known limit: the rule is the runtime's, the same for every node on it. ai.generic, which
 ///     has no handoff path, runs its model for a handoff with a thread, on the direct lane, at
 ///     most `direct_user_capacity` at once and each cut at `direct_handler_timeout`. No IO node
@@ -3772,7 +3772,7 @@ mod tests {
         ] {
             assert!(config.check().is_err(), "{config:?}");
         }
-        // Above every sender's wait (SY.admin's 25 s for a node's CONFIG_RESPONSE, IO.cloud's 20 s
+        // Above every sender's wait (SY.admin's 25 s for a node's CONFIG_RESPONSE, SY.cloud's 20 s
         // for a handoff), far below an LLM turn's.
         assert_eq!(DEFAULT_DIRECT_HANDLER_TIMEOUT, Duration::from_secs(30));
     }
@@ -3865,12 +3865,12 @@ mod tests {
 
     /// The review of A-257: a marked handoff runs without the model only when its payload has the
     /// shape the frontdesk parses; any other is a conversation's turn there, which calls the model,
-    /// and waits for a worker here. IO.cloud relays Cloud's `register_human` params as they come.
+    /// and waits for a worker here. SY.cloud relays Cloud's `register_human` params as they come.
     #[test]
     fn a_marked_handoff_runs_without_the_model_only_in_the_shape_the_frontdesk_parses() {
         let with_payload = |payload: Value| {
             let mut msg = handoff("handoff");
-            msg.routing.src_l2_name = Some("IO.cloud@motherbee".to_string());
+            msg.routing.src_l2_name = Some("SY.cloud@motherbee".to_string());
             msg.payload = payload;
             msg
         };

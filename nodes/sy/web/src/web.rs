@@ -1,4 +1,4 @@
-//! SY.web's port (docs/io-web-v2.md §11.2 item 3, docs/io/io-web.md): HTTPS on
+//! SY.web's port (docs/io-web-v2.md §11.2 item 3, docs/nodes/sy-web.md): HTTPS on
 //! `0.0.0.0:IO_WEB_PORT` with the motherbee's mesh leaf, for the edge on a connected ingress only,
 //! and nothing over plaintext, ever.
 //!
