@@ -373,7 +373,7 @@ struct IlkProvisionRequest {
     #[serde(default)]
     ilk_type: Option<String>,
     /// The namespace the channel's address lives in (docs/ilk-tenant-model-v1.md §2.1). Absent:
-    /// the request's tenant. Only IO.cloud may name the installation-wide scope, for its `cloud`
+    /// the request's tenant. Only SY.cloud may name the installation-wide scope, for its `cloud`
     /// channel: a Fluxbee Cloud account's email.
     #[serde(default)]
     scope: Option<String>,
@@ -2159,6 +2159,18 @@ impl IdentityStore {
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
         validate_channel_input(&req.channel)?;
         let normalized_owner_l2_name = normalize_optional_owner_l2_name(owner_l2_name)?;
+        // SY.cloud adds its own door channel to its own system ILK, and nothing else: no other
+        // target, no merge (docs/io-to-sy-v1.md §2, decision 5; FINDINGS A-387 left a system ILK
+        // as a target unguarded for the others).
+        if owner_l2_name.map(str::trim) == Some(cloud_relay)
+            && (req.ilk_id != deterministic_system_ilk_id(cloud_relay)
+                || req.merge_from_ilk_id.is_some())
+        {
+            return Err(lifecycle_error(
+                "UNAUTHORIZED",
+                "SY.cloud adds a channel to its own ILK alone, and merges nothing",
+            ));
+        }
         let target_tenant_id = self
             .ilks
             .get(&req.ilk_id)
@@ -4166,7 +4178,7 @@ struct IdentityRuntime {
     allowed_prefixes: HashMap<&'static str, Vec<&'static str>>,
     allowed_exacts: HashMap<&'static str, HashSet<String>>,
     /// The Fluxbee Cloud relay, the only caller that may write a `cloud` channel (an account's
-    /// email) and the installation-wide scope. IO.cloud runs on the primary's hive.
+    /// email) and the installation-wide scope. SY.cloud runs on the primary's hive.
     cloud_relay: String,
     /// The people folder, `<blob_root>/people` (`configured_blob_root`), where the primary writes
     /// each person's document (ILK_SET_DOCUMENT). A replica never writes there: Syncthing brings the
@@ -4226,6 +4238,13 @@ impl IdentityRuntime {
         allowed_exacts.insert(MSG_ILK_UPDATE, bootstrap.clone());
         allowed_exacts.insert(MSG_ILK_SET_DEFINITION, bootstrap.clone());
         allowed_exacts.insert(MSG_ILK_DELETE, bootstrap);
+        // SY.cloud, Fluxbee Cloud's door (docs/io-to-sy-v1.md §2, decision 5), by its exact name: a
+        // signup's temporary person (`register_human`), and its own door channel on its own ILK
+        // alone (`add_channel`, `authorize_ich_enabled_mutation`). Being SY grants it nothing else.
+        let cloud = HashSet::from([format!("SY.cloud@{PRIMARY_HIVE_ID}")]);
+        for action in [MSG_ILK_PROVISION, MSG_ILK_ADD_CHANNEL, MSG_ICH_SET_ENABLED] {
+            allowed_exacts.insert(action, cloud.clone());
+        }
         // A removed hive's system ILKs are retired on the operator's SY.admin's word alone
         // (FINDINGS A-191): no prefix, no other hive's SY.admin.
         allowed_exacts.insert(
@@ -4278,7 +4297,7 @@ impl IdentityRuntime {
             store: IdentityStore::with_default_tenant(),
             allowed_prefixes,
             allowed_exacts,
-            cloud_relay: format!("IO.cloud@{}", hive.hive_id),
+            cloud_relay: format!("SY.cloud@{}", hive.hive_id),
             people_dir: configured_blob_root(hive).join(PEOPLE_DIR_NAME),
         }
     }
@@ -8632,17 +8651,18 @@ fn authorize_ich_enabled_mutation(
     ich_id: &str,
     src_l2_name: Option<&str>,
 ) -> Result<(), Value> {
-    let Some(caller) = src_l2_name
-        .map(str::trim)
-        .filter(|value| value.starts_with("IO."))
-    else {
+    // An IO, or SY.cloud for its door channel (docs/io-to-sy-v1.md §2, decision 5), changes the
+    // enabled state of its own ICH alone.
+    let Some(caller) = src_l2_name.map(str::trim).filter(|value| {
+        value.starts_with("IO.") || *value == format!("SY.cloud@{PRIMARY_HIVE_ID}")
+    }) else {
         return Ok(());
     };
     match store.ich_owner_l2_name(ich_id) {
         Ok(Some(owner)) if owner == caller => Ok(()),
         Ok(_) => Err(error_payload(
             "UNAUTHORIZED",
-            "IO callers may only change enabled state for their own ICH",
+            "an IO, or SY.cloud, changes the enabled state of its own ICH alone",
         )),
         Err(code) => Err(error_payload(&code, "failed to set ich enabled state")),
     }
@@ -8844,7 +8864,7 @@ fn map_unique_constraint_code(constraint: &str) -> &'static str {
 /// ACCOUNT_AMBIGUOUS. An email is ambiguous when more than one active, complete person holds it
 /// as a `cloud` channel, or when one does outside the installation-wide scope while another ILK
 /// (a temporary, a node, a marked one) holds it there. People still charged to the root tenant
-/// with an account are listed too: IO.cloud answers ACCOUNT_IN_ROOT_TENANT for them until the
+/// with an account are listed too: SY.cloud answers ACCOUNT_IN_ROOT_TENANT for them until the
 /// operator reassigns or purges them. So are the pending signups left charged to a deleted tenant:
 /// the next signup of their email takes them over, or they are charged elsewhere before the tenant
 /// is purged. The report names ILK ids, never the emails.
@@ -8955,7 +8975,7 @@ fn canonical_ich_key(
 /// lives, so one email is one account (docs/ilk-tenant-model-v1.md §2.1).
 const INSTALLATION_SCOPE: &str = DEFAULT_ROOT_TENANT_ID;
 
-/// The channel type of a Fluxbee Cloud account: its address is the account's email. Only IO.cloud
+/// The channel type of a Fluxbee Cloud account: its address is the account's email. Only SY.cloud
 /// writes it.
 const CLOUD_ACCOUNT_CHANNEL: &str = "cloud";
 
@@ -10971,7 +10991,7 @@ fn is_worker_role(role: Option<&str>) -> bool {
 mod tests {
     use super::*;
 
-    const TEST_CLOUD_RELAY: &str = "IO.cloud@motherbee";
+    const TEST_CLOUD_RELAY: &str = "SY.cloud@motherbee";
 
     #[test]
     fn identity_limits_lowered_below_the_store_stop_the_start() {
@@ -14450,7 +14470,7 @@ mod tests {
         )
     }
 
-    /// What IO.cloud does for a Cloud account: the `cloud` channel in the installation-wide
+    /// What SY.cloud does for a Cloud account: the `cloud` channel in the installation-wide
     /// scope, the person charged to `tenant_id`.
     fn sc_account_provision(
         store: &mut IdentityStore,
@@ -15864,7 +15884,7 @@ mod tests {
             Some("SY.architect@motherbee"),
             Some("SY.orchestrator@motherbee"),
             Some("SY.identity@motherbee"),
-            Some("IO.cloud@motherbee"),
+            Some("SY.cloud@motherbee"),
         ] {
             assert!(
                 !primary.is_authorized(MSG_ILK_RETIRE_HIVE, caller),
@@ -16935,7 +16955,7 @@ mod tests {
             Some("SY.frontdesk.gov@motherbee"),
             Some("SY.orchestrator@motherbee"),
             Some("SY.identity@motherbee"),
-            Some("IO.cloud@motherbee"),
+            Some("SY.cloud@motherbee"),
             Some("IO.api@motherbee"),
             Some("WF.ed@motherbee"),
         ] {
@@ -18573,7 +18593,7 @@ mod tests {
                 Some("SY.orchestrator@motherbee"),
                 Some("SY.identity@motherbee"),
                 Some("SY.deploy@motherbee"),
-                Some("IO.cloud@motherbee"),
+                Some("SY.cloud@motherbee"),
                 Some("AI.ed4qm7k2xa@worker1"),
             ] {
                 assert!(
@@ -18821,7 +18841,7 @@ mod tests {
             Some("SY.identity@motherbee"),
             Some("SY.orchestrator@"),
             Some("SY.orchestrator.relay@worker1"),
-            Some("IO.cloud@motherbee"),
+            Some("SY.cloud@motherbee"),
             Some("AI.ed4qm7k2xa@worker1"),
         ] {
             for payload in [
@@ -20160,7 +20180,6 @@ mod tests {
             Some("IO.imap.old@worker1"),
             Some("IO.imap.laura@motherbee"),
             Some("SY.frontdesk.gov@motherbee"),
-            Some(TEST_CLOUD_RELAY),
             None,
         ] {
             let err = ed4_add(
@@ -20174,6 +20193,15 @@ mod tests {
             assert_eq!(code, NOT_ITS_CHANNEL, "{caller:?}");
             assert!(!detail.contains(ED4_EMAIL), "{detail}");
         }
+        // SY.cloud adds to its own ILK alone (docs/io-to-sy-v1.md §2, decision 5).
+        let err = ed4_add(
+            &mut store,
+            &laura,
+            Some(TEST_CLOUD_RELAY),
+            ed4_channel("email", ED4_EMAIL, &ed4_ich("email", ED4_EMAIL), None),
+        )
+        .expect_err("not its own ILK");
+        assert_eq!(ed_refusal(err).0, "UNAUTHORIZED");
         let err = store
             .add_channel(
                 IlkAddChannelRequest {
@@ -20597,8 +20625,60 @@ mod tests {
         assert_eq!(ok["created"], json!(true));
     }
 
+    /// SY.cloud, Fluxbee Cloud's door, adds its own door channel to its own system ILK and enables
+    /// it; any other target, or a merge, is UNAUTHORIZED with nothing changed, and it changes the
+    /// enabled state of no ICH but its own (docs/io-to-sy-v1.md §2, decision 5).
+    #[test]
+    fn sy_cloud_adds_its_own_door_channel_alone() {
+        let mut store = sc_store();
+        let own = seeded_system_ilk("SY.cloud", "motherbee");
+        let own_id = own.ilk_id.clone();
+        assert_eq!(own_id, deterministic_system_ilk_id(TEST_CLOUD_RELAY));
+        store.ilks.insert(own_id.clone(), own);
+        let door = |ich: &str| ChannelInput {
+            ich_id: ich.to_string(),
+            channel_type: CLOUD_ACCOUNT_CHANNEL.to_string(),
+            address: "door".to_string(),
+            scope: None,
+        };
+        let door_ich = format!("ich:{}", Uuid::new_v4());
+        ed4_add(&mut store, &own_id, Some(TEST_CLOUD_RELAY), door(&door_ich))
+            .expect("its own door");
+        assert!(authorize_ich_enabled_mutation(&store, &door_ich, Some(TEST_CLOUD_RELAY)).is_ok());
+
+        let juan = rg_provision(&mut store, SC_OTHER, "slack", "U5");
+        let ilks = store.ilks.clone();
+        let err = ed4_add(
+            &mut store,
+            &juan,
+            Some(TEST_CLOUD_RELAY),
+            door(&format!("ich:{}", Uuid::new_v4())),
+        )
+        .expect_err("another ILK");
+        assert_eq!(ed_refusal(err).0, "UNAUTHORIZED");
+        let err = store
+            .add_channel(
+                IlkAddChannelRequest {
+                    ilk_id: own_id.clone(),
+                    channel: door(&format!("ich:{}", Uuid::new_v4())),
+                    merge_from_ilk_id: Some(juan.clone()),
+                    change_reason: None,
+                },
+                Some(TEST_CLOUD_RELAY),
+                MERGE_TTL_SECS,
+                TEST_CLOUD_RELAY,
+            )
+            .expect_err("a merge");
+        assert_eq!(ed_refusal(err).0, "UNAUTHORIZED");
+        assert_eq!(store.ilks, ilks);
+        let juans_ich = store.ilks[&juan].channels[0].ich_id.clone();
+        assert!(
+            authorize_ich_enabled_mutation(&store, &juans_ich, Some(TEST_CLOUD_RELAY)).is_err()
+        );
+    }
+
     /// FINDINGS A-383: no ILK_ADD_CHANNEL gives a person an ED's email, as an email channel from
-    /// an IO or as a Fluxbee Cloud login from the relay, in any tenant and letter case:
+    /// an IO or as a Fluxbee Cloud login from the frontdesk, in any tenant and letter case:
     /// ADDRESS_TAKEN with nothing changed; a marked ED keeps it (ILK_DELETED). A free email is
     /// added as before.
     #[test]
@@ -20617,7 +20697,7 @@ mod tests {
         let lookup = store.ich_lookup.clone();
         for (caller, channel_type) in [
             ("IO.mail@worker1", EMAIL_CHANNEL),
-            (TEST_CLOUD_RELAY, CLOUD_ACCOUNT_CHANNEL),
+            ("SY.frontdesk.gov@motherbee", CLOUD_ACCOUNT_CHANNEL),
         ] {
             let channel = ChannelInput {
                 ich_id: format!("ich:{}", Uuid::new_v4()),
