@@ -1,6 +1,6 @@
 # The system IO nodes become SY nodes (v1)
 
-**Status:** the operator's talk, opened 2026-12-02; points 1 to 6 decided. Nothing is built before the
+**Status:** the operator's talk, opened 2026-12-02; points 1 to 7 decided. Nothing is built before the
 points below are talked, one at a time (the order of work set on 2026-12-01: the ED's topics, then
 this, then the channel IOs on the IO skeleton, docs/io/io-skeleton-v1.md).
 
@@ -114,11 +114,24 @@ sy.cloud, sy.web, sy.blob.. es momento de hacerlo"*, before any channel IO is wr
      may be renamed (`IO_WEB_PORT` to `SY_WEB_PORT`), the port stays.
    - **SY.blob, the public blobs:** not on the edge's path: the edge serves `/public/<sha256>` from
      the files Syncthing copies to the ingress. Nothing changes.
+7. **The move on an installation that runs the old nodes** (the operator, 2026-12-02: *"no hay
+   problema de ser backcompatible, borrás y rehacés todo, después informamos a Cloud que arregle
+   … después me pasás el nuevo token"*): no transfer code, no compatibility.
+   - Read in the code first: the door's channel id is fixed (`stable_ich_id` of `cloud`/`demo`,
+     `nodes/io/io-cloud/src/main.rs`), so a transfer could have kept its URL and token; the new
+     SY.admin refuses IO.cloud's relay (point 5), and IO.web holds SY.web's port (9200). The
+     operator chose against a transfer.
+   - **After the deploy**, on 8.x: the three old managed nodes are stopped and removed (their
+     units, the orchestrator's records, their node directories); their ILKs are retired, marked and
+     never purged (ILKs with history are disabled, never deleted). SY.web then takes its port.
+   - **The door is published again** on SY.cloud (`publish_cloud_endpoint`): a new token, handed
+     to the operator by the path of a 0600 file, never in a chat. Cloud is told to take it.
+   - **What carries over by itself, at no cost:** SY.admin's exposures registry (pushed to SY.web
+     once it runs) and SY.blob's files (the same paths). Anything that does not, Cloud redoes.
+   - **A new installation** has nothing to move: SY.cloud stays DEGRADED with `missing_edge_node`
+     until the operator publishes the door, as today.
 
 ## 3. To talk, one at a time (outside in)
 
-7. **The move:** one release on an installation that runs the old nodes (8.x, Cloud's development
-   on it): the old managed nodes retired, the door's URL and token, the exposures and the public
-   blobs kept working.
 8. **Cloud and Archi:** the contract's and the handbook's texts; FINDINGS A-398 and A-399 (IO.cloud's
    `get_ilk`) fixed inside the move.
