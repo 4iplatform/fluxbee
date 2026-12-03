@@ -798,7 +798,7 @@ mod tests {
             Some("SY.orchestrator@egress1"),
             Some("SY.admin@motherbee"),
             Some("SY.architect@motherbee"),
-            Some("IO.cloud@motherbee"),
+            Some("SY.cloud@motherbee"),
             Some("SY.wf-rules@worker1"),
             Some("AI.support@worker1"),
             Some("RT.gateway@motherbee"),
@@ -859,7 +859,7 @@ mod tests {
             Some("SY.architect@motherbee"),
             Some("SY.wf-rules@worker1"),
             Some("AI.sales@worker1"),
-            Some("IO.cloud@motherbee"),
+            Some("SY.cloud@motherbee"),
             Some("WF.invoice@worker1"),
         ] {
             assert!(
@@ -1008,9 +1008,9 @@ mod tests {
                     Some("SY.edge@ingress1"),
                     Some("SY.vault@motherbee"),
                     Some("SY.architect@motherbee"),
-                    Some("IO.cloud@motherbee"),
-                    // io.web, the upstream of the web hosts, never names them itself.
-                    Some("IO.web@motherbee"),
+                    Some("SY.cloud@motherbee"),
+                    // SY.web, the upstream of the web hosts, never names them itself.
+                    Some("SY.web@motherbee"),
                     Some("SY.admin.relay@motherbee"),
                     Some("SY.admin"),
                     None,
@@ -1026,8 +1026,8 @@ mod tests {
 
     /// io.web's service commands (docs/io-web-v2-stage-2-1.md §5.8) take rule (1)'s terms: only
     /// SY.admin@motherbee, whatever hive answers. SY.admin on another hive is refused even on its
-    /// own (rule (4) does not reach them), and so are Archi, IO.cloud (it asks SY.admin, never
-    /// io.web), io.web itself, the orchestrators and every other node.
+    /// own (rule (4) does not reach them), and so are Archi, SY.cloud (it asks SY.admin, never
+    /// SY.web), SY.web itself, the orchestrators and every other node.
     #[test]
     fn io_web_service_actions_are_motherbee_admin_only() {
         for action in IO_WEB_SERVICE_ACTIONS {
@@ -1048,8 +1048,8 @@ mod tests {
                     Some("SY.admin@worker1"),
                     Some("SY.admin@ingress1"),
                     Some("SY.architect@motherbee"),
-                    Some("IO.cloud@motherbee"),
-                    Some("IO.web@motherbee"),
+                    Some("SY.cloud@motherbee"),
+                    Some("SY.web@motherbee"),
                     Some("SY.orchestrator@motherbee"),
                     Some("SY.orchestrator@worker1"),
                     Some("SY.edge@ingress1"),

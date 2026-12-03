@@ -5569,7 +5569,7 @@ fn normalize_name(name: &str, hive_id: &str) -> String {
 /// is the mTLS-authenticated LSA bucket the src UUID resolved in: the bucket of the peer that sent
 /// the frame (`wan_frame_source`), which `apply_lsa_payload` fills only from an LSA whose `hive`
 /// is that cert-bound peer_hive, or the origin the hub vouches for. The role is the substring
-/// before the first `@` (role labels like `SY.admin`/`IO.cloud` never contain `@`); the
+/// before the first `@` (role labels like `SY.admin`/`SY.cloud` never contain `@`); the
 /// self-asserted `@hive` suffix carried inside the LSA node name is discarded. A peer
 /// authenticated as hive `P` can therefore only assert an origin identity of the form `role@P`
 /// and cannot forge a specific-hive identity (e.g. `SY.admin@motherbee`) unless it genuinely is
@@ -7368,8 +7368,11 @@ fn edge_data_path_allowed(meta: &Meta, src_name: &str, dst_name: &str) -> bool {
     if is_system_kind(&meta.msg_type) {
         return false;
     }
-    (is_edge_node(src_name) && is_io_node(dst_name))
-        || (is_io_node(src_name) && is_edge_node(dst_name))
+    // SY.cloud, Fluxbee Cloud's door, by its exact role: the owner of the door's row since the SY
+    // move (docs/io-to-sy-v1.md §2, decision 6); no other SY node is on this path.
+    let channel_node = |name: &str| is_io_node(name) || is_cloud_node(name);
+    (is_edge_node(src_name) && channel_node(dst_name))
+        || (channel_node(src_name) && is_edge_node(dst_name))
 }
 
 fn edge_vault_read_allowed(meta: &Meta, src_name: &str, dst_name: &str) -> bool {
@@ -7799,30 +7802,30 @@ fn should_publish_turn(sender: &str, msg: &Message) -> bool {
     is_solution_kind(&msg.meta.msg_type) && !on_cloud_channel(sender, msg)
 }
 
-/// Whether a message rides Fluxbee Cloud's channel (FINDINGS A-349): IO.cloud sends it, or it is
-/// addressed to IO.cloud by name. IO.cloud serves Cloud's door alone: the edge forwards each of
-/// Cloud's requests to the owner its `/e/` row names, a fully qualified `IO.*` name
-/// (`src/bin/sy_edge.rs`, Option Z), and IO.cloud answers each one from its own connection, whose
+/// Whether a message rides Fluxbee Cloud's channel (FINDINGS A-349): SY.cloud sends it, or it is
+/// addressed to SY.cloud by name. SY.cloud serves Cloud's door alone: the edge forwards each of
+/// Cloud's requests to the owner its `/e/` row names, SY.cloud's name (`src/bin/sy_edge.rs`,
+/// Option Z; docs/io-to-sy-v1.md), and SY.cloud answers each one from its own connection, whose
 /// name the router binds. Both ride the `user` family, so both were turns, and SY.storage kept them
 /// whole in `turns`: a request carries what Cloud sends, `put_token`'s credential values among it,
 /// and an answer what the hive gives back, io.web's one-time links from its stage 2.1 on. The
 /// router copies none of them, for SY.storage nor for cognition.
 ///
-/// What else this stops copying: IO.cloud's handoff of a `register_human` to SY.frontdesk.gov,
+/// What else this stops copying: SY.cloud's handoff of a `register_human` to SY.frontdesk.gov,
 /// which carries Cloud's `frontdesk_handoff` payload as Cloud sent it, the person's name and email
-/// (`nodes/sy/cloud/src/main.rs`). The frontdesk's verdict, addressed to IO.cloud by its UUID as
+/// (`nodes/sy/cloud/src/main.rs`). The frontdesk's verdict, addressed to SY.cloud by its UUID as
 /// every reply is, is still a turn: it carries no Cloud request.
 fn on_cloud_channel(sender: &str, msg: &Message) -> bool {
     is_cloud_node(sender)
         || matches!(&msg.routing.dst, Destination::Unicast(dst) if is_cloud_node(dst))
 }
 
-/// Whether `name` is IO.cloud's, on any hive: `IO.cloud@<hive>` or `IO.cloud@*`. In any case, a
+/// Whether `name` is SY.cloud's, on any hive: `SY.cloud@<hive>` or `SY.cloud@*`. In any case, a
 /// superset of the names that reach it (the router resolves names as written).
 fn is_cloud_node(name: &str) -> bool {
     name.split_once('@')
         .map_or(name, |(role, _)| role)
-        .eq_ignore_ascii_case("IO.cloud")
+        .eq_ignore_ascii_case("SY.cloud")
 }
 
 fn should_enrich_with_memory_package(msg: &Message) -> bool {
@@ -9959,12 +9962,12 @@ mod tests {
             &meta,
             "SY.edge@ingress1",
             1,
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             2
         ));
         assert!(vpn_allows_between(
             &meta,
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             2,
             "SY.edge@ingress1",
             1
@@ -9993,16 +9996,51 @@ mod tests {
                 &sys,
                 "SY.edge@ingress1",
                 1,
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 2
             ));
             assert!(!vpn_allows_between(
                 &sys,
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 2,
                 "SY.edge@ingress1",
                 1
             ));
+        }
+    }
+
+    /// The edge's data path since the SY move (docs/io-to-sy-v1.md §2, decision 6): any `IO.*`
+    /// node and exactly SY.cloud, by its role; no other SY node, whatever the family.
+    #[test]
+    fn edge_data_path_admits_io_nodes_and_sy_cloud_alone() {
+        let user = Meta {
+            msg_type: "user".to_string(),
+            ..Meta::default()
+        };
+        for peer in ["IO.api@worker1", "SY.cloud@motherbee"] {
+            assert!(
+                edge_data_path_allowed(&user, "SY.edge@ingress1", peer),
+                "{peer}"
+            );
+            assert!(
+                edge_data_path_allowed(&user, peer, "SY.edge@ingress1"),
+                "{peer}"
+            );
+        }
+        for peer in [
+            "SY.web@motherbee",
+            "SY.blob@motherbee",
+            "SY.admin@motherbee",
+            "AI.sales@worker1",
+        ] {
+            assert!(
+                !edge_data_path_allowed(&user, "SY.edge@ingress1", peer),
+                "{peer}"
+            );
+            assert!(
+                !edge_data_path_allowed(&user, peer, "SY.edge@ingress1"),
+                "{peer}"
+            );
         }
     }
 
@@ -10028,13 +10066,13 @@ mod tests {
                 m,
                 "SY.edge@ingress1",
                 1,
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 2
             ));
             // rogue IO node -> edge: cannot land a SYSTEM frame on the edge (reply-shadowing)
             assert!(!vpn_allows_between(
                 m,
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 2,
                 "SY.edge@ingress1",
                 1
@@ -10050,12 +10088,12 @@ mod tests {
             &user,
             "SY.edge@ingress1",
             1,
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             2
         ));
         assert!(vpn_allows_between(
             &user,
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             2,
             "SY.edge@ingress1",
             1
@@ -10249,7 +10287,7 @@ mod tests {
                 "SY.admin@ingress1",
                 "SY.orchestrator@motherbee",
                 "SY.vault@motherbee",
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.edge@ingress2",
             ] {
                 assert!(
@@ -10268,7 +10306,7 @@ mod tests {
             for elsewhere in [
                 "SY.admin@ingress1",
                 "SY.orchestrator@motherbee",
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
             ] {
                 assert!(
                     !vpn_allows_between(&response, "SY.edge@ingress1", 0, elsewhere, 0),
@@ -10310,7 +10348,7 @@ mod tests {
             "SY.orchestrator@motherbee",
             "SY.orchestrator@ingress1",
             "IO.web@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.edge@ingress1",
             "SY.edge@ingress2",
             "SY.vault@motherbee",
@@ -10390,7 +10428,7 @@ mod tests {
             "SY.admin@motherbee",
             "SY.vault@worker1",
             "SY.orchestrator@ingress1",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
         ] {
             assert!(
                 prepare_local_delivery("worker1", &delivery(rogue), false).is_none(),
@@ -10408,7 +10446,7 @@ mod tests {
 
     /// io.web's commands (docs/io-web-v2-stage-2-1.md §5.8), the set of exposures and the access
     /// link, reach IO.web@motherbee only from SY.admin@motherbee, in any case. SY.admin of another
-    /// hive, Archi and IO.cloud are dropped at delivery, and so are a tap copy of SY.admin's own and
+    /// hive, Archi and SY.cloud are dropped at delivery, and so are a tap copy of SY.admin's own and
     /// a sender known only through the hub. io.web's answers go back unchecked: they are no command.
     #[test]
     fn io_web_commands_reach_io_web_only_from_the_primary_admin() {
@@ -10437,7 +10475,7 @@ mod tests {
             for rogue in [
                 "SY.admin@worker1",
                 "SY.architect@motherbee",
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.orchestrator@motherbee",
                 "AI.sales@motherbee",
             ] {
@@ -10553,7 +10591,7 @@ mod tests {
             "SY.vault",
             "SY.admin@motherbee",
             "SY.storage@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.edge@ingress2",
         ] {
             assert!(
@@ -10566,7 +10604,7 @@ mod tests {
         for destination in [
             "SY.edge.relay@ingress1",
             "SY.storage@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
         ] {
             assert!(
                 !edge_vault_notice_allowed(&notice, vault, destination),
@@ -10703,8 +10741,8 @@ mod tests {
         );
         // only the FIRST '@' delimits the role (role labels never contain '@')
         assert_eq!(
-            canonical_wan_src_name("IO.cloud@a@b", "worker1"),
-            "IO.cloud@worker1"
+            canonical_wan_src_name("SY.cloud@a@b", "worker1"),
+            "SY.cloud@worker1"
         );
     }
 
@@ -11902,9 +11940,9 @@ mod tests {
     }
 
     /// FINDINGS A-349: the router copies nothing of Fluxbee Cloud's channel to its stream. The
-    /// edge's `user` request to IO.cloud, a `put_token` with its credential value, and IO.cloud's
+    /// edge's `user` request to SY.cloud, a `put_token` with its credential value, and SY.cloud's
     /// answer to the edge's UUID, a one-time link, both reach their node and neither reaches
-    /// `storage.turns`; nor do IO.cloud's handoff to SY.frontdesk.gov and a message it sent an
+    /// `storage.turns`; nor do SY.cloud's handoff to SY.frontdesk.gov and a message it sent an
     /// agent, which `cognition.turns` does not get either. The edge's request to another IO node is
     /// still copied. Until the fix SY.storage kept each of them whole in `turns`.
     #[tokio::test]
@@ -11915,7 +11953,7 @@ mod tests {
         {
             let mut guard = nodes.lock().await;
             for name in [
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "IO.api@motherbee",
                 "SY.frontdesk.gov@motherbee",
                 "AI.sales@motherbee",
@@ -11985,7 +12023,7 @@ mod tests {
                 .collect()
         };
 
-        // The edge forwards Cloud's request to IO.cloud by name, then a request of another
+        // The edge forwards Cloud's request to SY.cloud by name, then a request of another
         // channel to IO.api.
         let (edge_uuid, mut edge) = connect("SY.edge").await;
         let secret = "sk-a349-credential-value";
@@ -11993,7 +12031,7 @@ mod tests {
             &mut edge,
             &user(
                 edge_uuid,
-                Destination::Unicast("IO.cloud@motherbee".to_string()),
+                Destination::Unicast("SY.cloud@motherbee".to_string()),
                 None,
                 serde_json::json!({ "op": "put_token", "params": { "value": { "api_key": secret } } }),
             ),
@@ -12011,7 +12049,7 @@ mod tests {
         )
         .await
         .expect("another channel's request");
-        let got = received(&mut receivers.get_mut("IO.cloud@motherbee").unwrap().1).await;
+        let got = received(&mut receivers.get_mut("SY.cloud@motherbee").unwrap().1).await;
         assert_eq!(got.payload["params"]["value"]["api_key"], secret);
         received(&mut receivers.get_mut("IO.api@motherbee").unwrap().1).await;
         let copies = observed.drain();
@@ -12020,11 +12058,11 @@ mod tests {
         let copy: Message = serde_json::from_slice(&copies[0].2).expect("the turn copy");
         assert_eq!(copy.payload["n"], "another channel");
 
-        // IO.cloud answers the edge's UUID with a link, hands a registration to the frontdesk, and
+        // SY.cloud answers the edge's UUID with a link, hands a registration to the frontdesk, and
         // writes to an agent, both on a thread. Its stand-in above goes first.
-        let (stand_in, _) = receivers.remove("IO.cloud@motherbee").unwrap();
+        let (stand_in, _) = receivers.remove("SY.cloud@motherbee").unwrap();
         nodes.lock().await.remove(&stand_in);
-        let (cloud_uuid, mut cloud) = connect("IO.cloud").await;
+        let (cloud_uuid, mut cloud) = connect("SY.cloud").await;
         let link = "https://shop.hive-x.fluxbee.ai/.fluxbee/enter?code=L1.a.b.c.1.d";
         write_frame(
             &mut cloud,
@@ -12036,7 +12074,7 @@ mod tests {
             ),
         )
         .await
-        .expect("IO.cloud's answer");
+        .expect("SY.cloud's answer");
         for (dst, n) in [("SY.frontdesk.gov@motherbee", 1), ("AI.sales@motherbee", 2)] {
             write_frame(
                 &mut cloud,
@@ -12048,7 +12086,7 @@ mod tests {
                 ),
             )
             .await
-            .expect("IO.cloud's message");
+            .expect("SY.cloud's message");
         }
         let answer = time::timeout(Duration::from_secs(5), read_frame(&mut edge))
             .await
@@ -12396,9 +12434,9 @@ mod tests {
     }
 
     /// FINDINGS A-349: a message on Fluxbee Cloud's channel is no turn, for SY.storage nor for
-    /// cognition. It is told apart by IO.cloud's name: IO.cloud sends it, or it is addressed to
-    /// IO.cloud by name, as the edge forwards every Cloud request. A message of another channel,
-    /// and one addressed to IO.cloud by its UUID (the frontdesk's verdict), still are turns.
+    /// cognition. It is told apart by SY.cloud's name: SY.cloud sends it, or it is addressed to
+    /// SY.cloud by name, as the edge forwards every Cloud request. A message of another channel,
+    /// and one addressed to SY.cloud by its UUID (the frontdesk's verdict), still are turns.
     #[test]
     fn a_message_on_cloud_s_channel_is_no_turn() {
         let message = |dst: Destination, msg_type: &str| {
@@ -12417,31 +12455,31 @@ mod tests {
         let to = |dst: &str| message(Destination::Unicast(dst.to_string()), "user");
         let by_uuid = || message(Destination::Unicast(Uuid::new_v4().to_string()), "user");
         let edge = "SY.edge@ingress1";
-        let cloud = "IO.cloud@motherbee";
+        let cloud = "SY.cloud@motherbee";
         for (sender, msg, why) in [
             (edge, to(cloud), "Cloud's request, forwarded by the edge"),
-            (edge, to("IO.cloud@*"), "a request to IO.cloud on any hive"),
+            (edge, to("SY.cloud@*"), "a request to SY.cloud on any hive"),
             (
                 edge,
-                to("io.cloud@motherbee"),
-                "IO.cloud's name in another case",
+                to("sy.cloud@motherbee"),
+                "SY.cloud's name in another case",
             ),
-            (cloud, by_uuid(), "IO.cloud's answer, to the edge's UUID"),
+            (cloud, by_uuid(), "SY.cloud's answer, to the edge's UUID"),
             (
                 cloud,
                 to("SY.frontdesk.gov@motherbee"),
-                "IO.cloud's register_human handoff",
+                "SY.cloud's register_human handoff",
             ),
-            (cloud, to("AI.sales@motherbee"), "anything IO.cloud sends"),
+            (cloud, to("AI.sales@motherbee"), "anything SY.cloud sends"),
             (
                 "AI.sales@motherbee",
                 to(cloud),
-                "an agent's message to IO.cloud",
+                "an agent's message to SY.cloud",
             ),
             (
                 "WF.soporte@motherbee",
                 to(cloud),
-                "a WF's message to IO.cloud, an IO node: no relay to cognition",
+                "a WF's message to SY.cloud: no relay to cognition",
             ),
         ] {
             assert!(!should_publish_turn(sender, &msg), "{why}");
@@ -12454,10 +12492,10 @@ mod tests {
             (
                 "SY.frontdesk.gov@motherbee",
                 by_uuid(),
-                "a message to IO.cloud by its UUID: the frontdesk's verdict",
+                "a message to SY.cloud by its UUID: the frontdesk's verdict",
             ),
-            (edge, to("IO.cloudx@motherbee"), "another node's name"),
-            (edge, to("IO.cloud.x@motherbee"), "another node's name"),
+            (edge, to("SY.cloudx@motherbee"), "another node's name"),
+            (edge, to("SY.cloud.x@motherbee"), "another node's name"),
             (
                 edge,
                 message(Destination::Broadcast, "user"),
