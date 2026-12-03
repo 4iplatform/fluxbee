@@ -495,12 +495,15 @@ identity lookups through a trait the test answers.
    - the guide.
 
    CI proves it. No release: no binary that ships changes.
-2. **Then the first channel IO,** the operator's choice, with its own design first, written from zero
-   on the skeleton and gated on 8.x.
+2. **Stage 2, closing it** ([io-skeleton-v1-stage-2](io-skeleton-v1-stage-2.md), designed
+   2026-12-03): how a channel's messages arrive, the IO's own data, opening a conversation, and who
+   may make an IO send. CI proves the skeleton's part.
+3. **Then the first channel IO,** io.imap (the operator's choice, 2026-12-03), with its own design
+   first, written from zero on the skeleton and gated on 8.x.
 
 ## 10. Later
 
-- The ED's details: its notices, and its timing (io-family-v1 §8).
-- Writing first (FINDINGS A-114).
+- The ED's details (its notices, its timing) and writing first (FINDINGS A-114): designed in
+  [stage 2](io-skeleton-v1-stage-2.md).
 - An endpoint of the node's own.
 - `NODE_HELP`.

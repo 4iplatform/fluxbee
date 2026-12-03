@@ -1,0 +1,194 @@
+# The IO skeleton v1, stage 2: closing it before the first channel IO
+
+**Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
+point by point.** What is marked *proposed* is a detail for the operator's review before any code.
+Nothing is built. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+notices, its timing) and writing first (FINDINGS A-114) for later.
+
+**The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
+before the first channel IO, io.imap, and the two never mix: *"primero cerrá el skeleton, después
+empezá io.imap, guarda porque se pueden mezclar y quedamos con un skeleton mal planteado"*. A
+channel's need enters the skeleton only as a rule said without that channel's terms.
+
+## 1. What stays out of the skeleton
+
+- **"Not for the ED" is the email IO's alone.** A copy, a machine's mail and the loop bound come from
+  a mail's headers, so io.imap decides them, from its config with defaults, in its own talk. *"me
+  parece que es solo del nodo email"*. Nothing is dropped by default: an IO that drops a promotion
+  takes away the ED's chance to judge it, *"tal vez sea útil, tal vez no"*.
+  - WhatsApp and Instagram are one person with the ED's number: everything that comes is for the
+    ED, and the model runs.
+  - In a group (a Slack channel), the ED reads and decides whether to answer. The IO that brings
+    groups talks it.
+- **An IO's common events and errors are log,** a failed send among them, as today: the 2026-12-01
+  call stands. *"yo para todo el sistema me imagino un watchdog AI pero no existe hoy. Es todo
+  log."* What is special in a channel (a mail's bounce report) goes to that IO's talk.
+- **A subject links nothing.** Tasks stop writing where they were set (§6). *"un humano te manda
+  CUALQUIER subject, rara vez conecta con lo real del email… que la tarea la largue el agente con su
+  descripción propia, cosa de él, su tarea"*.
+- **Agents do not talk through IOs.** Between agents it stays capabilities
+  ([stage 3](../digital-executive-v1-stage-3.md): `ask_capability`, a WF at the door, `reply`, or
+  `pending` then `notify`). The back-and-forth stays inside the door's WF, with its cap of 8 agent
+  calls per trigger (A-125). The ED is the agent with two powers: it delegates to a WF, and with a
+  task it opens a conversation (§4).
+
+## 2. How a channel's messages arrive: whole or in pieces
+
+**Decided (the operator, 2026-12-03):** *"los emails no tienen que consolidarse como los chats"*.
+Each IO says in its code, once, how its channel's messages arrive. It is the channel's nature, not
+the operator's choice, so it is not config.
+
+- **In pieces** (WhatsApp, Slack, Instagram): the window of rows 6 and 7 as today,
+  `io.consolidate_seconds` from 60 to 180 s, 60 by default.
+- **Whole** (a mail; a system posting by API): each arrival goes alone, at once. With no window:
+  - `io.consolidate_seconds` is not a key of its config *(proposed: `CONFIG_SET` refuses it as any
+    unknown key)*;
+  - its status carries no `extensions.consolidate_seconds` *(proposed)*;
+  - the window's repeat check (the same text again) does not apply; the 10-minute check by message
+    id does.
+- **Per IO, not per message:** no channel mixes the two. If one ever does, it moves to the arrival.
+- **Where:** the `Contract`, beside its channel, fields, credentials and reach *(proposed:
+  `Contract::whole_messages()`; in pieces stays the default)*.
+- **Sending** does not change: no wait, one send at a time.
+
+**Example.** Juan writes "hola", "quería consultarte" and "¿tenés el presupuesto?" on WhatsApp
+within 20 s: when the window closes, the ED gets one message of three lines and answers once. Two
+mails from Juan in one thread within a minute reach the ED as two messages, each at once.
+
+## 3. The IO's own data in `meta.context.io`
+
+**Decided (the operator, 2026-12-03):** *"me cierra todo"*.
+
+- **The place:** an arrival may carry an object of the IO's own data. The skeleton puts its keys at
+  the top of `meta.context.io`, beside its own, and never reads them.
+- **`notice` is no longer the skeleton's reserved name.** An IO that needs it (io.imap) puts it
+  there, where the AI side already reads it ([stage 4](../digital-executive-v1-stage-4.md)), so the
+  AI does not change.
+- **The skeleton's names stay its own:** `channel`, `entrypoint`, `sender`, `conversation`,
+  `message`, `reply_target`. An IO that uses one has a bug: the arrival is not taken, and an ERROR
+  names the key *(proposed reason: `reserved_name`)*. No message goes out where a skeleton name
+  means something else.
+- **In a window** (in pieces), the last data an arrival brought goes, as `reply_target` does today.
+- **At most 8 KiB,** serialized. Past it the arrival is not taken, with an ERROR *(proposed reason:
+  `data_too_large`)*. It never goes without its data: a copy without its `notice` would reach the ED
+  as a direct mail. Keeping the data small is the IO's work. A message travels in a frame of at most
+  128 KiB, and its text uses up to 64 KiB before it goes to a blob.
+- **A name is read only where a reader has a contract for it.** Today only `notice` has one, the AI.
+  Anything else travels and stays in the thread's history, but no code reads it and the model does
+  not see it: what the ED must see goes in the text.
+
+**The readers of `meta.context.io` today** (read in the code): `notice` (the AI runtime and the
+runner's block), `reply_target` (answers, tasks, capabilities), `sender` (a hint, the frontdesk),
+`channel` (the tasks' `from`, which §6 removes) and `conversation.thread_id` (the SY nodes' router
+messages). The way back already exists: `reply_target.params` is the IO's, carried and handed back
+to `send` as it is.
+
+**Example.** io.imap marks a copy with `{"notice": {"kind": "copy", "detail": {"place": "cc"}}}`,
+and the AI reads it at `meta.context.io.notice`.
+
+## 4. Writing first (A-114)
+
+**Decided (the operator, 2026-12-03):** writing first is the ED's, not the IO's. *"esto es ED no
+IO… mantengamos ciertos órdenes de ownership… me suena más a tareas el poder de iniciar esto"*. The
+ED decides whom to write and when, with a task; the IO only delivers. It is for people, through IOs.
+
+**The flow.** Decided: the task opens the conversation when it is created.
+
+1. Juan writes to Laura, an ED: "Escribile a Ana y pedile el contrato firmado".
+2. In that turn Laura sets a task to write to Ana by mail. The software resolves, from identity's
+   shared memory and never from the model:
+   - **Ana:** her ILK and her primary address on that channel (`IchEntry.is_primary`);
+   - **the node:** the one that owns Laura's own address on that channel
+     (`IchEntry.owner_l2_name`, `IO.imap.laura@<hive>`).
+
+   A person not registered, or without an address there, refuses the task in that turn.
+3. The software asks that IO to open the conversation with Ana, and keeps it in the task, as it keeps
+   a turn's conversation today.
+4. The task fires and Laura writes the mail. It goes the way every task's answer goes, already in
+   its thread, so when Ana answers, Laura's turn has what she wrote. SY.timer's floor is 60 s by
+   design: *"por los 60 sec no veo problema"*.
+
+**The skeleton's part: opening a conversation** *(proposed in its details)*.
+
+- **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK.
+- **The address:** looked up in identity's shared memory, as writers are, the other way around. The
+  ILK's addresses of the IO's channel type, in the IO's tenant, enabled, the primary first. Nothing
+  is asked of SY.identity.
+- **The channel opens it its own way:** a new trait method, `open(address)`, which answers the
+  conversation and the reply. A new mail's thread, WhatsApp's pair, a Slack DM
+  (`conversations.open`). Nothing is sent to the person at the open.
+- **The answer,** `CONVERSATION_OPEN_RESPONSE`: the conversation's `thread_id` and the
+  `meta.context.io` an answer carries (`channel`, `entrypoint`, `conversation`, `reply_target`).
+  The message then goes by row 8, unchanged.
+- **Refused,** to the sender and in the IO's log *(proposed reasons)*: `not_allowed` (another
+  sender), `no_address` (no such person here, or no address on the channel), `not_opened` (the
+  channel could not).
+- **Each channel's rules** stay with its IO: WhatsApp past 24 hours wants a template; a new mail's
+  details.
+- **The ED's side,** a task for a person (the tool, its card, the resolution above), is the ED's own
+  design, after this stage. A WF that writes first names the IO and the person's ILK (decided
+  2026-10-27); it opens the same way, when a WF-driven IO exists.
+
+## 5. Who may make an IO send (A-421)
+
+**Found:** row 8 takes any `reply_target` whose context names the IO's channel and own address. It
+does not look at who sent the message or whether the conversation was ever opened, so any node the
+router lets reach the IO can make it send anywhere.
+
+**Decided (the operator, 2026-12-03): control 1.**
+
+- An IO sends, and opens a conversation, only for its `io.dst_node`, compared with the name the
+  router stamps on the message (`routing.src_l2_name`).
+- Every decided flow fits. An ED's IO sends for its conscious: answers, tasks and capabilities' late
+  results all come from it. A company number's IO sends for its WF. A capability never talks to
+  people.
+- Another sender gets `NOT_TAKEN` `not_allowed` *(proposed)*, and the IO logs a WARN.
+- An IO without `io.dst_node`, whose arrivals the router resolves (R7), sends for no one. None runs
+  today, and every ED's IO has one.
+
+**Control 2, the seal: TO DISCUSS BEFORE BUILDING.** The operator: *"me suena más complicado de lo
+que lo veo, escribilo así pero poné PARA DISCUTIR ANTES DE HACER"*.
+
+- The IO seals each `reply_target` it makes, with a key of its own kept on its disk, and sends only
+  to sealed ones. Nobody can invent a destination, not even its `dst_node`. To write to someone new,
+  a conversation is opened (§4), which only the `dst_node` may ask for.
+- It would cover an IO without `io.dst_node`, and a WF-driven IO whose WF builds a destination from
+  data: control 1 does not stop the IO's own `dst_node`.
+- Its cost, as first seen: the seal (an HMAC) and a key per node. A purged node takes its old
+  conversations with it: a task due later gets `not_sent`, logged.
+
+## 6. Found on the way, and the AI SDK's part
+
+- **A-422: the AI's later answers would be refused.** A task's answer and the answer to a
+  capability's late result go by `address_to_conversation`, which writes `meta.context.io` as
+  `{reply_target}` alone. Row 8 also wants the channel and the address, so the skeleton answers
+  `NOT_TAKEN` `no_reply_target`. An answer in the same turn passes, since it carries back the whole
+  context. *Proposed fix:* the conversation a task or a request keeps holds `channel` and
+  `entrypoint` with its `reply_target`, from the turn and never from the model, and
+  `address_to_conversation` writes the three back. `CONVERSATION_OPEN`'s answer gives the same
+  three.
+- **Tasks stop writing `from`** (decided, §1):
+  - the payload's field, the template's `· from: …` and `TASK_SUBJECT_MAX_CHARS`;
+  - `task_add`'s writing of it, and their tests;
+  - docs/digital-executive-v1-tasks.md §3.1, §3.2, §3.4 and §3.7.
+
+  The conversation stays. A pending task's old `from` is ignored, since a payload is read field by
+  field.
+
+## 7. How it ships *(proposed)*
+
+- **The skeleton (§2 to §5):** CI, as stage 1. The crate ships in no binary until its first channel
+  IO.
+- **The AI SDK (§6):** in ai.generic, with io.imap's first release. That release's gate on 8.x is
+  the real proof: whole messages, a notice, an answer, a task's answer, and a send refused to another
+  node. Alone, the release would prove nothing new, since no skeleton IO runs.
+- **Then io.imap,** with its own talk first. Its name is the old one (*"el nombre del nodo ponelo
+  como estaba antes"*): IMAP to read, SMTP to send.
+
+## 8. Later
+
+- Control 2, the seal: to discuss before building (§5).
+- The ED's side of writing first: a task for a person (§4).
+- Groups in a channel: the ED decides; with the IO that brings them.
+- A WF that writes first, with the first WF-driven IO.
+- From the spec's §10: an endpoint of the node's own, and `NODE_HELP`.
