@@ -54,11 +54,8 @@ fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
     systemctl enable sy-orchestrator.service >/dev/null 2>&1 || true
-    # IO.cloud and IO.blob are managed runtimes now (no systemd unit): the orchestrator spawns
-    # them from their config.json. A FRESH install spawns them via fluxbee-firstboot's
-    # boot_runtimes; an EXISTING-hive upgrade must run_node them once (they have no config.json
-    # yet, so bootstrap_local's reconcile won't relaunch them) — that one-time migration is an
-    # operator step, same as adding any new boot=true runtime to a running hive.
+    # The SY units (SY.cloud, SY.web and SY.blob among them) are started by the orchestrator, from
+    # its hive role's list (src/release_settings.rs).
     if [ -n "${2:-}" ]; then
         systemctl start sy-orchestrator.service >/dev/null 2>&1 || true
     fi
@@ -70,7 +67,7 @@ echo "fluxbee installed. Edit /etc/fluxbee/hive.yaml, then run:  sudo fluxbee-fi
 # stopped), so the services above were enabled and started regardless; exiting non-zero here
 # makes `dpkg --configure -a` retry the idempotent seed.
 if [ "$seed_rc" -ne 0 ]; then
-    echo "fluxbee: base runtime registration FAILED — base nodes will report RUNTIME_NOT_AVAILABLE." >&2
+    echo "fluxbee: base runtime registration FAILED — their nodes will report RUNTIME_NOT_AVAILABLE." >&2
     echo "  repair:  sudo fluxbee-seed-runtimes && sudo systemctl restart sy-orchestrator" >&2
     echo "  or:      sudo dpkg --configure -a" >&2
     exit "$seed_rc"

@@ -115,6 +115,11 @@ const MOTHERBEE: RoleSettings = RoleSettings {
             "SY.wf-rules",
             "SY.deploy",
             "SY.frontdesk.gov",
+            // The SY services that were IO nodes (docs/io-to-sy-v1.md): Fluxbee Cloud's door, the
+            // exposures' web node and the public blobs' curator.
+            "SY.cloud",
+            "SY.web",
+            "SY.blob",
             "SY.vault",
         ],
         wait_for: &[

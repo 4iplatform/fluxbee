@@ -15,25 +15,6 @@ PG_PASS="${FLUXBEE_DB_PASSWORD:-fluxbee}"
 PG_URL="postgresql://${PG_USER}:${PG_PASS}@127.0.0.1:5432"
 ROOT_TENANT="tnt:00000000-0000-0000-0000-000000000001"
 HIVE_ID="$(awk -F': ' '/^hive_id:/{gsub(/"/,"",$2);print $2;exit}' /etc/fluxbee/hive.yaml 2>/dev/null || echo motherbee)"
-# Declarative base-node set (packaging/base-nodes.json, installed by the .deb). Drives which
-# singletons to start and which runtimes to auto-spawn at boot — keeps this in lock-step with
-# build-deb.sh. mf() reads a view; falls back to the hardcoded singletons if the file is absent.
-MANIFEST="${FLUXBEE_BASE_NODES:-/usr/share/fluxbee/base-nodes.json}"
-mf() { # singleton_units -> unit names ; boot_runtimes -> "<runtime>\t<instance>" for boot=true
-  [ -f "$MANIFEST" ] || return 0
-  python3 - "$MANIFEST" "$1" <<'PY' 2>/dev/null || true
-import json, sys
-m = json.load(open(sys.argv[1])); what = sys.argv[2]
-if what == "singleton_units":
-    for e in m.get("singletons", []):
-        print(e.get("unit") or e["node"])
-elif what == "boot_runtimes":
-    for e in m.get("runtimes", []):
-        if e.get("boot"):
-            print("%s\t%s" % (e.get("runtime", ""), e.get("instance", "")))
-PY
-}
-
 wait_hive_ready() {
   local attempts="${1:-60}"
   local r=""
@@ -101,7 +82,7 @@ for attempt in $(seq 1 6); do
   echo "  DB reconnect attempt $attempt did not reach hive ready; retrying"
 done
 
-echo "== [5/6] wait hive ready + start motherbee singleton nodes =="
+echo "== [5/5] wait hive ready =="
 if [ "$HIVE_READY" != "1" ] && wait_hive_ready 60; then
   HIVE_READY=1
 fi
@@ -110,31 +91,11 @@ if [ "$HIVE_READY" != "1" ]; then
   echo "first-boot failed: hive did not become ready." >&2
   exit 1
 fi
-# IO.blob and IO.cloud are no longer systemd singletons: they are boot=true managed runtimes,
-# spawned below by the boot_runtimes loop. Nothing to start here anymore.
-
-echo "== [6/6] spawn base node instances (IO.blob on its defaults; IO.cloud waits for its edge) =="
-# Auto-spawn one default instance of each boot=true runtime at the root tenant: the system IO
-# nodes (IO.cloud, IO.blob). The only other IO node that runs there is IO.web, which the
-# operator starts (boot=false; FINDINGS A-43). IO.blob comes up CONFIGURED on its defaults, which
-# cover everything it does. IO.cloud comes up UNCONFIGURED, its status DEGRADED with
-# missing_edge_node, until it trusts the ingress' SY.edge, which publish_cloud_endpoint records in
-# its config and applies to it at once (FINDINGS A-91, A-255). Every other runtime (io.api,
-# io.wapp, io.imap, io.slack, ai.generic, ...) is baked but not started: a tenant launches it.
-while IFS=$'\t' read -r rt inst; do
-  [ -n "$rt" ] && [ -n "$inst" ] || continue
-  body="{\"node_name\":\"$inst\",\"runtime\":\"$rt\",\"runtime_version\":\"current\",\"tenant_id\":\"$ROOT_TENANT\"}"
-  r="$(curl -s -m20 -X POST "$ADMIN/hives/$HIVE_ID/nodes" -H 'content-type: application/json' -d "$body" 2>/dev/null || true)"
-  case "$r" in
-    *'"status":"ok"'*) echo "  spawned $inst ($rt)" ;;
-    *) echo "  WARN could not spawn $inst ($rt): ${r:0:140}" ;;
-  esac
-done < <(mf boot_runtimes)
 
 cat <<EOF
 
 ============================================================
- Fluxbee backend is UP. Core (SY.*) + base nodes are RUNNING.
+ Fluxbee backend is UP. The core (SY.*) is RUNNING.
  Some nodes are DEGRADED until they get what they miss:
 
   - The core's AI (architect / admin / cognition / frontdesk) needs a provider key.
@@ -153,24 +114,14 @@ cat <<EOF
       curl -sS -X PUT $ADMIN/installation/ai -H 'content-type: application/json' \\
         -d '{"ai":{"default_provider":"anthropic","providers":{"anthropic":{"model":"claude-sonnet-5-5"}}},"expected_version":1}'
 
-  - IO channel nodes are not started here, and none runs in the root tenant: each one
-    (IO.api.<label>, IO.slack.<label>, IO.wapp.<label>, IO.imap.<label>, ...) is launched with
-    run_node by the tenant that needs it, and its secret goes to SY.vault for that tenant.
-    Slack: resource_type "slack", {app_token, bot_token}.
-    Mail (IMAP and SMTP): resource_type "imap", {password}; one IO.imap.<label> node per mailbox.
-    WhatsApp: resource_type "whatsapp", {access_token, app_secret, verify_token}, plus ONE
-    edge endpoint for the Meta app with the family glob "IO.wapp.*@$HIVE_ID" and each node's
-    io.phone_number_id set via CONFIG_SET (one IO.wapp.<label> node per number).
+  - Channel IO nodes are not started here, and none runs in the root tenant: each one is
+    launched with run_node by the tenant that needs it, its secret in SY.vault for that tenant.
+    None ships today: they are being written again on the IO skeleton (docs/io/io-skeleton-v1.md).
 
-  - IO.web, the web node behind the edge (docs/io/io-web.md), is not started here either. Once
-    hive.yaml declares a web host (web:), start it once, in the root tenant:
-      curl -sS -X POST $ADMIN/hives/$HIVE_ID/nodes -H 'content-type: application/json' \\
-        -d '{"node_name":"IO.web@$HIVE_ID","runtime":"io.web","runtime_version":"current","tenant_id":"$ROOT_TENANT"}'
-
-  - IO.cloud, Fluxbee Cloud's way in, stays DEGRADED (missing_edge_node) until it trusts the
+  - SY.cloud, Fluxbee Cloud's way in, stays DEGRADED (missing_edge_node) until it trusts the
     ingress' SY.edge, which publishing its door for a Fluxbee Cloud records in its config and
-    applies to it at once (publish_cloud_endpoint, docs/io-cloud-api.md section 7). IO.blob
-    needs nothing.
+    applies to it at once (publish_cloud_endpoint, docs/io-cloud-api.md section 7). SY.web, the
+    web node behind the edge, stays DEGRADED until it can serve; SY.blob needs nothing.
 
   Any other node secret is loaded into SY.vault the same way (POST .../vault/secrets).
 

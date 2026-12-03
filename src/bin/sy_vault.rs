@@ -2451,6 +2451,9 @@ mod tests {
             "SY.wf-rules",
             "SY.deploy",
             "SY.frontdesk.gov",
+            "SY.cloud",
+            "SY.web",
+            "SY.blob",
             "SY.vault",
         ]
         .iter()

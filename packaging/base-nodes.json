@@ -3,27 +3,16 @@
   "_doc": [
     "Declarative base-node set baked into the from-scratch Fluxbee install.",
     "Single source of truth: packaging/build-deb.sh builds and seeds what it lists, and the",
-    "installed copy (/usr/share/fluxbee/base-nodes.json) is read by fluxbee-seed-runtimes,",
-    "fluxbee-firstboot and fluxbee-factory-reset.",
+    "installed copy (/usr/share/fluxbee/base-nodes.json) is read by fluxbee-seed-runtimes.",
     "",
-    "TO ADD A NODE TO THE INSTALL: add one entry below (and make sure its crate builds).",
-    "",
-    "singletons: motherbee-only infra nodes run by a packaged systemd unit. NOW EMPTY: IO.blob and",
-    "  IO.cloud were promoted to first-class MANAGED runtimes (below) so they configure via",
-    "  CONFIG_SET/GET like every other IO node instead of ENV. They enforce motherbee-only via a",
-    "  fail-closed self-check in the binary (no systemd ExecCondition anymore).",
-    "runtimes: instanced nodes baked into dist/runtimes/<runtime>/<version>, spawnable",
-    "  per-tenant on demand via run_node. When 'boot': true, fluxbee-firstboot auto-spawns",
-    "  one default instance ('instance') at the root tenant so it is RUNNING at boot: io.blob",
-    "  CONFIGURED on its defaults; io.cloud UNCONFIGURED, its status DEGRADED with",
-    "  missing_edge_node, until it trusts an SY.edge, which publish_cloud_endpoint records in its",
-    "  config and applies to it at once (FINDINGS A-91, A-255).",
-    "  Only the system IO nodes boot (io.cloud, io.blob). They and io.web, which runs only where",
-    "  the operator starts it, are the only IO nodes in the root tenant (operator, 2026-10-02;",
-    "  FINDINGS A-43; the orchestrator's CORE_IO_RUNTIMES): every other runtime is 'boot': false,",
-    "  baked and spawnable, launched by a tenant (the orchestrator refuses any other IO node in",
-    "  the root tenant: TENANT_ROOT_NOT_ALLOWED).",
+    "runtimes: the runtimes the package brings, baked into dist/runtimes/<runtime>/<version>,",
+    "  spawnable per tenant on demand via run_node; none starts with the install.",
     "workspace: cargo manifest dir for the crate; 'go' means a Go binary (see go/).",
+    "",
+    "TO ADD A RUNTIME TO THE INSTALL: add one entry below (and make sure its crate builds).",
+    "An SY service is not an entry here: its crate goes in nodes/sy/<name>, build-deb.sh builds it",
+    "and gives it a unit, and its hive role lists it in src/release_settings.rs (nodes/README.md).",
+    "IO.cloud, IO.web and IO.blob became SY.cloud, SY.web and SY.blob that way (docs/io-to-sy-v1.md).",
     "",
     "Growth BEYOND this base set does NOT need a new .deb: publish the runtime and push a",
     "SYSTEM_UPDATE category=runtime over the existing dist-sync/manifest channel.",
@@ -32,41 +21,13 @@
     "TOMIGRATE/ on 2026-12-01 (the operator's call): none worked as a product. Channel IOs come back",
     "built on the IO skeleton (docs/io/io-skeleton-v1.md)."
   ],
-  "singletons": [],
   "runtimes": [
-    {
-      "_note": "io.blob is the motherbee-local public-artifact curator. Promoted from a systemd singleton to a first-class MANAGED runtime: its defaults (the fixed paths, the default max_bytes, the local hive's SY.admin) cover everything it does, so it boots CONFIGURED on them and HEALTHY (FINDINGS A-91), and takes config (io.max_bytes / io.admin_hive) via CONFIG_SET/GET, NO env. Motherbee-only is enforced by a fail-closed self-check in the binary. Bare instance name (not .default) because it is a true singleton, not a fanout family.",
-      "runtime": "io.blob",
-      "crate": "sy-blob",
-      "bin": "sy-blob",
-      "workspace": "nodes/sy",
-      "boot": true,
-      "instance": "IO.blob@motherbee"
-    },
-    {
-      "_note": "io.cloud is the in-mesh Fluxbee Cloud provisioning relay. Promoted from a systemd singleton to a first-class MANAGED runtime: it takes its single config field io.edge_node via CONFIG_SET/GET, NO env, and publish_cloud_endpoint records the edge into this node's config as part of publishing and applies it to the running node at once, a CONFIG_SET of its live config with that edge (FINDINGS A-255). With no edge to trust it drops every Cloud request, so until it trusts one (the first publish) it is UNCONFIGURED and DEGRADED, its status and CONFIG_GET naming missing_edge_node (FINDINGS A-91). Motherbee-only via a fail-closed self-check; externalize is admin-driven (io.cloud does NOT self-externalize at boot). Bare instance name (true singleton).",
-      "runtime": "io.cloud",
-      "crate": "sy-cloud",
-      "bin": "sy-cloud",
-      "workspace": "nodes/sy",
-      "boot": true,
-      "instance": "IO.cloud@motherbee"
-    },
-    {
-      "_note": "io.web is the motherbee's web node behind the edge: the edge on the ingress proxies each web host (archi.<id>) to it over the mesh's mutual TLS on IO_WEB_PORT (9200), and it admits only a hive the registry lists as a connected ingress (docs/io-web-v2.md §11.2, docs/io/io-web.md). A core IO runtime (CORE_IO_RUNTIMES), so it runs in the root tenant, but boot=false: it runs only where the operator starts it, one explicit run_node IO.web@motherbee in the root tenant that the ledger records. It has no config field in this stage and boots CONFIGURED on its defaults, NO env. Motherbee-only via a fail-closed self-check in the binary. Bare instance name (true singleton).",
-      "runtime": "io.web",
-      "crate": "sy-web",
-      "bin": "sy-web",
-      "workspace": "nodes/sy",
-      "boot": false
-    },
     {
       "_note": "ai.generic is THE generic AI runtime: baked and spawnable, but no instance boots with the base install. AI nodes (AI.<name>@<hive>) are created for a purpose with run_node; their behavior comes by CONFIG_SET and their key is their provider's (behavior.provider, or the hive's without it) in their tenant in SY.vault (resource_type openai|anthropic). The package ships its tool catalog next to it, as tools.json (packaging/build-deb.sh).",
       "runtime": "ai.generic",
       "crate": "ai-generic",
       "bin": "ai_node_runner",
-      "workspace": "nodes/ai",
-      "boot": false
+      "workspace": "nodes/ai"
     },
     {
       "_note": "wf.engine (wf-generic) is the WF engine runtime; WF.* nodes are spawned from a WORKFLOW PACKAGE that runs on it, not by run_node on the bare runtime (run_node returns WF_RUNTIME_PACKAGE_REQUIRED). So it ships baked+available but boot=false — publish a workflow package and spawn the WF node when needed.",
@@ -74,8 +35,7 @@
       "crate": "wf-generic",
       "bin": "wf-generic",
       "workspace": "go",
-      "lang": "go",
-      "boot": false
+      "lang": "go"
     }
   ]
 }

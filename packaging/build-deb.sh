@@ -20,16 +20,12 @@ trap 'rm -rf "$STAGE"' EXIT
 # IO/AI nodes ship in a from-scratch install. Adding a node is a one-line edit there.
 # mf <section> emits TSV rows; node_bin_src resolves a built binary path.
 MANIFEST="$ROOT_DIR/packaging/base-nodes.json"
-mf() { # singletons -> node\tcrate\tbin\tworkspace\tunit\trole_gate ; runtimes -> runtime\tcrate\tbin\tworkspace\tlang\tboot\tinstance
+mf() { # runtimes -> runtime\tcrate\tbin\tworkspace\tlang
   python3 - "$MANIFEST" "$1" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1])); sec = sys.argv[2]
 for e in m.get(sec, []):
-    if sec == "singletons":
-        print("\t".join([e["node"], e["crate"], e["bin"], e["workspace"], e.get("unit", ""), e.get("role_gate", "")]))
-    else:
-        print("\t".join([e.get("runtime", ""), e["crate"], e["bin"], e["workspace"],
-                         e.get("lang", "rust"), str(e.get("boot", False)).lower(), e.get("instance", "")]))
+    print("\t".join([e.get("runtime", ""), e["crate"], e["bin"], e["workspace"], e.get("lang", "rust")]))
 PY
 }
 node_bin_src() { # <workspace> <bin> -> path to the built binary
@@ -51,7 +47,8 @@ RUST_BINS=(rt-gateway:json-router sy-admin:sy_admin sy-config-routes:sy_config_r
 GO_BINS=(sy-opa-rules:go/sy-opa-rules sy-timer:go/sy-timer sy-wf-rules:go/sy-wf-rules)
 # units: every core service. sy-edge gets a dedicated unit below (custom rt-gateway ordering).
 UNITS=(rt-gateway sy-config-routes sy-opa-rules sy-admin sy-architect sy-vault
-  sy-orchestrator sy-storage sy-identity sy-cognition sy-timer sy-wf-rules sy-deploy sy-frontdesk-gov)
+  sy-orchestrator sy-storage sy-identity sy-cognition sy-timer sy-wf-rules sy-deploy sy-frontdesk-gov
+  sy-cloud sy-web sy-blob)
 
 echo "== [1/5] build rust =="
 cargo build --release --locked --bins
@@ -66,9 +63,9 @@ cargo build --release --locked -p fluxbee-ai-nodes --bin ai_node_runner
 # Fluxbee's SY services in crates of their own (nodes/sy, root workspace members): built by name,
 # as sy-frontdesk-gov above (docs/io-to-sy-v1.md).
 cargo build --release --locked -p sy-cloud -p sy-web -p sy-blob
-# Build every nodes/io crate the base-node manifest references (singleton infra nodes +
-# io.* runtimes). wf-generic (go), the wf.engine runtime, is built in the go step below.
-IO_PKGS="$( { mf singletons; mf runtimes; } | awk -F'\t' '$4=="nodes/io"{print $2}' | sort -u )"
+# Build every nodes/io crate the base-node manifest references (the channel IO runtimes).
+# wf-generic (go), the wf.engine runtime, is built in the go step below.
+IO_PKGS="$( mf runtimes | awk -F'\t' '$4=="nodes/io"{print $2}' | sort -u )"
 [ -n "$IO_PKGS" ] && cargo build --release --manifest-path nodes/io/Cargo.toml $(printf -- '-p %s ' $IO_PKGS)
 echo "== [2/5] build go =="
 (cd go/sy-opa-rules && go build -o sy-opa-rules .)
@@ -89,22 +86,19 @@ for pair in "${RUST_BINS[@]}"; do
   stage_bin "${pair%%:*}" "target/release/${pair##*:}"
 done
 stage_bin sy-frontdesk-gov "target/release/sy-frontdesk-gov"
+# Fluxbee's SY services in crates of their own (nodes/sy, docs/io-to-sy-v1.md), staged as every
+# core binary; their units run on the motherbee alone (`unit_role_gate`).
+for bin in sy-cloud sy-web sy-blob; do
+  stage_bin "$bin" "target/release/$bin"
+done
 for pair in "${GO_BINS[@]}"; do
   stage_bin "${pair%%:*}" "${pair##*:}/$(basename "${pair##*:}")"
 done
-# Singletons (motherbee-only infra nodes with a baked systemd unit; the list is EMPTY today) install to /usr/bin ONLY
-# (not dist/core/bin): they are not role-synced core components, so they must not enter the
-# core manifest the orchestrator ships to workers. Their systemd units are defined below.
-# Driven by packaging/base-nodes.json.
-while IFS=$'\t' read -r node crate bin ws unit role; do
-  [ -n "${bin:-}" ] || continue
-  install -m0755 "$(node_bin_src "$ws" "$bin")" "$DEST/usr/bin/$bin"
-done < <(mf singletons)
 
 # Runtimes: seed each into dist/runtimes/<runtime>/<version>/ (instanced, orchestrator-spawned;
 # no unit and no /usr/bin copy — Orchestrator launches named instances from this synced tree).
 # Driven by the manifest, so adding an IO/AI runtime to the install is a one-line edit there.
-while IFS=$'\t' read -r rt crate bin ws lang boot inst; do
+while IFS=$'\t' read -r rt crate bin ws lang; do
   [ -n "${rt:-}" ] || continue
   bash scripts/publish-runtime.sh \
     --runtime "$rt" \
@@ -222,12 +216,12 @@ gen_unit() { # <name> [after] [wants] [role_regex]
     echo "TimeoutStopSec=15"; echo
     echo "[Install]"; echo "WantedBy=multi-user.target"; } > "$DEST/lib/systemd/system/$name.service"
 }
-# Units whose binary exits on the wrong hive role (sy-admin/sy-storage/sy-deploy=motherbee,
-# sy-identity=motherbee|worker) get an ExecCondition mirroring that guard — otherwise a
-# Wants= pull-in (e.g. io-cloud.service) starts them on a foreign role and Restart=always
-# turns the binary's clean wrong-role exit into an infinite crash-loop.
+# Units whose binary exits on the wrong hive role (sy-admin/sy-storage/sy-deploy and the SY
+# services of nodes/sy = motherbee, sy-identity=motherbee|worker) get an ExecCondition mirroring
+# that guard — otherwise a Wants= pull-in starts them on a foreign role and Restart=always turns
+# the binary's clean wrong-role exit into an infinite crash-loop.
 unit_role_gate() { case "$1" in
-  sy-admin|sy-storage|sy-deploy) echo "motherbee" ;;
+  sy-admin|sy-storage|sy-deploy|sy-cloud|sy-web|sy-blob) echo "motherbee" ;;
   sy-identity) echo "motherbee|worker" ;;
   *) echo "" ;;
 esac; }
@@ -240,12 +234,6 @@ gen_unit sy-frontdesk-gov "network.target rt-gateway.service sy-identity.service
 # the remote vault path is reachable.
 gen_unit sy-edge "network.target rt-gateway.service" \
   "rt-gateway.service"
-
-# IO.cloud and IO.blob are NOT singletons anymore: they are first-class MANAGED runtimes
-# (base-nodes.json runtimes[], boot=true), baked into dist/runtimes and spawned by the
-# orchestrator like io.api. They configure via CONFIG_SET/GET (no env, no EnvironmentFile)
-# and enforce motherbee-only with a fail-closed self-check in the binary — so there is NO
-# packaged systemd unit and NO .env for them here.
 
 # config template + first-boot helper. The packaging template is a clean
 # fresh-motherbee config (no lab uplink; wan.mtls set) — distinct from the dev
@@ -260,8 +248,8 @@ install -d "$DEST/etc/needrestart/conf.d"
 install -m0644 packaging/needrestart-fluxbee.conf "$DEST/etc/needrestart/conf.d/fluxbee.conf"
 install -m0755 packaging/fluxbee-firstboot "$DEST/usr/share/fluxbee/fluxbee-firstboot"
 ln -sf ../share/fluxbee/fluxbee-firstboot "$DEST/usr/bin/fluxbee-firstboot"
-# The base-node manifest travels to the target too: fluxbee-firstboot reads it to know which
-# runtimes to auto-spawn as default instances at boot (boot=true) and under which names.
+# The base-node manifest travels to the target too: fluxbee-seed-runtimes reads it to register the
+# runtimes the package brings, and to retire those it no longer brings (FINDINGS A-413).
 install -m0644 packaging/base-nodes.json "$DEST/usr/share/fluxbee/base-nodes.json"
 # The system solutions (docs/digital-executive-v1-stage-3.md §3): the packages that ship with
 # Fluxbee, `packaging/solutions/<id>/<version>.json`, the plain ED's among them. Read-only for

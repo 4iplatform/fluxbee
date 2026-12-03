@@ -42,7 +42,7 @@ REMOVED (operator decisions, 2026-09-28):
     + SY.cognition's state on every hive that runs it, this one included, through
     cognition_clear (its file, its memory and its memory region, the node running) + the
     conversation state of the
-    base AI nodes and of the frontdesk (thread-state/, immediate-memory/) + the Architect chat
+    AI nodes and of the frontdesk (thread-state/, immediate-memory/) + the Architect chat
     sessions;
   - every vault secret except infrastructure (INFRA_KEYS / INFRA_PREFIXES below) -- including
     AI provider keys: the hive ends up as freshly installed, AI degraded until they are reloaded;
@@ -51,8 +51,8 @@ REMOVED (operator decisions, 2026-09-28):
 
 KEPT: the installation (package, /etc/fluxbee, vault master key, TLS, mesh and spokes, the system
 solutions the package ships in /usr/share/fluxbee/solutions/), what
-starts as SYSTEM (SY.* nodes and ILKs, the base nodes of base-nodes.json with their ILK, ICH and
-config -- e.g. the Cloud door stays published), routes/VPNs/taps and the operational history
+starts as SYSTEM (SY.* nodes and ILKs with their ICH and config -- e.g. the Cloud door, SY.cloud's,
+stays published), routes/VPNs/taps and the operational history
 (admin command log, deploy history, vault audit, SY.admin's publication ledger, whose rows say
 how each page went down, for 30 days after it did). The spokes' host rules are part of the
 installation too: the ingress' SSH table (inet fluxbee_ingress) and the egress' table live on
@@ -79,7 +79,6 @@ ADMIN = os.environ.get("FLUXBEE_ADMIN", "127.0.0.1:8080")
 ARCHITECT = os.environ.get("FLUXBEE_ARCHITECT", "127.0.0.1:3000")
 STATE_DIR = os.environ.get("FLUXBEE_STATE_DIR", "/var/lib/fluxbee")
 HIVE_YAML = os.environ.get("FLUXBEE_HIVE_YAML", "/etc/fluxbee/hive.yaml")
-MANIFEST = os.environ.get("FLUXBEE_BASE_NODES", "/usr/share/fluxbee/base-nodes.json")
 STORAGE_DB = "fluxbee_storage"
 LOG_PATH = os.path.join(STATE_DIR, "state", "factory-reset.log")
 # SY.admin's publication ledger: read only, and only to name the pages that stay public when
@@ -152,14 +151,6 @@ def hive_yaml_value(key):
     except OSError:
         pass
     return None
-
-
-def base_nodes():
-    try:
-        m = json.load(open(MANIFEST))
-    except (OSError, ValueError) as e:
-        die("cannot read the base-node manifest %s (%s) -- refusing to guess what is system" % (MANIFEST, e))
-    return {e["instance"] for e in m.get("runtimes", []) if e.get("boot") and e.get("instance")}
 
 
 def sh(cmd, check=True):
@@ -248,16 +239,16 @@ def all_node_names(hives):
     return names
 
 
-def is_system_name(name, base):
-    return name.startswith(SYSTEM_NODE_PREFIXES) or name in base
+def is_system_name(name):
+    return name.startswith(SYSTEM_NODE_PREFIXES)
 
 
-def classify_nodes(hives, base, local_hive, workflows):
+def classify_nodes(hives, local_hive, workflows):
     """-> (user_nodes [(hive, name)], surviving node names, workflow_nodes [(hive, name)]).
     WF.<workflow>@<hive> of a listed workflow goes with its workflow (wf_rules_delete), not with
     kill_node; an orphan WF.* node (no workflow behind it) is killed like any user node."""
     wf_names = {"%s%s@%s" % (WF_NODE_PREFIX, wf, hive) for hive, wf in workflows}
-    user, surviving, skipped = [], set(base), []
+    user, surviving, skipped = [], set(), []
     listed = {hive: list_nodes(hive) for hive, _ in hives}
     # Down-but-persisted user nodes on the motherbee get purged too (kill_node purges inactive
     # targets); otherwise their ILK would be removed and reconcile would relaunch them headless.
@@ -265,7 +256,7 @@ def classify_nodes(hives, base, local_hive, workflows):
     listed[local_hive] = sorted(set(listed[local_hive]) | persisted_node_names())
     for hive, names in listed.items():
         for name in names:
-            if is_system_name(name, base):
+            if is_system_name(name):
                 surviving.add(name)
             elif name in wf_names:
                 skipped.append((hive, name))
@@ -282,16 +273,16 @@ def list_ilks(hive):
     return payload(resp).get("ilks", [])
 
 
-def user_ilks(hive, surviving, base):
+def user_ilks(hive, surviving):
     """Everything that is not SYSTEM and not the ILK of a node that stays -- marked ones included
-    (the reset purges them). System/base node ILKs are protected BY NAME too: a base node that
-    happens to be down (not in the inventory) must never lose its identity."""
+    (the reset purges them). A system node's ILK is protected BY NAME too: one whose node happens to
+    be down (not in the inventory) must never lose its identity."""
     out = []
     for i in list_ilks(hive):
         if i.get("ilk_type") == "system":
             continue
         node = i.get("node_name")
-        if node and (node in surviving or is_system_name(node, base)):
+        if node and (node in surviving or is_system_name(node)):
             continue
         out.append(i)
     return out
@@ -668,7 +659,6 @@ def main():
     if hive_yaml_value("role") != "motherbee":
         die("this is not a motherbee (%s: role=%s) -- run it on the motherbee" % (HIVE_YAML, hive_yaml_value("role")))
     hive_id = hive_yaml_value("hive_id") or "motherbee"
-    base = base_nodes()
 
     hives = list_hives()
     not_ready = [h for h, st in hives if st not in ("alive", "connected")]
@@ -677,11 +667,11 @@ def main():
             % ", ".join("%s=%s" % (h, st) for h, st in hives if h in not_ready))
 
     workflows = list_workflows()
-    user_nodes, surviving, wf_nodes = classify_nodes(hives, base, hive_id, workflows)
+    user_nodes, surviving, wf_nodes = classify_nodes(hives, hive_id, workflows)
     # The listing counts the ILKs that go on their own (not those of the nodes removed in [1]/[2]).
     going = {name for _, name in user_nodes} | {name for _, name in wf_nodes}
     pages_now, pages_why = published_pages()
-    ilks_now = user_ilks(hive_id, surviving | going, base)
+    ilks_now = user_ilks(hive_id, surviving | going)
     secrets_now = user_secrets(hive_id)
     can_db = os.geteuid() == 0
     tables = storage_tables() if can_db else []
@@ -739,7 +729,7 @@ def main():
           " up then is taken down (a publish under way when its node went ends within SY.admin's 110 s)"
           % LAST_PUBLISH_SECS)
     print("\nNOT touched: routes/VPNs/taps, history, the blob store (but the pages' copies in blob/public/),"
-          " system + base nodes (%s)." % ", ".join(sorted(base)))
+          " the system nodes.")
 
     if not execute:
         print("\nDRY-RUN: nothing was changed. Execute with --yes.")
@@ -770,7 +760,7 @@ def main():
     # Keep the ILK of EVERY node still alive -- a kill that failed must not lose its identity.
     surviving_now = all_node_names(list_hives())
     ilk_fail = delete_until_empty(
-        "ILKs (mark + purge)", lambda: user_ilks(hive_id, surviving_now, base),
+        "ILKs (mark + purge)", lambda: user_ilks(hive_id, surviving_now),
         lambda i: purge_identity("ilks", hive_id, i["ilk_id"]),
         lambda i: i["ilk_id"])
     # SY.deploy's records named those nodes and ILKs: they go, and SY.deploy starts again.
@@ -816,17 +806,8 @@ def main():
     # Every hive's SY.cognition drops what it keeps through cognition_clear, running, this one's
     # included (`cognition_hives`). No episode can be made meanwhile: the AI keys went at [4].
     cog_fail = clear_cognitions(cog_hives)
-    # SY.* are real systemd units, held down for the truncate (`hold_down`). The base AI nodes are
-    # orchestrator-managed TRANSIENT units: a `systemctl stop` makes them vanish (a later start finds
-    # nothing), so their lifecycle goes through the orchestrator -- kill_node WITHOUT purge (keeps
-    # config + ILK) / start_node.
+    # SY.* are real systemd units, held down for the truncate (`hold_down`).
     held = hold_down(["sy-storage.service", "sy-frontdesk-gov.service"])
-    ai_nodes = [n for n in sorted(base) if n.startswith("AI.")]
-    for n in ai_nodes:
-        status, resp = api("DELETE", "/hives/%s/nodes/%s" % (q(hive_id), q(n)),
-                           {"force": False, "purge_instance": False}, timeout=120)
-        if not ok(status, resp):
-            print("  WARN could not stop %s (%s): %s" % (n, status, str(resp)[:160]))
     try:
         tables = storage_tables()
         if tables:
@@ -835,10 +816,6 @@ def main():
             rm_path(p)
     finally:
         release(held)
-        for n in ai_nodes:
-            status, resp = api("POST", "/hives/%s/nodes/%s/start" % (q(hive_id), q(n)), {}, timeout=120)
-            if not ok(status, resp):
-                print("  WARN could not start %s (%s): %s" % (n, status, str(resp)[:160]))
     left = {t: c for t, c in storage_counts(storage_tables()).items() if c}
     print("  %d tables truncated%s; %d conversation dirs removed"
           % (len(tables), (" -- NOT EMPTY: %s" % left) if left else "", len(conv)))
