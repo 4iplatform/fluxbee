@@ -1,17 +1,18 @@
-//! io.web's exposures (docs/io-web-v2-stage-2-1.md §2, §5.1, §6): one host on the public edge,
+//! SY.web's exposures (docs/io-web-v2-stage-2-1.md §2, §5.1, §6): one host on the public edge,
 //! `<label>.<main name>`, mapped to one fixed upstream, and opened for a window by an enablement
-//! whose secret signs its links and sessions. Fluxbee Cloud alone asks for them, through IO.cloud's
-//! relay.
+//! whose secret signs its links and sessions. Fluxbee Cloud alone asks for them, through its door,
+//! SY.cloud (`CLOUD_DOOR_NODE`). SY.web is the SY service of the motherbee that serves them
+//! (docs/io-to-sy-v1.md); the messages keep their protocol names (`IO_WEB_*`).
 //!
 //! - **The registry** ([`Exposures`]): `state_dir/sy-admin/exposures.json`, written as
 //!   `publications.json` is, and held in memory. Opening (publish, enable) writes the file before
 //!   it opens anything; closing (disable, unpublish) acts first and writes after, a failed write
 //!   retried every minute. Its `generation` never goes back, even when the file is lost (§2.3).
 //! - **The pushes**: the edge's routes (`EDGE_WEB_ROUTES`, through [`super::WebRoutes`]) and
-//!   io.web's set (`IO_WEB_EXPOSURES`), at each change and every 60 s.
+//!   SY.web's set (`IO_WEB_EXPOSURES`), at each change and every 60 s.
 //! - **The actions**: `publish_exposure`, `enable_exposure`, `disable_exposure`,
-//!   `unpublish_exposure` and `issue_exposure_link`, IO.cloud@motherbee's alone
-//!   ([`handle_exposure_write`]), and `list_exposures`, read by IO.cloud and Archi
+//!   `unpublish_exposure` and `issue_exposure_link`, Fluxbee Cloud's alone, through its door
+//!   ([`handle_exposure_write`]), and `list_exposures`, read by the door and Archi
 //!   ([`handle_list_exposures`]).
 //! - **Cloud's origins** (docs/io-web-v2-stage-2-2.md §2): the origins of the Fluxbee Cloud page
 //!   that may frame the exposures, which the operator names in `publish_cloud_endpoint`
@@ -49,14 +50,14 @@ use fluxbee_sdk::{
 };
 
 use super::{
-    acme, hive_registry, never_reached, no_answer_detail, payload_error_code, payload_error_detail,
-    payload_is_ok, registry_hive_entries, send_system_request_with_meta, unexpected_parameter,
-    unix_rfc3339, AdminContext, AdminOrigin, InternalAdminDispatchResult, WebRoutesOutcome,
-    IO_WEB_NODE,
+    acme, hive_registry, is_cloud_door_node, never_reached, no_answer_detail, payload_error_code,
+    payload_error_detail, payload_is_ok, registry_hive_entries, send_system_request_with_meta,
+    unexpected_parameter, unix_rfc3339, AdminContext, AdminOrigin, InternalAdminDispatchResult,
+    WebRoutesOutcome, CLOUD_DOOR_NODE, SY_WEB_NODE,
 };
 
-/// The five actions that change an exposure or ask io.web for a link: Fluxbee Cloud's alone,
-/// through IO.cloud@motherbee's relay (§5.1).
+/// The five actions that change an exposure or ask SY.web for a link: Fluxbee Cloud's alone,
+/// through its door, SY.cloud (`CLOUD_DOOR_NODE`, §5.1).
 pub(crate) const EXPOSURE_CLOUD_ACTIONS: &[&str] = &[
     "publish_exposure",
     "enable_exposure",
@@ -65,8 +66,8 @@ pub(crate) const EXPOSURE_CLOUD_ACTIONS: &[&str] = &[
     "issue_exposure_link",
 ];
 
-/// The read of every exposure: IO.cloud's and Archi's over the mesh, the operator's over HTTP
-/// (`GET /web/exposures`).
+/// The read of every exposure: Fluxbee Cloud's, through its door, and Archi's over the mesh, the
+/// operator's over HTTP (`GET /web/exposures`).
 pub(crate) const LIST_EXPOSURES: &str = "list_exposures";
 
 /// At most this many exposures (§2.1): each is a name on the one certificate the edge serves, and
@@ -82,11 +83,11 @@ pub(crate) const ENABLE_MAX_SECS: u64 = 8 * 3_600;
 /// `pending` for the 60 s loops to send again.
 pub(crate) const EXPOSURE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// io.web's set is pushed at each change and every 60 s (§2.3), so an io.web that was stopped or
+/// SY.web's set is pushed at each change and every 60 s (§2.3), so an SY.web that was stopped or
 /// restarted holds it within a minute; a write a closing change left undone is tried again then.
-pub(crate) const IO_WEB_PUSH_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const SY_WEB_PUSH_INTERVAL: Duration = Duration::from_secs(60);
 /// One push of the loop waits this long, as one of the edge's routes does.
-pub(crate) const IO_WEB_LOOP_CALL_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const SY_WEB_LOOP_CALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Fluxbee's own ports, never an upstream's, whatever its kind (§2.2): where each is set.
 pub(crate) const REFUSED_UPSTREAM_PORTS: &[(u16, &str)] = &[
@@ -103,7 +104,7 @@ pub(crate) const REFUSED_UPSTREAM_PORTS: &[(u16, &str)] = &[
     (9000, "the WAN"),
     // src/bin/sy_identity.rs: identity's sync between hives.
     (9100, "identity sync"),
-    (IO_WEB_PORT, "io.web"),
+    (IO_WEB_PORT, "SY.web"),
     (21027, "Syncthing discovery"),
     // src/bin/sy_orchestrator.rs: Syncthing's sync.
     (22000, "Syncthing"),
@@ -120,9 +121,16 @@ pub(crate) fn registry_path(state_dir: &Path) -> PathBuf {
     state_dir.join("sy-admin").join("exposures.json")
 }
 
-/// io.web's node name on this motherbee.
-pub(crate) fn io_web_node(hive_id: &str) -> String {
-    format!("{IO_WEB_NODE}@{hive_id}")
+/// SY.web's node name on this motherbee, `SY.web@<hive>`.
+pub(crate) fn sy_web_node(hive_id: &str) -> String {
+    format!("{SY_WEB_NODE}@{hive_id}")
+}
+
+/// SY.web's ILK, which owns the key of each enablement (§3.1): the system ILK SY.identity seeds
+/// from its name for every SY node of the motherbee's list (docs/io-to-sy-v1.md §2, decision 5),
+/// so it always exists, and SY.web reads its keys with it.
+pub(crate) fn sy_web_ilk(hive_id: &str) -> String {
+    fluxbee_sdk::deterministic_system_ilk_id(&sy_web_node(hive_id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -184,8 +192,8 @@ impl ExposureRecord {
             .find(|enablement| enablement.until > now)
     }
 
-    /// The enablement the exposure is open by at `now`, as io.web judges it (§3.4): the last one,
-    /// while it is live, from which alone io.web mints new links. None: closed, the view says so
+    /// The enablement the exposure is open by at `now`, as SY.web judges it (§3.4): the last one,
+    /// while it is live, from which alone SY.web mints new links. None: closed, the view says so
     /// and a link is `EXPOSURE_CLOSED`, though the enablement the last one renewed may run its
     /// sessions to its own end.
     pub(crate) fn open(&self, now: u64) -> Option<&EnablementRecord> {
@@ -194,8 +202,8 @@ impl ExposureRecord {
             .filter(|enablement| enablement.until > now)
     }
 
-    /// As io.web holds it (§5.5): no secret.
-    fn for_io_web(&self) -> IoWebExposure {
+    /// As SY.web holds it (§5.5): no secret.
+    fn for_sy_web(&self) -> IoWebExposure {
         IoWebExposure {
             exposure_id: self.exposure_id.clone(),
             host: self.host.clone(),
@@ -223,7 +231,7 @@ fn other_slot(slot: WebExposureKeySlot) -> WebExposureKeySlot {
 }
 
 /// The generation after `previous`: one more, or now in ms when that is later, so a registry
-/// written again after its file was lost still goes past every set io.web took (§2.3).
+/// written again after its file was lost still goes past every set SY.web took (§2.3).
 pub(crate) fn next_generation(previous: u64, now_ms: u64) -> u64 {
     previous.saturating_add(1).max(now_ms)
 }
@@ -242,7 +250,7 @@ struct Registry {
     unpersisted: Option<String>,
 }
 
-/// The exposures, their file, the lock of their writes and what io.web last answered.
+/// The exposures, their file, the lock of their writes and what SY.web last answered.
 pub(crate) struct Exposures {
     path: PathBuf,
     clock: ClockMs,
@@ -254,7 +262,7 @@ pub(crate) struct Exposures {
     /// unpublish. Another one is refused at once, `409 BUSY`, nothing read. The link and the list
     /// take no lock.
     write_lock: tokio::sync::Mutex<()>,
-    io_web: Mutex<IoWebSync>,
+    sy_web: Mutex<SyWebSync>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -282,7 +290,7 @@ impl Exposures {
                     "the exposures registry cannot be read: kept as it is for the operator; \
                      SY.admin pushes empty sets and refuses every exposure write until the \
                      operator removes it and SY.admin restarts. Never repair it in place: it \
-                     keeps its older generation, and io.web refuses every set after the empty \
+                     keeps its older generation, and SY.web refuses every set after the empty \
                      ones pushed meanwhile"
                 );
                 (empty_registry(now_ms), Some(reason))
@@ -307,7 +315,7 @@ impl Exposures {
                 unpersisted: None,
             }),
             write_lock: tokio::sync::Mutex::new(()),
-            io_web: Mutex::new(IoWebSync::default()),
+            sy_web: Mutex::new(SyWebSync::default()),
         })
     }
 
@@ -366,9 +374,9 @@ impl Exposures {
         self.read(|registry| registry.unpersisted.is_none())
     }
 
-    /// The set io.web gets (§5.5), with no secret: the exposures served, none without a main name,
+    /// The set SY.web gets (§5.5), with no secret: the exposures served, none without a main name,
     /// and Cloud's origins (io-web-v2-stage-2-2 §2).
-    pub(crate) fn io_web_payload(&self) -> IoWebExposuresPayload {
+    pub(crate) fn sy_web_payload(&self) -> IoWebExposuresPayload {
         self.read(|registry| IoWebExposuresPayload {
             generation: registry.file.generation,
             exposures: registry
@@ -376,14 +384,14 @@ impl Exposures {
                 .exposures
                 .iter()
                 .filter(|exposure| self.served(exposure))
-                .map(ExposureRecord::for_io_web)
+                .map(ExposureRecord::for_sy_web)
                 .collect(),
             cloud_origins: registry.file.cloud_origins.clone(),
         })
     }
 
     /// Cloud's origins as memory holds them (io-web-v2-stage-2-2 §2): the edge's `frame_origins`
-    /// and io.web's `cloud_origins`. None while the registry could not be read: nobody frames.
+    /// and SY.web's `cloud_origins`. None while the registry could not be read: nobody frames.
     pub(crate) fn cloud_origins(&self) -> Vec<String> {
         self.read(|registry| registry.file.cloud_origins.clone())
     }
@@ -402,7 +410,7 @@ impl Exposures {
 
     /// Cloud's origins (io-web-v2-stage-2-2 §2), as a run of `publish_cloud_endpoint` names them
     /// once its door is open: memory takes them with the ended enablements pruned and a new
-    /// generation, so that io.web's shortcut for an equal one never hides them, then the file.
+    /// generation, so that SY.web's shortcut for an equal one never hides them, then the file.
     /// A write that fails is kept and tried again, as a closing change's is (the loop every
     /// minute, or the next write); the caller pushes after, and answers whether the file holds
     /// them. The caller holds the exposure lock. A registry that could not be read at the start
@@ -470,20 +478,20 @@ impl Exposures {
     }
 
     /// The loop (§2.3, §5.1): every minute, the write a closing change left undone (under the
-    /// exposure lock: a change under way writes and pushes for itself), then io.web's whole set.
-    pub(crate) async fn run_io_web(
+    /// exposure lock: a change under way writes and pushes for itself), then SY.web's whole set.
+    pub(crate) async fn run_sy_web(
         self: Arc<Self>,
         client: Arc<RouterDispatcher>,
         hive_id: String,
     ) {
-        let mut ticker = tokio::time::interval(IO_WEB_PUSH_INTERVAL);
+        let mut ticker = tokio::time::interval(SY_WEB_PUSH_INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             if let Some(_one_write) = self.try_lock() {
                 self.retry_persist();
             }
-            self.push_io_web(&client, &hive_id, IO_WEB_LOOP_CALL_TIMEOUT)
+            self.push_sy_web(&client, &hive_id, SY_WEB_LOOP_CALL_TIMEOUT)
                 .await;
         }
     }
@@ -535,14 +543,14 @@ fn exposure_host(label: &str, main: &str) -> Result<String, String> {
 
 /// Each exposure's host derived again from its label and the main name SY.admin starts with
 /// (§2.1), each change logged. With no main name, or a host too long under it, the stored host is
-/// kept and the exposure is not served: neither routed, pushed to io.web nor ordered.
+/// kept and the exposure is not served: neither routed, pushed to SY.web nor ordered.
 fn rederive_hosts(file: &mut RegistryFile, main: Option<&str>) {
     let Some(main) = main else {
         if !file.exposures.is_empty() {
             tracing::warn!(
                 exposures = file.exposures.len(),
                 "the hive has no main name (admin.public_base_url): no exposure's host is routed, \
-                 pushed to io.web or ordered until it names one and SY.admin restarts"
+                 pushed to SY.web or ordered until it names one and SY.admin restarts"
             );
         }
         return;
@@ -564,7 +572,7 @@ fn rederive_hosts(file: &mut RegistryFile, main: Option<&str>) {
                 host = %exposure.host,
                 reason = %reason,
                 "the exposure's host cannot follow the main name: it is not routed, pushed to \
-                 io.web or ordered"
+                 SY.web or ordered"
             ),
         }
     }
@@ -778,7 +786,7 @@ fn canonical_ip(address: &IpAddr) -> IpAddr {
 /// 172.16/12, 192.168/16 or fc00::/7, never loopback, link-local, unspecified, multicast or
 /// broadcast, and never one of the motherbee's own addresses (`own_address`), which only Archi's
 /// kind reaches. The error names the address and the rule. An `address` upstream is checked with
-/// it, and a worker's recorded address too ([`check_hive_address`]); io.web checks both again at
+/// it, and a worker's recorded address too ([`check_hive_address`]); SY.web checks both again at
 /// each request (nodes/sy/web/src/upstream.rs, `check_address`).
 fn check_address(
     address: &IpAddr,
@@ -833,7 +841,7 @@ fn check_address(
     Ok(())
 }
 
-/// A hive's `address` as the registry records it, read as io.web reads it
+/// A hive's `address` as the registry records it, read as SY.web reads it
 /// (nodes/sy/web/src/upstream.rs, `Recorded`): an IP, written bare, bracketed, or with a port
 /// (which is not the upstream's and is dropped), or a DNS name, resolved when it is dialled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -861,7 +869,7 @@ impl RecordedAddress {
     }
 }
 
-/// A DNS name as the orchestrator takes a hive's address (`valid_address`) and io.web reads one:
+/// A DNS name as the orchestrator takes a hive's address (`valid_address`) and SY.web reads one:
 /// labels of letters, digits and inner hyphens, 1 to 63 each, 253 characters at most.
 fn is_dns_name(name: &str) -> bool {
     !name.is_empty()
@@ -903,13 +911,13 @@ impl HiveAddressRefusal {
     }
 }
 
-/// A `hive` upstream's address at publish (FINDINGS A-358): io.web dials a worker at the `address`
+/// A `hive` upstream's address at publish (FINDINGS A-358): SY.web dials a worker at the `address`
 /// the registry records for it, read at each request, a name resolved then, and refuses one
 /// [`check_address`] refuses (502, `address_refused`). The same address, read, resolved
 /// (`resolver`, within [`EXPOSURE_CALL_TIMEOUT`]) and checked now, so such a worker is refused at
 /// publish rather than published to answer 502. A name passes when one of its addresses passes,
-/// since io.web dials the first that does. The refusal says which hive, which address and which
-/// rule, and whether it is DNS's, which may pass. io.web keeps its own check: the registry's
+/// since SY.web dials the first that does. The refusal says which hive, which address and which
+/// rule, and whether it is DNS's, which may pass. SY.web keeps its own check: the registry's
 /// address can change after publish.
 pub(crate) async fn check_hive_address(
     hive: &str,
@@ -941,7 +949,7 @@ pub(crate) async fn check_hive_address(
             let unresolved = |why: String| {
                 HiveAddressRefusal::transient(format!(
                     "upstream.hive '{hive}' is recorded in the hive registry at '{name}', which \
-                     {why}: io.web resolves it at each request and would answer 502; ask again \
+                     {why}: SY.web resolves it at each request and would answer 502; ask again \
                      once it resolves"
                 ))
             };
@@ -965,7 +973,7 @@ pub(crate) async fn check_hive_address(
         None => {
             return Err(HiveAddressRefusal::lasting(format!(
                 "upstream.hive '{hive}' has no address an upstream can be dialled at in the hive \
-                 registry ({recorded:?}: neither an IP nor a DNS name): io.web would answer every \
+                 registry ({recorded:?}: neither an IP nor a DNS name): SY.web would answer every \
                  request 502"
             )))
         }
@@ -978,7 +986,7 @@ pub(crate) async fn check_hive_address(
         return Ok(());
     }
     Err(HiveAddressRefusal::lasting(format!(
-        "upstream.hive '{hive}' is recorded in the hive registry at {at}, where io.web never dials \
+        "upstream.hive '{hive}' is recorded in the hive registry at {at}, where SY.web never dials \
          an upstream and would answer every request 502: {}",
         refusals.join("; ")
     )))
@@ -1198,8 +1206,8 @@ struct ExposureParams {
     exposure_id: String,
 }
 
-/// The fields IO.cloud's relay may carry for each exposure action (`enforce_cloud_relay_content`):
-/// its own, and never a tenant. `None`: not an exposure action.
+/// The fields Fluxbee Cloud's door may relay for each exposure action
+/// (`enforce_cloud_relay_content`): its own, and never a tenant. `None`: not an exposure action.
 pub(crate) fn relay_fields(action: &str) -> Option<&'static [&'static str]> {
     match action {
         "publish_exposure" => Some(&["label", "upstream"]),
@@ -1211,12 +1219,12 @@ pub(crate) fn relay_fields(action: &str) -> Option<&'static [&'static str]> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// io.web's answers (§5.5)
+// SY.web's answers (§5.5)
 // ---------------------------------------------------------------------------------------------
 
-/// How io.web answered an `IO_WEB_EXPOSURES`.
+/// How SY.web answered an `IO_WEB_EXPOSURES`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum IoWebAnswer {
+pub(crate) enum SyWebAnswer {
     /// It holds the set: the generation it holds, whether the set changed, and each live
     /// enablement's key.
     Taken {
@@ -1228,25 +1236,25 @@ pub(crate) enum IoWebAnswer {
     Refused { code: String, detail: String },
     /// No answer in time, or another error on the way.
     NoAnswer(String),
-    /// The router reached no io.web: UNREACHABLE or TTL_EXCEEDED.
+    /// The router reached no SY.web: UNREACHABLE or TTL_EXCEEDED.
     Absent(String),
 }
 
-impl IoWebAnswer {
+impl SyWebAnswer {
     pub(crate) fn state(&self) -> &'static str {
         match self {
-            IoWebAnswer::Taken { .. } => "taken",
-            IoWebAnswer::Refused { .. } => "refused",
-            IoWebAnswer::NoAnswer(_) => "no_answer",
-            IoWebAnswer::Absent(_) => "absent",
+            SyWebAnswer::Taken { .. } => "taken",
+            SyWebAnswer::Refused { .. } => "refused",
+            SyWebAnswer::NoAnswer(_) => "no_answer",
+            SyWebAnswer::Absent(_) => "absent",
         }
     }
 
     /// What a change is judged by (`log_change`'s rule): the answer's kind and detail, and, for a
-    /// taken set, which keys io.web lacks. A new generation alone is no news.
+    /// taken set, which keys SY.web lacks. A new generation alone is no news.
     fn news_key(&self) -> String {
         match self {
-            IoWebAnswer::Taken { keys, .. } => {
+            SyWebAnswer::Taken { keys, .. } => {
                 let unavailable: Vec<&str> = keys
                     .iter()
                     .filter(|key| key.key == IoWebKeyState::Unavailable)
@@ -1254,15 +1262,15 @@ impl IoWebAnswer {
                     .collect();
                 format!("taken; unavailable: {}", unavailable.join(","))
             }
-            IoWebAnswer::Refused { code, detail } => format!("refused: {code}: {detail}"),
-            IoWebAnswer::NoAnswer(detail) => format!("no_answer: {detail}"),
-            IoWebAnswer::Absent(detail) => format!("absent: {detail}"),
+            SyWebAnswer::Refused { code, detail } => format!("refused: {code}: {detail}"),
+            SyWebAnswer::NoAnswer(detail) => format!("no_answer: {detail}"),
+            SyWebAnswer::Absent(detail) => format!("absent: {detail}"),
         }
     }
 
     fn status(&self) -> Value {
         match self {
-            IoWebAnswer::Taken {
+            SyWebAnswer::Taken {
                 generation,
                 changed,
                 keys,
@@ -1272,12 +1280,12 @@ impl IoWebAnswer {
                 "changed": changed,
                 "keys": keys,
             }),
-            IoWebAnswer::Refused { code, detail } => json!({
+            SyWebAnswer::Refused { code, detail } => json!({
                 "state": self.state(),
                 "error_code": code,
                 "detail": detail,
             }),
-            IoWebAnswer::NoAnswer(detail) | IoWebAnswer::Absent(detail) => json!({
+            SyWebAnswer::NoAnswer(detail) | SyWebAnswer::Absent(detail) => json!({
                 "state": self.state(),
                 "detail": detail,
             }),
@@ -1285,36 +1293,36 @@ impl IoWebAnswer {
     }
 }
 
-/// What SY.admin last pushed to io.web and how io.web answered.
+/// What SY.admin last pushed to SY.web and how SY.web answered.
 #[derive(Debug, Default)]
-struct IoWebSync {
+struct SyWebSync {
     pushed_generation: Option<u64>,
     acknowledged_generation: Option<u64>,
-    last: Option<IoWebAnswer>,
-    /// Since when io.web answers this way (Unix seconds).
+    last: Option<SyWebAnswer>,
+    /// Since when SY.web answers this way (Unix seconds).
     since: Option<i64>,
 }
 
 impl Exposures {
     /// One `IO_WEB_EXPOSURES` of the whole set, waited for `timeout`, its answer kept. An answer to
-    /// a push that a newer one overtook is not kept: the newer push's answer names what io.web
+    /// a push that a newer one overtook is not kept: the newer push's answer names what SY.web
     /// holds.
-    pub(crate) async fn push_io_web(
+    pub(crate) async fn push_sy_web(
         &self,
         client: &RouterDispatcher,
         hive_id: &str,
         timeout: Duration,
-    ) -> IoWebAnswer {
-        let payload = self.io_web_payload();
+    ) -> SyWebAnswer {
+        let payload = self.sy_web_payload();
         let generation = payload.generation;
         {
-            let mut sync = locked(&self.io_web);
+            let mut sync = locked(&self.sy_web);
             sync.pushed_generation = Some(sync.pushed_generation.unwrap_or(0).max(generation));
         }
-        let target = io_web_node(hive_id);
+        let target = sy_web_node(hive_id);
         let body = match serde_json::to_value(&payload) {
             Ok(body) => body,
-            Err(err) => return IoWebAnswer::NoAnswer(format!("the set does not serialize: {err}")),
+            Err(err) => return SyWebAnswer::NoAnswer(format!("the set does not serialize: {err}")),
         };
         let sent = send_system_request_with_meta(
             client,
@@ -1337,7 +1345,7 @@ impl Exposures {
                     generation,
                     changed,
                     enablements,
-                }) => IoWebAnswer::Taken {
+                }) => SyWebAnswer::Taken {
                     generation,
                     changed,
                     keys: enablements,
@@ -1345,36 +1353,36 @@ impl Exposures {
                 Ok(IoWebExposuresResponse::Error {
                     error_code,
                     error_detail,
-                }) => IoWebAnswer::Refused {
+                }) => SyWebAnswer::Refused {
                     code: error_code,
                     detail: error_detail,
                 },
-                Err(err) => IoWebAnswer::Refused {
+                Err(err) => SyWebAnswer::Refused {
                     code: payload_error_code(&value)
                         .unwrap_or_else(|| "INVALID_ANSWER".to_string()),
                     detail: payload_error_detail(&value)
                         .unwrap_or_else(|| format!("an answer SY.admin cannot read: {err}")),
                 },
             },
-            Err(err) if never_reached(&err) => IoWebAnswer::Absent(err.to_string()),
-            Err(err) => IoWebAnswer::NoAnswer(no_answer_detail(&err, timeout)),
+            Err(err) if never_reached(&err) => SyWebAnswer::Absent(err.to_string()),
+            Err(err) => SyWebAnswer::NoAnswer(no_answer_detail(&err, timeout)),
         };
-        self.record_io_web(generation, &answer);
+        self.record_sy_web(generation, &answer);
         answer
     }
 
-    /// Keep io.web's answer to the push of `generation`, and log it when it changed.
-    fn record_io_web(&self, generation: u64, answer: &IoWebAnswer) {
+    /// Keep SY.web's answer to the push of `generation`, and log it when it changed.
+    fn record_sy_web(&self, generation: u64, answer: &SyWebAnswer) {
         let now = (self.now_ms() / 1_000) as i64;
         let previous = {
-            let mut sync = locked(&self.io_web);
+            let mut sync = locked(&self.sy_web);
             if sync
                 .pushed_generation
                 .is_some_and(|newest| newest > generation)
             {
                 return;
             }
-            if let IoWebAnswer::Taken { generation, .. } = answer {
+            if let SyWebAnswer::Taken { generation, .. } = answer {
                 sync.acknowledged_generation =
                     Some(sync.acknowledged_generation.unwrap_or(0).max(*generation));
             }
@@ -1388,77 +1396,76 @@ impl Exposures {
             sync.since = Some(now);
             previous
         };
-        self.log_io_web_change(generation, answer, previous.as_ref());
+        self.log_sy_web_change(generation, answer, previous.as_ref());
     }
 
-    /// One line for io.web's new answer, and one per enablement whose key io.web lacks now or held
+    /// One line for SY.web's new answer, and one per enablement whose key SY.web lacks now or held
     /// before, named by its exposure and host. Never a key.
-    fn log_io_web_change(
+    fn log_sy_web_change(
         &self,
         generation: u64,
-        answer: &IoWebAnswer,
-        previous: Option<&IoWebAnswer>,
+        answer: &SyWebAnswer,
+        previous: Option<&SyWebAnswer>,
     ) {
-        let before = previous.map_or("the first push", IoWebAnswer::state);
+        let before = previous.map_or("the first push", SyWebAnswer::state);
         match answer {
-            IoWebAnswer::Taken { changed, .. } => tracing::info!(
+            SyWebAnswer::Taken { changed, .. } => tracing::info!(
                 generation,
                 changed = *changed,
                 before = %before,
-                "io.web took the exposures"
+                "SY.web took the exposures"
             ),
-            // io.web holds a newer set than the registry's: a file repaired or restored in place
+            // SY.web holds a newer set than the registry's: a file repaired or restored in place
             // keeps its older generation, while SY.admin pushed newer (empty) sets when it could
             // not read it. The generation is never moved at load: the remedy is the operator's.
-            IoWebAnswer::Refused { code, detail } if code == IO_WEB_ERROR_STALE_GENERATION => {
+            SyWebAnswer::Refused { code, detail } if code == IO_WEB_ERROR_STALE_GENERATION => {
                 tracing::error!(
                     generation,
                     error_code = %code,
                     detail = %detail,
                     before = %before,
                     path = %self.path.display(),
-                    "io.web holds a newer set of exposures than SY.admin's registry and refuses \
+                    "SY.web holds a newer set of exposures than SY.admin's registry and refuses \
                      every push until a newer one: the registry file carries an older generation, \
                      as one repaired or restored in place does. An unreadable registry is \
                      removed, never repaired; Fluxbee Cloud's next exposure change pushes a newer \
                      set"
                 )
             }
-            IoWebAnswer::Refused { code, detail } => tracing::warn!(
+            SyWebAnswer::Refused { code, detail } => tracing::warn!(
                 generation,
                 error_code = %code,
                 detail = %detail,
                 before = %before,
-                "io.web refused the exposures; pushed again every minute"
+                "SY.web refused the exposures; pushed again every minute"
             ),
-            IoWebAnswer::NoAnswer(detail) => tracing::warn!(
+            SyWebAnswer::NoAnswer(detail) => tracing::warn!(
                 generation,
                 detail = %detail,
                 before = %before,
-                "io.web did not answer the exposures; pushed again every minute"
+                "SY.web did not answer the exposures; pushed again every minute"
             ),
-            IoWebAnswer::Absent(detail)
+            SyWebAnswer::Absent(detail)
                 if self.read(|registry| registry.file.exposures.is_empty()) =>
             {
                 tracing::info!(
                     generation,
                     detail = %detail,
                     before = %before,
-                    "no io.web to push the (empty) exposures to"
+                    "no SY.web to push the (empty) exposures to"
                 )
             }
-            IoWebAnswer::Absent(detail) => tracing::warn!(
+            SyWebAnswer::Absent(detail) => tracing::warn!(
                 generation,
                 detail = %detail,
                 before = %before,
-                "no io.web to push the exposures to: start_node IO.web@motherbee after the \
-                 brake's kill_node, or run_node IO.web@motherbee in the root tenant if it was \
-                 never launched"
+                "no SY.web to push the exposures to: it runs with the motherbee's core (its unit \
+                 sy-web); pushed again every minute"
             ),
         }
-        let keys = |answer: Option<&IoWebAnswer>| -> BTreeMap<String, IoWebKeyState> {
+        let keys = |answer: Option<&SyWebAnswer>| -> BTreeMap<String, IoWebKeyState> {
             match answer {
-                Some(IoWebAnswer::Taken { keys, .. }) => keys
+                Some(SyWebAnswer::Taken { keys, .. }) => keys
                     .iter()
                     .map(|key| (key.enablement_id.clone(), key.key))
                     .collect(),
@@ -1466,7 +1473,7 @@ impl Exposures {
             }
         };
         let then = keys(previous);
-        let IoWebAnswer::Taken { keys: now, .. } = answer else {
+        let SyWebAnswer::Taken { keys: now, .. } = answer else {
             return;
         };
         let file = self.file();
@@ -1487,37 +1494,37 @@ impl Exposures {
                     exposure_id = %exposure.exposure_id,
                     host = %exposure.host,
                     enablement_id = %key.enablement_id,
-                    "io.web holds the enablement's key"
+                    "SY.web holds the enablement's key"
                 ),
                 IoWebKeyState::Unavailable => tracing::warn!(
                     exposure_id = %exposure.exposure_id,
                     host = %exposure.host,
                     enablement_id = %key.enablement_id,
                     detail = %key.detail.as_deref().unwrap_or(""),
-                    "io.web cannot use the enablement's key: its links and sessions fail closed"
+                    "SY.web cannot use the enablement's key: its links and sessions fail closed"
                 ),
             }
         }
     }
 
-    /// Whether io.web's last answer took the set of `generation` or a later one (§6). A stopped,
-    /// restarting or slow io.web has not: its last answer is no answer, or an older set's.
-    pub(crate) fn io_web_acknowledged(&self, generation: u64) -> bool {
-        let sync = locked(&self.io_web);
+    /// Whether SY.web's last answer took the set of `generation` or a later one (§6). A stopped,
+    /// restarting or slow SY.web has not: its last answer is no answer, or an older set's.
+    pub(crate) fn sy_web_acknowledged(&self, generation: u64) -> bool {
+        let sync = locked(&self.sy_web);
         matches!(
             &sync.last,
-            Some(IoWebAnswer::Taken { generation: held, .. }) if *held >= generation
+            Some(SyWebAnswer::Taken { generation: held, .. }) if *held >= generation
         )
     }
 
-    /// io.web's part of `web_status` (§5.1): the generation pushed last, the one io.web holds,
+    /// SY.web's part of `web_status` (§5.1): the generation pushed last, the one SY.web holds,
     /// its last answer and since when it answers that way.
-    pub(crate) fn io_web_status(&self) -> Value {
-        let sync = locked(&self.io_web);
+    pub(crate) fn sy_web_status(&self) -> Value {
+        let sync = locked(&self.sy_web);
         json!({
             "pushed_generation": sync.pushed_generation,
             "acknowledged_generation": sync.acknowledged_generation,
-            "last_answer": sync.last.as_ref().map(IoWebAnswer::status),
+            "last_answer": sync.last.as_ref().map(SyWebAnswer::status),
             "since": sync.since.map(unix_rfc3339),
         })
     }
@@ -1527,24 +1534,23 @@ impl Exposures {
 // The answers (§6)
 // ---------------------------------------------------------------------------------------------
 
-/// io.web's state in a view or an answer (§6): `absent` while IO.web@motherbee has no identity
-/// (never launched: what `enable_exposure` answers `IO_WEB_ABSENT` for); `acknowledged` once io.web
-/// answered ok at the current generation; `pending` otherwise (stopped, after
-/// `kill_node IO.web@motherbee`, restarting, or slow).
-fn io_web_state(io_web_absent: bool, acknowledged: bool) -> &'static str {
-    match (io_web_absent, acknowledged) {
-        (true, _) => "absent",
-        (false, true) => "acknowledged",
-        (false, false) => "pending",
+/// SY.web's state in a view or an answer (§6): `acknowledged` once SY.web answered ok at the
+/// current generation; `pending` otherwise (stopped, restarting, or slow). SY.web runs with the
+/// motherbee's core and its ILK is a system one (docs/io-to-sy-v1.md), so no state stands for a
+/// web node with no identity: IO.web, launched by hand, had `absent` for that.
+fn sy_web_state(acknowledged: bool) -> &'static str {
+    if acknowledged {
+        "acknowledged"
+    } else {
+        "pending"
     }
 }
 
-/// What every view of one answer is judged against: the registry's generation, now (Unix
-/// seconds), and whether io.web has an identity, read once per answer.
+/// What every view of one answer is judged against: the registry's generation and now (Unix
+/// seconds), read once per answer.
 pub(crate) struct ViewFacts {
     generation: u64,
     now: u64,
-    io_web_absent: bool,
 }
 
 impl ViewFacts {
@@ -1553,7 +1559,6 @@ impl ViewFacts {
         Self {
             generation,
             now: ctx.exposures.now_secs(),
-            io_web_absent: io_web_ilk(ctx).is_err(),
         }
     }
 }
@@ -1564,9 +1569,9 @@ pub(crate) fn exposure_view(
     exposure: &ExposureRecord,
     facts: &ViewFacts,
 ) -> Value {
-    // Enabled while io.web mints links (§3.4): by the last enablement, while it is live.
+    // Enabled while SY.web mints links (§3.4): by the last enablement, while it is live.
     let open = exposure.open(facts.now);
-    let acknowledged = ctx.exposures.io_web_acknowledged(facts.generation);
+    let acknowledged = ctx.exposures.sy_web_acknowledged(facts.generation);
     json!({
         "exposure_id": exposure.exposure_id,
         "label": exposure.label,
@@ -1578,7 +1583,7 @@ pub(crate) fn exposure_view(
         "published_at": unix_rfc3339(exposure.published_at),
         "certificate": ctx.acme.host_certificate(&exposure.host),
         "route": { "state": ctx.web.route_state(&exposure.host) },
-        "io_web": { "state": io_web_state(facts.io_web_absent, acknowledged) },
+        "io_web": { "state": sy_web_state(acknowledged) },
     })
 }
 
@@ -1687,14 +1692,13 @@ fn parse<T: serde::de::DeserializeOwned>(
     serde_json::from_value(params).map_err(|err| invalid(action, format!("{action}: {err}")))
 }
 
-/// §5.1 (2): the five actions are IO.cloud@motherbee's alone, whatever the mesh's table says; the
-/// HTTP API and the executor included.
-fn cloud_alone(ctx: &AdminContext, action: &str, origin: AdminOrigin<'_>) -> Result<(), String> {
-    let relay = format!("IO.cloud@{}", ctx.hive_id);
+/// §5.1 (2): the five actions are Fluxbee Cloud's alone, through its door, `CLOUD_DOOR_NODE` by
+/// its exact name, whatever the mesh's table says; the HTTP API and the executor included.
+fn cloud_alone(action: &str, origin: AdminOrigin<'_>) -> Result<(), String> {
     match origin {
-        AdminOrigin::Mesh(caller) if caller == relay => Ok(()),
+        AdminOrigin::Mesh(caller) if is_cloud_door_node(caller) => Ok(()),
         AdminOrigin::Mesh(caller) => Err(format!(
-            "{action} is Fluxbee Cloud's alone, through {relay}: {} may not ask for it",
+            "{action} is Fluxbee Cloud's alone, through {CLOUD_DOOR_NODE}: {} may not ask for it",
             if caller.is_empty() {
                 "a caller with no name"
             } else {
@@ -1702,10 +1706,12 @@ fn cloud_alone(ctx: &AdminContext, action: &str, origin: AdminOrigin<'_>) -> Res
             }
         )),
         AdminOrigin::Http => Err(format!(
-            "{action} is Fluxbee Cloud's alone, through {relay}: the HTTP API may not ask for it"
+            "{action} is Fluxbee Cloud's alone, through {CLOUD_DOOR_NODE}: the HTTP API may not \
+             ask for it"
         )),
         AdminOrigin::Executor => Err(format!(
-            "{action} is Fluxbee Cloud's alone, through {relay}: the executor may not run it"
+            "{action} is Fluxbee Cloud's alone, through {CLOUD_DOOR_NODE}: the executor may not \
+             run it"
         )),
     }
 }
@@ -1714,7 +1720,7 @@ fn cloud_alone(ctx: &AdminContext, action: &str, origin: AdminOrigin<'_>) -> Res
 // The actions (§5.1)
 // ---------------------------------------------------------------------------------------------
 
-/// The five actions only IO.cloud's relay may ask for, each after its origin is checked.
+/// The five actions only Fluxbee Cloud's door may ask for, each after its origin is checked.
 pub(crate) async fn handle_exposure_write(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -1722,7 +1728,7 @@ pub(crate) async fn handle_exposure_write(
     params: &Value,
     origin: AdminOrigin<'_>,
 ) -> InternalAdminDispatchResult {
-    if let Err(detail) = cloud_alone(ctx, action, origin) {
+    if let Err(detail) = cloud_alone(action, origin) {
         tracing::warn!(
             action = %action,
             origin = %origin.audit_label(),
@@ -1773,14 +1779,14 @@ fn route_state_of(outcome: &WebRoutesOutcome) -> &'static str {
 }
 
 /// Whether the push an unpublish made was taken at its `generation` or a later one.
-fn taken_at(answer: &IoWebAnswer, generation: u64) -> bool {
-    matches!(answer, IoWebAnswer::Taken { generation: held, .. } if *held >= generation)
+fn taken_at(answer: &SyWebAnswer, generation: u64) -> bool {
+    matches!(answer, SyWebAnswer::Taken { generation: held, .. } if *held >= generation)
 }
 
 /// `publish_exposure {label, upstream}` (§5.1): the field checks, a worker's recorded address
 /// (`409 HIVE_ADDRESS_REFUSED`) unless the same exposure is published already, the lock, (1) the
 /// host under the main name, (2) the label's rules, (3) the file, (4) the edge's routes and
-/// io.web's set pushed, (5) the ACME client woken, (6) the answer, `{exposure, created}`.
+/// SY.web's set pushed, (5) the ACME client woken, (6) the answer, `{exposure, created}`.
 async fn publish(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -1802,7 +1808,7 @@ async fn publish(
     ) {
         return invalid(action, detail);
     }
-    // A worker whose recorded address io.web would refuse at every request (FINDINGS A-358): the
+    // A worker whose recorded address SY.web would refuse at every request (FINDINGS A-358): the
     // operator's, as the main name is. Not for the same exposure again (a retry after a lost
     // answer), which (2) answers `created: false` under the lock as before: a DNS failure or an
     // address changed since must not refuse what is published already.
@@ -1921,11 +1927,11 @@ async fn publish(
             format!("the exposures registry could not be written: {reason}; nothing was published"),
         );
     }
-    // (4) The edge's routes and io.web's set, together.
+    // (4) The edge's routes and SY.web's set, together.
     let ((routes, _), _) = tokio::join!(
         ctx.web.push_once(client, EXPOSURE_CALL_TIMEOUT),
         ctx.exposures
-            .push_io_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
     );
     // (5) The certificate's names follow the published hosts.
     ctx.acme.names_changed();
@@ -1946,21 +1952,6 @@ async fn publish(
     )
 }
 
-/// io.web's ILK, which the vault put names as the key's owner; `IO_WEB_ABSENT` without one.
-fn io_web_ilk(ctx: &AdminContext) -> Result<String, String> {
-    let node = io_web_node(&ctx.hive_id);
-    match (ctx.node_ilk)(&ctx.config_dir, &node) {
-        Ok(Some(ilk)) => Ok(ilk),
-        Ok(None) => Err(format!(
-            "{node} has no ILK in identity: run_node {node} in the root tenant first"
-        )),
-        Err(reason) => Err(format!(
-            "{node}'s ILK cannot be read from identity ({reason}): run_node {node} in the root \
-             tenant first"
-        )),
-    }
-}
-
 /// A new key, 32 bytes from the OS, as 64 hex. SY.admin keeps no copy past the vault's put.
 fn mint_key() -> String {
     let mut bytes = [0_u8; 32];
@@ -1969,7 +1960,7 @@ fn mint_key() -> String {
 }
 
 /// The vault put of a slot's key (§3.1): `{secret}`, resource type `web_session_key`, the root
-/// tenant, owned by io.web's ILK. Returns the version the put wrote.
+/// tenant, owned by SY.web's system ILK (`sy_web_ilk`). Returns the version the put wrote.
 async fn put_key(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -1990,7 +1981,7 @@ async fn put_key(
                 "tenant_id": DEFAULT_ROOT_TENANT_ID,
                 "resource_type": WEB_SESSION_KEY_RESOURCE_TYPE,
                 "ilk": owner_ilk,
-                "description": "io.web's key of an exposure's enablement",
+                "description": "SY.web's key of an exposure's enablement",
             },
         }),
         16,
@@ -2021,10 +2012,10 @@ async fn put_key(
         .ok_or_else(|| "SY.vault's answer named no version".to_string())
 }
 
-/// `enable_exposure {exposure_id, duration_s}` (§5.1): (1) the window, the lock, (2) io.web's ILK,
-/// (3) a new key put in the free slot, (4) the file, (5) io.web's set pushed, (6) the answer,
-/// `{exposure, renewed}`. With at most two enablements live, a retried enable (after a lost
-/// answer) makes one more, and the one before the enablement it renews ends at once.
+/// `enable_exposure {exposure_id, duration_s}` (§5.1): (1) the window, the lock, (2) a new key put
+/// in the free slot, owned by SY.web's system ILK, (3) the file, (4) SY.web's set pushed, (5) the
+/// answer, `{exposure, renewed}`. With at most two enablements live, a retried enable (after a
+/// lost answer) makes one more, and the one before the enablement it renews ends at once.
 async fn enable(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -2065,13 +2056,10 @@ async fn enable(
     else {
         return not_found(action, &request.exposure_id);
     };
-    // (2) The key's owner: io.web's ILK, from identity.
-    let owner = match io_web_ilk(ctx) {
-        Ok(owner) => owner,
-        Err(detail) => return answer_error(action, 409, "IO_WEB_ABSENT", detail),
-    };
-    // (3) A new key in the slot the current enablement does not use: a put that fails or goes
-    // unanswered touches no live key but, at most, the one of the enablement it renewed.
+    // (2) A new key in the slot the current enablement does not use, owned by SY.web's system
+    // ILK: a put that fails or goes unanswered touches no live key but, at most, the one of the
+    // enablement it renewed.
+    let owner = sy_web_ilk(&ctx.hive_id);
     let kept = exposure.current(now).cloned();
     let slot = kept
         .as_ref()
@@ -2100,7 +2088,7 @@ async fn enable(
             );
         }
     };
-    // (4) The file, with the new enablement after the one it renews; an older one goes.
+    // (3) The file, with the new enablement after the one it renews; an older one goes.
     let enablement = EnablementRecord {
         enablement_id: format!("{WEB_ENABLEMENT_ID_PREFIX}{}", Uuid::new_v4()),
         from: now,
@@ -2129,9 +2117,9 @@ async fn enable(
             ),
         );
     }
-    // (5) io.web answers once it holds the new key.
+    // (4) SY.web answers once it holds the new key.
     ctx.exposures
-        .push_io_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+        .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
         .await;
     tracing::info!(
         exposure_id = %exposure.exposure_id,
@@ -2161,7 +2149,7 @@ async fn enable(
     )
 }
 
-/// `disable_exposure {exposure_id}` (§5.1): the enablements cleared in memory, io.web's set
+/// `disable_exposure {exposure_id}` (§5.1): the enablements cleared in memory, SY.web's set
 /// pushed, then the file written; `{exposure, was_enabled, persisted}`.
 async fn disable(
     ctx: &AdminContext,
@@ -2204,7 +2192,7 @@ async fn disable(
             }
         });
         ctx.exposures
-            .push_io_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
             .await;
         let _ = ctx.exposures.persist();
         tracing::info!(
@@ -2233,7 +2221,7 @@ async fn disable(
 }
 
 /// `unpublish_exposure {exposure_id}` (§5.1): the exposure removed in memory, the edge's routes
-/// and io.web's set pushed, then the file written. Nothing is ordered: the name stays on the
+/// and SY.web's set pushed, then the file written. Nothing is ordered: the name stays on the
 /// certificate until its renewal.
 async fn unpublish(
     ctx: &AdminContext,
@@ -2268,10 +2256,10 @@ async fn unpublish(
             .retain(|record| record.exposure_id != request.exposure_id)
     });
     let generation = ctx.exposures.file().generation;
-    let ((routes, _), io_web) = tokio::join!(
+    let ((routes, _), sy_web) = tokio::join!(
         ctx.web.push_once(client, EXPOSURE_CALL_TIMEOUT),
         ctx.exposures
-            .push_io_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
     );
     let _ = ctx.exposures.persist();
     tracing::info!(
@@ -2280,7 +2268,6 @@ async fn unpublish(
         route = %route_state_of(&routes.outcome),
         "exposure unpublished"
     );
-    let io_web_absent = io_web_ilk(ctx).is_err();
     answer_ok(
         action,
         json!({
@@ -2288,19 +2275,19 @@ async fn unpublish(
             "host": exposure.host,
             "removed": true,
             "route": { "state": route_state_of(&routes.outcome) },
-            "io_web": { "state": io_web_state(io_web_absent, taken_at(&io_web, generation)) },
+            "io_web": { "state": sy_web_state(taken_at(&sy_web, generation)) },
             "persisted": ctx.exposures.persisted(),
         }),
     )
 }
 
-/// io.web's answer to one `IO_WEB_ACCESS_LINK`, or why there is none.
+/// SY.web's answer to one `IO_WEB_ACCESS_LINK`, or why there is none.
 async fn ask_link(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     request: &IoWebAccessLinkRequest,
 ) -> Result<IoWebAccessLinkResponse, String> {
-    let target = io_web_node(&ctx.hive_id);
+    let target = sy_web_node(&ctx.hive_id);
     let body = serde_json::to_value(request).map_err(|err| err.to_string())?;
     let answer = send_system_request_with_meta(
         client,
@@ -2319,15 +2306,15 @@ async fn ask_link(
     .await
     .map_err(|err| {
         format!(
-            "io.web did not answer: {}",
+            "SY.web did not answer: {}",
             no_answer_detail(&err, EXPOSURE_CALL_TIMEOUT)
         )
     })?;
     serde_json::from_value::<IoWebAccessLinkResponse>(answer)
-        .map_err(|err| format!("io.web's answer cannot be read: {err}"))
+        .map_err(|err| format!("SY.web's answer cannot be read: {err}"))
 }
 
-/// io.web's set is older than SY.admin's: it does not know the exposure or the enablement yet.
+/// SY.web's set is older than SY.admin's: it does not know the exposure or the enablement yet.
 fn set_older(answer: &IoWebAccessLinkResponse) -> bool {
     match answer {
         IoWebAccessLinkResponse::Error { error_code, .. } => [
@@ -2340,8 +2327,8 @@ fn set_older(answer: &IoWebAccessLinkResponse) -> bool {
 }
 
 /// `issue_exposure_link {exposure_id}` (§5.1, §3.2): the exposure must be open, its last
-/// enablement live ([`ExposureRecord::open`]); io.web mints the link of that enablement. When
-/// io.web's set is older, it gets the set and is asked
+/// enablement live ([`ExposureRecord::open`]); SY.web mints the link of that enablement. When
+/// SY.web's set is older, it gets the set and is asked
 /// once more. The link is answered once, `expires_at` in RFC 3339, and logged by its `link_id`
 /// alone. It takes no exposure lock, so it never answers `BUSY`.
 async fn issue_link(
@@ -2358,7 +2345,7 @@ async fn issue_link(
         return invalid(action, detail);
     }
     // No exposure lock: a link reads the registry, and its one push on ENABLEMENT_UNKNOWN is the
-    // set as it is, which io.web takes or holds already.
+    // set as it is, which SY.web takes or holds already.
     let now = ctx.exposures.now_secs();
     let file = ctx.exposures.file();
     let Some(exposure) = file
@@ -2368,7 +2355,7 @@ async fn issue_link(
     else {
         return not_found(action, &request.exposure_id);
     };
-    // io.web mints links from the last enablement alone, while it is live (§3.4): after a renewal
+    // SY.web mints links from the last enablement alone, while it is live (§3.4): after a renewal
     // that ended before the enablement it renewed, the exposure is closed to new links.
     let Some(current) = exposure.open(now) else {
         return answer_error(
@@ -2386,7 +2373,7 @@ async fn issue_link(
     let mut answer = ask_link(ctx, client, &ask).await;
     if answer.as_ref().is_ok_and(set_older) {
         ctx.exposures
-            .push_io_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
             .await;
         answer = ask_link(ctx, client, &ask).await;
     }
@@ -2424,13 +2411,13 @@ async fn issue_link(
                 enablement_id = %current.enablement_id,
                 error_code = %error_code,
                 detail = %error_detail,
-                "io.web issued no link"
+                "SY.web issued no link"
             );
             answer_error(
                 action,
                 503,
                 "IO_WEB_UNAVAILABLE",
-                format!("io.web issued no link ({error_code}: {error_detail}); ask again"),
+                format!("SY.web issued no link ({error_code}: {error_detail}); ask again"),
             )
         }
         Err(detail) => {
@@ -2439,7 +2426,7 @@ async fn issue_link(
                 host = %exposure.host,
                 enablement_id = %current.enablement_id,
                 detail = %detail,
-                "io.web issued no link"
+                "SY.web issued no link"
             );
             answer_error(
                 action,

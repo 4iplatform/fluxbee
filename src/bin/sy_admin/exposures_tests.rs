@@ -1,10 +1,10 @@
-//! The tests of io.web's exposures in SY.admin (docs/io-web-v2-stage-2-1.md §5.1, §5.6, §6): the
-//! registry, the five actions only IO.cloud's relay asks for, the read of them all, and Cloud's
+//! The tests of SY.web's exposures in SY.admin (docs/io-web-v2-stage-2-1.md §5.1, §5.6, §6): the
+//! registry, the five actions only Fluxbee Cloud's door asks for, the read of them all, and Cloud's
 //! origins in the pushes (docs/io-web-v2-stage-2-2.md §2). A scripted mesh answers for the edge,
-//! io.web and SY.vault; the time is paused, so a call that goes unanswered waits its 5 s at once.
+//! SY.web and SY.vault; the time is paused, so a call that goes unanswered waits its 5 s at once.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fluxbee_sdk::protocol::{
     Message, IO_WEB_ERROR_KEY_UNAVAILABLE, IO_WEB_ERROR_UNAUTHORIZED, MSG_EDGE_WEB_ROUTES,
@@ -21,10 +21,9 @@ use crate::{
     mesh_access, resolve_internal_action_spec, CallerHive, MeshAccess, WebRoutes,
 };
 
-const RELAY: &str = "IO.cloud@motherbee";
+const RELAY: &str = CLOUD_DOOR_NODE;
 const ARCHI: &str = "SY.architect@motherbee";
-const IO_WEB: &str = "IO.web@motherbee";
-const IO_WEB_ILK: &str = "ilk:3f6c2a1b-8d4e-4c5f-9a6b-7c8d9e0f1a2b";
+const SY_WEB: &str = "SY.web@motherbee";
 const EDGE: &str = "SY.edge@ingress1";
 const MAIN: &str = "hive-1.example.com";
 const SHOP: &str = "shop.hive-1.example.com";
@@ -68,16 +67,16 @@ pub(crate) fn registry_with_hosts(state_dir: &Path, hosts: &[&str]) -> Arc<Expos
 // The scripted mesh
 // ---------------------------------------------------------------------------------------------
 
-/// How io.web answers a set.
+/// How SY.web answers a set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IoWebScript {
+enum SyWebScript {
     /// It takes the set and holds every key.
     Ready,
     /// It takes the set and holds no key.
     KeysUnavailable,
     /// It does not answer.
     Silent,
-    /// The router reaches no io.web.
+    /// The router reaches no SY.web.
     Absent,
 }
 
@@ -92,15 +91,15 @@ enum VaultScript {
     Refuses,
 }
 
-/// How the edge, io.web and SY.vault answer, and what SY.admin sent them.
+/// How the edge, SY.web and SY.vault answer, and what SY.admin sent them.
 struct Mesh {
     edge_answers: bool,
     /// The edge runs a version before 2.2: it refuses a set with any field but `routes`, as its
     /// `deny_unknown_fields` does, and names no `frame_origins`.
     edge_before_2_2: bool,
-    io_web: IoWebScript,
+    sy_web: SyWebScript,
     vault: VaultScript,
-    /// io.web's answers to the links asked, in order, the last one repeated; `None` is silence.
+    /// SY.web's answers to the links asked, in order, the last one repeated; `None` is silence.
     links: Vec<Option<Value>>,
     links_asked: usize,
     /// The version SY.vault holds of each key.
@@ -144,19 +143,19 @@ fn edge_answer(payload: &Value, before_2_2: bool) -> Value {
     }
 }
 
-/// io.web's answer to the set in `sent`.
-fn io_web_answer(sent: &Message, script: IoWebScript) -> Option<Message> {
+/// SY.web's answer to the set in `sent`.
+fn sy_web_answer(sent: &Message, script: SyWebScript) -> Option<Message> {
     let set: IoWebExposuresPayload =
-        serde_json::from_value(sent.payload.clone()).expect("io.web's set");
+        serde_json::from_value(sent.payload.clone()).expect("SY.web's set");
     let key = match script {
-        IoWebScript::Ready => IoWebKeyState::Ready,
-        IoWebScript::KeysUnavailable => IoWebKeyState::Unavailable,
-        IoWebScript::Silent => return None,
-        IoWebScript::Absent => {
+        SyWebScript::Ready => IoWebKeyState::Ready,
+        SyWebScript::KeysUnavailable => IoWebKeyState::Unavailable,
+        SyWebScript::Silent => return None,
+        SyWebScript::Absent => {
             return Some(reply_to(
                 sent,
                 MSG_UNREACHABLE,
-                json!({ "reason": "NODE_NOT_FOUND", "original_dst": IO_WEB }),
+                json!({ "reason": "NODE_NOT_FOUND", "original_dst": SY_WEB }),
             ))
         }
     };
@@ -221,7 +220,7 @@ async fn serve(harness: &mut RouterDispatcherTestHarness, mesh: &mut Mesh) {
             Some(MSG_IO_WEB_EXPOSURES) => {
                 mesh.on_disk_at_push
                     .push(read_registry(&mesh.registry).ok().flatten());
-                io_web_answer(&sent, mesh.io_web)
+                sy_web_answer(&sent, mesh.sy_web)
             }
             Some(MSG_IO_WEB_ACCESS_LINK) => {
                 let link = mesh
@@ -243,7 +242,7 @@ async fn serve(harness: &mut RouterDispatcherTestHarness, mesh: &mut Mesh) {
     }
 }
 
-/// An admin as Fluxbee Cloud finds it, the edge, io.web and SY.vault answering.
+/// An admin as Fluxbee Cloud finds it, the edge, SY.web and SY.vault answering.
 struct Admin {
     ctx: AdminContext,
     harness: RouterDispatcherTestHarness,
@@ -253,8 +252,8 @@ struct Admin {
 }
 
 /// The main name hive-1.example.com; worker1 (10.0.0.21) and ingress1 (172.16.5.50) joined,
-/// joining1 still joining; IO.web@motherbee launched (it has an ILK); `edge` the public edge (none
-/// resolves without one); the clock at 2026-11-18T00:00:00Z.
+/// joining1 still joining; `edge` the public edge (none resolves without one); the clock at
+/// 2026-11-18T00:00:00Z.
 fn exposures_admin(prefix: &str, edge: Option<&'static str>) -> Admin {
     let (mut ctx, harness) = mesh_test_admin(prefix);
     let registry = hive_registry(&ctx);
@@ -280,12 +279,10 @@ fn exposures_admin(prefix: &str, edge: Option<&'static str>) -> Admin {
         write_registry_entry(registry.root(), hive, &info);
     }
     ctx.public_base_url = Some(format!("https://{MAIN}"));
-    ctx.node_ilk =
-        Arc::new(|_: &Path, node: &str| Ok((node == IO_WEB).then(|| IO_WEB_ILK.to_string())));
     let mesh = Mesh {
         edge_answers: true,
         edge_before_2_2: false,
-        io_web: IoWebScript::Ready,
+        sy_web: SyWebScript::Ready,
         vault: VaultScript::Writes,
         links: Vec::new(),
         links_asked: 0,
@@ -330,7 +327,7 @@ impl Admin {
         self.clock.fetch_add(secs * 1_000, Ordering::SeqCst);
     }
 
-    /// IO.cloud's relay asks for `action`: the answer, and what SY.admin sent for it.
+    /// Fluxbee Cloud's door asks for `action`: the answer, and what SY.admin sent for it.
     async fn cloud(
         &mut self,
         action: &str,
@@ -388,7 +385,7 @@ impl Admin {
         (written, std::mem::take(&mut mesh.sent))
     }
 
-    /// `GET /web/status`'s payload, io.web's own two reads left unanswered.
+    /// `GET /web/status`'s payload, SY.web's own two reads left unanswered.
     async fn web_status(&mut self) -> Value {
         let Admin {
             ctx, harness, mesh, ..
@@ -444,7 +441,7 @@ fn sent_named<'a>(sent: &'a [Message], name: &str) -> &'a Message {
 }
 
 fn set_of(message: &Message) -> IoWebExposuresPayload {
-    serde_json::from_value(message.payload.clone()).expect("io.web's set")
+    serde_json::from_value(message.payload.clone()).expect("SY.web's set")
 }
 
 /// The A-62 table for a caller on the motherbee or on a worker.
@@ -475,13 +472,14 @@ fn link_refused(code: &str) -> Option<Value> {
 // ---------------------------------------------------------------------------------------------
 
 /// §5.1 (1), (2): the five actions are Fluxbee Cloud's alone. The mesh table gives them a class
-/// of their own, which Archi does not reach; the handler refuses every origin but
-/// IO.cloud@motherbee's relay, the HTTP API and the executor included, 403 UNAUTHORIZED before
-/// anything is read or sent. IO.cloud's relay passes the handler whether or not the SDK's catalog
-/// lists the action yet (docs/io-web-v2-stage-2-1.md §8: R4 adds them); the table admits it
+/// of their own, which Archi does not reach; the handler refuses every origin but Fluxbee Cloud's
+/// door, SY.cloud@motherbee by its exact name, the HTTP API and the executor included, 403
+/// UNAUTHORIZED before anything is read or sent: the old IO.cloud@motherbee, an IO node like any
+/// other, and an SY.cloud on another hive too. The door passes the handler whether or not the SDK's
+/// catalog lists the action yet (docs/io-web-v2-stage-2-1.md §8: R4 adds them); the table admits it
 /// exactly when the catalog does. The read, list_exposures, is Archi's too.
 #[tokio::test(start_paused = true)]
-async fn exposure_writes_are_iocloud_s_alone() {
+async fn exposure_writes_are_the_cloud_door_s_alone() {
     let mut admin = exposures_admin("web21-cloud-alone", Some(EDGE));
     for action in EXPOSURE_CLOUD_ACTIONS {
         assert_eq!(mesh_access(action), Some(MeshAccess::Cloud), "{action}");
@@ -490,7 +488,9 @@ async fn exposure_writes_are_iocloud_s_alone() {
             "IO.api.x@motherbee",
             "AI.support@motherbee",
             "SY.wf-rules@worker1",
-            "IO.cloud@worker1",
+            "IO.cloud@motherbee",
+            "SY.cloud@worker1",
+            SY_WEB,
         ] {
             assert!(!mesh_admits(caller, action), "{caller} {action}");
         }
@@ -504,7 +504,8 @@ async fn exposure_writes_are_iocloud_s_alone() {
             AdminOrigin::Executor,
             AdminOrigin::Mesh(ARCHI),
             AdminOrigin::Mesh("IO.api.x@motherbee"),
-            AdminOrigin::Mesh("IO.cloud@worker1"),
+            AdminOrigin::Mesh("IO.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.cloud@worker1"),
             AdminOrigin::Mesh(""),
         ] {
             let refused =
@@ -549,14 +550,13 @@ async fn exposure_writes_are_iocloud_s_alone() {
     assert!(!mesh_admits("AI.support@motherbee", LIST_EXPOSURES));
 }
 
-/// §5.1 (3): IO.cloud's relay carries each exposure action's own fields, and never a tenant: an
-/// exposure is the installation's.
+/// §5.1 (3): Fluxbee Cloud's door relays each exposure action's own fields, and never a tenant:
+/// an exposure is the installation's.
 #[test]
-fn iocloud_s_relay_carries_only_each_exposure_action_s_fields_and_no_tenant() {
+fn the_cloud_door_relays_only_each_exposure_action_s_fields_and_no_tenant() {
     let id = format!("{WEB_EXPOSURE_ID_PREFIX}{}", Uuid::new_v4());
-    let relayed = |action: &str, params: &Value| {
-        enforce_cloud_relay_content(Some(RELAY), action, "motherbee", params)
-    };
+    let relayed =
+        |action: &str, params: &Value| enforce_cloud_relay_content(Some(RELAY), action, params);
     for (action, params) in [
         (
             "publish_exposure",
@@ -577,11 +577,11 @@ fn iocloud_s_relay_carries_only_each_exposure_action_s_fields_and_no_tenant() {
         let refused = relayed(action, &with_tenant).expect_err("no tenant");
         assert!(refused.contains("no tenant_id"), "{action}: {refused}");
         let mut with_another = params.clone();
-        with_another["node_name"] = json!(IO_WEB);
+        with_another["node_name"] = json!(SY_WEB);
         assert!(relayed(action, &with_another).is_err(), "{action}");
         // Another caller's body is the table's and the handler's to judge.
         assert_eq!(
-            enforce_cloud_relay_content(Some(ARCHI), action, "motherbee", &with_tenant),
+            enforce_cloud_relay_content(Some(ARCHI), action, &with_tenant),
             Ok(())
         );
     }
@@ -639,7 +639,7 @@ fn the_exposure_actions_are_registered_with_their_contracts() {
 // ---------------------------------------------------------------------------------------------
 
 /// publish (1)-(6): the host is <label>.<main name>; the file holds the exposure before anything
-/// is pushed; the edge's routes carry the host and io.web's set the exposure, which holds no
+/// is pushed; the edge's routes carry the host and SY.web's set the exposure, which holds no
 /// secret, both acknowledged; the answer is the exposure's view, closed. Without a main name
 /// nothing is published.
 #[tokio::test(start_paused = true)]
@@ -675,9 +675,9 @@ async fn publish_exposure_derives_the_host_under_the_main_name() {
         json!({ "routes": [{ "host": SHOP, "upstream": "io.web" }] })
     );
     let pushed = sent_named(&sent, MSG_IO_WEB_EXPOSURES);
-    assert_eq!(dst_of(pushed), json!(IO_WEB));
+    assert_eq!(dst_of(pushed), json!(SY_WEB));
     let set = set_of(pushed);
-    assert_eq!(set, admin.ctx.exposures.io_web_payload());
+    assert_eq!(set, admin.ctx.exposures.sy_web_payload());
     assert_eq!(set.exposures.len(), 1);
     assert_eq!(set.exposures[0].host, SHOP);
     assert!(set.exposures[0].enablements.is_empty());
@@ -717,13 +717,13 @@ async fn publish_exposure_derives_the_host_under_the_main_name() {
     assert!(!admin.mesh.registry.exists());
 }
 
-/// An edge and an io.web that do not answer: the exposure is published all the same (the file
-/// holds it), its route and io.web pending for the loops to push again; with no edge, no_edge.
+/// An edge and an SY.web that do not answer: the exposure is published all the same (the file
+/// holds it), its route and SY.web pending for the loops to push again; with no edge, no_edge.
 #[tokio::test(start_paused = true)]
 async fn an_unanswered_publish_push_comes_back_pending() {
     let mut admin = exposures_admin("web21-publish-pending", Some(EDGE));
     admin.mesh.edge_answers = false;
-    admin.mesh.io_web = IoWebScript::Silent;
+    admin.mesh.sy_web = SyWebScript::Silent;
     let (answer, sent) = admin
         .cloud(
             "publish_exposure",
@@ -750,9 +750,9 @@ async fn an_unanswered_publish_push_comes_back_pending() {
     assert_eq!(view["io_web"]["state"], "acknowledged");
     assert_eq!(names_of(&sent), [MSG_IO_WEB_EXPOSURES]);
 
-    // A stopped io.web (after kill_node IO.web@motherbee): the router reaches none, yet it has its
-    // ILK: pending, not absent.
-    admin.mesh.io_web = IoWebScript::Absent;
+    // A stopped SY.web: the router reaches none, and its view is pending, never absent (its ILK is
+    // a system one); its last answer says the router reached none.
+    admin.mesh.sy_web = SyWebScript::Absent;
     let (answer, _) = admin
         .cloud(
             "publish_exposure",
@@ -765,7 +765,7 @@ async fn an_unanswered_publish_push_comes_back_pending() {
         "pending"
     );
     assert_eq!(
-        admin.ctx.exposures.io_web_status()["last_answer"]["state"],
+        admin.ctx.exposures.sy_web_status()["last_answer"]["state"],
         "absent"
     );
 }
@@ -1030,14 +1030,14 @@ impl acme::NameResolver for ScriptedDns {
     }
 }
 
-/// FINDINGS A-358: io.web dials a worker at the address the registry records for it, a name
+/// FINDINGS A-358: SY.web dials a worker at the address the registry records for it, a name
 /// resolved, and refuses one outside the private ranges, loopback, link-local or the motherbee's
 /// own (502, `address_refused`). SY.admin reads, resolves and checks it the same way at publish,
 /// and refuses it `409 HIVE_ADDRESS_REFUSED`, naming the hive, the address and the rule; a private
 /// one is published, and a name passes when one of its addresses does. Only DNS is retryable: a
 /// name that does not resolve, or not in time.
 #[tokio::test(start_paused = true)]
-async fn publish_exposure_refuses_a_worker_recorded_where_io_web_never_dials() {
+async fn publish_exposure_refuses_a_worker_recorded_where_sy_web_never_dials() {
     let mut admin = exposures_admin("web22-hive-address", Some(EDGE));
     let registry = hive_registry(&admin.ctx);
     let done = "join:\n  phase: done\n";
@@ -1297,12 +1297,13 @@ async fn publish_exposure_stops_at_16() {
 // enable_exposure (§5.1, §3.1)
 // ---------------------------------------------------------------------------------------------
 
-/// enable (3)-(6): a new key, 64 hex, put first in the slot the current enablement does not use,
-/// owned by io.web's ILK in the root tenant as a web_session_key; then the file, which holds its
-/// slot and version and never the key; then io.web's set, with no secret. A renewal keeps the
-/// enablement it renews; the one before that ends at once, its slot written again.
+/// enable (2)-(5): a new key, 64 hex, put first in the slot the current enablement does not use,
+/// owned by SY.web's system ILK (the one SY.identity seeds from its name, which SY.web reads its
+/// keys with) in the root tenant as a web_session_key; then the file, which holds its slot and
+/// version and never the key; then SY.web's set, with no secret. A renewal keeps the enablement it
+/// renews; the one before that ends at once, its slot written again.
 #[tokio::test(start_paused = true)]
-async fn enable_puts_a_new_key_owned_by_io_web_in_the_free_slot_then_records_then_pushes() {
+async fn enable_puts_a_new_key_owned_by_sy_web_in_the_free_slot_then_records_then_pushes() {
     let mut admin = exposures_admin("web21-enable", Some(EDGE));
     let id = admin.publish("shop", shop_upstream()).await;
     let uuid = id.strip_prefix(WEB_EXPOSURE_ID_PREFIX).expect("exp:");
@@ -1338,7 +1339,10 @@ async fn enable_puts_a_new_key_owned_by_io_web_in_the_free_slot_then_records_the
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
     assert_eq!(put.payload["metadata"]["tenant_id"], DEFAULT_ROOT_TENANT_ID);
     assert_eq!(put.payload["metadata"]["resource_type"], "web_session_key");
-    assert_eq!(put.payload["metadata"]["ilk"], IO_WEB_ILK);
+    assert_eq!(
+        put.payload["metadata"]["ilk"],
+        fluxbee_sdk::deterministic_system_ilk_id(SY_WEB)
+    );
     let raw = fs::read_to_string(&admin.mesh.registry).expect("the file");
     assert!(!raw.contains(secret), "the file never holds the key");
     assert!(!sent[1].payload.to_string().contains(secret), "nor the set");
@@ -1421,18 +1425,18 @@ async fn enable_puts_a_new_key_owned_by_io_web_in_the_free_slot_then_records_the
     assert_eq!(
         set_of(&sent[1]).exposures[0].enablements.len(),
         2,
-        "io.web holds both live ones"
+        "SY.web holds both live ones"
     );
     // The newest is the current one even when it ends first.
     assert_eq!(admin.views()[0]["enabled_until"], "2026-11-18T00:21:00Z");
 
-    // io.web takes the set without the key: acknowledged all the same; the key's state is in
+    // SY.web takes the set without the key: acknowledged all the same; the key's state is in
     // web_status.
-    admin.mesh.io_web = IoWebScript::KeysUnavailable;
+    admin.mesh.sy_web = SyWebScript::KeysUnavailable;
     let payload = admin.enable(&id, 3600).await;
     assert_eq!(payload["exposure"]["io_web"]["state"], "acknowledged");
     assert_eq!(
-        admin.ctx.exposures.io_web_status()["last_answer"]["keys"][0]["key"],
+        admin.ctx.exposures.sy_web_status()["last_answer"]["keys"][0]["key"],
         "unavailable"
     );
 }
@@ -1524,44 +1528,11 @@ async fn enable_refuses_more_than_8_hours() {
     }
 }
 
-/// enable (2): no ILK for IO.web@motherbee (never launched, or identity unreadable): 409
-/// IO_WEB_ABSENT, nothing put; the views say io.web is absent.
-#[tokio::test(start_paused = true)]
-async fn enable_answers_io_web_absent_without_its_ilk() {
-    let mut admin = exposures_admin("web21-enable-absent", Some(EDGE));
-    let id = admin.publish("shop", shop_upstream()).await;
-    let unread: [crate::NodeIlk; 2] = [
-        Arc::new(|_: &Path, _: &str| Ok(None)),
-        Arc::new(|_: &Path, _: &str| Err("the identity region is not mapped".to_string())),
-    ];
-    for node_ilk in unread {
-        admin.ctx.node_ilk = node_ilk;
-        let (answer, sent) = admin
-            .cloud(
-                "enable_exposure",
-                json!({ "exposure_id": id, "duration_s": 3600 }),
-            )
-            .await;
-        assert_eq!(answer.http_status, 409, "{}", answer.envelope);
-        assert_eq!(error_code(&answer), "IO_WEB_ABSENT");
-        assert!(
-            answer.envelope["error_detail"]
-                .as_str()
-                .is_some_and(|detail| detail.contains("run_node IO.web@motherbee")),
-            "{}",
-            answer.envelope
-        );
-        assert!(sent.is_empty());
-        assert_eq!(admin.views()[0]["io_web"]["state"], "absent");
-    }
-    assert!(admin.on_disk().exposures[0].enablements.is_empty());
-}
-
 // ---------------------------------------------------------------------------------------------
 // disable_exposure, unpublish_exposure (§5.1, §2.3)
 // ---------------------------------------------------------------------------------------------
 
-/// disable: a closing change acts first: io.web's set without the enablement is pushed while the
+/// disable: a closing change acts first: SY.web's set without the enablement is pushed while the
 /// file still holds it, then written. A closed exposure is disabled again with nothing done.
 #[tokio::test(start_paused = true)]
 async fn disable_pushes_a_set_without_the_enablement_before_writing() {
@@ -1644,15 +1615,15 @@ async fn disable_answers_persisted_false_when_the_write_fails() {
 }
 
 /// The loop (§2.3): at once and then every minute, it writes what a closing change left
-/// unwritten, then pushes io.web's whole set, so an io.web that was stopped (kill_node) holds it
+/// unwritten, then pushes SY.web's whole set, so an SY.web that was stopped or restarted holds it
 /// within a minute of its return.
 #[tokio::test(start_paused = true)]
-async fn the_io_web_loop_writes_what_a_closing_change_left_and_pushes_every_minute() {
+async fn the_sy_web_loop_writes_what_a_closing_change_left_and_pushes_every_minute() {
     let mut admin = exposures_admin("web21-loop", Some(EDGE));
     let id = admin.publish("shop", shop_upstream()).await;
     admin.enable(&id, 3600).await;
-    // io.web is stopped, and the write fails: the disable is done all the same.
-    admin.mesh.io_web = IoWebScript::Absent;
+    // SY.web is stopped, and the write fails: the disable is done all the same.
+    admin.mesh.sy_web = SyWebScript::Absent;
     fs::remove_file(&admin.mesh.registry).expect("the file");
     fs::create_dir_all(admin.mesh.registry.join("in-the-way")).expect("a directory");
     let (answer, _) = admin
@@ -1660,14 +1631,14 @@ async fn the_io_web_loop_writes_what_a_closing_change_left_and_pushes_every_minu
         .await;
     assert_eq!(answer.envelope["payload"]["persisted"], false);
     let generation = admin.ctx.exposures.file().generation;
-    assert!(!admin.ctx.exposures.io_web_acknowledged(generation));
+    assert!(!admin.ctx.exposures.sy_web_acknowledged(generation));
 
-    // The way is clear and io.web is back.
+    // The way is clear and SY.web is back.
     fs::remove_dir_all(&admin.mesh.registry).expect("the directory");
-    admin.mesh.io_web = IoWebScript::Ready;
+    admin.mesh.sy_web = SyWebScript::Ready;
     let exposures = Arc::clone(&admin.ctx.exposures);
     let looping = tokio::spawn(
-        Arc::clone(&exposures).run_io_web(Arc::clone(&admin.ctx.rpc), "motherbee".to_string()),
+        Arc::clone(&exposures).run_sy_web(Arc::clone(&admin.ctx.rpc), "motherbee".to_string()),
     );
     serve(&mut admin.harness, &mut admin.mesh).await;
     let sent = std::mem::take(&mut admin.mesh.sent);
@@ -1675,16 +1646,16 @@ async fn the_io_web_loop_writes_what_a_closing_change_left_and_pushes_every_minu
     assert!(set_of(&sent[0]).exposures[0].enablements.is_empty());
     assert!(exposures.persisted());
     assert_eq!(admin.on_disk(), exposures.file());
-    assert!(exposures.io_web_acknowledged(generation));
+    assert!(exposures.sy_web_acknowledged(generation));
 
-    tokio::time::advance(IO_WEB_PUSH_INTERVAL).await;
+    tokio::time::advance(SY_WEB_PUSH_INTERVAL).await;
     serve(&mut admin.harness, &mut admin.mesh).await;
     let sent = std::mem::take(&mut admin.mesh.sent);
     assert_eq!(names_of(&sent), [MSG_IO_WEB_EXPOSURES], "a minute later");
     looping.abort();
 }
 
-/// unpublish: the exposure leaves memory, the edge's routes and io.web's set are pushed while the
+/// unpublish: the exposure leaves memory, the edge's routes and SY.web's set are pushed while the
 /// file still holds it, then the file is written; its key stays in the vault. Unknown: 404.
 #[tokio::test(start_paused = true)]
 async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found() {
@@ -1733,7 +1704,7 @@ async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found
 // issue_exposure_link (§5.1, §3.2)
 // ---------------------------------------------------------------------------------------------
 
-/// A closed exposure has no link: 409 EXPOSURE_CLOSED, io.web not asked; nor one whose window
+/// A closed exposure has no link: 409 EXPOSURE_CLOSED, SY.web not asked; nor one whose window
 /// ended. An unknown one: 404.
 #[tokio::test(start_paused = true)]
 async fn issue_link_is_refused_while_closed() {
@@ -1766,9 +1737,9 @@ async fn issue_link_is_refused_while_closed() {
     assert_eq!(answer.http_status, 404, "{}", answer.envelope);
 }
 
-/// §3.4: io.web mints links from the last enablement alone, while it is live. A renewal that ends
+/// §3.4: SY.web mints links from the last enablement alone, while it is live. A renewal that ends
 /// before the enablement it renewed closes the exposure at its own end: the view says `closed` and
-/// a link answers 409 EXPOSURE_CLOSED, io.web not asked, while the first enablement still runs its
+/// a link answers 409 EXPOSURE_CLOSED, SY.web not asked, while the first enablement still runs its
 /// sessions; a disable still closes that one.
 #[tokio::test(start_paused = true)]
 async fn a_renewal_that_ends_first_closes_the_exposure_to_new_links() {
@@ -1790,7 +1761,7 @@ async fn a_renewal_that_ends_first_closes_the_exposure_to_new_links() {
         .await;
     assert_eq!(answer.http_status, 409, "{}", answer.envelope);
     assert_eq!(error_code(&answer), "EXPOSURE_CLOSED");
-    assert!(sent.is_empty(), "io.web is not asked");
+    assert!(sent.is_empty(), "SY.web is not asked");
 
     let (answer, sent) = admin
         .cloud("disable_exposure", json!({ "exposure_id": id }))
@@ -1802,10 +1773,10 @@ async fn a_renewal_that_ends_first_closes_the_exposure_to_new_links() {
         .is_empty());
 }
 
-/// io.web mints the link of the current enablement; SY.admin answers it once, `expires_at` in RFC
-/// 3339. io.web issuing none, or not answering: 503 IO_WEB_UNAVAILABLE, retryable, asked once.
+/// SY.web mints the link of the current enablement; SY.admin answers it once, `expires_at` in RFC
+/// 3339. SY.web issuing none, or not answering: 503 IO_WEB_UNAVAILABLE, retryable, asked once.
 #[tokio::test(start_paused = true)]
-async fn issue_link_answers_io_web_s_url() {
+async fn issue_link_answers_sy_web_s_url() {
     let mut admin = exposures_admin("web21-link", Some(EDGE));
     let id = admin.publish("shop", shop_upstream()).await;
     admin.enable(&id, 3600).await;
@@ -1830,7 +1801,7 @@ async fn issue_link_answers_io_web_s_url() {
         })
     );
     assert_eq!(names_of(&sent), [MSG_IO_WEB_ACCESS_LINK]);
-    assert_eq!(dst_of(&sent[0]), json!(IO_WEB));
+    assert_eq!(dst_of(&sent[0]), json!(SY_WEB));
     let asked: IoWebAccessLinkRequest =
         serde_json::from_value(sent[0].payload.clone()).expect("the request");
     assert_eq!(
@@ -1858,7 +1829,7 @@ async fn issue_link_answers_io_web_s_url() {
     }
 }
 
-/// io.web's set is older than SY.admin's (ENABLEMENT_UNKNOWN, EXPOSURE_UNKNOWN): SY.admin pushes
+/// SY.web's set is older than SY.admin's (ENABLEMENT_UNKNOWN, EXPOSURE_UNKNOWN): SY.admin pushes
 /// the set and asks once more, never twice.
 #[tokio::test(start_paused = true)]
 async fn issue_link_pushes_once_on_enablement_unknown() {
@@ -1944,7 +1915,7 @@ async fn the_web_routes_carry_every_published_host() {
 }
 
 /// The generation is max(previous + 1, now in ms): it moves at every change, and a registry
-/// whose file was lost starts past every set io.web took.
+/// whose file was lost starts past every set SY.web took.
 #[tokio::test(start_paused = true)]
 async fn the_generation_never_goes_back_even_after_the_file_is_lost() {
     assert_eq!(next_generation(5, 3), 6);
@@ -1963,7 +1934,7 @@ async fn the_generation_never_goes_back_even_after_the_file_is_lost() {
     admin.advance(1);
     admin.restart();
     assert!(admin.ctx.exposures.file().exposures.is_empty());
-    assert!(admin.ctx.exposures.io_web_payload().generation > taken);
+    assert!(admin.ctx.exposures.sy_web_payload().generation > taken);
     let (_, sent) = admin
         .cloud(
             "publish_exposure",
@@ -1974,9 +1945,9 @@ async fn the_generation_never_goes_back_even_after_the_file_is_lost() {
 }
 
 /// §2.1: a host is its label under the main name SY.admin starts with. A registry written under
-/// another main name loads with every host under the current one, so the edge's routes, io.web's
+/// another main name loads with every host under the current one, so the edge's routes, SY.web's
 /// set and the certificate's names follow `admin.public_base_url`, and the next write keeps it.
-/// With no main name no exposure's host is routed, pushed to io.web or ordered, and the registry
+/// With no main name no exposure's host is routed, pushed to SY.web or ordered, and the registry
 /// keeps the exposure for when one returns.
 #[tokio::test(start_paused = true)]
 async fn the_hosts_follow_the_main_name_at_each_start() {
@@ -1994,7 +1965,7 @@ async fn the_hosts_follow_the_main_name_at_each_start() {
         json!({ "routes": [{ "host": moved, "upstream": "io.web" }] })
     );
     assert_eq!(
-        admin.ctx.exposures.io_web_payload().exposures[0].host,
+        admin.ctx.exposures.sy_web_payload().exposures[0].host,
         moved
     );
     assert_eq!(admin.views()[0]["host"], moved);
@@ -2005,7 +1976,7 @@ async fn the_hosts_follow_the_main_name_at_each_start() {
     admin.ctx.public_base_url = None;
     admin.restart();
     assert!(admin.ctx.exposures.hosts().is_empty());
-    assert!(admin.ctx.exposures.io_web_payload().exposures.is_empty());
+    assert!(admin.ctx.exposures.sy_web_payload().exposures.is_empty());
     assert_eq!(admin.ctx.exposures.file().exposures.len(), 1, "kept");
 }
 
@@ -2027,7 +1998,7 @@ async fn an_unreadable_registry_is_kept_pushes_empty_sets_and_refuses_writes() {
             broken
         );
         assert!(admin.ctx.exposures.hosts().is_empty());
-        assert!(admin.ctx.exposures.io_web_payload().exposures.is_empty());
+        assert!(admin.ctx.exposures.sy_web_payload().exposures.is_empty());
         for (action, params) in [
             (
                 "publish_exposure",
@@ -2054,19 +2025,19 @@ async fn an_unreadable_registry_is_kept_pushes_empty_sets_and_refuses_writes() {
 }
 
 /// A registry repaired in place keeps the generation it had, older than the empty sets SY.admin
-/// pushed while it could not read it, and io.web refuses every push as STALE_GENERATION until
+/// pushed while it could not read it, and SY.web refuses every push as STALE_GENERATION until
 /// Fluxbee Cloud's next change. That answer is an ERROR, once, naming the cause and the remedy:
 /// an unreadable registry is removed, never repaired. Another refusal stays a warning.
 #[test]
 fn a_stale_generation_answer_is_an_error_naming_a_repaired_registry() {
     let captured = crate::tests::LogCapture::start();
     let exposures = registry_with_hosts(&test_temp_dir("web21-stale-generation"), &[SHOP]);
-    let stale = IoWebAnswer::Refused {
+    let stale = SyWebAnswer::Refused {
         code: IO_WEB_ERROR_STALE_GENERATION.to_string(),
         detail: "generation 1 is older than the one held".to_string(),
     };
-    exposures.record_io_web(1, &stale);
-    exposures.record_io_web(1, &stale);
+    exposures.record_sy_web(1, &stale);
+    exposures.record_sy_web(1, &stale);
     let text = captured.text();
     let errors: Vec<&str> = text.lines().filter(|line| line.contains("ERROR")).collect();
     assert_eq!(errors.len(), 1, "{text}");
@@ -2076,9 +2047,9 @@ fn a_stale_generation_answer_is_an_error_naming_a_repaired_registry() {
         "{}",
         errors[0]
     );
-    exposures.record_io_web(
+    exposures.record_sy_web(
         2,
-        &IoWebAnswer::Refused {
+        &SyWebAnswer::Refused {
             code: IO_WEB_ERROR_UNAUTHORIZED.to_string(),
             detail: "not from SY.admin".to_string(),
         },
@@ -2091,13 +2062,13 @@ fn a_stale_generation_answer_is_an_error_naming_a_repaired_registry() {
     assert!(text.contains("WARN"), "{text}");
 }
 
-/// §6: io.web's answer to a set is kept, an acknowledgement at the current generation or a later
-/// one making it `acknowledged` whatever the keys; no answer, or an older set's, `pending`; no
-/// ILK, `absent`. An answer to a push a newer one overtook is not kept.
+/// §6: SY.web's answer to a set is kept, an acknowledgement at the current generation or a later
+/// one making it `acknowledged` whatever the keys; no answer, an older set's, or no SY.web
+/// reached, `pending`. An answer to a push a newer one overtook is not kept.
 #[test]
-fn io_web_s_answers_are_kept_and_an_overtaken_push_is_not() {
-    let exposures = registry_with_hosts(&test_temp_dir("web21-io-web-answers"), &[SHOP]);
-    let taken = |generation: u64, key: IoWebKeyState| IoWebAnswer::Taken {
+fn sy_web_s_answers_are_kept_and_an_overtaken_push_is_not() {
+    let exposures = registry_with_hosts(&test_temp_dir("web21-sy-web-answers"), &[SHOP]);
+    let taken = |generation: u64, key: IoWebKeyState| SyWebAnswer::Taken {
         generation,
         changed: true,
         keys: vec![IoWebEnablementKey {
@@ -2106,47 +2077,46 @@ fn io_web_s_answers_are_kept_and_an_overtaken_push_is_not() {
             detail: None,
         }],
     };
-    assert!(!exposures.io_web_acknowledged(1), "nothing answered yet");
-    exposures.record_io_web(10, &taken(10, IoWebKeyState::Unavailable));
+    assert!(!exposures.sy_web_acknowledged(1), "nothing answered yet");
+    exposures.record_sy_web(10, &taken(10, IoWebKeyState::Unavailable));
     assert!(
-        exposures.io_web_acknowledged(10),
+        exposures.sy_web_acknowledged(10),
         "taken, a key unavailable"
     );
-    assert!(exposures.io_web_acknowledged(9));
-    assert!(!exposures.io_web_acknowledged(11), "an older set");
-    let status = exposures.io_web_status();
+    assert!(exposures.sy_web_acknowledged(9));
+    assert!(!exposures.sy_web_acknowledged(11), "an older set");
+    let status = exposures.sy_web_status();
     assert_eq!(status["acknowledged_generation"], 10);
     assert_eq!(status["last_answer"]["state"], "taken");
 
-    exposures.record_io_web(11, &IoWebAnswer::NoAnswer("no answer in 5s".to_string()));
-    assert!(!exposures.io_web_acknowledged(10), "stopped: pending");
-    assert_eq!(exposures.io_web_status()["acknowledged_generation"], 10);
-    exposures.record_io_web(11, &IoWebAnswer::Absent("UNREACHABLE".to_string()));
-    assert!(!exposures.io_web_acknowledged(10));
-    assert_eq!(exposures.io_web_status()["last_answer"]["state"], "absent");
+    exposures.record_sy_web(11, &SyWebAnswer::NoAnswer("no answer in 5s".to_string()));
+    assert!(!exposures.sy_web_acknowledged(10), "stopped: pending");
+    assert_eq!(exposures.sy_web_status()["acknowledged_generation"], 10);
+    exposures.record_sy_web(11, &SyWebAnswer::Absent("UNREACHABLE".to_string()));
+    assert!(!exposures.sy_web_acknowledged(10));
+    assert_eq!(exposures.sy_web_status()["last_answer"]["state"], "absent");
 
     // A push of 13 left before the answer to 12 came back: 12's answer is not kept.
-    locked(&exposures.io_web).pushed_generation = Some(13);
-    exposures.record_io_web(12, &taken(12, IoWebKeyState::Ready));
-    assert_eq!(exposures.io_web_status()["last_answer"]["state"], "absent");
-    exposures.record_io_web(13, &taken(13, IoWebKeyState::Ready));
-    assert!(exposures.io_web_acknowledged(13));
+    locked(&exposures.sy_web).pushed_generation = Some(13);
+    exposures.record_sy_web(12, &taken(12, IoWebKeyState::Ready));
+    assert_eq!(exposures.sy_web_status()["last_answer"]["state"], "absent");
+    exposures.record_sy_web(13, &taken(13, IoWebKeyState::Ready));
+    assert!(exposures.sy_web_acknowledged(13));
 
-    assert_eq!(io_web_state(true, true), "absent");
-    assert_eq!(io_web_state(false, true), "acknowledged");
-    assert_eq!(io_web_state(false, false), "pending");
+    assert_eq!(sy_web_state(true), "acknowledged");
+    assert_eq!(sy_web_state(false), "pending");
 }
 
-/// io.web's commands go only through the exposure actions: sent as a plain message they would pass
+/// SY.web's commands go only through the exposure actions: sent as a plain message they would pass
 /// as SY.admin's own.
 #[tokio::test(start_paused = true)]
-async fn send_node_message_never_carries_io_web_commands() {
+async fn send_node_message_never_carries_sy_web_commands() {
     let mut admin = exposures_admin("web21-plain-message", Some(EDGE));
     for msg in ["IO_WEB_EXPOSURES", " io_web_access_link "] {
         let (status, body) = handle_send_node_message(
             &admin.ctx,
             &admin.ctx.rpc,
-            json!({ "node_name": IO_WEB, "msg_type": "system", "msg": msg, "payload": {} }),
+            json!({ "node_name": SY_WEB, "msg_type": "system", "msg": msg, "payload": {} }),
             None,
         )
         .await
@@ -2186,7 +2156,7 @@ async fn send_node_message_never_carries_a_protected_action_or_a_vault_write() {
         let (status, body) = handle_send_node_message(
             &admin.ctx,
             &admin.ctx.rpc,
-            json!({ "node_name": IO_WEB, "msg_type": "system", "msg": msg, "payload": {} }),
+            json!({ "node_name": SY_WEB, "msg_type": "system", "msg": msg, "payload": {} }),
             None,
         )
         .await
@@ -2209,19 +2179,12 @@ async fn send_node_message_never_carries_a_protected_action_or_a_vault_write() {
 }
 
 /// §5.1: one exposure write at a time. Another is answered at once, 409 BUSY and retryable, after
-/// its field checks and before anything is read (the ILK) or sent. The link and the list take no
-/// lock.
+/// its field checks and before anything is read or sent. The link and the list take no lock.
 #[tokio::test(start_paused = true)]
 async fn a_busy_exposure_lock_answers_busy_and_reads_nothing() {
     let mut admin = exposures_admin("web21-busy", Some(EDGE));
     let id = admin.publish("shop", shop_upstream()).await;
     admin.enable(&id, 3600).await;
-    let reads = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&reads);
-    admin.ctx.node_ilk = Arc::new(move |_: &Path, node: &str| {
-        counted.fetch_add(1, Ordering::SeqCst);
-        Ok((node == IO_WEB).then(|| IO_WEB_ILK.to_string()))
-    });
 
     let exposures = Arc::clone(&admin.ctx.exposures);
     let one_write = exposures.try_lock().expect("free");
@@ -2243,7 +2206,6 @@ async fn a_busy_exposure_lock_answers_busy_and_reads_nothing() {
         assert_eq!(answer.envelope["payload"]["retryable"], true);
         assert!(sent.is_empty(), "{action}");
     }
-    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing read");
     let (answer, _) = admin
         .cloud(
             "enable_exposure",
@@ -2342,7 +2304,7 @@ const CLOUD_ROOT: &str = "https://fluxbee.ai:8443";
 /// names them (`keep_cloud_origins`, both at once), then every exposure change and every loop. The
 /// edge's routes carry them as `frame_origins` only while there is one, so an edge before 2.2,
 /// which refuses a field it does not know, takes every set while none is named, and refuses one
-/// that names them (why every edge runs 2.2 before the first origin); io.web's set carries them as
+/// that names them (why every edge runs 2.2 before the first origin); SY.web's set carries them as
 /// `cloud_origins`, absent on the wire while empty. The `frame_origins` the edge's acknowledgement
 /// names are kept beside its hosts, past a refusal, and `GET /web/status` shows them with the
 /// origins SY.admin holds.
@@ -2387,7 +2349,7 @@ async fn the_pushes_carry_the_origins_and_the_edge_gets_none_while_empty() {
     );
     let set = set_of(sent_named(&sent, MSG_IO_WEB_EXPOSURES));
     assert_eq!(set.cloud_origins, [CLOUD_PAGE, CLOUD_ROOT]);
-    assert_eq!(set, admin.ctx.exposures.io_web_payload());
+    assert_eq!(set, admin.ctx.exposures.sy_web_payload());
     assert_eq!(admin.mesh.on_disk_at_push, vec![Some(admin.on_disk())]);
     assert_eq!(
         admin.ctx.web.status()["acknowledged_frame_origins"],
@@ -2429,7 +2391,7 @@ async fn the_pushes_carry_the_origins_and_the_edge_gets_none_while_empty() {
     assert_eq!(admin.ctx.web.payload()["frame_origins"], origins);
     let exposures = Arc::clone(&admin.ctx.exposures);
     let looping = tokio::spawn(
-        Arc::clone(&exposures).run_io_web(Arc::clone(&admin.ctx.rpc), "motherbee".to_string()),
+        Arc::clone(&exposures).run_sy_web(Arc::clone(&admin.ctx.rpc), "motherbee".to_string()),
     );
     serve(&mut admin.harness, &mut admin.mesh).await;
     let sent = std::mem::take(&mut admin.mesh.sent);
@@ -2474,8 +2436,8 @@ async fn the_pushes_carry_the_origins_and_the_edge_gets_none_while_empty() {
 }
 
 /// A change of Cloud's origins alone moves the registry's generation, as an exposure change does,
-/// so io.web, which acknowledges a set of the generation it holds without reading it, reads the
-/// new origins: the exposures as they were, the origins new, at a generation past the one io.web
+/// so SY.web, which acknowledges a set of the generation it holds without reading it, reads the
+/// new origins: the exposures as they were, the origins new, at a generation past the one SY.web
 /// holds, in the file before the pushes leave. Named again as they are, they are written again
 /// with a new generation, as a run that retries a failed write does. A file written before 2.2
 /// names none: it loads with none, its schema still 1, and the next write names them.
@@ -2485,8 +2447,8 @@ async fn a_change_of_the_origins_alone_gives_a_new_generation() {
     let id = admin.publish("shop", shop_upstream()).await;
     admin.enable(&id, 3600).await;
     let before = admin.on_disk();
-    let set_before = admin.ctx.exposures.io_web_payload();
-    assert!(admin.ctx.exposures.io_web_acknowledged(before.generation));
+    let set_before = admin.ctx.exposures.sy_web_payload();
+    assert!(admin.ctx.exposures.sy_web_acknowledged(before.generation));
     admin.mesh.on_disk_at_push.clear();
 
     let (written, sent) = admin.keep_origins(&[CLOUD_PAGE]).await;
@@ -2508,7 +2470,7 @@ async fn a_change_of_the_origins_alone_gives_a_new_generation() {
         vec![Some(after.clone())],
         "written before the push"
     );
-    assert!(admin.ctx.exposures.io_web_acknowledged(after.generation));
+    assert!(admin.ctx.exposures.sy_web_acknowledged(after.generation));
 
     let (written, _) = admin.keep_origins(&[CLOUD_PAGE]).await;
     assert_eq!(written, Ok(()));
@@ -2536,7 +2498,7 @@ async fn a_change_of_the_origins_alone_gives_a_new_generation() {
     assert!(admin
         .ctx
         .exposures
-        .io_web_payload()
+        .sy_web_payload()
         .cloud_origins
         .is_empty());
     let (written, _) = admin.keep_origins(&[CLOUD_ROOT]).await;

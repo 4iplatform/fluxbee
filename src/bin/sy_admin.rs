@@ -102,8 +102,11 @@ const PUBLISH_ARTIFACT_BUDGET: Duration = Duration::from_secs(110);
 /// How long `publish_artifact` waits for a producer's blob in the motherbee's `active/`
 /// (FINDINGS A-81): Syncthing brings a worker's blob in about 10 s.
 const PUBLISH_BLOB_ARRIVAL_WAIT: Duration = Duration::from_secs(30);
-/// IO.blob's curate of one publication.
+/// SY.blob's curate of one publication.
 const PUBLISH_CURATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// SY.blob, the public artifacts' curator, `SY.blob@<the motherbee>`: an SY service of the
+/// motherbee that takes SY.admin's commands alone (docs/io-to-sy-v1.md).
+const SY_BLOB_NODE: &str = "SY.blob";
 /// The edge's publish of one publication.
 const PUBLISH_EDGE_TIMEOUT: Duration = Duration::from_secs(75);
 /// The scan of the producer's blob folder answers without waiting for idle.
@@ -163,16 +166,17 @@ const ADMIN_EXECUTOR_PILOT_ACTIONS: &[&str] = &[
     "list_externalized",
 ];
 
-/// The admin actions IO.cloud (the internal Fluxbee Cloud relay) may invoke on behalf of Cloud.
-/// SINGLE SOURCE, read by BOTH the `list_cloud_actions` capability query (so Cloud discovers its
-/// surface without a duplicated hardcoded list) AND the io.cloud relay authz gate (so "what is
-/// advertised" == "what is permitted"; they cannot drift). Tier-1 provisioning set
-/// (docs/history/io-cloud-spec-v1.md §3.2): create the tenant, store provider tokens in vault and spawn the IO node.
-/// A subset of ADMIN_EXECUTOR_PILOT_ACTIONS.
-// Single source of truth in fluxbee_sdk::cloud (shared with IO.cloud, which lives in a separate
-// cargo workspace); a test there pins it to the CLOUD_OP_ACTIONS map so the relay gate and Cloud's
+/// Fluxbee Cloud's door, SY.cloud (`CLOUD_DOOR_NODE`, `SY.cloud@motherbee`), by its exact name
+/// (docs/io-to-sy-v1.md §2, decision 5), and the admin actions it may relay on behalf of Cloud,
+/// `CLOUD_EXPOSED_ACTIONS`. SINGLE SOURCE, read by BOTH the `list_cloud_actions` capability query
+/// (so Cloud discovers its surface without a duplicated hardcoded list) AND the Cloud relay authz
+/// gate (so "what is advertised" == "what is permitted"; they cannot drift). Tier-1 provisioning
+/// set (docs/history/io-cloud-spec-v1.md §3.2): create the tenant, store provider tokens in vault
+/// and spawn the IO node. A subset of ADMIN_EXECUTOR_PILOT_ACTIONS.
+// Single source of truth in fluxbee_sdk::cloud (shared with SY.cloud, a crate of its own in
+// nodes/sy/cloud); a test there pins it to the CLOUD_OP_ACTIONS map so the relay gate and Cloud's
 // op translation can never drift (FIX-12).
-use fluxbee_sdk::cloud::CLOUD_EXPOSED_ACTIONS as IO_CLOUD_EXPOSED_ACTIONS;
+use fluxbee_sdk::cloud::{is_cloud_door_node, CLOUD_DOOR_NODE, CLOUD_EXPOSED_ACTIONS};
 use fluxbee_sdk::stream::{is_stream_node_name, MSG_STREAM_STATUS, MSG_STREAM_STATUS_RESPONSE};
 
 #[derive(Debug, Deserialize)]
@@ -369,7 +373,7 @@ struct AdminContext {
     /// and write; a test's own directory in the tests.
     runtimes_root: PathBuf,
     /// One `publish_cloud_endpoint` at a time (FINDINGS A-317), held from the record to the old
-    /// door's close: a run reads the edge IO.cloud's config names before it writes its own, and
+    /// door's close: a run reads the edge SY.cloud's config names before it writes its own, and
     /// two at once would read the same one.
     cloud_door_lock: Arc<Mutex<()>>,
     /// Serializes rotate+append on the command audit log (see `append_admin_command_log_locked`).
@@ -379,15 +383,12 @@ struct AdminContext {
     /// The edge's routes to the published exposure hosts and its last answer to them
     /// (docs/io-web-v2-stage-2-1.md §5.1).
     web: Arc<WebRoutes>,
-    /// io.web's exposures: their registry, the lock of their writes and io.web's last answer
+    /// SY.web's exposures: their registry, the lock of their writes and SY.web's last answer
     /// (docs/io-web-v2-stage-2-1.md §2.3, §5.1).
     exposures: Arc<exposures::Exposures>,
     /// Resolves a DNS name as the host does: a worker's recorded name at `publish_exposure`
     /// (FINDINGS A-358), and the published hosts' for the ACME client, which shares it.
     name_resolver: Arc<dyn acme::NameResolver>,
-    /// Reads the ILK identity's shared memory holds for a node, given this hive's config dir:
-    /// io.web's, which owns an enablement's key (`enable_exposure`).
-    node_ilk: NodeIlk,
     /// The nodes connected now, given this hive (`connected_nodes_from_shm`).
     connected_nodes: ConnectedNodes,
     /// The tenant identity charges a node that publishes or takes down a page to
@@ -423,10 +424,6 @@ struct ConnectedNow {
 /// Reads the tenant of a node, `<name>@<hive>`, from identity's shared memory, given this hive's
 /// config dir: an error says why the node is no publisher.
 type PublisherTenant = Arc<dyn Fn(&Path, &str) -> Result<String, String> + Send + Sync>;
-
-/// Reads the ILK of a node, `<name>@<hive>`, from identity's shared memory, given this hive's
-/// config dir: `None` when identity holds none for it.
-type NodeIlk = Arc<dyn Fn(&Path, &str) -> Result<Option<String>, String> + Send + Sync>;
 
 /// Reads one ILK from identity's shared memory by its id, given this admin's hive: `None` when the
 /// memory holds none, an id it does not know or an ILK marked deleted, which it leaves out.
@@ -753,7 +750,7 @@ async fn main() -> Result<(), AdminError> {
     // hive.yaml's `web:` is retired (docs/io-web-v2-stage-2-1.md §0, Q2): Archi's host is the
     // exposure Cloud publishes. A key left there is ignored, with one warning.
     warn_retired_web_section(&config_dir);
-    // io.web's exposures (docs/io-web-v2-stage-2-1.md §2.3): the registry SY.admin holds, read
+    // SY.web's exposures (docs/io-web-v2-stage-2-1.md §2.3): the registry SY.admin holds, read
     // once at boot, each host under the main name it starts with (§2.1). The edge's routes are its
     // hosts.
     let exposures = exposures::Exposures::load(
@@ -812,9 +809,9 @@ async fn main() -> Result<(), AdminError> {
     );
     tokio::spawn(Arc::clone(&acme_service).run());
     tokio::spawn(Arc::clone(&web_routes).run(Arc::clone(&router_client)));
-    // io.web's set every minute, and a write a closing change left undone
+    // SY.web's set every minute, and a write a closing change left undone
     // (docs/io-web-v2-stage-2-1.md §2.3).
-    tokio::spawn(Arc::clone(&exposures).run_io_web(Arc::clone(&router_client), hive_id.clone()));
+    tokio::spawn(Arc::clone(&exposures).run_sy_web(Arc::clone(&router_client), hive_id.clone()));
     let http_ctx = AdminContext {
         config_dir: config_dir.clone(),
         state_dir: state_dir.clone(),
@@ -842,7 +839,6 @@ async fn main() -> Result<(), AdminError> {
         web: web_routes,
         exposures,
         name_resolver,
-        node_ilk: Arc::new(node_ilk_from_shm),
         connected_nodes: Arc::new(connected_nodes_from_shm),
         publisher_tenant: Arc::new(publisher_tenant_from_shm),
         channel_options: Arc::new(channel_options_from_shm),
@@ -955,7 +951,8 @@ const WEB_ROUTES_PUSH_INTERVAL: Duration = Duration::from_secs(60);
 /// One EDGE_WEB_ROUTES of the loop waits as long as one EDGE_TLS_STATUS
 /// (`acme::Timings::edge_call`); an exposure action's waits `exposures::EXPOSURE_CALL_TIMEOUT`.
 const WEB_ROUTES_CALL_TIMEOUT: Duration = Duration::from_secs(20);
-/// The one upstream the edge accepts for a web host.
+/// The one upstream the edge accepts for a web host: SY.web, by its protocol name in
+/// `EDGE_WEB_ROUTES` (SY.edge's `WebUpstream`), which the SY move kept.
 const WEB_ROUTES_UPSTREAM: &str = "io.web";
 
 /// The hive.yaml that still holds a `web:` key, retired (docs/io-web-v2-stage-2-1.md §0, Q2).
@@ -969,7 +966,7 @@ fn web_section_left(config_dir: &Path) -> Option<PathBuf> {
 }
 
 /// hive.yaml's `web:` is retired (docs/io-web-v2-stage-2-1.md §0, Q2): the hosts the edge serves
-/// through io.web are the exposures Cloud publishes, Archi's among them. `HiveFile` does not deny
+/// through SY.web are the exposures Cloud publishes, Archi's among them. `HiveFile` does not deny
 /// unknown keys, so a `web:` left there is ignored; this says so once, at boot.
 fn warn_retired_web_section(config_dir: &Path) {
     if let Some(path) = web_section_left(config_dir) {
@@ -1037,13 +1034,13 @@ struct WebRoutesPush {
     /// (docs/io-web-v2-stage-2-2.md §2): Cloud's origins as the edge took them, none from an edge
     /// that names none (one before 2.2 names none).
     acknowledged_frame_origins: Option<Vec<String>>,
-    /// The edge's proxy to io.web, as its acknowledgement of this push reports it; `None` for any
+    /// The edge's proxy to SY.web, as its acknowledgement of this push reports it; `None` for any
     /// other answer.
     upstream: Option<EdgeWebUpstream>,
 }
 
-/// The edge's proxy to io.web, from its answer to `EDGE_WEB_ROUTES`: whether it has a way to
-/// io.web, and the last request io.web did not answer. With routes acknowledged and no upstream,
+/// The edge's proxy to SY.web, from its answer to `EDGE_WEB_ROUTES`: whether it has a way to
+/// SY.web, and the last request SY.web did not answer. With routes acknowledged and no upstream,
 /// every web host answers 502.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct EdgeWebUpstream {
@@ -1053,7 +1050,7 @@ struct EdgeWebUpstream {
     last_failure: Option<EdgeWebFailure>,
 }
 
-/// The last proxied request io.web did not answer: its time and kind, nothing of the request.
+/// The last proxied request SY.web did not answer: its time and kind, nothing of the request.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct EdgeWebFailure {
     /// Unix seconds.
@@ -1393,17 +1390,17 @@ fn never_reached(err: &AdminError) -> bool {
 
 // --- The operator's view of the web door (docs/io-web-v2.md §11.2) ---------------------------
 
-/// The node io.web runs as: `IO.web@<the motherbee>`, in the root tenant. It starts only by an
-/// explicit `run_node` (`boot: false` in base-nodes.json).
-const IO_WEB_NODE: &str = "IO.web";
-/// How long `GET /web/status` waits for io.web's own NODE_STATUS_GET answer. Its other read, the
+/// SY.web, the SY service that serves the exposures, `SY.web@<the motherbee>`: it runs with the
+/// motherbee's core, on its role's list, with no tenant (docs/io-to-sy-v1.md).
+const SY_WEB_NODE: &str = "SY.web";
+/// How long `GET /web/status` waits for SY.web's own NODE_STATUS_GET answer. Its other read, the
 /// orchestrator's view of the node, gets the action's timeout (`admin_action_timeout`).
 const WEB_STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What the orchestrator says of io.web (`get_node_status`).
+/// What the orchestrator says of SY.web (`get_node_status`).
 #[derive(Debug)]
-enum IoWebView {
-    /// It has no such node: never launched, or purged.
+enum SyWebView {
+    /// It knows no such node: none on its hive's role's list.
     NotFound,
     /// Its `node_status`.
     Found(serde_json::Value),
@@ -1411,27 +1408,27 @@ enum IoWebView {
     Unavailable(String),
 }
 
-impl IoWebView {
+impl SyWebView {
     /// The orchestrator's answer to `get_node_status`, asked within `limit`.
     fn from_answer(answer: Result<serde_json::Value, AdminError>, limit: Duration) -> Self {
         match answer {
             Ok(payload) if payload_is_ok(&payload) => match payload.get("node_status") {
-                Some(status) if status.is_object() => IoWebView::Found(status.clone()),
-                _ => IoWebView::Unavailable(format!("an answer without node_status: {payload}")),
+                Some(status) if status.is_object() => SyWebView::Found(status.clone()),
+                _ => SyWebView::Unavailable(format!("an answer without node_status: {payload}")),
             },
             Ok(payload) if payload_error_code(&payload).as_deref() == Some("NODE_NOT_FOUND") => {
-                IoWebView::NotFound
+                SyWebView::NotFound
             }
-            Ok(payload) => IoWebView::Unavailable(
+            Ok(payload) => SyWebView::Unavailable(
                 payload_error_detail(&payload).unwrap_or_else(|| payload.to_string()),
             ),
-            Err(err) => IoWebView::Unavailable(no_answer_detail(&err, limit)),
+            Err(err) => SyWebView::Unavailable(no_answer_detail(&err, limit)),
         }
     }
 
     fn lifecycle_state(&self) -> Option<&str> {
         match self {
-            IoWebView::Found(status) => status
+            SyWebView::Found(status) => status
                 .get("lifecycle_state")
                 .and_then(serde_json::Value::as_str),
             _ => None,
@@ -1439,17 +1436,17 @@ impl IoWebView {
     }
 }
 
-/// io.web's state in one word: `running` when it answered its NODE_STATUS_GET; otherwise the
+/// SY.web's state in one word: `running` when it answered its NODE_STATUS_GET; otherwise the
 /// orchestrator's view, `absent` (no such node), `silent` (running, but no answer), `starting`,
 /// `stopped` or `failed`; `unknown` when the orchestrator says nothing either.
-fn io_web_state(view: &IoWebView, answered: bool) -> &'static str {
+fn sy_web_state(view: &SyWebView, answered: bool) -> &'static str {
     if answered {
         return "running";
     }
     match view {
-        IoWebView::NotFound => "absent",
-        IoWebView::Unavailable(_) => "unknown",
-        IoWebView::Found(_) => match view.lifecycle_state() {
+        SyWebView::NotFound => "absent",
+        SyWebView::Unavailable(_) => "unknown",
+        SyWebView::Found(_) => match view.lifecycle_state() {
             Some("RUNNING") => "silent",
             Some("STARTING") => "starting",
             Some("STOPPED") => "stopped",
@@ -1459,16 +1456,16 @@ fn io_web_state(view: &IoWebView, answered: bool) -> &'static str {
     }
 }
 
-/// io.web in `GET /web/status`. Two reads, asked together, each within its limit: the
-/// orchestrator's view of `IO.web@<hive>` (whether it exists and runs, as
+/// SY.web in `GET /web/status`. Two reads, asked together, each within its limit: the
+/// orchestrator's view of `SY.web@<hive>` (whether its unit runs, as
 /// `GET /hives/<hive>/nodes/<node>/status` reads it) and the node's own NODE_STATUS_GET answer.
-async fn io_web_status(
+async fn sy_web_status(
     ctx: &AdminContext,
     client: &RouterDispatcher,
     view_limit: Duration,
     probe_limit: Duration,
 ) -> serde_json::Value {
-    let node = format!("{IO_WEB_NODE}@{}", ctx.hive_id);
+    let node = format!("{SY_WEB_NODE}@{}", ctx.hive_id);
     let action = "get_node_status";
     let payload = normalize_admin_payload(
         action,
@@ -1488,19 +1485,14 @@ async fn io_web_status(
             probe_limit,
         ),
     );
-    let view = IoWebView::from_answer(view, view_limit);
+    let view = SyWebView::from_answer(view, view_limit);
     let answer = answer.map_err(|err| no_answer_detail(&err, probe_limit));
-    let found = match &view {
-        IoWebView::Found(status) => Some(status),
-        _ => None,
-    };
     serde_json::json!({
         "node": node,
-        "state": io_web_state(&view, answer.is_ok()),
+        "state": sy_web_state(&view, answer.is_ok()),
         "lifecycle_state": view.lifecycle_state(),
-        "runtime_version": found.and_then(|status| status.pointer("/runtime/resolved_version")),
         "view_error": match &view {
-            IoWebView::Unavailable(detail) => Some(detail),
+            SyWebView::Unavailable(detail) => Some(detail),
             _ => None,
         },
         "answer": answer.as_ref().ok(),
@@ -1520,8 +1512,8 @@ fn web_registry_state(unreadable: bool, hosts: &[String]) -> &'static str {
 
 /// The answer of `GET /web/status` (docs/io-web-v2-stage-2-1.md §5.1): the published hosts and
 /// Cloud's origins (docs/io-web-v2-stage-2-2.md §2), each exposure's view, the certificate's names
-/// as the ACME client holds them, the routes and the edge's last answer to them, and io.web, with
-/// what it last answered to the exposures' pushes.
+/// as the ACME client holds them, the routes and the edge's last answer to them, and SY.web (under
+/// `io_web`), with what it last answered to the exposures' pushes.
 async fn web_status_payload(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -1530,8 +1522,8 @@ async fn web_status_payload(
 ) -> serde_json::Value {
     let hosts = ctx.exposures.hosts();
     let unreadable = ctx.exposures.unreadable();
-    let mut io_web = io_web_status(ctx, client, view_limit, probe_limit).await;
-    io_web["exposures"] = ctx.exposures.io_web_status();
+    let mut sy_web = sy_web_status(ctx, client, view_limit, probe_limit).await;
+    sy_web["exposures"] = ctx.exposures.sy_web_status();
     serde_json::json!({
         "now_at": unix_rfc3339(Utc::now().timestamp()),
         "web": {
@@ -1543,12 +1535,12 @@ async fn web_status_payload(
         "exposures": exposures::exposure_views(ctx),
         "certificate": ctx.acme.web_certificate(&hosts),
         "routes": ctx.web.status(),
-        "io_web": io_web,
+        "io_web": sy_web,
     })
 }
 
 /// `web_status` (docs/io-web-v2.md §11.2, docs/io-web-v2-stage-2-1.md §5.1). It takes no
-/// parameter, and it always answers 200: no exposure, no edge, and a missing or silent io.web are
+/// parameter, and it always answers 200: no exposure, no edge, and a stopped or silent SY.web are
 /// states, named in the answer.
 async fn handle_web_status(
     ctx: &AdminContext,
@@ -5162,10 +5154,10 @@ async fn send_admin_command_response(
 }
 
 /// Whether a REPLY_TOO_LARGE may point its caller at SY.admin's HTTP routes: not when the caller is
-/// Fluxbee Cloud's relay, which reaches SY.admin only through IO.cloud, so it is told the action's
+/// Fluxbee Cloud's door, SY.cloud, through which Cloud reaches SY.admin, so it is told the action's
 /// pages and never a route it cannot ask (FINDINGS A-198).
 fn admin_reply_hint_reach(caller: &str) -> AdminReplyHint {
-    if caller.starts_with("IO.cloud@") {
+    if is_cloud_door_node(caller) {
         AdminReplyHint::PagesOnly
     } else {
         AdminReplyHint::PagesOrHttp
@@ -5482,7 +5474,7 @@ enum InternalActionRoute {
     /// (docs/acme-edge-certificates-v1.md §7).
     Acme,
     /// SY.admin's own view of the web door: the web hosts, the certificate's names, the routes
-    /// the edge acknowledged and io.web (docs/io-web-v2.md §11.2).
+    /// the edge acknowledged and SY.web (docs/io-web-v2.md §11.2).
     WebStatus,
     /// SY.admin's view of the installation file and the operator's change of its `ai`
     /// (docs/hive-config-update-v1.md §4, stage 3c).
@@ -6269,7 +6261,7 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         requires_target: false,
         allow_legacy_hive_id: false,
     },
-    // io.web's exposures (docs/io-web-v2-stage-2-1.md §5.1): each answered by its own arm of
+    // SY.web's exposures (docs/io-web-v2-stage-2-1.md §5.1): each answered by its own arm of
     // `dispatch_internal_admin_command`, the five changes Fluxbee Cloud's alone.
     InternalActionSpec {
         action: "publish_exposure",
@@ -6365,7 +6357,8 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
 /// API and the executor are not mesh callers and reach every action but Fluxbee Cloud's (`Cloud`,
 /// whose handlers refuse every other origin). Over the mesh, `SY.architect@motherbee` (Archi, the
 /// operator's agent) may ask for every action listed in `mesh_access` but those closed to the
-/// mesh (`Nobody`) and Cloud's (`Cloud`), `IO.cloud@motherbee` for each of
+/// mesh (`Nobody`) and Cloud's (`Cloud`), Fluxbee Cloud's door `SY.cloud@motherbee`
+/// (`CLOUD_DOOR_NODE`, by its exact name, and no `IO.*` rule) for each of
 /// `CLOUD_EXPOSED_ACTIONS`, `SY.deploy@motherbee` for the steps of its deployments
 /// (`DEPLOY_STEP_ACTIONS`), and the access of the action names who else may. A caller on an ingress
 /// or egress hive may ask for nothing.
@@ -6389,7 +6382,7 @@ enum MeshAccess {
     /// Nobody, Archi included: the operator's alone, on loopback or as a step of a plan Archi
     /// stages and the operator confirms (the executor is no mesh caller).
     Nobody,
-    /// Fluxbee Cloud's alone, through IO.cloud@motherbee's relay, for the actions of
+    /// Fluxbee Cloud's alone, through its door `SY.cloud@motherbee`, for the actions of
     /// `CLOUD_EXPOSED_ACTIONS` (docs/io-web-v2-stage-2-1.md §5.1): not Archi, nobody else on the
     /// mesh, and the handlers refuse the HTTP API and the executor too.
     Cloud,
@@ -6550,10 +6543,11 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         | "acme_test"
         | "acme_reload"
         | "web_status"
-        // The exposures: Archi reads them, and IO.cloud once Cloud's catalog lists the read.
+        // The exposures: Archi reads them, and Fluxbee Cloud's door once Cloud's catalog lists
+        // the read.
         | "list_exposures"
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): Archi's, and Fluxbee
-        // Cloud's through IO.cloud's relay, each in `CLOUD_EXPOSED_ACTIONS`.
+        // Cloud's through its door, each in `CLOUD_EXPOSED_ACTIONS`.
         | "cd_deploy"
         | "cd_get"
         | "cd_list"
@@ -6659,9 +6653,10 @@ enum MeshAdmission {
 /// never a field of the params, and `caller_hive` the role of its hive (`caller_hive_role`). In
 /// order: a caller on an ingress or egress hive, or on a hive the registry does not hold, gets
 /// nothing; nobody gets an action closed to the mesh (`MeshAccess::Nobody`); Archi gets every other
-/// listed action but Fluxbee Cloud's (`MeshAccess::Cloud`); IO.cloud the Cloud-exposed ones;
-/// SY.deploy the steps of its deployments and nothing else (`authorize_deploy_step`); then the
-/// action's own `MeshAccess`.
+/// listed action but Fluxbee Cloud's (`MeshAccess::Cloud`); Fluxbee Cloud's door, SY.cloud by its
+/// exact name (`CLOUD_DOOR_NODE`), the Cloud-exposed ones and nothing else, no `IO.*` rule being
+/// its; SY.deploy the steps of its deployments and nothing else (`authorize_deploy_step`); then
+/// the action's own `MeshAccess`.
 fn authorize_mesh_caller(
     caller: &str,
     caller_hive: Option<CallerHive>,
@@ -6700,8 +6695,7 @@ fn authorize_mesh_caller(
         Some(access) => access,
     };
     if (caller == format!("SY.architect@{admin_hive}") && access != MeshAccess::Cloud)
-        || (caller == format!("IO.cloud@{admin_hive}")
-            && IO_CLOUD_EXPOSED_ACTIONS.contains(&action))
+        || (is_cloud_door_node(caller) && CLOUD_EXPOSED_ACTIONS.contains(&action))
     {
         return Ok(MeshAdmission::Admitted);
     }
@@ -7487,7 +7481,7 @@ async fn handle_publish_artifact(
         )
     };
     // Outside the publication lock, which a wait of 30 s would hold against every other
-    // publication. IO.blob's curate stays the verdict on whether the blob is there.
+    // publication. SY.blob's curate stays the verdict on whether the blob is there.
     let producer_hive = caller
         .rsplit_once('@')
         .map(|(_, hive)| hive)
@@ -7569,7 +7563,7 @@ async fn handle_publish_artifact(
             internal_service_error(
                 action,
                 "BLOB_CURATE_INVALID_RESPONSE",
-                "IO.blob returned inconsistent public_name, sha256 or size",
+                "SY.blob returned inconsistent public_name, sha256 or size",
             ),
         );
     }
@@ -7613,7 +7607,7 @@ async fn handle_publish_artifact(
         );
     }
 
-    // From here a failure leaves its `curated` row for the clean-up, which removes it once IO.blob
+    // From here a failure leaves its `curated` row for the clean-up, which removes it once SY.blob
     // answered the release (FINDINGS A-318): a stop of SY.admin before then leaves the row, which
     // a take-down or the expiry sweep finishes, never a copy no row names.
     let Some(edge_limit) = time_left(deadline, PUBLISH_EDGE_TIMEOUT) else {
@@ -7730,11 +7724,11 @@ async fn handle_unpublish_artifact(
         Err(detail) => return Ok(internal_invalid_request(action, &detail)),
     };
     // The publication lock only to read the page's row (FINDINGS A-274): the take-down takes it
-    // again to write each state, never across the edge's or IO.blob's call
+    // again to write each state, never across the edge's or SY.blob's call
     // (`take_down_publication`). Read under it, the row is never one of a publish under way, which
     // holds the lock from its row's `curated` to its `published`, or to its failure: a failed
     // publish lets the lock go with its row `curated`, or none written (FINDINGS A-280), and its
-    // clean-up removes that row once IO.blob released its copy, unless a take-down moved it on
+    // clean-up removes that row once SY.blob released its copy, unless a take-down moved it on
     // first (A-318).
     let ledger = {
         let _publication_guard = ctx.publication_lock.lock().await;
@@ -7844,7 +7838,7 @@ enum TakeDown {
 }
 
 /// Takes a page that is up down, `unpublish_artifact`'s work, which the factory reset asks for
-/// each page: the edge removes it (the row goes to `edge_removed`), then IO.blob releases its copy
+/// each page: the edge removes it (the row goes to `edge_removed`), then SY.blob releases its copy
 /// (`unpublished`), the ledger written after each. `record` is the page's row as the caller read it
 /// under the publication lock. The error is `(error_code, detail)`; the same call again finishes
 /// what a failed step left.
@@ -7854,10 +7848,10 @@ enum TakeDown {
 /// again, and only the release is left, as for the expiry sweep (`retire_expired_publication`).
 /// Asked again, an edge that is down failed with `EDGE_UNPUBLISH_FAILED` a take-down that had only
 /// the release left: the retry after a `BLOB_RELEASE_FAILED`, or a take-down that read the row
-/// while another one waited for IO.blob (FINDINGS A-274's review). Such a take-down skips no edge,
+/// while another one waited for SY.blob (FINDINGS A-274's review). Such a take-down skips no edge,
 /// and its answer carries no `edge_skipped`.
 ///
-/// The edge's and IO.blob's calls go OUTSIDE `publication_lock` (FINDINGS A-274), as the expiry
+/// The edge's and SY.blob's calls go OUTSIDE `publication_lock` (FINDINGS A-274), as the expiry
 /// sweep's do (`retire_expired_publication`, FINDINGS A-260): each may take its 30 s, and an edge
 /// that is listed but down held the lock up to 60 s per take-down (the factory reset's, page after
 /// page) against every publish, every other take-down and the sweep. The lock is taken only to
@@ -8201,16 +8195,8 @@ fn publisher_tenant_from_shm(config_dir: &Path, caller: &str) -> Result<String, 
     Ok(option.tenant_id)
 }
 
-/// The ILK identity's shared memory holds for `node` now (`ctx.node_ilk`): `enable_exposure`
-/// names io.web's as the owner of an enablement's key (docs/io-web-v2-stage-2-1.md §3.1).
-fn node_ilk_from_shm(config_dir: &Path, node: &str) -> Result<Option<String>, String> {
-    fluxbee_sdk::identity::find_ilk_by_handler_node_from_hive_config(config_dir, node)
-        .map(|found| found.map(|(_, ilk)| ilk.ilk_id))
-        .map_err(|err| err.to_string())
-}
-
 /// The channels (ICH) identity's shared memory holds now (`ctx.channel_options`): `externalize`
-/// resolves a channel's owner from them, `publish_cloud_endpoint` IO.cloud's channel, and
+/// resolves a channel's owner from them, `publish_cloud_endpoint` SY.cloud's door channel, and
 /// `unexternalize` its owner.
 fn channel_options_from_shm(
     config_dir: &Path,
@@ -8504,7 +8490,7 @@ fn time_left(deadline: tokio::time::Instant, limit: Duration) -> Option<Duration
 }
 
 /// FINDINGS A-81: a producer on another hive promotes its blob there, and Syncthing brings it to
-/// the motherbee's `active/` about 10 s later, while IO.blob reads it at once. Unless the blob is
+/// the motherbee's `active/` about 10 s later, while SY.blob reads it at once. Unless the blob is
 /// here already, the producer's hive is asked to scan its blob folder (its orchestrator, the
 /// writer; without waiting for idle), in a task of its own, while the blob is looked for every
 /// half second for up to `wait`. A producer on the motherbee wrote here itself: no scan, only the
@@ -8551,7 +8537,7 @@ async fn await_producer_blob(
                 blob = %blob_ref.blob_name,
                 error = %err,
                 wait_secs = wait.as_secs(),
-                "the blob did not reach the motherbee's active/ in time: IO.blob answers for it"
+                "the blob did not reach the motherbee's active/ in time: SY.blob answers for it"
             );
             false
         }
@@ -8594,7 +8580,7 @@ async fn scan_producer_blob_folder(client: &RouterDispatcher, hive: &str, limit:
 }
 
 /// BLOB_CURATE of one publication's blob, within `limit`. The error is `(error_code, detail)`, on
-/// which the publish releases what IO.blob may have curated, after its answer (`fail_publish`): an
+/// which the publish releases what SY.blob may have curated, after its answer (`fail_publish`): an
 /// answer lost on the way can follow a curate that went through (FINDINGS A-81).
 async fn curate_publication_blob(
     ctx: &AdminContext,
@@ -8605,7 +8591,7 @@ async fn curate_publication_blob(
     blob_ref: &BlobRef,
     limit: Duration,
 ) -> Result<serde_json::Value, (String, String)> {
-    let target = format!("IO.blob@{}", ctx.hive_id);
+    let target = format!("{SY_BLOB_NODE}@{}", ctx.hive_id);
     let curate = send_system_request_with_meta(
         client,
         &target,
@@ -8636,19 +8622,19 @@ async fn curate_publication_blob(
                 .and_then(|value| value.as_str())
                 .unwrap_or("BLOB_CURATE_FAILED")
                 .to_string(),
-            format!("IO.blob rejected publication: {payload}"),
+            format!("SY.blob rejected publication: {payload}"),
         )),
         Err(err) => Err((
             "BLOB_CURATE_FAILED".to_string(),
-            format!("IO.blob unavailable: {err}"),
+            format!("SY.blob unavailable: {err}"),
         )),
     }
 }
 
-/// A publish that failed once it asked IO.blob to curate (FINDINGS A-280): the publication lock is
+/// A publish that failed once it asked SY.blob to curate (FINDINGS A-280): the publication lock is
 /// let go (`publication_guard`), `answer` goes at once, and the clean-up runs after it, in a task
 /// of its own (`clean_up_failed_publish`): the edge's unpublish first when `edge_node` took the
-/// page (the last ledger write failed after the edge's publish), then IO.blob's release of what it
+/// page (the last ledger write failed after the edge's publish), then SY.blob's release of what it
 /// may have curated (an answer lost on the way can follow a curate that went through, FINDINGS
 /// A-81). Each call keeps its own 30 s.
 ///
@@ -8656,7 +8642,7 @@ async fn curate_publication_blob(
 /// every take-down's and every sweep step's read and write, and gave the answer past the publish's
 /// 110 s, after ai.generic stopped waiting at 120 s. The row the publish wrote stays `curated` when
 /// it lets the lock go, and the clean-up removes it once its steps went through (FINDINGS A-318):
-/// removed before the answer, as 0.1.137 did, a stop of SY.admin during IO.blob's release (up to
+/// removed before the answer, as 0.1.137 did, a stop of SY.admin during SY.blob's release (up to
 /// 30 s, a deploy say) left a copy no row names, which nothing collects. A row the clean-up keeps
 /// (a step failed, or SY.admin stopped) a take-down or the expiry sweep finishes as any page
 /// stopped half-way. A publish that succeeds is unchanged.
@@ -8679,12 +8665,12 @@ fn fail_publish(
 }
 
 /// The clean-up of a failed publish (`fail_publish`): the edge's unpublish when `edge_node` took
-/// the page, then IO.blob's release; a step that fails is one warning line, and the next goes on.
+/// the page, then SY.blob's release; a step that fails is one warning line, and the next goes on.
 /// Once both went through, the page's ledger row goes, if it is still the `curated` row the publish
 /// left (`drop_failed_publish_row`, FINDINGS A-318); a row a take-down moved on is its own.
 ///
 /// It ends with one info line, whatever each step did (FINDINGS A-280's review): the page, the
-/// edge's unpublish (`not_asked`, `ok` or `failed`), IO.blob's release (`ok` with its `released`
+/// edge's unpublish (`not_asked`, `ok` or `failed`), SY.blob's release (`ok` with its `released`
 /// and `ref_count`, or `failed`), the ledger's row (`ledger_row`: `removed`; `kept`, a step failed
 /// and the row stays for a take-down or the sweep; `none`, the publish wrote none or a take-down
 /// moved it on; `failed`, the ledger could not be written) and `elapsed_ms`, the clean-up's own
@@ -8728,7 +8714,7 @@ async fn clean_up_failed_publish(
                 tracing::warn!(
                     publication_id = %publication_id,
                     error = %err,
-                    "a failed publish's clean-up: IO.blob did not release what it may have curated"
+                    "a failed publish's clean-up: SY.blob did not release what it may have curated"
                 );
                 ("failed", unknown(), unknown())
             }
@@ -8790,14 +8776,14 @@ async fn drop_failed_publish_row(ctx: &AdminContext, publication_id: &str) -> &'
     }
 }
 
-/// IO.blob's release of the copy it curated for `publication_id`: its ok answer, `{status,
+/// SY.blob's release of the copy it curated for `publication_id`: its ok answer, `{status,
 /// publication_id, released, file_deleted, ref_count}`, else why not.
 async fn release_curated_blob(
     client: &RouterDispatcher,
     ctx: &AdminContext,
     publication_id: &str,
 ) -> Result<serde_json::Value, String> {
-    let target = format!("IO.blob@{}", ctx.hive_id);
+    let target = format!("{SY_BLOB_NODE}@{}", ctx.hive_id);
     let payload = send_system_request_with_meta(
         client,
         &target,
@@ -8817,7 +8803,7 @@ async fn release_curated_blob(
     if payload.get("status").and_then(|value| value.as_str()) == Some("ok") {
         Ok(payload)
     } else {
-        Err(format!("IO.blob release rejected: {payload}"))
+        Err(format!("SY.blob release rejected: {payload}"))
     }
 }
 
@@ -8859,7 +8845,7 @@ async fn unpublish_edge_blob(
 /// `PUBLICATION_LEDGER_KEEP_DOWN_SECS` (FINDINGS A-231, `drop_old_down_publications`).
 async fn run_publication_expiry_sweep(ctx: AdminContext, client: Arc<RouterDispatcher>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(PUBLICATION_EXPIRY_SWEEP_SECS));
-    // A stalled tick (io.blob/edge transiently down) must not stack up a burst of catch-up
+    // A stalled tick (SY.blob/edge transiently down) must not stack up a burst of catch-up
     // sweeps — one late run covers the same backlog.
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -8874,7 +8860,7 @@ async fn run_publication_expiry_sweep(ctx: AdminContext, client: Arc<RouterDispa
 /// (edge unpublish -> persist `edge_removed` -> blob release -> persist `expired`), the ledger is
 /// written after every state change, and a row already at `unpublished`/`expired` — or already at
 /// `edge_removed` from a prior crash — resumes from where it stopped. A single record failing to
-/// retire (edge/io.blob transiently down) is logged and left for the next tick; it never blocks
+/// retire (edge/SY.blob transiently down) is logged and left for the next tick; it never blocks
 /// the rest of the batch. Returns `Err` only for a ledger load/persist failure (whole pass aborts).
 /// First, under the same short lock, the rows of pages down for longer than the ledger keeps them
 /// go (`drop_old_down_publications`).
@@ -8888,7 +8874,7 @@ async fn sweep_expired_publications_once(
     // batch of 30s edge/blob RPCs would head-of-line-block the whole admin control plane (a mesh
     // publish issued mid-sweep would stall and blow its 120s RPC timeout). Each retirement below
     // takes the lock only to read its record and to write each state, never across the edge's or
-    // IO.blob's call, and writes a state only while the row is still at the one it read (FINDINGS
+    // SY.blob's call, and writes a state only while the row is still at the one it read (FINDINGS
     // A-260, `retire_expired_publication`).
     let due: Vec<String> = {
         let _publication_guard = ctx.publication_lock.lock().await;
@@ -8936,8 +8922,8 @@ async fn sweep_expired_publications_once(
 /// Retire ONE expired publication: edge unpublish -> `edge_removed` -> blob release -> `expired`,
 /// the ledger written after each step, as a take-down does (`take_down_publication`).
 ///
-/// The edge's and IO.blob's calls go OUTSIDE `publication_lock` (FINDINGS A-260): each may take its
-/// 30 s, and an edge that is listed but down, or a slow IO.blob, held the lock that long for every
+/// The edge's and SY.blob's calls go OUTSIDE `publication_lock` (FINDINGS A-260): each may take its
+/// 30 s, and an edge that is listed but down, or a slow SY.blob, held the lock that long for every
 /// page due, every sweep, against each publish and take-down. The lock is taken only to read the
 /// record and to write each state: the record is copied under it, each call made with the lock
 /// free, and each state written under it again, the ledger loaded anew, only while the row is still
@@ -8974,7 +8960,7 @@ async fn retire_expired_publication(
     // replies removed:false for a row it already reaped, which unpublish_edge_blob treats as ok).
     // An edge on a hive the registry no longer lists cannot be asked, as for a take-down
     // (`publication_edge_hive_gone`): only the copy is released. Asked, it would fail this
-    // retirement every sweep until the row went, which it never does, and IO.blob would keep the
+    // retirement every sweep until the row went, which it never does, and SY.blob would keep the
     // copy (FINDINGS A-242: no removal of a hive is refused for its pages).
     if record.status != "edge_removed" {
         match publication_edge_hive_gone(ctx, &record.edge_node) {
@@ -8992,7 +8978,7 @@ async fn retire_expired_publication(
             return Ok(false);
         }
     }
-    // Curated public/ blob refcount release (idempotent on io.blob's side by publication_id).
+    // Curated public/ blob refcount release (idempotent on SY.blob's side by publication_id).
     release_curated_blob(client, ctx, publication_id).await?;
     let released_at = Utc::now().timestamp().max(0) as u64;
     let advanced = advance_publication(
@@ -9047,9 +9033,10 @@ async fn advance_publication(
 
 /// Opens Fluxbee Cloud's public door and returns the token ONCE.
 ///
-/// `IO.cloud` is Fluxbee Cloud's provisioning relay: its endpoint exposes `create_tenant`,
-/// `vault_put` and `run_node`, protected by a single bearer. This action is the bootstrap of that
-/// door, and it is limited to that on purpose: it is not a generic externalize.
+/// SY.cloud (`CLOUD_DOOR_NODE`) is Fluxbee Cloud's door: its channel, `(cloud, door)` on its system
+/// ILK (`resolve_cloud_door_ich`), takes Cloud's requests from the edge and relays their bounded
+/// set to SY.admin, protected by a single bearer. This action is the bootstrap of that door, and it
+/// is limited to that on purpose: it is not a generic externalize.
 ///
 /// # Why it returns the token instead of letting it be read later
 ///
@@ -9069,26 +9056,28 @@ async fn advance_publication(
 ///
 /// # The order of a run (FINDINGS A-317)
 ///
-/// 1. The record: IO.cloud's config read, then the edge written in it (`record_cloud_edge`). A
-///    record that fails is the error answer, before anything is minted: no token, no door opened
-///    or closed, IO.cloud not asked, so the token the Cloud holds works as before.
+/// 1. The record: SY.cloud's config read (`CONFIG_GET`), then the edge set in it (a `CONFIG_SET` of
+///    that config with `io.edge_node`, at its `config_version` + 1), which SY.cloud keeps in its
+///    own `config.json` and trusts at once (`record_cloud_edge`, FINDINGS A-255); nothing is
+///    written when it trusts that edge already, as on a rotation on the same edge. A record that
+///    fails is the error answer, before anything is minted: no token, no door opened or closed, so
+///    the token the Cloud holds works as before. On a move, SY.cloud drops what comes through the
+///    old door from the record on: that door is closed once the new one is open, or trusted again
+///    when the new one does not open.
 /// 2. The door: the externalize mints the token, stores it in the vault for the edge and opens the
 ///    URL there. A door that does not open after the vault took the token (the edge refused the
 ///    open or did not answer it) rolls the vault's key back to the token before it, the one the
 ///    door served before the run (`roll_back_cloud_token`, the operator's call of 2026-11-12); an
 ///    edge that did not answer may have taken the open and serve the run's token all the same,
 ///    which the answer says (`cloud_token_said`). Then any door that does not open puts the record
-///    back as it was (`put_back_cloud_edge_record`), and the answer is the externalize's error,
-///    which says what became of both.
-/// 3. The apply: the edge given to the running IO.cloud (`apply_cloud_edge`, FINDINGS A-255). Beside
-///    it, when the run names `cloud_origins`, Cloud's origins are kept in the exposures registry and
-///    pushed to the edge and io.web (`keep_cloud_origins`, docs/io-web-v2-stage-2-2.md §2): only
-///    once the door is open, so a door that does not open changes none of them; at the same time
-///    as the apply, so the run's ceiling stays the one Archi waits for.
-/// 4. The old door: when the record named another edge, the door moved, and once the running
-///    IO.cloud trusts the new edge, that edge's door is closed (`settle_moved_cloud_door`). Until
-///    then IO.cloud may still trust the old edge, whose door is the Cloud's only way in, so it is
-///    left open (A-317's review). One left open, or that does not close, is named in the answer.
+///    back as it was (`put_back_cloud_edge_record`): SY.cloud trusts the edge it trusted before the
+///    run again, or none. The answer is the externalize's error, which says what became of both.
+/// 3. Cloud's origins: when the run names `cloud_origins`, they are kept in the exposures registry
+///    and pushed to the edge and SY.web (`keep_cloud_origins`, docs/io-web-v2-stage-2-2.md §2),
+///    only once the door is open, so a door that does not open changes none of them.
+/// 4. The old door: when the record named another edge, the door moved, and that edge's door is
+///    closed (`close_moved_cloud_door`): SY.cloud trusts the new edge since the record. One that
+///    does not close is named in the answer.
 ///
 /// A rotation on the same edge keeps the edge's one previous token for up to 10 minutes (SY.edge's
 /// grace, in its memory); a move closes the old door at once. Nothing extends that grace, by the
@@ -9098,33 +9087,20 @@ async fn handle_publish_cloud_endpoint(
     client: &RouterDispatcher,
     params: serde_json::Value,
 ) -> Result<InternalAdminDispatchResult, AdminError> {
-    let get_str = |key: &str| {
-        params
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToString::to_string)
-    };
-
-    let cloud_node = get_str("cloud_node").unwrap_or_else(|| format!("IO.cloud@{}", ctx.hive_id));
-    let Some(edge_node) = get_str("edge_node") else {
+    let Some(edge_node) = params
+        .get("edge_node")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string)
+    else {
         return Ok(internal_invalid_request(
             "publish_cloud_endpoint",
             "missing edge_node (the SY.edge L2 name to publish on, e.g. SY.edge@ingress1)",
         ));
     };
-    // IO.cloud only, before anything is opened (FINDINGS A-255's review): the door is Fluxbee
-    // Cloud's, and its edge is written into the node's config and applied to it, a CONFIG_SET of
-    // its whole config.
-    if !is_io_cloud_node(&cloud_node) {
-        return Ok(internal_invalid_request(
-            "publish_cloud_endpoint",
-            &format!("cloud_node must be IO.cloud (IO.cloud@<hive>), not '{cloud_node}'"),
-        ));
-    }
     // An edge's name, before anything is read or recorded (FINDINGS A-317): the record comes first,
-    // and IO.cloud's config would otherwise name an edge that does not exist.
+    // and SY.cloud's config would otherwise name an edge that does not exist.
     if !is_cloud_door_edge(&edge_node) {
         return Ok(internal_invalid_request(
             "publish_cloud_endpoint",
@@ -9147,9 +9123,9 @@ async fn handle_publish_cloud_endpoint(
         }
     }
 
-    // The operator names the NODE; we resolve the ICH.
+    // SY.cloud's door channel, from identity's shared memory.
     let ich = match (ctx.channel_options)(&ctx.config_dir) {
-        Ok(options) => match resolve_ich_owned_by(options, &cloud_node) {
+        Ok(options) => match resolve_cloud_door_ich(options) {
             Ok(value) => value,
             Err(detail) => return Ok(internal_invalid_request("publish_cloud_endpoint", &detail)),
         },
@@ -9172,7 +9148,7 @@ async fn handle_publish_cloud_endpoint(
     };
 
     tracing::info!(
-        cloud_node = %cloud_node,
+        cloud_node = %CLOUD_DOOR_NODE,
         edge_node = %edge_node,
         ich = %ich,
         "publish_cloud_endpoint: opening Fluxbee Cloud's public door"
@@ -9180,7 +9156,7 @@ async fn handle_publish_cloud_endpoint(
 
     // The record first, before the externalize mints anything (FINDINGS A-317): a record that
     // fails rotates nothing. Its read gives the edge the door is on now.
-    let record = match record_cloud_edge(ctx, client, &cloud_node, &edge_node).await {
+    let record = match record_cloud_edge(client, &edge_node).await {
         Ok(record) => record,
         Err(failed) => return Ok(failed),
     };
@@ -9211,9 +9187,9 @@ async fn handle_publish_cloud_endpoint(
         // the open or did not answer it), the vault's key goes back to the token before it, the
         // one the door served before this run (`roll_back_cloud_token`, the operator's call of
         // 2026-11-12 on FINDINGS A-317). Then the record goes back to what it named before this
-        // run, so that IO.cloud, which reads it when it starts, trusts the edge whose door is
-        // open, and the next run finds the door where it is. The answer says what became of both,
-        // and that an edge that did not answer may serve this run's token all the same.
+        // run, so that SY.cloud trusts the edge whose door is open again, and the next run finds
+        // the door where it is. The answer says what became of both, and that an edge that did
+        // not answer may serve this run's token all the same.
         not_opened => {
             let rolled_back = match &stored_token {
                 Some(stored) => {
@@ -9222,8 +9198,7 @@ async fn handle_publish_cloud_endpoint(
                 }
                 None => None,
             };
-            let put_back =
-                put_back_cloud_edge_record(ctx, client, &cloud_node, &edge_node, &record).await;
+            let put_back = put_back_cloud_edge_record(client, &edge_node, &record).await;
             let token = rolled_back
                 .as_ref()
                 .map(|(stored, rollback)| (*stored, rollback));
@@ -9231,7 +9206,6 @@ async fn handle_publish_cloud_endpoint(
                 with_cloud_edge_put_back(
                     failed,
                     &CloudDoorNotOpened {
-                        cloud_node: &cloud_node,
                         edge_node: &edge_node,
                         record: &record,
                         put_back: &put_back,
@@ -9242,26 +9216,21 @@ async fn handle_publish_cloud_endpoint(
         }
     };
 
-    // The edge IO.cloud is to trust, applied to the running IO.cloud once its door is open
-    // (`apply_cloud_edge`, FINDINGS A-255); the answer says whether it took it. Cloud's origins,
-    // when the run names them, are kept and pushed at the same time (`keep_cloud_origins`): the
-    // two touch nothing of each other's, and one after the other they could take the run past
-    // what Archi waits for it (`EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS` in sy_architect.rs).
-    let (applied, origins_written) =
-        tokio::join!(apply_cloud_edge(client, &cloud_node, &edge_node), async {
-            match cloud_origins {
-                Some(origins) => Some(keep_cloud_origins(ctx, client, origins).await),
-                None => None,
-            }
-        });
-    log_cloud_edge_apply(&cloud_node, &edge_node, &applied);
+    // Cloud's origins, when the run names them, kept and pushed once the door is open
+    // (`keep_cloud_origins`).
+    let origins_written = match cloud_origins {
+        Some(origins) => Some(keep_cloud_origins(ctx, client, origins).await),
+        None => None,
+    };
 
-    // The door moved to another edge: the old edge's door is closed (FINDINGS A-317), once the
-    // running IO.cloud trusts the new edge; until then it is left open (A-317's review).
+    // The door moved to another edge: the old edge's door is closed (FINDINGS A-317). SY.cloud
+    // trusts the new edge since the record.
     let moved = match record.moved_from(&edge_node) {
         Some(from) => Some(MovedCloudDoor {
-            door: settle_moved_cloud_door(client, &cloud_node, &edge_node, &ich, from, &applied)
-                .await,
+            door: match close_moved_cloud_door(client, &ich, from).await {
+                Ok(closed) => OldCloudDoor::Closed(closed),
+                Err(why) => OldCloudDoor::NotClosed(why),
+            },
             ich: ich.clone(),
             from: from.to_string(),
         }),
@@ -9269,9 +9238,7 @@ async fn handle_publish_cloud_endpoint(
     };
     Ok(cloud_endpoint_answer(
         externalize,
-        &cloud_node,
         &edge_node,
-        &applied,
         moved.as_ref(),
         &CloudOriginsKept {
             origins: ctx.exposures.cloud_origins(),
@@ -9282,7 +9249,7 @@ async fn handle_publish_cloud_endpoint(
 
 /// Cloud's origins a run names, once its door is open (docs/io-web-v2-stage-2-2.md §2): kept in
 /// SY.admin's exposures registry with a new generation (`Exposures::set_cloud_origins`), then
-/// pushed to the edge (`frame_origins`) and io.web (`cloud_origins`) at once, as the exposure
+/// pushed to the edge (`frame_origins`) and SY.web (`cloud_origins`) at once, as the exposure
 /// actions push their changes. `Err`: why the file does not hold them yet; memory holds them,
 /// the pushes carry them, and the next write of the registry tries again.
 async fn keep_cloud_origins(
@@ -9295,10 +9262,10 @@ async fn keep_cloud_origins(
     // alone, 5 s each.
     let _one_write = ctx.exposures.lock().await;
     let written = ctx.exposures.set_cloud_origins(origins);
-    let ((routes, _), io_web) = tokio::join!(
+    let ((routes, _), sy_web) = tokio::join!(
         ctx.web.push_once(client, exposures::EXPOSURE_CALL_TIMEOUT),
         ctx.exposures
-            .push_io_web(client, &ctx.hive_id, exposures::EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, exposures::EXPOSURE_CALL_TIMEOUT)
     );
     let file = ctx.exposures.file();
     tracing::info!(
@@ -9306,7 +9273,7 @@ async fn keep_cloud_origins(
         generation = file.generation,
         persisted = written.is_ok(),
         route = %routes.outcome.state().0,
-        io_web = %io_web.state(),
+        sy_web = %sy_web.state(),
         "publish_cloud_endpoint: Fluxbee Cloud's origins kept and pushed"
     );
     written
@@ -9337,59 +9304,75 @@ fn cloud_door_busy() -> InternalAdminDispatchResult {
 }
 
 /// Whether `edge` names an edge, `SY.edge@<hive>`: the only node `publish_cloud_endpoint` records in
-/// IO.cloud's config and opens the door on, and the only one whose door it closes (FINDINGS A-317).
+/// SY.cloud's config and opens the door on, and the only one whose door it closes (FINDINGS A-317).
 fn is_cloud_door_edge(edge: &str) -> bool {
     edge.split_once('@')
         .is_some_and(|(name, hive)| name == "SY.edge" && is_valid_hive_id(hive))
 }
 
-/// Whether `node` is IO.cloud, `IO.cloud@<hive>`: the one node whose door `publish_cloud_endpoint`
-/// opens and whose config it writes the edge into.
-fn is_io_cloud_node(node: &str) -> bool {
-    node.split_once('@')
-        .is_some_and(|(name, hive)| name == "IO.cloud" && !hive.is_empty())
-}
+/// The type of SY.cloud's door channel (nodes/sy/cloud, `CLOUD_CHANNEL_TYPE`), which a Fluxbee
+/// Cloud account's email channel shares.
+const CLOUD_DOOR_CHANNEL_TYPE: &str = "cloud";
 
-/// How long SY.admin gives IO.cloud, in all, to answer the CONFIG_GETs and the CONFIG_SETs that
-/// apply the edge `publish_cloud_endpoint` records (FINDINGS A-255). IO.cloud answers one message at
-/// a time, and a Cloud request it relays waits up to 25 s for the hive: this outlasts one.
-const CLOUD_EDGE_APPLY_BUDGET: Duration = Duration::from_secs(30);
+/// The address of SY.cloud's door channel (nodes/sy/cloud, `DOOR_ADDRESS`): never an email, so no
+/// account's channel holds it (docs/io-to-sy-v1.md §2, decision 8).
+const CLOUD_DOOR_ADDRESS: &str = "door";
 
-/// What became of the edge `publish_cloud_endpoint` records, in the running IO.cloud (FINDINGS
-/// A-255).
-#[derive(Debug, Clone, PartialEq)]
-enum CloudEdgeApply {
-    /// Its live config trusted that edge already: a rotation on the same edge, which leaves
-    /// IO.cloud as it is.
-    AlreadyTrusted,
-    /// It took a CONFIG_SET of its live config with that edge, at this `config_version`.
-    Applied(u64),
-    /// It did not take it, and why: it refused the CONFIG_GET or the CONFIG_SET, or SY.admin could
-    /// build no CONFIG_SET on its answer. The edge is in its `config.json`, which it reads when it
-    /// starts.
-    NotApplied(String),
-    /// SY.admin could not learn whether it trusts that edge, and why: it did not answer the
-    /// CONFIG_GET in time (busy relaying Cloud's requests, or not running), or a CONFIG_SET it may
-    /// still apply.
-    Unchecked(String),
-    /// Another config reached it while SY.admin applied this one (a CONFIG_SET refused as stale),
-    /// and neither try took the edge; why. IO.cloud writes the config it takes to its
-    /// `config.json`, so that config may have replaced the record there too.
-    Superseded(String),
-}
-
-impl CloudEdgeApply {
-    /// Whether the running IO.cloud trusts the edge now: it trusted it already, or took it. Any
-    /// other outcome leaves it trusting the edge it trusted before, or SY.admin not knowing.
-    fn trusts_the_edge(&self) -> bool {
-        matches!(self, Self::AlreadyTrusted | Self::Applied(_))
+/// SY.cloud's door channel, the ICH `publish_cloud_endpoint` opens on an edge: the channel of type
+/// `cloud` and address `door` that `CLOUD_DOOR_NODE` owns, which SY.cloud registers on its own
+/// system ILK when it starts. A disabled one, or none, is refused with why.
+fn resolve_cloud_door_ich(
+    options: Vec<fluxbee_sdk::identity::IdentityIchOption>,
+) -> Result<String, String> {
+    let mut seen_disabled = false;
+    for option in options {
+        if option.owner_l2_name.as_deref() != Some(CLOUD_DOOR_NODE)
+            || option.channel_type != CLOUD_DOOR_CHANNEL_TYPE
+            || option.address != CLOUD_DOOR_ADDRESS
+        {
+            continue;
+        }
+        if !option.enabled {
+            seen_disabled = true;
+            continue;
+        }
+        return Ok(option.ich_id);
     }
+    if seen_disabled {
+        return Err(format!(
+            "{CLOUD_DOOR_NODE}'s door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_ADDRESS}) is \
+             disabled; enable it before publishing"
+        ));
+    }
+    Err(format!(
+        "{CLOUD_DOOR_NODE} has no door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_ADDRESS}) \
+         in identity: it registers it when it starts — is it running?"
+    ))
 }
 
-/// One read and write of `apply_cloud_edge` (`try_cloud_edge`).
+/// How long SY.admin gives SY.cloud, in all, to answer the CONFIG_GETs and the CONFIG_SETs of the
+/// record (FINDINGS A-255), and as long again for those of its put-back. SY.cloud answers one
+/// message at a time, and a Cloud request it relays waits up to 25 s for the hive: this outlasts
+/// one.
+const CLOUD_EDGE_SET_BUDGET: Duration = Duration::from_secs(30);
+
+/// What became of an edge `set_cloud_edge` sets in SY.cloud's config (FINDINGS A-255): the
+/// record's, or the one its put-back puts back (none for no edge).
+#[derive(Debug, Clone, PartialEq)]
+enum CloudEdgeSet {
+    /// Its config named that edge already (a rotation on the same edge): nothing was written.
+    AlreadyTrusted,
+    /// It took a CONFIG_SET of its config with that edge, at this `config_version`, and trusts it.
+    Applied(u64),
+    /// It does not trust that edge, or SY.admin could not tell: why, every try's, in order.
+    /// `unanswered`: a CONFIG_SET got no answer, and SY.cloud may have applied it all the same.
+    Failed { why: String, unanswered: bool },
+}
+
+/// One read and write of `set_cloud_edge` (`try_cloud_edge`).
 #[derive(Debug, Clone, PartialEq)]
 enum CloudEdgeTry {
-    /// Its live config trusts the edge already.
+    /// Its config names the edge already.
     Trusted,
     /// It took the CONFIG_SET at this `config_version`.
     Applied(u64),
@@ -9401,6 +9384,9 @@ enum CloudEdgeTry {
     /// It refused the CONFIG_SET as stale, another config having reached it between the read and
     /// the write; why.
     Stale(String),
+    /// The CONFIG_SET never reached it (the router's UNREACHABLE or TTL_EXCEEDED, or no time left
+    /// to send it), so it was not applied; why.
+    Unsent(String),
     /// It did not answer the CONFIG_SET, which it may still apply; why.
     Unanswered(String),
 }
@@ -9412,44 +9398,28 @@ impl CloudEdgeTry {
             Self::Applied(config_version) => {
                 format!("it took the CONFIG_SET at config_version {config_version}")
             }
-            Self::Refused(why) | Self::Unread(why) | Self::Stale(why) | Self::Unanswered(why) => {
-                why.clone()
-            }
+            Self::Refused(why)
+            | Self::Unread(why)
+            | Self::Stale(why)
+            | Self::Unsent(why)
+            | Self::Unanswered(why) => why.clone(),
         }
     }
 }
 
-/// What IO.cloud's config said before a run recorded its edge (FINDINGS A-317): its `io`, as the
-/// record read it. From it a run learns the edge the door is on, whose door it closes once the door
-/// moved, and what it writes back when its own door did not open.
+/// What SY.cloud's config named before a run recorded its edge (FINDINGS A-317), as the record's
+/// first read found it. From it a run learns the edge the door is on, whose door it closes once the
+/// door moved, and what it puts back when its own door did not open.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct CloudEdgeRecord {
-    /// The config's `io` before the record; none when it had none, or one that is not an object.
-    previous_io: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The edge SY.cloud trusted before the record (`io.edge_node`); none when it trusted none.
+    previous_edge: Option<String>,
 }
 
 impl CloudEdgeRecord {
-    /// The edge the config named before the record (`io.edge_node`); none when it named none.
+    /// The edge the config named before the record; none when it named none.
     fn previous_edge(&self) -> Option<&str> {
-        self.previous_io
-            .as_ref()
-            .and_then(|io| io.get("edge_node"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|edge| !edge.is_empty())
-    }
-
-    /// The `io` the record writes: the one it read with `edge_node`, nothing else in it changed.
-    fn io_with_edge(&self, edge_node: &str) -> serde_json::Value {
-        let mut io = self.previous_io.clone().unwrap_or_default();
-        io.insert("edge_node".to_string(), serde_json::json!(edge_node));
-        serde_json::Value::Object(io)
-    }
-
-    /// The `io` that puts the record back: the one it read, or an empty one when it had none, which
-    /// IO.cloud takes as trusting no edge.
-    fn io_before(&self) -> serde_json::Value {
-        serde_json::Value::Object(self.previous_io.clone().unwrap_or_default())
+        self.previous_edge.as_deref()
     }
 
     /// The edge the door moves from when a run publishes it on `edge_node`: the one the config named,
@@ -9460,237 +9430,113 @@ impl CloudEdgeRecord {
     }
 }
 
-/// The step of the record that failed twice (FINDINGS A-317): the read of IO.cloud's config, or the
-/// write of the edge in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CloudEdgeRecordStep {
-    Read,
-    /// The write. `unanswered`: a try got no answer (`cloud_edge_write_unanswered`), so it may
-    /// have been written all the same (A-317's review); `moved_from`: the edge the door moves from,
-    /// when it does (`CloudEdgeRecord::moved_from`), which such a write leaves IO.cloud's config
-    /// no longer naming.
-    Write {
-        unanswered: bool,
-        moved_from: Option<String>,
-    },
-}
-
-/// The record, first in a run (FINDINGS A-317): IO.cloud's config read (`get_node_config`), then the
-/// edge written in it (`set_node_config` of its `io` with `edge_node`, the rest as read), which the
-/// orchestrator writes to IO.cloud's `config.json` and nothing more. IO.cloud reads that file when it
-/// starts; once the door is open, the apply gives the edge to the running IO.cloud
-/// (`apply_cloud_edge`, FINDINGS A-255). The answer is what the config said before.
-///
-/// A read or a write that fails is tried once more at once (FINDINGS A-273). One that fails again is
-/// the error answer, 502 `CONFIG_RECORD_FAILED` (`cloud_edge_record_failed_detail`), before the
-/// externalize mints a token: nothing is rotated, no door opened or closed, IO.cloud not asked.
+/// The record, first in a run (FINDINGS A-317): `edge_node` set in SY.cloud's config
+/// (`set_cloud_edge`: its CONFIG_GET, then a CONFIG_SET of its config with the edge), which
+/// SY.cloud keeps in its own `config.json` and trusts at once (FINDINGS A-255). The answer is what
+/// the config named before. One that fails is the error answer, 502 `CONFIG_RECORD_FAILED`
+/// (`cloud_edge_record_failed_detail`), before the externalize mints a token: nothing is rotated,
+/// no door opened or closed.
 async fn record_cloud_edge(
-    ctx: &AdminContext,
     client: &RouterDispatcher,
-    cloud_node: &str,
     edge_node: &str,
 ) -> Result<CloudEdgeRecord, InternalAdminDispatchResult> {
-    let read = || {
-        handle_admin_command(
-            ctx,
-            client,
-            "get_node_config",
-            serde_json::json!({ "node_name": cloud_node }),
-            Some(ctx.hive_id.clone()),
-        )
+    let (read, set) = set_cloud_edge(client, Some(edge_node)).await;
+    let record = CloudEdgeRecord {
+        previous_edge: read.flatten(),
     };
-    let mut found = cloud_edge_record_read(&read().await);
-    if let Err(first) = &found {
-        tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %first,
-            "publish_cloud_endpoint: reading IO.cloud's config failed: tried once more"
-        );
-        found = cloud_edge_record_read(&read().await);
-    }
-    let record = match found {
-        Ok(record) => record,
-        Err(failure) => {
-            tracing::warn!(
-                cloud_node = %cloud_node,
+    match set {
+        CloudEdgeSet::AlreadyTrusted => {
+            tracing::info!(
+                cloud_node = %CLOUD_DOOR_NODE,
                 edge_node = %edge_node,
-                reason = %failure,
-                "publish_cloud_endpoint: reading IO.cloud's config failed twice: nothing is minted"
+                "publish_cloud_endpoint: SY.cloud's config names edge_node already"
             );
-            return Err(cloud_edge_record_failed(
-                cloud_node,
-                edge_node,
-                &CloudEdgeRecordStep::Read,
-                &failure,
-            ));
+            Ok(record)
         }
-    };
-    let config = serde_json::json!({ "io": record.io_with_edge(edge_node) });
-    let write = || {
-        handle_admin_command(
-            ctx,
-            client,
-            "set_node_config",
-            serde_json::json!({ "node_name": cloud_node, "config": config.clone() }),
-            Some(ctx.hive_id.clone()),
-        )
-    };
-    let first = write().await;
-    if let Some(first_failure) = cloud_edge_record_failure(&first) {
-        tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %first_failure,
-            "publish_cloud_endpoint: recording edge_node in IO.cloud's config failed: tried once \
-             more"
-        );
-        let again = write().await;
-        if let Some(failure) = cloud_edge_record_failure(&again) {
-            tracing::warn!(
-                cloud_node = %cloud_node,
+        CloudEdgeSet::Applied(config_version) => {
+            tracing::info!(
+                cloud_node = %CLOUD_DOOR_NODE,
                 edge_node = %edge_node,
-                reason = %failure,
-                "publish_cloud_endpoint: recording edge_node in IO.cloud's config failed twice: \
-                 nothing is minted"
+                previous_edge = record.previous_edge().unwrap_or("none"),
+                config_version,
+                "publish_cloud_endpoint: edge_node recorded in SY.cloud's config, which trusts it"
             );
-            let step = CloudEdgeRecordStep::Write {
-                unanswered: cloud_edge_write_unanswered(&first)
-                    || cloud_edge_write_unanswered(&again),
-                moved_from: record.moved_from(edge_node).map(ToString::to_string),
-            };
-            return Err(cloud_edge_record_failed(
-                cloud_node, edge_node, &step, &failure,
-            ));
+            Ok(record)
+        }
+        CloudEdgeSet::Failed { why, unanswered } => {
+            tracing::warn!(
+                cloud_node = %CLOUD_DOOR_NODE,
+                edge_node = %edge_node,
+                reason = %why,
+                unanswered,
+                "publish_cloud_endpoint: recording edge_node in SY.cloud's config failed: nothing \
+                 is minted"
+            );
+            Err(internal_service_error(
+                "publish_cloud_endpoint",
+                "CONFIG_RECORD_FAILED",
+                &cloud_edge_record_failed_detail(
+                    edge_node,
+                    &why,
+                    unanswered,
+                    record.moved_from(edge_node),
+                ),
+            ))
         }
     }
-    tracing::info!(
-        cloud_node = %cloud_node,
-        edge_node = %edge_node,
-        previous_edge = record.previous_edge().unwrap_or("none"),
-        "publish_cloud_endpoint: edge_node recorded in IO.cloud's config"
-    );
-    Ok(record)
 }
 
-/// What the record's read of IO.cloud's config (`get_node_config`) found, its `io` (FINDINGS
-/// A-317); or why not, as `CONFIG_RECORD_FAILED`'s detail says it right after "the last time".
-fn cloud_edge_record_read(
-    read: &Result<(u16, String), AdminError>,
-) -> Result<CloudEdgeRecord, String> {
-    let body = match read {
-        Ok((status, body)) if *status < 400 => body,
-        Ok((status, body)) => return Err(format!(" (HTTP {status}): {body}")),
-        Err(err) => return Err(format!(": {err}")),
-    };
-    let config = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|answer| answer.pointer("/payload/config").cloned());
-    match config {
-        Some(serde_json::Value::Object(config)) => Ok(CloudEdgeRecord {
-            previous_io: config
-                .get("io")
-                .and_then(serde_json::Value::as_object)
-                .cloned(),
-        }),
-        _ => Err(format!(": its answer carries no config: {body}")),
-    }
-}
-
-/// Why a write of the record failed, as `CONFIG_RECORD_FAILED`'s detail says it right after "the
-/// last time"; none when the orchestrator took it. Its put-back is read the same way.
-fn cloud_edge_record_failure(record: &Result<(u16, String), AdminError>) -> Option<String> {
-    match record {
-        Ok((status, _)) if *status < 400 => None,
-        Ok((status, body)) => Some(format!(" (HTTP {status}): {body}")),
-        Err(err) => Some(format!(": {err}")),
-    }
-}
-
-/// Whether a try of the record's write got no answer (A-317's review): the orchestrator's did not
-/// come in time (HTTP 504, `TIMEOUT`), or the call ended with no answer at all. Such a write may
-/// have been written all the same; one the orchestrator refused, or the router could not deliver
-/// (`TRANSPORT_ERROR`, 502), was not.
-fn cloud_edge_write_unanswered(write: &Result<(u16, String), AdminError>) -> bool {
-    matches!(write, Ok((504, _)) | Err(_))
-}
-
-/// `CONFIG_RECORD_FAILED`, the record's read or write having failed twice (FINDINGS A-273, A-317).
-fn cloud_edge_record_failed(
-    cloud_node: &str,
-    edge_node: &str,
-    step: &CloudEdgeRecordStep,
-    failure: &str,
-) -> InternalAdminDispatchResult {
-    internal_service_error(
-        "publish_cloud_endpoint",
-        "CONFIG_RECORD_FAILED",
-        &cloud_edge_record_failed_detail(cloud_node, edge_node, step, failure),
-    )
-}
-
-/// `CONFIG_RECORD_FAILED`'s detail once the record's read or write failed twice (FINDINGS A-273),
-/// `failure` the second time's (`cloud_edge_record_read`, `cloud_edge_record_failure`). The record
-/// comes first in a run (FINDINGS A-317), so nothing else was done: the externalize minted no token,
-/// no door was opened or closed, and IO.cloud was not asked; a token the Cloud holds works as before.
-/// Up to 0.1.138 the record came after the externalize, and this answer left the door open with a
-/// token no one received.
+/// `CONFIG_RECORD_FAILED`'s detail once the record failed (FINDINGS A-273), `why` every try's
+/// (`set_cloud_edge`). The record comes first in a run (FINDINGS A-317), so nothing else was done:
+/// the externalize minted no token, and no door was opened or closed; a token the Cloud holds works
+/// as before. Up to 0.1.138 the record came after the externalize, and this answer left the door
+/// open with a token no one received.
 ///
-/// A write a try of which got no answer may have been written all the same, and only then does the
-/// detail say so (`cloud_edge_maybe_written`, A-317's review). The action runs again once the cause
-/// is fixed, on the motherbee's HTTP API or through Archi, which since 0.1.139 shows the token a run
-/// that works hands out once and keeps it masked (FINDINGS A-124), where before it was to run on the
-/// HTTP API alone.
+/// A CONFIG_SET that got no answer (`unanswered`) may have been applied all the same, and only then
+/// does the detail say so (`cloud_edge_maybe_written`, A-317's review); `moved_from` is the edge
+/// the door moves from, when it does. The action runs again once the cause is fixed, on the
+/// motherbee's HTTP API or through Archi, which since 0.1.139 shows the token a run that works
+/// hands out once and keeps it masked (FINDINGS A-124), where before it was to run on the HTTP API
+/// alone.
 fn cloud_edge_record_failed_detail(
-    cloud_node: &str,
     edge_node: &str,
-    step: &CloudEdgeRecordStep,
-    failure: &str,
+    why: &str,
+    unanswered: bool,
+    moved_from: Option<&str>,
 ) -> String {
-    let (what, written) = match step {
-        CloudEdgeRecordStep::Read => (format!("reading {cloud_node} config"), String::new()),
-        CloudEdgeRecordStep::Write {
-            unanswered,
-            moved_from,
-        } => (
-            format!("recording edge_node {edge_node} into {cloud_node} config"),
-            if *unanswered {
-                cloud_edge_maybe_written(cloud_node, edge_node, moved_from.as_deref())
-            } else {
-                String::new()
-            },
-        ),
+    let written = if unanswered {
+        cloud_edge_maybe_written(edge_node, moved_from)
+    } else {
+        String::new()
     };
     format!(
-        "{what} failed twice, the last time{failure}. Nothing else was done, since the record \
-         comes before the token (FINDINGS A-317): no token was minted, no door was opened or \
-         closed, and {cloud_node} was not asked, so a token the Cloud holds works as \
-         before.{written} Fix the cause above, then run publish_cloud_endpoint again, on the \
-         motherbee's HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which \
-         shows the token once and keeps it masked (FINDINGS A-124)."
+        "recording edge_node {edge_node} in {CLOUD_DOOR_NODE}'s config failed: {why}. Nothing else \
+         was done, since the record comes before the token (FINDINGS A-317): no token was minted \
+         and no door was opened or closed, so a token the Cloud holds works as before.{written} Fix \
+         the cause above, then run publish_cloud_endpoint again, on the motherbee's HTTP API (POST \
+         /hives/motherbee/cloud/endpoint) or through Archi, which shows the token once and keeps it \
+         masked (FINDINGS A-124)."
     )
 }
 
-/// What `CONFIG_RECORD_FAILED`'s detail adds when a try of the write got no answer (A-317's
-/// review): it may have been written all the same, IO.cloud's config then naming the edge, which
-/// IO.cloud reads when it starts. On a move it says how the operator undoes it: the config put
-/// back to the edge the door is on, before IO.cloud restarts, since IO.cloud would then trust an
-/// edge with no door, and before a run again, which would take that edge for the door's place and
-/// close no door on the old one.
-fn cloud_edge_maybe_written(cloud_node: &str, edge_node: &str, moved_from: Option<&str>) -> String {
+/// What `CONFIG_RECORD_FAILED`'s detail adds when a CONFIG_SET of the record got no answer (A-317's
+/// review): SY.cloud may have applied it all the same, and then trusts the edge, where no door is
+/// open. On a move it says how the operator undoes it: the edge put back to the one the door is
+/// on, since SY.cloud meanwhile drops every Cloud request through that door, and before a run
+/// again, which would take the new edge for the door's place and close no door on the old one.
+fn cloud_edge_maybe_written(edge_node: &str, moved_from: Option<&str>) -> String {
     let said = format!(
-        " A try got no answer, and may have been written all the same: {cloud_node} config then \
-         names {edge_node}, which {cloud_node} reads only when it starts (get_node_config shows \
-         it)."
+        " A CONFIG_SET got no answer, and {CLOUD_DOOR_NODE} may have applied it all the same: it \
+         then trusts {edge_node} (its node_control_config_get names it as io.edge_node)."
     );
     let Some(from) = moved_from else {
         return said;
     };
     format!(
-        "{said} If it names {edge_node}, put io.edge_node back to {from} with set_node_config \
-         first: from its next start {cloud_node} would trust {edge_node}, with no door there, and \
-         drop every Cloud request through {from}, and a run again would take {edge_node} for the \
-         door's place and close no door on {from}."
+        "{said} If it does, put io.edge_node back to {from} with node_control_config_set first: \
+         while it trusts {edge_node}, where no door is open, {CLOUD_DOOR_NODE} drops every Cloud \
+         request through {from}, and a run again would take {edge_node} for the door's place and \
+         close no door on {from}."
     )
 }
 
@@ -9699,64 +9545,43 @@ fn cloud_edge_maybe_written(cloud_node: &str, edge_node: &str, moved_from: Optio
 enum CloudEdgePutBack {
     /// The config named that edge before the run (a rotation on the same edge): nothing changed.
     Unchanged,
-    /// The config's `io` is the one it had before the run again.
+    /// SY.cloud trusts the edge it trusted before the run again, or none.
     PutBack,
-    /// Putting it back failed twice, why the last time: the config still names the run's edge.
+    /// Putting it back failed, why: SY.cloud may still trust the run's edge.
     Failed(String),
 }
 
-/// Puts the record of a run whose door did not open back to what IO.cloud's config said before the
-/// run (FINDINGS A-317): `set_node_config` of the `io` the record read, tried once more at once.
-/// Nothing when the config named that edge already. Without it, IO.cloud would trust, from its next
-/// start, an edge whose door did not open, and the next run would read that edge as the door's.
+/// Puts the record of a run whose door did not open back to what SY.cloud's config named before the
+/// run (FINDINGS A-317): a CONFIG_SET of that edge, or of none (`set_cloud_edge`). Nothing when the
+/// config named that edge already. Without it, SY.cloud would trust an edge whose door did not
+/// open, drop every Cloud request through the door that is open, and the next run would read that
+/// edge as the door's.
 async fn put_back_cloud_edge_record(
-    ctx: &AdminContext,
     client: &RouterDispatcher,
-    cloud_node: &str,
     edge_node: &str,
     record: &CloudEdgeRecord,
 ) -> CloudEdgePutBack {
     if record.previous_edge() == Some(edge_node) {
         return CloudEdgePutBack::Unchanged;
     }
-    let config = serde_json::json!({ "io": record.io_before() });
-    let write = || {
-        handle_admin_command(
-            ctx,
-            client,
-            "set_node_config",
-            serde_json::json!({ "node_name": cloud_node, "config": config.clone() }),
-            Some(ctx.hive_id.clone()),
-        )
-    };
-    let mut failure = cloud_edge_record_failure(&write().await);
-    if let Some(first) = &failure {
-        tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %first,
-            "publish_cloud_endpoint: the door did not open, and putting IO.cloud's config back \
-             failed: tried once more"
-        );
-        failure = cloud_edge_record_failure(&write().await);
-    }
-    match failure {
-        None => {
+    let (_, set) = set_cloud_edge(client, record.previous_edge()).await;
+    match set {
+        CloudEdgeSet::AlreadyTrusted | CloudEdgeSet::Applied(_) => {
             tracing::info!(
-                cloud_node = %cloud_node,
+                cloud_node = %CLOUD_DOOR_NODE,
                 edge_node = %edge_node,
                 previous_edge = record.previous_edge().unwrap_or("none"),
-                "publish_cloud_endpoint: the door did not open; IO.cloud's config is put back"
+                "publish_cloud_endpoint: the door did not open; SY.cloud's config is put back"
             );
             CloudEdgePutBack::PutBack
         }
-        Some(why) => {
+        CloudEdgeSet::Failed { why, .. } => {
             tracing::warn!(
-                cloud_node = %cloud_node,
+                cloud_node = %CLOUD_DOOR_NODE,
                 edge_node = %edge_node,
                 reason = %why,
-                "publish_cloud_endpoint: the door did not open, and putting IO.cloud's config back \
-                 failed twice: it names the edge whose door did not open"
+                "publish_cloud_endpoint: the door did not open, and putting SY.cloud's config back \
+                 failed: it may trust the edge whose door did not open"
             );
             CloudEdgePutBack::Failed(why)
         }
@@ -9766,7 +9591,6 @@ async fn put_back_cloud_edge_record(
 /// A run whose door did not open (FINDINGS A-317): what its answer says besides the externalize's
 /// error (`with_cloud_edge_put_back`).
 struct CloudDoorNotOpened<'a> {
-    cloud_node: &'a str,
     edge_node: &'a str,
     record: &'a CloudEdgeRecord,
     put_back: &'a CloudEdgePutBack,
@@ -9777,15 +9601,15 @@ struct CloudDoorNotOpened<'a> {
 }
 
 /// The externalize's error answer, its detail followed by what became of the record (FINDINGS
-/// A-317): put back, or still naming the run's edge, and what that does; nothing of it when the
-/// config named that edge already. Then, when the vault took this run's token before the door
-/// failed (the edge refused the open or did not answer it), what became of that token
-/// (`cloud_token_said`).
+/// A-317): put back, or SY.cloud perhaps still trusting the run's edge, and what that does; nothing
+/// of it when the config named that edge already. Then, when the vault took this run's token
+/// before the door failed (the edge refused the open or did not answer it), what became of that
+/// token (`cloud_token_said`).
 fn with_cloud_edge_put_back(
     mut failed: InternalAdminDispatchResult,
     run: &CloudDoorNotOpened<'_>,
 ) -> InternalAdminDispatchResult {
-    let (cloud_node, edge_node) = (run.cloud_node, run.edge_node);
+    let edge_node = run.edge_node;
     let before = run.record.previous_edge().unwrap_or("no edge");
     let detail = failed
         .envelope
@@ -9796,15 +9620,15 @@ fn with_cloud_edge_put_back(
     let record_said = match run.put_back {
         CloudEdgePutBack::Unchanged => None,
         CloudEdgePutBack::PutBack => Some(format!(
-            "{cloud_node} config names {before} again: this run recorded {edge_node} in it before \
+            "{CLOUD_DOOR_NODE} trusts {before} again: this run set {edge_node} in its config before \
              the door, and put it back (FINDINGS A-317)."
         )),
         CloudEdgePutBack::Failed(why) => Some(format!(
-            "{cloud_node} config still names {edge_node}, which this run recorded in it before the \
-             door (FINDINGS A-317): putting back {before} failed twice, the last time{why}. \
-             {cloud_node} reads it when it starts, and from then on drops every Cloud request \
-             through another edge: fix the cause, then run publish_cloud_endpoint again, or put \
-             io.edge_node back with set_node_config."
+            "{CLOUD_DOOR_NODE} may still trust {edge_node}, which this run set in its config before \
+             the door (FINDINGS A-317): putting {before} back failed: {why}. While it does, it drops \
+             every Cloud request through another edge: fix the cause, then run \
+             publish_cloud_endpoint again, or put io.edge_node back with node_control_config_set \
+             (node_control_config_get names the edge it trusts)."
         )),
     };
     let said: Vec<String> =
@@ -9831,8 +9655,8 @@ fn with_cloud_edge_put_back(
 /// did not open (`roll_back_cloud_token`, FINDINGS A-317): SY.vault runs on the motherbee, as
 /// SY.admin does, and answers in milliseconds. It keeps such a run within what Archi waits for a
 /// publish of the door (240 s, `EXECUTOR_CLOUD_ENDPOINT_WAIT_SECS` in sy_architect.rs): the
-/// record's read and write, 30 s each tried twice; the vault's store, 30 s; the edge's open, 15 s;
-/// the rollback, 5 s asked at most twice; the record put back, 30 s tried twice: 235 s.
+/// record, 30 s in all; the vault's store, 30 s; the edge's open, 15 s; the rollback, 5 s asked at
+/// most twice; the record put back, 30 s in all: 115 s.
 const CLOUD_TOKEN_ROLLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What became of the token a run left in the vault when its door did not open (FINDINGS A-317, the
@@ -9988,7 +9812,7 @@ fn cloud_token_rollback_outcome(
 /// What the answer of a run whose door did not open says of the token the vault took for it
 /// (FINDINGS A-317): rolled back to the token before it, the one the door served before the run
 /// (the operator's call of 2026-11-12), or why not and what that leaves. The door is the edge
-/// IO.cloud's config named before the run. On a rotation it is the run's own edge, which serves
+/// SY.cloud's config named before the run. On a rotation it is the run's own edge, which serves
 /// the token the Cloud holds and reads it again from the vault when it restarts. On a move it is
 /// another edge, which serves that token from its memory until it restarts, and then reads none:
 /// this run's put made the run's edge the key's owner, and a rollback restores the token, not its
@@ -10092,8 +9916,8 @@ fn cloud_token_said(
     }
 }
 
-/// IO.cloud's door on the edge it moved from (FINDINGS A-317): its channel, that edge, and what
-/// became of the door (`settle_moved_cloud_door`).
+/// SY.cloud's door on the edge it moved from (FINDINGS A-317): its channel, that edge, and what
+/// became of the door (`close_moved_cloud_door`).
 #[derive(Debug, Clone, PartialEq)]
 struct MovedCloudDoor {
     ich: String,
@@ -10101,58 +9925,24 @@ struct MovedCloudDoor {
     door: OldCloudDoor,
 }
 
-/// What became of IO.cloud's door on the edge it moved from (FINDINGS A-317).
+/// What became of SY.cloud's door on the edge it moved from (FINDINGS A-317).
 #[derive(Debug, Clone, PartialEq)]
 enum OldCloudDoor {
     /// That edge answered the close ok: `true` when it closed the door, `false` when it held none.
     Closed(bool),
     /// It did not close, asked twice: why, the last time.
     NotClosed(String),
-    /// Not asked to close (A-317's review): the running IO.cloud did not take the new edge, or
-    /// SY.admin could not tell, so it may still trust this one, whose door is then the Cloud's
-    /// only way in.
-    LeftOpen,
-}
-
-/// What a run does to IO.cloud's door on the edge it moved from (FINDINGS A-317): closes it
-/// (`close_moved_cloud_door`) once the running IO.cloud trusts the new edge (`applied`). Otherwise
-/// it leaves it open, not asked (A-317's review): IO.cloud may still trust the old edge, and that
-/// door is then the Cloud's only way in, so closing it would cut the Cloud off for a step that
-/// failed on IO.cloud (the operator's principle of 2026-11-12, FINDINGS A-313: act only on what
-/// fails). The answer says so, and how to close it once IO.cloud trusts the new edge.
-async fn settle_moved_cloud_door(
-    client: &RouterDispatcher,
-    cloud_node: &str,
-    edge_node: &str,
-    ich: &str,
-    from: &str,
-    applied: &CloudEdgeApply,
-) -> OldCloudDoor {
-    if !applied.trusts_the_edge() {
-        tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            edge = %from,
-            ich = %ich,
-            "publish_cloud_endpoint: the door on the edge it moved from is left open: the running \
-             IO.cloud did not take the new edge, or SY.admin could not tell"
-        );
-        return OldCloudDoor::LeftOpen;
-    }
-    match close_moved_cloud_door(client, ich, from).await {
-        Ok(closed) => OldCloudDoor::Closed(closed),
-        Err(why) => OldCloudDoor::NotClosed(why),
-    }
 }
 
 /// How long SY.admin waits for an edge to answer one close of the door (FINDINGS A-317), as
 /// `unexternalize` does.
 const CLOUD_DOOR_CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Closes IO.cloud's door on the edge it moved from (FINDINGS A-317): `EDGE_CLOSE_URL` of its channel
-/// on `from`, as `unexternalize` sends it, tried once more at once when it does not close. The vault
-/// keeps the channel's token for the new edge since this run's externalize; the old door holds the
-/// previous token in that edge's memory, and nothing else ends it before that edge restarts.
+/// Closes SY.cloud's door on the edge it moved from (FINDINGS A-317): `EDGE_CLOSE_URL` of its
+/// channel on `from`, as `unexternalize` sends it, tried once more at once when it does not close.
+/// SY.cloud trusts the new edge since the record, and the vault keeps the channel's token for it
+/// since this run's externalize; the old door holds the previous token in that edge's memory, and
+/// nothing else ends it before that edge restarts.
 async fn close_moved_cloud_door(
     client: &RouterDispatcher,
     ich: &str,
@@ -10224,110 +10014,85 @@ fn cloud_door_close_outcome(answer: Result<serde_json::Value, AdminError>) -> Re
     }
 }
 
-/// The log line of what the apply did to the running IO.cloud (FINDINGS A-255).
-fn log_cloud_edge_apply(cloud_node: &str, edge_node: &str, applied: &CloudEdgeApply) {
-    match applied {
-        CloudEdgeApply::AlreadyTrusted => tracing::info!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            "publish_cloud_endpoint: the running IO.cloud trusts that edge already"
-        ),
-        CloudEdgeApply::Applied(config_version) => tracing::info!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            config_version,
-            "publish_cloud_endpoint: edge_node applied to the running IO.cloud"
-        ),
-        CloudEdgeApply::NotApplied(why) => tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %why,
-            "publish_cloud_endpoint: edge_node recorded but not applied to the running IO.cloud"
-        ),
-        CloudEdgeApply::Unchecked(why) => tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %why,
-            "publish_cloud_endpoint: edge_node recorded, and SY.admin could not check whether the \
-             running IO.cloud trusts it"
-        ),
-        CloudEdgeApply::Superseded(why) => tracing::warn!(
-            cloud_node = %cloud_node,
-            edge_node = %edge_node,
-            reason = %why,
-            "publish_cloud_endpoint: edge_node not applied: another config reached IO.cloud \
-             meanwhile and may have replaced the record"
-        ),
-    }
-}
-
-/// Applies `edge_node` to the running `cloud_node` (FINDINGS A-255): a `CONFIG_GET` gives its live
-/// config and `config_version`; unless that config trusts the edge already, a `CONFIG_SET` carries
-/// the same config with `io.edge_node` set, at that `config_version` + 1 (`try_cloud_edge`).
+/// Sets the edge SY.cloud trusts, `edge` (none: no edge), in its config (FINDINGS A-255): a
+/// `CONFIG_GET` gives its config and `config_version`; unless that config names `edge` already, a
+/// `CONFIG_SET` carries the same config with `io.edge_node` set to `edge`, or left out for none, at
+/// that `config_version` + 1 (`try_cloud_edge`). SY.cloud keeps it in its own `config.json` and
+/// uses it at once. With it, the edge SY.cloud's config named at the first read that gave it
+/// (`Some(None)`: none; `None`: no read gave it).
 ///
 /// A CONFIG_SET, not a restart. A CONFIG_SET replaces the node's whole config, so it carries the
-/// live one and changes only the edge: nothing else IO.cloud holds is lost. IO.cloud takes a
-/// CONFIG_SET only above the `config_version` it holds, so one that lands between this read and this
-/// write makes this one stale, refused, never applied over it. A restart would drop the Cloud
-/// requests IO.cloud is relaying and start an IO.cloud an operator stopped.
+/// live one and changes only the edge: nothing else SY.cloud holds is lost. SY.cloud takes a
+/// CONFIG_SET only above the `config_version` it holds, so one that lands between this read and
+/// this write makes this one stale, refused, never applied over it. A restart would drop the Cloud
+/// requests SY.cloud is relaying.
 ///
-/// A CONFIG_SET refused as stale, or not answered, is tried once more within what is left of the
-/// budget (FINDINGS A-255's review). Stale, another writer's CONFIG_SET landed between the read and
-/// the write, and IO.cloud wrote that config to its `config.json` over the record; or IO.cloud
-/// restarted on the record in between, and trusts the edge. Not answered, IO.cloud may have taken
-/// it all the same. The second read tells: its CONFIG_SET is the config the other writer set with
-/// the edge, still a compare-and-set, or none when the edge is trusted. What the tries leave is
-/// `cloud_edge_outcome`.
-async fn apply_cloud_edge(
+/// A CONFIG_GET or a CONFIG_SET not answered or not delivered, or a CONFIG_SET refused as stale,
+/// is tried once more within what is left of the budget, `CLOUD_EDGE_SET_BUDGET` (FINDINGS A-255's
+/// review, A-273); a refusal is not, a second try meeting it again. Stale, another writer's
+/// CONFIG_SET landed between the read and the write. Not answered, SY.cloud may have taken it all
+/// the same. The second read tells: its CONFIG_SET is the config the other writer set with the
+/// edge, still a compare-and-set, or none when the edge is trusted. A CONFIG_SET that waited the
+/// whole budget leaves none for a second try. What the tries leave is `cloud_edge_outcome`.
+async fn set_cloud_edge(
     client: &RouterDispatcher,
-    cloud_node: &str,
-    edge_node: &str,
-) -> CloudEdgeApply {
-    let deadline = tokio::time::Instant::now() + CLOUD_EDGE_APPLY_BUDGET;
-    let first = try_cloud_edge(client, cloud_node, edge_node, deadline).await;
-    if !matches!(first, CloudEdgeTry::Stale(_) | CloudEdgeTry::Unanswered(_)) {
-        return cloud_edge_outcome(&[first]);
+    edge: Option<&str>,
+) -> (Option<Option<String>>, CloudEdgeSet) {
+    let deadline = tokio::time::Instant::now() + CLOUD_EDGE_SET_BUDGET;
+    let (read, first) = try_cloud_edge(client, edge, deadline).await;
+    if !matches!(
+        first,
+        CloudEdgeTry::Unread(_)
+            | CloudEdgeTry::Stale(_)
+            | CloudEdgeTry::Unsent(_)
+            | CloudEdgeTry::Unanswered(_)
+    ) {
+        return (read, cloud_edge_outcome(&[first]));
     }
-    let again = try_cloud_edge(client, cloud_node, edge_node, deadline).await;
-    cloud_edge_outcome(&[first, again])
+    let (read_again, again) = try_cloud_edge(client, edge, deadline).await;
+    (read.or(read_again), cloud_edge_outcome(&[first, again]))
 }
 
-/// One read and write of `apply_cloud_edge`, within what is left of its budget: the `CONFIG_GET`,
-/// and unless the live config trusts the edge already, the `CONFIG_SET` built on its answer
-/// (`cloud_edge_config_set`).
+/// One read and write of `set_cloud_edge`, within what is left of its budget: the `CONFIG_GET`, and
+/// unless SY.cloud's config names `edge` already, the `CONFIG_SET` built on its answer
+/// (`cloud_edge_config_set`). With it, the edge the read found SY.cloud's config naming, when the
+/// read gave a config to build on.
 async fn try_cloud_edge(
     client: &RouterDispatcher,
-    cloud_node: &str,
-    edge_node: &str,
+    edge: Option<&str>,
     deadline: tokio::time::Instant,
-) -> CloudEdgeTry {
+) -> (Option<Option<String>>, CloudEdgeTry) {
     let live = match send_cloud_config_request(
         client,
-        cloud_node,
         "CONFIG_GET",
-        serde_json::json!({ "node_name": cloud_node }),
+        serde_json::json!({ "node_name": CLOUD_DOOR_NODE }),
         deadline,
     )
     .await
     {
         Ok(live) => live,
-        Err(err) => {
-            return CloudEdgeTry::Unread(format!(
-                "{cloud_node} did not answer its CONFIG_GET: {err}"
-            ))
+        Err((err, _)) => {
+            return (
+                None,
+                CloudEdgeTry::Unread(format!(
+                    "{CLOUD_DOOR_NODE} did not answer its CONFIG_GET: {err}"
+                )),
+            )
         }
     };
-    let (config_version, config) = match cloud_edge_config_set(&live, edge_node) {
-        Ok(None) => return CloudEdgeTry::Trusted,
-        Ok(Some(set)) => set,
-        Err(why) => return CloudEdgeTry::Refused(why),
+    let set = match cloud_edge_config_set(&live, edge) {
+        Ok(set) => set,
+        Err(why) => return (None, CloudEdgeTry::Refused(why)),
     };
-    match send_cloud_config_request(
+    let read = Some(cloud_trusted_edge(&live));
+    let Some((config_version, config)) = set else {
+        return (read, CloudEdgeTry::Trusted);
+    };
+    let outcome = match send_cloud_config_request(
         client,
-        cloud_node,
         "CONFIG_SET",
         serde_json::json!({
-            "node_name": cloud_node,
+            "node_name": CLOUD_DOOR_NODE,
             "schema_version": 1,
             "config_version": config_version,
             "apply_mode": "replace",
@@ -10337,77 +10102,96 @@ async fn try_cloud_edge(
     )
     .await
     {
-        Ok(answer) => cloud_edge_set_outcome(&answer, edge_node, config_version),
-        Err(err) => CloudEdgeTry::Unanswered(format!(
-            "{cloud_node} did not answer its CONFIG_SET at config_version {config_version}: {err}"
+        Ok(answer) => cloud_edge_set_outcome(&answer, edge, config_version),
+        Err((err, true)) => CloudEdgeTry::Unanswered(format!(
+            "{CLOUD_DOOR_NODE} did not answer its CONFIG_SET at config_version {config_version}: \
+             {err}"
         )),
-    }
+        Err((err, false)) => CloudEdgeTry::Unsent(format!(
+            "its CONFIG_SET at config_version {config_version} did not reach {CLOUD_DOOR_NODE}: \
+             {err}"
+        )),
+    };
+    (read, outcome)
 }
 
-/// What the tries of `apply_cloud_edge` leave (FINDINGS A-255's review): the last one's when it
-/// found the edge trusted or applied it. Otherwise, once a CONFIG_SET was refused as stale, another
-/// config reached IO.cloud meanwhile and may have replaced the record (`Superseded`); else a refusal
-/// leaves the edge recorded and not applied (`NotApplied`), and an answer that did not come leaves
-/// SY.admin not knowing what IO.cloud trusts (`Unchecked`). The why is every try's, in order.
-fn cloud_edge_outcome(tries: &[CloudEdgeTry]) -> CloudEdgeApply {
-    let why = tries
-        .iter()
-        .map(CloudEdgeTry::why)
-        .collect::<Vec<_>>()
-        .join("; read again, ");
-    let raced = tries
-        .iter()
-        .any(|attempt| matches!(attempt, CloudEdgeTry::Stale(_)));
+/// What the tries of `set_cloud_edge` leave (FINDINGS A-255's review): the last one's when it found
+/// the edge trusted or applied it; otherwise SY.cloud does not trust the edge, or SY.admin could
+/// not tell, and why is every try's, in order. A CONFIG_SET any try got no answer to may have been
+/// applied all the same (`unanswered`).
+fn cloud_edge_outcome(tries: &[CloudEdgeTry]) -> CloudEdgeSet {
     match tries.last() {
-        Some(CloudEdgeTry::Trusted) => CloudEdgeApply::AlreadyTrusted,
-        Some(CloudEdgeTry::Applied(config_version)) => CloudEdgeApply::Applied(*config_version),
-        _ if raced => CloudEdgeApply::Superseded(why),
-        Some(CloudEdgeTry::Refused(_)) => CloudEdgeApply::NotApplied(why),
-        _ => CloudEdgeApply::Unchecked(why),
+        Some(CloudEdgeTry::Trusted) => CloudEdgeSet::AlreadyTrusted,
+        Some(CloudEdgeTry::Applied(config_version)) => CloudEdgeSet::Applied(*config_version),
+        _ => CloudEdgeSet::Failed {
+            why: tries
+                .iter()
+                .map(CloudEdgeTry::why)
+                .collect::<Vec<_>>()
+                .join("; read again, "),
+            unanswered: tries
+                .iter()
+                .any(|attempt| matches!(attempt, CloudEdgeTry::Unanswered(_))),
+        },
     }
 }
 
-/// One `CONFIG_GET` or `CONFIG_SET` of `apply_cloud_edge`, within what is left of its budget.
+/// One `CONFIG_GET` or `CONFIG_SET` of `set_cloud_edge` to SY.cloud, within what is left of its
+/// budget. The error says why, and whether the request may have reached SY.cloud (`false`: it was
+/// not sent, or the router answered `UNREACHABLE` or `TTL_EXCEEDED`, `never_reached`).
 async fn send_cloud_config_request(
     client: &RouterDispatcher,
-    cloud_node: &str,
     request_msg: &str,
     payload: serde_json::Value,
     deadline: tokio::time::Instant,
-) -> Result<serde_json::Value, String> {
-    let Some(limit) = time_left(deadline, CLOUD_EDGE_APPLY_BUDGET) else {
-        return Err(format!(
-            "it was not sent, the {} s SY.admin gives IO.cloud were spent",
-            CLOUD_EDGE_APPLY_BUDGET.as_secs()
+) -> Result<serde_json::Value, (String, bool)> {
+    let Some(limit) = time_left(deadline, CLOUD_EDGE_SET_BUDGET) else {
+        return Err((
+            format!(
+                "it was not sent, the {} s SY.admin gives {CLOUD_DOOR_NODE} were spent",
+                CLOUD_EDGE_SET_BUDGET.as_secs()
+            ),
+            false,
         ));
     };
     send_system_request_with_meta(
         client,
-        cloud_node,
+        CLOUD_DOOR_NODE,
         request_msg,
         "CONFIG_RESPONSE",
         payload,
         16,
         None,
         None,
-        Some(cloud_node.to_string()),
+        Some(CLOUD_DOOR_NODE.to_string()),
         Some(request_msg.to_string()),
         None,
         limit,
     )
     .await
-    .map_err(|err| err.to_string())
+    .map_err(|err| (err.to_string(), !never_reached(&err)))
 }
 
-/// The CONFIG_SET that makes IO.cloud trust `edge_node`, from its CONFIG_GET answer `live`
-/// (FINDINGS A-255): `(config_version, config)`, its live config with `io.edge_node` set, at its
-/// `config_version` + 1; none when that config trusts the edge already. IO.cloud answers its
-/// CONFIG_GET `ok: false` while it trusts no edge, with its `config_version` and the config in use,
-/// if any, all the same: no config in use is `{}`. A CONFIG_GET it refused is no config to build on
+/// The edge SY.cloud's CONFIG_GET answer `live` names in its config in use (`io.edge_node`); none
+/// when it names none.
+fn cloud_trusted_edge(live: &serde_json::Value) -> Option<String> {
+    live.pointer("/effective_config/io/edge_node")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|edge| !edge.is_empty())
+        .map(ToString::to_string)
+}
+
+/// The CONFIG_SET that makes SY.cloud trust `edge` (none: no edge), from its CONFIG_GET answer
+/// `live` (FINDINGS A-255): `(config_version, config)`, its config in use with `io.edge_node` set,
+/// or left out for none, at its `config_version` + 1; none when that config names `edge` already.
+/// SY.cloud answers its CONFIG_GET `ok: false` while it trusts no edge, with its `config_version`
+/// and the config in use all the same, and with no config in use while its file holds none it can
+/// use, which is `{}` here. A CONFIG_GET it refused is no config to build on
 /// (`cloud_config_get_gives_its_state`), and is why.
 fn cloud_edge_config_set(
     live: &serde_json::Value,
-    edge_node: &str,
+    edge: Option<&str>,
 ) -> Result<Option<(u64, serde_json::Value)>, String> {
     if live.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         let node_error = live
@@ -10441,8 +10225,9 @@ fn cloud_edge_config_set(
     let trusted = config
         .pointer("/io/edge_node")
         .and_then(serde_json::Value::as_str)
-        .map(str::trim);
-    if trusted == Some(edge_node) {
+        .map(str::trim)
+        .filter(|trusted| !trusted.is_empty());
+    if trusted == edge {
         return Ok(None);
     }
     let next = current
@@ -10460,44 +10245,52 @@ fn cloud_edge_config_set(
             mesh_reply::bounded_value(io, 300)
         ));
     };
-    io.insert("edge_node".to_string(), serde_json::json!(edge_node));
+    match edge {
+        Some(edge) => {
+            io.insert("edge_node".to_string(), serde_json::json!(edge));
+        }
+        None => {
+            io.remove("edge_node");
+        }
+    }
     Ok(Some((next, config)))
 }
 
-/// Whether IO.cloud's CONFIG_GET answer `live`, not `ok` with the reason `code`, gives the state it
+/// Whether SY.cloud's CONFIG_GET answer `live`, not `ok` with the reason `code`, gives the state it
 /// is in, which the CONFIG_SET is built on (FINDINGS A-255's review): it trusts no edge
-/// (`missing_edge_node`), holds no config (`node_not_configured`, the IO family's), or could not
-/// take the config it has (`FAILED_CONFIG`, with its contract's `invalid_config` or
-/// `internal_error`, or `config_bootstrap_failed`). Anything else is a refusal of the read,
-/// `unauthorized`, `invalid_envelope` or `invalid_config` for a node_name it does not answer to,
-/// whose `effective_config` is null whatever config IO.cloud holds: built on, the CONFIG_SET would
-/// replace that config with the edge alone. (A FAILED_CONFIG IO.cloud refusing a node_name reads as
-/// its state, and refuses the CONFIG_SET's the same way.)
+/// (`missing_edge_node`, UNCONFIGURED, its config in use beside), or its `config.json` holds no
+/// config it can use (FAILED_CONFIG with `invalid_config` or `config_bootstrap_failed`, no config
+/// in use). Anything else is a refusal of the read, `unauthorized`, `invalid_envelope` or
+/// `invalid_config` for a node_name it does not answer to, whose `effective_config` is null
+/// whatever config SY.cloud holds: built on, the CONFIG_SET would replace that config with the edge
+/// alone. (A FAILED_CONFIG SY.cloud refusing a node_name reads as its state, and refuses the
+/// CONFIG_SET's the same way.)
 fn cloud_config_get_gives_its_state(live: &serde_json::Value, code: &str) -> bool {
     match code {
-        "missing_edge_node" | "node_not_configured" => true,
-        "invalid_config" | "internal_error" | "config_bootstrap_failed" => {
+        "missing_edge_node" => true,
+        "invalid_config" | "config_bootstrap_failed" => {
             live.get("state").and_then(serde_json::Value::as_str) == Some("FAILED_CONFIG")
         }
         _ => false,
     }
 }
 
-/// What IO.cloud's answer to the CONFIG_SET at `config_version` says of `edge_node`: applied when it
-/// is `ok` and the config it now uses trusts that edge; stale when another config reached it
-/// between the read and the write (`stale_config_version`); otherwise refused, why, with its
-/// refusal's code and detail.
+/// What SY.cloud's answer to the CONFIG_SET at `config_version` says of `edge`: applied when it is
+/// `ok` and the config it now uses names that edge (none for none); stale when another config
+/// reached it between the read and the write (`stale_config_version`); otherwise refused, why,
+/// with its refusal's code and detail.
 fn cloud_edge_set_outcome(
     answer: &serde_json::Value,
-    edge_node: &str,
+    edge: Option<&str>,
     config_version: u64,
 ) -> CloudEdgeTry {
     let ok = answer.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
     let trusted = answer
         .pointer("/effective_config/io/edge_node")
         .and_then(serde_json::Value::as_str)
-        .map(str::trim);
-    if ok && trusted == Some(edge_node) {
+        .map(str::trim)
+        .filter(|trusted| !trusted.is_empty());
+    if ok && trusted == edge {
         return CloudEdgeTry::Applied(config_version);
     }
     if ok {
@@ -10521,21 +10314,17 @@ fn cloud_edge_set_outcome(
     }
 }
 
-/// The answer of `publish_cloud_endpoint`: the externalize's, which carries the token, and whether
-/// the running IO.cloud took the edge (FINDINGS A-255): `edge_applied`, and when it did not, or
-/// SY.admin could not tell, a `warning` that says so (`cloud_edge_warning`), never a plain success.
-/// When the door moved from another edge (FINDINGS A-317), `previous_edge_node` names that edge and
-/// `previous_edge_closed` says whether its door closed; one left open or that did not close is in
-/// the `warning` too (`moved_cloud_door_warning`). `cloud_origins` names the origins kept
-/// (docs/io-web-v2-stage-2-2.md §2); when the run named them, `cloud_origins_persisted` says
-/// whether the file holds them, and `false` comes with a `warning` too
-/// (`cloud_origins_warning`). The publish worked and its token is shown only here, so the answer
-/// stays `ok`.
+/// The answer of `publish_cloud_endpoint`: the externalize's, which carries the token; SY.cloud
+/// trusts the edge since the record, which came first. When the door moved from another edge
+/// (FINDINGS A-317), `previous_edge_node` names that edge and `previous_edge_closed` says whether
+/// its door closed; one that did not close is in a `warning` (`moved_cloud_door_warning`).
+/// `cloud_origins` names the origins kept (docs/io-web-v2-stage-2-2.md §2); when the run named
+/// them, `cloud_origins_persisted` says whether the file holds them, and `false` comes with a
+/// `warning` too (`cloud_origins_warning`). The publish worked and its token is shown only here,
+/// so the answer stays `ok`.
 fn cloud_endpoint_answer(
     mut externalize: InternalAdminDispatchResult,
-    cloud_node: &str,
     edge_node: &str,
-    applied: &CloudEdgeApply,
     moved: Option<&MovedCloudDoor>,
     origins: &CloudOriginsKept,
 ) -> InternalAdminDispatchResult {
@@ -10546,11 +10335,6 @@ fn cloud_endpoint_answer(
     else {
         return externalize;
     };
-    let apply_warning = cloud_edge_warning(cloud_node, edge_node, applied);
-    payload.insert(
-        "edge_applied".to_string(),
-        serde_json::json!(apply_warning.is_none()),
-    );
     if let Some(moved) = moved {
         payload.insert(
             "previous_edge_node".to_string(),
@@ -10571,9 +10355,9 @@ fn cloud_endpoint_answer(
             serde_json::json!(written.is_ok()),
         );
     }
-    let warnings: Vec<String> = apply_warning
+    let warnings: Vec<String> = moved
+        .and_then(|moved| moved_cloud_door_warning(edge_node, moved))
         .into_iter()
-        .chain(moved.and_then(|moved| moved_cloud_door_warning(cloud_node, edge_node, moved)))
         .chain(cloud_origins_warning(origins))
         .collect();
     if !warnings.is_empty() {
@@ -10590,83 +10374,29 @@ fn cloud_origins_warning(origins: &CloudOriginsKept) -> Option<String> {
         return None;
     };
     Some(format!(
-        "Fluxbee Cloud's origins are in SY.admin's memory and pushed to the edge and io.web, but \
+        "Fluxbee Cloud's origins are in SY.admin's memory and pushed to the edge and SY.web, but \
          the exposures registry could not be written ({why}): SY.admin writes it again every \
          minute. A restart of SY.admin before then loses them, and publish_cloud_endpoint then \
          runs again with cloud_origins."
     ))
 }
 
-/// The warning of a door moved to another edge whose old door is not closed (FINDINGS A-317): which
-/// edge, why, what that door does meanwhile and how and when the operator closes it; none once it
-/// closed. One left open (A-317's review) is closed once IO.cloud trusts the new edge.
-fn moved_cloud_door_warning(
-    cloud_node: &str,
-    edge_node: &str,
-    moved: &MovedCloudDoor,
-) -> Option<String> {
+/// The warning of a door moved to another edge whose old door did not close (FINDINGS A-317):
+/// which edge, why, what that door does meanwhile and how and when the operator closes it; none
+/// once it closed.
+fn moved_cloud_door_warning(edge_node: &str, moved: &MovedCloudDoor) -> Option<String> {
     let MovedCloudDoor { ich, from, door } = moved;
-    let unexternalize = format!(
-        "unexternalize (POST /channels/unexternalize) with {{\"ich\":\"{ich}\",\
-         \"edge_node\":\"{from}\"}}"
-    );
-    match door {
-        OldCloudDoor::Closed(_) => None,
-        OldCloudDoor::NotClosed(why) => Some(format!(
-            "The door on {from}, the edge it moved from, did not close, asked twice: {why}. While \
-             {from} runs, it still takes the previous token and forwards what it takes to \
-             {cloud_node}, which drops it once it trusts {edge_node}; once {from} restarts, it \
-             refuses every token, the vault keeping the channel's token for {edge_node}. Close it \
-             once {from} answers: {unexternalize}. A hive removed has no door left to close."
-        )),
-        OldCloudDoor::LeftOpen => Some(format!(
-            "The door on {from}, the edge it moved from, is left open, not asked to close \
-             (FINDINGS A-317): {cloud_node} did not take {edge_node}, or SY.admin could not tell, \
-             so it may still trust {from}, whose door, with the previous token, is then the \
-             Cloud's only way in until {from} restarts; {from} then refuses every token, the vault \
-             keeping the channel's token for {edge_node}. Once {cloud_node} trusts {edge_node} \
-             (its node_control_config_get names it as io.edge_node) and the Cloud has the new URL \
-             and token, close it: {unexternalize}."
-        )),
-    }
-}
-
-/// The warning of a publish whose edge the running IO.cloud did not take, or not for sure
-/// (FINDINGS A-255): what is known of the edge, why, what IO.cloud does meanwhile and how the
-/// operator applies the edge at once; none while it trusts the edge. Only a `NotApplied` edge is
-/// said to be in the record IO.cloud reads when it starts: after `Superseded`, another config may
-/// have replaced the record (FINDINGS A-255's review).
-fn cloud_edge_warning(
-    cloud_node: &str,
-    edge_node: &str,
-    applied: &CloudEdgeApply,
-) -> Option<String> {
-    let at_once = format!(
-        "node_control_config_set (its node_control_config_get config with io.edge_node \
-         {edge_node}, at config_version one above)"
-    );
-    match applied {
-        CloudEdgeApply::AlreadyTrusted | CloudEdgeApply::Applied(_) => None,
-        CloudEdgeApply::NotApplied(why) => Some(format!(
-            "{edge_node} is recorded in {cloud_node}'s config but not applied yet: {why}. Until \
-             {cloud_node} takes it, it drops every Cloud request through that edge (a 504 for \
-             Cloud): it reads the record when it starts, or takes it at once from {at_once}."
-        )),
-        CloudEdgeApply::Unchecked(why) => Some(format!(
-            "SY.admin could not check whether {cloud_node} trusts {edge_node}: {why}. The edge is \
-             recorded in its config, which it reads when it starts. If the running {cloud_node} \
-             trusts another edge, or none, it drops every Cloud request through {edge_node} (a 504 \
-             for Cloud) until it takes this one: its node_control_config_get names the edge it \
-             trusts (io.edge_node), and it takes {edge_node} at once from {at_once}."
-        )),
-        CloudEdgeApply::Superseded(why) => Some(format!(
-            "{edge_node} is not applied to {cloud_node}: another config reached it while SY.admin \
-             applied this one ({why}). {cloud_node} writes the config it takes to its config.json, \
-             so the record there may no longer name {edge_node} either. Until {cloud_node} takes \
-             it, it drops every Cloud request through that edge (a 504 for Cloud): publish again, \
-             or apply it at once with {at_once}."
-        )),
-    }
+    let OldCloudDoor::NotClosed(why) = door else {
+        return None;
+    };
+    Some(format!(
+        "The door on {from}, the edge it moved from, did not close, asked twice: {why}. While \
+         {from} runs, it still takes the previous token and forwards what it takes to \
+         {CLOUD_DOOR_NODE}, which drops it, trusting {edge_node}; once {from} restarts, it refuses \
+         every token, the vault keeping the channel's token for {edge_node}. Close it once {from} \
+         answers: unexternalize (POST /channels/unexternalize) with {{\"ich\":\"{ich}\",\
+         \"edge_node\":\"{from}\"}}. A hive removed has no door left to close."
+    ))
 }
 
 /// `externalize` — an IO node self-exposes one of its channels (`ICH`) as a public
@@ -11021,36 +10751,6 @@ async fn externalize_channel(
     }
 }
 
-/// The ICH a node owns, looked up by owner (the inverse of `resolve_externalize_owner`).
-///
-/// It exists for `publish_cloud_endpoint`: the operator opens Fluxbee Cloud's door by naming the
-/// NODE, not an `ich:<uuid>` they have no reason to know. It applies the same enabled-channel
-/// requirement, so the public door never opens on a disabled channel.
-fn resolve_ich_owned_by(
-    options: Vec<fluxbee_sdk::identity::IdentityIchOption>,
-    owner_l2_name: &str,
-) -> Result<String, String> {
-    let mut seen_disabled = false;
-    for option in options {
-        if option.owner_l2_name.as_deref() != Some(owner_l2_name) {
-            continue;
-        }
-        if !option.enabled {
-            seen_disabled = true;
-            continue;
-        }
-        return Ok(option.ich_id);
-    }
-    if seen_disabled {
-        return Err(format!(
-            "'{owner_l2_name}' has a channel but it is disabled; enable it before publishing"
-        ));
-    }
-    Err(format!(
-        "'{owner_l2_name}' has no registered channel in identity — is the node running?"
-    ))
-}
-
 fn resolve_externalize_owner(
     options: Vec<fluxbee_sdk::identity::IdentityIchOption>,
     ich: &str,
@@ -11339,10 +11039,9 @@ async fn dispatch_internal_admin_command(
     // What a handler does on a mesh caller's behalf goes by its router-stamped name, never by
     // anything in `params`; the trusted paths have none.
     let caller_l2_name = origin.caller();
-    // FIX-2: server-side re-enforcement of io.cloud's translate content restrictions (do not trust
+    // FIX-2: server-side re-enforcement of SY.cloud's translate content restrictions (do not trust
     // the bypassable relay to have sanitized its own payload).
-    if let Err(detail) = enforce_cloud_relay_content(caller_l2_name, action, &ctx.hive_id, &params)
-    {
+    if let Err(detail) = enforce_cloud_relay_content(caller_l2_name, action, &params) {
         return Ok(internal_unauthorized(action, &detail));
     }
     // Fluxbee Cloud's person actions refuse a virtual person (docs/digital-executive-v1-stage-1.md
@@ -11434,7 +11133,7 @@ async fn dispatch_internal_admin_command(
             return result;
         }
         // publish_cloud_endpoint — the bootstrap of Fluxbee Cloud's public door. It lives next to
-        // externalize because it reuses it; limited to IO.cloud, it returns the token ONCE. It is
+        // externalize because it reuses it; limited to SY.cloud, it returns the token ONCE. It is
         // audited like its bypass siblings (the minted token does NOT travel in params, only in the
         // reply, and admin_command_log_params redacts secret-like fields anyway).
         "publish_cloud_endpoint" => {
@@ -11444,8 +11143,8 @@ async fn dispatch_internal_admin_command(
             append_internal_dispatch_log(ctx, action, origin, logged_params, started, &result);
             return result;
         }
-        // io.web's exposures (docs/io-web-v2-stage-2-1.md §5.1): Fluxbee Cloud's alone, the
-        // handler refusing every origin but IO.cloud@motherbee's relay. Audited like their
+        // SY.web's exposures (docs/io-web-v2-stage-2-1.md §5.1): Fluxbee Cloud's alone, the
+        // handler refusing every origin but its door, SY.cloud@motherbee. Audited like their
         // siblings: the params name the exposure, and the link an answer carries never reaches
         // the log.
         _ if exposures::EXPOSURE_CLOUD_ACTIONS.contains(&action) => {
@@ -12124,11 +11823,12 @@ fn authorize_channel_command(
 
 const WF_RULES_ROLE_PREFIX: &str = "SY.wf-rules@";
 
-/// Who launched a node, as the admin records it in `_system.launched_by`: `cloud` for the Fluxbee
-/// Cloud relay, `archi`, `operator` for the operator and the executor, else the caller's name.
+/// Who launched a node, as the admin records it in `_system.launched_by`: `cloud` for Fluxbee
+/// Cloud's door (`CLOUD_DOOR_NODE`), `archi`, `operator` for the operator and the executor, else
+/// the caller's name.
 fn launched_by_for_caller(caller_l2_name: Option<&str>, admin_hive: &str) -> String {
     match caller_l2_name {
-        Some(caller) if caller == format!("IO.cloud@{admin_hive}") => "cloud".to_string(),
+        Some(caller) if is_cloud_door_node(caller) => "cloud".to_string(),
         Some(caller) if caller == format!("SY.architect@{admin_hive}") => "archi".to_string(),
         Some(caller) => caller.to_string(),
         None => "operator".to_string(),
@@ -12139,7 +11839,7 @@ fn launched_by_for_caller(caller_l2_name: Option<&str>, admin_hive: &str) -> Str
 /// `SY.deploy@<admin_hive>`, the three the admin stamps on the wf_rules requests that reach it (the
 /// operator's HTTP and executor plans, Archi, and SY.deploy's row deploying a capability's door,
 /// docs/digital-executive-v1-stage-3.md §4). Anything else, `cloud` above all (it would give
-/// Fluxbee Cloud's relay start and kill rights on the node), is not carried: the admin records
+/// Fluxbee Cloud's door start and kill rights on the node), is not carried: the admin records
 /// SY.wf-rules itself.
 fn launcher_carried_by_wf_rules(
     params: &serde_json::Map<String, serde_json::Value>,
@@ -12157,10 +11857,10 @@ fn launcher_carried_by_wf_rules(
 /// What admin stamps on a command from the router-stamped caller, never from what the params say:
 /// - `set_ilk_tenant`: who the tenant change is for, for its history row (the caller, or the
 ///   executor for an internal plan);
-/// - `run_node`: who launched the node, kept in its `_system.launched_by` (`cloud` for the Fluxbee
-///   Cloud relay, `archi`, `operator` for the operator and the executor, else the caller; for
+/// - `run_node`: who launched the node, kept in its `_system.launched_by` (`cloud` for Fluxbee
+///   Cloud's door, `archi`, `operator` for the operator and the executor, else the caller; for
 ///   SY.wf-rules, whoever asked for the workflow deploy);
-/// - for the Cloud relay, which acts only on the nodes it launched in the tenant it claims
+/// - for Fluxbee Cloud's door, which acts only on the nodes it launched in the tenant it claims
 ///   (docs/ilk-tenant-model-v1.md §2.4): `start_node` and `kill_node` require such a node,
 ///   `get_node_status` a node of that tenant, and the hive that holds the node answers
 ///   NODE_NOT_FOUND otherwise; `list_tenants` leaves the genesis tenant out and shows the deleted
@@ -12171,7 +11871,7 @@ fn stamp_relay_facts(
     caller_l2_name: Option<&str>,
     admin_hive: &str,
 ) -> serde_json::Value {
-    let cloud_relay = caller_l2_name == Some(format!("IO.cloud@{admin_hive}").as_str());
+    let cloud_relay = caller_l2_name.is_some_and(is_cloud_door_node);
     let Some(object) = params.as_object_mut() else {
         return params;
     };
@@ -12241,12 +11941,12 @@ fn stamp_relay_facts(
     params
 }
 
-/// FIX-2: re-enforce io.cloud's `translate_cloud_op` content restrictions SERVER-SIDE. Those checks
-/// live first inside io.cloud, which a compromised relay bypasses; admin must not trust the relay
-/// to have sanitized its own payload. Applies ONLY to the IO.cloud@hive mesh origin — operator
-/// (caller=None) and every other caller are unaffected. Runs right after the A-62 table
-/// (`authorize_mesh_caller`), so it only ever sees what IO.cloud may ask for: the exposed actions
-/// and its own channel.
+/// FIX-2: re-enforce SY.cloud's `translate_cloud_op` content restrictions SERVER-SIDE. Those
+/// checks live first inside SY.cloud, which a compromised relay bypasses; admin must not trust the
+/// relay to have sanitized its own payload. Applies ONLY to Fluxbee Cloud's door, the mesh origin
+/// `CLOUD_DOOR_NODE` — operator (caller=None) and every other caller are unaffected. Runs right
+/// after the A-62 table (`authorize_mesh_caller`), so it only ever sees what the door may ask for:
+/// the exposed actions.
 ///
 /// Rule 3 of the Cloud contract, held here: every action on a tenant names the tenant Cloud
 /// claims (canonical, never the root tenant, which holds the system), and the stores refuse
@@ -12255,10 +11955,9 @@ fn stamp_relay_facts(
 fn enforce_cloud_relay_content(
     caller_l2_name: Option<&str>,
     action: &str,
-    admin_hive: &str,
     params: &serde_json::Value,
 ) -> Result<(), String> {
-    if caller_l2_name != Some(format!("IO.cloud@{admin_hive}").as_str()) {
+    if !caller_l2_name.is_some_and(is_cloud_door_node) {
         return Ok(());
     }
     let owner_node_ok = |v: Option<&serde_json::Value>| -> Result<(), String> {
@@ -12268,19 +11967,19 @@ fn enforce_cloud_relay_content(
             .filter(|s| !s.is_empty())
         {
             if !owner_node.starts_with("IO.") {
-                return Err("IO.cloud vault_put owner_node must be an IO.* node".to_string());
+                return Err("SY.cloud vault_put owner_node must be an IO.* node".to_string());
             }
         }
         Ok(())
     };
     // The reserved infrastructure namespaces: the Cloud relay stores and deletes PROVIDER tokens,
     // never the keys that protect the mesh itself. Single source:
-    // `fluxbee_sdk::vault::CLOUD_RESERVED_VAULT_KEY_PREFIXES`, which io.cloud checks too for a
+    // `fluxbee_sdk::vault::CLOUD_RESERVED_VAULT_KEY_PREFIXES`, which SY.cloud checks too for a
     // clean early error.
     let not_reserved = |key: &str| -> Result<(), String> {
         if fluxbee_sdk::vault::is_cloud_reserved_vault_key(key) {
             return Err(format!(
-                "IO.cloud {action} may not touch the reserved infrastructure key '{key}'"
+                "SY.cloud {action} may not touch the reserved infrastructure key '{key}'"
             ));
         }
         Ok(())
@@ -12292,7 +11991,7 @@ fn enforce_cloud_relay_content(
             };
             if let Some(extra) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
                 return Err(format!(
-                    "IO.cloud {action} may carry only {allowed:?}, not '{extra}'"
+                    "SY.cloud {action} may carry only {allowed:?}, not '{extra}'"
                 ));
             }
             Ok(())
@@ -12313,7 +12012,7 @@ fn enforce_cloud_relay_content(
         "delete_ilk" | "restore_ilk" => {
             if params.get("ilk_type").and_then(|v| v.as_str()) != Some("human") {
                 return Err(format!(
-                    "IO.cloud {action} must carry ilk_type \"human\": Cloud deletes and restores people only"
+                    "SY.cloud {action} must carry ilk_type \"human\": Cloud deletes and restores people only"
                 ));
             }
             only_fields(Some(params), &["ilk_id", "ilk_type", "tenant_id"])?;
@@ -12344,7 +12043,7 @@ fn enforce_cloud_relay_content(
             if let Some(status) = params.get("status") {
                 if !matches!(status.as_str(), Some("active") | Some("suspended")) {
                     return Err(format!(
-                        "IO.cloud {action} may set status to active or suspended only, not {status}"
+                        "SY.cloud {action} may set status to active or suspended only, not {status}"
                     ));
                 }
             }
@@ -12355,7 +12054,7 @@ fn enforce_cloud_relay_content(
                 .get("settings")
                 .is_some_and(|settings| !settings.is_object())
             {
-                return Err(format!("IO.cloud {action} settings must be an object"));
+                return Err(format!("SY.cloud {action} settings must be an object"));
             }
         }
         // Reads of a tenant: the claimed one; the list is stamped (stamp_relay_facts), and may be
@@ -12381,7 +12080,7 @@ fn enforce_cloud_relay_content(
                 .is_some_and(|all| *all != serde_json::Value::Bool(false))
             {
                 return Err(format!(
-                    "IO.cloud {action} reads its claimed tenant only, never all_tenants"
+                    "SY.cloud {action} reads its claimed tenant only, never all_tenants"
                 ));
             }
             only_fields(
@@ -12408,7 +12107,7 @@ fn enforce_cloud_relay_content(
                 .unwrap_or("");
             if !node_name.starts_with("IO.") {
                 return Err(format!(
-                    "IO.cloud {action} acts only on IO.* nodes, not '{node_name}'"
+                    "SY.cloud {action} acts only on IO.* nodes, not '{node_name}'"
                 ));
             }
             let allowed: &[&str] = if action == "kill_node" {
@@ -12426,7 +12125,7 @@ fn enforce_cloud_relay_content(
                 .unwrap_or("");
             if !node_name.starts_with("IO.") {
                 return Err(format!(
-                    "IO.cloud may provision only IO.* nodes, not '{node_name}'"
+                    "SY.cloud may provision only IO.* nodes, not '{node_name}'"
                 ));
             }
         }
@@ -12436,13 +12135,13 @@ fn enforce_cloud_relay_content(
                 params.get("metadata").and_then(|md| md.get("tenant_id")),
                 action,
             )?;
-            // Ownership-authority fields io.cloud must NEVER set (translate strips them); reject so a
-            // compromised relay cannot plant a secret under a victim's ilk/owner.
+            // Ownership-authority fields SY.cloud must NEVER set (translate strips them); reject so
+            // a compromised relay cannot plant a secret under a victim's ilk/owner.
             if let Some(md) = params.get("metadata").and_then(|v| v.as_object()) {
                 for authority in ["ilk", "owner_ilk", "owner_l2"] {
                     if md.contains_key(authority) {
                         return Err(format!(
-                            "IO.cloud vault_put must not set the authority field metadata.{authority}"
+                            "SY.cloud vault_put must not set the authority field metadata.{authority}"
                         ));
                     }
                 }
@@ -12492,7 +12191,7 @@ fn enforce_cloud_relay_content(
         }
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): each for the tenant Cloud
         // claims, which SY.admin carries to SY.deploy as `_caller.tenant_id`, and with the params
-        // the SDK lists for it, the list IO.cloud's translation reads (each op relays to the
+        // the SDK lists for it, the list SY.cloud's translation reads (each op relays to the
         // action of its own name).
         _ if fluxbee_sdk::cloud::cloud_deploy_op_params(action).is_some() => {
             cloud_claimed_tenant(params.get("tenant_id"), action)?;
@@ -12500,12 +12199,12 @@ fn enforce_cloud_relay_content(
             allowed.extend(fluxbee_sdk::cloud::cloud_deploy_op_params(action).unwrap_or(&[]));
             only_fields(Some(params), &allowed)?;
         }
-        // io.web's exposures (docs/io-web-v2-stage-2-1.md §5.1 (3)): each action's own fields,
+        // SY.web's exposures (docs/io-web-v2-stage-2-1.md §5.1 (3)): each action's own fields,
         // and never a tenant: an exposure is the installation's, not a tenant's.
         _ if exposures::relay_fields(action).is_some() => {
             if params.get("tenant_id").is_some() {
                 return Err(format!(
-                    "IO.cloud {action} carries no tenant_id: an exposure is the installation's, \
+                    "SY.cloud {action} carries no tenant_id: an exposure is the installation's, \
                      not a tenant's"
                 ));
             }
@@ -12522,11 +12221,11 @@ fn cloud_claimed_tenant(value: Option<&serde_json::Value>, action: &str) -> Resu
     let tenant_id = value.and_then(|v| v.as_str()).unwrap_or("");
     if !is_canonical_tenant_id(tenant_id) {
         return Err(format!(
-            "IO.cloud {action} must be scoped to the claimed tenant (tenant_id tnt:<uuid>)"
+            "SY.cloud {action} must be scoped to the claimed tenant (tenant_id tnt:<uuid>)"
         ));
     }
     if tenant_id == fluxbee_sdk::DEFAULT_ROOT_TENANT_ID {
-        return Err(format!("IO.cloud {action} may not act on the root tenant"));
+        return Err(format!("SY.cloud {action} may not act on the root tenant"));
     }
     Ok(())
 }
@@ -12551,16 +12250,15 @@ fn is_canonical_tenant_id(tenant_id: &str) -> bool {
 const CLOUD_PERSON_ACTIONS_REFUSING_A_VIRTUAL_ILK: &[&str] =
     &["delete_ilk", "restore_ilk", "set_ilk_tenant"];
 
-/// The ILK of a Fluxbee Cloud person action whose virtual flag decides it: IO.cloud's relay asking
-/// for one of `CLOUD_PERSON_ACTIONS_REFUSING_A_VIRTUAL_ILK`. `None` for every other caller and
-/// action, and for a request that names no ILK, which SY.identity refuses.
+/// The ILK of a Fluxbee Cloud person action whose virtual flag decides it: Fluxbee Cloud's door
+/// asking for one of `CLOUD_PERSON_ACTIONS_REFUSING_A_VIRTUAL_ILK`. `None` for every other caller
+/// and action, and for a request that names no ILK, which SY.identity refuses.
 fn cloud_person_action_ilk<'a>(
     caller_l2_name: Option<&str>,
     action: &str,
-    admin_hive: &str,
     params: &'a serde_json::Value,
 ) -> Option<&'a str> {
-    if caller_l2_name != Some(format!("IO.cloud@{admin_hive}").as_str())
+    if !caller_l2_name.is_some_and(is_cloud_door_node)
         || !CLOUD_PERSON_ACTIONS_REFUSING_A_VIRTUAL_ILK.contains(&action)
     {
         return None;
@@ -12592,7 +12290,7 @@ fn internal_ilk_virtual(action: &str) -> InternalAdminDispatchResult {
 }
 
 /// Whether the ILK a Cloud action names is a virtual person cannot be read now: worth a retry, as
-/// the vault and IO.cloud answer an identity they cannot read (`IDENTITY_UNAVAILABLE`), and never
+/// the vault and SY.cloud answer an identity they cannot read (`IDENTITY_UNAVAILABLE`), and never
 /// a refusal of the caller.
 fn internal_identity_unavailable(action: &str, detail: &str) -> InternalAdminDispatchResult {
     InternalAdminDispatchResult {
@@ -12621,7 +12319,7 @@ async fn refuse_cloud_action_on_a_virtual_ilk(
     action: &str,
     params: &serde_json::Value,
 ) -> Option<InternalAdminDispatchResult> {
-    let ilk_id = cloud_person_action_ilk(caller_l2_name, action, &ctx.hive_id, params)?;
+    let ilk_id = cloud_person_action_ilk(caller_l2_name, action, params)?;
     let held = match (ctx.ilk_by_id)(&ctx.hive_id, ilk_id) {
         Ok(held) => held,
         Err(reason) => {
@@ -13104,8 +12802,9 @@ fn llm_usage_query_from_params(params: serde_json::Value) -> Result<UsageQuery, 
 }
 
 /// Every tenant's usage at once is the operator's (the HTTP route and the executor, no caller) and
-/// Archi's, who works for the operator. Any other mesh caller names one tenant; IO.cloud, the one
-/// it claims (enforce_cloud_relay_content). The router-stamped caller, never the params.
+/// Archi's, who works for the operator. Any other mesh caller names one tenant; Fluxbee Cloud's
+/// door, the one it claims (enforce_cloud_relay_content). The router-stamped caller, never the
+/// params.
 fn authorize_llm_usage_scope(
     caller_l2_name: Option<&str>,
     admin_hive: &str,
@@ -13597,7 +13296,7 @@ async fn handle_http(
             respond_json(stream, internal.http_status, &internal.envelope.to_string()).await?;
         }
         // The exposures (docs/io-web-v2-stage-2-1.md §5.1): the read alone. Their changes have
-        // no route: they are Fluxbee Cloud's, through IO.cloud's relay.
+        // no route: they are Fluxbee Cloud's, through its door, SY.cloud.
         ("GET", "/web/exposures") => {
             let internal = dispatch_internal_admin_command(
                 ctx,
@@ -17352,14 +17051,14 @@ fn admin_catalog_view_refusal(code: &str, detail: &str) -> serde_json::Value {
     })
 }
 
-/// Capability query for IO.cloud / Fluxbee Cloud: the SAME registry projection as
-/// `build_admin_actions_catalog_response`, but filtered to `IO_CLOUD_EXPOSED_ACTIONS` — so Cloud
+/// Capability query for Fluxbee Cloud and its door, SY.cloud: the SAME registry projection as
+/// `build_admin_actions_catalog_response`, but filtered to `CLOUD_EXPOSED_ACTIONS` — so Cloud
 /// discovers exactly the provisioning surface it may invoke (create tenant, put token, spawn node)
 /// from ONE source, never a duplicated hardcoded list. The relay authz gate reads the same
-/// `IO_CLOUD_EXPOSED_ACTIONS`, so advertised == enforced.
-/// One action of the Cloud catalog: what IO.cloud's relay sends, without the HTTP routes and the
-/// executor's schema, which Cloud never uses. With them the catalog outgrew a mesh reply's 100 KiB
-/// (FINDINGS A-198) once io.web's exposures joined it (docs/io-web-v2-stage-2-1.md §5.3).
+/// `CLOUD_EXPOSED_ACTIONS`, so advertised == enforced.
+/// One action of the Cloud catalog: what Fluxbee Cloud's door relays, without the HTTP routes and
+/// the executor's schema, which Cloud never uses. With them the catalog outgrew a mesh reply's 100
+/// KiB (FINDINGS A-198) once the exposures joined it (docs/io-web-v2-stage-2-1.md §5.3).
 fn build_cloud_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
     serde_json::json!({
         "name": spec.action,
@@ -17371,8 +17070,7 @@ fn build_cloud_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
 }
 
 fn build_cloud_actions_catalog_response() -> (u16, String) {
-    let exposed: std::collections::HashSet<&str> =
-        IO_CLOUD_EXPOSED_ACTIONS.iter().copied().collect();
+    let exposed: std::collections::HashSet<&str> = CLOUD_EXPOSED_ACTIONS.iter().copied().collect();
     let actions: Vec<serde_json::Value> = INTERNAL_ACTION_REGISTRY
         .iter()
         .filter(|spec| exposed.contains(spec.action))
@@ -18022,11 +17720,11 @@ fn admin_action_summary(action: &str) -> &'static str {
     match action {
         "list_admin_actions" => "List the admin action catalog: in full over HTTP, compact (each action's name, description and read_only) over the mesh.",
         "list_cloud_actions" => {
-            "List the provisioning actions IO.cloud (Fluxbee Cloud) may invoke — the exposed subset."
+            "List the provisioning actions Fluxbee Cloud may invoke through its door, SY.cloud — the exposed subset."
         }
         "get_admin_action_help" => "Return help metadata for one admin action.",
         "publish_runtime_package" => "Publish one runtime package into dist/manifest on motherbee.",
-        "publish_cloud_endpoint" => "Open IO.cloud's public Fluxbee Cloud endpoint on an edge and return its bearer token ONCE (admin mints it, the vault stores it, the edge only ever gets a reference). The token cannot be read back afterwards: if it is lost, publish again to rotate. cloud_origins names the origins of the Fluxbee Cloud page that may frame the hive's exposures (absent keeps them, [] clears them); changing them is a run too, which rotates the token.",
+        "publish_cloud_endpoint" => "Open Fluxbee Cloud's public door, SY.cloud's channel, on an edge and return its bearer token ONCE (admin mints it, the vault stores it, the edge only ever gets a reference). The token cannot be read back afterwards: if it is lost, publish again to rotate. cloud_origins names the origins of the Fluxbee Cloud page that may frame the hive's exposures (absent keeps them, [] clears them); changing them is a run too, which rotates the token.",
         "publish_artifact" => {
             "Publish an existing BlobRef through SY.edge. Mesh-only: the router-stamped AI.*, IO.* or WF.* caller, on a worker or the motherbee, becomes the publication owner."
         }
@@ -18209,13 +17907,13 @@ fn admin_action_summary(action: &str) -> &'static str {
         "acme_renew" => "Order the public edge's certificate now (forced: no backoff, no cap). Replaces a hand-seeded or foreign certificate, certifies a new name, and lifts an install_refused hold. Answers 202; progress in GET /acme/status.",
         "acme_test" => "Run a test order against the staging directory with the real names: issued and checked, never stored or installed. Answers 202; result in GET /acme/status (last_test).",
         "acme_reload" => "Make the public edge re-read its certificate from SY.vault (EDGE_TLS_RELOAD), after a manual change or a vault rollback.",
-        "web_status" => "Read the web door: the published exposures' hosts and each exposure's view, the certificate's names, the routes pushed to the public edge with its last answer, and io.web's state with its last answer to the exposures. The names come from the ACME client (the ones it certifies, and the leaf the edge served at its last look); io.web's state from the orchestrator's view of IO.web@motherbee and the node's own NODE_STATUS_GET answer.",
-        "publish_exposure" => "Fluxbee Cloud's alone (IO.cloud's relay): publish an exposure, a host <label>.<main name> on the public edge leading to one fixed upstream (Archi, a worker and a port, or a private address and a port), closed until enabled. The same label and upstream again answers the same exposure (created false).",
-        "enable_exposure" => "Fluxbee Cloud's alone (IO.cloud's relay): open an exposure for duration_s (60 to 28800 seconds) with a new key, stored for io.web alone; enabling an open one renews it, the previous enablement's sessions running to its own end.",
-        "disable_exposure" => "Fluxbee Cloud's alone (IO.cloud's relay): close an exposure at once: io.web drops its enablements and keys, and every link and session of it fails at the next request.",
-        "unpublish_exposure" => "Fluxbee Cloud's alone (IO.cloud's relay): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal.",
-        "issue_exposure_link" => "Fluxbee Cloud's alone (IO.cloud's relay): a one-time link to an enabled exposure, minted by io.web, opened once top-level within about 120 s; never logged.",
-        "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io.web states.",
+        "web_status" => "Read the web door: the published exposures' hosts and each exposure's view, the certificate's names, the routes pushed to the public edge with its last answer, and SY.web's state with its last answer to the exposures. The names come from the ACME client (the ones it certifies, and the leaf the edge served at its last look); SY.web's state from the orchestrator's view of SY.web@motherbee and the node's own NODE_STATUS_GET answer.",
+        "publish_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): publish an exposure, a host <label>.<main name> on the public edge leading to one fixed upstream (Archi, a worker and a port, or a private address and a port), closed until enabled. The same label and upstream again answers the same exposure (created false).",
+        "enable_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): open an exposure for duration_s (60 to 28800 seconds) with a new key, stored for SY.web alone; enabling an open one renews it, the previous enablement's sessions running to its own end.",
+        "disable_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): close an exposure at once: SY.web drops its enablements and keys, and every link and session of it fails at the next request.",
+        "unpublish_exposure" => "Fluxbee Cloud's alone (through its door, SY.cloud): remove an exposure: the edge's route goes and its host answers 404; the name stays on the certificate until its renewal.",
+        "issue_exposure_link" => "Fluxbee Cloud's alone (through its door, SY.cloud): a one-time link to an enabled exposure, minted by SY.web, opened once top-level within about 120 s; never logged.",
+        "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states.",
         "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its connections, exactly one of them its email; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
         "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said.",
         "cd_list" => "List SY.deploy's deployments, by tenant, grouping kind or grouping.",
@@ -19256,14 +18954,9 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
         )],
         "publish_cloud_endpoint" => vec![
             admin_action_body_field(
-                "cloud_node",
-                "string",
-                "Optional. The IO.cloud instance to publish, IO.cloud@<hive>; any other node is refused (INVALID_REQUEST) before anything is opened. Defaults to IO.cloud@<hive> (FINDINGS A-356: an optional field, never one every plan step must name).",
-            ),
-            admin_action_body_field(
                 "cloud_origins",
                 "string[]",
-                "Optional. The origins of the Fluxbee Cloud page that manages the hive, which may frame its exposures (docs/io-web-v2-stage-2-2.md §2, since 0.1.150): each https://<host> with an optional port, as a browser writes an origin (lowercase, no user, path, query, fragment or wildcard, never an IP literal, never :443), at most 4, none twice; anything else is refused (INVALID_REQUEST, naming the origin and the rule) before anything is read or minted. Absent or null keeps the origins kept; [] clears them, and nobody frames. SY.admin keeps them in its exposures registry once the door is open (a door that does not open changes none) and pushes them to the edge and io.web; the answer names them (cloud_origins) and whether the registry's file holds them (cloud_origins_persisted). An origin outside the hive's own domain is taken, but frames a page whose session cookie does not travel.",
+                "Optional. The origins of the Fluxbee Cloud page that manages the hive, which may frame its exposures (docs/io-web-v2-stage-2-2.md §2, since 0.1.150): each https://<host> with an optional port, as a browser writes an origin (lowercase, no user, path, query, fragment or wildcard, never an IP literal, never :443), at most 4, none twice; anything else is refused (INVALID_REQUEST, naming the origin and the rule) before anything is read or minted. Absent or null keeps the origins kept; [] clears them, and nobody frames. SY.admin keeps them in its exposures registry once the door is open (a door that does not open changes none) and pushes them to the edge and SY.web; the answer names them (cloud_origins) and whether the registry's file holds them (cloud_origins_persisted). An origin outside the hive's own domain is taken, but frames a page whose session cookie does not travel.",
             ),
         ],
         "vault_delete" | "vault_rotate" | "vault_rollback" => vec![admin_action_body_field(
@@ -20733,7 +20426,7 @@ const RUNTIME_REMOVAL_IN_USE_NOTE: &str = "409 RUNTIME_IN_USE while a node of an
 const RUNTIME_REMOVAL_UNKNOWN_NOTE: &str = "409 RUNTIME_USAGE_UNKNOWN when the version's use could not be read on every hive that may run it (FINDINGS A-281, since 0.1.133): nothing was removed, payload.unanswered_hives names each hive not read, {hive, reason, detail}, and payload.retryable says whether asking again, nothing changed first, may pass: false while a hive not read is a join that ended (failed or interrupted), and when the motherbee could not read its own nodes or its registry (USAGE_READ_FAILED); true otherwise. Either the read failed on the motherbee, and no hive's nodes were counted: its orchestrator did not answer it (TIMEOUT: no answer within SY.admin's 30 s, that orchestrator stuck or restarting, or its read waiting behind other reads of a runtime's use, which it runs 4 at a time; TRANSPORT_ERROR), refused it (its code), could not make it (USAGE_READ_FAILED: its registry or its own nodes unread, a node's config.json that cannot be read while the node may run among them, which fails every read until it is fixed: stop the node the detail names (kill_node) or fix its config, or make the folder or the registry it names readable) or gave no usage of every hive (NO_USAGE). Or the motherbee's orchestrator, which asks every worker at once, could not count a worker, or a hive whose join is not done (its status and join_phase named: finish its join with add_hive again, or remove it with remove_hive; one that ended is read only then): it gave no answer within 10 s (TIMEOUT: its orchestrator stuck or restarting while the LSA shows it); the request never reached it (UNREACHABLE: down, or stale in the LSA); it answered an error (only a worker before 0.1.133 does: RUNTIME_NOT_FOUND while its copy of the manifest does not list the runtime yet, RUNTIME_MANIFEST_MISSING without one; a 0.1.133 worker answers its nodes whatever its copy lists); or it could not read its own nodes (USAGE_UNREADABLE: its nodes' folder, or the config.json of a node whose unit runs, gives systemd no answer or, since 0.1.139, is on its way up or down in systemd, as a crash loop's unit is between two restarts (FINDINGS A-310), which the detail names: stop that node or fix its config). An ingress or an egress, by the role its registry entry records in any state of its join, receives no runtime and is never one of them. Ask again once each hive answers; a hive gone for good is removed with remove_hive first, and is then no longer asked.";
 
 /// What `vault_get` and `vault_assign` say of the secrets only an edge reads (FINDINGS A-316).
-const NODE_ONLY_SECRETS_NOTE: &str = "A secret only its node reads is never read back nor assigned through the admin API: vault_get and vault_assign of an endpoint's bearer (edge_channel_secret:<ich>, the Cloud's door among them), the edge's TLS key (edge_tls*), a fanout's verify token (edge_fanout_verify:<ich>) or io.web's key of an exposure (web_exposure_key:<uuid>:<slot>) answer 403 RESERVED_KEY before anything reaches SY.vault (FINDINGS A-316, since 0.1.139; io.web's keys since io.web's stage 2.1, docs/io-web-v2-stage-2-1.md §5.6). Their metadata stays readable (vault_get_metadata). A lost bearer is replaced by publishing the endpoint again, never read; io.web's key by enabling the exposure again.";
+const NODE_ONLY_SECRETS_NOTE: &str = "A secret only its node reads is never read back nor assigned through the admin API: vault_get and vault_assign of an endpoint's bearer (edge_channel_secret:<ich>, the Cloud's door among them), the edge's TLS key (edge_tls*), a fanout's verify token (edge_fanout_verify:<ich>) or SY.web's key of an exposure (web_exposure_key:<uuid>:<slot>) answer 403 RESERVED_KEY before anything reaches SY.vault (FINDINGS A-316, since 0.1.139; the exposures' keys since the web's stage 2.1, docs/io-web-v2-stage-2-1.md §5.6). Their metadata stays readable (vault_get_metadata). A lost bearer is replaced by publishing the endpoint again, never read; SY.web's key by enabling the exposure again.";
 
 /// What a runtime's use says of the ingress and egress hives (FINDINGS A-315): listed apart, neither
 /// counted nor skipped (FINDINGS A-281, since 0.1.133).
@@ -20813,22 +20506,20 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The compact view gives each action its name, description and read_only, and is what the mesh and the executor answer. One action's schema and example are its help: get_admin_action_help (GET /admin/actions/{action}).",
         ],
         "publish_cloud_endpoint" => vec![
-            "It publishes IO.cloud's channel on edge_node (externalize, shared-secret, POST only), mints the bearer token, stores it in the vault for the edge and answers it once in payload.token, with payload.url (/e/<ich>). Run again on the same edge, it mints a new token, and the edge keeps the one it replaces working for up to 10 more minutes, in its memory only: a restart of the edge ends that sooner, and so does another run, since the edge keeps one previous token.",
-            "A run goes in this order (FINDINGS A-317, since 0.1.139): the record first, IO.cloud's config read (get_node_config) and edge_node written in it (set_node_config of its io with io.edge_node, the rest of it as read); then the door, the token minted and the URL opened on the edge; then the edge applied to the running IO.cloud; last, when the door moved from another edge and the running IO.cloud trusts the new one, that edge's door closed. One run at a time: another asked meanwhile is refused at once, 409 BUSY with payload.retryable true, nothing read, recorded or minted (since 0.1.139); ask again once the first has answered.",
-            "IO.cloud trusts that edge at once (FINDINGS A-255): once the door is open, SY.admin applies the edge it recorded to the running IO.cloud, a CONFIG_SET of its live config with that edge at its config_version + 1, or nothing when it trusts that edge already (a rotation on the same edge). A CONFIG_SET refused as stale (another config reached IO.cloud between the read and the write) or not answered is tried once more on the config read again, within 30 s in all. No restart of IO.cloud.",
-            "payload.edge_applied says whether the running IO.cloud took the edge. false comes with payload.warning, which says why and which case it is: the edge is recorded but not applied yet (IO.cloud refused the read or the CONFIG_SET), and IO.cloud reads the record when it starts; SY.admin could not check whether IO.cloud trusts the edge (it did not answer in time, or does not run); or another config reached IO.cloud meanwhile, neither try took the edge, and that config may have replaced the record, so publish again. Until it takes the edge, IO.cloud drops every Cloud request through it; node_control_config_set applies it at once. The answer stays ok: the token is shown only there.",
-            "A door moved to another edge (IO.cloud's config named another SY.edge) closes the old one (FINDINGS A-317, since 0.1.139): once the new door is open and the running IO.cloud trusts the new edge (payload.edge_applied true), SY.admin sends the old edge EDGE_CLOSE_URL of IO.cloud's channel, tried once more at once, so the previous token stops at once: a move keeps no 10 minutes. When IO.cloud did not take the new edge, or SY.admin could not tell (edge_applied false), the old door is left open, not asked to close: IO.cloud may still trust the old edge, and that door is then the Cloud's only way in. payload.previous_edge_node names that edge and payload.previous_edge_closed says whether its door closed; false comes with payload.warning, which says why and how to close it (unexternalize, POST /channels/unexternalize): once that edge answers, or, for a door left open, once IO.cloud trusts the new edge and the Cloud has the new URL and token. Give the Cloud the new URL, on the new edge's host, and the new token at once.",
-            "A read or a write of the record that fails is tried once more at once (FINDINGS A-273, since 0.1.137). One that fails again answers 502 CONFIG_RECORD_FAILED before anything is minted (FINDINGS A-317, since 0.1.139): no token, no door opened or closed, IO.cloud not asked, so a token the Cloud holds works as before. When a try of the write got no answer, it may have been written all the same, and only then does the detail say so: get_node_config of IO.cloud shows what its config names, which IO.cloud reads when it starts. On a move, a config that names the new edge is put back to the old one with set_node_config first: IO.cloud would otherwise trust, from its next start, an edge with no door, and a run again would take that edge for the door's place and close no old door. So fix the cause the detail names first, then run publish_cloud_endpoint again, on the motherbee's HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows the token once and keeps it masked (FINDINGS A-124, since 0.1.139). Up to 0.1.138 the record came after the token, and this answer left the door open with a token no one received.",
-            "A door that does not open (the externalize's error: the vault or the edge refused, or the edge did not answer) puts the record back as it was before the run, tried once more at once, and the error's detail says so, or that IO.cloud's config still names the edge, which IO.cloud reads when it starts (FINDINGS A-317, since 0.1.139). A token goes out once, only in an ok answer, never in an error or a log line.",
+            "It publishes SY.cloud's door channel (cloud, door, on its system ILK) on edge_node (externalize, shared-secret, POST only), mints the bearer token, stores it in the vault for the edge and answers it once in payload.token, with payload.url (/e/<ich>). Run again on the same edge, it mints a new token, and the edge keeps the one it replaces working for up to 10 more minutes, in its memory only: a restart of the edge ends that sooner, and so does another run, since the edge keeps one previous token.",
+            "A run goes in this order (FINDINGS A-317, since 0.1.139): the record first, SY.cloud's config read (CONFIG_GET) and the edge set in it (a CONFIG_SET of that config with io.edge_node at its config_version + 1, or nothing when it names that edge already, as on a rotation on the same edge), which SY.cloud keeps in its own config.json and trusts at once, with no restart (FINDINGS A-255); then the door, the token minted and the URL opened on the edge; then, when the run names cloud_origins, Cloud's origins kept and pushed; last, when the door moved from another edge, that edge's door closed. One run at a time: another asked meanwhile is refused at once, 409 BUSY with payload.retryable true, nothing read, recorded or minted (since 0.1.139); ask again once the first has answered.",
+            "The record's CONFIG_GET or CONFIG_SET that is not answered, or a CONFIG_SET refused as stale (another config reached SY.cloud between the read and the write), is tried once more on the config read again, within 30 s in all (FINDINGS A-255, A-273); a refusal is not tried again. A record that fails answers 502 CONFIG_RECORD_FAILED before anything is minted (FINDINGS A-317, since 0.1.139): no token, no door opened or closed, so a token the Cloud holds works as before; the detail says why, each try's. When a CONFIG_SET got no answer, SY.cloud may have applied it all the same, and only then does the detail say so: node_control_config_get of SY.cloud@motherbee names the edge it trusts (io.edge_node). On a move, an edge it trusts with no door there is put back to the old one with node_control_config_set first: SY.cloud otherwise drops every Cloud request through the old door, and a run again would take that edge for the door's place and close no old door. So fix the cause the detail names first, then run publish_cloud_endpoint again, on the motherbee's HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows the token once and keeps it masked (FINDINGS A-124, since 0.1.139). Up to 0.1.138 the record came after the token, and this answer left the door open with a token no one received.",
+            "An ok answer means SY.cloud trusts edge_node: the record set it before the door. A door moved to another edge (SY.cloud's config named another SY.edge) closes the old one (FINDINGS A-317, since 0.1.139): from the record on, SY.cloud drops what still comes through the old door, and once the new door is open SY.admin sends the old edge EDGE_CLOSE_URL of SY.cloud's channel, tried once more at once, so the previous token stops at once: a move keeps no 10 minutes. payload.previous_edge_node names that edge and payload.previous_edge_closed says whether its door closed; false comes with payload.warning, which says why and how to close it once that edge answers (unexternalize, POST /channels/unexternalize). Give the Cloud the new URL, on the new edge's host, and the new token at once.",
+            "A door that does not open (the externalize's error: the vault or the edge refused, or the edge did not answer) puts the record back as it was before the run, a CONFIG_SET of the edge SY.cloud trusted before it, or of none, within 30 s in all, and the error's detail says so, or that SY.cloud may still trust the run's edge and drop every Cloud request through another one (FINDINGS A-317, since 0.1.139). A token goes out once, only in an ok answer, never in an error or a log line.",
             "When the edge refused the open or did not answer it, the vault had already taken the token this run minted, for that edge, which no one received: SY.admin rolls edge_channel_secret:<ich> back to the token before it (vault_rollback, as soon as the door failed, before the record is put back), so the vault holds the token the door served before the run, and the detail says it rolled back (FINDINGS A-317, since 0.1.139). On a rotation on the same edge, when the edge refused the open or the router did not reach it, that is all: the edge serves the token the Cloud holds and reads it again when it restarts. An edge that did not answer the open (a 15 s timeout, say) may have taken it all the same, since it answers an open and then reads its token from the vault, and the rollback reaches the vault, not the edge's memory: it then serves the token this run minted until it restarts, and on a rotation the Cloud's beside it only for up to 10 minutes after the open (its grace). The detail says so (since 0.1.139's integration review): run publish_cloud_endpoint again, on an edge that answers, and give the Cloud its token at once. On a move the key stays the new edge's, which this run's put made its owner and a rollback does not change, so the old edge reads none once it restarts, as a deploy does: run publish_cloud_endpoint again, on an edge that answers, and give the Cloud its token at once. A rollback SY.vault refused, or that did not reach it, is asked once more at once; one SY.vault did not answer in time is not asked again, since a rollback swaps the token and the one before it and that one may have landed (vault_get_metadata of the key shows its version); with no token before this run there is none to roll back to. When it fails, or there is none, the detail says so, and that the vault then holds (after an ask not answered, may hold) the token no one received, which the edge the door was on reads when it restarts (after a move it reads none: the key is the new edge's): the token the Cloud holds works at most until then, so run publish_cloud_endpoint again, on an edge that answers. Nothing asks again later.",
-            "cloud_origins (docs/io-web-v2-stage-2-2.md §2, since 0.1.150) are the origins of the Fluxbee Cloud page that manages the hive: the edge and io.web let that page frame the hive's exposures (frame-ancestors), and nobody else. A run that names them keeps them in the exposures registry with a new generation once its door is open, beside the apply to IO.cloud, waiting for an exposure change under way (never BUSY: the token has rotated by then), and pushes them at once to the edge (EDGE_WEB_ROUTES frame_origins, only when there is one: an edge before 2.2 refuses the field) and io.web (IO_WEB_EXPOSURES cloud_origins). A door that does not open changes none of them. Changing them is running publish_cloud_endpoint again, which rotates the token: the Cloud gets the new one at once. payload.cloud_origins names the origins kept; payload.cloud_origins_persisted, when the run named them, says whether the registry's file holds them, and false comes with payload.warning: SY.admin holds them in memory, pushes them, and writes them again every minute. While the registry could not be read at SY.admin's start, a run that names them is refused, 500 RECORD_FAILED, before anything is read or minted. GET /web/status shows them (web.cloud_origins) and the frame_origins the edge acknowledged (routes.acknowledged_frame_origins).",
+            "cloud_origins (docs/io-web-v2-stage-2-2.md §2, since 0.1.150) are the origins of the Fluxbee Cloud page that manages the hive: the edge and SY.web let that page frame the hive's exposures (frame-ancestors), and nobody else. A run that names them keeps them in the exposures registry with a new generation once its door is open, waiting for an exposure change under way (never BUSY: the token has rotated by then), and pushes them at once to the edge (EDGE_WEB_ROUTES frame_origins, only when there is one: an edge before 2.2 refuses the field) and SY.web (IO_WEB_EXPOSURES cloud_origins). A door that does not open changes none of them. Changing them is running publish_cloud_endpoint again, which rotates the token: the Cloud gets the new one at once. payload.cloud_origins names the origins kept; payload.cloud_origins_persisted, when the run named them, says whether the registry's file holds them, and false comes with payload.warning: SY.admin holds them in memory, pushes them, and writes them again every minute. While the registry could not be read at SY.admin's start, a run that names them is refused, 500 RECORD_FAILED, before anything is read or minted. GET /web/status shows them (web.cloud_origins) and the frame_origins the edge acknowledged (routes.acknowledged_frame_origins).",
         ],
         "publish_artifact" => vec![
             "Mesh-only producer operation; there is no HTTP, SCMD or admin-executor publication endpoint.",
             "The caller must be a running, fully-qualified AI.*, IO.* or WF.* managed node on a worker or the motherbee (A-62: a node of an ingress or egress hive asks SY.admin for nothing). The router stamps src_l2_name and SY.admin resolves its tenant through Identity.",
             "Each producer takes its own pages down (FINDINGS A-243, since 0.1.137): over the mesh an AI.*, IO.* or WF.* node calls unpublish_artifact for a page it published, and only for one. Any page also ends at its expiry or by the operator's unpublish_artifact (POST /artifacts/unpublish, or a plan Archi stages and the operator confirms).",
             "Call RouterDispatcher::send_admin_rpc with target=None. Do not send tenant_id, publisher_l2_name, path, public key, sha256, raw headers or CSP.",
-            "blob_ref must already identify promoted active content available to IO.blob; bytes never travel in ADMIN_COMMAND.",
+            "blob_ref must already identify promoted active content available to SY.blob; bytes never travel in ADMIN_COMMAND.",
             "The returned payload includes publication_id, url, optional public_url, expires_at, edge_node, content_type and presentation.",
             "A page outlives its publisher (FINDINGS A-242): the node's purge, its tenant's or its hive's removal neither waits for a publish under way nor takes a page down; each page stays up until its expires_at or its unpublish.",
             "A /public/<key> URL is a bearer capability: anyone with the link can read it until expiry or unpublish.",
@@ -20852,13 +20543,13 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Name the page by exactly one of publication_id (pub:<uuid>, returned by publish_artifact) or key, the last segment of its link: of https://<host>/public/<key>, only <key>. It takes no hive: the publication names its edge.",
             "list_published_artifacts (GET /artifacts) lists the pages that are up, each with its publication_id.",
             "A publication that does not exist answers 404 NOT_FOUND.",
-            "A publication already unpublished, or expired (past its expires_at, swept or not), answers ok with unpublished: false. Otherwise the edge removes the page and IO.blob releases its copy before the answer, unpublished: true (false when another take-down, or the expiry sweep, recorded the page down while this one ran); a failed step answers EDGE_UNPUBLISH_FAILED or BLOB_RELEASE_FAILED and may be retried.",
-            "A page whose edge is on a hive the hive registry no longer lists (removed, or renamed) gets no edge step, since that edge cannot be asked: IO.blob releases its copy, and the answer says why in edge_skipped.",
+            "A publication already unpublished, or expired (past its expires_at, swept or not), answers ok with unpublished: false. Otherwise the edge removes the page and SY.blob releases its copy before the answer, unpublished: true (false when another take-down, or the expiry sweep, recorded the page down while this one ran); a failed step answers EDGE_UNPUBLISH_FAILED or BLOB_RELEASE_FAILED and may be retried.",
+            "A page whose edge is on a hive the hive registry no longer lists (removed, or renamed) gets no edge step, since that edge cannot be asked: SY.blob releases its copy, and the answer says why in edge_skipped.",
             "No log keeps a link's key: the command log, the executor's run log and Archi's journal keep it as its SHA-256, key_sha256.",
         ],
         "list_published_artifacts" => vec![
             "Motherbee-only: SY.admin answers it from its publication ledger (state/sy-admin/publications.json), asking no one. Takes no hive.",
-            "A page is up until it is taken down (unpublish_artifact, which the factory reset asks for every page) or expires: the list leaves out the pages unpublished, expired, or past their expires_at, which the edge no longer serves. No removal is refused for a page (FINDINGS A-242): a node's purge, a workflow's delete, a tenant's purge, purge_ilk and remove_hive leave its pages up, and each one's answer names them (pages_left_up). status is published, or curated (its publish is under way or stopped half-way, and the edge may serve it) or edge_removed (its take-down is under way or stopped half-way: the edge no longer serves it, and IO.blob still holds its copy); unpublish_artifact finishes either.",
+            "A page is up until it is taken down (unpublish_artifact, which the factory reset asks for every page) or expires: the list leaves out the pages unpublished, expired, or past their expires_at, which the edge no longer serves. No removal is refused for a page (FINDINGS A-242): a node's purge, a workflow's delete, a tenant's purge, purge_ilk and remove_hive leave its pages up, and each one's answer names them (pages_left_up). status is published, or curated (its publish is under way or stopped half-way, and the edge may serve it) or edge_removed (its take-down is under way or stopped half-way: the edge no longer serves it, and SY.blob still holds its copy); unpublish_artifact finishes either.",
             "Each row: publication_id, status, filename_original, content_type, presentation, size (bytes), tenant_id and publisher_l2_name (the producer and its tenant when it published), edge_node, created_at and expires_at (epoch seconds).",
             "A link's key is the permission to read its page, so no row carries it, whole or in part: take a page down by its publication_id. Whoever holds a link can still take its page down by the link's key.",
             "Pages (FINDINGS A-198): newest first, with limit at most that many from cursor on, and next_cursor while pages follow; total is how many are up. Without limit, every page. A cursor the list did not give answers INVALID_CURSOR (400).",
@@ -20933,7 +20624,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Use this only when creating/spawning a new managed instance.",
             "runtime can be omitted when it is derivable from node_name.",
             "AI.* and IO.* managed nodes require tenant_id at the top level of args on first spawn: the tenant the operator names, or the one an existing node's config records when the operator says to use it. No tenant is a default; never place it only under config.",
-            "Only the core runs in the root tenant: the SY.* and RT.* nodes and the core IO nodes IO.cloud, IO.blob and IO.web (runtimes io.cloud, io.blob, io.web; the orchestrator's CORE_IO_RUNTIMES). An AI.* node, a WF.* node or any other IO.* node is refused there with TENANT_ROOT_NOT_ALLOWED: launch it with the tenant it serves.",
+            "Only the core runs in the root tenant: the SY.* and RT.* nodes, which run_node never launches. An AI.*, IO.* or WF.* node is refused there with TENANT_ROOT_NOT_ALLOWED: launch it with the tenant it serves.",
             "A tenant that is not active (pending or suspended) starts no node: TENANT_NOT_ACTIVE.",
             "WF.* managed nodes must use an already published workflow package runtime, for example wf.invoice. Do not spawn WF.* directly with the base runtime wf.engine; use wf_rules_compile_apply with auto_spawn=true to publish and deploy workflows.",
             "For internal ADMIN_COMMAND dispatch, the hive target is encoded via payload.target; in HTTP it comes from /hives/{hive}.",
@@ -21465,30 +21156,30 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "504 EDGE_NO_ANSWER when the edge does not answer in 75 s; 502 EDGE_ERROR when it cannot run the command (not a vault edge); 409 ACME_BUSY while an ACME run is in flight.",
         ],
         "web_status" => vec![
-            "Motherbee-only: SY.admin answers it (docs/io-web-v2.md §11.2, docs/io-web-v2-stage-2-1.md §5.1). Takes no body. Always 200: no exposure, no edge, and a missing or silent io.web are states, named in the answer.",
-            "web.state is published (web.hosts, the published exposures' hosts), none, or unreadable: the exposures registry (state/sy-admin/exposures.json) could not be read at SY.admin's start, web.reason says why; it is kept for the operator, the edge and io.web get empty sets, and every exposure change answers RECORD_FAILED. hive.yaml's web section is retired: Archi's host is the exposure Cloud publishes with upstream archi.",
+            "Motherbee-only: SY.admin answers it (docs/io-web-v2.md §11.2, docs/io-web-v2-stage-2-1.md §5.1). Takes no body. Always 200: no exposure, no edge, and a stopped or silent SY.web are states, named in the answer.",
+            "web.state is published (web.hosts, the published exposures' hosts), none, or unreadable: the exposures registry (state/sy-admin/exposures.json) could not be read at SY.admin's start, web.reason says why; it is kept for the operator, the edge and SY.web get empty sets, and every exposure change answers RECORD_FAILED. hive.yaml's web section is retired: Archi's host is the exposure Cloud publishes with upstream archi.",
             "exposures holds each exposure's view, as list_exposures answers it (GET /web/exposures).",
             "certificate.names are the names the ACME client certifies (config.names of GET /acme/status); certificate.served is the leaf the edge served at the ACME client's last look (edge.last_seen there), last_answer_at the edge's last answer, and hosts_missing the published hosts that leaf does not cover (null without a leaf). GET /acme/status asks the edge afresh.",
             "routes.state is the edge's answer to the last push of the full set (routes.set, pushed at the start and every 60 s): acknowledged, refused, no_answer, no_edge (no admin.public_edge_node and not exactly one connected ingress; routes.detail says which) or not_pushed before the first push. acknowledged_at is the edge's last acknowledgement.",
-            "io_web.state: running (it answered NODE_STATUS_GET in 3 s: io_web.answer); otherwise the orchestrator's view (lifecycle_state, as GET /hives/motherbee/nodes/IO.web@motherbee/status reads it): silent (it runs but did not answer), starting, stopped, failed, absent (no IO.web@motherbee: it starts only with run_node, in the root tenant); unknown when neither says (view_error, answer_error), or when the orchestrator's lifecycle_state is UNKNOWN (the hive's systemd did not answer for io.web's unit: read it again).",
-            "io_web.exposures is io.web's side of the exposures' pushes (IO_WEB_EXPOSURES, at each change and every 60 s): pushed_generation, acknowledged_generation (the set io.web holds), last_answer (taken with each live enablement's key ready or unavailable, refused with its error_code, no_answer, or absent: no io.web was reached) and since when it answers that way.",
+            "io_web is SY.web, the SY service of the motherbee that serves the exposures (io_web.node, SY.web@motherbee), which runs with the core. io_web.state: running (it answered NODE_STATUS_GET in 3 s: io_web.answer); otherwise the orchestrator's view (lifecycle_state, as GET /hives/motherbee/nodes/SY.web@motherbee/status reads it): silent (it runs but did not answer), starting, stopped, failed, absent (the orchestrator knows no SY.web@motherbee: its hive's role does not list it); unknown when neither says (view_error, answer_error), or when the orchestrator's lifecycle_state is UNKNOWN (the hive's systemd did not answer for SY.web's unit, sy-web: read it again).",
+            "io_web.exposures is SY.web's side of the exposures' pushes (IO_WEB_EXPOSURES, at each change and every 60 s): pushed_generation, acknowledged_generation (the set SY.web holds), last_answer (taken with each live enablement's key ready or unavailable, refused with its error_code, no_answer, or absent: no SY.web was reached) and since when it answers that way.",
         ],
         "publish_exposure" | "enable_exposure" | "disable_exposure" | "unpublish_exposure" | "issue_exposure_link" => vec![
-            "Fluxbee Cloud's alone (docs/io-web-v2-stage-2-1.md §5.1): SY.admin takes it only from IO.cloud@motherbee's relay. Any other caller, Archi, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route. The operator's brake is kill_node IO.web@motherbee.",
-            "IO.cloud relays only the action's own fields, and never a tenant_id: an exposure is the installation's, not a tenant's.",
+            "Fluxbee Cloud's alone (docs/io-web-v2-stage-2-1.md §5.1): SY.admin takes it only from Fluxbee Cloud's door, SY.cloud@motherbee. Any other caller, Archi, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route.",
+            "SY.cloud relays only the action's own fields, and never a tenant_id: an exposure is the installation's, not a tenant's.",
             "One exposure change at a time (publish, enable, disable, unpublish): another one asked meanwhile answers 409 BUSY with payload.retryable true, nothing read or changed. issue_exposure_link and list_exposures take no lock and never answer BUSY.",
-            "The answer's exposure is the view list_exposures gives: exposure_id, label, host, url, upstream, state (closed or enabled), enabled_until, published_at, certificate {state: covered, pending, waiting_dns, failed, held or off; detail; retry_at}, route {state: acknowledged, pending or no_edge} and io_web {state: acknowledged, pending or absent}.",
-            "publish_exposure {label, upstream} answers {exposure, created}: 409 NO_MAIN_HOST (admin.public_base_url gives no host), HIVE_ADDRESS_REFUSED (the upstream hive is a worker the hive registry records at an address io.web never dials: outside 10/8, 172.16/12, 192.168/16 and fc00::/7, loopback, link-local, the motherbee's own, none, or a name that does not resolve; the detail names the hive, the address and the rule; payload.retryable true only when the name did not resolve or not within 5 s, DNS, which may pass when asked again; the same label and upstream published already answers created false with no such check), EXPOSURE_EXISTS (the label with another upstream, or a second archi), EXPOSURE_LIMIT (16 published); 500 RECORD_FAILED when the registry cannot be written, nothing published. It wakes the ACME client: a host the certificate misses is ordered within a minute once its DNS name answers the main name's addresses.",
-            "enable_exposure {exposure_id, duration_s} answers {exposure, renewed}: 409 IO_WEB_ABSENT (run_node IO.web@motherbee in the root tenant first), 502 VAULT_UNAVAILABLE (nothing changed), 500 RECORD_FAILED. Each enable mints a new key; a renewal keeps the previous enablement's sessions to its own end. At most two enablements live: a retried enable (after a lost answer) makes one more, and the one before the enablement it renews ends at once.",
+            "The answer's exposure is the view list_exposures gives: exposure_id, label, host, url, upstream, state (closed or enabled), enabled_until, published_at, certificate {state: covered, pending, waiting_dns, failed, held or off; detail; retry_at}, route {state: acknowledged, pending or no_edge} and io_web, SY.web's, {state: acknowledged or pending}.",
+            "publish_exposure {label, upstream} answers {exposure, created}: 409 NO_MAIN_HOST (admin.public_base_url gives no host), HIVE_ADDRESS_REFUSED (the upstream hive is a worker the hive registry records at an address SY.web never dials: outside 10/8, 172.16/12, 192.168/16 and fc00::/7, loopback, link-local, the motherbee's own, none, or a name that does not resolve; the detail names the hive, the address and the rule; payload.retryable true only when the name did not resolve or not within 5 s, DNS, which may pass when asked again; the same label and upstream published already answers created false with no such check), EXPOSURE_EXISTS (the label with another upstream, or a second archi), EXPOSURE_LIMIT (16 published); 500 RECORD_FAILED when the registry cannot be written, nothing published. It wakes the ACME client: a host the certificate misses is ordered within a minute once its DNS name answers the main name's addresses.",
+            "enable_exposure {exposure_id, duration_s} answers {exposure, renewed}: 502 VAULT_UNAVAILABLE (nothing changed), 500 RECORD_FAILED. Each enable mints a new key, which SY.web's system ILK owns in the vault; a renewal keeps the previous enablement's sessions to its own end. At most two enablements live: a retried enable (after a lost answer) makes one more, and the one before the enablement it renews ends at once.",
             "disable_exposure {exposure_id} answers {exposure, was_enabled, persisted}; unpublish_exposure {exposure_id} answers {exposure_id, host, removed, route, io_web, persisted}. Each acts at once and then writes the registry; persisted false means the write is tried again every minute.",
-            "issue_exposure_link {exposure_id} answers {exposure_id, url, expires_at (RFC 3339), link_id}: 409 EXPOSURE_CLOSED when not enabled, 503 IO_WEB_UNAVAILABLE (payload.retryable true) when io.web did not answer or holds no key yet. When io.web's set is older (ENABLEMENT_UNKNOWN), SY.admin pushes it and asks once more. The url is a one-time code, opened top-level within about 120 s, once; it is never logged, and the logs name the link by link_id.",
+            "issue_exposure_link {exposure_id} answers {exposure_id, url, expires_at (RFC 3339), link_id}: 409 EXPOSURE_CLOSED when not enabled, 503 IO_WEB_UNAVAILABLE (payload.retryable true) when SY.web did not answer or holds no key yet. When SY.web's set is older (ENABLEMENT_UNKNOWN), SY.admin pushes it and asks once more. The url is a one-time code, opened top-level within about 120 s, once; it is never logged, and the logs name the link by link_id.",
             "404 EXPOSURE_NOT_FOUND names an exposure_id no exposure has; after an unpublish whose answer was lost it means done.",
         ],
         "list_exposures" => vec![
             "Takes no body. The answer is {exposures: [view], count, max: 16}, each view as the exposure actions answer it (docs/io-web-v2-stage-2-1.md §6).",
             "state is closed or enabled (enabled_until set). certificate.state: covered (the served leaf names the host), pending (an order is due or running), waiting_dns (the host's DNS name does not answer the main name's addresses yet; resolved again every 5 min), failed (the CA refused it: detail, retry_at), held (the ACME budget or a hold: retry_at, or the operator's POST /acme/renew) or off (no ACME: the operator certifies by hand).",
-            "route.state: acknowledged (the edge holds the host), pending, or no_edge. io_web.state: acknowledged (io.web answered ok at the current generation), pending (it has not: stopped, after kill_node IO.web@motherbee, restarting, or slow), or absent (IO.web@motherbee has no identity: never launched, run_node IO.web@motherbee in the root tenant; what enable_exposure answers IO_WEB_ABSENT for).",
-            "Read by IO.cloud and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
+            "route.state: acknowledged (the edge holds the host), pending, or no_edge. io_web.state, SY.web's: acknowledged (SY.web answered ok at the current generation) or pending (it has not: stopped, restarting, or slow).",
+            "Read by Fluxbee Cloud's door, SY.cloud, and Archi over the mesh, the operator over HTTP. The changes are Fluxbee Cloud's alone.",
         ],
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
@@ -24496,7 +24187,7 @@ async fn handle_send_node_message(
     {
         return invalid("COGNITION_CLEAR is sent only by cognition_clear");
     }
-    // io.web's commands go only through the exposure actions, Fluxbee Cloud's alone: io.web takes
+    // SY.web's commands go only through the exposure actions, Fluxbee Cloud's alone: SY.web takes
     // them from SY.admin@motherbee, and sent as a plain message they would pass as SY.admin's own
     // (docs/io-web-v2-stage-2-1.md §5.1).
     if req.msg.as_deref().map(str::trim).is_some_and(|msg| {
@@ -26392,7 +26083,7 @@ fn refuse_acme_account_access(action: &str, payload: &serde_json::Value) -> Opti
 /// The secrets only their node reads, each owned by it: an edge's (FINDINGS A-316), an
 /// externalized endpoint's bearer (`edge_channel_secret:<ich>`, the Cloud's door among them), the
 /// edge's TLS certificate and key (`edge_tls*`, the ingress' `edge.tls_vault_key`) and a fanout
-/// endpoint's verify token (`edge_fanout_verify:<ich>`); and io.web's, the key of an exposure's
+/// endpoint's verify token (`edge_fanout_verify:<ich>`); and SY.web's, the key of an exposure's
 /// enablement (`web_exposure_key:<uuid>:<slot>`, docs/io-web-v2-stage-2-1.md §5.6), which signs
 /// its links and sessions. Prefixes, matched whatever their case, as
 /// `fluxbee_sdk::vault::is_cloud_reserved_vault_key` matches them.
@@ -26409,7 +26100,7 @@ const NODE_ONLY_VAULT_KEY_PREFIXES: &[&str] = &[
 /// SY.admin, or that node, read the secret back, and through Archi it reached the AI provider
 /// (A-124). Both are refused `403 RESERVED_KEY` before anything reaches SY.vault. Its metadata
 /// stays readable, and the operator still writes the edge's TLS key (put, rotate, its documented
-/// rollback) and deletes any of them; SY.admin stores the bearers, verify tokens and io.web's keys
+/// rollback) and deletes any of them; SY.admin stores the bearers, verify tokens and SY.web's keys
 /// itself, each owned by its node.
 fn refuse_node_secret_read_back(
     action: &str,
@@ -26434,7 +26125,7 @@ fn refuse_node_secret_read_back(
             "payload": serde_json::Value::Null,
             "error_code": "RESERVED_KEY",
             "error_detail": format!(
-                "{key} is a secret only its node reads (an endpoint's bearer, the edge's TLS key, a fanout's verify token or io.web's exposure key): the admin API neither reads its value nor assigns it to another node; its metadata stays readable (vault_get_metadata)"
+                "{key} is a secret only its node reads (an endpoint's bearer, the edge's TLS key, a fanout's verify token or SY.web's exposure key): the admin API neither reads its value nor assigns it to another node; its metadata stays readable (vault_get_metadata)"
             ),
         })
         .to_string(),
@@ -29403,7 +29094,7 @@ fn admin_action_timeout(action: &str) -> Duration {
         "get_llm_usage" => {
             Duration::from_secs(env_timeout_secs("JSR_ADMIN_USAGE_TIMEOUT_SECS").unwrap_or(20))
         }
-        // web_status: its read of the orchestrator's view of io.web (the node's own answer waits
+        // web_status: its read of the orchestrator's view of SY.web (the node's own answer waits
         // WEB_STATUS_PROBE_TIMEOUT, at the same time).
         "list_admin_actions"
         | "get_admin_action_help"
@@ -30678,7 +30369,7 @@ mod tests {
         }
         for caller in [
             "SY.architect@ingress1",
-            "IO.cloud@egress1",
+            "SY.cloud@egress1",
             "SY.edge@ingress1",
         ] {
             for action in every_mesh_action() {
@@ -30690,13 +30381,14 @@ mod tests {
         }
     }
 
-    /// IO.cloud@motherbee relays the Cloud-exposed actions (the one list `list_cloud_actions`
-    /// advertises), acts on its own channel, and publishes and takes its own pages down as an IO
-    /// node (FINDINGS A-243; the Cloud's list and take-down are not among the exposed actions);
-    /// nothing else. IO.cloud on another hive is an IO node like any other.
+    /// SY.cloud@motherbee, Fluxbee Cloud's door by its exact name, relays the Cloud-exposed actions
+    /// (the one list `list_cloud_actions` advertises), and nothing else: no `IO.*` rule is its, so
+    /// neither its own channels nor pages (docs/io-to-sy-v1.md §2, decision 5). An SY.cloud on
+    /// another hive gets nothing; the old IO.cloud@motherbee is an IO node like any other, with no
+    /// Cloud surface.
     #[test]
-    fn iocloud_on_the_motherbee_relays_only_the_cloud_surface() {
-        let relay = "IO.cloud@motherbee";
+    fn the_cloud_door_relays_only_the_cloud_surface() {
+        assert_eq!(CLOUD_DOOR_NODE, "SY.cloud@motherbee");
         let own = [
             "externalize",
             "unexternalize",
@@ -30705,18 +30397,22 @@ mod tests {
             "unpublish_artifact",
         ];
         for action in every_mesh_action() {
-            let admitted = mesh_admits(relay, action, None, &json!({})).is_ok();
-            let expected = IO_CLOUD_EXPOSED_ACTIONS.contains(&action) || own.contains(&action);
-            assert_eq!(admitted, expected, "{relay} {action}");
-        }
-        for action in IO_CLOUD_EXPOSED_ACTIONS {
-            assert!(
-                mesh_admits("IO.cloud@worker1", action, None, &json!({})).is_err(),
-                "{action}"
+            let admitted = mesh_admits(CLOUD_DOOR_NODE, action, None, &json!({})).is_ok();
+            assert_eq!(
+                admitted,
+                CLOUD_EXPOSED_ACTIONS.contains(&action),
+                "{CLOUD_DOOR_NODE} {action}"
             );
-        }
-        for action in own {
-            assert!(mesh_admits("IO.cloud@worker1", action, None, &json!({})).is_ok());
+            assert!(
+                mesh_admits("SY.cloud@worker1", action, None, &json!({})).is_err(),
+                "SY.cloud@worker1 {action}"
+            );
+            let old_relay = mesh_admits("IO.cloud@motherbee", action, None, &json!({})).is_ok();
+            assert_eq!(
+                old_relay,
+                own.contains(&action),
+                "IO.cloud@motherbee {action}"
+            );
         }
     }
 
@@ -30731,7 +30427,7 @@ mod tests {
         ] {
             assert_eq!(mesh_access(action), Some(MeshAccess::Archi), "{action}");
             for caller in [
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.wf-rules@motherbee",
                 "SY.orchestrator@motherbee",
                 "IO.api.sales@motherbee",
@@ -30891,19 +30587,19 @@ mod tests {
 
     #[test]
     fn cloud_relay_lifecycle_requires_the_claimed_tenant_server_side() {
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         let ilk = serde_json::json!({"ilk_id": "ilk:22222222-2222-4222-8222-222222222222"});
         // A tenant's own lifecycle names the claimed tenant.
         for action in ["delete_tenant", "restore_tenant"] {
             assert!(
-                enforce_cloud_relay_content(relay, action, "motherbee", &ilk).is_err(),
-                "{action} without tenant_id must be refused for IO.cloud"
+                enforce_cloud_relay_content(relay, action, &ilk).is_err(),
+                "{action} without tenant_id must be refused for SY.cloud"
             );
         }
         // An account is not tenant-scoped, but Cloud deletes and restores people only.
         for action in ["delete_ilk", "restore_ilk"] {
             assert!(
-                enforce_cloud_relay_content(relay, action, "motherbee", &ilk).is_err(),
+                enforce_cloud_relay_content(relay, action, &ilk).is_err(),
                 "{action}"
             );
             let people = serde_json::json!({
@@ -30911,7 +30607,7 @@ mod tests {
                 "ilk_type": "human",
             });
             assert!(
-                enforce_cloud_relay_content(relay, action, "motherbee", &people).is_ok(),
+                enforce_cloud_relay_content(relay, action, &people).is_ok(),
                 "{action}"
             );
             let agent = serde_json::json!({
@@ -30919,40 +30615,34 @@ mod tests {
                 "ilk_type": "agent",
             });
             assert!(
-                enforce_cloud_relay_content(relay, action, "motherbee", &agent).is_err(),
+                enforce_cloud_relay_content(relay, action, &agent).is_err(),
                 "{action}"
             );
         }
         // Reads by id are not tenant-filtered.
-        assert!(enforce_cloud_relay_content(relay, "get_ilk", "motherbee", &ilk).is_ok());
+        assert!(enforce_cloud_relay_content(relay, "get_ilk", &ilk).is_ok());
         // the operator (caller None) is not scoped
-        assert!(enforce_cloud_relay_content(None, "delete_ilk", "motherbee", &ilk).is_ok());
+        assert!(enforce_cloud_relay_content(None, "delete_ilk", &ilk).is_ok());
     }
 
     #[test]
     fn cloud_relay_assigns_a_credential_of_its_own_tenant_only() {
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let assign = |tenant: &str, key: &str| serde_json::json!({"key": key, "tenant_id": tenant, "assigned_nodes": ["IO.slack.s@motherbee"]});
-        assert!(enforce_cloud_relay_content(
-            relay,
-            "vault_assign",
-            "motherbee",
-            &assign(t, "slack:t:bot")
-        )
-        .is_ok());
+        assert!(
+            enforce_cloud_relay_content(relay, "vault_assign", &assign(t, "slack:t:bot")).is_ok()
+        );
         // Never the root tenant, never an infrastructure key, nothing else in the request.
         assert!(enforce_cloud_relay_content(
             relay,
             "vault_assign",
-            "motherbee",
             &assign(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID, "slack:t:bot")
         )
         .is_err());
         assert!(enforce_cloud_relay_content(
             relay,
             "vault_assign",
-            "motherbee",
             &assign(
                 t,
                 "edge_channel_secret:ich:00000000-0000-0000-0000-000000000000"
@@ -30961,7 +30651,7 @@ mod tests {
         .is_err());
         let mut extra = assign(t, "slack:t:bot");
         extra["metadata"] = serde_json::json!({"ilk": "ilk:victim"});
-        assert!(enforce_cloud_relay_content(relay, "vault_assign", "motherbee", &extra).is_err());
+        assert!(enforce_cloud_relay_content(relay, "vault_assign", &extra).is_err());
     }
 
     #[test]
@@ -31044,27 +30734,26 @@ mod tests {
 
     #[test]
     fn cloud_relay_set_ilk_tenant_names_the_target_and_admin_stamps_who_for() {
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let set = |tenant: &str| serde_json::json!({"ilk_id":"ilk:22222222-2222-4222-8222-222222222222","tenant_id":tenant});
-        assert!(enforce_cloud_relay_content(relay, "set_ilk_tenant", "motherbee", &set(t)).is_ok());
+        assert!(enforce_cloud_relay_content(relay, "set_ilk_tenant", &set(t)).is_ok());
         assert!(enforce_cloud_relay_content(
             relay,
             "set_ilk_tenant",
-            "motherbee",
             &set(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID)
         )
         .is_err());
         let mut extra = set(t);
         extra["status"] = serde_json::json!("x");
-        assert!(enforce_cloud_relay_content(relay, "set_ilk_tenant", "motherbee", &extra).is_err());
+        assert!(enforce_cloud_relay_content(relay, "set_ilk_tenant", &extra).is_err());
         // Who it is for is the router-stamped caller, whatever the params claim; the executor for
         // an internal plan. Other actions are left alone.
         let mut forged = set(t);
         forged["on_behalf_of"] = serde_json::json!("operator");
         assert_eq!(
             stamp_relay_facts("set_ilk_tenant", forged.clone(), relay, "motherbee")["on_behalf_of"],
-            "IO.cloud@motherbee"
+            "SY.cloud@motherbee"
         );
         assert_eq!(
             stamp_relay_facts("set_ilk_tenant", set(t), None, "motherbee")["on_behalf_of"],
@@ -31081,7 +30770,7 @@ mod tests {
     /// requirement that the hive holding the node checks.
     #[test]
     fn the_relay_facts_come_from_the_caller() {
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let forged =
             serde_json::json!({"node_name": "IO.slack.a@motherbee", "launched_by": "archi"});
@@ -31157,11 +30846,11 @@ mod tests {
 
     #[test]
     fn cloud_relay_content_for_the_stage_four_actions() {
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
         let check = |action: &str, params: serde_json::Value| {
-            enforce_cloud_relay_content(relay, action, "motherbee", &params)
+            enforce_cloud_relay_content(relay, action, &params)
         };
         // The whole tenant but pending, a root sponsor or an unknown field.
         assert!(check(
@@ -31340,7 +31029,7 @@ mod tests {
         )
         .is_ok());
         for (base, path) in [
-            ("io.cloud", package.clone()),
+            ("ai.generic", package.clone()),
             ("wf.engine", format!("{DIST_RUNTIME_ROOT_DIR}/io.slack/1")),
             (
                 "wf.engine",
@@ -31360,7 +31049,7 @@ mod tests {
             );
         }
         // Archi and the Cloud relay are not held to the WF rows; a WF node runs no other WF node.
-        for other in ["SY.architect@motherbee", "IO.cloud@motherbee"] {
+        for other in ["SY.architect@motherbee", "SY.cloud@motherbee"] {
             assert!(mesh_admits(other, "run_node", None, &node("IO.slack.a@motherbee")).is_ok());
         }
         assert!(mesh_admits(
@@ -31567,7 +31256,7 @@ mod tests {
         }
         // Nobody else but Archi asks for these.
         for other in [
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.orchestrator@worker1",
             "WF.invoice@worker1",
         ] {
@@ -31762,7 +31451,7 @@ mod tests {
         for (caller, expected) in [
             (None, "operator"),
             (Some("SY.architect@motherbee"), "archi"),
-            (Some("IO.cloud@motherbee"), "cloud"),
+            (Some("SY.cloud@motherbee"), "cloud"),
             (
                 Some("WF.admin.internal.diag@motherbee"),
                 "WF.admin.internal.diag@motherbee",
@@ -31782,12 +31471,12 @@ mod tests {
     }
 
     #[test]
-    fn cloud_relay_gate_allows_only_iocloud_over_mesh() {
-        let relay = "IO.cloud@motherbee";
-        // FIX-1 (HIGH): IO.cloud is DEFAULT-DENY beyond the exposed set — a compromised relay
-        // cannot be a confused deputy for these privileged actions. (delete_ilk left this list on
-        // 2026-09-28: it now only MARKS and is tenant-scoped; the physical purges stay denied.
-        // kill_node left it on 2026-10-15, D14: only for the IO nodes Cloud launched in its
+    fn cloud_relay_gate_allows_only_the_cloud_door_over_mesh() {
+        let relay = CLOUD_DOOR_NODE;
+        // FIX-1 (HIGH): the Cloud door is DEFAULT-DENY beyond the exposed set — a compromised
+        // relay cannot be a confused deputy for these privileged actions. (delete_ilk left this
+        // list on 2026-09-28: it now only MARKS and is tenant-scoped; the physical purges stay
+        // denied. kill_node left it on 2026-10-15, D14: only for the IO nodes Cloud launched in its
         // tenant, which stamp_relay_facts requires and the hive holding the node checks.)
         for evil in [
             "vault_get",
@@ -31811,33 +31500,32 @@ mod tests {
         ] {
             assert!(
                 mesh_admits(relay, evil, None, &json!({})).is_err(),
-                "IO.cloud must be denied non-exposed action '{evil}'"
+                "the Cloud door must be denied non-exposed action '{evil}'"
             );
         }
-        // U-11: a channel command is NOT a relay — it is the node acting for ITSELF, and the
-        // handler's `authorize_channel_command` enforces owner == caller.
-        for self_service in ["externalize", "unexternalize", "list_externalized"] {
+        // docs/io-to-sy-v1.md §2, decision 5: SY.cloud leaves every IO.* rule. A channel command
+        // (U-11: the node acting for ITSELF) and a page's publish or take-down (FINDINGS A-243)
+        // were IO.cloud's only for being an IO node; SY.cloud uses neither, and gets neither. The
+        // Cloud's list and take-down of its tenant's pages are no exposed action either.
+        for io_rule in [
+            "externalize",
+            "unexternalize",
+            "list_externalized",
+            "publish_artifact",
+            "unpublish_artifact",
+        ] {
             assert!(
-                mesh_admits(relay, self_service, None, &json!({})).is_ok(),
-                "IO.cloud must reach the channel gate for its own '{self_service}'"
+                mesh_admits(relay, io_rule, None, &json!({})).is_err(),
+                "the Cloud door must not reach '{io_rule}'"
             );
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&io_rule));
         }
-        // FINDINGS A-243: neither is a page's publish or take-down. As every IO node, IO.cloud
-        // publishes and takes down only the pages it published itself (the handler checks the
-        // page's publisher, so a tenant's page is refused it; it publishes none today). The
-        // Cloud's list and take-down of its tenant's pages are no exposed action: they wait for
-        // the Cloud track.
-        for own_pages in ["publish_artifact", "unpublish_artifact"] {
-            assert!(
-                mesh_admits(relay, own_pages, None, &json!({})).is_ok(),
-                "IO.cloud must reach the publisher check for its own '{own_pages}'"
-            );
-            assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&own_pages));
-        }
-        // EDGE-06: the exposed provisioning actions come over the mesh from IO.cloud in the admin's
-        // hive and from Archi; from nobody else, the orchestrators and the lab's diagnostic nodes
-        // included. (SY.wf-rules launches, restarts and reads its own WF nodes through its rows.)
-        for action in IO_CLOUD_EXPOSED_ACTIONS {
+        // EDGE-06: the exposed provisioning actions come over the mesh from the Cloud door,
+        // SY.cloud@motherbee by its exact name, and from Archi; from nobody else, the old
+        // IO.cloud@motherbee, an SY.cloud on another hive, the orchestrators and the lab's
+        // diagnostic nodes included. (SY.wf-rules launches, restarts and reads its own WF nodes
+        // through its rows.)
+        for action in CLOUD_EXPOSED_ACTIONS {
             assert!(mesh_admits(relay, action, None, &json!({})).is_ok());
             // Archi reaches every exposed action but Fluxbee Cloud's own (`MeshAccess::Cloud`: the
             // exposures' writes, docs/io-web-v2-stage-2-1.md §5.1).
@@ -31847,7 +31535,8 @@ mod tests {
                 "{action}"
             );
             for other in [
-                "IO.cloud@worker1",
+                "IO.cloud@motherbee",
+                "SY.cloud@worker1",
                 "IO.slack@motherbee",
                 "AI.worker@motherbee",
                 "WF.admin.internal.diag@motherbee",
@@ -31864,10 +31553,10 @@ mod tests {
 
     #[test]
     fn cloud_relay_content_reenforced_server_side() {
-        let io = Some("IO.cloud@motherbee");
+        let io = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let check = |action: &str, params: serde_json::Value| {
-            enforce_cloud_relay_content(io, action, "motherbee", &params)
+            enforce_cloud_relay_content(io, action, &params)
         };
         // run_node: IO.* only, in the claimed tenant.
         assert!(check(
@@ -31893,7 +31582,7 @@ mod tests {
                     serde_json::json!({"key":"k","metadata":{"tenant_id":t,bad:"x"}})
                 )
                 .is_err(),
-                "vault_put must reject metadata.{bad} from io.cloud"
+                "vault_put must reject metadata.{bad} from SY.cloud"
             );
         }
         // owner_node must be IO.* (top-level or in metadata).
@@ -31914,14 +31603,14 @@ mod tests {
             "edge_fanout_verify:ich:14b66389-d425-531c-a140-a591d25e8f39",
         ] {
             assert!(check("vault_put", serde_json::json!({"key":reserved,"metadata":{"tenant_id":t,"resource_type":"bearer_token"}})).is_err(),
-                "vault_put must reject reserved infra key {reserved} from io.cloud");
+                "vault_put must reject reserved infra key {reserved} from SY.cloud");
             assert!(
                 check(
                     "vault_delete",
                     serde_json::json!({"key":reserved,"tenant_id":t})
                 )
                 .is_err(),
-                "vault_delete must reject reserved infra key {reserved} from io.cloud"
+                "vault_delete must reject reserved infra key {reserved} from SY.cloud"
             );
         }
         // Legit: clean metadata + IO.* owner_node + the claimed tenant is fine.
@@ -31930,14 +31619,12 @@ mod tests {
         assert!(enforce_cloud_relay_content(
             None,
             "run_node",
-            "motherbee",
             &serde_json::json!({"node_name":"AI.worker@motherbee"})
         )
         .is_ok());
         assert!(enforce_cloud_relay_content(
             Some("SY.orchestrator@motherbee"),
             "vault_put",
-            "motherbee",
             &serde_json::json!({"metadata":{"ilk":"x"}})
         )
         .is_ok());
@@ -31945,7 +31632,7 @@ mod tests {
 
     #[test]
     fn cloud_relay_every_tenant_action_names_the_claimed_tenant_never_the_root() {
-        let io = Some("IO.cloud@motherbee");
+        let io = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let root = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
         // (action, params with the tenant set to TENANT)
@@ -31978,9 +31665,7 @@ mod tests {
             ),
         ];
         for (action, params) in shapes {
-            let check = |tenant: &str| {
-                enforce_cloud_relay_content(io, action, "motherbee", &params(tenant))
-            };
+            let check = |tenant: &str| enforce_cloud_relay_content(io, action, &params(tenant));
             assert!(check(t).is_ok(), "{action} with the claimed tenant");
             assert!(check(root).is_err(), "{action} on the root tenant");
             assert!(
@@ -32002,7 +31687,6 @@ mod tests {
         assert!(enforce_cloud_relay_content(
             io,
             "create_tenant",
-            "motherbee",
             &serde_json::json!({"name":"Acme"})
         )
         .is_ok());
@@ -32010,10 +31694,10 @@ mod tests {
 
     #[test]
     fn cloud_relay_reads_and_edits_stay_narrow() {
-        let io = Some("IO.cloud@motherbee");
+        let io = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
         let check = |action: &str, params: serde_json::Value| {
-            enforce_cloud_relay_content(io, action, "motherbee", &params)
+            enforce_cloud_relay_content(io, action, &params)
         };
         // vault_list: the tenant, a resource type, a prefix and a limit; never an owner or tags.
         assert!(check("vault_list", serde_json::json!({"filter":{"tenant_id":t,"resource_type":"gmail","prefix":"google:","limit":50}})).is_ok());
@@ -32070,11 +31754,10 @@ mod tests {
     /// claims, never the root tenant's nor every tenant's, and nothing outside the question.
     #[test]
     fn cloud_relay_reads_only_its_claimed_tenants_llm_usage() {
-        let io = Some("IO.cloud@motherbee");
+        let io = Some("SY.cloud@motherbee");
         let t = "tnt:11111111-1111-4111-8111-111111111111";
-        let check = |params: serde_json::Value| {
-            enforce_cloud_relay_content(io, "get_llm_usage", "motherbee", &params)
-        };
+        let check =
+            |params: serde_json::Value| enforce_cloud_relay_content(io, "get_llm_usage", &params);
         assert!(check(serde_json::json!({
             "tenant_id": t, "from": "2026-10-01T00:00:00Z", "to": "2026-11-01T00:00:00Z",
             "group_by": "day", "limit": 50
@@ -32098,16 +31781,15 @@ mod tests {
         }
         // The operator and Archi are not held to it.
         let every = serde_json::json!({"all_tenants": true});
-        assert!(enforce_cloud_relay_content(None, "get_llm_usage", "motherbee", &every).is_ok());
+        assert!(enforce_cloud_relay_content(None, "get_llm_usage", &every).is_ok());
         assert!(enforce_cloud_relay_content(
             Some("SY.architect@motherbee"),
             "get_llm_usage",
-            "motherbee",
             &every
         )
         .is_ok());
-        // Over the mesh, IO.cloud and Archi, nobody else.
-        for caller in ["IO.cloud@motherbee", "SY.architect@motherbee"] {
+        // Over the mesh, Fluxbee Cloud's door and Archi, nobody else.
+        for caller in ["SY.cloud@motherbee", "SY.architect@motherbee"] {
             assert!(mesh_admits(caller, "get_llm_usage", None, &json!({})).is_ok());
         }
         assert!(mesh_admits("AI.sales@motherbee", "get_llm_usage", None, &json!({})).is_err());
@@ -32138,7 +31820,7 @@ mod tests {
         }
         for caller in [
             "SY.architect@worker1",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "AI.sales@motherbee",
             "WF.admin.internal.diag@motherbee",
         ] {
@@ -32419,7 +32101,7 @@ mod tests {
         assert!(!owner_node_has_deterministic_ilk("AI.demo@motherbee"));
     }
 
-    /// The Cloud-exposed surface: these twenty, io.web's exposure actions once the SDK's catalog
+    /// The Cloud-exposed surface: these twenty, SY.web's exposure actions once the SDK's catalog
     /// lists them (docs/io-web-v2-stage-2-1.md §8, R4, a later release of the SDK alone), and
     /// SY.deploy's six orders (docs/digital-executive-v1-stage-2.md §2). Every exposed action is in
     /// the registry, and `list_cloud_actions` projects exactly the exposed set.
@@ -32450,7 +32132,7 @@ mod tests {
         .into_iter()
         .collect();
         let configured_surface: std::collections::HashSet<&str> =
-            IO_CLOUD_EXPOSED_ACTIONS.iter().copied().collect();
+            CLOUD_EXPOSED_ACTIONS.iter().copied().collect();
         let exposure_and_deploy_actions: std::collections::HashSet<&str> =
             exposures::EXPOSURE_CLOUD_ACTIONS
                 .iter()
@@ -32466,14 +32148,14 @@ mod tests {
             expected_surface
         );
 
-        // Every IO.cloud-exposed action must exist in the registry, else a typo would silently
+        // Every Cloud-exposed action must exist in the registry, else a typo would silently
         // drop it from Cloud's discoverable surface (and later from the authz gate).
         let registry: std::collections::HashSet<&str> =
             INTERNAL_ACTION_REGISTRY.iter().map(|s| s.action).collect();
-        for action in IO_CLOUD_EXPOSED_ACTIONS {
+        for action in CLOUD_EXPOSED_ACTIONS {
             assert!(
                 registry.contains(action),
-                "IO_CLOUD_EXPOSED_ACTIONS lists '{action}' not in INTERNAL_ACTION_REGISTRY"
+                "CLOUD_EXPOSED_ACTIONS lists '{action}' not in INTERNAL_ACTION_REGISTRY"
             );
         }
         // The capability projection returns exactly the exposed set.
@@ -32865,8 +32547,8 @@ mod tests {
     }
 
     /// FINDINGS A-198: a read without pages names its HTTP route, but never to Fluxbee Cloud's
-    /// relay, which reaches SY.admin only through IO.cloud: Cloud is told the pages, or that the
-    /// answer has no smaller form.
+    /// relay, which reaches SY.admin only through its door, SY.cloud: Cloud is told the pages, or
+    /// that the answer has no smaller form.
     #[test]
     fn a_read_s_reply_too_large_names_its_route_but_never_to_cloud() {
         let read = admin_reply_too_large_detail(
@@ -32883,7 +32565,7 @@ mod tests {
         assert_eq!(read["http"], json!("GET /installation/update"));
 
         assert_eq!(
-            admin_reply_hint_reach("IO.cloud@motherbee"),
+            admin_reply_hint_reach("SY.cloud@motherbee"),
             AdminReplyHint::PagesOnly
         );
         assert_eq!(
@@ -33262,10 +32944,9 @@ mod tests {
             "payload": {
                 "url": "/e/ich:1",
                 "ich": "ich:1",
-                "owner_l2_name": "IO.cloud@motherbee",
+                "owner_l2_name": "SY.cloud@motherbee",
                 "edge_node": "SY.edge@ingress1",
                 "token": TOKEN,
-                "edge_applied": false,
                 "warning": "w".repeat(3_000),
             },
         });
@@ -33724,14 +33405,14 @@ mod tests {
         assert!(message.contains("executor_execute_plan ran"), "{message}");
     }
 
-    /// FINDINGS A-198: the provisioning catalog IO.cloud reads over the mesh stays within 100 KiB,
+    /// FINDINGS A-198: the provisioning catalog SY.cloud reads over the mesh stays within 100 KiB,
     /// so its growth fails here and not on a hive.
     #[test]
     fn the_cloud_catalog_s_mesh_reply_stays_within_100_kib() {
         let (status, body) = build_cloud_actions_catalog_response();
         assert_eq!(status, 200);
         let envelope: Value = serde_json::from_str(&body).expect("envelope");
-        let request = mesh_admin_request("list_cloud_actions", "IO.cloud@motherbee");
+        let request = mesh_admin_request("list_cloud_actions", "SY.cloud@motherbee");
         let reply = admin_command_response_message(
             &Uuid::new_v4().to_string(),
             &request,
@@ -34032,18 +33713,21 @@ mod tests {
 
     #[test]
     fn externalize_authz_gate_io_prefix_and_ownership() {
-        let owner = "IO.cloud@motherbee";
+        let owner = "IO.api.sales@motherbee";
         // Trusted internal path (no router-stamped origin) is always allowed.
         assert!(authorize_channel_command(None, owner).is_ok());
         // The owner externalizing its own channel is allowed (I1 + I8).
-        assert!(authorize_channel_command(Some("IO.cloud@motherbee"), owner).is_ok());
+        assert!(authorize_channel_command(Some("IO.api.sales@motherbee"), owner).is_ok());
         // A non-IO node is rejected (I1) even if the name matched some owner.
         assert!(authorize_channel_command(Some("SY.admin@motherbee"), owner).is_err());
         assert!(authorize_channel_command(Some("AI.sales@motherbee"), owner).is_err());
         // An IO node may NOT externalize someone else's channel (I8).
         assert!(authorize_channel_command(Some("IO.other@motherbee"), owner).is_err());
         // Same node name, different hive is still a different node — rejected (I8, exact match).
-        assert!(authorize_channel_command(Some("IO.cloud@worker1"), owner).is_err());
+        assert!(authorize_channel_command(Some("IO.api.sales@worker1"), owner).is_err());
+        // Fluxbee Cloud's door is no IO node: publish_cloud_endpoint opens it on the trusted path,
+        // and SY.cloud never asks for it itself (docs/io-to-sy-v1.md §2, decision 5).
+        assert!(authorize_channel_command(Some(CLOUD_DOOR_NODE), CLOUD_DOOR_NODE).is_err());
     }
 
     fn ich_option(
@@ -34063,20 +33747,65 @@ mod tests {
         }
     }
 
+    /// SY.cloud's door channel, the one `publish_cloud_endpoint` opens: its type `cloud` and its
+    /// address `door`, owned by `CLOUD_DOOR_NODE` and enabled. Another channel it owns (an
+    /// account's `cloud` email, or another type), the same channel of another owner (the old
+    /// IO.cloud's, an SY.cloud on another hive) or a disabled one is not the door.
+    #[test]
+    fn the_cloud_door_ich_is_sy_clouds_cloud_door_channel() {
+        let channel = |ich: &str, owner: &str, channel_type: &str, address: &str, enabled: bool| {
+            fluxbee_sdk::identity::IdentityIchOption {
+                channel_type: channel_type.to_string(),
+                address: address.to_string(),
+                ..ich_option(ich, Some(owner), enabled)
+            }
+        };
+        let door = channel("ich:door", CLOUD_DOOR_NODE, "cloud", "door", true);
+        let others = vec![
+            channel(
+                "ich:email",
+                CLOUD_DOOR_NODE,
+                "cloud",
+                "someone@acme.com",
+                true,
+            ),
+            channel("ich:http", CLOUD_DOOR_NODE, "http", "door", true),
+            channel("ich:old", "IO.cloud@motherbee", "cloud", "door", true),
+            channel("ich:worker", "SY.cloud@worker1", "cloud", "door", true),
+        ];
+        let with_door = others.iter().cloned().chain([door]).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_cloud_door_ich(with_door),
+            Ok("ich:door".to_string())
+        );
+        let none = resolve_cloud_door_ich(others.clone()).expect_err("no door");
+        assert!(
+            none.contains("SY.cloud@motherbee has no door channel (cloud, door)"),
+            "{none}"
+        );
+        let disabled = others
+            .iter()
+            .cloned()
+            .chain([channel("ich:door", CLOUD_DOOR_NODE, "cloud", "door", false)])
+            .collect::<Vec<_>>();
+        let refused = resolve_cloud_door_ich(disabled).expect_err("a disabled door");
+        assert!(refused.contains("is disabled"), "{refused}");
+    }
+
     #[test]
     fn externalize_requires_enabled_ich_with_owner() {
         assert_eq!(
             resolve_externalize_owner(
-                vec![ich_option("ich:ok", Some("IO.cloud@motherbee"), true)],
+                vec![ich_option("ich:ok", Some("IO.api.sales@motherbee"), true)],
                 "ich:ok"
             )
             .unwrap(),
-            "IO.cloud@motherbee"
+            "IO.api.sales@motherbee"
         );
         assert!(resolve_externalize_owner(
             vec![ich_option(
                 "ich:disabled",
-                Some("IO.cloud@motherbee"),
+                Some("IO.api.sales@motherbee"),
                 false
             )],
             "ich:disabled"
@@ -34093,7 +33822,7 @@ mod tests {
     #[test]
     fn list_externalized_filters_to_callers_own_channels() {
         let channels = vec![
-            json!({"ich":"ich:a","owner_l2_name":"IO.cloud@motherbee"}),
+            json!({"ich":"ich:a","owner_l2_name":"IO.api.sales@motherbee"}),
             json!({"ich":"ich:b","owner_l2_name":"IO.other@motherbee"}),
         ];
         assert_eq!(
@@ -34102,9 +33831,11 @@ mod tests {
                 .len(),
             2
         );
-        let own =
-            filter_externalized_channels_for_caller(channels.clone(), Some("IO.cloud@motherbee"))
-                .unwrap();
+        let own = filter_externalized_channels_for_caller(
+            channels.clone(),
+            Some("IO.api.sales@motherbee"),
+        )
+        .unwrap();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0]["ich"], json!("ich:a"));
         assert!(
@@ -34354,7 +34085,6 @@ mod tests {
             )),
             exposures,
             name_resolver: Arc::new(NoDns),
-            node_ilk: Arc::new(|_, _| Err("no shared memory in the tests".to_string())),
             connected_nodes: Arc::new(|_| Err("no shared memory in the tests".to_string())),
             publisher_tenant: Arc::new(|_, _| Err("no shared memory in the tests".to_string())),
             channel_options: Arc::new(|_| Err("no shared memory in the tests".to_string())),
@@ -36611,10 +36341,12 @@ mod tests {
 
     /// FINDINGS A-356 and A-357: the executor's schema gives a list field an array, where
     /// vault_assign's lists were typed `array<string>`, which `admin_contract_field_schema` read as a
-    /// string, so a plan step that passed a list was refused; and publish_cloud_endpoint's
-    /// `cloud_node` is optional, never a field every plan step must name.
+    /// string, so a plan step that passed a list was refused; and publish_cloud_endpoint requires
+    /// `edge_node` alone. It names no node since the SY move (docs/io-to-sy-v1.md): its door is
+    /// SY.cloud's, so its `cloud_node`, optional since A-356, is gone, and a step naming it is
+    /// refused.
     #[test]
-    fn the_executor_s_schemas_take_lists_as_arrays_and_cloud_node_as_optional() {
+    fn the_executor_s_schemas_take_lists_as_arrays_and_name_no_cloud_node() {
         let assign = resolve_internal_action_spec("vault_assign").expect("vault_assign action");
         let schema = build_admin_executor_function_definition(assign).parameters_json_schema;
         for field in ["assigned_nodes", "assigned_ilks"] {
@@ -36632,10 +36364,9 @@ mod tests {
             .expect("publish_cloud_endpoint action");
         let schema = build_admin_executor_function_definition(publish).parameters_json_schema;
         assert_eq!(schema["required"], json!(["edge_node"]));
-        assert_eq!(
-            schema["properties"]["cloud_node"]["type"],
-            json!(["string", "null"])
-        );
+        assert!(schema["properties"].get("cloud_node").is_none(), "{schema}");
+        let named = json!({ "edge_node": "SY.edge@ingress1", "cloud_node": CLOUD_DOOR_NODE });
+        assert!(validate_value_against_schema(&named, &schema, "args").is_err());
         assert_eq!(
             schema["properties"]["cloud_origins"]["type"],
             json!(["array", "null"])
@@ -38105,7 +37836,7 @@ mod tests {
                     "AI.support@motherbee",
                     "SY.architect@worker1",
                     "SY.wf-rules@motherbee",
-                    "IO.cloud@motherbee",
+                    "SY.cloud@motherbee",
                 ] {
                     assert!(
                         mesh_admits(caller, action, Some(PRIMARY_HIVE_ID), &set(node)).is_err(),
@@ -38248,7 +37979,7 @@ mod tests {
             Some(""),
             Some("SY.admin@motherbee"),
             Some("AI.report"),
-            Some("IO.cloud@"),
+            Some("IO.api@"),
         ] {
             assert!(authorize_artifact_publisher(denied).is_err());
         }
@@ -38373,8 +38104,8 @@ mod tests {
             mesh_access("unpublish_artifact"),
             Some(MeshAccess::Publisher)
         );
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"unpublish_artifact"));
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"list_published_artifacts"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"unpublish_artifact"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"list_published_artifacts"));
     }
 
     #[test]
@@ -38550,7 +38281,7 @@ mod tests {
             assert_eq!(body["error_code"], "RESERVED_KEY", "{action}");
         }
         // Over the mesh, as Archi or Cloud would ask.
-        for caller in ["SY.architect@motherbee", "IO.cloud@motherbee"] {
+        for caller in ["SY.architect@motherbee", "SY.cloud@motherbee"] {
             let refused = dispatch_internal_admin_command(
                 &ctx,
                 &ctx.rpc,
@@ -38656,7 +38387,7 @@ mod tests {
         }
     }
 
-    /// docs/io-web-v2-stage-2-1.md §5.6: io.web's exposure keys join the secrets only their node
+    /// docs/io-web-v2-stage-2-1.md §5.6: SY.web's exposure keys join the secrets only their node
     /// reads. vault_get and vault_assign of one are refused 403 RESERVED_KEY before anything
     /// reaches SY.vault, over HTTP and over the mesh alike; otherwise an assign to SY.admin, then a
     /// get through it, would read the key back and mint links (A-316). Its metadata stays
@@ -38687,7 +38418,7 @@ mod tests {
                 assert!(
                     body["error_detail"]
                         .as_str()
-                        .is_some_and(|detail| detail.contains("io.web's exposure key")),
+                        .is_some_and(|detail| detail.contains("SY.web's exposure key")),
                     "{body}"
                 );
             }
@@ -38832,7 +38563,7 @@ mod tests {
                 json!({ "node_name": "WF.invoice@joining1", "runtime": "wf.invoice" }),
             ),
             (
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "add_hive",
                 json!({ "hive_id": "worker9" }),
             ),
@@ -40256,15 +39987,15 @@ mod tests {
 
     // --- GET /web/status (docs/io-web-v2.md §11.2) -----------------------------------------
 
-    const WEB_IO_NODE: &str = "IO.web@motherbee";
+    const WEB_NODE: &str = "SY.web@motherbee";
     /// When the edge started to answer the way the last push records (Unix seconds).
     const WEB_SINCE: i64 = 1_792_700_000;
 
-    /// How the test answers io.web's two reads: the orchestrator's view of the node and the
+    /// How the test answers SY.web's two reads: the orchestrator's view of the node and the
     /// node's own NODE_STATUS_GET.
     #[derive(Clone, Copy, Debug)]
-    enum IoWebScript {
-        /// The orchestrator has no IO.web@motherbee, and the router reaches no such node.
+    enum SyWebScript {
+        /// The orchestrator knows no SY.web@motherbee, and the router reaches no such node.
         Absent,
         /// The orchestrator sees it running, and it answers.
         Running,
@@ -40275,40 +40006,39 @@ mod tests {
     }
 
     /// Answer the two reads of one `GET /web/status` as `script` says.
-    async fn answer_io_web_reads(
+    async fn answer_sy_web_reads(
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        script: IoWebScript,
+        script: SyWebScript,
     ) {
         for _ in 0..2 {
             let sent = harness
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("a read of io.web");
+                .expect("a read of SY.web");
             if sent.meta.msg_type == "admin" {
                 assert_eq!(sent.meta.action.as_deref(), Some("get_node_status"));
                 assert_eq!(
                     dst_of(&sent),
                     json!(format!("SY.orchestrator@{PRIMARY_HIVE_ID}"))
                 );
-                assert_eq!(sent.payload["node_name"], WEB_IO_NODE);
+                assert_eq!(sent.payload["node_name"], WEB_NODE);
                 assert_eq!(sent.payload["target"], PRIMARY_HIVE_ID);
                 let view = match script {
-                    IoWebScript::Absent => json!({
+                    SyWebScript::Absent => json!({
                         "status": "error",
                         "error_code": "NODE_NOT_FOUND",
-                        "message": "node 'IO.web@motherbee' not found",
+                        "message": "node 'SY.web@motherbee' not found",
                     }),
-                    IoWebScript::Running | IoWebScript::Silent => json!({
+                    SyWebScript::Running | SyWebScript::Silent => json!({
                         "status": "ok",
-                        "node_name": WEB_IO_NODE,
+                        "node_name": WEB_NODE,
                         "node_status": {
-                            "node_name": WEB_IO_NODE,
+                            "node_name": WEB_NODE,
                             "lifecycle_state": "RUNNING",
                             "health_state": "HEALTHY",
-                            "runtime": { "name": "io.web", "resolved_version": "0.1.85" },
                         },
                     }),
-                    IoWebScript::Unknown => json!({
+                    SyWebScript::Unknown => json!({
                         "status": "error",
                         "error_code": "ORCHESTRATOR_BOOTING",
                         "message": "the orchestrator is still booting; retry shortly",
@@ -40320,14 +40050,14 @@ mod tests {
                 harness.inject(answer).await.unwrap();
             } else {
                 assert_eq!(sent.meta.msg.as_deref(), Some(MSG_NODE_STATUS_GET));
-                assert_eq!(dst_of(&sent), json!(WEB_IO_NODE));
+                assert_eq!(dst_of(&sent), json!(WEB_NODE));
                 let answer = match script {
-                    IoWebScript::Absent => Some(reply_to(
+                    SyWebScript::Absent => Some(reply_to(
                         &sent,
                         MSG_UNREACHABLE,
-                        json!({ "reason": "NODE_NOT_FOUND", "original_dst": WEB_IO_NODE }),
+                        json!({ "reason": "NODE_NOT_FOUND", "original_dst": WEB_NODE }),
                     )),
-                    IoWebScript::Running => Some(reply_to(
+                    SyWebScript::Running => Some(reply_to(
                         &sent,
                         MSG_NODE_STATUS_GET_RESPONSE,
                         json!({
@@ -40336,7 +40066,7 @@ mod tests {
                             "lifecycle_state": "CONFIGURED",
                         }),
                     )),
-                    IoWebScript::Silent | IoWebScript::Unknown => None,
+                    SyWebScript::Silent | SyWebScript::Unknown => None,
                 };
                 if let Some(answer) = answer {
                     harness.inject(answer).await.unwrap();
@@ -40345,12 +40075,12 @@ mod tests {
         }
     }
 
-    /// One `GET /web/status` payload, with io.web's reads answered as `script` says; the node's
+    /// One `GET /web/status` payload, with SY.web's reads answered as `script` says; the node's
     /// own answer is waited for 100 ms.
     async fn web_status_with(
         ctx: &AdminContext,
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        script: IoWebScript,
+        script: SyWebScript,
     ) -> Value {
         let status = web_status_payload(
             ctx,
@@ -40358,7 +40088,7 @@ mod tests {
             Duration::from_secs(5),
             Duration::from_millis(100),
         );
-        let (payload, ()) = tokio::join!(status, answer_io_web_reads(harness, script));
+        let (payload, ()) = tokio::join!(status, answer_sy_web_reads(harness, script));
         payload
     }
 
@@ -40410,7 +40140,7 @@ mod tests {
                     "last_failure": { "at": unix_rfc3339(failed_at), "kind": "handshake" },
                 }),
             ),
-            // The routes acknowledged, and no way to io.web: every web host answers 502.
+            // The routes acknowledged, and no way to SY.web: every web host answers 502.
             (
                 Some(acknowledged(EdgeWebUpstream {
                     state: "unavailable".to_string(),
@@ -40459,7 +40189,7 @@ mod tests {
             let pushed = push.is_some();
             let edge_of_push = push.as_ref().and_then(|push| push.edge.clone());
             with_last_push(&mut ctx, web_routes(&[WEB_ARCHI], Ok(edge)), push);
-            let payload = web_status_with(&ctx, &mut harness, IoWebScript::Absent).await;
+            let payload = web_status_with(&ctx, &mut harness, SyWebScript::Absent).await;
             let routes = &payload["routes"];
             assert_eq!(routes["state"], state, "{payload}");
             assert_eq!(routes["set"], set, "{state}");
@@ -40482,14 +40212,14 @@ mod tests {
         }
     }
 
-    /// io.web absent, running and silent, and unknown when neither read says: each a state, never
-    /// an error.
+    /// SY.web absent, running and silent, and unknown when neither read says: each a state, never
+    /// an error. SY.web is an SY service: no runtime version of its own.
     #[tokio::test]
-    async fn the_web_status_names_io_webs_state() {
-        let (ctx, mut harness) = opa_test_admin("web-status-io-web");
-        let absent = web_status_with(&ctx, &mut harness, IoWebScript::Absent).await;
+    async fn the_web_status_names_sy_webs_state() {
+        let (ctx, mut harness) = opa_test_admin("web-status-sy-web");
+        let absent = web_status_with(&ctx, &mut harness, SyWebScript::Absent).await;
         let io_web = &absent["io_web"];
-        assert_eq!(io_web["node"], WEB_IO_NODE);
+        assert_eq!(io_web["node"], WEB_NODE);
         assert_eq!(io_web["state"], "absent", "{absent}");
         assert_eq!(io_web["lifecycle_state"], Value::Null);
         assert_eq!(io_web["view_error"], Value::Null, "no node is no error");
@@ -40501,22 +40231,22 @@ mod tests {
             "{io_web}"
         );
 
-        let running = web_status_with(&ctx, &mut harness, IoWebScript::Running).await;
+        let running = web_status_with(&ctx, &mut harness, SyWebScript::Running).await;
         let io_web = &running["io_web"];
         assert_eq!(io_web["state"], "running", "{running}");
         assert_eq!(io_web["lifecycle_state"], "RUNNING");
-        assert_eq!(io_web["runtime_version"], "0.1.85");
+        assert!(io_web.get("runtime_version").is_none(), "{io_web}");
         assert_eq!(io_web["answer"]["health_state"], "HEALTHY");
         assert_eq!(io_web["answer_error"], Value::Null);
 
-        let silent = web_status_with(&ctx, &mut harness, IoWebScript::Silent).await;
+        let silent = web_status_with(&ctx, &mut harness, SyWebScript::Silent).await;
         let io_web = &silent["io_web"];
         assert_eq!(io_web["state"], "silent", "{silent}");
         assert_eq!(io_web["lifecycle_state"], "RUNNING");
         assert_eq!(io_web["answer"], Value::Null);
         assert_eq!(io_web["answer_error"], "no answer in 100ms");
 
-        let unknown = web_status_with(&ctx, &mut harness, IoWebScript::Unknown).await;
+        let unknown = web_status_with(&ctx, &mut harness, SyWebScript::Unknown).await;
         let io_web = &unknown["io_web"];
         assert_eq!(io_web["state"], "unknown", "{unknown}");
         assert!(
@@ -40530,12 +40260,12 @@ mod tests {
     /// The node's own answer says it runs, whatever the orchestrator; without it, the
     /// orchestrator's lifecycle names the state.
     #[test]
-    fn io_webs_state_comes_from_its_answer_then_from_the_orchestrator() {
-        let found = |lifecycle: &str| IoWebView::Found(json!({ "lifecycle_state": lifecycle }));
+    fn sy_webs_state_comes_from_its_answer_then_from_the_orchestrator() {
+        let found = |lifecycle: &str| SyWebView::Found(json!({ "lifecycle_state": lifecycle }));
         for (view, answered, state) in [
             (found("STOPPED"), true, "running"),
             (
-                IoWebView::Unavailable("no answer".to_string()),
+                SyWebView::Unavailable("no answer".to_string()),
                 true,
                 "running",
             ),
@@ -40544,14 +40274,14 @@ mod tests {
             (found("STOPPED"), false, "stopped"),
             (found("FAILED"), false, "failed"),
             (found("UNKNOWN"), false, "unknown"),
-            (IoWebView::NotFound, false, "absent"),
+            (SyWebView::NotFound, false, "absent"),
             (
-                IoWebView::Unavailable("no answer".to_string()),
+                SyWebView::Unavailable("no answer".to_string()),
                 false,
                 "unknown",
             ),
         ] {
-            assert_eq!(io_web_state(&view, answered), state, "{view:?} {answered}");
+            assert_eq!(sy_web_state(&view, answered), state, "{view:?} {answered}");
         }
     }
 
@@ -40570,7 +40300,7 @@ mod tests {
         );
         let (result, ()) = tokio::join!(
             status,
-            answer_io_web_reads(&mut harness, IoWebScript::Running)
+            answer_sy_web_reads(&mut harness, SyWebScript::Running)
         );
         let result = result.expect("answered");
         assert_eq!(result.http_status, 200, "{}", result.envelope);
@@ -40639,7 +40369,7 @@ mod tests {
         );
         assert_eq!(admin_methods_allowed_for_path("/web/status"), vec!["GET"]);
         assert_eq!(mesh_access("web_status"), Some(MeshAccess::Archi));
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"web_status"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"web_status"));
         // The orchestrator's view, which itself waits up to 2 s for the node's answer.
         assert_eq!(admin_action_timeout("web_status"), Duration::from_secs(5));
     }
@@ -40818,7 +40548,7 @@ mod tests {
             classify_admin_action("get_node_status")
         );
         assert_eq!(mesh_access("node_help"), Some(MeshAccess::Archi));
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"node_help"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"node_help"));
         let params = json!({ "node_name": HELP_NODE });
         assert_eq!(
             mesh_admits(
@@ -40831,7 +40561,7 @@ mod tests {
         );
         for caller in [
             "AI.support@worker1",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.wf-rules@worker1",
             "SY.orchestrator@worker1",
             "WF.invoice@worker1",
@@ -41260,7 +40990,7 @@ mod tests {
         );
         assert_eq!(mesh_access("wf_rules_check"), Some(MeshAccess::Archi));
         assert_eq!(mesh_access("wf_rules_check"), mesh_access("opa_check"));
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"wf_rules_check"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"wf_rules_check"));
         assert!(admin_action_executor_available("wf_rules_check"));
     }
 
@@ -41693,7 +41423,7 @@ mod tests {
                 "{action}"
             );
             assert_eq!(mesh_access(action), Some(MeshAccess::Archi), "{action}");
-            assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
             let params = json!({ "node_name": "WF.invoice@worker1" });
             assert_eq!(
                 mesh_admits("SY.architect@motherbee", action, Some("worker1"), &params),
@@ -41704,7 +41434,7 @@ mod tests {
                 "SY.wf-rules@worker1",
                 "WF.invoice@worker1",
                 "AI.sales@worker1",
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
             ] {
                 assert!(
                     mesh_admits(caller, action, Some("worker1"), &params).is_err(),
@@ -41808,7 +41538,7 @@ mod tests {
         assert_eq!(mesh_access("cognition_clear"), Some(MeshAccess::Nobody));
         for caller in [
             "SY.architect@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.admin@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
@@ -41820,7 +41550,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"cognition_clear"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"cognition_clear"));
     }
 
     /// A base runtime goes back to its package's version only behind the operator's word (FINDINGS
@@ -41866,7 +41596,7 @@ mod tests {
         assert_eq!(mesh_access("reset_base_runtime"), Some(MeshAccess::Nobody));
         for caller in [
             "SY.architect@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
             "AI.support@worker1",
@@ -41882,7 +41612,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"reset_base_runtime"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"reset_base_runtime"));
     }
 
     /// The note on a secret's type lists the SDK's types and the ones the product's own nodes
@@ -42324,7 +42054,7 @@ mod tests {
             (AdminOrigin::Http, RUNTIME_MANIFEST_LOCK_WAIT),
             (AdminOrigin::Executor, RUNTIME_MANIFEST_LOCK_WAIT),
             (
-                AdminOrigin::Mesh("IO.blob@motherbee"),
+                AdminOrigin::Mesh("SY.blob@motherbee"),
                 RUNTIME_MANIFEST_LOCK_WAIT,
             ),
             (
@@ -43691,7 +43421,7 @@ mod tests {
         assert_eq!(mesh_access("set_installation_ai"), Some(MeshAccess::Nobody));
         for caller in [
             "SY.architect@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.admin@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
@@ -43702,7 +43432,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"set_installation_ai"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"set_installation_ai"));
         // Its ceiling covers every hive's bound and its last answer, after the check and the write.
         assert!(
             admin_action_timeout("set_installation_ai")
@@ -43715,7 +43445,7 @@ mod tests {
         assert_eq!(installation_apply_bound(), Duration::from_secs(90));
     }
 
-    /// The view is a read Archi asks for over the mesh; IO.cloud may not.
+    /// The view is a read Archi asks for over the mesh; Fluxbee Cloud's door may not.
     #[test]
     fn get_installation_is_a_read_archi_may_ask_for() {
         let spec = resolve_internal_action_spec("get_installation").expect("get_installation");
@@ -43744,7 +43474,7 @@ mod tests {
             ),
             Ok(MeshAdmission::Admitted)
         );
-        assert!(mesh_admits("IO.cloud@motherbee", "get_installation", None, &json!({})).is_err());
+        assert!(mesh_admits("SY.cloud@motherbee", "get_installation", None, &json!({})).is_err());
         // `update` takes category config, for one hive.
         let update =
             build_admin_action_doc(resolve_internal_action_spec("update").expect("update"));
@@ -43808,7 +43538,7 @@ mod tests {
             assert_eq!(mesh_access(action), Some(MeshAccess::Nobody));
             for caller in [
                 "SY.architect@motherbee",
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.admin@motherbee",
                 "SY.orchestrator@motherbee",
                 "SY.orchestrator@worker1",
@@ -43820,7 +43550,7 @@ mod tests {
                     "{action}: {caller}"
                 );
             }
-            assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&action));
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action));
             // Over the motherbee's forward of the switch (30 s) and of the confirm (10 s).
             assert_eq!(admin_action_timeout(action), Duration::from_secs(60));
             assert!(action_routes_via_local_orchestrator(action));
@@ -44129,7 +43859,7 @@ mod tests {
         assert_eq!(mesh_access("update_installation"), Some(MeshAccess::Nobody));
         for caller in [
             "SY.architect@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.admin@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
@@ -44140,7 +43870,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"update_installation"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"update_installation"));
         // Its ceiling: the motherbee's read, then each hive's pass (550 s by default).
         let bounds = installation_update::Bounds::from_env();
         assert!(admin_action_timeout("update_installation") > bounds.explicit_pass());
@@ -44163,7 +43893,8 @@ mod tests {
         assert_eq!(bounds.restart_read, Duration::from_secs(10));
     }
 
-    /// The update's read is Archi's over the mesh, IO.cloud's never; a read of SY.admin's own record.
+    /// The update's read is Archi's over the mesh, the Cloud door's never; a read of SY.admin's own
+    /// record.
     #[test]
     fn get_installation_update_is_a_read_archi_may_ask_for() {
         let spec = resolve_internal_action_spec("get_installation_update")
@@ -44193,7 +43924,7 @@ mod tests {
             Ok(MeshAdmission::Admitted)
         );
         assert!(mesh_admits(
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "get_installation_update",
             None,
             &json!({})
@@ -46466,7 +46197,7 @@ mod tests {
                 "BLOB_NOT_FOUND",
             ),
         ] {
-            // Answered before IO.blob answers the release (30 s at most).
+            // Answered before SY.blob answers the release (30 s at most).
             let publish = tokio::time::timeout(
                 wait,
                 handle_publish_artifact(
@@ -46482,7 +46213,7 @@ mod tests {
                     .await
                     .expect("the curate");
                 assert_eq!(sent.meta.msg.as_deref(), Some(MSG_BLOB_CURATE));
-                assert_eq!(dst_of(&sent), json!(format!("IO.blob@{PRIMARY_HIVE_ID}")));
+                assert_eq!(dst_of(&sent), json!(format!("SY.blob@{PRIMARY_HIVE_ID}")));
                 harness
                     .inject(reply_to(&sent, answer_msg, answer.clone()))
                     .await
@@ -46491,7 +46222,7 @@ mod tests {
             };
             let (result, curated) = tokio::join!(publish, drive);
             let result = result
-                .expect("answered before IO.blob answers the release")
+                .expect("answered before SY.blob answers the release")
                 .expect("dispatch");
             assert_eq!(result.envelope["error_code"], json!(expected));
             let release = harness
@@ -46541,7 +46272,7 @@ mod tests {
             .is_none());
     }
 
-    /// IO.blob's answer to a publish's curate, the page's 3 bytes curated.
+    /// SY.blob's answer to a publish's curate, the page's 3 bytes curated.
     fn page_curated() -> Value {
         json!({
             "status": "ok",
@@ -46552,11 +46283,11 @@ mod tests {
     }
 
     /// A failed publish answers within its 110 s budget and cleans up after its answer, with the
-    /// publication lock let go (FINDINGS A-280). Here IO.blob takes 25 s to curate, the edge never
-    /// answers its publish (75 s at most), and IO.blob never answers the release (30 s at most).
+    /// publication lock let go (FINDINGS A-280). Here SY.blob takes 25 s to curate, the edge never
+    /// answers its publish (75 s at most), and SY.blob never answers the release (30 s at most).
     /// The answer, EDGE_PUBLISH_FAILED, comes 100 s after the publish began; the release goes after
-    /// it, the lock free, and the row stays `curated` while IO.blob does not answer it (FINDINGS
-    /// A-318: the clean-up removes it once IO.blob released the copy). Under the lock the release
+    /// it, the lock free, and the row stays `curated` while SY.blob does not answer it (FINDINGS
+    /// A-318: the clean-up removes it once SY.blob released the copy). Under the lock the release
     /// came first, and the answer at 130 s, after ai.generic stopped waiting at 120 s, while every
     /// take-down and sweep waited for the lock.
     #[tokio::test(start_paused = true)]
@@ -46593,7 +46324,7 @@ mod tests {
                 .await
                 .expect("the edge's publish");
             assert_eq!(edge.meta.msg.as_deref(), Some(MSG_EDGE_PUBLISH_BLOB));
-            // The edge never answers; IO.blob gets the release, and never answers it.
+            // The edge never answers; SY.blob gets the release, and never answers it.
             let release = harness
                 .next_outgoing_within(wait)
                 .await
@@ -46633,13 +46364,13 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-318: a failed publish's row stays `curated` until IO.blob answered the release
+    /// FINDINGS A-318: a failed publish's row stays `curated` until SY.blob answered the release
     /// of its copy, and its clean-up removes it then, under the publication lock: had SY.admin
     /// stopped during the release, the row would stay for a take-down or the expiry sweep, never a
     /// copy no row names, as 0.1.137 left when it removed the row before its answer. A release that
     /// fails keeps the row; a row a take-down moved on is the take-down's.
     #[tokio::test(start_paused = true)]
-    async fn a_failed_publish_s_row_goes_once_io_blob_released_its_copy() {
+    async fn a_failed_publish_s_row_goes_once_sy_blob_released_its_copy() {
         let (mut ctx, mut harness) = opa_test_admin("a318-row-after-release");
         charge_publisher(&mut ctx, PAGE_PUBLISHER, PAGE_TENANT);
         ctx.public_edge_node = Some(PAGE_EDGE.to_string());
@@ -46690,7 +46421,7 @@ mod tests {
             let (answer, publication_id) = tokio::join!(publish, drive);
             let answer = answer.expect("dispatch");
             assert_eq!(answer.envelope["error_code"], json!("EDGE_PUBLISH_FAILED"));
-            // Answered: the row stays while IO.blob has not answered the release.
+            // Answered: the row stays while SY.blob has not answered the release.
             let release = harness
                 .next_outgoing_within(wait)
                 .await
@@ -46766,8 +46497,8 @@ mod tests {
 
     /// A publish whose last ledger write fails after the edge took its page answers LEDGER_FAILED
     /// within its 110 s budget, the publication lock let go, and only then asks the edge to
-    /// unpublish the page and IO.blob to release its copy, each within its own 30 s (FINDINGS
-    /// A-280). Here IO.blob takes 25 s to curate, the edge answers at 95 s, and neither answers the
+    /// unpublish the page and SY.blob to release its copy, each within its own 30 s (FINDINGS
+    /// A-280). Here SY.blob takes 25 s to curate, the edge answers at 95 s, and neither answers the
     /// clean-up: the answer comes at 95 s, where both calls under the lock pushed it to 155 s.
     #[tokio::test(start_paused = true)]
     async fn a_publish_whose_last_write_fails_unpublishes_after_its_answer() {
@@ -46821,7 +46552,7 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            // Neither the edge nor IO.blob answers the clean-up, which goes with the lock free.
+            // Neither the edge nor SY.blob answers the clean-up, which goes with the lock free.
             let unpublish = harness
                 .next_outgoing_within(wait)
                 .await
@@ -46859,11 +46590,11 @@ mod tests {
     }
 
     /// A failed publish's clean-up ends with one info line, whatever its steps did (FINDINGS
-    /// A-280's review): the page, the edge's unpublish (not asked, ok or failed), IO.blob's release
+    /// A-280's review): the page, the edge's unpublish (not asked, ok or failed), SY.blob's release
     /// with its released and ref_count, and how long the clean-up took. Its steps log nothing when
     /// they go through, so before it SY.admin's log never showed that a clean-up ran, nor when or
-    /// for how long. Here the edge took one page and answers its unpublish in 1 s, and IO.blob its
-    /// release 1 s later; another page's edge is not asked, and IO.blob cannot be reached.
+    /// for how long. Here the edge took one page and answers its unpublish in 1 s, and SY.blob its
+    /// release 1 s later; another page's edge is not asked, and SY.blob cannot be reached.
     #[tokio::test(start_paused = true)]
     async fn a_failed_publish_s_clean_up_ends_with_a_line_that_says_what_it_did() {
         let captured = LogCapture::start();
@@ -46965,71 +46696,21 @@ mod tests {
             assert!(curated_line.contains(field), "{field}: {curated_line}");
         }
         assert!(
-            logs.contains("IO.blob did not release what it may have curated"),
+            logs.contains("SY.blob did not release what it may have curated"),
             "the failed release keeps its warning"
         );
     }
 
-    // --- publish_cloud_endpoint: the edge applied to the running IO.cloud (FINDINGS A-255) -----
+    // --- publish_cloud_endpoint: the edge set in SY.cloud's config (FINDINGS A-255, A-317) -----
 
-    const CLOUD_NODE: &str = "IO.cloud@motherbee";
+    /// Fluxbee Cloud's door, by its name: `CLOUD_DOOR_NODE` (docs/io-to-sy-v1.md).
+    const CLOUD_NODE: &str = "SY.cloud@motherbee";
     const CLOUD_EDGE: &str = "SY.edge@ingress1";
     /// The edge a door moves from (FINDINGS A-317).
     const OLD_CLOUD_EDGE: &str = "SY.edge@ingress2";
 
-    /// The orchestrator's answer to the record's read, `get_node_config` of IO.cloud, its config
-    /// with `io` (none when `io` is null), as SY.admin relays it.
-    async fn answer_cloud_edge_read(
-        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        io: Value,
-    ) {
-        let mut config = json!({
-            "_system": { "managed_by": "SY.orchestrator", "config_version": 3 },
-            "node_name": CLOUD_NODE,
-        });
-        if !io.is_null() {
-            config["io"] = io;
-        }
-        let answer = json!({
-            "status": "ok",
-            "node_name": CLOUD_NODE,
-            "config_version": 3,
-            "config": config,
-        });
-        answer_cloud_edge_read_with(harness, answer).await;
-    }
-
-    /// The orchestrator's `answer` to the record's read, `get_node_config` of IO.cloud.
-    async fn answer_cloud_edge_read_with(
-        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        answer: Value,
-    ) {
-        let sent = answer_admin_relay(harness, "get_node_config", answer).await;
-        assert_eq!(sent.payload["node_name"], json!(CLOUD_NODE));
-    }
-
-    /// The orchestrator's answer to a write of IO.cloud's config, `set_node_config` with `io`: the
-    /// record, or its put-back (FINDINGS A-317).
-    async fn answer_cloud_edge_write(
-        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        io: Value,
-        answer: Value,
-    ) {
-        let sent = answer_admin_relay(harness, "set_node_config", answer).await;
-        assert_eq!(sent.payload["node_name"], json!(CLOUD_NODE));
-        assert_eq!(sent.payload["config"], json!({ "io": io }));
-    }
-
-    /// The orchestrator's answer to the record, `set_node_config` of `io.edge_node` on IO.cloud.
-    async fn answer_cloud_edge_record(
-        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
-        answer: Value,
-    ) {
-        answer_cloud_edge_write(harness, json!({ "edge_node": CLOUD_EDGE }), answer).await;
-    }
-
-    /// IO.cloud's answer, `answer_msg` with `answer`, to the next message SY.admin sends, which is
-    /// its `msg` (CONFIG_GET or CONFIG_SET) to IO.cloud; the request it got.
+    /// SY.cloud's answer, `answer_msg` with `answer`, to the next message SY.admin sends, which is
+    /// its `msg` (CONFIG_GET or CONFIG_SET) to SY.cloud; the request it got.
     async fn answer_cloud_config(
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
         msg: &str,
@@ -47039,7 +46720,7 @@ mod tests {
         let sent = harness
             .next_outgoing_within(Duration::from_secs(5))
             .await
-            .unwrap_or_else(|| panic!("the {msg} to IO.cloud"));
+            .unwrap_or_else(|| panic!("the {msg} to SY.cloud"));
         assert_eq!(sent.meta.msg_type, SYSTEM_KIND);
         assert_eq!(sent.meta.msg.as_deref(), Some(msg));
         assert_eq!(dst_of(&sent), json!(CLOUD_NODE));
@@ -47051,34 +46732,34 @@ mod tests {
         sent
     }
 
-    /// IO.cloud's CONFIG_GET answer, as its `config_get_answer` gives it: `ok` only while the config
-    /// in use names an edge, its `config_version` and that config either way.
+    /// SY.cloud's CONFIG_GET answer, as sy-common's store gives it (`ConfigStore::get_answer`):
+    /// `ok` only while its config in use names an edge (CONFIGURED), its `config_version` and that
+    /// config either way; while it names none, UNCONFIGURED with `missing_edge_node`.
     fn cloud_config_get(config_version: u64, effective: Value) -> Value {
         let trusts = effective.pointer("/io/edge_node").is_some();
         json!({
             "ok": trusts,
             "node_name": CLOUD_NODE,
             "state": if trusts { "CONFIGURED" } else { "UNCONFIGURED" },
-            "config_source": "orchestrator_fallback",
             "schema_version": 1,
             "config_version": config_version,
             "effective_config": effective,
+            "contract": { "node_family": "SY", "node_kind": "SY.cloud" },
             "error": if trusts {
                 Value::Null
             } else {
-                json!({ "code": "missing_edge_node", "message": "IO.cloud trusts no SY.edge" })
+                json!({ "code": "missing_edge_node", "message": "SY.cloud trusts no SY.edge" })
             },
         })
     }
 
-    /// IO.cloud's refusal of a CONFIG_GET or a CONFIG_SET, as `build_io_config_set_error_payload`
-    /// gives it: no config whatever it holds, its `config_version`, and the reason.
+    /// SY.cloud's refusal of a CONFIG_GET or a CONFIG_SET, as sy-common's store gives it: no config
+    /// whatever it holds, its `config_version`, and the reason.
     fn cloud_config_refusal(config_version: u64, code: &str, message: &str) -> Value {
         json!({
             "ok": false,
             "node_name": CLOUD_NODE,
             "state": "CONFIGURED",
-            "config_source": "dynamic",
             "schema_version": 1,
             "config_version": config_version,
             "effective_config": null,
@@ -47086,7 +46767,7 @@ mod tests {
         })
     }
 
-    /// IO.cloud's refusal of a CONFIG_SET at `config_version` as stale: another config took that
+    /// SY.cloud's refusal of a CONFIG_SET at `config_version` as stale: another config took that
     /// version first.
     fn cloud_config_stale(config_version: u64) -> Value {
         cloud_config_refusal(
@@ -47098,27 +46779,856 @@ mod tests {
         )
     }
 
-    /// IO.cloud's ok to a CONFIG_SET at `config_version`, `config` the config it now uses.
+    /// SY.cloud's ok to a CONFIG_SET at `config_version`, `config` the config it now uses: `ok`,
+    /// UNCONFIGURED with `missing_edge_node` while that config names no edge.
     fn cloud_config_taken(config_version: u64, config: Value) -> Value {
-        json!({
-            "ok": true,
-            "node_name": CLOUD_NODE,
-            "state": "CONFIGURED",
-            "config_source": "dynamic",
-            "schema_version": 1,
-            "config_version": config_version,
-            "effective_config": config,
-            "error": null,
-            "apply": { "mode": "hot_reload", "hot_applied": ["io.edge_node"] },
-        })
+        let mut answer = cloud_config_get(config_version, config);
+        answer["ok"] = json!(true);
+        answer["apply"] = json!({ "mode": "hot_reload", "hot_applied": [] });
+        answer
     }
 
-    /// The orchestrator's ok to the record.
-    fn cloud_edge_recorded() -> Value {
-        json!({ "status": "ok", "node_name": CLOUD_NODE, "config_version": 4 })
+    /// SY.cloud's config in use with `io` (none when null), as its contract materializes it.
+    fn cloud_config(io: &Value) -> Value {
+        if io.is_null() {
+            json!({ "io": {} })
+        } else {
+            json!({ "io": io })
+        }
+    }
+
+    /// SY.cloud's answers to the record of CLOUD_EDGE (FINDINGS A-317): its CONFIG_GET at
+    /// config_version 3, its config's `io` being `was` (none when null); then, unless `was` names
+    /// CLOUD_EDGE already, its ok to the CONFIG_SET at 4, that config with the edge, which it must
+    /// be.
+    async fn answer_cloud_record(
+        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
+        was: &Value,
+    ) {
+        let config = cloud_config(was);
+        answer_cloud_config(
+            harness,
+            "CONFIG_GET",
+            "CONFIG_RESPONSE",
+            cloud_config_get(3, config.clone()),
+        )
+        .await;
+        if was.get("edge_node") == Some(&json!(CLOUD_EDGE)) {
+            return;
+        }
+        let mut now = config;
+        now["io"]["edge_node"] = json!(CLOUD_EDGE);
+        let set = answer_cloud_config(
+            harness,
+            "CONFIG_SET",
+            "CONFIG_RESPONSE",
+            cloud_config_taken(4, now.clone()),
+        )
+        .await;
+        assert_eq!(set.payload["config_version"], json!(4));
+        assert_eq!(set.payload["schema_version"], json!(1));
+        assert_eq!(set.payload["apply_mode"], json!("replace"));
+        assert_eq!(set.payload["config"], now);
+    }
+
+    /// SY.cloud's answers to the put-back of a record of CLOUD_EDGE (FINDINGS A-317): its
+    /// CONFIG_GET at config_version 4, its config naming CLOUD_EDGE; then its `answer` (`None`: its
+    /// ok) to the CONFIG_SET at 5, the config with `was`, the `io` before the run (none when null),
+    /// which it must be.
+    async fn answer_cloud_put_back(
+        harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
+        was: &Value,
+        answer: Option<Value>,
+    ) {
+        answer_cloud_config(
+            harness,
+            "CONFIG_GET",
+            "CONFIG_RESPONSE",
+            cloud_config_get(4, json!({ "io": { "edge_node": CLOUD_EDGE } })),
+        )
+        .await;
+        let back = cloud_config(was);
+        let set = answer_cloud_config(
+            harness,
+            "CONFIG_SET",
+            "CONFIG_RESPONSE",
+            answer.unwrap_or_else(|| cloud_config_taken(5, back.clone())),
+        )
+        .await;
+        assert_eq!(set.payload["config_version"], json!(5));
+        assert_eq!(set.payload["config"], back);
     }
 
     const CLOUD_ICH: &str = "ich:14b66389-d425-531c-a140-a591d25e8f39";
+
+    /// SY.cloud's door channel in identity: `(cloud, door)`, on its system ILK, enabled.
+    fn cloud_door_option() -> fluxbee_sdk::identity::IdentityIchOption {
+        fluxbee_sdk::identity::IdentityIchOption {
+            channel_type: "cloud".to_string(),
+            address: "door".to_string(),
+            ..ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)
+        }
+    }
+
+    /// An admin whose identity holds SY.cloud's door channel, CLOUD_ICH.
+    fn cloud_door_admin(prefix: &str) -> (AdminContext, fluxbee_sdk::RouterDispatcherTestHarness) {
+        let (mut ctx, harness) = opa_test_admin(prefix);
+        ctx.channel_options = Arc::new(|_| Ok(vec![cloud_door_option()]));
+        (ctx, harness)
+    }
+
+    /// FINDINGS A-255, A-317: the edge a run records is set in SY.cloud's config, which SY.cloud
+    /// keeps and trusts at once. On a fresh install SY.cloud trusts no edge: SY.admin reads its
+    /// config and config_version (a CONFIG_GET, not `ok` while it trusts no edge, with its config
+    /// in use beside) and sends a CONFIG_SET of that config with the edge, at that config_version +
+    /// 1. The read says what it trusted before: no edge.
+    #[tokio::test]
+    async fn the_recorded_edge_is_set_in_sy_clouds_config() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-set");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = answer_cloud_record(&mut harness, &Value::Null);
+        let ((read, outcome), ()) = tokio::join!(set, drive);
+        assert_eq!(outcome, CloudEdgeSet::Applied(4));
+        assert_eq!(read, Some(None), "it trusted no edge before");
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(200))
+            .await
+            .is_none());
+    }
+
+    /// The CONFIG_SET is the live config with the edge set, or left out for none, one version above
+    /// it (FINDINGS A-255): a CONFIG_SET replaces SY.cloud's whole config, so what else that config
+    /// holds stays; none when the config names that edge (or none) already; and an answer it cannot
+    /// build on is why.
+    #[test]
+    fn the_config_set_is_the_live_config_with_the_edge_one_version_above() {
+        let set = |config_version: u64, effective: Value, edge: Option<&str>| {
+            cloud_edge_config_set(&cloud_config_get(config_version, effective), edge)
+        };
+        assert_eq!(
+            set(3, json!({ "io": {} }), Some(CLOUD_EDGE)),
+            Ok(Some((4, json!({ "io": { "edge_node": CLOUD_EDGE } }))))
+        );
+        assert_eq!(
+            set(3, Value::Null, Some(CLOUD_EDGE)),
+            Ok(Some((4, json!({ "io": { "edge_node": CLOUD_EDGE } }))))
+        );
+        assert_eq!(
+            set(
+                7,
+                json!({ "io": { "edge_node": OLD_CLOUD_EDGE }, "kept": true }),
+                Some(CLOUD_EDGE)
+            ),
+            Ok(Some((
+                8,
+                json!({ "io": { "edge_node": CLOUD_EDGE }, "kept": true })
+            )))
+        );
+        assert_eq!(
+            set(
+                9,
+                json!({ "io": { "edge_node": CLOUD_EDGE } }),
+                Some(CLOUD_EDGE)
+            ),
+            Ok(None)
+        );
+        // None: the put-back of a first publish, the edge left out.
+        assert_eq!(
+            set(4, json!({ "io": { "edge_node": CLOUD_EDGE } }), None),
+            Ok(Some((5, json!({ "io": {} }))))
+        );
+        assert_eq!(set(4, json!({ "io": {} }), None), Ok(None));
+        for (answer, why) in [
+            (
+                json!({ "ok": true, "effective_config": null }),
+                "no config_version",
+            ),
+            (
+                json!({ "ok": true, "config_version": 2, "effective_config": "io" }),
+                "effective_config is not an object",
+            ),
+            (
+                json!({
+                    "ok": true,
+                    "config_version": 2,
+                    "effective_config": { "io": "SY.edge@ingress1" },
+                }),
+                "io is not an object",
+            ),
+            (
+                cloud_config_get(u64::MAX, json!({ "io": {} })),
+                "cannot go one above",
+            ),
+        ] {
+            let err = cloud_edge_config_set(&answer, Some(CLOUD_EDGE)).expect_err(why);
+            assert!(err.contains(why), "{why}: {err}");
+        }
+        assert_eq!(
+            cloud_trusted_edge(&cloud_config_get(
+                3,
+                json!({ "io": { "edge_node": " SY.edge@ingress2 " } })
+            )),
+            Some(OLD_CLOUD_EDGE.to_string())
+        );
+        assert_eq!(
+            cloud_trusted_edge(&cloud_config_get(3, json!({ "io": {} }))),
+            None
+        );
+    }
+
+    /// A CONFIG_GET SY.cloud refused is no config to build on (FINDINGS A-255's review): its
+    /// effective_config is null whatever config SY.cloud holds, and a CONFIG_SET built on it would
+    /// replace that config with the edge alone. One that is not `ok` for the state SY.cloud is in
+    /// is built on: it trusts no edge, or its file holds no config it can use. The IO family's
+    /// `node_not_configured` and `internal_error`, which SY.cloud never gives, are refusals.
+    #[test]
+    fn a_config_get_sy_cloud_refused_is_no_config_to_build_on() {
+        let answer = |state: &str, code: &str| {
+            let mut answer = cloud_config_refusal(7, code, "the reason");
+            answer["state"] = json!(state);
+            answer
+        };
+        for (state, code) in [
+            ("CONFIGURED", "unauthorized"),
+            ("CONFIGURED", "invalid_envelope"),
+            ("CONFIGURED", "invalid_config"),
+            ("UNCONFIGURED", "invalid_config"),
+            ("UNCONFIGURED", "node_not_configured"),
+            ("FAILED_CONFIG", "internal_error"),
+            ("UNCONFIGURED", "a_reason_it_does_not_give_yet"),
+        ] {
+            let err = cloud_edge_config_set(&answer(state, code), Some(CLOUD_EDGE))
+                .expect_err("a refused read");
+            assert!(
+                err.contains(&format!("it refused its CONFIG_GET: {code}: the reason")),
+                "{state} {code}: {err}"
+            );
+        }
+        for (state, code) in [
+            ("UNCONFIGURED", "missing_edge_node"),
+            ("FAILED_CONFIG", "invalid_config"),
+            ("FAILED_CONFIG", "config_bootstrap_failed"),
+        ] {
+            assert_eq!(
+                cloud_edge_config_set(&answer(state, code), Some(CLOUD_EDGE)),
+                Ok(Some((8, json!({ "io": { "edge_node": CLOUD_EDGE } })))),
+                "{state} {code}"
+            );
+        }
+    }
+
+    /// A rotation on the same edge leaves SY.cloud as it is (FINDINGS A-255): its config names that
+    /// edge already, so no CONFIG_SET follows the read, which says the door is on that edge.
+    #[tokio::test]
+    async fn a_rotation_on_the_same_edge_sends_sy_cloud_no_config_set() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-rotation");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let was = json!({ "edge_node": CLOUD_EDGE });
+        let drive = answer_cloud_record(&mut harness, &was);
+        let ((read, outcome), ()) = tokio::join!(set, drive);
+        assert_eq!(outcome, CloudEdgeSet::AlreadyTrusted);
+        assert_eq!(read, Some(Some(CLOUD_EDGE.to_string())));
+        assert!(
+            harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "no CONFIG_SET"
+        );
+    }
+
+    /// A refusal a second try would meet again is not tried again (FINDINGS A-255): here SY.cloud
+    /// cannot write the CONFIG_SET to its config.json; then it refuses the CONFIG_GET, which no
+    /// CONFIG_SET is built on, and its read gives no edge it trusted.
+    #[tokio::test]
+    async fn a_refusal_is_not_tried_again() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-refused");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(1, json!({ "io": {} })),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_refusal(1, "config_persist_error", "No space left on device"),
+            )
+            .await;
+        };
+        let ((read, unwritten), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &unwritten else {
+            panic!("{unwritten:?}");
+        };
+        assert!(
+            why.contains("config_persist_error") && why.contains("at config_version 2"),
+            "{why}"
+        );
+        assert!(!unanswered);
+        assert_eq!(read, Some(None));
+        assert!(
+            harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "not tried again"
+        );
+
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_refusal(
+                    5,
+                    "unauthorized",
+                    "CONFIG_GET and CONFIG_SET are taken only from SY.admin@motherbee",
+                ),
+            )
+            .await;
+        };
+        let ((read, unread), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &unread else {
+            panic!("{unread:?}");
+        };
+        assert!(
+            why.contains("it refused its CONFIG_GET: unauthorized"),
+            "{why}"
+        );
+        assert!(!unanswered);
+        assert_eq!(read, None, "no config to read an edge from");
+        assert!(
+            harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "no CONFIG_SET on a refused read"
+        );
+    }
+
+    /// A CONFIG_GET SY.cloud does not answer is asked once more at once (FINDINGS A-273): it does
+    /// not run (here the router answers UNREACHABLE twice), and then SY.admin cannot tell what it
+    /// trusts; nothing is written. One the second ask reaches goes on as any read.
+    #[tokio::test]
+    async fn a_config_get_without_an_answer_is_asked_once_more() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-unread");
+        let unreachable = json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE });
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            for _ in 0..2 {
+                answer_cloud_config(
+                    &mut harness,
+                    "CONFIG_GET",
+                    MSG_UNREACHABLE,
+                    unreachable.clone(),
+                )
+                .await;
+            }
+        };
+        let ((read, outcome), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(
+            why.contains("did not answer its CONFIG_GET")
+                && why.contains("NODE_NOT_FOUND")
+                && why.contains("; read again, "),
+            "{why}"
+        );
+        assert!(!unanswered, "no CONFIG_SET went out");
+        assert_eq!(read, None);
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(200))
+            .await
+            .is_none());
+
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                MSG_UNREACHABLE,
+                unreachable.clone(),
+            )
+            .await;
+            answer_cloud_record(&mut harness, &json!({ "edge_node": OLD_CLOUD_EDGE })).await;
+        };
+        let ((read, outcome), ()) = tokio::join!(set, drive);
+        assert_eq!(outcome, CloudEdgeSet::Applied(4));
+        assert_eq!(read, Some(Some(OLD_CLOUD_EDGE.to_string())));
+    }
+
+    /// An SY.cloud too busy to answer within the 30 s (it serves one message at a time, and a
+    /// relayed Cloud request waits up to 25 s) leaves SY.admin not knowing what it trusts (FINDINGS
+    /// A-255's review): with the budget spent, no second read goes. A CONFIG_SET without an answer
+    /// within the budget may still be applied, which the outcome says (`unanswered`).
+    #[tokio::test(start_paused = true)]
+    async fn a_sy_cloud_that_does_not_answer_in_time_leaves_the_edge_unknown() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-busy");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            let get = harness
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("the CONFIG_GET");
+            assert_eq!(get.meta.msg.as_deref(), Some("CONFIG_GET"));
+        };
+        let ((_, busy), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &busy else {
+            panic!("{busy:?}");
+        };
+        assert!(
+            why.contains("did not answer its CONFIG_GET") && why.contains("were spent"),
+            "{why}"
+        );
+        assert!(!unanswered);
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(200))
+            .await
+            .is_none());
+
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(3, json!({ "io": {} })),
+            )
+            .await;
+            let set = harness
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("the CONFIG_SET");
+            assert_eq!(set.meta.msg.as_deref(), Some("CONFIG_SET"));
+        };
+        let ((read, late), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &late else {
+            panic!("{late:?}");
+        };
+        assert!(
+            why.contains("did not answer its CONFIG_SET at config_version 4")
+                && why.contains("read again")
+                && why.contains("were spent"),
+            "{why}"
+        );
+        assert!(unanswered, "the CONFIG_SET may have been applied");
+        assert_eq!(read, Some(None));
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(200))
+            .await
+            .is_none());
+    }
+
+    /// A CONFIG_SET refused as stale is tried once more on the config read again (FINDINGS A-255's
+    /// review): another config reached SY.cloud between the read and the write, here one that
+    /// moved its door to another edge. The second CONFIG_SET is that config with the edge, one
+    /// version above it, and SY.cloud takes it. The read says what it trusted at the first read.
+    #[tokio::test]
+    async fn a_stale_config_set_is_tried_again_on_the_config_read_again() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-stale-again");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let ours = json!({ "io": { "edge_node": CLOUD_EDGE } });
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(7, json!({ "io": {} })),
+            )
+            .await;
+            let first = answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_stale(8),
+            )
+            .await;
+            assert_eq!(first.payload["config_version"], json!(8));
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(8, json!({ "io": { "edge_node": "SY.edge@ingress2" } })),
+            )
+            .await;
+            let again = answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_taken(9, ours.clone()),
+            )
+            .await;
+            assert_eq!(again.payload["config_version"], json!(9));
+            assert_eq!(again.payload["config"], ours);
+        };
+        let ((read, outcome), ()) = tokio::join!(set, drive);
+        assert_eq!(outcome, CloudEdgeSet::Applied(9));
+        assert_eq!(read, Some(None), "the first read's");
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(200))
+            .await
+            .is_none());
+    }
+
+    /// The second read may find the edge trusted (FINDINGS A-255's review): another writer set the
+    /// same edge between the first read and its CONFIG_SET, which was refused as stale or did not
+    /// reach SY.cloud. Nothing more is sent, the edge is trusted, and the read is the first one's,
+    /// the edge the door was on before.
+    #[tokio::test]
+    async fn a_second_read_that_finds_the_edge_trusted_sends_nothing_more() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-found-trusted");
+        for (answer_msg, answer) in [
+            ("CONFIG_RESPONSE", cloud_config_stale(2)),
+            (
+                MSG_UNREACHABLE,
+                json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE }),
+            ),
+        ] {
+            let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+            let drive = async {
+                answer_cloud_config(
+                    &mut harness,
+                    "CONFIG_GET",
+                    "CONFIG_RESPONSE",
+                    cloud_config_get(1, json!({ "io": { "edge_node": OLD_CLOUD_EDGE } })),
+                )
+                .await;
+                answer_cloud_config(&mut harness, "CONFIG_SET", answer_msg, answer.clone()).await;
+                answer_cloud_config(
+                    &mut harness,
+                    "CONFIG_GET",
+                    "CONFIG_RESPONSE",
+                    cloud_config_get(2, json!({ "io": { "edge_node": CLOUD_EDGE } })),
+                )
+                .await;
+            };
+            let ((read, outcome), ()) = tokio::join!(set, drive);
+            assert_eq!(outcome, CloudEdgeSet::AlreadyTrusted, "{answer_msg}");
+            assert_eq!(read, Some(Some(OLD_CLOUD_EDGE.to_string())), "{answer_msg}");
+            assert!(harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none());
+        }
+    }
+
+    /// A CONFIG_SET stale on both tries (FINDINGS A-255's review): another config reached SY.cloud
+    /// each time between the read and the write, and the edge is not set. There is no third try,
+    /// and the why is each try's.
+    #[tokio::test]
+    async fn a_config_set_stale_on_both_tries_is_not_tried_a_third_time() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-superseded");
+        let set = set_cloud_edge(&ctx.rpc, Some(CLOUD_EDGE));
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(7, json!({ "io": {} })),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_stale(8),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(8, json!({ "io": { "edge_node": "SY.edge@ingress2" } })),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_stale(9),
+            )
+            .await;
+        };
+        let ((_, outcome), ()) = tokio::join!(set, drive);
+        let CloudEdgeSet::Failed { why, unanswered } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(
+            why.contains("at config_version 8")
+                && why.contains("stale_config_version")
+                && why.contains("; read again, ")
+                && why.contains("at config_version 9"),
+            "{why}"
+        );
+        assert!(!unanswered);
+        assert!(
+            harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "no third try"
+        );
+    }
+
+    /// What the tries of `set_cloud_edge` leave (FINDINGS A-255's review): the last try's success;
+    /// otherwise a failure, whose why is every try's, in order, and which may have been applied
+    /// when a CONFIG_SET got no answer.
+    #[test]
+    fn what_the_tries_leave() {
+        use crate::CloudEdgeTry::{Applied, Refused, Stale, Trusted, Unanswered, Unread, Unsent};
+        let stale = || Stale("stale".to_string());
+        let unanswered = || Unanswered("no answer".to_string());
+        let failed = |why: &str, unanswered: bool| CloudEdgeSet::Failed {
+            why: why.to_string(),
+            unanswered,
+        };
+        for (tries, outcome) in [
+            (vec![Trusted], CloudEdgeSet::AlreadyTrusted),
+            (vec![Applied(4)], CloudEdgeSet::Applied(4)),
+            (
+                vec![Refused("refused".to_string())],
+                failed("refused", false),
+            ),
+            (
+                vec![Unread("no read".to_string())],
+                failed("no read", false),
+            ),
+            (vec![stale(), Trusted], CloudEdgeSet::AlreadyTrusted),
+            (vec![stale(), Applied(9)], CloudEdgeSet::Applied(9)),
+            (vec![unanswered(), Trusted], CloudEdgeSet::AlreadyTrusted),
+            (vec![unanswered(), Applied(9)], CloudEdgeSet::Applied(9)),
+            (
+                vec![Unread("no read".to_string()), Applied(4)],
+                CloudEdgeSet::Applied(4),
+            ),
+            (
+                vec![Unsent("not sent".to_string()), Applied(5)],
+                CloudEdgeSet::Applied(5),
+            ),
+            (
+                vec![
+                    Unsent("not sent".to_string()),
+                    Refused("refused".to_string()),
+                ],
+                failed("not sent; read again, refused", false),
+            ),
+            (
+                vec![stale(), stale()],
+                failed("stale; read again, stale", false),
+            ),
+            (
+                vec![stale(), Unread("no read".to_string())],
+                failed("stale; read again, no read", false),
+            ),
+            (
+                vec![stale(), unanswered()],
+                failed("stale; read again, no answer", true),
+            ),
+            (
+                vec![unanswered(), Refused("refused".to_string())],
+                failed("no answer; read again, refused", true),
+            ),
+            (
+                vec![unanswered(), Unread("no read".to_string())],
+                failed("no answer; read again, no read", true),
+            ),
+            (
+                vec![unanswered(), unanswered()],
+                failed("no answer; read again, no answer", true),
+            ),
+        ] {
+            assert_eq!(cloud_edge_outcome(&tries), outcome, "{tries:?}");
+        }
+    }
+
+    /// A record that fails is the error answer (FINDINGS A-317): 502 CONFIG_RECORD_FAILED, with
+    /// why, and nothing follows it, since the record comes before the token: its reads and its
+    /// writes are all SY.admin sent. No CONFIG_SET went unanswered, so the detail says nothing of a
+    /// write that may have landed (A-317's review).
+    #[tokio::test]
+    async fn a_record_that_fails_is_config_record_failed_and_nothing_follows() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-record-fails");
+        let record = record_cloud_edge(&ctx.rpc, CLOUD_EDGE);
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(3, json!({ "io": { "edge_node": OLD_CLOUD_EDGE } })),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_refusal(3, "config_persist_error", "No space left on device"),
+            )
+            .await;
+        };
+        let (failed, ()) = tokio::join!(record, drive);
+        let failed = failed.expect_err("the record failed");
+        assert_eq!(failed.http_status, 502);
+        assert_eq!(failed.envelope["error_code"], json!("CONFIG_RECORD_FAILED"));
+        let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.starts_with(&format!(
+                "recording edge_node {CLOUD_EDGE} in {CLOUD_NODE}'s config failed: it refused its \
+                 CONFIG_SET at config_version 4: config_persist_error: No space left on device. \
+                 Nothing else was done, since the record comes before the token (FINDINGS \
+                 A-317): no token was minted and no door was opened or closed, so a token the \
+                 Cloud holds works as before. Fix the cause above"
+            )) && !detail.contains("may have applied"),
+            "{detail}"
+        );
+        assert!(
+            harness
+                .next_outgoing_within(Duration::from_millis(200))
+                .await
+                .is_none(),
+            "nothing follows the record"
+        );
+    }
+
+    /// A CONFIG_SET of the record that got no answer may have been applied all the same (FINDINGS
+    /// A-317's review): CONFIG_RECORD_FAILED's detail says so only then; on a move it says to put
+    /// the old edge back first, and why. Here SY.cloud never answers the CONFIG_SET, which waits
+    /// the whole 30 s, and no time is left for a second read. One the router could not deliver
+    /// never reached SY.cloud: it is tried again, and the detail says nothing of a write that may
+    /// have landed.
+    #[tokio::test(start_paused = true)]
+    async fn a_record_whose_config_set_got_no_answer_may_have_been_applied() {
+        let (ctx, mut harness) = opa_test_admin("cloud-edge-record-unanswered");
+        let moved = json!({ "io": { "edge_node": OLD_CLOUD_EDGE } });
+        let fresh = json!({ "io": {} });
+        for (was, put_back) in [(moved.clone(), true), (fresh, false)] {
+            let record = record_cloud_edge(&ctx.rpc, CLOUD_EDGE);
+            let drive = async {
+                answer_cloud_config(
+                    &mut harness,
+                    "CONFIG_GET",
+                    "CONFIG_RESPONSE",
+                    cloud_config_get(3, was.clone()),
+                )
+                .await;
+                let set = harness
+                    .next_outgoing_within(Duration::from_secs(5))
+                    .await
+                    .expect("the record's CONFIG_SET");
+                assert_eq!(set.meta.msg.as_deref(), Some("CONFIG_SET"));
+            };
+            let (failed, ()) = tokio::join!(record, drive);
+            let failed = failed.expect_err("the record failed");
+            assert_eq!(failed.envelope["error_code"], json!("CONFIG_RECORD_FAILED"));
+            let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.starts_with(&format!(
+                    "recording edge_node {CLOUD_EDGE} in {CLOUD_NODE}'s config failed: \
+                     {CLOUD_NODE} did not answer its CONFIG_SET at config_version 4: "
+                )) && detail.contains("; read again, ")
+                    && detail.contains("were spent"),
+                "{was}: {detail}"
+            );
+            let said = format!(
+                "A CONFIG_SET got no answer, and {CLOUD_NODE} may have applied it all the same: it \
+                 then trusts {CLOUD_EDGE} (its node_control_config_get names it as io.edge_node)."
+            );
+            assert!(detail.contains(&said), "{was}: {detail}");
+            let back = format!(
+                "If it does, put io.edge_node back to {OLD_CLOUD_EDGE} with node_control_config_set \
+                 first: while it trusts {CLOUD_EDGE}, where no door is open, {CLOUD_NODE} drops \
+                 every Cloud request through {OLD_CLOUD_EDGE}, and a run again would take \
+                 {CLOUD_EDGE} for the door's place and close no door on {OLD_CLOUD_EDGE}."
+            );
+            assert_eq!(detail.contains(&back), put_back, "{was}: {detail}");
+            assert!(
+                detail.ends_with(
+                    "Fix the cause above, then run publish_cloud_endpoint again, on the motherbee's \
+                     HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows \
+                     the token once and keeps it masked (FINDINGS A-124)."
+                ),
+                "{detail}"
+            );
+            assert!(
+                harness
+                    .next_outgoing_within(Duration::from_millis(200))
+                    .await
+                    .is_none(),
+                "{was}: nothing follows the record"
+            );
+        }
+
+        // Not delivered: tried again, and no write may have landed.
+        let record = record_cloud_edge(&ctx.rpc, CLOUD_EDGE);
+        let drive = async {
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(3, moved.clone()),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                MSG_UNREACHABLE,
+                json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE }),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_refusal(3, "unauthorized", "the reason"),
+            )
+            .await;
+        };
+        let (failed, ()) = tokio::join!(record, drive);
+        let failed = failed.expect_err("the record failed");
+        let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
+        assert!(
+            detail.contains(&format!(
+                "its CONFIG_SET at config_version 4 did not reach {CLOUD_NODE}: "
+            )) && detail.contains("; read again, it refused its CONFIG_GET: unauthorized")
+                && !detail.contains("may have applied"),
+            "{detail}"
+        );
+    }
+
+    /// What the record read says (FINDINGS A-317): the edge the door is on, and the edge the door
+    /// moves from, which is only another edge's name.
+    #[test]
+    fn the_record_knows_where_the_door_was() {
+        let record = |edge: Option<&str>| CloudEdgeRecord {
+            previous_edge: edge.map(ToString::to_string),
+        };
+        let fresh = CloudEdgeRecord::default();
+        assert_eq!(fresh.previous_edge(), None);
+        assert_eq!(fresh.moved_from(CLOUD_EDGE), None);
+        let same = record(Some(CLOUD_EDGE));
+        assert_eq!(same.previous_edge(), Some(CLOUD_EDGE));
+        assert_eq!(same.moved_from(CLOUD_EDGE), None);
+        let moved = record(Some(OLD_CLOUD_EDGE));
+        assert_eq!(moved.moved_from(CLOUD_EDGE), Some(OLD_CLOUD_EDGE));
+        // A name that is no edge's is no door to close.
+        for odd in [
+            "SY.cloud@motherbee",
+            "SY.edge",
+            "SY.edge@",
+            "SY.edges@ingress2",
+            "SY.edge@ingress 2",
+        ] {
+            assert_eq!(record(Some(odd)).moved_from(CLOUD_EDGE), None, "{odd}");
+        }
+        for edge in [CLOUD_EDGE, OLD_CLOUD_EDGE, "SY.edge@egress_1"] {
+            assert!(is_cloud_door_edge(edge), "{edge}");
+        }
+    }
 
     /// What the externalize of `publish_cloud_endpoint` answers, the token in it.
     fn cloud_externalize_answer() -> InternalAdminDispatchResult {
@@ -47146,15 +47656,14 @@ mod tests {
         }
     }
 
-    /// The warning of the publish's answer when the running IO.cloud did not take the edge, or
-    /// SY.admin could not tell: the answer stays `ok` with the token, which is shown only there,
-    /// says `edge_applied: false`, and asks for no restart.
-    fn cloud_edge_warning_of(applied: &CloudEdgeApply) -> String {
+    /// The answer of a run that opened its door: the externalize's, with its token, and nothing of
+    /// the record, which an ok answer means SY.cloud trusts; no warning when the door did not move
+    /// and the run named no origins.
+    #[test]
+    fn the_answer_is_the_externalize_s_with_nothing_of_the_record() {
         let answer = cloud_endpoint_answer(
             cloud_externalize_answer(),
-            CLOUD_NODE,
             CLOUD_EDGE,
-            applied,
             None,
             &no_cloud_origins(),
         );
@@ -47162,990 +47671,33 @@ mod tests {
         assert_eq!(answer.envelope["status"], json!("ok"));
         let payload = &answer.envelope["payload"];
         assert_eq!(payload["token"], json!("the-token-shown-once"));
-        assert_eq!(payload["edge_applied"], json!(false));
-        let warning = payload["warning"].as_str().expect("a warning").to_string();
-        assert!(!warning.contains("restart"), "{warning}");
-        warning
+        assert_eq!(payload["cloud_origins"], json!([]));
+        for gone in [
+            "edge_applied",
+            "warning",
+            "previous_edge_node",
+            "previous_edge_closed",
+            "cloud_origins_persisted",
+        ] {
+            assert!(payload.get(gone).is_none(), "{gone}: {payload}");
+        }
     }
 
-    /// FINDINGS A-255: the edge `publish_cloud_endpoint` records reaches the running IO.cloud. On a
-    /// fresh install IO.cloud trusts no edge: after the record (`set_node_config`, which only writes
-    /// its config.json) and the door's open, SY.admin reads its live config and config_version (a
-    /// CONFIG_GET, not `ok`
-    /// while it trusts no edge, with no config in use) and sends a CONFIG_SET of that config with the
-    /// edge, at that config_version + 1, which IO.cloud applies at once. Nothing followed the record
-    /// before, and IO.cloud dropped every Cloud request until its restart.
+    /// publish_cloud_endpoint end to end, in its order (FINDINGS A-255's review, A-317): SY.cloud's
+    /// door channel from identity's shared memory; the record, SY.cloud's CONFIG_GET (a fresh
+    /// install's, with no edge) and the CONFIG_SET of the edge; only then the token minted into the
+    /// vault for the edge and the edge opening the URL with only the token's reference. The answer
+    /// carries the token the vault got, once, and no door moved. Up to 0.1.138 the token was minted
+    /// first and the record came after.
     #[tokio::test]
-    async fn the_published_edge_is_applied_to_the_running_io_cloud() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-applied");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(3, Value::Null),
-            )
-            .await;
-            let set = answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                json!({
-                    "ok": true,
-                    "node_name": CLOUD_NODE,
-                    "state": "CONFIGURED",
-                    "config_source": "dynamic",
-                    "schema_version": 1,
-                    "config_version": 4,
-                    "effective_config": { "io": { "edge_node": CLOUD_EDGE } },
-                    "error": null,
-                    "apply": { "mode": "hot_reload", "hot_applied": ["io.edge_node"] },
-                }),
-            )
-            .await;
-            assert_eq!(set.payload["config_version"], json!(4));
-            assert_eq!(set.payload["schema_version"], json!(1));
-            assert_eq!(set.payload["apply_mode"], json!("replace"));
-            assert_eq!(
-                set.payload["config"],
-                json!({ "io": { "edge_node": CLOUD_EDGE } })
-            );
-        };
-        let (applied, ()) = tokio::join!(apply, drive);
-        assert_eq!(applied, CloudEdgeApply::Applied(4));
-        assert!(harness
-            .next_outgoing_within(Duration::from_millis(200))
-            .await
-            .is_none());
-
-        let answer = cloud_endpoint_answer(
-            cloud_externalize_answer(),
-            CLOUD_NODE,
-            CLOUD_EDGE,
-            &applied,
-            None,
-            &no_cloud_origins(),
-        );
-        assert_eq!(answer.http_status, 200);
-        assert_eq!(answer.envelope["status"], json!("ok"));
-        let payload = &answer.envelope["payload"];
-        assert_eq!(payload["token"], json!("the-token-shown-once"));
-        assert_eq!(payload["edge_applied"], json!(true));
-        assert!(payload.get("warning").is_none(), "{payload}");
-    }
-
-    /// The CONFIG_SET is the live config with the edge, one version above it (FINDINGS A-255): a
-    /// CONFIG_SET replaces IO.cloud's whole config, so what else that config holds stays, on a
-    /// config with no edge and on a door moved from another edge; none when the config trusts that
-    /// edge already; and an answer it cannot build on is why.
-    #[test]
-    fn the_config_set_is_the_live_config_with_the_edge_one_version_above() {
-        let set = |config_version: u64, effective: Value| {
-            cloud_edge_config_set(&cloud_config_get(config_version, effective), CLOUD_EDGE)
-        };
-        assert_eq!(
-            set(3, Value::Null),
-            Ok(Some((4, json!({ "io": { "edge_node": CLOUD_EDGE } }))))
-        );
-        assert_eq!(
-            set(5, json!({ "io": { "inbound_family": "user" } })),
-            Ok(Some((
-                6,
-                json!({ "io": { "inbound_family": "user", "edge_node": CLOUD_EDGE } })
-            )))
-        );
-        assert_eq!(
-            set(
-                7,
-                json!({ "io": { "edge_node": "SY.edge@ingress2", "inbound_family": "user" } })
-            ),
-            Ok(Some((
-                8,
-                json!({ "io": { "edge_node": CLOUD_EDGE, "inbound_family": "user" } })
-            )))
-        );
-        assert_eq!(
-            set(9, json!({ "io": { "edge_node": CLOUD_EDGE } })),
-            Ok(None)
-        );
-        for (answer, why) in [
-            (
-                json!({ "ok": true, "effective_config": null }),
-                "no config_version",
-            ),
-            (
-                json!({ "ok": true, "config_version": 2, "effective_config": "io" }),
-                "effective_config is not an object",
-            ),
-            (
-                json!({
-                    "ok": true,
-                    "config_version": 2,
-                    "effective_config": { "io": "SY.edge@ingress1" },
-                }),
-                "io is not an object",
-            ),
-            (
-                cloud_config_get(u64::MAX, Value::Null),
-                "cannot go one above",
-            ),
-        ] {
-            let err = cloud_edge_config_set(&answer, CLOUD_EDGE).expect_err(why);
-            assert!(err.contains(why), "{why}: {err}");
-        }
-    }
-
-    /// A CONFIG_GET IO.cloud refused is no config to build on (FINDINGS A-255's review): its
-    /// effective_config is null whatever config IO.cloud holds, and a CONFIG_SET built on it would
-    /// replace that config with the edge alone. One that is not `ok` for the state IO.cloud is in is
-    /// built on: it trusts no edge, holds no config, or could not take the one it has.
-    #[test]
-    fn a_config_get_io_cloud_refused_is_no_config_to_build_on() {
-        let answer = |state: &str, code: &str| {
-            let mut answer = cloud_config_refusal(7, code, "the reason");
-            answer["state"] = json!(state);
-            answer
-        };
-        for (state, code) in [
-            ("CONFIGURED", "unauthorized"),
-            ("CONFIGURED", "invalid_envelope"),
-            ("CONFIGURED", "invalid_config"),
-            ("UNCONFIGURED", "invalid_config"),
-            ("UNCONFIGURED", "a_reason_it_does_not_give_yet"),
-        ] {
-            let err = cloud_edge_config_set(&answer(state, code), CLOUD_EDGE)
-                .expect_err("a refused read");
-            assert!(
-                err.contains(&format!("it refused its CONFIG_GET: {code}: the reason")),
-                "{state} {code}: {err}"
-            );
-        }
-        for (state, code) in [
-            ("UNCONFIGURED", "missing_edge_node"),
-            ("UNCONFIGURED", "node_not_configured"),
-            ("FAILED_CONFIG", "invalid_config"),
-            ("FAILED_CONFIG", "internal_error"),
-            ("FAILED_CONFIG", "config_bootstrap_failed"),
-        ] {
-            assert_eq!(
-                cloud_edge_config_set(&answer(state, code), CLOUD_EDGE),
-                Ok(Some((8, json!({ "io": { "edge_node": CLOUD_EDGE } })))),
-                "{state} {code}"
-            );
-        }
-    }
-
-    /// A rotation on the same edge leaves IO.cloud as it is (FINDINGS A-255): its live config trusts
-    /// that edge already, so no CONFIG_SET follows the record, and the answer says the edge is
-    /// applied, with no warning.
-    #[tokio::test]
-    async fn a_rotation_on_the_same_edge_sends_io_cloud_no_config_set() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-rotation");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(3, json!({ "io": { "edge_node": CLOUD_EDGE } })),
-            )
-            .await;
-        };
-        let (applied, ()) = tokio::join!(apply, drive);
-        assert_eq!(applied, CloudEdgeApply::AlreadyTrusted);
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "no CONFIG_SET"
-        );
-        let answer = cloud_endpoint_answer(
-            cloud_externalize_answer(),
-            CLOUD_NODE,
-            CLOUD_EDGE,
-            &applied,
-            None,
-            &no_cloud_origins(),
-        );
-        assert_eq!(answer.envelope["payload"]["edge_applied"], json!(true));
-        assert!(answer.envelope["payload"].get("warning").is_none());
-    }
-
-    /// An edge IO.cloud refuses is answered with a warning (FINDINGS A-255): the answer stays `ok`
-    /// with the token, which is shown only there, and says `edge_applied: false`, that the edge is
-    /// recorded but not applied yet, why, and how IO.cloud takes it; never a plain success. A
-    /// refusal a second try would meet again is not tried again: here IO.cloud cannot write the
-    /// CONFIG_SET to its config.json, and then it refuses the CONFIG_GET, which no CONFIG_SET is
-    /// built on.
-    #[tokio::test]
-    async fn an_edge_io_cloud_refuses_is_recorded_and_not_applied() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-refused");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(1, Value::Null),
-            )
-            .await;
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_refusal(1, "config_persist_error", "No space left on device"),
-            )
-            .await;
-        };
-        let (unwritten, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::NotApplied(why) = &unwritten else {
-            panic!("{unwritten:?}");
-        };
-        assert!(
-            why.contains("config_persist_error") && why.contains("at config_version 2"),
-            "{why}"
-        );
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "not tried again"
-        );
-
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_refusal(
-                    5,
-                    "unauthorized",
-                    "CONFIG_GET/SET requires the configured Admin or Orchestrator origin",
-                ),
-            )
-            .await;
-        };
-        let (unread, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::NotApplied(why) = &unread else {
-            panic!("{unread:?}");
-        };
-        assert!(
-            why.contains("it refused its CONFIG_GET: unauthorized"),
-            "{why}"
-        );
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "no CONFIG_SET on a refused read"
-        );
-
-        for (applied, reason) in [
-            (&unwritten, "config_persist_error"),
-            (&unread, "unauthorized"),
-        ] {
-            let warning = cloud_edge_warning_of(applied);
-            for what in [
-                CLOUD_EDGE,
-                "recorded",
-                "not applied yet",
-                reason,
-                "reads the record when it starts",
-                "node_control_config_set",
-            ] {
-                assert!(warning.contains(what), "{what}: {warning}");
-            }
-        }
-    }
-
-    /// A CONFIG_GET IO.cloud does not answer leaves SY.admin not knowing what it trusts (FINDINGS
-    /// A-255's review): it does not run (here the router answers UNREACHABLE), or a rotation finds it
-    /// busy relaying Cloud's requests. Nothing more is sent. The answer keeps `edge_applied: false`,
-    /// and its warning says SY.admin could not check, and what an IO.cloud that trusts another edge
-    /// does until it takes this one; never that IO.cloud did not take the edge.
-    #[tokio::test]
-    async fn a_config_get_without_an_answer_leaves_the_edge_unchecked() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-unchecked");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                MSG_UNREACHABLE,
-                json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE }),
-            )
-            .await;
-        };
-        let (applied, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::Unchecked(why) = &applied else {
-            panic!("{applied:?}");
-        };
-        assert!(
-            why.contains("did not answer its CONFIG_GET") && why.contains("NODE_NOT_FOUND"),
-            "{why}"
-        );
-        assert!(harness
-            .next_outgoing_within(Duration::from_millis(200))
-            .await
-            .is_none());
-        let warning = cloud_edge_warning_of(&applied);
-        for what in [
-            "could not check",
-            CLOUD_EDGE,
-            "NODE_NOT_FOUND",
-            "another edge",
-            "node_control_config_get",
-            "node_control_config_set",
-        ] {
-            assert!(warning.contains(what), "{what}: {warning}");
-        }
-        assert!(!warning.contains("not applied"), "{warning}");
-    }
-
-    /// An IO.cloud too busy to answer within the 30 s (it serves one message at a time, and a
-    /// relayed Cloud request waits up to 25 s) leaves the edge unchecked, never refused (FINDINGS
-    /// A-255's review): a rotation answered while Cloud's requests queue at IO.cloud does not tell
-    /// the operator that IO.cloud drops them. A CONFIG_SET without an answer within the budget may
-    /// still be applied, and with the budget spent no second read goes: unchecked as well.
-    #[tokio::test(start_paused = true)]
-    async fn an_io_cloud_that_does_not_answer_in_time_leaves_the_edge_unchecked() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-busy");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            let get = harness
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("the CONFIG_GET");
-            assert_eq!(get.meta.msg.as_deref(), Some("CONFIG_GET"));
-        };
-        let (busy, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::Unchecked(why) = &busy else {
-            panic!("{busy:?}");
-        };
-        assert!(why.contains("did not answer its CONFIG_GET"), "{why}");
-        assert!(harness
-            .next_outgoing_within(Duration::from_millis(200))
-            .await
-            .is_none());
-
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(3, Value::Null),
-            )
-            .await;
-            let set = harness
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("the CONFIG_SET");
-            assert_eq!(set.meta.msg.as_deref(), Some("CONFIG_SET"));
-        };
-        let (late, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::Unchecked(why) = &late else {
-            panic!("{late:?}");
-        };
-        assert!(
-            why.contains("did not answer its CONFIG_SET at config_version 4")
-                && why.contains("read again")
-                && why.contains("were spent"),
-            "{why}"
-        );
-        assert!(harness
-            .next_outgoing_within(Duration::from_millis(200))
-            .await
-            .is_none());
-        let warning = cloud_edge_warning_of(&late);
-        assert!(warning.contains("could not check"), "{warning}");
-    }
-
-    /// A CONFIG_SET refused as stale is tried once more on the config read again (FINDINGS A-255's
-    /// review): another config reached IO.cloud between the read and the write, here one that moved
-    /// its door to another edge and set its inbound family, and IO.cloud wrote it to its config.json
-    /// over the record. The second CONFIG_SET is that config with the edge, one version above it,
-    /// and IO.cloud takes it.
-    #[tokio::test]
-    async fn a_stale_config_set_is_tried_again_on_the_config_read_again() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-stale-again");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let ours = json!({ "io": { "edge_node": CLOUD_EDGE, "inbound_family": "user" } });
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(7, Value::Null),
-            )
-            .await;
-            let first = answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_stale(8),
-            )
-            .await;
-            assert_eq!(first.payload["config_version"], json!(8));
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(
-                    8,
-                    json!({ "io": { "edge_node": "SY.edge@ingress2", "inbound_family": "user" } }),
-                ),
-            )
-            .await;
-            let again = answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_taken(9, ours.clone()),
-            )
-            .await;
-            assert_eq!(again.payload["config_version"], json!(9));
-            assert_eq!(again.payload["config"], ours);
-        };
-        let (applied, ()) = tokio::join!(apply, drive);
-        assert_eq!(applied, CloudEdgeApply::Applied(9));
-        assert!(harness
-            .next_outgoing_within(Duration::from_millis(200))
-            .await
-            .is_none());
-    }
-
-    /// The second read may find the edge trusted (FINDINGS A-255's review): IO.cloud restarted on
-    /// the record between the read and the write, which made the CONFIG_SET stale, or the CONFIG_SET
-    /// got no answer from an IO.cloud on its way down that came back on the record. Nothing more is
-    /// sent, and the answer says the edge is applied.
-    #[tokio::test]
-    async fn a_second_read_that_finds_the_edge_trusted_sends_nothing_more() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-found-trusted");
-        for (answer_msg, answer) in [
-            ("CONFIG_RESPONSE", cloud_config_stale(2)),
-            (
-                MSG_UNREACHABLE,
-                json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE }),
-            ),
-        ] {
-            let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-            let drive = async {
-                answer_cloud_config(
-                    &mut harness,
-                    "CONFIG_GET",
-                    "CONFIG_RESPONSE",
-                    cloud_config_get(1, Value::Null),
-                )
-                .await;
-                answer_cloud_config(&mut harness, "CONFIG_SET", answer_msg, answer.clone()).await;
-                answer_cloud_config(
-                    &mut harness,
-                    "CONFIG_GET",
-                    "CONFIG_RESPONSE",
-                    cloud_config_get(2, json!({ "io": { "edge_node": CLOUD_EDGE } })),
-                )
-                .await;
-            };
-            let (applied, ()) = tokio::join!(apply, drive);
-            assert_eq!(applied, CloudEdgeApply::AlreadyTrusted, "{answer_msg}");
-            assert!(harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none());
-            let answer = cloud_endpoint_answer(
-                cloud_externalize_answer(),
-                CLOUD_NODE,
-                CLOUD_EDGE,
-                &applied,
-                None,
-                &no_cloud_origins(),
-            );
-            assert_eq!(answer.envelope["payload"]["edge_applied"], json!(true));
-        }
-    }
-
-    /// A CONFIG_SET stale on both tries (FINDINGS A-255's review): another config reached IO.cloud
-    /// each time between the read and the write, and IO.cloud wrote each to its config.json, so
-    /// neither its live config nor the record may name the edge. The warning says another config
-    /// reached it, to publish again or to apply the edge with node_control_config_set, and never that
-    /// the edge is recorded or that IO.cloud reads it when it starts. There is no third try.
-    #[tokio::test]
-    async fn a_config_set_stale_on_both_tries_does_not_say_the_record_holds_the_edge() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-superseded");
-        let apply = apply_cloud_edge(&ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(7, Value::Null),
-            )
-            .await;
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_stale(8),
-            )
-            .await;
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(8, json!({ "io": { "edge_node": "SY.edge@ingress2" } })),
-            )
-            .await;
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_stale(9),
-            )
-            .await;
-        };
-        let (applied, ()) = tokio::join!(apply, drive);
-        let CloudEdgeApply::Superseded(why) = &applied else {
-            panic!("{applied:?}");
-        };
-        assert!(
-            why.contains("at config_version 8")
-                && why.contains("; read again, ")
-                && why.contains("at config_version 9"),
-            "{why}"
-        );
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "no third try"
-        );
-        let warning = cloud_edge_warning_of(&applied);
-        for what in [
-            CLOUD_EDGE,
-            "another config reached",
-            "stale_config_version",
-            "may no longer name",
-            "publish again",
-            "node_control_config_set",
-        ] {
-            assert!(warning.contains(what), "{what}: {warning}");
-        }
-        for claim in ["is recorded", "reads the record when it starts"] {
-            assert!(!warning.contains(claim), "{claim}: {warning}");
-        }
-    }
-
-    /// What the tries of the apply leave (FINDINGS A-255's review): the last try's success; else,
-    /// once a CONFIG_SET was stale, another config reached IO.cloud and may have replaced the record;
-    /// else a refusal is not applied, and an answer that did not come leaves the edge unchecked.
-    /// The why is every try's, in order.
-    #[test]
-    fn what_the_tries_of_the_apply_leave() {
-        use crate::CloudEdgeTry::{Applied, Refused, Stale, Trusted, Unanswered, Unread};
-        let stale = || Stale("stale".to_string());
-        let unanswered = || Unanswered("no answer".to_string());
-        for (tries, outcome) in [
-            (vec![Trusted], CloudEdgeApply::AlreadyTrusted),
-            (vec![Applied(4)], CloudEdgeApply::Applied(4)),
-            (
-                vec![Refused("refused".to_string())],
-                CloudEdgeApply::NotApplied("refused".to_string()),
-            ),
-            (
-                vec![Unread("no read".to_string())],
-                CloudEdgeApply::Unchecked("no read".to_string()),
-            ),
-            (vec![stale(), Trusted], CloudEdgeApply::AlreadyTrusted),
-            (vec![stale(), Applied(9)], CloudEdgeApply::Applied(9)),
-            (vec![unanswered(), Trusted], CloudEdgeApply::AlreadyTrusted),
-            (vec![unanswered(), Applied(9)], CloudEdgeApply::Applied(9)),
-            (
-                vec![stale(), stale()],
-                CloudEdgeApply::Superseded("stale; read again, stale".to_string()),
-            ),
-            (
-                vec![stale(), Unread("no read".to_string())],
-                CloudEdgeApply::Superseded("stale; read again, no read".to_string()),
-            ),
-            (
-                vec![stale(), Refused("refused".to_string())],
-                CloudEdgeApply::Superseded("stale; read again, refused".to_string()),
-            ),
-            (
-                vec![stale(), unanswered()],
-                CloudEdgeApply::Superseded("stale; read again, no answer".to_string()),
-            ),
-            (
-                vec![unanswered(), stale()],
-                CloudEdgeApply::Superseded("no answer; read again, stale".to_string()),
-            ),
-            (
-                vec![unanswered(), Refused("refused".to_string())],
-                CloudEdgeApply::NotApplied("no answer; read again, refused".to_string()),
-            ),
-            (
-                vec![unanswered(), Unread("no read".to_string())],
-                CloudEdgeApply::Unchecked("no answer; read again, no read".to_string()),
-            ),
-            (
-                vec![unanswered(), unanswered()],
-                CloudEdgeApply::Unchecked("no answer; read again, no answer".to_string()),
-            ),
-        ] {
-            assert_eq!(cloud_edge_outcome(&tries), outcome, "{tries:?}");
-        }
-    }
-
-    /// The orchestrator's refusal of the record: IO.cloud has no config.json yet.
-    fn cloud_edge_record_refused() -> Value {
-        json!({
-            "status": "error",
-            "error_code": "NODE_CONFIG_NOT_FOUND",
-            "message": "config.json not found for node",
-        })
-    }
-
-    /// A record the orchestrator refuses twice is the error answer (FINDINGS A-255): it is tried
-    /// once more at once (A-273), and nothing follows it, since the record comes before the token
-    /// (FINDINGS A-317): its read and its writes are all SY.admin sent. Both tries were answered,
-    /// so nothing was written, and the detail says nothing of a write that may have landed (A-317's
-    /// review). A read that fails twice is the same answer, and nothing is written.
-    #[tokio::test]
-    async fn a_record_that_fails_twice_is_config_record_failed_and_nothing_follows() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-record-fails");
-        let record = record_cloud_edge(&ctx, &ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_edge_read(&mut harness, Value::Null).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_record_refused()).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_record_refused()).await;
-        };
-        let (failed, ()) = tokio::join!(record, drive);
-        let failed = failed.expect_err("the record failed");
-        assert_eq!(failed.http_status, 502);
-        assert_eq!(failed.envelope["error_code"], json!("CONFIG_RECORD_FAILED"));
-        let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
-        assert!(
-            detail.starts_with(&format!(
-                "recording edge_node {CLOUD_EDGE} into {CLOUD_NODE} config failed twice, the last \
-                 time (HTTP "
-            )) && detail.contains("NODE_CONFIG_NOT_FOUND")
-                && !detail.contains("no answer")
-                && !detail.contains("may have been written"),
-            "{detail}"
-        );
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "nothing follows the record"
-        );
-
-        let record = record_cloud_edge(&ctx, &ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-        let drive = async {
-            answer_cloud_edge_read_with(&mut harness, cloud_edge_record_refused()).await;
-            answer_cloud_edge_read_with(&mut harness, cloud_edge_record_refused()).await;
-        };
-        let (failed, ()) = tokio::join!(record, drive);
-        let failed = failed.expect_err("the read failed");
-        assert_eq!(failed.http_status, 502);
-        assert_eq!(failed.envelope["error_code"], json!("CONFIG_RECORD_FAILED"));
-        let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
-        assert!(
-            detail.starts_with(&format!(
-                "reading {CLOUD_NODE} config failed twice, the last time (HTTP "
-            )) && detail.contains("NODE_CONFIG_NOT_FOUND")
-                && !detail.contains("may have been written"),
-            "{detail}"
-        );
-        assert!(
-            harness
-                .next_outgoing_within(Duration::from_millis(200))
-                .await
-                .is_none(),
-            "nothing is written"
-        );
-    }
-
-    /// A try of the record's write that got no answer may have been written all the same (FINDINGS
-    /// A-317's review): CONFIG_RECORD_FAILED's detail says so only then, the first try's or the
-    /// last's, though it names the last failure alone; on a move it says to put the old edge back
-    /// first, and why. Before, it said a try with no answer may have been written whatever the
-    /// tries met, which here the first try's would not show, and named no way back.
-    #[tokio::test(start_paused = true)]
-    async fn a_record_write_without_an_answer_may_have_been_written() {
-        let (ctx, mut harness) = opa_test_admin("cloud-edge-record-unanswered");
-        let moved = json!({ "edge_node": OLD_CLOUD_EDGE });
-        let same = json!({ "edge_node": CLOUD_EDGE });
-        for (was, answered, put_back) in [
-            (moved.clone(), [false, true], true),
-            (moved.clone(), [true, false], true),
-            (same.clone(), [false, false], false),
-        ] {
-            let record = record_cloud_edge(&ctx, &ctx.rpc, CLOUD_NODE, CLOUD_EDGE);
-            let drive = async {
-                answer_cloud_edge_read(&mut harness, was.clone()).await;
-                for answered in answered {
-                    // Past the wait SY.admin gives the orchestrator, on the paused clock.
-                    let write = harness
-                        .next_outgoing_within(Duration::from_secs(120))
-                        .await
-                        .expect("the record's write");
-                    assert_eq!(write.meta.msg_type, "admin");
-                    assert_eq!(write.meta.action.as_deref(), Some("set_node_config"));
-                    assert_eq!(
-                        write.payload["config"],
-                        json!({ "io": { "edge_node": CLOUD_EDGE } })
-                    );
-                    // The orchestrator refuses it, or never answers: SY.admin's wait for it ends
-                    // (TIMEOUT).
-                    if answered {
-                        let mut refused = reply_to(&write, "", cloud_edge_record_refused());
-                        refused.meta.msg_type = "admin".to_string();
-                        refused.meta.msg = None;
-                        harness.inject(refused).await.unwrap();
-                    }
-                }
-            };
-            let (failed, ()) = tokio::join!(record, drive);
-            let failed = failed.expect_err("the record failed");
-            assert_eq!(failed.envelope["error_code"], json!("CONFIG_RECORD_FAILED"));
-            let detail = failed.envelope["error_detail"].as_str().unwrap_or_default();
-            assert!(
-                detail.starts_with(&format!(
-                    "recording edge_node {CLOUD_EDGE} into {CLOUD_NODE} config failed twice, the \
-                     last time (HTTP "
-                )),
-                "{was} {answered:?}: {detail}"
-            );
-            // The detail names the last failure alone: the refusal, or the wait that ended.
-            let (last, other) = if answered[1] {
-                ("NODE_CONFIG_NOT_FOUND", "TIMEOUT")
-            } else {
-                ("TIMEOUT", "NODE_CONFIG_NOT_FOUND")
-            };
-            assert!(
-                detail.contains(last) && !detail.contains(other),
-                "{was} {answered:?}: {detail}"
-            );
-            let said = format!(
-                "A try got no answer, and may have been written all the same: {CLOUD_NODE} config \
-                 then names {CLOUD_EDGE}, which {CLOUD_NODE} reads only when it starts \
-                 (get_node_config shows it)."
-            );
-            assert!(detail.contains(&said), "{was} {answered:?}: {detail}");
-            let back = format!(
-                "If it names {CLOUD_EDGE}, put io.edge_node back to {OLD_CLOUD_EDGE} with \
-                 set_node_config first: from its next start {CLOUD_NODE} would trust {CLOUD_EDGE}, \
-                 with no door there, and drop every Cloud request through {OLD_CLOUD_EDGE}, and a \
-                 run again would take {CLOUD_EDGE} for the door's place and close no door on \
-                 {OLD_CLOUD_EDGE}."
-            );
-            assert_eq!(
-                detail.contains(&back),
-                put_back,
-                "{was} {answered:?}: {detail}"
-            );
-            assert!(
-                detail.ends_with(
-                    "Fix the cause above, then run publish_cloud_endpoint again, on the motherbee's \
-                     HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows \
-                     the token once and keeps it masked (FINDINGS A-124)."
-                ),
-                "{detail}"
-            );
-            assert!(
-                harness
-                    .next_outgoing_within(Duration::from_millis(200))
-                    .await
-                    .is_none(),
-                "{was} {answered:?}: nothing follows the record"
-            );
-        }
-
-        // What counts as no answer: SY.admin's wait ended (504) or the call gave no answer at all;
-        // a refusal, or a request the router could not deliver (502), was not written.
-        let writes: [(Result<(u16, String), AdminError>, bool); 5] = [
-            (Ok((504, "TIMEOUT".to_string())), true),
-            (Err("no answer".into()), true),
-            (Ok((502, "TRANSPORT_ERROR".to_string())), false),
-            (Ok((500, "NODE_CONFIG_NOT_FOUND".to_string())), false),
-            (Ok((409, "CONFLICT".to_string())), false),
-        ];
-        for (write, unanswered) in writes {
-            assert_eq!(cloud_edge_write_unanswered(&write), unanswered, "{write:?}");
-        }
-    }
-
-    /// CONFIG_RECORD_FAILED's detail names the second failure right after "the last time":
-    /// ": <why>" for an error and " (HTTP <status>): <body>" for a refusal (FINDINGS A-255's
-    /// review, A-273), the read's as the write's (FINDINGS A-317). The read takes IO.cloud's `io`
-    /// from the config SY.admin relays, none when that config has none; an answer that carries no
-    /// config is a failure.
-    #[test]
-    fn the_record_s_failure_reads_right_after_the_last_time() {
-        let failure =
-            |record: Result<(u16, String), AdminError>| cloud_edge_record_failure(&record);
-        assert_eq!(failure(Ok((200, "{}".to_string()))), None);
-        assert_eq!(
-            failure(Ok((404, "no config.json".to_string()))),
-            Some(" (HTTP 404): no config.json".to_string())
-        );
-        assert_eq!(
-            failure(Err("timeout".into())),
-            Some(": timeout".to_string())
-        );
-
-        let read = |read: Result<(u16, String), AdminError>| cloud_edge_record_read(&read);
-        let relayed = |config: Value| {
-            json!({
-                "status": "ok",
-                "action": "get_node_config",
-                "payload": { "status": "ok", "node_name": CLOUD_NODE, "config": config },
-            })
-            .to_string()
-        };
-        assert_eq!(
-            read(Ok((404, "no config.json".to_string()))),
-            Err(" (HTTP 404): no config.json".to_string())
-        );
-        assert_eq!(read(Err("timeout".into())), Err(": timeout".to_string()));
-        let io = json!({ "edge_node": OLD_CLOUD_EDGE, "inbound_family": "user" });
-        assert_eq!(
-            read(Ok((200, relayed(json!({ "io": io, "_system": {} }))))),
-            Ok(CloudEdgeRecord {
-                previous_io: io.as_object().cloned()
-            })
-        );
-        for config in [
-            json!({ "_system": {} }),
-            json!({ "io": "SY.edge@ingress2" }),
-        ] {
-            assert_eq!(
-                read(Ok((200, relayed(config.clone())))),
-                Ok(CloudEdgeRecord::default()),
-                "{config}"
-            );
-        }
-        for body in [
-            json!({ "status": "ok", "payload": { "status": "ok" } }).to_string(),
-            relayed(json!("io")),
-            "not JSON".to_string(),
-        ] {
-            let why = read(Ok((200, body.clone()))).expect_err("no config");
-            assert!(
-                why.starts_with(": its answer carries no config: "),
-                "{body}: {why}"
-            );
-        }
-
-        for (step, what) in [
-            (
-                CloudEdgeRecordStep::Read,
-                format!("reading {CLOUD_NODE} config"),
-            ),
-            (
-                CloudEdgeRecordStep::Write {
-                    unanswered: false,
-                    moved_from: None,
-                },
-                format!("recording edge_node {CLOUD_EDGE} into {CLOUD_NODE} config"),
-            ),
-        ] {
-            let detail =
-                cloud_edge_record_failed_detail(CLOUD_NODE, CLOUD_EDGE, &step, ": timeout");
-            assert!(
-                detail.starts_with(&format!("{what} failed twice, the last time: timeout. ")),
-                "{detail}"
-            );
-        }
-    }
-
-    /// What the record read says (FINDINGS A-317): the edge the door is on, the `io` the record
-    /// writes (the one read with the edge, nothing else in it changed), the `io` that puts it back,
-    /// and the edge the door moves from, which is only another edge's name. Before, the record wrote
-    /// `io` with the edge alone, and nothing read where the door was.
-    #[test]
-    fn the_record_writes_only_the_edge_and_knows_where_the_door_was() {
-        let record = |io: Value| CloudEdgeRecord {
-            previous_io: io.as_object().cloned(),
-        };
-
-        let fresh = CloudEdgeRecord::default();
-        assert_eq!(fresh.previous_edge(), None);
-        assert_eq!(
-            fresh.io_with_edge(CLOUD_EDGE),
-            json!({ "edge_node": CLOUD_EDGE })
-        );
-        assert_eq!(fresh.io_before(), json!({}));
-        assert_eq!(fresh.moved_from(CLOUD_EDGE), None);
-
-        let same = record(json!({ "edge_node": CLOUD_EDGE, "inbound_family": "user" }));
-        assert_eq!(same.previous_edge(), Some(CLOUD_EDGE));
-        assert_eq!(
-            same.io_with_edge(CLOUD_EDGE),
-            json!({ "edge_node": CLOUD_EDGE, "inbound_family": "user" })
-        );
-        assert_eq!(same.moved_from(CLOUD_EDGE), None);
-
-        let moved = record(json!({ "edge_node": OLD_CLOUD_EDGE, "inbound_family": "user" }));
-        assert_eq!(moved.previous_edge(), Some(OLD_CLOUD_EDGE));
-        assert_eq!(moved.moved_from(CLOUD_EDGE), Some(OLD_CLOUD_EDGE));
-        assert_eq!(
-            moved.io_with_edge(CLOUD_EDGE),
-            json!({ "edge_node": CLOUD_EDGE, "inbound_family": "user" })
-        );
-        assert_eq!(
-            moved.io_before(),
-            json!({ "edge_node": OLD_CLOUD_EDGE, "inbound_family": "user" })
-        );
-        assert_eq!(
-            record(json!({ "edge_node": format!(" {OLD_CLOUD_EDGE} ") })).moved_from(CLOUD_EDGE),
-            Some(OLD_CLOUD_EDGE)
-        );
-
-        // A name that is no edge's is no door to close; the put-back writes it as it was.
-        for odd in [
-            "",
-            "IO.cloud@motherbee",
-            "SY.edge",
-            "SY.edge@",
-            "SY.edges@ingress2",
-            "SY.edge@ingress 2",
-        ] {
-            let odd_record = record(json!({ "edge_node": odd }));
-            assert_eq!(odd_record.moved_from(CLOUD_EDGE), None, "{odd}");
-            assert_eq!(odd_record.io_before(), json!({ "edge_node": odd }), "{odd}");
-        }
-        for edge in [CLOUD_EDGE, OLD_CLOUD_EDGE, "SY.edge@egress_1"] {
-            assert!(is_cloud_door_edge(edge), "{edge}");
-        }
-    }
-
-    /// publish_cloud_endpoint end to end, in its order (FINDINGS A-255's review, A-317): IO.cloud's
-    /// channel from identity's shared memory; the record, IO.cloud's config read (a fresh install's,
-    /// with no edge) and the edge written in it; only then the token minted into the vault for the
-    /// edge and the edge opening the URL with only the token's reference; then IO.cloud's CONFIG_GET
-    /// and CONFIG_SET. The answer carries the token the vault got, once, and `edge_applied: true`,
-    /// and no door moved. Up to 0.1.138 the token was minted first and the record came after.
-    #[tokio::test]
-    async fn publish_cloud_endpoint_records_the_edge_then_opens_the_door_then_applies_it() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-publish");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+    async fn publish_cloud_endpoint_records_the_edge_then_opens_the_door() {
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-publish");
         let publish =
             handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
         let drive = async {
             let wait = Duration::from_secs(5);
             let secret_ref = format!("edge_channel_secret:{CLOUD_ICH}");
-            answer_cloud_edge_read(&mut harness, Value::Null).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
+            answer_cloud_record(&mut harness, &Value::Null).await;
             let put = harness
                 .next_outgoing_within(wait)
                 .await
@@ -48187,25 +47739,6 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            answer_cloud_config(
-                &mut harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(3, Value::Null),
-            )
-            .await;
-            let set = answer_cloud_config(
-                &mut harness,
-                "CONFIG_SET",
-                "CONFIG_RESPONSE",
-                cloud_config_taken(4, json!({ "io": { "edge_node": CLOUD_EDGE } })),
-            )
-            .await;
-            assert_eq!(set.payload["config_version"], json!(4));
-            assert_eq!(
-                set.payload["config"],
-                json!({ "io": { "edge_node": CLOUD_EDGE } })
-            );
             token
         };
         let (answer, token) = tokio::join!(publish, drive);
@@ -48221,10 +47754,14 @@ mod tests {
         );
         assert_eq!(payload["url"], json!(format!("/e/{CLOUD_ICH}")));
         assert_eq!(payload["edge_node"], json!(CLOUD_EDGE));
-        assert_eq!(payload["edge_applied"], json!(true));
-        assert!(payload.get("warning").is_none(), "{shown}");
-        for moved in ["previous_edge_node", "previous_edge_closed"] {
-            assert!(payload.get(moved).is_none(), "{moved}: {shown}");
+        assert_eq!(payload["owner_l2_name"], json!(CLOUD_NODE));
+        for absent in [
+            "edge_applied",
+            "warning",
+            "previous_edge_node",
+            "previous_edge_closed",
+        ] {
+            assert!(payload.get(absent).is_none(), "{absent}: {shown}");
         }
         assert!(harness
             .next_outgoing_within(Duration::from_millis(200))
@@ -48232,40 +47769,39 @@ mod tests {
             .is_none());
     }
 
-    /// publish_cloud_endpoint publishes IO.cloud's door only (FINDINGS A-255's review): another node
-    /// named as cloud_node, even one that owns a channel, is refused before anything is opened,
-    /// recorded or applied.
+    /// publish_cloud_endpoint opens SY.cloud's door alone (docs/io-to-sy-v1.md §2, decision 5): the
+    /// channel `(cloud, door)` SY.cloud@motherbee owns. Without it (the old IO.cloud's channel, an
+    /// IO node's, or none) the run is refused before anything is read, recorded or opened.
     #[tokio::test]
-    async fn publish_cloud_endpoint_refuses_a_node_that_is_not_io_cloud() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-not-io-cloud");
-        ctx.channel_options = Arc::new(|_| {
-            Ok(vec![ich_option(
-                CLOUD_ICH,
-                Some("IO.api.support@worker1"),
-                true,
-            )])
-        });
-        for node in [
-            "IO.api.support@worker1",
-            "SY.admin@motherbee",
-            "IO.cloud.support@motherbee",
-            "io.cloud@motherbee",
-            "IO.cloud",
-            "IO.cloud@",
+    async fn publish_cloud_endpoint_opens_sy_clouds_door_alone() {
+        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-no-door");
+        for (owners, said) in [
+            (
+                vec![
+                    ich_option(CLOUD_ICH, Some("IO.cloud@motherbee"), true),
+                    ich_option("ich:other", Some("IO.api.support@worker1"), true),
+                ],
+                "has no door channel (cloud, door)",
+            ),
+            (
+                vec![fluxbee_sdk::identity::IdentityIchOption {
+                    enabled: false,
+                    ..cloud_door_option()
+                }],
+                "is disabled",
+            ),
         ] {
-            let answer = handle_publish_cloud_endpoint(
-                &ctx,
-                &ctx.rpc,
-                json!({ "edge_node": CLOUD_EDGE, "cloud_node": node }),
-            )
-            .await
-            .expect("dispatch");
-            assert_eq!(answer.http_status, 400, "{node}");
+            ctx.channel_options = Arc::new(move |_| Ok(owners.clone()));
+            let answer =
+                handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }))
+                    .await
+                    .expect("dispatch");
+            assert_eq!(answer.http_status, 400, "{said}");
             assert_eq!(answer.envelope["error_code"], json!("INVALID_REQUEST"));
             let detail = answer.envelope["error_detail"].as_str().unwrap_or_default();
             assert!(
-                detail.contains("cloud_node must be IO.cloud") && detail.contains(node),
-                "{node}: {detail}"
+                detail.contains(said) && detail.contains(CLOUD_NODE),
+                "{detail}"
             );
         }
         assert!(
@@ -48273,12 +47809,11 @@ mod tests {
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "nothing opened, recorded or applied"
+            "nothing read, recorded or opened"
         );
-        assert!(is_io_cloud_node(CLOUD_NODE));
     }
 
-    /// The vault's and the edge's answers while publish_cloud_endpoint opens IO.cloud's door: the
+    /// The vault's and the edge's answers while publish_cloud_endpoint opens SY.cloud's door: the
     /// token minted into the vault for the edge, then the edge's open. The token the vault got.
     async fn open_cloud_door(harness: &mut fluxbee_sdk::RouterDispatcherTestHarness) -> String {
         let wait = Duration::from_secs(5);
@@ -48379,35 +47914,31 @@ mod tests {
         }
     }
 
-    /// A record that fails is tried once more at once (FINDINGS A-273): the orchestrator refuses
-    /// the first write and takes the second, and the publish goes on to the door and IO.cloud and
-    /// answers ok with the token this call minted, once.
+    /// A record whose CONFIG_SET is stale is tried once more at once on the config read again
+    /// (FINDINGS A-273): SY.cloud refuses the first CONFIG_SET as stale and takes the second, and
+    /// the publish goes on to the door and answers ok with the token this call minted, once.
     #[tokio::test]
     async fn a_record_that_fails_once_is_tried_again() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-record-again");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-record-again");
         let publish =
             handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
         let drive = async {
-            answer_cloud_edge_read(&mut harness, Value::Null).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_record_refused()).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
-            let token = open_cloud_door(&mut harness).await;
             answer_cloud_config(
                 &mut harness,
                 "CONFIG_GET",
                 "CONFIG_RESPONSE",
-                cloud_config_get(3, Value::Null),
+                cloud_config_get(2, json!({ "io": {} })),
             )
             .await;
             answer_cloud_config(
                 &mut harness,
                 "CONFIG_SET",
                 "CONFIG_RESPONSE",
-                cloud_config_taken(4, json!({ "io": { "edge_node": CLOUD_EDGE } })),
+                cloud_config_stale(3),
             )
             .await;
-            token
+            answer_cloud_record(&mut harness, &Value::Null).await;
+            open_cloud_door(&mut harness).await
         };
         let (answer, token) = tokio::join!(publish, drive);
         let answer = answer.expect("dispatch");
@@ -48418,27 +47949,26 @@ mod tests {
             answer.envelope["payload"]["token"] == json!(token),
             "the answer carries the token the vault got: {shown}"
         );
-        assert_eq!(answer.envelope["payload"]["edge_applied"], json!(true));
         assert!(harness
             .next_outgoing_within(Duration::from_millis(200))
             .await
             .is_none());
     }
 
-    /// A record that fails twice rotates nothing (FINDINGS A-317, the operator's call of
-    /// 2026-11-12): the record comes before the token, so 502 CONFIG_RECORD_FAILED follows the
-    /// record's read and its two writes and nothing else: no token minted into the vault, no door
-    /// opened or closed, IO.cloud not asked. Its detail says so: a token the Cloud holds works as
-    /// before, and the run goes again once the cause is fixed, on the motherbee's HTTP API or
-    /// through Archi, which since 0.1.139 shows the token once and keeps it masked (A-124; 0.1.139's
-    /// integration: it said never through Archi). Up to 0.1.138 the token was minted and the door
-    /// opened with it before the record, and this answer left a token no one received in the edge's
-    /// current place. The log lines and the command log say what failed.
+    /// A record that fails rotates nothing (FINDINGS A-317, the operator's call of 2026-11-12): the
+    /// record comes before the token, so 502 CONFIG_RECORD_FAILED follows SY.cloud's CONFIG_GET and
+    /// CONFIG_SET and nothing else: no token minted into the vault, no door opened or closed. Its
+    /// detail says so: a token the Cloud holds works as before, and the run goes again once the
+    /// cause is fixed, on the motherbee's HTTP API or through Archi, which since 0.1.139 shows the
+    /// token once and keeps it masked (A-124; 0.1.139's integration: it said never through Archi).
+    /// Up to 0.1.138 the token was minted and the door opened with it before the record, and this
+    /// answer left a token no one received in the edge's current place. The log lines and the
+    /// command log say what failed: the record goes to SY.cloud straight, so the command log holds
+    /// the run alone.
     #[tokio::test]
-    async fn a_record_that_fails_twice_rotates_nothing() {
+    async fn a_record_that_fails_rotates_nothing() {
         let captured = LogCapture::start();
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-record-fails-twice");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-record-fails");
         let publish = dispatch_internal_admin_command(
             &ctx,
             &ctx.rpc,
@@ -48448,9 +47978,20 @@ mod tests {
             AdminOrigin::Mesh("SY.architect@motherbee"),
         );
         let drive = async {
-            answer_cloud_edge_read(&mut harness, json!({ "edge_node": CLOUD_EDGE })).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_record_refused()).await;
-            answer_cloud_edge_record(&mut harness, cloud_edge_record_refused()).await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_GET",
+                "CONFIG_RESPONSE",
+                cloud_config_get(3, json!({ "io": { "edge_node": OLD_CLOUD_EDGE } })),
+            )
+            .await;
+            answer_cloud_config(
+                &mut harness,
+                "CONFIG_SET",
+                "CONFIG_RESPONSE",
+                cloud_config_refusal(3, "config_persist_error", "No space left on device"),
+            )
+            .await;
         };
         let (answer, ()) = tokio::join!(publish, drive);
         let answer = answer.expect("dispatch");
@@ -48460,15 +48001,13 @@ mod tests {
         assert!(answer.envelope["payload"].is_null(), "{text}");
         let detail = answer.envelope["error_detail"].as_str().unwrap_or_default();
         for what in [
-            format!("recording edge_node {CLOUD_EDGE} into {CLOUD_NODE} config failed twice"),
-            "the last time (HTTP ".to_string(),
-            "NODE_CONFIG_NOT_FOUND".to_string(),
+            format!("recording edge_node {CLOUD_EDGE} in {CLOUD_NODE}'s config failed"),
+            "config_persist_error".to_string(),
             "Nothing else was done, since the record comes before the token (FINDINGS A-317)"
                 .to_string(),
-            format!(
-                "no token was minted, no door was opened or closed, and {CLOUD_NODE} was not \
-                 asked, so a token the Cloud holds works as before"
-            ),
+            "no token was minted and no door was opened or closed, so a token the Cloud holds \
+             works as before"
+                .to_string(),
             "Fix the cause above, then run publish_cloud_endpoint again, on the motherbee's HTTP \
              API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows the token \
              once and keeps it masked (FINDINGS A-124)"
@@ -48482,6 +48021,7 @@ mod tests {
             "10 minutes",
             "leaves no token",
             "never through Archi",
+            "was not asked",
         ] {
             assert!(!detail.contains(gone), "{gone}: {detail}");
         }
@@ -48490,16 +48030,14 @@ mod tests {
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "no token into the vault, no door, IO.cloud not asked"
+            "no token into the vault, no door"
         );
 
         let logs = captured.text();
-        for line in [
-            "recording edge_node in IO.cloud's config failed: tried once more",
-            "recording edge_node in IO.cloud's config failed twice: nothing is minted",
-        ] {
-            assert!(logs.contains(line), "{line}");
-        }
+        assert!(
+            logs.contains("recording edge_node in SY.cloud's config failed: nothing is minted"),
+            "{logs}"
+        );
         assert!(!logs.contains("opened URL"), "no door was opened");
         let command_log =
             fs::read_to_string(admin_command_log_path(&ctx.state_dir)).expect("the command log");
@@ -48512,30 +48050,20 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(
-            actions,
-            [
-                "get_node_config",
-                "set_node_config",
-                "set_node_config",
-                "publish_cloud_endpoint"
-            ],
-            "{command_log}"
-        );
+        assert_eq!(actions, ["publish_cloud_endpoint"], "{command_log}");
         let entry: Value =
             serde_json::from_str(command_log.lines().last().expect("an entry")).expect("JSON");
         assert_eq!(entry["error_code"], "CONFIG_RECORD_FAILED");
     }
 
     /// The edge is named before anything is read or recorded (FINDINGS A-317): the record comes
-    /// first, and IO.cloud's config would otherwise name a node that is no edge. A name that is not
+    /// first, and SY.cloud's config would otherwise name a node that is no edge. A name that is not
     /// `SY.edge@<hive>` is refused INVALID_REQUEST, and nothing is sent.
     #[tokio::test(start_paused = true)]
     async fn publish_cloud_endpoint_refuses_an_edge_node_that_is_no_edge() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-no-edge");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-no-edge");
         for edge in [
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.admin@motherbee",
             "SY.edges@ingress1",
             "sy.edge@ingress1",
@@ -48573,12 +48101,12 @@ mod tests {
     const CLOUD_ROOT: &str = "https://fluxbee.ai:8443";
 
     /// An admin whose public edge is CLOUD_EDGE, so that a run's origins reach both pushes, the
-    /// edge's routes and io.web's set, and whose IO.cloud owns CLOUD_ICH.
+    /// edge's routes and SY.web's set, and whose SY.cloud owns its door channel, CLOUD_ICH.
     fn cloud_origins_admin(
         prefix: &str,
     ) -> (AdminContext, fluxbee_sdk::RouterDispatcherTestHarness) {
         let (mut ctx, harness) = opa_test_admin(prefix);
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        ctx.channel_options = Arc::new(|_| Ok(vec![cloud_door_option()]));
         ctx.web = Arc::new(WebRoutes::new(
             Arc::clone(&ctx.exposures),
             Arc::new(|| Ok(CLOUD_EDGE.to_string())),
@@ -48599,26 +48127,20 @@ mod tests {
             .unwrap_or_else(|| panic!("no {msg} sent"))
     }
 
-    /// What follows the door's open, in the order SY.admin sends it: IO.cloud's CONFIG_GET, which
-    /// finds the edge trusted already (a rotation on the same edge), and the `pushes` that Cloud's
-    /// origins make beside it, each acknowledged as a 2.2 edge and io.web acknowledge: the edge
-    /// names the frame_origins it took beside its routes. The pushes, as SY.admin sent them.
-    async fn answer_apply_and_pushes(
+    /// What follows the door's open, in the order SY.admin sends it: the `pushes` that Cloud's
+    /// origins make, each acknowledged as a 2.2 edge and SY.web acknowledge: the edge names the
+    /// frame_origins it took beside its routes. The pushes, as SY.admin sent them.
+    async fn answer_pushes(
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
         pushes: usize,
     ) -> Vec<Message> {
         let mut sent_pushes = Vec::new();
-        for _ in 0..=pushes {
+        for _ in 0..pushes {
             let sent = harness
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("the apply's CONFIG_GET or a push");
+                .expect("a push");
             let answer = match sent.meta.msg.as_deref() {
-                Some("CONFIG_GET") => {
-                    assert_eq!(dst_of(&sent), json!(CLOUD_NODE));
-                    let trusted = json!({ "io": { "edge_node": CLOUD_EDGE } });
-                    reply_to(&sent, "CONFIG_RESPONSE", cloud_config_get(3, trusted))
-                }
                 Some(MSG_EDGE_WEB_ROUTES) => {
                     assert_eq!(dst_of(&sent), json!(CLOUD_EDGE));
                     let mut taken = json!({
@@ -48633,9 +48155,9 @@ mod tests {
                     reply_to(&sent, MSG_EDGE_WEB_ROUTES_RESPONSE, taken)
                 }
                 Some(MSG_IO_WEB_EXPOSURES) => {
-                    assert_eq!(dst_of(&sent), json!(format!("IO.web@{PRIMARY_HIVE_ID}")));
+                    assert_eq!(dst_of(&sent), json!(format!("SY.web@{PRIMARY_HIVE_ID}")));
                     let set: fluxbee_sdk::protocol::IoWebExposuresPayload =
-                        serde_json::from_value(sent.payload.clone()).expect("io.web's set");
+                        serde_json::from_value(sent.payload.clone()).expect("SY.web's set");
                     let taken = fluxbee_sdk::protocol::IoWebExposuresResponse::Ok {
                         generation: set.generation,
                         changed: true,
@@ -48650,16 +48172,14 @@ mod tests {
                 other => panic!("SY.admin sent {other:?}: {}", sent.payload),
             };
             harness.inject(answer).await.unwrap();
-            if sent.meta.msg.as_deref() != Some("CONFIG_GET") {
-                sent_pushes.push(sent);
-            }
+            sent_pushes.push(sent);
         }
         sent_pushes
     }
 
-    /// One run on CLOUD_EDGE, where the door is already and which IO.cloud trusts: the record, the
-    /// door and the apply answered, and the `pushes` its origins make. The answer, the token it
-    /// carries and the pushes; nothing else is sent.
+    /// One run on CLOUD_EDGE, where the door is already and which SY.cloud trusts: the record (a
+    /// read alone, a rotation) and the door answered, and the `pushes` its origins make. The
+    /// answer, the token it carries and the pushes; nothing else is sent.
     async fn run_cloud_door_with(
         ctx: &AdminContext,
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
@@ -48668,10 +48188,9 @@ mod tests {
     ) -> (InternalAdminDispatchResult, String, Vec<Message>) {
         let publish = handle_publish_cloud_endpoint(ctx, &ctx.rpc, params.clone());
         let drive = async {
-            answer_cloud_edge_read(harness, json!({ "edge_node": CLOUD_EDGE })).await;
-            answer_cloud_edge_record(harness, cloud_edge_recorded()).await;
+            answer_cloud_record(harness, &json!({ "edge_node": CLOUD_EDGE })).await;
             let token = open_cloud_door(harness).await;
-            let pushes = answer_apply_and_pushes(harness, pushes).await;
+            let pushes = answer_pushes(harness, pushes).await;
             (token, pushes)
         };
         let (answer, (token, pushes)) = tokio::join!(publish, drive);
@@ -48688,8 +48207,8 @@ mod tests {
 
     /// docs/io-web-v2-stage-2-2.md §2: a run that names cloud_origins keeps them once its door is
     /// open, in SY.admin's exposures registry with a new generation, in memory and in its file
-    /// (which a start loads again), and pushes them at once beside the apply to IO.cloud: the
-    /// edge's routes carry them as frame_origins, io.web's set as cloud_origins. Its answer carries
+    /// (which a start loads again), and pushes them at once: the edge's routes carry them as
+    /// frame_origins, SY.web's set as cloud_origins. Its answer carries
     /// the token as before, names the origins kept and says the file holds them. A run that names
     /// none (absent, or the null the executor gives an optional field) keeps them, writes and
     /// pushes nothing, and names them; [] clears them, and then neither push names the field.
@@ -48709,7 +48228,6 @@ mod tests {
         assert_eq!(answer.http_status, 200, "{shown}");
         let payload = &answer.envelope["payload"];
         assert!(payload["token"] == json!(token), "{shown}");
-        assert_eq!(payload["edge_applied"], json!(true), "{shown}");
         assert_eq!(payload["cloud_origins"], named, "{shown}");
         assert_eq!(payload["cloud_origins_persisted"], json!(true), "{shown}");
         assert!(payload.get("warning").is_none(), "{shown}");
@@ -49011,8 +48529,7 @@ mod tests {
                 json!({ "edge_node": CLOUD_EDGE, "cloud_origins": [CLOUD_ROOT] }),
             );
             let drive = async {
-                answer_cloud_edge_read(&mut harness, json!({ "edge_node": CLOUD_EDGE })).await;
-                answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
+                answer_cloud_record(&mut harness, &json!({ "edge_node": CLOUD_EDGE })).await;
                 let token = fail_cloud_door(&mut harness, how).await;
                 if how != DoorFails::VaultRefuses {
                     answer_cloud_token_rollback(
@@ -49065,7 +48582,7 @@ mod tests {
         assert_eq!(payload["cloud_origins_persisted"], json!(false));
         let warning = payload["warning"].as_str().expect("a warning");
         for what in [
-            "Fluxbee Cloud's origins are in SY.admin's memory and pushed to the edge and io.web, \
+            "Fluxbee Cloud's origins are in SY.admin's memory and pushed to the edge and SY.web, \
              but the exposures registry could not be written (",
             "SY.admin writes it again every minute",
             "A restart of SY.admin before then loses them",
@@ -49127,7 +48644,7 @@ mod tests {
             schema["properties"]["cloud_origins"]["items"]["type"],
             json!("string")
         );
-        let args = |origins: Value| json!({ "edge_node": CLOUD_EDGE, "cloud_node": CLOUD_NODE, "cloud_origins": origins });
+        let args = |origins: Value| json!({ "edge_node": CLOUD_EDGE, "cloud_origins": origins });
         for origins in [json!([CLOUD_PAGE, CLOUD_ROOT]), json!([]), Value::Null] {
             assert_eq!(
                 validate_value_against_schema(&args(origins.clone()), &schema, "args"),
@@ -49138,8 +48655,8 @@ mod tests {
         assert!(validate_value_against_schema(&args(json!(CLOUD_PAGE)), &schema, "args").is_err());
     }
 
-    /// The old edge's answer, `answer_msg` with `answer`, to the close of IO.cloud's door on it
-    /// (FINDINGS A-317): `EDGE_CLOSE_URL` of IO.cloud's channel, to that edge.
+    /// The old edge's answer, `answer_msg` with `answer`, to the close of SY.cloud's door on it
+    /// (FINDINGS A-317): `EDGE_CLOSE_URL` of SY.cloud's channel, to that edge.
     async fn answer_old_door_close(
         harness: &mut fluxbee_sdk::RouterDispatcherTestHarness,
         answer_msg: &str,
@@ -49159,43 +48676,24 @@ mod tests {
             .unwrap();
     }
 
-    /// A move from `OLD_CLOUD_EDGE`, up to the old door's close: the record read with the old edge
-    /// and the inbound family, written with the new edge and the family kept, the door opened on
-    /// the new edge, and IO.cloud, which trusted the old edge, taking the new one. The token.
+    /// A move from `OLD_CLOUD_EDGE`, up to the old door's close: the record, SY.cloud's config read
+    /// with the old edge and set with the new one, which it trusts from then on; then the door
+    /// opened on the new edge. The token.
     async fn move_cloud_door(harness: &mut fluxbee_sdk::RouterDispatcherTestHarness) -> String {
-        let was = json!({ "edge_node": OLD_CLOUD_EDGE, "inbound_family": "user" });
-        let now = json!({ "edge_node": CLOUD_EDGE, "inbound_family": "user" });
-        answer_cloud_edge_read(harness, was.clone()).await;
-        answer_cloud_edge_write(harness, now.clone(), cloud_edge_recorded()).await;
-        let token = open_cloud_door(harness).await;
-        answer_cloud_config(
-            harness,
-            "CONFIG_GET",
-            "CONFIG_RESPONSE",
-            cloud_config_get(3, json!({ "io": was })),
-        )
-        .await;
-        let set = answer_cloud_config(
-            harness,
-            "CONFIG_SET",
-            "CONFIG_RESPONSE",
-            cloud_config_taken(4, json!({ "io": now })),
-        )
-        .await;
-        assert_eq!(set.payload["config"], json!({ "io": now }));
-        token
+        answer_cloud_record(harness, &json!({ "edge_node": OLD_CLOUD_EDGE })).await;
+        open_cloud_door(harness).await
     }
 
     /// A door moved to another edge closes the old one (FINDINGS A-317, the operator's call of
-    /// 2026-11-12): IO.cloud's config named another edge, so once the new door is open and IO.cloud
-    /// took the new edge, SY.admin sends the old edge EDGE_CLOSE_URL of IO.cloud's channel. The
+    /// 2026-11-12): SY.cloud's config named another edge, so once the new door is open (SY.cloud
+    /// trusts the new edge since the record), SY.admin sends the old edge EDGE_CLOSE_URL of
+    /// SY.cloud's channel. The
     /// answer is ok with the token, names the old edge and says its door closed, with no warning.
     /// Up to 0.1.138 nothing closed it: the old edge kept the old token in its memory until it
     /// restarted.
     #[tokio::test]
     async fn a_door_moved_to_another_edge_closes_the_old_one() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-moved");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-moved");
         let publish =
             handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
         let drive = async {
@@ -49215,7 +48713,6 @@ mod tests {
         let payload = &answer.envelope["payload"];
         assert!(payload["token"] == json!(token), "{shown}");
         assert_eq!(payload["edge_node"], json!(CLOUD_EDGE));
-        assert_eq!(payload["edge_applied"], json!(true));
         assert_eq!(payload["previous_edge_node"], json!(OLD_CLOUD_EDGE));
         assert_eq!(payload["previous_edge_closed"], json!(true));
         assert!(payload.get("warning").is_none(), "{shown}");
@@ -49231,8 +48728,7 @@ mod tests {
     /// closes on the second ask, or that the old edge no longer holds, is closed.
     #[tokio::test]
     async fn an_old_door_that_does_not_close_is_asked_twice_and_named() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-moved-not-closed");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-moved-not-closed");
         let publish =
             handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
         let unreachable = json!({ "reason": "NODE_NOT_FOUND", "original_dst": OLD_CLOUD_EDGE });
@@ -49249,7 +48745,6 @@ mod tests {
         assert_eq!(answer.envelope["status"], json!("ok"), "{shown}");
         let payload = &answer.envelope["payload"];
         assert!(payload["token"] == json!(token), "{shown}");
-        assert_eq!(payload["edge_applied"], json!(true));
         assert_eq!(payload["previous_edge_node"], json!(OLD_CLOUD_EDGE));
         assert_eq!(payload["previous_edge_closed"], json!(false));
         let warning = payload["warning"].as_str().expect("a warning");
@@ -49259,7 +48754,7 @@ mod tests {
             ),
             "NODE_NOT_FOUND".to_string(),
             format!("it still takes the previous token and forwards what it takes to {CLOUD_NODE}"),
-            format!("which drops it once it trusts {CLOUD_EDGE}"),
+            format!("which drops it, trusting {CLOUD_EDGE}"),
             format!("once {OLD_CLOUD_EDGE} restarts, it refuses every token"),
             format!(
                 "unexternalize (POST /channels/unexternalize) with \
@@ -49302,102 +48797,6 @@ mod tests {
             cloud_door_close_outcome(Ok(json!({ "status": "error", "error": "busy" }))),
             Err("it refused the close: busy".to_string())
         );
-    }
-
-    /// A move the running IO.cloud did not take leaves the old door open, not asked to close
-    /// (FINDINGS A-317's review): IO.cloud may still trust the old edge, whose door is then the
-    /// Cloud's only way in. Here IO.cloud refuses its CONFIG_GET (not applied), then does not
-    /// answer it (unchecked), and no EDGE_CLOSE_URL follows. The answer stays ok with the token,
-    /// names the old edge, says its door did not close and, in the warning, why and when to close
-    /// it. Before, the old door was closed whatever the apply did, and the Cloud was cut off until
-    /// IO.cloud took the new edge.
-    #[tokio::test]
-    async fn a_move_io_cloud_did_not_take_leaves_the_old_door_open() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-moved-not-applied");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
-        let was = json!({ "edge_node": OLD_CLOUD_EDGE });
-        for (config_get_msg, config_get_answer, case) in [
-            (
-                "CONFIG_RESPONSE",
-                cloud_config_refusal(
-                    3,
-                    "unauthorized",
-                    "CONFIG_GET/SET requires the configured Admin or Orchestrator origin",
-                ),
-                "is recorded in",
-            ),
-            (
-                MSG_UNREACHABLE,
-                json!({ "reason": "NODE_NOT_FOUND", "original_dst": CLOUD_NODE }),
-                "SY.admin could not check whether",
-            ),
-        ] {
-            let publish =
-                handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
-            let drive = async {
-                answer_cloud_edge_read(&mut harness, was.clone()).await;
-                answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
-                let token = open_cloud_door(&mut harness).await;
-                answer_cloud_config(
-                    &mut harness,
-                    "CONFIG_GET",
-                    config_get_msg,
-                    config_get_answer.clone(),
-                )
-                .await;
-                assert!(
-                    harness
-                        .next_outgoing_within(Duration::from_millis(200))
-                        .await
-                        .is_none(),
-                    "{case}: the old door is not asked to close"
-                );
-                token
-            };
-            let (answer, token) = tokio::join!(publish, drive);
-            let answer = answer.expect("dispatch");
-            let shown = without_token(&answer.envelope.to_string(), &token);
-            assert_eq!(answer.http_status, 200, "{shown}");
-            assert_eq!(answer.envelope["status"], json!("ok"), "{shown}");
-            let payload = &answer.envelope["payload"];
-            assert!(payload["token"] == json!(token), "{shown}");
-            assert_eq!(payload["edge_applied"], json!(false), "{shown}");
-            assert_eq!(payload["previous_edge_node"], json!(OLD_CLOUD_EDGE));
-            assert_eq!(payload["previous_edge_closed"], json!(false));
-            let warning = payload["warning"].as_str().expect("a warning");
-            for what in [
-                case.to_string(),
-                format!(
-                    "The door on {OLD_CLOUD_EDGE}, the edge it moved from, is left open, not asked \
-                     to close (FINDINGS A-317)"
-                ),
-                format!(
-                    "so it may still trust {OLD_CLOUD_EDGE}, whose door, with the previous token"
-                ),
-                format!(
-                    "Once {CLOUD_NODE} trusts {CLOUD_EDGE} (its node_control_config_get names it \
-                     as io.edge_node) and the Cloud has the new URL and token, close it"
-                ),
-                format!(
-                    "unexternalize (POST /channels/unexternalize) with \
-                     {{\"ich\":\"{CLOUD_ICH}\",\"edge_node\":\"{OLD_CLOUD_EDGE}\"}}"
-                ),
-            ] {
-                assert!(warning.contains(&what), "{what}: {warning}");
-            }
-            assert!(!warning.contains("asked twice"), "{warning}");
-            assert!(!warning.contains(&token), "the warning carries no token");
-        }
-
-        for (applied, trusts) in [
-            (CloudEdgeApply::AlreadyTrusted, true),
-            (CloudEdgeApply::Applied(4), true),
-            (CloudEdgeApply::NotApplied("refused".to_string()), false),
-            (CloudEdgeApply::Unchecked("no answer".to_string()), false),
-            (CloudEdgeApply::Superseded("stale".to_string()), false),
-        ] {
-            assert_eq!(applied.trusts_the_edge(), trusts, "{applied:?}");
-        }
     }
 
     /// How a door does not open, in these tests: the vault refuses the token's put; or it takes it,
@@ -49497,7 +48896,7 @@ mod tests {
         json!({ "status": "error", "error_code": code, "message": message })
     }
 
-    /// The next message SY.admin sends, which must be the rollback of IO.cloud's channel token
+    /// The next message SY.admin sends, which must be the rollback of SY.cloud's channel token
     /// (FINDINGS A-317): `VAULT_ROLLBACK` of `edge_channel_secret:<ich>` in the root tenant, to
     /// SY.vault on the motherbee. `answer` is SY.vault's (`MSG_VAULT_ROLLBACK_RESPONSE`), the
     /// router's (`MSG_UNREACHABLE`), or none. Looked for 20 s: SY.admin gives an open the edge does
@@ -49568,42 +48967,41 @@ mod tests {
     }
 
     /// A door that does not open puts the record back (FINDINGS A-317): the record came first and
-    /// named the new edge, so SY.admin writes back the `io` IO.cloud's config had before the run,
-    /// and the externalize's error says so; IO.cloud is not asked and no door is closed. On a
-    /// rotation on the same edge nothing is written back; one that cannot be written back is named.
-    /// When the edge refused the open or was not reached, the vault took this run's token first:
-    /// SY.admin rolls the vault's key back to the token before it (the operator's call of
-    /// 2026-11-12), before the record, and the error says so: on a rotation the edge serves that
-    /// token and reads it again when it restarts; on a move the key stays the new edge's, so the
-    /// old edge reads none once it restarts; with no door before, the vault holds what it held.
-    /// An edge the router did not reach took no open, so its error says nothing of an edge that
-    /// may have taken it (`an_edge_that_did_not_answer_the_open_may_serve_the_run_token`).
-    /// A-317's review said only that the vault held this run's token, which no one received, and
-    /// left it there; before, it said nothing of the vault, and read as a full undo. A vault that
-    /// refused the token holds none of it, and nothing is rolled back.
+    /// set the new edge in SY.cloud's config, so SY.admin sets the edge it named before the run
+    /// again, or none, and the externalize's error says so; no door is closed. On a rotation on the
+    /// same edge nothing is set back; one that cannot be set back is named, with SY.cloud perhaps
+    /// still trusting the run's edge. When the edge refused the open or was not reached, the vault
+    /// took this run's token first: SY.admin rolls the vault's key back to the token before it (the
+    /// operator's call of 2026-11-12), before the record, and the error says so: on a rotation the
+    /// edge serves that token and reads it again when it restarts; on a move the key stays the new
+    /// edge's, so the old edge reads none once it restarts; with no door before, the vault holds
+    /// what it held. An edge the router did not reach took no open, so its error says nothing of an
+    /// edge that may have taken it
+    /// (`an_edge_that_did_not_answer_the_open_may_serve_the_run_token`). A vault that refused the
+    /// token holds none of it, and nothing is rolled back.
     #[tokio::test]
     async fn a_door_that_does_not_open_puts_the_record_back() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-not-opened");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-not-opened");
         let old = json!({ "edge_node": OLD_CLOUD_EDGE });
         let same = json!({ "edge_node": CLOUD_EDGE });
         let put_back_old = format!(
-            "{CLOUD_NODE} config names {OLD_CLOUD_EDGE} again: this run recorded {CLOUD_EDGE} in \
-             it before the door, and put it back (FINDINGS A-317)."
+            "{CLOUD_NODE} trusts {OLD_CLOUD_EDGE} again: this run set {CLOUD_EDGE} in its config \
+             before the door, and put it back (FINDINGS A-317)."
         );
+        let refused = cloud_config_refusal(4, "config_persist_error", "No space left on device");
         for (was, how, put_back, says, vault) in [
             (
                 old.clone(),
                 DoorFails::EdgeRefuses,
-                Some((old.clone(), cloud_edge_recorded())),
+                Some(None),
                 put_back_old.clone(),
                 Some(cloud_token_rolled_back_said(Some(OLD_CLOUD_EDGE), false)),
             ),
             (
                 Value::Null,
                 DoorFails::EdgeRefuses,
-                Some((json!({}), cloud_edge_recorded())),
-                format!("{CLOUD_NODE} config names no edge again"),
+                Some(None),
+                format!("{CLOUD_NODE} trusts no edge again"),
                 Some(cloud_token_rolled_back_said(None, false)),
             ),
             (
@@ -49616,18 +49014,20 @@ mod tests {
             (
                 old.clone(),
                 DoorFails::EdgeRefuses,
-                Some((old.clone(), cloud_edge_record_refused())),
+                Some(Some(refused.clone())),
                 format!(
-                    "{CLOUD_NODE} config still names {CLOUD_EDGE}, which this run recorded in it \
-                     before the door (FINDINGS A-317): putting back {OLD_CLOUD_EDGE} failed twice, \
-                     the last time (HTTP "
+                    "{CLOUD_NODE} may still trust {CLOUD_EDGE}, which this run set in its config \
+                     before the door (FINDINGS A-317): putting {OLD_CLOUD_EDGE} back failed: it \
+                     refused its CONFIG_SET at config_version 5: config_persist_error: No space \
+                     left on device. While it does, it drops every Cloud request through another \
+                     edge"
                 ),
                 Some(cloud_token_rolled_back_said(Some(OLD_CLOUD_EDGE), false)),
             ),
             (
                 old.clone(),
                 DoorFails::EdgeUnreachable,
-                Some((old.clone(), cloud_edge_recorded())),
+                Some(None),
                 put_back_old.clone(),
                 Some(cloud_token_rolled_back_said(Some(OLD_CLOUD_EDGE), false)),
             ),
@@ -49641,7 +49041,7 @@ mod tests {
             (
                 old.clone(),
                 DoorFails::VaultRefuses,
-                Some((old.clone(), cloud_edge_recorded())),
+                Some(None),
                 put_back_old.clone(),
                 None,
             ),
@@ -49649,8 +49049,7 @@ mod tests {
             let publish =
                 handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
             let drive = async {
-                answer_cloud_edge_read(&mut harness, was.clone()).await;
-                answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
+                answer_cloud_record(&mut harness, &was).await;
                 let token = fail_cloud_door(&mut harness, how).await;
                 if how != DoorFails::VaultRefuses {
                     answer_cloud_token_rollback(
@@ -49659,11 +49058,8 @@ mod tests {
                     )
                     .await;
                 }
-                if let Some((io, answer)) = &put_back {
-                    answer_cloud_edge_write(&mut harness, io.clone(), answer.clone()).await;
-                    if answer["status"] == json!("error") {
-                        answer_cloud_edge_write(&mut harness, io.clone(), answer.clone()).await;
-                    }
+                if let Some(answer) = &put_back {
+                    answer_cloud_put_back(&mut harness, &was, answer.clone()).await;
                 }
                 token
             };
@@ -49687,7 +49083,7 @@ mod tests {
             };
             assert!(detail.starts_with(&failed), "{was} {how:?}: {detail}");
             if says.is_empty() {
-                assert!(!detail.contains("config"), "{was} {how:?}: {detail}");
+                assert!(!detail.contains(CLOUD_NODE), "{was} {how:?}: {detail}");
             } else {
                 assert!(detail.contains(&says), "{was} {how:?}: {says}: {detail}");
             }
@@ -49700,7 +49096,7 @@ mod tests {
                     .next_outgoing_within(Duration::from_millis(200))
                     .await
                     .is_none(),
-                "{was} {how:?}: IO.cloud not asked, no door closed, nothing more rolled back"
+                "{was} {how:?}: no door closed, nothing more rolled back or set"
             );
         }
     }
@@ -49712,32 +49108,28 @@ mod tests {
     /// gives the open up after its 15 s (on the paused clock): the token is rolled back as after a
     /// refusal, then the record put back, and the error's detail says the edge may serve this
     /// run's token; on a rotation, that the Cloud's then works only for up to 10 minutes after the
-    /// open (the edge's grace); each time, to run again on an edge that answers. Before, a rotation
-    /// said that the edge served the Cloud's token, the help that this was all, and the Cloud's
-    /// guide that its token went on working.
+    /// open (the edge's grace); each time, to run again on an edge that answers.
     #[tokio::test(start_paused = true)]
     async fn an_edge_that_did_not_answer_the_open_may_serve_the_run_token() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-open-unanswered");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-open-unanswered");
         let old = json!({ "edge_node": OLD_CLOUD_EDGE });
         for (was, put_back, door) in [
-            (json!({ "edge_node": CLOUD_EDGE }), None, Some(CLOUD_EDGE)),
-            (old.clone(), Some(old.clone()), Some(OLD_CLOUD_EDGE)),
-            (Value::Null, Some(json!({})), None),
+            (json!({ "edge_node": CLOUD_EDGE }), false, Some(CLOUD_EDGE)),
+            (old.clone(), true, Some(OLD_CLOUD_EDGE)),
+            (Value::Null, true, None),
         ] {
             let publish =
                 handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
             let drive = async {
-                answer_cloud_edge_read(&mut harness, was.clone()).await;
-                answer_cloud_edge_record(&mut harness, cloud_edge_recorded()).await;
+                answer_cloud_record(&mut harness, &was).await;
                 let token = fail_cloud_door(&mut harness, DoorFails::EdgeSilent).await;
                 answer_cloud_token_rollback(
                     &mut harness,
                     Some((MSG_VAULT_ROLLBACK_RESPONSE, cloud_token_rolled_back())),
                 )
                 .await;
-                if let Some(io) = &put_back {
-                    answer_cloud_edge_write(&mut harness, io.clone(), cloud_edge_recorded()).await;
+                if put_back {
+                    answer_cloud_put_back(&mut harness, &was, None).await;
                 }
                 token
             };
@@ -49763,7 +49155,7 @@ mod tests {
                     .next_outgoing_within(Duration::from_millis(200))
                     .await
                     .is_none(),
-                "{was}: IO.cloud not asked, no door closed, nothing more rolled back"
+                "{was}: no door closed, nothing more rolled back or set"
             );
         }
     }
@@ -49876,7 +49268,7 @@ mod tests {
         // What the answer's detail says of each, a door on another edge before the run: the
         // vault then holds the token this run minted, which no one received.
         let record = CloudEdgeRecord {
-            previous_io: json!({ "edge_node": OLD_CLOUD_EDGE }).as_object().cloned(),
+            previous_edge: Some(OLD_CLOUD_EDGE.to_string()),
         };
         let left = format!(
             ", which no one received: the token the Cloud holds works at most until \
@@ -49943,7 +49335,7 @@ mod tests {
             ..stored.clone()
         };
         let rotation = CloudEdgeRecord {
-            previous_io: json!({ "edge_node": CLOUD_EDGE }).as_object().cloned(),
+            previous_edge: Some(CLOUD_EDGE.to_string()),
         };
         let refused_on_a_rotation = cloud_token_said(
             &silent,
@@ -49992,19 +49384,10 @@ mod tests {
     /// read.
     #[tokio::test]
     async fn one_publish_runs_at_a_time() {
-        let (mut ctx, mut harness) = opa_test_admin("cloud-endpoint-one-at-a-time");
-        ctx.channel_options = Arc::new(|_| Ok(vec![ich_option(CLOUD_ICH, Some(CLOUD_NODE), true)]));
+        let (ctx, mut harness) = cloud_door_admin("cloud-endpoint-one-at-a-time");
         async fn rotate(harness: &mut fluxbee_sdk::RouterDispatcherTestHarness) {
-            answer_cloud_edge_read(harness, json!({ "edge_node": CLOUD_EDGE })).await;
-            answer_cloud_edge_record(harness, cloud_edge_recorded()).await;
+            answer_cloud_record(harness, &json!({ "edge_node": CLOUD_EDGE })).await;
             open_cloud_door(harness).await;
-            answer_cloud_config(
-                harness,
-                "CONFIG_GET",
-                "CONFIG_RESPONSE",
-                cloud_config_get(3, json!({ "io": { "edge_node": CLOUD_EDGE } })),
-            )
-            .await;
         }
         let first =
             handle_publish_cloud_endpoint(&ctx, &ctx.rpc, json!({ "edge_node": CLOUD_EDGE }));
@@ -50013,7 +49396,7 @@ mod tests {
         let (first, second, ()) = tokio::join!(first, second, rotate(&mut harness));
         let first = first.expect("dispatch");
         assert_eq!(first.http_status, 200);
-        assert_eq!(first.envelope["payload"]["edge_applied"], json!(true));
+        assert_eq!(first.envelope["status"], json!("ok"));
         let second = second.expect("dispatch");
         assert_eq!(second.http_status, 409, "{}", second.envelope);
         assert_eq!(second.envelope["error_code"], json!("BUSY"));
@@ -50036,39 +49419,43 @@ mod tests {
 
     /// publish_cloud_endpoint's help, which Archi reads, says what a run does (FINDINGS A-273's
     /// review, A-317): its order, the record before the token; a rotation on the same edge keeps
-    /// the edge's one previous token for up to 10 minutes, in its memory only, a restart of the edge
-    /// or another run ending it sooner; a move closes the old door, so the previous token stops at
-    /// once; CONFIG_RECORD_FAILED mints nothing, and the run goes again on the motherbee's HTTP
-    /// API or through Archi, which since 0.1.139 shows the token once and keeps it masked (A-124;
-    /// 0.1.139's integration: it said never through Archi); a door that does not open puts the
-    /// record back. Before, the help said CONFIG_RECORD_FAILED left the door open with a token no
-    /// one received. Since A-317's review: the old door closes only once IO.cloud trusts the new
-    /// edge, and is left open otherwise; a write may have landed only when a try got no answer, and
-    /// on a move the old edge goes back first; a door that does not open after the vault took the
-    /// token says so. Since 0.1.139's integration review: a run asked while another runs is
-    /// refused at once, BUSY, where it waited for it. Since the operator's call of 2026-11-12: such
-    /// a door rolls the vault's key back to the token before it, which the help says, and what a
-    /// move and a rollback that fails leave; it said the vault held the token no one received.
-    /// Since 0.1.139's integration review of that call: an edge that did not answer the open may
-    /// serve this run's token, and on a rotation the Cloud's only for its 10 minutes, where the
-    /// help said a rotation was then all; after a move the old edge reads no token when it
-    /// restarts, where the help said the edge the door was on read the token no one received.
+    /// the edge's one previous token for up to 10 minutes, in its memory only, a restart of the
+    /// edge or another run ending it sooner; a move closes the old door, so the previous token
+    /// stops at once; CONFIG_RECORD_FAILED mints nothing, and the run goes again on the motherbee's
+    /// HTTP API or through Archi, which since 0.1.139 shows the token once and keeps it masked
+    /// (A-124; 0.1.139's integration: it said never through Archi); a door that does not open puts
+    /// the record back. Before, the help said CONFIG_RECORD_FAILED left the door open with a token
+    /// no one received. Since A-317's review: a write may have landed only when a try got no
+    /// answer, and on a move the old edge goes back first; a door that does not open after the
+    /// vault took the token says so. Since 0.1.139's integration review: a run asked while another
+    /// runs is refused at once, BUSY, where it waited for it. Since the operator's call of
+    /// 2026-11-12: such a door rolls the vault's key back to the token before it, which the help
+    /// says, and what a move and a rollback that fails leave; it said the vault held the token no
+    /// one received. Since 0.1.139's integration review of that call: an edge that did not answer
+    /// the open may serve this run's token, and on a rotation the Cloud's only for its 10 minutes,
+    /// where the help said a rotation was then all; after a move the old edge reads no token when
+    /// it restarts, where the help said the edge the door was on read the token no one received.
+    /// Since the SY move (docs/io-to-sy-v1.md): the record is SY.cloud's own config, set before the
+    /// door, so an ok answer means SY.cloud trusts the edge and a moved door's old one is closed
+    /// once the new one is open; nothing of IO.cloud, its managed config or `edge_applied` is left.
     #[test]
     fn the_cloud_endpoint_help_says_what_a_run_does_to_the_token_before_it() {
         let notes = admin_action_request_notes("publish_cloud_endpoint");
         let says = |words: &str| notes.iter().any(|note| note.contains(words));
         for words in [
+            "It publishes SY.cloud's door channel (cloud, door, on its system ILK) on edge_node",
             "Run again on the same edge, it mints a new token, and the edge keeps the one it replaces working for up to 10 more minutes, in its memory only: a restart of the edge ends that sooner, and so does another run, since the edge keeps one previous token.",
-            "A run goes in this order (FINDINGS A-317, since 0.1.139): the record first, IO.cloud's config read (get_node_config) and edge_node written in it",
-            "then the door, the token minted and the URL opened on the edge; then the edge applied to the running IO.cloud; last, when the door moved from another edge and the running IO.cloud trusts the new one, that edge's door closed. One run at a time: another asked meanwhile is refused at once, 409 BUSY with payload.retryable true, nothing read, recorded or minted (since 0.1.139); ask again once the first has answered.",
-            "once the new door is open and the running IO.cloud trusts the new edge (payload.edge_applied true), SY.admin sends the old edge EDGE_CLOSE_URL of IO.cloud's channel, tried once more at once, so the previous token stops at once: a move keeps no 10 minutes.",
-            "When IO.cloud did not take the new edge, or SY.admin could not tell (edge_applied false), the old door is left open, not asked to close: IO.cloud may still trust the old edge, and that door is then the Cloud's only way in.",
-            "payload.previous_edge_node names that edge and payload.previous_edge_closed says whether its door closed; false comes with payload.warning, which says why and how to close it (unexternalize, POST /channels/unexternalize): once that edge answers, or, for a door left open, once IO.cloud trusts the new edge and the Cloud has the new URL and token.",
-            "One that fails again answers 502 CONFIG_RECORD_FAILED before anything is minted (FINDINGS A-317, since 0.1.139): no token, no door opened or closed, IO.cloud not asked, so a token the Cloud holds works as before.",
-            "When a try of the write got no answer, it may have been written all the same, and only then does the detail say so",
-            "On a move, a config that names the new edge is put back to the old one with set_node_config first",
+            "A run goes in this order (FINDINGS A-317, since 0.1.139): the record first, SY.cloud's config read (CONFIG_GET) and the edge set in it (a CONFIG_SET of that config with io.edge_node at its config_version + 1, or nothing when it names that edge already, as on a rotation on the same edge), which SY.cloud keeps in its own config.json and trusts at once, with no restart (FINDINGS A-255)",
+            "then the door, the token minted and the URL opened on the edge; then, when the run names cloud_origins, Cloud's origins kept and pushed; last, when the door moved from another edge, that edge's door closed. One run at a time: another asked meanwhile is refused at once, 409 BUSY with payload.retryable true, nothing read, recorded or minted (since 0.1.139); ask again once the first has answered.",
+            "is tried once more on the config read again, within 30 s in all (FINDINGS A-255, A-273); a refusal is not tried again.",
+            "A record that fails answers 502 CONFIG_RECORD_FAILED before anything is minted (FINDINGS A-317, since 0.1.139): no token, no door opened or closed, so a token the Cloud holds works as before",
+            "When a CONFIG_SET got no answer, SY.cloud may have applied it all the same, and only then does the detail say so",
+            "On a move, an edge it trusts with no door there is put back to the old one with node_control_config_set first",
             "So fix the cause the detail names first, then run publish_cloud_endpoint again, on the motherbee's HTTP API (POST /hives/motherbee/cloud/endpoint) or through Archi, which shows the token once and keeps it masked (FINDINGS A-124, since 0.1.139).",
-            "puts the record back as it was before the run, tried once more at once",
+            "An ok answer means SY.cloud trusts edge_node: the record set it before the door.",
+            "once the new door is open SY.admin sends the old edge EDGE_CLOSE_URL of SY.cloud's channel, tried once more at once, so the previous token stops at once: a move keeps no 10 minutes.",
+            "payload.previous_edge_node names that edge and payload.previous_edge_closed says whether its door closed; false comes with payload.warning, which says why and how to close it once that edge answers (unexternalize, POST /channels/unexternalize).",
+            "puts the record back as it was before the run, a CONFIG_SET of the edge SY.cloud trusted before it, or of none",
             "When the edge refused the open or did not answer it, the vault had already taken the token this run minted, for that edge, which no one received: SY.admin rolls edge_channel_secret:<ich> back to the token before it (vault_rollback, as soon as the door failed, before the record is put back), so the vault holds the token the door served before the run, and the detail says it rolled back (FINDINGS A-317, since 0.1.139).",
             "On a rotation on the same edge, when the edge refused the open or the router did not reach it, that is all: the edge serves the token the Cloud holds and reads it again when it restarts.",
             "An edge that did not answer the open (a 15 s timeout, say) may have taken it all the same, since it answers an open and then reads its token from the vault, and the rollback reaches the vault, not the edge's memory: it then serves the token this run minted until it restarts, and on a rotation the Cloud's beside it only for up to 10 minutes after the open (its grace). The detail says so (since 0.1.139's integration review): run publish_cloud_endpoint again, on an edge that answers, and give the Cloud its token at once.",
@@ -50093,6 +49480,11 @@ mod tests {
             "On a rotation on the same edge that is all",
             "so the vault holds the token the door serves,",
             "which the edge the door was on reads when it restarts:",
+            "edge_applied",
+            "IO.cloud",
+            "get_node_config",
+            "the door is left open",
+            "beside the apply",
         ] {
             assert!(!says(promise), "{promise}: {notes:#?}");
         }
@@ -50171,7 +49563,7 @@ mod tests {
             .clone()
     }
 
-    /// What the edge and IO.blob answer while `page` comes down.
+    /// What the edge and SY.blob answer while `page` comes down.
     async fn take_down(harness: &mut fluxbee_sdk::RouterDispatcherTestHarness, page: &str) {
         let wait = Duration::from_secs(5);
         let unpublish = harness
@@ -50192,11 +49584,11 @@ mod tests {
         let release = harness
             .next_outgoing_within(wait)
             .await
-            .expect("IO.blob's release");
+            .expect("SY.blob's release");
         assert_eq!(release.meta.msg.as_deref(), Some(MSG_BLOB_RELEASE));
         assert_eq!(
             dst_of(&release),
-            json!(format!("IO.blob@{PRIMARY_HIVE_ID}"))
+            json!(format!("SY.blob@{PRIMARY_HIVE_ID}"))
         );
         assert_eq!(release.payload, json!({ "publication_id": page }));
         harness
@@ -50262,7 +49654,7 @@ mod tests {
     }
 
     /// A page already down, taken down or expired, answers `unpublished: false` and asks the edge
-    /// and IO.blob for nothing; its ledger row keeps its status. A page past its `expires_at` is
+    /// and SY.blob for nothing; its ledger row keeps its status. A page past its `expires_at` is
     /// down too, before the expiry sweep gets to it (the edge no longer serves it): the sweep
     /// takes it down and records it `expired`.
     #[tokio::test]
@@ -50379,15 +49771,14 @@ mod tests {
     /// Each publisher takes its own pages down over the mesh (FINDINGS A-243, since 0.1.137): an
     /// IO.* and a WF.* node as an AI.* node does, through the A-62 table and the handler's checks
     /// (the page's publisher, and the tenant identity charges it to). Each is refused 403
-    /// UNAUTHORIZED for another node's page, by its id or its link's key, and so is IO.cloud, an IO
-    /// node, for a tenant's page; that page stays up with no one asked. The AI.* node's path is the
-    /// one it had. Before, the table refused an IO.* or WF.* node any take-down, its own pages
-    /// included.
+    /// UNAUTHORIZED for another node's page, by its id or its link's key; Fluxbee Cloud's door, no
+    /// publisher (docs/io-to-sy-v1.md §2, decision 5), is refused any take-down by the table; each
+    /// page stays up with no one asked. The AI.* node's path is the one it had. Before, the table
+    /// refused an IO.* or WF.* node any take-down, its own pages included.
     #[tokio::test]
     async fn each_publisher_takes_its_own_pages_down_over_the_mesh() {
         const IO_PUBLISHER: &str = "IO.api.sales@worker1";
         const WF_PUBLISHER: &str = "WF.invoice@worker1";
-        const CLOUD_RELAY: &str = "IO.cloud@motherbee";
         let (mut ctx, mut harness) = mesh_test_admin("unpublish-each-publisher");
         let publishers = [IO_PUBLISHER, WF_PUBLISHER, PAGE_PUBLISHER];
         ctx.publisher_tenant = Arc::new(move |_, caller| {
@@ -50421,7 +49812,6 @@ mod tests {
             (WF_PUBLISHER, &ai_page),
             (PAGE_PUBLISHER, &io_page),
             (PAGE_PUBLISHER, &wf_page),
-            (CLOUD_RELAY, &io_page),
         ] {
             for params in [
                 json!({ "publication_id": page.publication_id }),
@@ -50437,6 +49827,14 @@ mod tests {
                 );
             }
         }
+        let refused = ask(
+            CLOUD_DOOR_NODE,
+            json!({ "publication_id": io_page.publication_id }),
+        )
+        .await
+        .expect("dispatch");
+        assert_eq!(refused.http_status, 403, "{}", refused.envelope);
+        assert_eq!(refused.envelope["error_code"], "UNAUTHORIZED");
         for page in [&io_page, &wf_page, &ai_page] {
             assert_eq!(publication_status(&ctx, &page.publication_id), "published");
         }
@@ -50814,7 +50212,7 @@ mod tests {
         assert_eq!(drop_old_down_publications(&mut ledger, now), 0);
     }
 
-    /// The expiry sweep drops those rows (FINDINGS A-231), and asks the edge and IO.blob nothing
+    /// The expiry sweep drops those rows (FINDINGS A-231), and asks the edge and SY.blob nothing
     /// when no page is due; the rows of the pages up or down lately stay.
     #[tokio::test]
     async fn the_expiry_sweep_drops_the_rows_of_pages_down_for_long() {
@@ -51064,7 +50462,7 @@ mod tests {
             mesh_access("list_published_artifacts"),
             Some(MeshAccess::Archi)
         );
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"list_published_artifacts"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"list_published_artifacts"));
     }
 
     /// The answers to a purge of `tenant`: SY.vault holds none of its secrets, and SY.identity
@@ -51939,7 +51337,7 @@ mod tests {
         )
         .is_ok());
         for caller in [
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
             "SY.identity@worker1",
@@ -51950,7 +51348,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"retire_hive_ilks"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"retire_hive_ilks"));
         assert_eq!(error_code_to_http_status("HIVE_NOT_REMOVED"), 409);
     }
 
@@ -52153,7 +51551,7 @@ mod tests {
         )
         .is_ok());
         for caller in [
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "SY.frontdesk.gov@motherbee",
             "SY.orchestrator@worker1",
             "SY.wf-rules@worker1",
@@ -52166,7 +51564,7 @@ mod tests {
                 "{caller}"
             );
         }
-        assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&"create_virtual_person"));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&"create_virtual_person"));
         assert_eq!(error_code_to_http_status("ILK_VIRTUAL"), 403);
         assert_eq!(error_code_to_http_status("IDENTITY_UNAVAILABLE"), 503);
     }
@@ -52281,7 +51679,7 @@ mod tests {
             "create_virtual_person",
             Some(PRIMARY_HIVE_ID),
             json!({ "tenant_id": tenant, "display_name": "Laura" }),
-            AdminOrigin::Mesh("IO.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.cloud@motherbee"),
         )
         .await
         .expect("dispatch");
@@ -52349,7 +51747,7 @@ mod tests {
             )
             .is_ok());
             for caller in [
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.frontdesk.gov@motherbee",
                 "SY.orchestrator@worker1",
                 "SY.orchestrator@motherbee",
@@ -52363,7 +51761,7 @@ mod tests {
                     "{caller} {action}"
                 );
             }
-            assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
         }
         let notes = admin_action_request_notes("set_ilk_works_for");
         for words in [
@@ -52548,7 +51946,7 @@ mod tests {
             "set_ilk_works_for",
             Some(PRIMARY_HIVE_ID),
             json!({ "ilk_id": node, "works_for": ed, "work_role": "conscious" }),
-            AdminOrigin::Mesh("IO.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.cloud@motherbee"),
         )
         .await
         .expect("dispatch");
@@ -52895,7 +52293,7 @@ mod tests {
                 "node_name": "IO.wapp.ed4qm7k2xa@worker1",
                 "retire_instance": true,
             }),
-            AdminOrigin::Mesh("IO.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.cloud@motherbee"),
         )
         .await
         .expect("dispatch");
@@ -53070,7 +52468,7 @@ mod tests {
 
     /// SY.deploy's six orders are actions of the catalog (docs/digital-executive-v1-stage-2.md §2):
     /// their routes, the help the executor and Archi read, a write's confirmation, and who may ask
-    /// for them over the mesh: Archi and IO.cloud@motherbee, nobody else, SY.deploy included.
+    /// for them over the mesh: Archi and SY.cloud@motherbee, nobody else, SY.deploy included.
     #[test]
     fn sy_deploys_orders_are_actions_of_the_catalog() {
         for (action, write, patterns, path, methods, required) in [
@@ -53159,8 +52557,8 @@ mod tests {
             );
             assert!(DEPLOY_ORDERS.contains(&action), "{action}");
             assert_eq!(mesh_access(action), Some(MeshAccess::Archi), "{action}");
-            assert!(IO_CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
-            for caller in ["SY.architect@motherbee", "IO.cloud@motherbee"] {
+            assert!(CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            for caller in ["SY.architect@motherbee", "SY.cloud@motherbee"] {
                 assert!(
                     mesh_admits(caller, action, None, &json!({})).is_ok(),
                     "{caller} {action}"
@@ -53168,7 +52566,7 @@ mod tests {
             }
             for caller in [
                 "SY.deploy@motherbee",
-                "IO.cloud@worker1",
+                "SY.cloud@worker1",
                 "SY.architect@worker1",
                 "SY.orchestrator@motherbee",
                 "SY.wf-rules@worker1",
@@ -53294,11 +52692,9 @@ mod tests {
     /// stamps on every origin's (docs/digital-executive-v1-stage-2.md §2).
     #[test]
     fn an_order_names_its_caller_and_clouds_names_the_claimed_tenant() {
-        let io = Some("IO.cloud@motherbee");
+        let io = Some("SY.cloud@motherbee");
         let tenant = "tnt:11111111-1111-4111-8111-111111111111";
-        let check = |action: &str, params: Value| {
-            enforce_cloud_relay_content(io, action, "motherbee", &params)
-        };
+        let check = |action: &str, params: Value| enforce_cloud_relay_content(io, action, &params);
         // The example's fields the SDK lists for Cloud's op, and its tenant.
         let listed = fluxbee_sdk::cloud::cloud_deploy_op_params("cd_deploy").expect("listed");
         let example = admin_action_example_payload("cd_deploy");
@@ -53368,13 +52764,10 @@ mod tests {
         forged["_caller"] = json!({ "by": "operator", "tenant_id": null });
         assert!(check("cd_deploy", forged).is_err());
         // Another caller's orders are not Cloud's to check.
-        assert!(enforce_cloud_relay_content(
-            Some("SY.architect@motherbee"),
-            "cd_tree",
-            "motherbee",
-            &json!({})
-        )
-        .is_ok());
+        assert!(
+            enforce_cloud_relay_content(Some("SY.architect@motherbee"), "cd_tree", &json!({}))
+                .is_ok()
+        );
 
         // The caller, from the router-stamped name: the tenant only for Cloud's.
         let stamped = |caller: Option<&str>| {
@@ -53387,7 +52780,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(
-            stamped(Some("IO.cloud@motherbee")),
+            stamped(Some("SY.cloud@motherbee")),
             json!({ "by": "cloud", "tenant_id": tenant })
         );
         assert_eq!(
@@ -53557,7 +52950,7 @@ mod tests {
             "cd_remove",
             Some(PRIMARY_HIVE_ID),
             json!({ "tenant_id": tenant, "grouping_id": TEST_ILK }),
-            AdminOrigin::Mesh("IO.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.cloud@motherbee"),
         );
         let deploy = async {
             let sent = harness.next_outgoing_within(wait).await.expect("the order");
@@ -53673,12 +53066,12 @@ mod tests {
             (json!({}), AdminOrigin::Executor, 400),
             (
                 json!({ "tenant_id": tenant, "deployment_id": "dp7xk3m2qa", "_caller": {} }),
-                AdminOrigin::Mesh("IO.cloud@motherbee"),
+                AdminOrigin::Mesh("SY.cloud@motherbee"),
                 400,
             ),
             (
                 json!({ "deployment_id": "dp7xk3m2qa" }),
-                AdminOrigin::Mesh("IO.cloud@motherbee"),
+                AdminOrigin::Mesh("SY.cloud@motherbee"),
                 403,
             ),
         ] {
@@ -53769,7 +53162,7 @@ mod tests {
 
     /// The two writes of SY.deploy's catalog are actions of the catalog
     /// (docs/digital-executive-v1-stage-3.md §3): their routes, their help, a write's
-    /// confirmation, and who may ask for them over the mesh: Archi alone, never IO.cloud (Fluxbee
+    /// confirmation, and who may ask for them over the mesh: Archi alone, never SY.cloud (Fluxbee
     /// Cloud reads the catalog) nor SY.deploy; SY.deploy's codes for a package as HTTP statuses.
     #[test]
     fn sy_deploys_catalog_writes_are_archis_and_the_operators() {
@@ -53812,7 +53205,7 @@ mod tests {
             );
             assert!(DEPLOY_ORDERS.contains(&action), "{action}");
             assert_eq!(mesh_access(action), Some(MeshAccess::Archi), "{action}");
-            assert!(!IO_CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
             assert!(
                 fluxbee_sdk::cloud::cloud_deploy_op_params(action).is_none(),
                 "{action}"
@@ -53822,7 +53215,7 @@ mod tests {
                 "{action}"
             );
             for caller in [
-                "IO.cloud@motherbee",
+                "SY.cloud@motherbee",
                 "SY.deploy@motherbee",
                 "SY.architect@worker1",
                 "SY.wf-rules@motherbee",
@@ -53938,7 +53331,7 @@ mod tests {
 
     /// SY.admin forwards a publish and a withdraw to SY.deploy@motherbee as commands, with the
     /// caller it stamps, and answers what SY.deploy says: kept is a 200, PACKAGE_CHANGED a 409. A
-    /// package too large for one message, one that is no object, IO.cloud and SY.deploy asking:
+    /// package too large for one message, one that is no object, SY.cloud and SY.deploy asking:
     /// refused, nothing sent (docs/digital-executive-v1-stage-3.md §3).
     #[tokio::test]
     async fn sy_admin_forwards_the_packages_to_sy_deploy() {
@@ -54092,7 +53485,7 @@ mod tests {
         assert_eq!(envelope["error_code"], json!(PACKAGE_TOO_LARGE));
         assert!(envelope["payload"].get("retryable").is_none());
 
-        // Refused, nothing sent: no package, IO.cloud's and SY.deploy's own, a forged caller.
+        // Refused, nothing sent: no package, SY.cloud's and SY.deploy's own, a forged caller.
         for (action, params, origin, status) in [
             ("cd_publish", json!({}), AdminOrigin::Http, 400),
             (
@@ -54104,7 +53497,7 @@ mod tests {
             (
                 "cd_publish",
                 order.clone(),
-                AdminOrigin::Mesh("IO.cloud@motherbee"),
+                AdminOrigin::Mesh("SY.cloud@motherbee"),
                 403,
             ),
             (
@@ -54283,33 +53676,33 @@ mod tests {
             .is_none());
     }
 
-    /// The ILK of a Fluxbee Cloud person action whose virtual flag decides it: IO.cloud's relay
+    /// The ILK of a Fluxbee Cloud person action whose virtual flag decides it: Fluxbee Cloud's door
     /// asking for delete_ilk, restore_ilk or set_ilk_tenant, and no other caller or action.
     #[test]
     fn only_cloud_s_person_actions_read_the_virtual_flag() {
         let ilk = json!({ "ilk_id": " ilk:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa " });
-        let relay = Some("IO.cloud@motherbee");
+        let relay = Some("SY.cloud@motherbee");
         for action in ["delete_ilk", "restore_ilk", "set_ilk_tenant"] {
             assert_eq!(
-                cloud_person_action_ilk(relay, action, PRIMARY_HIVE_ID, &ilk),
+                cloud_person_action_ilk(relay, action, &ilk),
                 Some("ilk:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
                 "{action}"
             );
             for caller in [
                 None,
                 Some("SY.architect@motherbee"),
-                Some("IO.cloud@worker1"),
+                Some("SY.cloud@worker1"),
                 Some("IO.slack@motherbee"),
             ] {
                 assert_eq!(
-                    cloud_person_action_ilk(caller, action, PRIMARY_HIVE_ID, &ilk),
+                    cloud_person_action_ilk(caller, action, &ilk),
                     None,
                     "{action} {caller:?}"
                 );
             }
             for unnamed in [json!({}), json!({ "ilk_id": "" }), json!({ "ilk_id": 7 })] {
                 assert_eq!(
-                    cloud_person_action_ilk(relay, action, PRIMARY_HIVE_ID, &unnamed),
+                    cloud_person_action_ilk(relay, action, &unnamed),
                     None,
                     "{action} {unnamed}"
                 );
@@ -54322,7 +53715,7 @@ mod tests {
             "delete_tenant",
         ] {
             assert_eq!(
-                cloud_person_action_ilk(relay, action, PRIMARY_HIVE_ID, &ilk),
+                cloud_person_action_ilk(relay, action, &ilk),
                 None,
                 "{action}"
             );
@@ -54373,7 +53766,7 @@ mod tests {
             _ => "ILK_SET_TENANT",
         };
         let ok = json!({ "status": "ok" });
-        let cloud = AdminOrigin::Mesh("IO.cloud@motherbee");
+        let cloud = AdminOrigin::Mesh("SY.cloud@motherbee");
         let archi = AdminOrigin::Mesh("SY.architect@motherbee");
 
         for action in ["delete_ilk", "restore_ilk", "set_ilk_tenant"] {
@@ -54955,7 +54348,7 @@ mod tests {
     }
 
     /// The expiry sweep retires a page whose edge is on a hive the registry no longer lists
-    /// (removed, or renamed) without asking that edge, which cannot answer: IO.blob releases its
+    /// (removed, or renamed) without asking that edge, which cannot answer: SY.blob releases its
     /// copy, and the row is expired at the first sweep. Asked, the edge failed the retirement at
     /// every sweep, and the copy and the row stayed for good (FINDINGS A-242).
     #[tokio::test]
@@ -54971,7 +54364,7 @@ mod tests {
             let release = harness
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("IO.blob's release, and no edge before it");
+                .expect("SY.blob's release, and no edge before it");
             assert_eq!(release.meta.msg.as_deref(), Some(MSG_BLOB_RELEASE));
             assert_eq!(
                 release.payload,
@@ -54995,7 +54388,7 @@ mod tests {
             .is_none());
     }
 
-    /// The expiry sweep holds no publication lock while it waits for an edge or IO.blob (FINDINGS
+    /// The expiry sweep holds no publication lock while it waits for an edge or SY.blob (FINDINGS
     /// A-260). A page is due, and its edge, listed, has not answered the sweep yet: a publish takes
     /// the lock meanwhile, curates, publishes and answers. The sweep then writes its states on the
     /// ledger loaded again, so the page published meanwhile keeps its row, and the due page is
@@ -55070,7 +54463,7 @@ mod tests {
                 .as_str()
                 .expect("its id")
                 .to_string();
-            // Now the edge answers the sweep, and IO.blob releases the due page's copy.
+            // Now the edge answers the sweep, and SY.blob releases the due page's copy.
             harness
                 .inject(reply_to(
                     &unpublish,
@@ -55082,7 +54475,7 @@ mod tests {
             let release = harness
                 .next_outgoing_within(wait)
                 .await
-                .expect("IO.blob's release");
+                .expect("SY.blob's release");
             assert_eq!(release.meta.msg.as_deref(), Some(MSG_BLOB_RELEASE));
             assert_eq!(
                 release.payload,
@@ -55214,7 +54607,7 @@ mod tests {
         )
     }
 
-    /// IO.blob's answer to `release`: the copy `released`, or released already.
+    /// SY.blob's answer to `release`: the copy `released`, or released already.
     fn blob_released(release: &Message, released: bool) -> Message {
         reply_to(
             release,
@@ -55283,12 +54676,12 @@ mod tests {
             .contains_key(&gone));
     }
 
-    /// A take-down holds no publication lock while it waits for the edge or IO.blob (FINDINGS
+    /// A take-down holds no publication lock while it waits for the edge or SY.blob (FINDINGS
     /// A-274). A page's edge, listed, has not answered its take-down yet: a publish of the same
     /// blob takes the lock meanwhile, curates, publishes and answers. The take-down then writes its
     /// states on the ledger loaded again, so the page published meanwhile keeps its row, and the
     /// page taken down is `unpublished`. Before, the take-down held the lock across the edge's 30 s
-    /// and IO.blob's 30 s, and the publish waited behind it.
+    /// and SY.blob's 30 s, and the publish waited behind it.
     #[tokio::test]
     async fn a_slow_edge_does_not_hold_a_publish_during_a_take_down() {
         let (mut ctx, mut harness) = opa_test_admin("unpublish-slow-edge");
@@ -55357,12 +54750,12 @@ mod tests {
             .expect("its id")
             .to_string();
 
-        // Now the edge answers the take-down, and IO.blob releases the page's copy.
+        // Now the edge answers the take-down, and SY.blob releases the page's copy.
         harness
             .inject(edge_unpublished(&unpublish, id, true))
             .await
             .unwrap();
-        let release = next_asked(&mut harness, MSG_BLOB_RELEASE, id, "IO.blob's release").await;
+        let release = next_asked(&mut harness, MSG_BLOB_RELEASE, id, "SY.blob's release").await;
         harness.inject(blob_released(&release, true)).await.unwrap();
         let result = take_down.await.expect("the take-down");
         assert_eq!(result.http_status, 200, "{}", result.envelope);
@@ -55381,7 +54774,7 @@ mod tests {
     /// Two take-downs of one page run at once (FINDINGS A-274), the operator's and the factory
     /// reset's, say: the first holds no lock while it waits for the edge, so the second reads the
     /// row and asks the edge too, and neither writes over the other's state. When the first has
-    /// taken the page down before the second's edge answers, the second asks IO.blob nothing and
+    /// taken the page down before the second's edge answers, the second asks SY.blob nothing and
     /// answers `unpublished: false`, as it would have after the first. When the first has only got
     /// past the edge (`edge_removed`), the second goes on to the release; the one whose
     /// `unpublished` lands first answers `unpublished: true`, the other `false`. Before, the second
@@ -55440,7 +54833,7 @@ mod tests {
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "the second asks IO.blob nothing"
+            "the second asks SY.blob nothing"
         );
         assert_eq!(
             publication_row(&ctx, id).released_at,
@@ -55517,20 +54910,20 @@ mod tests {
     }
 
     /// A row at `edge_removed` has had its edge's step, so a take-down that reads it there asks
-    /// the edge nothing: only IO.blob's release, as the expiry sweep, and `unpublished: true` with
+    /// the edge nothing: only SY.blob's release, as the expiry sweep, and `unpublished: true` with
     /// no `edge_skipped` (FINDINGS A-274's review). The retry after a `BLOB_RELEASE_FAILED`, and a
-    /// take-down that read the row while another one waited for IO.blob, asked the edge again, and
+    /// take-down that read the row while another one waited for SY.blob, asked the edge again, and
     /// failed with `EDGE_UNPUBLISH_FAILED` while the edge was down, although only the release was
     /// left.
     #[tokio::test]
-    async fn a_take_down_of_a_row_past_the_edge_asks_only_io_blob() {
+    async fn a_take_down_of_a_row_past_the_edge_asks_only_sy_blob() {
         let (ctx, mut harness) = opa_test_admin("unpublish-past-the-edge");
         let retried = published_page(PAGE_PUBLISHER);
         let meanwhile = published_page(PAGE_PUBLISHER);
         seed_publications(&ctx, &[&retried, &meanwhile]);
 
-        // IO.blob refuses the release of a take-down past the edge: the row stays at
-        // edge_removed, and the retry asks IO.blob alone.
+        // SY.blob refuses the release of a take-down past the edge: the row stays at
+        // edge_removed, and the retry asks SY.blob alone.
         let id = retried.publication_id.as_str();
         let first = spawn_take_down(&ctx, json!({ "publication_id": id }));
         let unpublish = next_asked(
@@ -55576,8 +54969,8 @@ mod tests {
         assert_eq!(taken_down.status, "unpublished");
         assert!(taken_down.released_at.is_some());
 
-        // A second take-down reads the row at edge_removed while the first waits for IO.blob: it
-        // asks IO.blob alone too, and the first's unpublished stays.
+        // A second take-down reads the row at edge_removed while the first waits for SY.blob: it
+        // asks SY.blob alone too, and the first's unpublished stays.
         let id = meanwhile.publication_id.as_str();
         let first = spawn_take_down(&ctx, json!({ "publication_id": id }));
         let unpublish = next_asked(
@@ -55654,7 +55047,7 @@ mod tests {
     /// A take-down and the expiry sweep run on one page at once (FINDINGS A-274): the page passes
     /// its expires_at while its take-down waits for the edge, and the sweep, which the take-down no
     /// longer holds up, retires it meanwhile. Neither writes over the other's state. When the sweep
-    /// has recorded the page `expired` first, the take-down asks IO.blob nothing and answers
+    /// has recorded the page `expired` first, the take-down asks SY.blob nothing and answers
     /// `unpublished: false`, as it would have after the sweep; when the take-down has recorded it
     /// `unpublished` first, the sweep writes and releases nothing. Before, the sweep waited for the
     /// lock until the take-down was done.
@@ -55708,7 +55101,7 @@ mod tests {
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "the take-down asks IO.blob nothing"
+            "the take-down asks SY.blob nothing"
         );
         let row = publication_row(&ctx, id);
         assert_eq!(row.status, "expired", "the sweep's state stays");
@@ -55760,7 +55153,7 @@ mod tests {
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "the sweep asks IO.blob nothing"
+            "the sweep asks SY.blob nothing"
         );
         assert_eq!(
             publication_status(&ctx, id),
@@ -55770,7 +55163,7 @@ mod tests {
     }
 
     /// A page whose edge is on a hive the registry no longer lists (removed, or renamed) comes down
-    /// without its edge, which cannot be asked: IO.blob releases its copy, the answer says why, and
+    /// without its edge, which cannot be asked: SY.blob releases its copy, the answer says why, and
     /// a removal no longer names it among the pages it leaves up. While the hive is listed, its
     /// edge is asked, as when the registry cannot be read (the other unpublish tests have none).
     #[tokio::test]
@@ -55793,7 +55186,7 @@ mod tests {
             let release = harness
                 .next_outgoing_within(Duration::from_secs(5))
                 .await
-                .expect("IO.blob's release, and no edge before it");
+                .expect("SY.blob's release, and no edge before it");
             assert_eq!(release.meta.msg.as_deref(), Some(MSG_BLOB_RELEASE));
             assert_eq!(
                 release.payload,

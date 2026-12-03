@@ -32134,10 +32134,8 @@ mod tests {
             "AI.* and IO.* managed nodes require tenant_id at the top level of args on first \
              spawn: the tenant the operator names"
         ));
-        assert!(admin_src.contains(
-            "An AI.* node, a WF.* node or any other IO.* node is refused there with \
-             TENANT_ROOT_NOT_ALLOWED"
-        ));
+        assert!(admin_src
+            .contains("An AI.*, IO.* or WF.* node is refused there with TENANT_ROOT_NOT_ALLOWED"));
         assert!(admin_src.contains("requires tenant_id at the top level of args"));
         for gone in [
             "root/default",
