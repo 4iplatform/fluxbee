@@ -37,27 +37,27 @@
     {
       "_note": "io.blob is the motherbee-local public-artifact curator. Promoted from a systemd singleton to a first-class MANAGED runtime: its defaults (the fixed paths, the default max_bytes, the local hive's SY.admin) cover everything it does, so it boots CONFIGURED on them and HEALTHY (FINDINGS A-91), and takes config (io.max_bytes / io.admin_hive) via CONFIG_SET/GET, NO env. Motherbee-only is enforced by a fail-closed self-check in the binary. Bare instance name (not .default) because it is a true singleton, not a fanout family.",
       "runtime": "io.blob",
-      "crate": "io-blob",
-      "bin": "io-blob",
-      "workspace": "nodes/io",
+      "crate": "sy-blob",
+      "bin": "sy-blob",
+      "workspace": "nodes/sy",
       "boot": true,
       "instance": "IO.blob@motherbee"
     },
     {
       "_note": "io.cloud is the in-mesh Fluxbee Cloud provisioning relay. Promoted from a systemd singleton to a first-class MANAGED runtime: it takes its single config field io.edge_node via CONFIG_SET/GET, NO env, and publish_cloud_endpoint records the edge into this node's config as part of publishing and applies it to the running node at once, a CONFIG_SET of its live config with that edge (FINDINGS A-255). With no edge to trust it drops every Cloud request, so until it trusts one (the first publish) it is UNCONFIGURED and DEGRADED, its status and CONFIG_GET naming missing_edge_node (FINDINGS A-91). Motherbee-only via a fail-closed self-check; externalize is admin-driven (io.cloud does NOT self-externalize at boot). Bare instance name (true singleton).",
       "runtime": "io.cloud",
-      "crate": "io-cloud",
-      "bin": "io-cloud",
-      "workspace": "nodes/io",
+      "crate": "sy-cloud",
+      "bin": "sy-cloud",
+      "workspace": "nodes/sy",
       "boot": true,
       "instance": "IO.cloud@motherbee"
     },
     {
       "_note": "io.web is the motherbee's web node behind the edge: the edge on the ingress proxies each web host (archi.<id>) to it over the mesh's mutual TLS on IO_WEB_PORT (9200), and it admits only a hive the registry lists as a connected ingress (docs/io-web-v2.md §11.2, docs/io/io-web.md). A core IO runtime (CORE_IO_RUNTIMES), so it runs in the root tenant, but boot=false: it runs only where the operator starts it, one explicit run_node IO.web@motherbee in the root tenant that the ledger records. It has no config field in this stage and boots CONFIGURED on its defaults, NO env. Motherbee-only via a fail-closed self-check in the binary. Bare instance name (true singleton).",
       "runtime": "io.web",
-      "crate": "io-web",
-      "bin": "io-web",
-      "workspace": "nodes/io",
+      "crate": "sy-web",
+      "bin": "sy-web",
+      "workspace": "nodes/sy",
       "boot": false
     },
     {

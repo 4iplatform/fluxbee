@@ -63,6 +63,9 @@ cargo build --release --locked -p sy-frontdesk-gov --bin sy-frontdesk-gov
 # not exist: target/release/ai_node_runner" on any clean box — it only ever "worked" where a
 # previous manual build had left the binary behind.
 cargo build --release --locked -p fluxbee-ai-nodes --bin ai_node_runner
+# Fluxbee's SY services in crates of their own (nodes/sy, root workspace members): built by name,
+# as sy-frontdesk-gov above (docs/io-to-sy-v1.md).
+cargo build --release --locked -p sy-cloud -p sy-web -p sy-blob
 # Build every nodes/io crate the base-node manifest references (singleton infra nodes +
 # io.* runtimes). wf-generic (go), the wf.engine runtime, is built in the go step below.
 IO_PKGS="$( { mf singletons; mf runtimes; } | awk -F'\t' '$4=="nodes/io"{print $2}' | sort -u )"

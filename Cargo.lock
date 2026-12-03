@@ -5775,6 +5775,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "sy-blob"
+version = "0.1.0"
+dependencies = [
+ "fluxbee-sdk",
+ "nix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sy-common",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sy-cloud"
+version = "0.1.0"
+dependencies = [
+ "fluxbee-sdk",
+ "gov-common",
+ "serde_json",
+ "sy-common",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sy-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fluxbee-sdk",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "sy-frontdesk-gov"
 version = "0.1.0"
 dependencies = [
@@ -5787,6 +5833,29 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sy-web"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "fluxbee-sdk",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "socket2",
+ "sy-common",
+ "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "uuid",

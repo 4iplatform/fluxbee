@@ -1,5 +1,5 @@
 [package]
-name = "io-cloud"
+name = "sy-cloud"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 fluxbee-sdk.workspace = true
-io-common = { path = "../common" }
+sy-common = { path = "../common" }
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

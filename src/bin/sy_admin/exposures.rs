@@ -779,7 +779,7 @@ fn canonical_ip(address: &IpAddr) -> IpAddr {
 /// broadcast, and never one of the motherbee's own addresses (`own_address`), which only Archi's
 /// kind reaches. The error names the address and the rule. An `address` upstream is checked with
 /// it, and a worker's recorded address too ([`check_hive_address`]); io.web checks both again at
-/// each request (nodes/io/io-web/src/upstream.rs, `check_address`).
+/// each request (nodes/sy/web/src/upstream.rs, `check_address`).
 fn check_address(
     address: &IpAddr,
     own_address: &(dyn Fn(&IpAddr) -> bool + '_),
@@ -834,7 +834,7 @@ fn check_address(
 }
 
 /// A hive's `address` as the registry records it, read as io.web reads it
-/// (nodes/io/io-web/src/upstream.rs, `Recorded`): an IP, written bare, bracketed, or with a port
+/// (nodes/sy/web/src/upstream.rs, `Recorded`): an IP, written bare, bracketed, or with a port
 /// (which is not the upstream's and is dropped), or a DNS name, resolved when it is dialled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RecordedAddress {

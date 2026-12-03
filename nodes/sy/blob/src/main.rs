@@ -40,25 +40,6 @@ use fluxbee_sdk::{
     managed_node_config_path, NodeConfig, NodeUuidMode, OperationalRouteProfile, RouteMatch,
     RouteTarget, RouterDispatcher, FLUXBEE_NODE_NAME_ENV,
 };
-use io_common::io_adapter_config::{
-    apply_adapter_config_replace, build_io_adapter_contract_payload, IoAdapterConfigContract,
-};
-use io_common::io_blob_adapter_config::{
-    configured_admin_hive, configured_max_bytes, IoBlobAdapterConfigContract,
-};
-use io_common::io_control_plane::{
-    build_io_config_get_response_payload, build_io_config_response_message,
-    build_io_config_set_error_payload, build_io_config_set_ok_payload,
-    ensure_config_version_advances, parse_and_validate_io_control_plane_request, IoConfigSource,
-    IoControlPlaneErrorInfo, IoControlPlaneRequest, IoControlPlaneState, IoNodeLifecycleState,
-};
-use io_common::io_control_plane_bootstrap::bootstrap_io_control_plane_state_with_root;
-use io_common::io_control_plane_logging::{
-    log_config_get_served, log_config_set_applied, log_config_set_persist_error,
-    log_config_set_stale_rejected, log_control_plane_request_rejected,
-};
-use io_common::io_control_plane_metrics::IoControlPlaneMetrics;
-use io_common::io_control_plane_store::persist_io_control_plane_state;
 use nix::errno::Errno;
 use nix::fcntl::AtFlags;
 use nix::sys::stat::{fstat, SFlag};
@@ -67,6 +48,25 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::os::fd::AsRawFd;
+use sy_common::io_adapter_config::{
+    apply_adapter_config_replace, build_io_adapter_contract_payload, IoAdapterConfigContract,
+};
+use sy_common::io_blob_adapter_config::{
+    configured_admin_hive, configured_max_bytes, IoBlobAdapterConfigContract,
+};
+use sy_common::io_control_plane::{
+    build_io_config_get_response_payload, build_io_config_response_message,
+    build_io_config_set_error_payload, build_io_config_set_ok_payload,
+    ensure_config_version_advances, parse_and_validate_io_control_plane_request, IoConfigSource,
+    IoControlPlaneErrorInfo, IoControlPlaneRequest, IoControlPlaneState, IoNodeLifecycleState,
+};
+use sy_common::io_control_plane_bootstrap::bootstrap_io_control_plane_state_with_root;
+use sy_common::io_control_plane_logging::{
+    log_config_get_served, log_config_set_applied, log_config_set_persist_error,
+    log_config_set_stale_rejected, log_control_plane_request_rejected,
+};
+use sy_common::io_control_plane_metrics::IoControlPlaneMetrics;
+use sy_common::io_control_plane_store::persist_io_control_plane_state;
 use tokio::sync::{Mutex, RwLock};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -252,7 +252,7 @@ impl CuratorError {
 async fn main() -> Result<(), DynError> {
     fluxbee_sdk::logging::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,io_blob=debug,io_common=info,fluxbee_sdk=info")
+            EnvFilter::new("info,io_blob=debug,sy_common=info,fluxbee_sdk=info")
         }))
         .init();
 

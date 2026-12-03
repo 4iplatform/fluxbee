@@ -13,6 +13,11 @@ members = [
     "nodes/ai/ai-generic",
     "nodes/gov/common",
     "nodes/gov/ai-frontdesk-gov",
+    # Fluxbee's SY services in crates of their own (nodes/README.md, docs/io-to-sy-v1.md).
+    "nodes/sy/common",
+    "nodes/sy/cloud",
+    "nodes/sy/web",
+    "nodes/sy/blob",
     "nodes/test/io-test",
     "nodes/test/ai-test-gov",
 ]
@@ -26,6 +31,37 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 large_enum_variant = "allow"
 result_large_err = "allow"
+
+# The edition, license and dependencies the members under nodes/sy take from the workspace
+# (`edition.workspace = true`, `<crate>.workspace = true`); the other members name their own.
+[workspace.package]
+edition = "2021"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+bytes = "1"
+fluxbee-sdk = { path = "crates/fluxbee_sdk" }
+hmac = "0.12"
+http-body-util = "0.1"
+# SY.web's HTTP/1 server, as the edge serves its door: hyper's builder with its head-read timer;
+# and its client to each exposure's upstream, hyper's connection-level one, as the edge dials it
+# (docs/io-web-v2-stage-2-2.md §4.2).
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+nix = { version = "0.28", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "io-util", "sync"] }
+# SY.web's mesh mutual TLS: the version and features fluxbee_sdk::mesh declares, so `ring` stays
+# the only provider.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 
 [dependencies]
 async-trait = "0.1"

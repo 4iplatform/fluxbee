@@ -17,7 +17,7 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
 - **R2. From zero** (2026-12-01): *"no quiero nada de los IO viejos en las nuevas librerías ni en el
   skeleton nuevo, todo desde cero"*. The skeleton and every new IO library depend on `fluxbee-sdk`
   only. They never depend on `io-common`, which is the system IO nodes' library
-  ([io-common](io-common.md)).
+  ([sy-common](../../nodes/sy/common/README.md), the SY services' library since the SY move).
 - **R3. Our own development,** in Rust, one binary and one process per node. No bridge, no program in
   another language, no module uploaded to a hive by someone else.
 - **R4. The code's layout** (the operator, 2026-11-28, carried here):

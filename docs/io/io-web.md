@@ -663,4 +663,4 @@ way, transparently. What to keep in mind:
 - [io.web stage 2.2](../io-web-v2-stage-2-2.md): the transparent proxy, the build design.
 - [SY.edge](../nodes/sy-edge.md): the door, and the proxy that dials io.web.
 - [SY.admin](../nodes/sy-admin.md): the exposures' actions, their pushes and `web_status`.
-- [io-common](io-common.md): the system IO nodes' library.
+- [sy-common](../../nodes/sy/common/README.md): the SY services' library (it was io-common).

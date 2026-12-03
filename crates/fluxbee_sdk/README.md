@@ -205,7 +205,7 @@ message was one.
 - the states are UNCONFIGURED, CONFIGURED and FAILED_CONFIG;
 - a node plugs in only its contract, a `ManagedNodeConfigContract` that validates and materializes
   its config;
-- `nodes/io/common` (for the IO nodes) and `nodes/ai/ai-generic` use it; the contract is in
+- `nodes/sy/common` (for the SY services that were IO nodes) and `nodes/ai/ai-generic` use it; the contract is in
   [docs/node-config-control-plane-spec.md](../../docs/node-config-control-plane-spec.md).
 
 ## Requests to system nodes and to SY.admin
@@ -390,6 +390,7 @@ router. The router keeps a short, best-effort log and delivers it in batches to 
 | Prelude | `fluxbee_sdk::prelude::*` | common symbols. `RouteMatch`, `RouteTarget` and `RpcCommandReceiver` come from the crate root |
 | Mesh (feature `mesh-tls`) | `fluxbee_sdk::mesh` | the mesh TLS material (`MeshCa`, `MeshTlsMaterial`: the WAN's configs, the client that verifies io.web by name, the server that admits only some roles) and the motherbee's hive registry (`HiveRegistry`: `lists`, the strict `role`, `entries`, `until_not`); `IO_WEB_PORT`, `IO_WEB_SERVER_NAME`. Only a node that speaks mesh TLS enables it |
 
-IO nodes provision the ILK of whoever writes to them (`ILK_PROVISION` to SY.identity) through
-`nodes/io/common` (`provision_ilk_in_scope`); the SDK holds only the message names and types. The IO
-node declares the `ilk_type`, `human` or `agent`, because only it knows; SY.identity refuses `system`.
+A channel IO provisions the ILK of whoever writes to it (`ILK_PROVISION` to SY.identity) through the
+IO skeleton (`nodes/io/skeleton`), and SY.cloud a signup's through `nodes/sy/common`
+(`provision_ilk_in_scope`); the SDK holds only the message names and types. The caller declares the
+`ilk_type`, `human` or `agent`, because only it knows; SY.identity refuses `system`.

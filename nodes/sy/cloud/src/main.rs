@@ -75,38 +75,38 @@ use fluxbee_sdk::{
     PendingMatcher, RouteMatch, RouteTarget, RouterDispatcher, RpcCommandReceiver,
     RpcRequestLabels, FLUXBEE_NODE_NAME_ENV,
 };
-use io_common::frontdesk_contract::{
+use serde_json::{json, Value};
+use sy_common::frontdesk_contract::{
     FrontdeskHandoffPayload, FRONTDESK_HANDOFF_MSG, FRONTDESK_HANDOFF_PAYLOAD_TYPE,
     FRONTDESK_SCHEMA_VERSION_V1,
 };
-use io_common::frontdesk_gate::{
+use sy_common::frontdesk_gate::{
     frontdesk_response_contract, DEFAULT_FRONTDESK_TARGET, FRONTDESK_OPERATION_REGISTER,
 };
-use io_common::identity::ResolveOrCreateInput;
-use io_common::io_adapter_config::{
+use sy_common::identity::ResolveOrCreateInput;
+use sy_common::io_adapter_config::{
     apply_adapter_config_replace, build_io_adapter_contract_payload, IoAdapterConfigContract,
 };
-use io_common::io_cloud_adapter_config::{trusted_edge_node, IoCloudAdapterConfigContract};
-use io_common::io_context::{parse_structured_response_payload, set_response_envelope};
-use io_common::io_control_plane::{
+use sy_common::io_cloud_adapter_config::{trusted_edge_node, IoCloudAdapterConfigContract};
+use sy_common::io_context::{parse_structured_response_payload, set_response_envelope};
+use sy_common::io_control_plane::{
     build_io_config_get_response_payload, build_io_config_response_message,
     build_io_config_set_error_payload, build_io_config_set_ok_payload,
     ensure_config_version_advances, parse_and_validate_io_control_plane_request, IoConfigSource,
     IoControlPlaneErrorInfo, IoControlPlaneRequest, IoControlPlaneState, IoNodeLifecycleState,
 };
-use io_common::io_control_plane_bootstrap::bootstrap_io_control_plane_state_with_root;
-use io_common::io_control_plane_logging::{
+use sy_common::io_control_plane_bootstrap::bootstrap_io_control_plane_state_with_root;
+use sy_common::io_control_plane_logging::{
     log_config_get_served, log_config_set_applied, log_config_set_persist_error,
     log_config_set_stale_rejected, log_control_plane_request_rejected,
 };
-use io_common::io_control_plane_metrics::IoControlPlaneMetrics;
-use io_common::io_control_plane_store::persist_io_control_plane_state;
-use io_common::provision::{
+use sy_common::io_control_plane_metrics::IoControlPlaneMetrics;
+use sy_common::io_control_plane_store::persist_io_control_plane_state;
+use sy_common::provision::{
     ensure_own_ich, provision_ilk_in_scope, strict_provision_ilk, IdentityProvisionConfig,
     ProvisionOutcome,
 };
-use io_common::router_message::{build_user_message, new_trace_id, DEFAULT_TTL};
-use serde_json::{json, Value};
+use sy_common::router_message::{build_user_message, new_trace_id, DEFAULT_TTL};
 use tokio::sync::RwLock;
 use tokio::time::timeout;
 use tracing_subscriber::EnvFilter;
@@ -182,7 +182,7 @@ async fn main() -> Result<(), DynError> {
     let config = Config::from_env()?;
     fluxbee_sdk::logging::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,io_cloud=debug,io_common=info,fluxbee_sdk=info")
+            EnvFilter::new("info,io_cloud=debug,sy_common=info,fluxbee_sdk=info")
         }))
         .init();
 
@@ -613,7 +613,7 @@ async fn run_loop(
 }
 
 // ---------------------------------------------------------------------------
-// Managed control plane (CONFIG_GET/SET). Mirrors io-api, REUSING io_common helpers.
+// Managed control plane (CONFIG_GET/SET). Mirrors io-api, REUSING sy_common helpers.
 // ---------------------------------------------------------------------------
 
 fn is_config_command(message: &Message) -> bool {
@@ -2374,7 +2374,7 @@ fn existing_account_reply(outcome: &ProvisionOutcome) -> Option<Value> {
 /// A provision SY.identity refused keeps its code (an ambiguous email, a reserved channel, a
 /// deleted person, a Digital Executive's email: FINDINGS A-378); anything else is the identity
 /// service being unreachable.
-fn provision_error_reply(err: &io_common::identity::IdentityError) -> Value {
+fn provision_error_reply(err: &sy_common::identity::IdentityError) -> Value {
     const PASSED_THROUGH: &[&str] = &[
         "ACCOUNT_AMBIGUOUS",
         "ILK_DELETED",
@@ -2384,7 +2384,7 @@ fn provision_error_reply(err: &io_common::identity::IdentityError) -> Value {
         "ADDRESS_TAKEN",
     ];
     let refused = match err {
-        io_common::identity::IdentityError::Other(message) => message
+        sy_common::identity::IdentityError::Other(message) => message
             .strip_prefix("provision rejected: ")
             .map(str::trim)
             .filter(|code| PASSED_THROUGH.contains(code)),
@@ -3249,7 +3249,7 @@ mod tests {
     #[test]
     fn io_commons_handoff_contract_is_the_frontdesks() {
         use gov_common::frontdesk_contract as frontdesk;
-        use io_common::frontdesk_contract as io;
+        use sy_common::frontdesk_contract as io;
         assert_eq!(
             io::FRONTDESK_HANDOFF_PAYLOAD_TYPE,
             frontdesk::FRONTDESK_HANDOFF_PAYLOAD_TYPE
@@ -4637,7 +4637,7 @@ mod tests {
 
     #[test]
     fn a_refused_account_keeps_its_code() {
-        use io_common::identity::IdentityError;
+        use sy_common::identity::IdentityError;
         for code in ["ACCOUNT_AMBIGUOUS", "ADDRESS_TAKEN"] {
             let reply =
                 provision_error_reply(&IdentityError::Other(format!("provision rejected: {code}")));

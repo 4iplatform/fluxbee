@@ -7810,7 +7810,7 @@ fn should_publish_turn(sender: &str, msg: &Message) -> bool {
 ///
 /// What else this stops copying: IO.cloud's handoff of a `register_human` to SY.frontdesk.gov,
 /// which carries Cloud's `frontdesk_handoff` payload as Cloud sent it, the person's name and email
-/// (`nodes/io/io-cloud/src/main.rs`). The frontdesk's verdict, addressed to IO.cloud by its UUID as
+/// (`nodes/sy/cloud/src/main.rs`). The frontdesk's verdict, addressed to IO.cloud by its UUID as
 /// every reply is, is still a turn: it carries no Cloud request.
 fn on_cloud_channel(sender: &str, msg: &Message) -> bool {
     is_cloud_node(sender)

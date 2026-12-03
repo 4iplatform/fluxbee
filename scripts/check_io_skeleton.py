@@ -2,13 +2,15 @@
 """Guard for FINDINGS A-149: every channel IO node is built on the IO skeleton
 (docs/io/io-skeleton-v1.md §1, R1 and R2; §8).
 
-In nodes/io, a directory named io-* is a node and any other is a library:
+In nodes/io, a directory named io-* is a channel IO node and any other is a library (the skeleton):
 
-- a channel IO node depends on io-skeleton, and on neither io-common nor fluxbee-sdk, and its
-  src/main.rs calls io_skeleton::run;
-- io.blob, io.cloud and io.web are system nodes (they become SY nodes): they keep io-common;
-- io-skeleton and every library but io-common itself depend on no io-common;
+- a channel IO node depends on io-skeleton, and on neither fluxbee-sdk nor sy-common (the SY
+  services' library, nodes/sy/common), and its src/main.rs calls io_skeleton::run;
+- io-skeleton and every library depend on no sy-common;
 - the workspace's members are the directories that hold a Cargo.toml.
+
+The system services that were IO nodes (IO.cloud, IO.web, IO.blob) are SY services in nodes/sy
+since the SY move (docs/io-to-sy-v1.md): nothing here is an exception.
 
 `--self-test` runs the guard on a small tree, sound and then broken one rule at a time, and fails
 unless the sound tree passes and every broken one fails.
@@ -21,10 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IO_DIR = ROOT / "nodes" / "io"
-# The system IO nodes, which keep io-common until they become SY nodes (io-family-v1 §5).
-SYSTEM_NODES = {"io-blob", "io-cloud", "io-web"}
 SKELETON_CRATE = "io-skeleton"
-FORBIDDEN_FOR_NODES = {"io-common", "fluxbee-sdk"}
+SY_LIBRARY = "sy-common"
+FORBIDDEN_FOR_NODES = {"fluxbee-sdk", SY_LIBRARY}
 
 
 def dependencies(manifest: dict) -> set[str]:
@@ -56,16 +57,12 @@ def check(io_dir: Path) -> list[str]:
         problems.append(f"nodes/io/{missing} holds a crate the workspace does not name")
     for gone in sorted(members - crates):
         problems.append(f"the workspace names nodes/io/{gone}, which holds no crate")
-    for system in sorted(SYSTEM_NODES - crates):
-        problems.append(f"the system node nodes/io/{system} is gone: take it off SYSTEM_NODES")
 
     for name in sorted(crates):
         manifest = tomllib.loads((io_dir / name / "Cargo.toml").read_text())
         package = manifest.get("package", {}).get("name", name)
         deps = dependencies(manifest)
         if name.startswith("io-"):
-            if name in SYSTEM_NODES:
-                continue
             if SKELETON_CRATE not in deps:
                 problems.append(f"nodes/io/{name}: a channel IO node depends on {SKELETON_CRATE}")
             for forbidden in sorted(deps & FORBIDDEN_FOR_NODES):
@@ -76,10 +73,8 @@ def check(io_dir: Path) -> list[str]:
             main = io_dir / name / "src" / "main.rs"
             if not main.is_file() or "io_skeleton::run::<" not in main.read_text():
                 problems.append(f"nodes/io/{name}: its src/main.rs calls io_skeleton::run::<..>()")
-        elif package != "io-common" and "io-common" in deps:
-            problems.append(
-                f"nodes/io/{name}: a library other than io-common depends on no io-common"
-            )
+        elif SY_LIBRARY in deps:
+            problems.append(f"nodes/io/{name}: a library here depends on no {SY_LIBRARY}")
     return problems
 
 
@@ -89,11 +84,8 @@ def write(path: Path, text: str) -> None:
 
 
 def sound_tree(root: Path) -> None:
-    write(root / "Cargo.toml", '[workspace]\nmembers = ["common", "skeleton", "io-blob", "io-cloud", "io-web", "io-chat"]\n')
-    write(root / "common/Cargo.toml", '[package]\nname = "io-common"\n[dependencies]\nfluxbee-sdk = { path = "x" }\n')
+    write(root / "Cargo.toml", '[workspace]\nmembers = ["skeleton", "io-chat"]\n')
     write(root / "skeleton/Cargo.toml", '[package]\nname = "io-skeleton"\n[dependencies]\nfluxbee-sdk.workspace = true\n')
-    for system in SYSTEM_NODES:
-        write(root / f"{system}/Cargo.toml", f'[package]\nname = "{system}"\n[dependencies]\nio-common = {{ path = "../common" }}\n')
     write(root / "io-chat/Cargo.toml", '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n')
     write(root / "io-chat/src/main.rs", "fn main() { io_skeleton::run::<Chat>() }\n")
 
@@ -101,23 +93,23 @@ def sound_tree(root: Path) -> None:
 BROKEN = {
     "a node without the skeleton": lambda r: write(
         r / "io-chat/Cargo.toml", '[package]\nname = "io-chat"\n[dependencies]\nanyhow = "1"\n'),
-    "a node with io-common": lambda r: write(
+    "a node with sy-common": lambda r: write(
         r / "io-chat/Cargo.toml",
-        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\nio-common = { path = "../common" }\n'),
+        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\nsy-common = { path = "../../sy/common" }\n'),
     "a node with fluxbee-sdk in its dev-dependencies": lambda r: write(
         r / "io-chat/Cargo.toml",
         '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n[dev-dependencies]\nfluxbee-sdk = { path = "x" }\n'),
-    "a node with io-common renamed": lambda r: write(
+    "a node with sy-common renamed": lambda r: write(
         r / "io-chat/Cargo.toml",
-        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\ntools = { package = "io-common", path = "../common" }\n'),
+        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\ntools = { package = "sy-common", path = "../../sy/common" }\n'),
     "a node whose main does not run the skeleton": lambda r: write(
         r / "io-chat/src/main.rs", "fn main() { my_own_loop() }\n"),
-    "the skeleton with io-common": lambda r: write(
+    "the skeleton with sy-common": lambda r: write(
         r / "skeleton/Cargo.toml",
-        '[package]\nname = "io-skeleton"\n[dependencies]\nio-common = { path = "../common" }\n'),
-    "a family library with io-common": lambda r: (
-        write(r / "mail/Cargo.toml", '[package]\nname = "io-mail"\n[dependencies]\nio-common = { path = "../common" }\n'),
-        write(r / "Cargo.toml", '[workspace]\nmembers = ["common", "skeleton", "io-blob", "io-cloud", "io-web", "io-chat", "mail"]\n'),
+        '[package]\nname = "io-skeleton"\n[dependencies]\nsy-common = { path = "../../sy/common" }\n'),
+    "a family library with sy-common": lambda r: (
+        write(r / "mail/Cargo.toml", '[package]\nname = "io-mail"\n[dependencies]\nsy-common = { path = "../../sy/common" }\n'),
+        write(r / "Cargo.toml", '[workspace]\nmembers = ["skeleton", "io-chat", "mail"]\n'),
     ),
     "a crate the workspace does not name": lambda r: write(
         r / "io-other/Cargo.toml", '[package]\nname = "io-other"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n'),

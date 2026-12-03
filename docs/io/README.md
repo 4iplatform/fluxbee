@@ -7,8 +7,8 @@ How to write one: [nodes/io/README.md](../../nodes/io/README.md).
 - [io-skeleton-v1.md](io-skeleton-v1.md): the spec of an IO node: what it writes, what the IO skeleton
   does for it, and how the IO crates are laid out.
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
-- [io-common.md](io-common.md): `io-common`, the library of the system IO nodes (io.cloud, io.blob,
-  io.web). No channel IO depends on it.
+- [sy-common](../../nodes/sy/common/README.md): the library of the SY services that were IO nodes (SY.cloud, SY.web,
+  SY.blob), `io-common` until the SY move (docs/io-to-sy-v1.md).
 - [io-web.md](io-web.md): IO.web, the motherbee's web node behind the edge.
 
 ## The channel IOs, set aside
