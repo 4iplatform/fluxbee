@@ -80,9 +80,9 @@ none), else `SY.frontdesk.gov@<hive>` (`src/config/mod.rs`).
 **Direct senders.**
 
 - `SY.cloud@motherbee`, Fluxbee Cloud's door, for Cloud's `register_human` (below).
-- `IO.api` sends a handoff when its target is the frontdesk or its subject is not complete
-  (`build_frontdesk_handoff_request` in `nodes/io/io-api/src/main.rs`; target
-  `IO_API_FRONTDESK_TARGET`, default `SY.frontdesk.gov@motherbee`).
+- `IO.api` sent a handoff when its target was the frontdesk or its subject was not complete
+  (target `IO_API_FRONTDESK_TARGET`, default `SY.frontdesk.gov@motherbee`), until 0.1.179 set the
+  channel IOs aside, to be written again on the IO skeleton. An `IO.*` sender is still admitted.
 
 A handoff is a `user` message its producer marks as one, `meta.msg` = `frontdesk_handoff`, whose
 payload parses as one (`parse_frontdesk_handoff` in `nodes/gov/common/src/frontdesk_contract.rs`).

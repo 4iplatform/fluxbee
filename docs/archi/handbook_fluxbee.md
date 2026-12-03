@@ -107,9 +107,7 @@ Runtime/package names are **lowercase** and do **not** include `@hive`.
 Examples:
 - `ai.generic`
 - `wf.engine`
-- `io.api`
-- `io.slack`
-- `io.wapp`
+- a channel IO's runtime is `io.<channel>`, `io.slack` for one; none is installed today (§4.3)
 
 Rules:
 - Do not create new mixed-case runtime names.
@@ -119,6 +117,12 @@ Rules:
 - `SY.*` nodes are core services, not runtimes: never `run_node` them.
 
 ### 2.3 Creating an Internet-facing `IO.api`
+
+> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: `io.api`, `io.slack`,
+> `io.wapp`, `io.email` and `io.linkedhelper` were set aside, to be written again one by one on
+> the IO skeleton. Until one is published again, never `run_node` it or stage it in a plan: tell
+> the operator that channel is not available yet. What this section says of them is how they
+> were.
 
 `IO.api` is an instanced runtime, not a singleton service and not a direct HTTP listener. Each
 instance owns one ICH and publishes `/e/<ich>` through the configured `SY.edge`.
@@ -1232,6 +1236,12 @@ The smallest door: an agent reads the CRM, and the door answers within the turn.
 A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (`reconcile`).
 
 ### 4.3 IO nodes
+
+> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: `io.api`, `io.slack`,
+> `io.wapp`, `io.email` and `io.linkedhelper` were set aside, to be written again one by one on
+> the IO skeleton. Until one is published again, never `run_node` it or stage it in a plan: tell
+> the operator that channel is not available yet. What this section says of them is how they
+> were.
 
 Use for external ingress/egress only:
 - HTTP/API
