@@ -815,7 +815,7 @@ def spoke_core_updates(v, digest, spokes, mark, spoke_times, phases, started):
 TIMELINE_UNITS = [
     "rt-gateway", "sy-orchestrator", "sy-admin", "sy-identity", "sy-vault", "sy-config-routes",
     "sy-opa-rules", "sy-cognition", "sy-timer", "sy-wf-rules", "sy-deploy", "sy-edge", "sy-storage",
-    "sy-architect", "sy-frontdesk-gov", "fluxbee-syncthing",
+    "sy-architect", "sy-frontdesk-gov", "sy-cloud", "sy-web", "sy-blob", "fluxbee-syncthing",
 ]
 TIMELINE_MILESTONES = (
     r"\b(Started|Stopped|Stopping|Starting|Failed|Main process exited)\b|connected to router|"

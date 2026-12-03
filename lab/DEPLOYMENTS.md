@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.182** | 2026-12-03 | `5ce31a04` | motherbee + spokes (core): io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md): SY.cloud, SY.web and SY.blob @motherbee, units of the .deb with system ILKs; the old IO nodes retired and Cloud's door published again (a new URL and token); `get_ilk` by email answers without `matches` (A-399), A-256 closed by deletion; the operator's brake, `close_all_exposures` | ✅ live, gate0282 34 PASS (2 FAILs of the gate tool, redone); found A-417, A-418, A-419 | snapshot `pre-sy-0-1-182` (the IO nodes are gone: `apt install fluxbee=0.1.181` alone does not bring them back) |
 | **0.1.181** | 2026-12-02 | `b0d5b51c` | motherbee + spokes (core): FINDINGS A-383 (an ED's email is no one else's on `ILK_ADD_CHANNEL` to a person and on a person's restore) and A-414 (a package whose runtime the installation lacks answers `RUNTIME_NOT_AVAILABLE`, not retryable) | ✅ live, gate0281 12 PASS (1 FAIL of the gate tool, redone) | snapshot `pre-a383-0-1-181` · `apt install fluxbee=0.1.180` |
 | **0.1.180** | 2026-12-02 | `81248976` | motherbee + spokes (core): an ED born with its email and no connector (notes §61: `plain-ed` 3, every connection an order of its own, `EMAIL_CONNECTION_REQUIRED` gone); FINDINGS A-412 (`cd_list`'s summary pages), A-413 (removed base runtimes leave the manifest), A-397 (`plain-ed` 1 withdrawn); the old packages unpublished | ✅ live, gate0280 18 PASS; found A-414 | snapshot `pre-ednoconn-0-1-180` · `apt install fluxbee=0.1.179` |
 | **0.1.179** | 2026-12-01 | `7c018bcf` | motherbee + spokes (core): the channel IO runtimes leave the package (io.api, io.imap, io.linkedhelper, io.slack, io.wapp; set aside in `TOMIGRATE/`) and the IO skeleton's crate; FINDINGS A-409 (`task_list`'s card), A-391 (Cloud pages `cd_list`), A-392 (`list_cloud_actions`' summaries), A-390 (a re-sent order keeps its failure), A-375 (`VERSION_TOO_OLD`), A-403 (counts of what holds something) | ✅ live, gate0279 11 PASS; found A-413 | snapshot `pre-ed179-0-1-179` · `apt install fluxbee=0.1.178` |
@@ -190,6 +191,81 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.182 — io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md), and the operator's brake
+
+- **Date:** 2026-12-03 · **Previous version:** 0.1.181 · **Commit:** `5ce31a04`.
+- **Scope:** motherbee and the three spokes. Three new SY services on the motherbee, SY.cloud,
+  SY.web and SY.blob (`nodes/sy/`), systemd units of the .deb, role-gated to the motherbee, each
+  with a system ILK; the io.cloud, io.web and io.blob runtimes leave the package. Branch
+  `coa/io-to-sy`, CI green.
+- **Why:** the SY talk (2026-12-02, its eight points decided): the three are the installation's own
+  services, not managed nodes. The operator: *"no hay problema de ser backcompatible, borrás y
+  rehacés todo, después informamos a cloud que arregle"*, and the brake in this release with the
+  handbook.
+- **What changed:**
+  - **The services:** started by the orchestrator in the core's order; it refuses SY.* for spawn,
+    kill and remove. SY.cloud is Fluxbee Cloud's door, admitted by its exact name
+    (`SY.cloud@motherbee`) where IO.cloud was by its prefix: SY.admin, SY.identity, the
+    frontdesk, the router's edge data path and the edge's row owner. SY.web keeps port 9200 and
+    the `IO_WEB_*` protocol; SY.blob's publication ledger is one fixed path in the SDK, which the
+    orchestrator's blob GC reads.
+  - **A-399, by deletion:** `get_ilk` by email answers the ED, else the installation-wide
+    account, else nothing; `matches` and the tenant scope's fallback are gone. A-256 by deletion:
+    SY.cloud's contract has one field, `io.edge_node`.
+  - **The brake:** `close_all_exposures` (SY.admin; `POST /web/exposures/close`, or one plan step
+    with no args; the mesh: nobody; registry 32, confirmation required): closes every enabled
+    exposure at once, its links and sessions cut, the exposures still published.
+  - **Texts:** SY.admin's page, Archi's handbook (with a note that no channel IO runtime is
+    installed, A-416), the new pages docs/nodes/sy-cloud.md, sy-web.md and sy-blob.md, Cloud's
+    contract (docs/io-cloud-api.md §9, 0.1.182).
+- **Build:** on fb-build 03:34:09–04:02:44Z (28.6 min); published in 19 s.
+- **The deploy:** the mark at 04:03:32Z; `ops deploy 0.1.182 --snapshot pre-sy-0-1-182 --drop
+  pre-a383-0-1-181` in 306 s: snapshots 34.0 s, the motherbee's apt 151.0 s, its admin on the
+  version 48.6 s, the installation update 26.7 s, the hives on the target 14.8 s (worker1 last, at
+  39.3 s), health 12.6 s, clean.
+- **The move on 8.x, after the deploy (each step alone, from the gate tool):**
+  - IO.cloud, IO.web and IO.blob retired (`kill_node` with `retire_instance`: 4.9 s, 3.0 s,
+    1.7 s), their ILKs marked, their secrets kept.
+  - SY.web served port 9200 at 04:09:31.3Z, the second IO.web left it (its boot's `listen_failed`
+    retried); SY.blob HEALTHY; SY.cloud `DEGRADED missing_edge_node` until its door.
+  - Cloud's door published on SY.cloud (`publish_cloud_endpoint`, 1.5 s): the contract's URL
+    `/e/ich:c0036cdf-e50d-5003-98e5-6f8058090a92`, a new token in a 0600 file for Cloud; SY.cloud
+    HEALTHY.
+  - IO.cloud's old door stayed open on SY.edge@ingress1, answering `502 HANDLER_UNREACHABLE`: a
+    node's removal closes no edge row (A-419). Closed with the operator's `unexternalize` (1.54 s),
+    then `404`.
+- **Checked on 8.x (the gate, gate0282, 04:08–04:18Z; `scratchpad/gate-tools/r182_gate.py`,
+  git-ignored; 34 PASS; one model call; each step alone with a time limit):**
+  - **The smoke:** a throwaway node RUNNING in 7.6 s on 0.1.182, stopped; a stopped one reads
+    STOPPED.
+  - **The door:** 37 ops listed through it in 0.75 s, 2.3 s after the publish.
+  - **An ED** born through SY.cloud in 4.9 s; `get_ilk` by its email `{exists: true, ilk}` and by
+    an unknown one `{exists: false, ilk: null}`, no `matches` (A-399); `cd_list` pages; a signup
+    with the ED's email `ADDRESS_TAKEN` in 0.49 s; the ED removed in 3.5 s.
+  - **SY.web:** `web_status` acknowledged; archi (carried over) enabled in 0.89 s, its key in slot
+    a owned by SY.web's system ILK; a one-time link and a session through the edge (200, 200). A
+    renewal in 0.73 s wrote slot b, which the retired IO.web's ILK still owned, now SY.web's; the
+    session opened before it moved to the new enablement (200).
+  - **The brake:** `close_all_exposures` in 1.26 s closed archi (count 1, persisted); the live
+    session went 200 → 401 0.53 s after; archi still published, closed; a second close counted 0;
+    Cloud's catalog does not offer it; the executor's catalog does, confirmation required.
+  - **SY.blob:** a page AI.pruebas published, fetched from the edge with 200 (26 s, one model
+    call).
+  - **2 FAILs of the gate tool, redone:** the birth step run outside the repo root (no `ops.py`,
+    so no tenant); SY.web's ILK read from its `/status`, which never carries a SY service's system
+    ILK (SY.admin's says null too), computed instead with the SDK's formula.
+- **The timeline (`ops timeline` since the mark, its units now with sy-cloud, sy-web and
+  sy-blob):** SY.cloud's first door registration timed out while SY.identity restarted for a vault
+  notice, ensured 2.3 s later; nothing else of the move. Two older problems surfaced:
+  - **A-417 (high):** Pedro Live's conscious (AI.ed7zqhtl5n, pinned to ai.generic 0.1.175) and
+    AI.ed6dsqkrd6 (0.1.176) are down since 2026-12-02 07:00:11Z, failing `203/EXEC` every 5 s:
+    SY.deploy pins a deployment's runtime version and the .deb keeps only the current one.
+    AI.ed2mgrduqf (0.1.181) runs on its deleted binary since this deploy.
+  - **A-418:** the restart came from an unattended upgrade's needrestart on worker1; the spokes
+    lack the needrestart exclusion the .deb installs on the motherbee.
+- **Rollback:** snapshot `pre-sy-0-1-182`. `apt install fluxbee=0.1.181` alone does not bring the
+  IO nodes back: they would have to be restored and run again, and the old door published.
 
 ## 0.1.181 — an ED's email guarded on its last two paths, and a runtime that is not there (FINDINGS A-383, A-414)
 
