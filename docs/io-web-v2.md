@@ -1,5 +1,8 @@
 # io.web v2: the edge as reverse proxy, Archi through Cloud, artifacts
 
+*IO.web and IO.cloud are SY.web and SY.cloud, SY services, since 0.1.182
+([io-to-sy-v1](io-to-sy-v1.md)); this design names them as they were.*
+
 **Status:**
 
 - The direction was agreed with the operator on 2026-10-22 and 2026-10-23.
@@ -213,7 +216,7 @@ A new node is not a special case. Every leg of Fluxbee has to know it:
 | --- | --- |
 | Packaging | the runtime in the `.deb` and `base-nodes.json`; core-update and rollback like any node |
 | Orchestrator | placement, spawn, the watchdog, reconcile, removal; inventory and versions |
-| Control plane | CONFIG_GET/SET through the common IO control plane over the SDK's (`managed_control_plane.rs`); no field in stage 1, so it boots CONFIGURED on its defaults and is FAILED_CONFIG only for a config it refuses; the config contract documented ([io-web.md](io/io-web.md)) |
+| Control plane | CONFIG_GET/SET through the common IO control plane over the SDK's (`managed_control_plane.rs`); no field in stage 1, so it boots CONFIGURED on its defaults and is FAILED_CONFIG only for a config it refuses; the config contract documented ([sy-web.md](nodes/sy-web.md)) |
 | Identity | its ILK in the root tenant, like the other system IO nodes |
 | Vault | its secrets (for example the key that signs sessions) by `vault_ref` |
 | SY.admin | the actions and HTTP routes that declare proxy routes and mint codes; `mesh_access` rows; the action catalog |

@@ -39,7 +39,9 @@ One page per node: [rt-gateway](nodes/rt-gateway.md) (the router),
 [SY.opa.rules](nodes/sy-opa-rules.md), [SY.timer](nodes/sy-timer.md),
 [SY.wf-rules](nodes/sy-wf-rules.md), [SY.deploy](nodes/sy-deploy.md) (the CD node),
 [SY.edge](nodes/sy-edge.md),
-[SY.frontdesk.gov](nodes/sy-frontdesk-gov.md). Archi's handbook, shipped with the package:
+[SY.frontdesk.gov](nodes/sy-frontdesk-gov.md), [SY.cloud](nodes/sy-cloud.md) (Fluxbee Cloud's
+door), [SY.web](nodes/sy-web.md) (the exposures' web node), [SY.blob](nodes/sy-blob.md) (the
+public blobs' curator). Archi's handbook, shipped with the package:
 [archi/handbook_fluxbee.md](archi/handbook_fluxbee.md).
 
 ## Specifications of what is built
@@ -47,8 +49,8 @@ One page per node: [rt-gateway](nodes/rt-gateway.md) (the router),
 - **Edge and exposure:** [edge-ingress-spec-v6](edge-ingress-spec-v6.md),
   [edge-egress-nat-spec](edge-egress-nat-spec.md),
   [edge-multihop-reachability-spec-v1](edge-multihop-reachability-spec-v1.md).
-- **IO nodes:** [io/](io/README.md), [io-blob-spec-v1](io-blob-spec-v1.md),
-  [blob-annex-spec](blob-annex-spec.md).
+- **IO nodes:** [io/](io/README.md).
+- **Public blobs:** [io-blob-spec-v1](io-blob-spec-v1.md), [blob-annex-spec](blob-annex-spec.md).
 - **Nodes and config:** [node-config-control-plane-spec](node-config-control-plane-spec.md),
   [node-spawn-config-spec](node-spawn-config-spec.md),
   [system-inventory-spec](system-inventory-spec.md),
@@ -69,6 +71,8 @@ Decisions as they were taken, with the operator's reasons. Dated; not rewritten 
 - [io-web-v2](io-web-v2.md) *(in progress)*: the edge as reverse proxy with io.web behind it, Archi
   through Cloud on its own host, artifacts served by the edge; where the track stands and what is
   withdrawn.
+- [io-to-sy-v1](io-to-sy-v1.md): IO.cloud, IO.web and IO.blob become the SY services SY.cloud,
+  SY.web and SY.blob (0.1.182).
 - [control-path-hardening-v1](control-path-hardening-v1.md): what a spoke may ask of the control
   plane: SY.admin's mesh allowlist, orchestrator actions with a direction, WAN senders bound to
   their session, SSH on the DMZ hosts, only a vouched email identifies a person (A-62, A-20, A-22,
