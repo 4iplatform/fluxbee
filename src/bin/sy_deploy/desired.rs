@@ -3,8 +3,8 @@
 //! ED's ILK, its short id, its tenant, its hive, its conscious), the deployment's creation, then
 //! each node's name and ILK, each agent's assets, each config and WF definition, and whom each
 //! node works for; a founded person with its email, and a connection's channel. It is computed
-//! from the deployment's record (its ids, its hive, its pinned runtime versions, its creation) and
-//! the package's copy, so a restart computes the same.
+//! from the deployment's record (its ids, its hive, its creation) and the package's copy, whose
+//! nodes name their runtime versions (FINDINGS A-417), so a restart computes the same.
 
 use std::collections::BTreeMap;
 
@@ -365,7 +365,7 @@ pub fn desired_state(
             node_name: made.node_name.clone(),
             ilk_id: made.ilk_id.clone(),
             runtime: made.runtime.clone(),
-            runtime_version: made.runtime_version.clone(),
+            runtime_version: node.runtime_version.clone(),
             work_role: node.work_role.clone(),
             config: resolve_template(&node.config, blanks, &refs)?,
             definition: definitions.remove(&node.role),
@@ -472,7 +472,6 @@ pub mod tests {
                     node_name: "AI.ed4qm7k2xa@worker1".to_string(),
                     ilk_id: CONSCIOUS.to_string(),
                     runtime: "ai.generic".to_string(),
-                    runtime_version: "0.1.159".to_string(),
                     work_role: "conscious".to_string(),
                     revived_from: None,
                 },
@@ -481,7 +480,6 @@ pub mod tests {
                     node_name: "IO.wapp.ed4qm7k2xa@worker1".to_string(),
                     ilk_id: CHANNEL.to_string(),
                     runtime: "io.wapp".to_string(),
-                    runtime_version: "0.1.159".to_string(),
                     work_role: "channel".to_string(),
                     revived_from: None,
                 },
@@ -620,7 +618,6 @@ pub mod tests {
                 node_name: "AI.billing.ed4qm7k2xa@worker1".to_string(),
                 ilk_id: AGENT.to_string(),
                 runtime: "ai.generic".to_string(),
-                runtime_version: "0.1.159".to_string(),
                 work_role: "agent".to_string(),
                 revived_from: None,
             },
@@ -629,7 +626,6 @@ pub mod tests {
                 node_name: "IO.crm.ed4qm7k2xa@worker1".to_string(),
                 ilk_id: CONNECTOR.to_string(),
                 runtime: "io.api".to_string(),
-                runtime_version: "0.1.159".to_string(),
                 work_role: "connector".to_string(),
                 revived_from: None,
             },
@@ -638,7 +634,6 @@ pub mod tests {
                 node_name: "WF.billing.ed4qm7k2xa@worker1".to_string(),
                 ilk_id: String::new(),
                 runtime: "wf.billing.ed4qm7k2xa".to_string(),
-                runtime_version: String::new(),
                 work_role: "capability".to_string(),
                 revived_from: None,
             },
@@ -763,7 +758,6 @@ pub mod tests {
             node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
             ilk_id: MAILBOX.to_string(),
             runtime: "io.imap".to_string(),
-            runtime_version: "0.1.167".to_string(),
             work_role: "channel".to_string(),
             revived_from: None,
         }];

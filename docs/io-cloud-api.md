@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.182** (2026-12-02). Read from the code,
+> Contract as of **fluxbee 0.1.183** (2026-12-03). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -1687,8 +1687,9 @@ connection), and `cd_remove` ends what it made.
   `connection` `{family, address}` (up to 0.1.179 a birth's deployments also named each other:
   `connections` and `birth`);
 - `blanks`, as sent (key names, no secret);
-- `nodes`, each `{role, node_name, ilk_id, runtime, runtime_version, work_role}` and its `status`
-  (above), not read for a removed one;
+- `nodes`, each `{role, node_name, ilk_id, runtime, work_role}` and its `status` (above), not read
+  for a removed one: its `status.runtime_version` is the version it runs (up to 0.1.182 each node
+  also named the `runtime_version` SY.deploy pinned it to, FINDINGS A-417);
 - `assets` (each agent's), `vault` (the keys it gave, `{key, resource_type, assigned_to}`);
 - `failure` and `removal` when there is one, `requested_by`, and `history`, each
   `{at_ms, what, by, detail?}`;
@@ -1993,6 +1994,15 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.183
+
+- **A Digital Executive follows the hive's version** (FINDINGS A-417). Up to 0.1.182 SY.deploy
+  pinned each node of a deployment to the runtime version current at its creation, and the next
+  release removed that version: the ED stopped at its first restart after it. Its nodes now follow
+  the hive's version, and a deployment's `nodes` no longer carry `runtime_version`: each node's
+  `status.runtime_version` is the one it runs (§5.9). The three EDs it had stopped were brought
+  back on 2026-12-03.
 
 ### 0.1.182
 

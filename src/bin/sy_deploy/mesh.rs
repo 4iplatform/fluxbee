@@ -23,6 +23,7 @@ use json_router::shm::{
     now_epoch_ms, LsaRegionReader, RemoteHiveEntry, FLAG_DELETED, FLAG_STALE, HEARTBEAT_STALE_MS,
     HIVE_FLAG_SELF,
 };
+use json_router::solution_package::RUNTIME_VERSION_CURRENT;
 
 use crate::world::{
     AddressHolder, AdminApi, AdminCall, AdminOutcome, Capacity, DocumentRead, HiveRoom, IlkView,
@@ -195,19 +196,25 @@ impl World for MotherbeeWorld {
         Ok(capacity)
     }
 
-    fn runtime_current(&self, runtime: &str) -> Result<Option<String>, String> {
+    fn runtime_has_version(&self, runtime: &str, version: &str) -> Result<bool, String> {
         let manifest =
             load_runtime_manifest_from_paths(&[PathBuf::from(DIST_RUNTIME_MANIFEST_PATH)])?
                 .ok_or("the runtimes manifest is not there")?;
         let Some(entry) = manifest.runtimes.get(runtime) else {
-            return Ok(None);
+            return Ok(false);
         };
         let entry: RuntimeManifestEntry = serde_json::from_value(entry.clone())
             .map_err(|err| format!("the runtime's entry: {err}"))?;
-        Ok(entry
+        let current = entry
             .current
             .map(|current| current.trim().to_string())
-            .filter(|current| !current.is_empty()))
+            .filter(|current| !current.is_empty());
+        Ok(if version == RUNTIME_VERSION_CURRENT {
+            current.is_some()
+        } else {
+            current.as_deref() == Some(version)
+                || entry.available.iter().any(|available| available == version)
+        })
     }
 
     fn asset_present(&self, hash: &str) -> bool {

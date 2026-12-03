@@ -266,9 +266,9 @@ A deployment: `deploying` → `active` or `failed`; `active` or `failed` → `re
   "hive": "worker1",
   "nodes": [
     {"role": "conscious", "node_name": "AI.ed4qm7k2xa@worker1", "ilk_id": "ilk:…",
-     "runtime": "ai.generic", "runtime_version": "…"},
+     "runtime": "ai.generic"},
     {"role": "channel", "node_name": "IO.wapp.ed4qm7k2xa@worker1", "ilk_id": "ilk:…",
-     "runtime": "io.wapp", "runtime_version": "…"}
+     "runtime": "io.wapp"}
   ],
   "assets": {"conscious": {"role": "…", "handbooks": ["…"], "personality": "…"}},
   "vault": [{"key": "…", "assigned_to": "IO.wapp.ed4qm7k2xa@worker1"}],
@@ -289,8 +289,10 @@ A deployment: `deploying` → `active` or `failed`; `active` or `failed` → `re
 - **Node names come from the short id** (design §5.5): `<KIND>.<middle.>?<short_id>@<hive>`. For the
   plain ED, `AI.ed4qm7k2xa@worker1` and `IO.wapp.ed4qm7k2xa@worker1`, which matches io.wapp's
   fan-out pattern `IO.wapp.*@<hive>`. A responsibility's, later: `AI.collections.ed4qm7k2xa@worker1`.
-- **Runtime versions are pinned:** the hive's `current` at the deployment, written as the exact
-  version in the record and in each `run_node` (design §5.6).
+- **Runtime versions follow the package:** each `run_node` carries its node's `runtime_version`,
+  `current` unless the package names one; the record keeps none (design §5.6, FINDINGS A-417:
+  until 0.1.182 SY.deploy pinned the hive's `current` at the deployment, and the next release
+  removed it).
 
 ### 3.3 The catalog and its versions
 
@@ -380,10 +382,10 @@ one.
 | 1 | `create_virtual_person` | `tenant_id`, `display_name`, `company_name`, **`ilk_id`** (minted) |
 | 2 | `set_person_document` | the ED: its layer 2 (§1.2) |
 | 3 | the assets | the native role and handbook, and the ED's personality, written by SY.deploy (§6.2) |
-| 4 | `run_node`, the conscious | `AI.<short_id>@<hive>`, `ai.generic`, the pinned version, `tenant_id`, **`ilk_id`**, `config`: `{behavior, speaks_as: <the ED>}` |
+| 4 | `run_node`, the conscious | `AI.<short_id>@<hive>`, `ai.generic`, its package's version (`current`), `tenant_id`, **`ilk_id`**, `config`: `{behavior, speaks_as: <the ED>}` |
 | 5 | `set_ilk_works_for` | the conscious's ILK: the ED, `conscious` |
 | 6 | `set_ilk_definition` | the conscious's ILK: `role_hash`, `handbook_hashes`, `personality_hash` |
-| 7 | `run_node`, the IO | `IO.wapp.<short_id>@<hive>`, `io.wapp`, the pinned version, `tenant_id`, **`ilk_id`**, `config`: `{wapp.auth: {type: vault_ref, resource_type: whatsapp, key}, io: {phone_number_id, waba_id, dst_node: AI.<short_id>@<hive>, person_ilk: <the ED>}}` |
+| 7 | `run_node`, the IO | `IO.wapp.<short_id>@<hive>`, `io.wapp`, its package's version (`current`), `tenant_id`, **`ilk_id`**, `config`: `{wapp.auth: {type: vault_ref, resource_type: whatsapp, key}, io: {phone_number_id, waba_id, dst_node: AI.<short_id>@<hive>, person_ilk: <the ED>}}` |
 | 8 | `set_ilk_works_for` | the IO's ILK: the ED, `channel` |
 | 9 | `vault_assign` | the credential key, to the IO only |
 | 10 | the record | `active` |

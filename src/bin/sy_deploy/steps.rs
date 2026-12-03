@@ -703,7 +703,8 @@ mod tests {
             json!({
                 "node_name": "AI.ed4qm7k2xa@worker1",
                 "runtime": "ai.generic",
-                "runtime_version": "0.1.159",
+                // Its package's version, `current`: SY.deploy pins none (FINDINGS A-417).
+                "runtime_version": "current",
                 "tenant_id": desired.tenant_id,
                 "ilk_id": CONSCIOUS,
                 "config": {"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"}, "speaks_as": PERSON},

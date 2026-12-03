@@ -407,13 +407,16 @@ Archi's reconciler already leaves another solution's parts alone in two ways:
 | The user OPA policy, one for the installation | The last one applied wins (`reconcile_opa`). A topic of its own (notes §11). |
 | Routes, keyed by hive and prefix | The last one applied wins, and removing one ED's route breaks the other's. |
 | VPN rules, keyed by pattern | The last one applied wins. |
-| A runtime's `current` version | Upgrading it for one ED moves every ED's nodes at their next restart. |
+| A runtime's `current` version | Upgrading it for one ED moves every ED's nodes at their next restart. A version of a runtime the .deb brings is gone at the next release. |
 | Node names | Archi's reconciler takes any running node with a declared name as its own and pushes its config. An Archi solution, or an operator's config write, can rewrite an ED's node, and the next upgrade reverts it. |
 
 **Decided:**
 
 - blanks cover routes and VPN patterns, or SY.deploy refuses sources that declare them;
-- runtime versions are pinned per deployment;
+- runtime versions follow `current`: a package's node may name an exact one, its author's call
+  where a change would be dangerous, and what the .deb brings is always `current`, since the
+  next release removes its old version (the operator, 2026-12-03, FINDINGS A-417; until
+  0.1.182 SY.deploy pinned every node, and a release killed them);
 - Archi refuses nodes that SY.deploy records, and refuses to apply sources with blanks;
 - reading a deployment shows its drift.
 

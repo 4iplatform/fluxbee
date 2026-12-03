@@ -38,7 +38,7 @@ use json_router::solution_package::{
     compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
     person_email, versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind,
     ParsedPackage, Reading, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES,
-    WORK_ROLE_CONSCIOUS,
+    RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -1056,21 +1056,27 @@ impl Deployer {
             }
             None => self.pick_hive(hive_ask.as_deref(), node_count)?,
         };
-        // The runtimes: each pinned to its current version (§3.2); a WF's is SY.wf-rules'.
-        let mut runtime_versions = BTreeMap::new();
+        // The runtimes: each at the version its package names, `current` unless it names one
+        // (FINDINGS A-417), never pinned by SY.deploy; a WF's is SY.wf-rules'.
         for node in package.nodes.iter().filter(|node| !node.is_wf()) {
-            match self.world.runtime_current(&node.runtime) {
-                Ok(Some(version)) => {
-                    runtime_versions.insert(node.role.clone(), version);
-                }
-                Ok(None) => {
+            match self
+                .world
+                .runtime_has_version(&node.runtime, &node.runtime_version)
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    let version = if node.runtime_version == RUNTIME_VERSION_CURRENT {
+                        "a current version".to_string()
+                    } else {
+                        format!("the version {}", node.runtime_version)
+                    };
                     return Err(error_answer(
                         RUNTIME_NOT_AVAILABLE,
                         format!(
-                            "the runtime {} has no current version in this installation: the package cannot be deployed here",
+                            "the runtime {} has no {version} in this installation: the package cannot be deployed here",
                             node.runtime
                         ),
-                    ))
+                    ));
                 }
                 Err(err) => {
                     return Err(error_answer(
@@ -1091,8 +1097,7 @@ impl Deployer {
         let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref())?;
 
         // The ids: minted, and held by no SHM entry and no record.
-        let (deployment_id, grouping, nodes) =
-            self.mint_ids(&part, &runtime_versions, &hive, grouping, &tenant_id)?;
+        let (deployment_id, grouping, nodes) = self.mint_ids(&part, &hive, grouping, &tenant_id)?;
         let now = self.world.now_ms();
         let founding = package.founds.is_some();
         let (email, connection) = match (founding, &package.connection, address) {
@@ -1692,7 +1697,6 @@ impl Deployer {
     fn mint_ids(
         &self,
         part: &Part,
-        runtime_versions: &BTreeMap<String, String>,
         hive: &str,
         grouping: Option<GroupingRef>,
         tenant_id: &str,
@@ -1830,7 +1834,6 @@ impl Deployer {
                             node_name,
                             ilk_id,
                             runtime: format!("wf.{workflow}"),
-                            runtime_version: String::new(),
                             work_role: node.work_role.clone(),
                             revived_from,
                         },
@@ -1839,10 +1842,6 @@ impl Deployer {
                             node_name,
                             ilk_id,
                             runtime: node.runtime.clone(),
-                            runtime_version: runtime_versions
-                                .get(&node.role)
-                                .cloned()
-                                .unwrap_or_default(),
                             work_role: node.work_role.clone(),
                             revived_from,
                         },

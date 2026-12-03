@@ -374,14 +374,19 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
         connection.nodes[0].node_name,
         format!("IO.imap.{short_id}@worker1")
     );
-    assert_eq!(connection.nodes[0].runtime_version, "0.1.167");
     assert_eq!(connection.vault[0].key, "acme-laura-imap");
     drain(&deployer, &mut rx).await;
     let connection = record_of(&deployer, &added);
     assert_eq!(connection.state, DeploymentState::Active, "{connection:#?}");
     assert_writes(&fake, &MAILBOX_WRITES);
-    // The IO's status was read for its connection between its key and its relation.
     let calls = fake.calls();
+    // Its IO follows its runtime's current version: SY.deploy pins none (FINDINGS A-417).
+    let run = calls
+        .iter()
+        .find(|call| call.action == "run_node")
+        .expect("the launch");
+    assert_eq!(run.params["runtime_version"], json!("current"));
+    // The IO's status was read for its connection between its key and its relation.
     let assigned_at = calls
         .iter()
         .position(|call| call.action == "vault_assign")

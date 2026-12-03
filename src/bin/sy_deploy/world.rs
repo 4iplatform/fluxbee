@@ -106,8 +106,9 @@ pub trait World: Send + Sync {
     /// not there.
     fn tenant_status(&self, tenant_id: &str) -> Result<Option<String>, String>;
     fn capacity(&self) -> Result<Capacity, String>;
-    /// A runtime's `current` version in the runtimes manifest.
-    fn runtime_current(&self, runtime: &str) -> Result<Option<String>, String>;
+    /// Whether the runtimes manifest holds `runtime` at `version`: a `current` one for `current`,
+    /// else that version, available or current, as the orchestrator resolves it (FINDINGS A-417).
+    fn runtime_has_version(&self, runtime: &str, version: &str) -> Result<bool, String>;
     /// Whether `<blob>/agent-assets/<hash>.json` is there with its bytes.
     fn asset_present(&self, hash: &str) -> bool;
     /// Writes an asset into `<blob>/agent-assets/` as Archi does.
@@ -132,6 +133,7 @@ pub mod fake {
     use std::sync::Mutex;
 
     use json_router::agent_assets::prepare_agent_asset;
+    use json_router::solution_package::RUNTIME_VERSION_CURRENT;
     use serde_json::json;
 
     #[derive(Debug, Clone, Default)]
@@ -855,14 +857,13 @@ pub mod fake {
                 total_remote_nodes: state.workers.iter().map(|w| w.node_count).sum(),
             })
         }
-        fn runtime_current(&self, runtime: &str) -> Result<Option<String>, String> {
-            Ok(self
-                .state
-                .lock()
-                .expect("fake")
+        /// A fake runtime holds one version, its current one.
+        fn runtime_has_version(&self, runtime: &str, version: &str) -> Result<bool, String> {
+            let state = self.state.lock().expect("fake");
+            Ok(state
                 .runtimes
                 .get(runtime)
-                .cloned())
+                .is_some_and(|current| version == RUNTIME_VERSION_CURRENT || current == version))
         }
         fn asset_present(&self, hash: &str) -> bool {
             self.state.lock().expect("fake").assets.contains_key(hash)

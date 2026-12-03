@@ -23,7 +23,6 @@ fn deployment_leaf(record: &DeploymentRecord) -> Value {
             "ilk_id": node.ilk_id,
             "work_role": node.work_role,
             "runtime": node.runtime,
-            "runtime_version": node.runtime_version,
         })).collect::<Vec<_>>(),
         "assets": record.assets,
         "credentials": record.vault.iter().map(|entry| json!({

@@ -248,8 +248,9 @@ is one more section in the desired state and in the step builder.
 - **The package reader** is the core library's (above), with the blanks' checks (`check_blanks`).
 - **The desired state** (`desired.rs`): the package plus its blanks' values, with every name and
   id concrete. It is computed from the deployment's record (its ids, its hive, its grouping and its
-  conscious, its pinned runtime versions, a WF's ILK once learned) and the package's copy, so a
-  restart computes the same. Each asset is made as Archi makes it (its type's builder, its checks,
+  conscious, a WF's ILK once learned) and the package's copy, whose nodes name their runtime
+  versions (`current` unless the package names one, FINDINGS A-417), so a restart computes the
+  same. Each asset is made as Archi makes it (its type's builder, its checks,
   its canonical bytes and their SHA-256); the person's document's hash is the SHA-256 of its
   canonical bytes, as SY.identity takes it; each node has its relation (whom it works for, and as
   what) or none.
@@ -376,7 +377,9 @@ config as plain-ed 1 has them, its `dst_node` the ED's conscious (`grouping.cons
 7. the hive: the grouping's, or for a new one the one named or the live worker with the most room:
    connected in the hive registry, its router's link state fresh, and room for the order's nodes
    under the router's 1024 and the installation's 1024 remote nodes, counting the deployments
-   under way (`HIVE_UNAVAILABLE`); each `AI`'s and `IO`'s runtime's `current` version, pinned;
+   under way (`HIVE_UNAVAILABLE`); each `AI`'s and `IO`'s runtime at the version its package
+   names, a `current` one unless it names one (`RUNTIME_NOT_AVAILABLE`), never pinned: a release
+   removes the old version of a runtime the .deb brings (FINDINGS A-417);
 8. the keys, through SY.admin's `vault_list` (metadata only): for each agent, a general key (no
    owner, no assignment) of its provider in the tenant (`AI_KEY_MISSING`); each credential the
    blanks name, a connection's among them, of its type, in the tenant (`CREDENTIAL_MISSING`);
@@ -746,7 +749,7 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
   `source` `{id, version, hash}`, `founding`, a founding deployment's `email` (its ED's, its
   executive's blank of type email, lowercased), a connection's `connection` `{family, address}`
   and `connection_checked_at_ms` (when its check passed), `blanks`, `hive`, `nodes` (`role`,
-  `node_name`, `ilk_id`, `runtime`, `runtime_version`, `work_role`; a WF's ILK empty until
+  `node_name`, `ilk_id`, `runtime`, `work_role`; a WF's ILK empty until
   learned, its runtime `wf.<workflow>`; `revived_from`, the deployment that holds nothing, removed
   or failed at its connection, whose node's ILK it took back), `assets` (each agent's hashes),
   `vault` (`key`, `resource_type`, `assigned_to`, the keys it gives its nodes, which no other

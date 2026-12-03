@@ -36,9 +36,11 @@ pub struct SourceRef {
     pub hash: String,
 }
 
-/// A node a deployment made, with its ILK and its pinned runtime version (§3.2). A WF node's ILK
-/// is the orchestrator's: empty until SY.deploy reads it from the node's status, after its
-/// `wf_rules_compile_apply`; its runtime is `wf.<workflow>`, which SY.wf-rules versions.
+/// A node a deployment made, with its ILK (§3.2). Its runtime version is its package's, `current`
+/// unless the package names one, never pinned here (FINDINGS A-417): a record written before
+/// 0.1.183 carries a `runtime_version` nothing reads. A WF node's ILK is the orchestrator's: empty
+/// until SY.deploy reads it from the node's status, after its `wf_rules_compile_apply`; its
+/// runtime is `wf.<workflow>`, which SY.wf-rules versions.
 ///
 /// A node whose name a deployment of the same grouping that holds nothing left (a removed one,
 /// FINDINGS A-373, or one that failed at its connection, A-393) takes back that node's ILK,
@@ -51,7 +53,6 @@ pub struct RecordNode {
     pub node_name: String,
     pub ilk_id: String,
     pub runtime: String,
-    pub runtime_version: String,
     pub work_role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revived_from: Option<String>,

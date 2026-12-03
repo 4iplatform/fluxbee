@@ -106,6 +106,10 @@ pub const NODE_WF: &str = "WF";
 /// it.
 pub const WF_ENGINE: &str = "wf.engine";
 
+/// The runtime version a package's AI or IO runs when it names none: the installation's, as the
+/// runtimes manifest's pointer moves (FINDINGS A-417).
+pub const RUNTIME_VERSION_CURRENT: &str = "current";
+
 /// The roles a part plays for its person (stage 3 §2): the same names as identity's `work_role`.
 pub const WORK_ROLE_CONSCIOUS: &str = "conscious";
 pub const WORK_ROLE_CHANNEL: &str = "channel";
@@ -489,6 +493,11 @@ pub struct NodeSpec {
     pub middle: Option<String>,
     /// Its runtime, which an AI and an IO name; a WF names none, and runs on `wf.engine`.
     pub runtime: String,
+    /// The version of its runtime it runs: `current`, which follows the installation's, unless
+    /// the package names an exact one, its author's call where a change would be dangerous
+    /// (FINDINGS A-417). A version of a runtime the .deb brings is gone at the next release.
+    /// Empty for a WF, which SY.wf-rules versions.
+    pub runtime_version: String,
     pub work_role: String,
     /// An agent's AI provider, whose key the tenant must hold (`AI_KEY_MISSING`).
     pub provider: Option<String>,
@@ -703,6 +712,8 @@ struct RawNode {
     middle: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+    #[serde(default)]
+    runtime_version: Option<String>,
     work_role: String,
     #[serde(default)]
     provider: Option<String>,
@@ -852,6 +863,7 @@ fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
         kind: raw.kind,
         middle: raw.middle,
         runtime: String::new(),
+        runtime_version: String::new(),
         work_role: raw.work_role,
         provider: raw.provider,
         config: json!({}),
@@ -864,6 +876,15 @@ fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
                 .runtime
                 .filter(|runtime| is_token(runtime))
                 .ok_or_else(|| format!("the node '{role}' names its runtime"))?;
+            node.runtime_version = match raw.runtime_version {
+                None => RUNTIME_VERSION_CURRENT.to_string(),
+                Some(version) if is_token(&version) => version,
+                Some(_) => {
+                    return Err(format!(
+                        "the node '{role}' names its runtime version as `current` or a version, 1 to 64 of [a-z0-9._-]"
+                    ))
+                }
+            };
             node.config = raw
                 .config
                 .filter(Value::is_object)
@@ -895,9 +916,9 @@ fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
         NODE_WF => {
             // SY.deploy deploys a WF with `wf_rules_compile_apply`, and SY.wf-rules runs it on
             // wf.engine: a package names no runtime for it.
-            if raw.runtime.is_some() {
+            if raw.runtime.is_some() || raw.runtime_version.is_some() {
                 return Err(format!(
-                    "a WF has no runtime, SY.wf-rules runs it on {WF_ENGINE}: the node '{role}'"
+                    "a WF has no runtime nor runtime version, SY.wf-rules runs it on {WF_ENGINE}: the node '{role}'"
                 ));
             }
             node.runtime = WF_ENGINE.to_string();
@@ -2604,6 +2625,33 @@ pub mod tests {
         let mut ed_with_offer: Value = serde_json::from_str(PLAIN_ED).expect("json");
         ed_with_offer["kind"] = json!("ed");
         assert!(refused(&ed_with_offer, Reading::KeptCopy).contains("executive"));
+    }
+
+    /// FINDINGS A-417: an AI's or an IO's runtime version is `current` unless its package names
+    /// one, its author's call; a WF names none.
+    #[test]
+    fn a_node_runs_current_unless_its_package_names_a_version() {
+        let parsed = parse_package_value(&billing(), Reading::Publish).expect("billing reads");
+        for node in &parsed.package.nodes {
+            let expected = if node.is_wf() {
+                ""
+            } else {
+                RUNTIME_VERSION_CURRENT
+            };
+            assert_eq!(node.runtime_version, expected, "{}", node.role);
+        }
+
+        let mut named = billing();
+        named["nodes"][1]["runtime_version"] = json!("0.1.170");
+        let parsed = parse_package_value(&named, Reading::Publish).expect("a version reads");
+        assert_eq!(parsed.package.nodes[1].runtime_version, "0.1.170");
+
+        let mut bad = billing();
+        bad["nodes"][1]["runtime_version"] = json!("Latest!");
+        assert!(refused(&bad, Reading::Publish).contains("names its runtime version"));
+        let mut wf = billing();
+        wf["nodes"][2]["runtime_version"] = json!("current");
+        assert!(refused(&wf, Reading::Publish).contains("a WF has no runtime nor runtime version"));
     }
 
     #[test]

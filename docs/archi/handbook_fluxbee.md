@@ -1953,6 +1953,12 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     (`role`, `skills`, `handbooks`, `personality`, each written whole);
   - an `IO`: its runtime and its `config`;
   - a `WF`: its `definition`, the WF definition, instead of a config.
+  - An `AI`'s or an `IO`'s `runtime_version`, optional: without it the node follows the
+    installation's `current` version of its runtime, and moves with each new one. Name an exact
+    version only where a change would be dangerous, the package's author's call. A version of a
+    runtime the Fluxbee package brings (a base runtime, such as `ai.generic`) is gone at the
+    next release, and a node named to it stops at its next restart: for those, never name one. A WF
+    names none (FINDINGS A-417).
   - Its `work_role`: an executive's `conscious` or `channel`; a capability's `agent`,
     `connector` (an IO to an external system) or `capability` (its door, a WF, exactly one); an
     infrastructure's `agent` or `connector`; a connection's `channel`, its one IO.
