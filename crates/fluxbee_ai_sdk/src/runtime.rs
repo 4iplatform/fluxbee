@@ -747,12 +747,12 @@ fn is_control_traffic(msg: &Message) -> bool {
     is_system_kind(kind) || kind.eq_ignore_ascii_case("admin")
 }
 
-/// A handoff SY.frontdesk.gov runs in code: a `user` message from an IO node, which alone hands a
-/// person over (`frontdesk_handoff_sender_allowed` of gov-common), marked as one (`meta.msg` and the
+/// A handoff SY.frontdesk.gov runs in code: a `user` message from an IO node or Fluxbee Cloud's door
+/// (SY.cloud), which alone hand a person over (`frontdesk_handoff_sender_allowed` of gov-common), marked as one (`meta.msg` and the
 /// payload's `type` both `frontdesk_handoff`), whose payload has the handoff's shape
 /// (`parse_frontdesk_handoff` of gov-common). A marked message whose payload does not parse is a
 /// conversation's turn there, which calls the model once the frontdesk is configured, so it is an
-/// LLM turn here too: an IO node relays a payload someone else wrote (IO.cloud, Cloud's
+/// LLM turn here too: a sender relays a payload someone else wrote (SY.cloud, Cloud's
 /// `register_human`), and a field of the wrong type must not run the model on the direct lane.
 fn is_frontdesk_handoff(msg: &Message) -> bool {
     msg.meta.msg_type.eq_ignore_ascii_case("user")
@@ -763,7 +763,9 @@ fn is_frontdesk_handoff(msg: &Message) -> bool {
             .src_l2_name
             .as_deref()
             .map(str::trim)
-            .is_some_and(|sender| sender.starts_with("IO."))
+            .is_some_and(|sender| {
+                sender.starts_with("IO.") || fluxbee_sdk::cloud::is_cloud_door_node(sender)
+            })
         && FrontdeskHandoffShape::deserialize(&msg.payload).is_ok()
 }
 

@@ -4241,7 +4241,7 @@ impl IdentityRuntime {
         // SY.cloud, Fluxbee Cloud's door (docs/io-to-sy-v1.md §2, decision 5), by its exact name: a
         // signup's temporary person (`register_human`), and its own door channel on its own ILK
         // alone (`add_channel`, `authorize_ich_enabled_mutation`). Being SY grants it nothing else.
-        let cloud = HashSet::from([format!("SY.cloud@{PRIMARY_HIVE_ID}")]);
+        let cloud = HashSet::from([fluxbee_sdk::cloud::CLOUD_DOOR_NODE.to_string()]);
         for action in [MSG_ILK_PROVISION, MSG_ILK_ADD_CHANNEL, MSG_ICH_SET_ENABLED] {
             allowed_exacts.insert(action, cloud.clone());
         }
@@ -4297,7 +4297,7 @@ impl IdentityRuntime {
             store: IdentityStore::with_default_tenant(),
             allowed_prefixes,
             allowed_exacts,
-            cloud_relay: format!("SY.cloud@{}", hive.hive_id),
+            cloud_relay: fluxbee_sdk::cloud::CLOUD_DOOR_NODE.to_string(),
             people_dir: configured_blob_root(hive).join(PEOPLE_DIR_NAME),
         }
     }

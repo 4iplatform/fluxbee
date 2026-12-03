@@ -81,13 +81,14 @@ pub fn parse_frontdesk_handoff(
     parse_frontdesk_handoff_payload(payload)
 }
 
-/// Only an IO node hands a person over, since it vouches for the subject's email
-/// (docs/control-path-hardening-v1.md §7). `src_l2_name` is the sender the router stamped on the
-/// message, never anything the payload says.
+/// Only an IO node, or Fluxbee Cloud's door for a `register_human` (SY.cloud by its exact name,
+/// `fluxbee_sdk::cloud::CLOUD_DOOR_NODE`, docs/io-to-sy-v1.md), hands a person over, since it
+/// vouches for the subject's email (docs/control-path-hardening-v1.md §7). `src_l2_name` is the
+/// sender the router stamped on the message, never anything the payload says.
 pub fn frontdesk_handoff_sender_allowed(src_l2_name: Option<&str>) -> bool {
-    src_l2_name
-        .map(str::trim)
-        .is_some_and(|sender| sender.starts_with("IO."))
+    src_l2_name.map(str::trim).is_some_and(|sender| {
+        sender.starts_with("IO.") || fluxbee_sdk::cloud::is_cloud_door_node(sender)
+    })
 }
 
 pub fn frontdesk_result_payload(
@@ -162,10 +163,10 @@ mod tests {
     }
 
     #[test]
-    fn only_an_io_node_sends_a_handoff() {
+    fn only_an_io_node_or_the_cloud_door_sends_a_handoff() {
         for sender in [
             "IO.api@motherbee",
-            "IO.cloud@motherbee",
+            "SY.cloud@motherbee",
             "IO.slack.support@worker1",
         ] {
             assert!(frontdesk_handoff_sender_allowed(Some(sender)), "{sender}");
@@ -177,6 +178,8 @@ mod tests {
             Some("WF.onboarding@motherbee"),
             Some("SY.admin@motherbee"),
             Some("SY.frontdesk.gov@motherbee"),
+            Some("SY.cloud@worker1"),
+            Some("SY.web@motherbee"),
             Some("io.api@motherbee"),
         ] {
             assert!(!frontdesk_handoff_sender_allowed(sender), "{sender:?}");

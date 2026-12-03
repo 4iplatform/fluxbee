@@ -127,7 +127,9 @@ fn the_runtime_takes_for_a_handoff_exactly_what_the_frontdesk_runs_as_one() {
     ];
     let senders = [
         Some("IO.api@motherbee"),
-        Some(" IO.cloud@motherbee "),
+        Some(" SY.cloud@motherbee "),
+        Some("SY.cloud@worker1"),
+        Some("SY.web@motherbee"),
         Some("IO.slack.support@worker1"),
         Some("io.api@motherbee"),
         Some("AI.sales@worker1"),

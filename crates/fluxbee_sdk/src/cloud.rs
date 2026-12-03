@@ -12,6 +12,16 @@
 
 use serde_json::{json, Value};
 
+/// Fluxbee Cloud's door on an installation: the SY service SY.cloud on the motherbee
+/// (docs/io-to-sy-v1.md). The services that admit it by name (SY.identity, the frontdesk, the AI
+/// runtime's handoff lane) compare a router-stamped sender with this one name.
+pub const CLOUD_DOOR_NODE: &str = "SY.cloud@motherbee";
+
+/// Whether the router-stamped `sender` is Fluxbee Cloud's door, [`CLOUD_DOOR_NODE`].
+pub fn is_cloud_door_node(sender: &str) -> bool {
+    sender.trim() == CLOUD_DOOR_NODE
+}
+
 /// Cloud op → admin action mapping. IO.cloud accepts these ops and relays each as the mapped admin
 /// action; SY.admin authorizes ONLY the mapped actions over the io.cloud relay. Adding a Cloud
 /// capability = add one row here (plus the op's param-translation in io.cloud and, if the action is
@@ -275,6 +285,23 @@ pub fn cloud_action_catalog() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cloud_door_is_sy_cloud_on_the_primary_hive() {
+        assert_eq!(
+            CLOUD_DOOR_NODE,
+            format!("SY.cloud@{}", crate::protocol::PRIMARY_HIVE_ID)
+        );
+        assert!(is_cloud_door_node(" SY.cloud@motherbee "));
+        for other in [
+            "SY.cloud@worker1",
+            "IO.cloud@motherbee",
+            "SY.web@motherbee",
+            "",
+        ] {
+            assert!(!is_cloud_door_node(other), "{other}");
+        }
+    }
 
     #[test]
     fn every_deploy_order_summary_names_its_params() {

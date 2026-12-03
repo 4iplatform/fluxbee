@@ -4497,6 +4497,12 @@ mod tests {
                 &handoff.payload
             )
             .is_some());
+            // From SY.cloud, the sender the frontdesk admits by its exact name (docs/io-to-sy-v1.md).
+            assert!(
+                gov_common::frontdesk_contract::frontdesk_handoff_sender_allowed(Some(
+                    state.node.name.as_str()
+                ))
+            );
             router
                 .inject(answer(&handoff))
                 .await
