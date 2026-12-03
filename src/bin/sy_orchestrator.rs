@@ -9243,19 +9243,40 @@ fn core_service_unit_contents(name: &str, exec_path: &str) -> String {
     format!("[Unit]\nDescription=Fluxbee {name}\n{unit_deps}\n\n[Service]\nType=simple\nExecStart={exec_path}\nRestart=always\nRestartSec=5\nTimeoutStopSec=15\n\n[Install]\nWantedBy=multi-user.target\n")
 }
 
+/// needrestart's exclusion of the managed nodes', the router's and the SY services' units
+/// (FINDINGS A-39, A-45). The .deb installs it on the motherbee; a spoke, which `add_hive`
+/// bootstraps and no .deb installs, gets it from its orchestrator with its core units, at each
+/// boot and each core update (A-418): an unattended upgrade there restarted two nodes onto a
+/// runtime directory the .deb had removed.
+const NEEDRESTART_CONF_PATH: &str = "/etc/needrestart/conf.d/fluxbee.conf";
+const NEEDRESTART_CONF: &str = include_str!("../../packaging/needrestart-fluxbee.conf");
+
 /// Re-render every core systemd unit this spoke role owns from the RUNNING binary's
 /// templates (core_service_unit_contents) and write each only if the content changed, then
 /// `daemon-reload` iff anything changed. This lets unit-file changes (TimeoutStopSec,
 /// dependency edits) reach an already-joined spoke through a `category=core` update +
 /// orchestrator restart, instead of ONLY via a fresh add_hive re-provision. Motherbee's units
 /// are owned by the .deb under /lib/systemd/system and must not be shadowed, so this is
-/// spoke-only (motherbee returns Ok(false) without touching the filesystem).
+/// spoke-only (motherbee returns Ok(false) without touching the filesystem). With the units it
+/// writes needrestart's exclusion of them (`NEEDRESTART_CONF_PATH`), which changes no unit.
 fn regen_local_core_units(
     manifest: &CoreManifest,
     role: HiveRole,
 ) -> Result<bool, OrchestratorError> {
     if role == HiveRole::Motherbee {
         return Ok(false);
+    }
+    match write_file_if_changed(NEEDRESTART_CONF_PATH, NEEDRESTART_CONF) {
+        Ok(true) => tracing::info!(
+            path = NEEDRESTART_CONF_PATH,
+            "wrote needrestart's exclusion of Fluxbee's units"
+        ),
+        Ok(false) => {}
+        Err(err) => tracing::warn!(
+            path = NEEDRESTART_CONF_PATH,
+            error = %err,
+            "needrestart's exclusion of Fluxbee's units is not written"
+        ),
     }
     // Every component the role lists, whether or not dist holds it (FINDINGS A-186): a unit runs
     // what `/usr/bin` holds, so a binary dist lacks keeps its unit, and a core update has already
@@ -54218,6 +54239,30 @@ blob:
                 .expect("parses")
                 .is_empty()
         );
+    }
+
+    /// FINDINGS A-418: a spoke writes the .deb's own needrestart file, at the path the .deb
+    /// installs it on the motherbee, and it leaves the managed nodes', the router's and the SY
+    /// services' units to the orchestrator.
+    #[test]
+    fn a_spoke_writes_the_debs_needrestart_exclusion() {
+        let build_deb = include_str!("../../packaging/build-deb.sh");
+        assert!(build_deb.contains(&format!("\"$DEST{NEEDRESTART_CONF_PATH}\"")));
+        assert!(build_deb.contains("install -m0644 packaging/needrestart-fluxbee.conf"));
+        for unit in ["^fluxbee-node-", "^rt-gateway", "^sy-"] {
+            let line = format!("$nrconf{{override_rc}}{{qr({unit})}} = 0;");
+            assert!(NEEDRESTART_CONF.contains(&line), "{line}");
+        }
+        let src = include_str!("sy_orchestrator.rs");
+        let body = &src[src.find("fn regen_local_core_units(").expect("the regen")..];
+        let body = &body[..body.find("\n}\n").expect("its end")];
+        let motherbee = body
+            .find("HiveRole::Motherbee")
+            .expect("the motherbee's return");
+        let write = body
+            .find("write_file_if_changed(NEEDRESTART_CONF_PATH, NEEDRESTART_CONF)")
+            .expect("the write");
+        assert!(motherbee < write);
     }
 
     /// FINDINGS A-190: a core update with no binary and no unit new restarts nothing: it ends

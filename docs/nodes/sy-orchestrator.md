@@ -53,7 +53,10 @@ Source: `src/bin/sy_orchestrator.rs`. Packaging: `packaging/build-deb.sh`, `pack
       components of its role (`core_components_listed_for_role`): on the motherbee every
       component of the manifest; on a spoke `rt-gateway`, the role's SY nodes and
       `sy-orchestrator`, a component the manifest does not name included;
-   2. on a spoke, rewrites the core unit files if their template changed (`regen_local_core_units`);
+   2. on a spoke, rewrites the core unit files if their template changed (`regen_local_core_units`),
+      and with them `/etc/needrestart/conf.d/fluxbee.conf`, the .deb's file that keeps
+      needrestart off the managed nodes', the router's and the SY services' units (FINDINGS A-418;
+      a core update writes both too);
    3. on the motherbee, makes sure the SSH join key and the mesh CA and TLS exist
       (`ensure_motherbee_ssh_key`, `ensure_motherbee_mesh_tls`), refreshes the per-role core
       trees spokes sync from (`materialize_role_core_trees`: it checks each binary against the
