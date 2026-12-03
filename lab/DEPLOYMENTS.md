@@ -248,7 +248,15 @@
 - **Rollback:** snapshot `pre-nopin-0-1-183`. With `apt install fluxbee=0.1.182` alone, its
   SY.deploy cannot read a record 0.1.183 wrote (a node there names no `runtime_version`, which
   0.1.182 requires): it lists the file as unreadable and leaves that deployment out. On
-  2026-12-03 that is only the gate's removed ED; the three EDs' records are as 0.1.182 wrote them.
+  2026-12-03 those are three records, all `removed`: the gate's ED and the two old email
+  connections taken out after the gate; the three EDs' founding records are as 0.1.182 wrote them.
+- **After the gate (the operator's call, 2026-12-03):** the old IO nodes left PROD, so the channel
+  IOs start from zero. The two old email connections removed through Cloud's door (`cd_remove`:
+  Pedro Live's in 4.8 s, AI.ed6dsqkrd6's in 2.9 s; each IO retired, its ILK marked);
+  IO.slack.gate0192@motherbee and IO.gate0237u@worker1, STOPPED on a runtime gone since 0.1.179,
+  retired through SY.admin (`kill_node` with `retire_instance`, 4.7 s and 3.0 s); three leftover
+  directories of gate0195's mesh clients that no node owned removed on worker1. No IO node is left
+  on the four hosts; the channels' credentials stay in the vault (lab/logbook/2026-12-03.md).
 
 ## 0.1.182 — io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md), and the operator's brake
 
