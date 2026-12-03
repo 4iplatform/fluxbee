@@ -1,13 +1,13 @@
 //! Canonical Fluxbee Cloud relay vocabulary — the SINGLE source shared by SY.admin (the
-//! `IO.cloud@motherbee` row of its mesh allowlist, `authorize_mesh_caller`) and IO.cloud (the `op → admin action` translation),
-//! so the two can never drift. IO.cloud lives in a SEPARATE cargo workspace, so this crate
+//! `SY.cloud@motherbee` row of its mesh allowlist, `authorize_mesh_caller`) and SY.cloud (the `op → admin action` translation),
+//! so the two can never drift. SY.cloud lives in its own crate (nodes/sy/cloud), so this crate
 //! (`fluxbee_sdk`, a dependency of both) is the only place both can import. See EDGE-06:
 //! advertised == enforced.
 //!
 //! **Two categories of Cloud op** (docs/io-cloud-api.md §5): RELAY ops (`CLOUD_OP_ACTIONS`, relayed to
-//! `SY.admin`) and io.cloud-LOCAL ops (`CLOUD_LOCAL_OPS`, handled by IO.cloud itself — they NEVER
+//! `SY.admin`) and SY.cloud-local ops (`CLOUD_LOCAL_OPS`, handled by SY.cloud itself — they NEVER
 //! touch `SY.admin`, e.g. `register_human` provisions the ilk + hands off to the frontdesk).
-//! `cloud_action_catalog()` is the discoverable surface (relay + local, with help) that IO.cloud's
+//! `cloud_action_catalog()` is the discoverable surface (relay + local, with help) that SY.cloud's
 //! `list_cloud_actions` op returns to Cloud.
 
 use serde_json::{json, Value};
@@ -22,21 +22,21 @@ pub fn is_cloud_door_node(sender: &str) -> bool {
     sender.trim() == CLOUD_DOOR_NODE
 }
 
-/// Cloud op → admin action mapping. IO.cloud accepts these ops and relays each as the mapped admin
-/// action; SY.admin authorizes ONLY the mapped actions over the io.cloud relay. Adding a Cloud
-/// capability = add one row here (plus the op's param-translation in io.cloud and, if the action is
+/// Cloud op → admin action mapping. SY.cloud accepts these ops and relays each as the mapped admin
+/// action; SY.admin authorizes ONLY the mapped actions over the SY.cloud relay. Adding a Cloud
+/// capability = add one row here (plus the op's param-translation in SY.cloud and, if the action is
 /// new, the admin handler) — nowhere else.
 pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     ("create_tenant", "create_tenant"),
     ("put_token", "vault_put"),
     ("provision_node", "run_node"),
     // Full identity read (all `identification` PII + channels + tenant) — relayed to SY.admin's
-    // `get_ilk`. The FAST existence/subset reads live in CLOUD_LOCAL_OPS (io.cloud reads the identity
+    // `get_ilk`. The FAST existence/subset reads live in CLOUD_LOCAL_OPS (SY.cloud reads the identity
     // SHM directly, no round-trip); this is the "give me everything" path that pays for the DB read.
     ("get_ilk_details", "get_ilk"),
     // Lifecycle (operator decision 2026-09-28): Cloud may MARK deleted and RESTORE -- reversible --
     // but never purge (purge_ilk / purge_tenant stay operator-only, outside this allowlist).
-    // io.cloud always scopes them to the tenant Cloud claims.
+    // SY.cloud always scopes them to the tenant Cloud claims.
     ("delete_ilk", "delete_ilk"),
     ("restore_ilk", "restore_ilk"),
     ("delete_tenant", "delete_tenant"),
@@ -66,9 +66,9 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     // The tenant's LLM usage, one record per model call (docs/router-stream-v1.md §7.6): a read,
     // always of the tenant Cloud claims, never every tenant's nor the root tenant's.
     ("get_usage", "get_llm_usage"),
-    // io.web's exposures (docs/io-web-v2-stage-2-1.md §5.3): web hosts of the installation, never
-    // a tenant's, so io.cloud refuses an envelope tenant_id; SY.admin's handlers take them from
-    // IO.cloud@motherbee alone (`MeshAccess::Cloud`).
+    // SY.web's exposures (docs/io-web-v2-stage-2-1.md §5.3): web hosts of the installation, never
+    // a tenant's, so SY.cloud refuses an envelope tenant_id; SY.admin's handlers take them from
+    // SY.cloud@motherbee alone (`MeshAccess::Cloud`).
     ("publish_exposure", "publish_exposure"),
     ("enable_exposure", "enable_exposure"),
     ("disable_exposure", "disable_exposure"),
@@ -90,7 +90,7 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
 
 /// The params each of SY.deploy's orders takes from Fluxbee Cloud (docs/digital-executive-v1-stage-2.md
 /// §2), besides the tenant, which travels at the envelope root (docs/io-cloud-api.md §3, rule 3).
-/// One list for both sides: IO.cloud refuses any other param, and SY.admin admits from IO.cloud's
+/// One list for both sides: SY.cloud refuses any other param, and SY.admin admits from SY.cloud's
 /// relay these and `tenant_id`, nothing else (`enforce_cloud_relay_content`).
 pub const CLOUD_DEPLOY_OP_PARAMS: &[(&str, &[&str])] = &[
     // An ED is born with its email and no connection; each connection is an order of its own
@@ -120,10 +120,10 @@ pub fn cloud_deploy_op_params(op: &str) -> Option<&'static [&'static str]> {
         .map(|(_, params)| *params)
 }
 
-/// The admin actions IO.cloud may relay over the mesh — the security allowlist SY.admin enforces for
-/// `IO.cloud@motherbee` (`authorize_mesh_caller`). Kept as a `&[&str]` const for ergonomic `.contains()` at the gate; a
+/// The admin actions SY.cloud may relay over the mesh — the security allowlist SY.admin enforces for
+/// `SY.cloud@motherbee` (`authorize_mesh_caller`). Kept as a `&[&str]` const for ergonomic `.contains()` at the gate; a
 /// unit test pins it to be exactly the dedup range of [`CLOUD_OP_ACTIONS`], so the two SDK constants
-/// (and therefore SY.admin's enforcement and IO.cloud's translation) can never diverge.
+/// (and therefore SY.admin's enforcement and SY.cloud's translation) can never diverge.
 pub const CLOUD_EXPOSED_ACTIONS: &[&str] = &[
     "create_tenant",
     "vault_put",
@@ -178,16 +178,16 @@ pub fn admin_action_for_cloud_op(op: &str) -> Option<&'static str> {
         .map(|(_, action)| *action)
 }
 
-/// Cloud ops IO.cloud handles LOCALLY — it does the work itself instead of relaying to `SY.admin`.
+/// Cloud ops SY.cloud handles LOCALLY — it does the work itself instead of relaying to `SY.admin`.
 /// Kept SEPARATE from `CLOUD_OP_ACTIONS` (the admin-relay allowlist SY.admin
 /// enforces) so a local op can NEVER leak into the relay gate: local ops never send an ADMIN_COMMAND.
 /// - `register_human`: provisions a temporary human ilk (`ILK_PROVISION`, IO-only) and hands the
 ///   frontdesk_handoff to `SY.frontdesk.gov` — admin can do neither the provision nor the register.
-/// - `list_cloud_actions`: IO.cloud answers Cloud's discovery query from `cloud_action_catalog()`.
+/// - `list_cloud_actions`: SY.cloud answers Cloud's discovery query from `cloud_action_catalog()`.
 pub const CLOUD_LOCAL_OPS: &[&str] = &[
     "register_human",
     "list_cloud_actions",
-    // FAST identity reads served straight from the local identity SHM (io.cloud co-resides with
+    // FAST identity reads served straight from the local identity SHM (SY.cloud co-resides with
     // SY.identity on motherbee) — NO mesh round-trip, the io.api read pattern. They return the SHM
     // subset (identity + tenant + status + name); the full `identification` PII lives behind the
     // `get_ilk_details` relay. (`get_tenant` moved to the admin in stage 4: the whole record.)
@@ -195,13 +195,13 @@ pub const CLOUD_LOCAL_OPS: &[&str] = &[
     "list_ilks",
 ];
 
-/// Whether `op` is an io.cloud-local op (dispatched by IO.cloud itself, not relayed to admin).
+/// Whether `op` is a SY.cloud-local op (dispatched by SY.cloud itself, not relayed to admin).
 pub fn is_cloud_local_op(op: &str) -> bool {
     CLOUD_LOCAL_OPS.contains(&op)
 }
 
 /// The discoverable Cloud action catalog — both categories (relay + local) with a one-line `summary`
-/// so Fluxbee Cloud can DISCOVER what IO.cloud offers and how to use it (returned by the
+/// so Fluxbee Cloud can DISCOVER what SY.cloud offers and how to use it (returned by the
 /// `list_cloud_actions` op). Single source; the detailed contract lives in `docs/io-cloud-api.md`.
 pub fn cloud_action_catalog() -> Value {
     json!([
@@ -234,13 +234,13 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "provision_node", "category": "relay",
           "summary": "Spawn an IO.* node in YOUR tenant. Needs the envelope tenant_id + params.node_name (IO.*) + params.runtime. A tenant that is not active (pending, suspended) starts no node: TENANT_NOT_ACTIVE. SERVICE_FAILED: the hive's systemd did not answer and nothing was launched, nothing of the node stays; send it again. NOT idempotent." },
         { "op": "register_human", "category": "local",
-          "summary": "Register a person's Fluxbee Cloud account, charged to YOUR tenant (the envelope tenant_id). params = a frontdesk_handoff {type:'frontdesk_handoff', schema_version:1, operation:'complete_registration', subject:{display_name,email,phone?,company_name?,attributes?}}. One email is one account: an email that already has one answers existing:true with its ilk_id and tenant, and nothing is created (charging it elsewhere is set_ilk_tenant). Otherwise IO.cloud provisions the person and hands it to SY.frontdesk.gov; returns the frontdesk verdict + ilk_id." },
+          "summary": "Register a person's Fluxbee Cloud account, charged to YOUR tenant (the envelope tenant_id). params = a frontdesk_handoff {type:'frontdesk_handoff', schema_version:1, operation:'complete_registration', subject:{display_name,email,phone?,company_name?,attributes?}}. One email is one account: an email that already has one answers existing:true with its ilk_id and tenant, and nothing is created (charging it elsewhere is set_ilk_tenant). Otherwise SY.cloud provisions the person and hands it to SY.frontdesk.gov; returns the frontdesk verdict + ilk_id." },
         { "op": "set_ilk_tenant", "category": "relay",
           "summary": "Charge a person (params.ilk_id) to YOUR tenant (the envelope tenant_id): a tenant is a cost center, so this grants and revokes nothing, and the person's channels stay where they are. An account moves from anywhere; a contact that never registered only out of a deleted tenant (INVALID_TENANT_TRANSITION otherwise). The target must be active, never the root tenant. DUPLICATE_EMAIL when another person there holds the same email. Each change is recorded." },
         { "op": "list_cloud_actions", "category": "local",
-          "summary": "Return this catalog (the actions IO.cloud offers: relay + local) so Cloud can discover its surface." },
+          "summary": "Return this catalog (the actions SY.cloud offers: relay + local) so Cloud can discover its surface." },
         { "op": "get_ilk", "category": "local",
-          "summary": "FAST existence+subset read from the identity SHM (no round-trip). Selector: params.ilk_id (ilk:<uuid>) OR params.email (the account's email, ASCII case-insensitive). By id: any ilk, whatever tenant it is charged to. By email: a Digital Executive's email first, whatever tenant the ED is charged to (ask before you send a signup's proof code, and send none to an ED), else the one account -> {exists, ilk?, matches:[...]}; matches holds more than one entry only for an email several people still hold (ACCOUNT_AMBIGUOUS until the operator resolves it). Subset = {ilk_id, ilk_type, registration_status, tenant_id (the tenant it is charged to), display_name, pending_signup (true for a signup nobody finished; the next register_human of that email takes it over), virtual (true for an ED, false for anyone else)}. For full identification + channels use get_ilk_details." },
+          "summary": "FAST existence+subset read from the identity SHM (no round-trip). Selector: params.ilk_id (ilk:<uuid>) OR params.email (the account's email, ASCII case-insensitive). By id: any ilk, whatever tenant it is charged to. By email: a Digital Executive's email first, whatever tenant the ED is charged to (ask before you send a signup's proof code, and send none to an ED), else the installation-wide account, else nothing -> {exists, ilk?}, one identity at most (a tenant_id at the envelope is checked and changes nothing). Subset = {ilk_id, ilk_type, registration_status, tenant_id (the tenant it is charged to), display_name, pending_signup (true for a signup nobody finished; the next register_human of that email takes it over), virtual (true for an ED, false for anyone else)}. For full identification + channels use get_ilk_details." },
         { "op": "list_ilks", "category": "local",
           "summary": "List the ilks charged to YOUR tenant (the envelope tenant_id) from the identity SHM (subset each). Returns {tenant_id, count, ilks:[{ilk_id, ilk_type, registration_status, tenant_id, display_name, pending_signup, virtual}]} (virtual: true for an ED)." },
         { "op": "get_ilk_details", "category": "relay",
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn exposed_actions_are_the_dedup_range_of_the_map() {
-        // The allowlist SY.admin enforces is exactly the set of actions io.cloud can produce.
+        // The allowlist SY.admin enforces is exactly the set of actions SY.cloud can produce.
         assert_eq!(
             cloud_exposed_actions(),
             vec![

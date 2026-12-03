@@ -1,5 +1,5 @@
 //! How many connections, or requests, one peer address may hold at once: the network doors' share
-//! per client (sy-edge's door and `/public/`, FINDINGS A-86; the proxy to io.web, A-90; io.web's
+//! per client (sy-edge's door and `/public/`, FINDINGS A-86; the proxy to SY.web, A-90; SY.web's
 //! handshakes, A-89).
 
 use std::collections::HashMap;

@@ -560,7 +560,7 @@ pub fn resolve_identity_option_from_shm_name(
 }
 
 /// [`resolve_identity_option_from_shm_name`] with STRICT permission semantics: an unreadable
-/// SHM is an `Err`, never a silent miss. For authoritative read APIs (io.cloud's Cloud
+/// SHM is an `Err`, never a silent miss. For authoritative read APIs (SY.cloud's Cloud
 /// `get_ilk`-by-email) where `Ok(None)` means "this identity genuinely does not exist".
 pub fn resolve_identity_option_from_shm_name_strict(
     identity_shm_name: &str,
@@ -1188,7 +1188,7 @@ fn read_ich_options_from_region(
     loop {
         if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
             // Same loud timeout its sibling reader (resolve_ich_mapping) emits — this listing
-            // backs io.cloud's email-only first-login lookup, and a silent SeqLockTimeout there
+            // backs SY.cloud's first-login lookup by email, and a silent SeqLockTimeout there
             // reads as an undiagnosable outage during identity write churn.
             tracing::warn!(
                 elapsed_us = start.elapsed().as_micros() as u64,

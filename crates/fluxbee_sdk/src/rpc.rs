@@ -1635,7 +1635,7 @@ impl RouterDispatcher {
                     // NEVER registered — same reason as the `Any` skip below, scoped to a
                     // family: registering an entire msg_type family as "never a command"
                     // permanently poisons any node whose OWN inbound commands live in that
-                    // family. io.cloud awaits the frontdesk verdict with
+                    // family. SY.cloud awaits the frontdesk verdict with
                     // `any_msg_type(USER_KIND)` (the verdict is a `user` frame with NO msg
                     // name, so no narrower matcher exists) while ALL its Cloud requests also
                     // arrive as `user` frames through its `Any -> Command` catch-all: one

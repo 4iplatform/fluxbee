@@ -205,7 +205,8 @@ message was one.
 - the states are UNCONFIGURED, CONFIGURED and FAILED_CONFIG;
 - a node plugs in only its contract, a `ManagedNodeConfigContract` that validates and materializes
   its config;
-- `nodes/sy/common` (for the SY services that were IO nodes) and `nodes/ai/ai-generic` use it; the contract is in
+- `nodes/ai/ai-generic` and the IO skeleton use it (the SY services keep their own small store,
+  `nodes/sy/common`); the contract is in
   [docs/node-config-control-plane-spec.md](../../docs/node-config-control-plane-spec.md).
 
 ## Requests to system nodes and to SY.admin
@@ -388,9 +389,9 @@ router. The router keeps a short, best-effort log and delivers it in batches to 
 | Timer | `fluxbee_sdk::TimerClient` | SY.timer: `TimerClient::new_with_dispatcher(dispatcher, TimerClientConfig::default())`; see `examples/timer_client.rs`. `list` follows SY.timer's pages up to its limit and hands back `next_cursor` while timers follow; `list_page` is one page; give the cursor back as the filter's `cursor` for the next ([SY.timer §7.6](../../docs/sy-timer.md#76-timer_list), FINDINGS A-278) |
 | Logging | `fluxbee_sdk::logging::fmt()`; `logging::layer()` for a subscriber built of layers (SY.edge's) | the `tracing` subscriber every binary uses: colour only on a terminal (FINDINGS A-31), and each record one line of at most 16 KiB (`RECORD_MAX_BYTES`; since 0.1.143; FINDINGS A-269). Its control characters are escaped as `Debug` shows them (`\n`, `\r`, `\t`, `\0`, `\u{1b}`), so a field with a newline stays inside its record's line and can open no line of its own in the journal; a record's message comes with its ESC, BEL, BS, FF and DEL already escaped in tracing-subscriber's own form (`\x1b`, `\x07`, `\x08`, `\x0c`, `\x7f`), so a message's ESC shows as `\x1b` and a field's as `\u{1b}`. On a terminal every colour code stays, a field's too (it can recolour or hide the rest of its line there), and no other escape. A record longer than 16 KiB is cut and ends with `... (cut: N bytes)`, N the bytes it had. A record with neither is written as before. Never build a `fmt::layer()` of your own: its records would skip this |
 | Prelude | `fluxbee_sdk::prelude::*` | common symbols. `RouteMatch`, `RouteTarget` and `RpcCommandReceiver` come from the crate root |
-| Mesh (feature `mesh-tls`) | `fluxbee_sdk::mesh` | the mesh TLS material (`MeshCa`, `MeshTlsMaterial`: the WAN's configs, the client that verifies io.web by name, the server that admits only some roles) and the motherbee's hive registry (`HiveRegistry`: `lists`, the strict `role`, `entries`, `until_not`); `IO_WEB_PORT`, `IO_WEB_SERVER_NAME`. Only a node that speaks mesh TLS enables it |
+| Mesh (feature `mesh-tls`) | `fluxbee_sdk::mesh` | the mesh TLS material (`MeshCa`, `MeshTlsMaterial`: the WAN's configs, the client that verifies SY.web by name, the server that admits only some roles) and the motherbee's hive registry (`HiveRegistry`: `lists`, the strict `role`, `entries`, `until_not`); `IO_WEB_PORT`, `IO_WEB_SERVER_NAME`. Only a node that speaks mesh TLS enables it |
 
 A channel IO provisions the ILK of whoever writes to it (`ILK_PROVISION` to SY.identity) through the
 IO skeleton (`nodes/io/skeleton`), and SY.cloud a signup's through `nodes/sy/common`
-(`provision_ilk_in_scope`); the SDK holds only the message names and types. The caller declares the
+(`provision_ilk`); the SDK holds only the message names and types. The caller declares the
 `ilk_type`, `human` or `agent`, because only it knows; SY.identity refuses `system`.
