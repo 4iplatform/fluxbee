@@ -326,8 +326,8 @@ impl Offer {
 pub enum BlankType {
     /// A name: a string of at most `max_bytes` (128 without it), no control characters.
     Name,
-    /// A personality: timezone, country_code and primary_language, and optionally region_code,
-    /// additional_languages, description, biographical and narrative.
+    /// A personality: timezone (a zone as the IANA database names it), country_code and
+    /// primary_language, and optionally region_code, description, biographical and narrative.
     Personality,
     /// A WhatsApp number: phone_number_id (digits), waba_id, and credential_key, a key of the
     /// blank's `resource_type` in the tenant.
@@ -1769,13 +1769,13 @@ fn only_fields(
     }
 }
 
-/// The personality's fields (Archi's personality asset's system fields and the rest).
+/// The personality's fields: the ED's settings (docs/digital-executive-v1-cloud-asks.md §1.2), then
+/// who it is.
 const PERSONALITY_FIELDS: &[&str] = &[
     "timezone",
     "country_code",
     "region_code",
     "primary_language",
-    "additional_languages",
     "description",
     "biographical",
     "narrative",
@@ -1798,23 +1798,20 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
             for field in ["timezone", "country_code", "primary_language"] {
                 check_text(name, field, object.get(field), 64)?;
             }
+            // The zone as the conscious reads it and SY.identity checks it in every document: a
+            // typo would leave the ED in UTC (docs/digital-executive-v1-cloud-asks.md §1.4).
+            if !object
+                .get("timezone")
+                .and_then(Value::as_str)
+                .is_some_and(fluxbee_ai_sdk::EdZone::is_iana_name)
+            {
+                return Err(blank_error(
+                    name,
+                    "'s timezone is a zone as the IANA database names it, such as America/Argentina/Buenos_Aires",
+                ));
+            }
             if object.contains_key("region_code") {
                 check_text(name, "region_code", object.get("region_code"), 64)?;
-            }
-            if let Some(languages) = object.get("additional_languages") {
-                let ok = languages.as_array().is_some_and(|items| {
-                    items.len() <= 16
-                        && items.iter().all(|item| {
-                            item.as_str()
-                                .is_some_and(|text| !text.trim().is_empty() && text.len() <= 64)
-                        })
-                });
-                if !ok {
-                    return Err(blank_error(
-                        name,
-                        "'s additional_languages is a list of at most 16 language codes",
-                    ));
-                }
             }
             if object.contains_key("description") {
                 check_text(name, "description", object.get("description"), 4096)?;
@@ -2172,7 +2169,7 @@ pub mod tests {
 
     /// The plain ED, as the .deb ships it: born with its email and no connector
     /// (docs/digital-executive-v1.md §61).
-    pub const PLAIN_ED_3: &str = include_str!("../packaging/solutions/plain-ed/3.json");
+    pub const PLAIN_ED_4: &str = include_str!("../packaging/solutions/plain-ed/4.json");
 
     /// The plain ED's versions before it: 1 with its own WhatsApp channel, 2 with none, both with
     /// no email; SY.deploy reads the copies it kept of them. And two connections (stage 4 §6).
@@ -2181,8 +2178,8 @@ pub mod tests {
     pub const EMAIL_IMAP: &str = include_str!("fixtures/packages/email-imap-1.json");
     pub const WHATSAPP: &str = include_str!("fixtures/packages/whatsapp-1.json");
 
-    pub fn plain_ed_3() -> ParsedPackage {
-        shipped(PLAIN_ED_3)
+    pub fn plain_ed_4() -> ParsedPackage {
+        shipped(PLAIN_ED_4)
     }
 
     /// plain-ed 1 as SY.deploy reads the copy it kept: its own WhatsApp channel, no email.
@@ -2390,7 +2387,7 @@ pub mod tests {
     fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
         // FINDINGS A-400..A-402. A vault_key blank's, and a whatsapp_channel's credential_key.
         assert!(parse_package_value(&billing(), Reading::Publish).is_ok());
-        for raw in [PLAIN_ED_3, WHATSAPP, EMAIL_IMAP] {
+        for raw in [PLAIN_ED_4, WHATSAPP, EMAIL_IMAP] {
             shipped(raw);
         }
         assert!(parse_package_value(&plain_ed_1_with_email(), Reading::Publish).is_ok());
@@ -2470,10 +2467,10 @@ pub mod tests {
 
     #[test]
     fn the_shipped_plain_ed_is_a_system_executive_offered_to_every_tenant() {
-        let parsed = plain_ed_3();
+        let parsed = plain_ed_4();
         let package = &parsed.package;
         assert_eq!(package.id, "plain-ed");
-        assert_eq!(package.version, "3");
+        assert_eq!(package.version, "4");
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
@@ -2491,17 +2488,17 @@ pub mod tests {
         );
         assert_eq!(agent_providers(package), ["anthropic"]);
         // The same bytes always give the same hash; a change gives another.
-        assert_eq!(plain_ed_3().hash, parsed.hash);
-        let changed = PLAIN_ED_3.replace("\"version\": \"3\"", "\"version\": \"4\"");
+        assert_eq!(plain_ed_4().hash, parsed.hash);
+        let changed = PLAIN_ED_4.replace("\"version\": \"4\"", "\"version\": \"5\"");
         assert_ne!(
-            parse_package(&changed, Reading::Publish).expect("v4").hash,
+            parse_package(&changed, Reading::Publish).expect("v5").hash,
             parsed.hash
         );
     }
 
     #[test]
-    fn plain_ed_3_founds_its_person_with_its_email_and_no_connector() {
-        let package = plain_ed_3().package;
+    fn plain_ed_4_founds_its_person_with_its_email_and_no_connector() {
+        let package = plain_ed_4().package;
         let sheet: Vec<(&str, &str, bool)> = package
             .blanks
             .iter()
@@ -2523,11 +2520,34 @@ pub mod tests {
             "{}",
             founds.document
         );
-        // Its conscious alone: no channel, no key; its definition is plain-ed 1's.
+        // Its conscious alone: no channel, no key.
         let roles: Vec<&str> = package.nodes.iter().map(|n| n.work_role.as_str()).collect();
         assert_eq!(roles, ["conscious"]);
         assert!(package.vault.is_empty() && package.connection.is_none());
-        assert_eq!(package.nodes[0], plain_ed_1().package.nodes[0]);
+        // The ED's settings are in its document alone, its personality asset has none
+        // (docs/digital-executive-v1-cloud-asks.md §1.3).
+        let mut settings: Vec<&String> = founds.document["personality"]
+            .as_object()
+            .expect("the document's personality")
+            .keys()
+            .collect();
+        settings.sort();
+        assert_eq!(
+            settings,
+            [
+                "asset",
+                "country_code",
+                "primary_language",
+                "region_code",
+                "timezone"
+            ]
+        );
+        let personality = package.nodes[0]
+            .assets
+            .as_ref()
+            .and_then(|assets| assets.personality.as_ref())
+            .expect("its personality");
+        assert!(personality.get("system_fields").is_none(), "{personality}");
         // Its email, as the blanks hold it, trimmed.
         let blanks = json!({"display_name": "Laura", "email": " Laura@Acme.example "});
         assert_eq!(
@@ -2544,6 +2564,23 @@ pub mod tests {
             "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
         });
         assert_eq!(check_blanks(&package, &filled), Ok(()));
+        // Its zone as the IANA database names it (an old name kept as a link passes), and the
+        // default language alone: no additional_languages.
+        let mut linked = filled.clone();
+        linked["personality"]["timezone"] = json!("America/Buenos_Aires");
+        assert_eq!(check_blanks(&package, &linked), Ok(()));
+        for (field, value) in [
+            ("timezone", json!("Buenos Aires")),
+            ("timezone", json!("america/argentina/buenos_aires")),
+            ("additional_languages", json!(["en"])),
+        ] {
+            let mut blanks = filled.clone();
+            blanks["personality"][field] = value;
+            assert_eq!(
+                check_blanks(&package, &blanks).expect_err(field).blank,
+                "personality"
+            );
+        }
         for bad in [json!("laura"), Value::Null] {
             let mut blanks = filled.clone();
             blanks["email"] = bad;
@@ -2564,7 +2601,7 @@ pub mod tests {
             let kept = parse_package(raw, Reading::KeptCopy).expect("its copy reads");
             assert_eq!(kept.package.founds.expect("founds").person.email, None);
         }
-        let mut no_email = json_of(PLAIN_ED_3);
+        let mut no_email = json_of(PLAIN_ED_4);
         no_email["founds"]["person"]
             .as_object_mut()
             .expect("person")
@@ -2572,7 +2609,7 @@ pub mod tests {
         assert!(refused(&no_email, Reading::Publish).contains("names its email"));
         assert!(parse_package_value(&no_email, Reading::KeptCopy).is_ok());
         let change = |edit: &dyn Fn(&mut Value)| {
-            let mut value = json_of(PLAIN_ED_3);
+            let mut value = json_of(PLAIN_ED_4);
             edit(&mut value);
             value
         };
@@ -2895,14 +2932,14 @@ pub mod tests {
 
     #[test]
     fn a_section_it_cannot_build_refuses_the_package() {
-        let mut value = json_of(PLAIN_ED_3);
+        let mut value = json_of(PLAIN_ED_4);
         value["workflows"] = json!([]);
         let err = refused(&value, Reading::Publish);
         assert!(
             err.contains("cannot build") && err.contains("workflows"),
             "{err}"
         );
-        let mut value = json_of(PLAIN_ED_3);
+        let mut value = json_of(PLAIN_ED_4);
         value["extras"] = json!({});
         assert!(parse_package_value(&value, Reading::Publish).is_err());
     }
@@ -3154,7 +3191,7 @@ pub mod tests {
             }
         }
         read.sort();
-        assert_eq!(read, ["plain-ed/3"]);
+        assert_eq!(read, ["plain-ed/4"]);
     }
 
     #[test]
@@ -3405,7 +3442,7 @@ pub mod tests {
             (CredentialKind::Oauth, Some("google"))
         );
         // A connection's parts on another kind are refused.
-        let mut executive = json_of(PLAIN_ED_3);
+        let mut executive = json_of(PLAIN_ED_4);
         executive["family"] = json!("email");
         assert!(refused(&executive, Reading::Publish).contains("only a connection"));
         let mut capability = billing();
@@ -3587,7 +3624,7 @@ pub mod tests {
             definition,
             json!({"description": "2026-11-28T14:02:11Z", "keep": {"$ref": "input.number"}})
         );
-        let mut executive = json_of(PLAIN_ED_3);
+        let mut executive = json_of(PLAIN_ED_4);
         executive["founds"]["document"]["born_at"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
         assert!(parse_package_value(&executive, Reading::Publish).is_ok());
         // Another name in the deployment's namespace is none of a package's.

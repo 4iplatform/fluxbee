@@ -210,7 +210,7 @@ the operator's HTTP, never Cloud).
 - **A copy kept before stage 3** (8.x's `sources/plain-ed/1.json`, kind `ed`, no offer): it reads
   and serves the deployments that run it. A publish of the same content (kind `executive`, and its
   offer added) was `kept: "already"`, with the copy's hash, and gave it its offer; since plain-ed 3
-  no publish of plain-ed 1 is taken: its person names no email (below).
+  (0.1.179) no publish of plain-ed 1 is taken: its person names no email (below).
 - **The versions that founded an ED with no email** (plain-ed 1 and 2, before 0.1.179;
   docs/digital-executive-v1.md §61): their copies read as copies SY.deploy kept, serve the EDs
   that run them (an ED of plain-ed 2 keeps the email its record holds, its birth's mailbox's), and
@@ -218,7 +218,7 @@ the operator's HTTP, never Cloud).
   publication they had before still lists them, but an order of one is refused before anything
   (`INVALID_REQUEST`), naming the newest version the tenant is offered whose person names its
   email: `plain-ed 2 founds an ED with no email: deploy a version whose person names its email, as
-  plain-ed 3`.
+  plain-ed 4`.
 - **What `cd_catalog` lists:** the published versions the caller's tenant is offered (`system` and
   `catalog` packages to the tenants their `offered_to` names, every one for `all`; a `custom` one to
   its tenant), by `kind` (`ed` read as `executive`); with a `grouping_id` (an ED's ILK or short id),
@@ -251,8 +251,10 @@ is one more section in the desired state and in the step builder.
   conscious, a WF's ILK once learned) and the package's copy, whose nodes name their runtime
   versions (`current` unless the package names one, FINDINGS A-417), so a restart computes the
   same. Each asset is made as Archi makes it (its type's builder, its checks,
-  its canonical bytes and their SHA-256); the person's document's hash is the SHA-256 of its
-  canonical bytes, as SY.identity takes it; each node has its relation (whom it works for, and as
+  its canonical bytes and their SHA-256); the person's document is written at its birth only,
+  while the person has none: after it the document is the ED's own, which an edit changes
+  (`set_person_document`'s settings, docs/digital-executive-v1-cloud-asks.md §1.3), and no run of
+  the founding deployment writes it again; each node has its relation (whom it works for, and as
   what) or none.
 - **The step builder** (`steps.rs`, `build_steps`): from the desired state and what runs, the
   SY.admin actions still missing, in order, with their exact arguments; the record's step last. An
@@ -272,29 +274,33 @@ start. A new version is a Fluxbee release. A test of the core library reads ever
 
 ### The plain ED (`plain-ed`)
 
-**Version 3** (docs/digital-executive-v1.md §61), the one a new ED is born from: an executive born
-with its email and no connector. Each of its channels is a connection added later into its
-grouping, an email connection with the ED's email.
+**Version 4** (docs/digital-executive-v1.md §61, docs/digital-executive-v1-cloud-asks.md §1), the
+one a new ED is born from: an executive born with its email and no connector. Each of its channels
+is a connection added later into its grouping, an email connection with the ED's email.
 
 - **Its blanks:** `display_name` and `company_name` (names, at most 128 bytes); `email` (`email`,
   not optional: the ED's email, which no one else in the installation may hold; Fluxbee Cloud
   proves the user holds it before the order, and SY.deploy trusts the order); `personality`
-  (`timezone`, `country_code`, `primary_language`, and optionally `region_code`,
-  `additional_languages`, `description`, `biographical`, `narrative`).
+  (`timezone`, a zone as the IANA database names it, `BLANK_INVALID` otherwise; `country_code`,
+  `primary_language`, and optionally `region_code`, `description`, `biographical`, `narrative`).
 - **What it founds:** a virtual person with the two names and its email (`founds.person.email`,
   `{"$blank": "email"}`), and its document (`schema` 1, `display_name`, `company_name`,
-  `short_id`, `personality` with its asset's `sha256:` hash and its system fields), which lists no
-  channels: identity holds them, each with the IO that carries it (stage 4 §2.7).
+  `short_id`, `personality` with its asset's `sha256:` hash and the ED's settings: `timezone`,
+  `country_code`, `region_code` and `primary_language`), which lists no channels: identity holds
+  them, each with the IO that carries it (stage 4 §2.7). The settings are in the document alone:
+  the conscious reads them there, and an edit changes them there.
 - **Its conscious** (`conscious`): `AI`, `ai.generic`, `work_role` `conscious`, provider
   `anthropic`, config `{"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
   "speaks_as": <the ED>}`; its definition: the native role ("Digital executive") and handbook
   ("Working with people on messaging channels"), the operator's texts, and the personality made
-  from its blank under the ED's name: version 1's, the same assets.
+  from its blank under the ED's name, with no settings: its name, description, biography and
+  narrative.
 - **Its vault:** none.
 
-**Versions 1 and 2** are no longer shipped: their person names no email, so they found no new ED
-([above](#the-catalog-archis-publishes)). The EDs born on them run on the copies SY.deploy kept.
-Version 2 is version 3 with no `email` blank (its EDs were born with their birth's email
+**Versions 1 to 3** are no longer shipped. Version 3 is version 4 with the settings in its
+personality asset too, and an optional `additional_languages`. Versions 1 and 2's person names no
+email, so they found no new ED ([above](#the-catalog-archis-publishes)). The EDs born on them run on
+the copies SY.deploy kept. Version 2 is version 3 with no `email` blank (its EDs were born with their birth's email
 connection's address). Version 1 is version 2 plus its blank `whatsapp` (`phone_number_id`,
 digits; `waba_id`; `credential_key`, a key of `resource_type` `whatsapp` in the tenant), its
 document's `channels` `[{type: "whatsapp", address: <phone_number_id>, io_node}]`, its own channel
@@ -436,7 +442,7 @@ The order (docs/digital-executive-v1.md §61), through Cloud or the operator's
 {
   "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
   "request_key": "ed-laura-1",
-  "source": {"id": "plain-ed", "version": "3"},
+  "source": {"id": "plain-ed", "version": "4"},
   "grouping": {"kind": "ed"},
   "blanks": {"display_name": "Laura", "company_name": "Acme", "email": "laura@acme.example",
              "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}}
@@ -458,7 +464,7 @@ One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, foundi
 
 Identity keeps the ED's email as its `email` channel in the installation's scope, with no IO as its
 owner yet, and as its `identification.email` (stage 4 §1.1). Then the executive's own vault
-entries, if its package has any (plain-ed 3 has none), before the record. **What the shared memory
+entries, if its package has any (plain-ed 4 has none), before the record. **What the shared memory
 does not show** (a marked ED's email, kept until it is purged; a person's vouched email) is
 identity's to refuse, at step 1 (`ADDRESS_TAKEN`, `ILK_DELETED`): the birth fails there, its person
 not made; `cd_remove` ends it. A birth that fails at any other step resumes with the same order.

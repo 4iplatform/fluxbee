@@ -20,7 +20,7 @@ use json_router::solution_package::{
 
 use crate::fixtures::{
     billing_blanks, billing_value, ed_blanks, email_imap_value, email_other_value, every_ed_value,
-    mailbox_blanks, plain_blanks, plain_ed, plain_ed_2_value, plain_ed_3, plain_ed_3_value,
+    mailbox_blanks, plain_blanks, plain_ed, plain_ed_2_value, plain_ed_4, plain_ed_4_value,
     plain_ed_kept_before_stage_3, plain_ed_value, whatsapp_blanks, whatsapp_value,
 };
 use crate::service::{Deployer, Job, Timings};
@@ -59,9 +59,9 @@ async fn open(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::Unbounde
     (deployer, rx)
 }
 
-/// The store Archi publishes: plain-ed 3, and the connections email-imap 1 and whatsapp 1.
+/// The store Archi publishes: plain-ed 4, and the connections email-imap 1 and whatsapp 1.
 async fn publish_shipped(deployer: &Deployer) {
-    for package in [plain_ed_3_value(), email_imap_value(), whatsapp_value()] {
+    for package in [plain_ed_4_value(), email_imap_value(), whatsapp_value()] {
         let published = publish(deployer, package).await;
         assert_eq!(published["status"], json!("ok"), "{published}");
     }
@@ -130,13 +130,13 @@ fn whatsapp(number: &str) -> Value {
     json!({"source": {"id": "whatsapp"}, "blanks": whatsapp_blanks(number)})
 }
 
-/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 3 with the ED's
+/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 4 with the ED's
 /// email, which Cloud proved the user holds, and no connector.
 fn birth(key: &str, email: &str) -> Value {
     json!({
         "tenant_id": TENANT,
         "request_key": key,
-        "source": {"id": "plain-ed", "version": "3"},
+        "source": {"id": "plain-ed", "version": "4"},
         "grouping": {"kind": "ed"},
         "blanks": ed_blanks(email),
         "_caller": cloud(TENANT),
@@ -271,7 +271,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     assert_eq!(answer["status"], json!("ok"), "{answer}");
     assert_eq!(answer["accepted"], json!(true));
     assert_eq!(answer["state"], json!("deploying"));
-    assert_eq!(answer["source"]["version"], json!("3"));
+    assert_eq!(answer["source"]["version"], json!("4"));
     assert_eq!(answer["email"], json!(LAURA));
     assert!(answer.get("connections").is_none(), "{answer}");
     let short_id = answer["grouping"]["short_id"]
@@ -1912,7 +1912,7 @@ async fn the_catalog_lists_the_shipped_packages_and_each_connection_with_its_she
     assert_eq!(plain["origin"], json!("system"));
     assert_eq!(plain["offered_to"], json!({"tenants": "all"}));
     assert_eq!(plain["deploys_into"], json!("ed"));
-    assert_eq!(plain["newest"], json!("3"));
+    assert_eq!(plain["newest"], json!("4"));
     assert_eq!(plain["founds"], json!(true));
     assert!(plain.get("family").is_none());
     assert_eq!(plain["blanks"], plain["versions"][0]["blanks"]);
@@ -2013,8 +2013,8 @@ async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
         .keep_source_copy("plain-ed", "1", &plain_ed().canonical)
         .expect("kept");
     let (deployer, _rx) = open(&fake, &store).await;
-    for version in ["4", "5", "6"] {
-        let mut package = plain_ed_3_value();
+    for version in ["5", "6", "7"] {
+        let mut package = plain_ed_4_value();
         package["version"] = json!(version);
         let published = publish(&deployer, package).await;
         assert_eq!(published["kept"], json!("new"), "{published}");
@@ -2027,7 +2027,7 @@ async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
             .map(|(_, version, _)| version)
             .collect()
     };
-    assert_eq!(versions(&store), ["1", "4", "5", "6"]);
+    assert_eq!(versions(&store), ["1", "5", "6", "7"]);
     // A version's publication goes with its copy; version 1's copy was never published.
     let published: Vec<String> = store
         .publications()
@@ -2035,18 +2035,18 @@ async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
         .filter(|(id, _, _)| id == "plain-ed")
         .map(|(_, version, _)| version)
         .collect();
-    assert_eq!(published, ["4", "5", "6"]);
+    assert_eq!(published, ["5", "6", "7"]);
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    assert_eq!(catalog["sources"][0]["newest"], json!("6"));
+    assert_eq!(catalog["sources"][0]["newest"], json!("7"));
     // A version older than every one kept, which nothing runs, is refused: it would not be kept
     // (FINDINGS A-375).
-    let mut older = plain_ed_3_value();
+    let mut older = plain_ed_4_value();
     older["version"] = json!("2");
     let refused = publish(&deployer, older).await;
     assert_eq!(code(&refused), "VERSION_TOO_OLD", "{refused}");
-    assert_eq!(versions(&store), ["1", "4", "5", "6"]);
+    assert_eq!(versions(&store), ["1", "5", "6", "7"]);
     // A deployment that failed at its connection runs nothing and keeps no version (A-403).
     deployer.update_record(&record.deployment_id, |record| {
         record.state = DeploymentState::Failed;
@@ -2060,7 +2060,7 @@ async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
         });
     });
     deployer.refresh_catalog().expect("refreshed");
-    assert_eq!(versions(&store), ["4", "5", "6"]);
+    assert_eq!(versions(&store), ["5", "6", "7"]);
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -2175,10 +2175,10 @@ async fn no_deployment_is_taken_until_a_package_is_published() {
     assert_eq!(answer["retryable"], json!(true));
     let catalog = deployer.handle("query", "cd_catalog", json!({})).await;
     assert_eq!(catalog["sources"], json!([]), "{catalog}");
-    let published = publish(&deployer, plain_ed_3_value()).await;
+    let published = publish(&deployer, plain_ed_4_value()).await;
     assert_eq!(
         (published["kept"].clone(), published["hash"].clone()),
-        (json!("new"), json!(plain_ed_3().hash)),
+        (json!("new"), json!(plain_ed_4().hash)),
         "{published}"
     );
     publish_shipped(&deployer).await;
@@ -2198,21 +2198,21 @@ async fn a_publish_keeps_its_copy_once_and_refuses_another_content_under_its_ver
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, _rx) = open(&fake, &store).await;
-    let again = publish(&deployer, plain_ed_3_value()).await;
+    let again = publish(&deployer, plain_ed_4_value()).await;
     assert_eq!(
         again,
-        json!({"status": "ok", "kept": "already", "id": "plain-ed", "version": "3", "hash": plain_ed_3().hash})
+        json!({"status": "ok", "kept": "already", "id": "plain-ed", "version": "4", "hash": plain_ed_4().hash})
     );
-    let mut changed = plain_ed_3_value();
+    let mut changed = plain_ed_4_value();
     changed["title"] = json!("Another title");
     assert_eq!(code(&publish(&deployer, changed).await), "PACKAGE_CHANGED");
     // The copy is the first one's bytes.
     let copy = store
         .source_copies()
         .into_iter()
-        .find(|(id, version, _)| id == "plain-ed" && version == "3")
-        .expect("plain-ed 3's copy");
-    assert_eq!(copy.2, plain_ed_3().canonical);
+        .find(|(id, version, _)| id == "plain-ed" && version == "4")
+        .expect("plain-ed 4's copy");
+    assert_eq!(copy.2, plain_ed_4().canonical);
     // A package the checks refuse names why; one past a message's bytes is refused as such.
     let invalid = publish(&deployer, plain_ed_kept_before_stage_3()).await;
     assert_eq!(code(&invalid), "PACKAGE_INVALID", "{invalid}");
@@ -2275,25 +2275,25 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     );
     let ed = born(&deployer, &mut rx, "cloud-ed-w").await;
     // A newer version, then the ED's own withdrawn.
-    let mut newer = plain_ed_3_value();
-    newer["version"] = json!("4");
+    let mut newer = plain_ed_4_value();
+    newer["version"] = json!("5");
     assert_eq!(publish(&deployer, newer).await["kept"], json!("new"));
     let withdrawn = deployer
         .handle(
             "command",
             "cd_unpublish",
-            json!({"id": "plain-ed", "version": "3", "_caller": operator()}),
+            json!({"id": "plain-ed", "version": "4", "_caller": operator()}),
         )
         .await;
     assert_eq!(
         withdrawn,
-        json!({"status": "ok", "id": "plain-ed", "version": "3", "published": false, "deployments": 1})
+        json!({"status": "ok", "id": "plain-ed", "version": "4", "published": false, "deployments": 1})
     );
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    // Version 4 is still offered: the newest offered is the catalog's.
-    assert_eq!(catalog["sources"][0]["newest"], json!("4"), "{catalog}");
+    // Version 5 is still offered: the newest offered is the catalog's.
+    assert_eq!(catalog["sources"][0]["newest"], json!("5"), "{catalog}");
     assert_eq!(
         code(
             &deployer
@@ -2321,7 +2321,7 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     );
     // Published again, it is offered again; an unknown version is not withdrawn.
     assert_eq!(
-        publish(&deployer, plain_ed_3_value()).await["kept"],
+        publish(&deployer, plain_ed_4_value()).await["kept"],
         json!("already")
     );
     let catalog = deployer
@@ -2546,12 +2546,12 @@ async fn the_plain_ed_s_copy_kept_before_stage_3_serves_its_deployments_and_no_p
     assert_eq!(code(&published), "PACKAGE_INVALID", "{published}");
     assert_eq!(store.source_copies()[0].2, canonical_bytes(&kept));
     assert!(!deployer.catalog_ready());
-    // The shipped plain-ed 3 is offered; plain-ed 1 founds no new ED.
+    // The shipped plain-ed 4 is offered; plain-ed 1 founds no new ED.
     publish_shipped(&deployer).await;
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    assert_eq!(catalog["sources"][0]["newest"], json!("3"), "{catalog}");
+    assert_eq!(catalog["sources"][0]["newest"], json!("4"), "{catalog}");
     let mut other = order("cloud-ed-k");
     other["source"] = json!({"id": "plain-ed", "version": "1"});
     other["blanks"] = plain_blanks();
@@ -2645,14 +2645,14 @@ async fn a_version_that_founds_an_ed_with_no_email_is_refused_and_its_eds_keep_r
             "plain-ed 2 founds an ED with no email: deploy a version whose person names its email"
         )
     );
-    // Once plain-ed 3 is published, the refusal names it, and an order with no version takes it.
+    // Once plain-ed 4 is published, the refusal names it, and an order with no version takes it.
     publish_shipped(&deployer).await;
     let refused = deployer.handle("command", "cd_deploy", old).await;
     assert_eq!(code(&refused), "INVALID_REQUEST", "{refused}");
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|message| message.ends_with(", as plain-ed 3")),
+            .is_some_and(|message| message.ends_with(", as plain-ed 4")),
         "{refused}"
     );
     assert_eq!(lock_records(&deployer), 1);
@@ -2665,7 +2665,7 @@ async fn a_version_that_founds_an_ed_with_no_email_is_refused_and_its_eds_keep_r
     assert_eq!(code(&taken), "ADDRESS_TAKEN", "{taken}");
     newest["blanks"]["email"] = json!("ana@lab.test");
     let answer = deployer.handle("command", "cd_deploy", newest).await;
-    assert_eq!(answer["source"]["version"], json!("3"), "{answer}");
+    assert_eq!(answer["source"]["version"], json!("4"), "{answer}");
     drain(&deployer, &mut rx).await;
     assert_eq!(record_of(&deployer, &answer).state, DeploymentState::Active);
     // The plain-ed 2 ED takes its mailbox later, with its email, and is listed and removed as any

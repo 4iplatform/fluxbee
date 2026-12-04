@@ -24,7 +24,7 @@ motherbee only — see [07-operaciones.md](history/07-operaciones.md) for the de
   [`packaging/base-nodes.json`](../packaging/base-nodes.json) (the single source of truth).
 - The **system solutions** ([digital-executive-v1-stage-3](digital-executive-v1-stage-3.md) §3):
   the deployable packages that ship with Fluxbee, `packaging/solutions/<id>/<version>.json` in the
-  repo (today the plain Digital Executive alone, `plain-ed/3.json`: its earlier versions and the
+  repo (today the plain Digital Executive alone, `plain-ed/4.json`: its versions 1 and 2 and the
   connections of the channel IOs set aside on 2026-12-01 are test fixtures in `src/fixtures/packages/`;
   a package dropped from here stays in SY.deploy's catalog until it is unpublished), installed read-only
   (`0644`) at `/usr/share/fluxbee/solutions/<id>/<version>.json`. They are the package's, never

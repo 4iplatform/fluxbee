@@ -46,10 +46,8 @@ pub struct DesiredPerson {
     /// The email that identifies the ED, its executive's blank of type email (the record's,
     /// docs/digital-executive-v1.md §61); `None` for an ED of plain-ed 1 or 2 born without one.
     pub email: Option<String>,
+    /// Its document, written at its birth only (`push_person`).
     pub document: Value,
-    /// The SHA-256 of the document's canonical bytes, as SY.identity takes it; the SHM holds its
-    /// first 16 hex.
-    pub document_hash: String,
 }
 
 /// A connection's channel (stage 4 §2): its family and address, and its IO, whose connection
@@ -63,12 +61,6 @@ pub struct DesiredConnection {
     pub role: String,
     /// Whether its check passed already (the record's `connection_checked_at_ms`).
     pub checked: bool,
-}
-
-impl DesiredPerson {
-    pub fn document_hash16(&self) -> &str {
-        &self.document_hash[..16]
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -313,14 +305,12 @@ pub fn desired_state(
                 })
                 .transpose()?;
             let document = resolve_template(&founds.document, blanks, &refs)?;
-            let document_hash = sha256_hex(&canonical_bytes(&document));
             Some(DesiredPerson {
                 ilk_id: record.grouping.id.clone(),
                 display_name,
                 company_name,
                 email: record.email.clone(),
                 document,
-                document_hash,
             })
         }
         None => None,
@@ -518,15 +508,10 @@ pub mod tests {
                     "asset": format!("sha256:{}", personality.hash),
                     "timezone": "America/Argentina/Buenos_Aires",
                     "country_code": "AR",
-                    "primary_language": "es",
-                    "additional_languages": ["en"]
+                    "primary_language": "es"
                 },
                 "channels": [{"type": "whatsapp", "address": "1234567890", "io_node": "IO.wapp.ed4qm7k2xa@worker1"}]
             })
-        );
-        assert_eq!(
-            person.document_hash,
-            sha256_hex(&canonical_bytes(&person.document))
         );
         assert_eq!(
             conscious.config,
@@ -720,9 +705,9 @@ pub mod tests {
 
     pub const MAILBOX: &str = "ilk:550e8400-e29b-41d4-a716-446655440007";
 
-    /// plain-ed 3's founding record: an ED born with its email and no connector.
+    /// plain-ed 4's founding record: an ED born with its email and no connector.
     pub fn founding_record() -> DeploymentRecord {
-        let parsed = crate::fixtures::plain_ed_3();
+        let parsed = crate::fixtures::plain_ed_4();
         let mut record = plain_record();
         record.source = SourceRef {
             id: "plain-ed".to_string(),
@@ -767,7 +752,7 @@ pub mod tests {
     #[test]
     fn an_ed_s_person_is_born_with_its_email_and_its_document_lists_no_channel() {
         let desired =
-            desired_state(&crate::fixtures::plain_ed_3(), &founding_record()).expect("desired");
+            desired_state(&crate::fixtures::plain_ed_4(), &founding_record()).expect("desired");
         let person = desired.person.as_ref().expect("a founded person");
         assert_eq!(person.email.as_deref(), Some("laura@lab.test"));
         assert!(

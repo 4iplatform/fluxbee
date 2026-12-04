@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "id": "plain-ed",
-  "version": "3",
+  "version": "4",
   "kind": "executive",
   "origin": "system",
   "offered_to": {"tenants": "all"},
   "title": "A plain Digital Executive",
-  "description": "A new Digital Executive: its person, born with its email (unique in the installation, proven by Fluxbee Cloud before the order), and its document; its conscious (ai.generic) born with its definition. It is born with no connector: each channel is a connection added later into its grouping, an IO that works for it, an email connection with the ED's email; identity holds them, so its document lists none.",
+  "description": "A new Digital Executive: its person, born with its email (unique in the installation, proven by Fluxbee Cloud before the order), and its document; its conscious (ai.generic) born with its definition, which takes its settings (zone, country, region, default language) from the document. It is born with no connector: each channel is a connection added later into its grouping, an IO that works for it, an email connection with the ED's email; identity holds them, so its document lists none.",
   "blanks": [
     {
       "name": "display_name",
@@ -28,7 +28,7 @@
     {
       "name": "personality",
       "type": "personality",
-      "description": "Its personality: timezone, country_code and primary_language, and optionally region_code, additional_languages, description, biographical and narrative."
+      "description": "Its personality: timezone (a zone as the IANA database names it, such as America/Argentina/Buenos_Aires), country_code and primary_language, and optionally region_code, description, biographical and narrative. The first four are the ED's settings, kept in its document."
     }
   ],
   "founds": {
@@ -47,8 +47,7 @@
         "timezone": {"$blank": "personality.timezone"},
         "country_code": {"$blank": "personality.country_code"},
         "region_code": {"$blank": "personality.region_code", "optional": true},
-        "primary_language": {"$blank": "personality.primary_language"},
-        "additional_languages": {"$blank": "personality.additional_languages", "optional": true}
+        "primary_language": {"$blank": "personality.primary_language"}
       }
     }
   },
@@ -84,13 +83,6 @@
           "asset_type": "personality",
           "name": {"$blank": "display_name"},
           "description": {"$blank": "personality.description", "optional": true},
-          "system_fields": {
-            "timezone": {"$blank": "personality.timezone"},
-            "country_code": {"$blank": "personality.country_code"},
-            "region_code": {"$blank": "personality.region_code", "optional": true},
-            "primary_language": {"$blank": "personality.primary_language"},
-            "additional_languages": {"$blank": "personality.additional_languages", "optional": true}
-          },
           "biographical": {"$blank": "personality.biographical", "optional": true},
           "narrative": {"$blank": "personality.narrative", "optional": true}
         }

@@ -281,7 +281,9 @@ fn push_launch(
 }
 
 /// The founded person and its document: the person with its names and its email, unless the SHM
-/// holds it; its document, unless the SHM names its hash.
+/// holds it; its document at its birth only, while the person has none. After the birth the
+/// document is the ED's truth, which an edit changes (`set_person_document`'s settings), so a run
+/// of the founding deployment never writes it again (docs/digital-executive-v1-cloud-asks.md §1.3).
 fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) {
     let Some(person) = &desired.person else {
         return;
@@ -317,7 +319,7 @@ fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observe
             steps.push(document);
         }
         Some(ilk) => {
-            if ilk.document_hash.as_deref() != Some(person.document_hash16()) {
+            if ilk.document_hash.is_none() {
                 steps.push(document);
             }
         }
@@ -621,7 +623,8 @@ mod tests {
                 ilk_id: PERSON.to_string(),
                 ilk_type: "human".to_string(),
                 is_virtual: true,
-                document_hash: Some(person.document_hash16().to_string()),
+                // It has its document: the hash an edit gave it, whatever it is.
+                document_hash: Some("0123456789abcdef".to_string()),
                 ..IlkView::default()
             }),
             nodes: BTreeMap::from([
@@ -779,7 +782,8 @@ mod tests {
             ]
         );
 
-        // A document of another version is written again; a stopped node is started, not
+        // A document of another version is the ED's own, edited after its birth: never written
+        // again (docs/digital-executive-v1-cloud-asks.md §1.3). A stopped node is started, not
         // launched; a missing asset is written alone.
         let mut drift = done.clone();
         drift.person.as_mut().expect("person").document_hash = Some("0000000000000000".to_string());
@@ -797,14 +801,20 @@ mod tests {
         assert_eq!(
             labels(&steps),
             [
-                "set_person_document",
                 "write_assets:conscious",
                 "start_node:channel",
                 "record_active"
             ]
         );
+        // A person with no document, a birth cut before it, is given it.
+        let mut cut = done.clone();
+        cut.person.as_mut().expect("person").document_hash = None;
         assert_eq!(
-            steps[1].kind,
+            labels(&build_steps(&desired, &cut)),
+            ["set_person_document", "record_active"]
+        );
+        assert_eq!(
+            steps[0].kind,
             StepKind::WriteAssets {
                 role: "conscious".to_string(),
                 hashes: vec![personality]
@@ -956,11 +966,11 @@ mod tests {
     }
 
     use crate::desired::tests::{founding_record, mailbox_record, MAILBOX};
-    use crate::fixtures::{email_imap, plain_ed_3};
+    use crate::fixtures::{email_imap, plain_ed_4};
 
     #[test]
     fn an_ed_is_born_with_its_email_its_document_and_its_conscious_and_no_channel() {
-        let founding = desired_state(&plain_ed_3(), &founding_record()).expect("founding");
+        let founding = desired_state(&plain_ed_4(), &founding_record()).expect("founding");
         let steps = build_steps(&founding, &Observed::default());
         assert_eq!(
             labels(&steps),

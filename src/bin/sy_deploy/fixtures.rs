@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use json_router::solution_package::{parse_package_value, ParsedPackage, Reading};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
-pub const PLAIN_ED_3: &str = include_str!("../../../packaging/solutions/plain-ed/3.json");
+pub const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
 /// The plain ED's versions 1 and 2, and two connections (stage 4 §6), which the .deb no longer
 /// ships.
 pub const PLAIN_ED: &str = include_str!("../../fixtures/packages/plain-ed-1.json");
@@ -18,12 +18,12 @@ pub const PLAIN_ED_2: &str = include_str!("../../fixtures/packages/plain-ed-2.js
 pub const EMAIL_IMAP: &str = include_str!("../../fixtures/packages/email-imap-1.json");
 pub const WHATSAPP: &str = include_str!("../../fixtures/packages/whatsapp-1.json");
 
-pub fn plain_ed_3_value() -> Value {
-    serde_json::from_str(PLAIN_ED_3).expect("plain-ed 3 is JSON")
+pub fn plain_ed_4_value() -> Value {
+    serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON")
 }
 
-pub fn plain_ed_3() -> ParsedPackage {
-    parse_package_value(&plain_ed_3_value(), Reading::Publish).expect("plain-ed 3 parses")
+pub fn plain_ed_4() -> ParsedPackage {
+    parse_package_value(&plain_ed_4_value(), Reading::Publish).expect("plain-ed 4 parses")
 }
 
 pub fn plain_ed_value() -> Value {
@@ -61,7 +61,7 @@ pub fn email_other_value() -> Value {
     value
 }
 
-/// plain-ed 3's blanks: its names, the ED's email, and its personality.
+/// plain-ed 4's blanks: its names, the ED's email, and its personality.
 pub fn ed_blanks(email: &str) -> Value {
     json!({
         "display_name": "Laura Gómez",
@@ -119,7 +119,6 @@ pub fn plain_blanks() -> Value {
             "timezone": "America/Argentina/Buenos_Aires",
             "country_code": "AR",
             "primary_language": "es",
-            "additional_languages": ["en"],
             "description": "Warm and direct.",
             "biographical": {"born": "Rosario"},
             "narrative": {"voice": "calm"}

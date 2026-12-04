@@ -281,17 +281,14 @@ pub fn build_handbook_asset_value(arguments: &Value) -> Result<Value, AgentAsset
     }))
 }
 
-pub fn build_personality_asset_value(arguments: &Value) -> Result<Value, AgentAssetError> {
-    let name = clean_required_string(
-        arguments.get("name").unwrap_or(&Value::Null),
-        "personality.name",
-    )?;
-    let description =
-        clean_optional_string(arguments.get("description"), "personality.description")?;
-    let system_fields_obj = arguments
-        .get("system_fields")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "personality.system_fields is required".to_string())?;
+/// A personality's `system_fields`: `timezone`, `country_code` and `primary_language`, and
+/// optionally `region_code` and `additional_languages` (`{code, level}` objects).
+fn personality_system_fields(
+    fields: &Value,
+) -> Result<serde_json::Map<String, Value>, AgentAssetError> {
+    let system_fields_obj = fields
+        .as_object()
+        .ok_or_else(|| "personality.system_fields is an object".to_string())?;
     let timezone = clean_required_string(
         system_fields_obj.get("timezone").unwrap_or(&Value::Null),
         "personality.system_fields.timezone",
@@ -331,6 +328,23 @@ pub fn build_personality_asset_value(arguments: &Value) -> Result<Value, AgentAs
             );
         }
     }
+    Ok(system_fields)
+}
+
+/// A personality asset. Its `system_fields`, the agent's settings, are optional: an ED takes its
+/// settings from its person's document, never from its asset (docs/digital-executive-v1-cloud-asks.md
+/// §1.3); an agent Archi makes names them here, checked as they always were.
+pub fn build_personality_asset_value(arguments: &Value) -> Result<Value, AgentAssetError> {
+    let name = clean_required_string(
+        arguments.get("name").unwrap_or(&Value::Null),
+        "personality.name",
+    )?;
+    let description =
+        clean_optional_string(arguments.get("description"), "personality.description")?;
+    let system_fields = match arguments.get("system_fields") {
+        None | Some(Value::Null) => None,
+        Some(fields) => Some(personality_system_fields(fields)?),
+    };
 
     let mut map = serde_json::Map::new();
     map.insert("asset_type".to_string(), json!("personality"));
@@ -338,7 +352,9 @@ pub fn build_personality_asset_value(arguments: &Value) -> Result<Value, AgentAs
     if let Some(desc) = description {
         map.insert("description".to_string(), json!(desc));
     }
-    map.insert("system_fields".to_string(), Value::Object(system_fields));
+    if let Some(system_fields) = system_fields {
+        map.insert("system_fields".to_string(), Value::Object(system_fields));
+    }
     if let Some(bio) = arguments.get("biographical").filter(|v| v.is_object()) {
         map.insert("biographical".to_string(), bio.clone());
     }
@@ -538,6 +554,26 @@ mod tests {
         assert!(
             prepare_agent_asset(&json!({"asset_type": "role", "name": "x", "tone": 1})).is_err()
         );
+    }
+
+    /// An ED's personality asset has no settings (its person's document has them); an agent's
+    /// that names them is checked as before.
+    #[test]
+    fn a_personality_asset_s_settings_are_optional_and_checked_when_named() {
+        let bare = build_personality_asset_value(&json!({"name": "Laura"})).expect("no settings");
+        assert!(bare.get("system_fields").is_none(), "{bare}");
+        let named = build_personality_asset_value(&json!({
+            "name": "Laura",
+            "system_fields": {"timezone": "Europe/Madrid", "country_code": "ES", "primary_language": "es"}
+        }))
+        .expect("its settings");
+        assert_eq!(named["system_fields"]["timezone"], json!("Europe/Madrid"));
+        for bad in [
+            json!({"name": "Laura", "system_fields": "Europe/Madrid"}),
+            json!({"name": "Laura", "system_fields": {"timezone": "Europe/Madrid"}}),
+        ] {
+            assert!(build_personality_asset_value(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
