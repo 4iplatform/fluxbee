@@ -5,6 +5,9 @@
 //! each piece loops, so a writer's messages in one conversation wait in a window that opens with the
 //! first and closes after `io.consolidate_seconds` (60 to 180 s), then go as one. A message the
 //! source sends twice is dropped. What waits in a window is lost if the node restarts (a v1 limit).
+//!
+//! A channel whose messages arrive whole, as a mail, has no window (stage 2 §2): each arrival goes
+//! alone, at once, and is taken only once its message went.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +28,7 @@ use fluxbee_sdk::{
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
-use crate::contract::CONSOLIDATE_DEFAULT_S;
+use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
 use crate::message::{Arrival, Conversation, NotTaken, Notice, Outbound, Reply, Writer};
 use crate::outbound::notice_text;
 
@@ -69,15 +72,17 @@ pub(crate) struct Origin {
     pub dst_node: Option<String>,
     /// `identity.timeout_ms`.
     pub identity_timeout: Duration,
-    /// `io.consolidate_seconds`.
-    pub consolidate: Duration,
+    /// `io.consolidate_seconds`, for a channel whose messages arrive in pieces; None for one whose
+    /// messages arrive whole.
+    pub consolidate: Option<Duration>,
     /// `io.person_ilk`: the ED this IO works for (row 10).
     pub person: Option<String>,
 }
 
 impl Origin {
-    /// The origin of an instance at `address`, started with `config`.
-    pub fn of(address: String, config: &Value) -> Self {
+    /// The origin of an instance at `address`, started with `config`, of a channel whose messages
+    /// arrive as `arrives` says.
+    pub fn of(address: String, config: &Value, arrives: Arrives) -> Self {
         let io = config.get("io");
         Self {
             address,
@@ -90,7 +95,10 @@ impl Origin {
                 .and_then(Value::as_u64)
                 .map(Duration::from_millis)
                 .unwrap_or(IDENTITY_TIMEOUT_DEFAULT),
-            consolidate: Duration::from_secs(consolidate_seconds(config)),
+            consolidate: match arrives {
+                Arrives::InPieces => Some(Duration::from_secs(consolidate_seconds(config))),
+                Arrives::Whole => None,
+            },
             person: io
                 .and_then(|io| io.get("person_ilk"))
                 .and_then(Value::as_str)
@@ -110,7 +118,8 @@ pub(crate) fn consolidate_seconds(config: &Value) -> u64 {
 /// Where a channel's arrivals go.
 #[async_trait]
 pub(crate) trait ArrivalSink: Send + Sync {
-    /// Takes an arrival from the instance at `origin`: `Ok` once it waits in its window.
+    /// Takes an arrival from the instance at `origin`: `Ok` once it waits in its window, or, for a
+    /// channel whose messages arrive whole, once its message went.
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
 
     /// Starts checking the person an instance's config names, if any (row 10). The task runs until
@@ -175,15 +184,32 @@ impl Seen {
         self.at.contains_key(id)
     }
 
-    /// Remembers `id` as taken now.
+    /// Remembers `id` as taken now, unless it was taken in the last 10 minutes: whether it was not.
+    /// One step, so two deliveries of one message at once never both pass.
+    pub fn claim(&mut self, id: String, now: Instant) -> bool {
+        if self.contains(&id, now) {
+            return false;
+        }
+        self.insert(id, now);
+        true
+    }
+
+    /// Forgets `id`: a message that was claimed and did not go, so its next delivery is taken.
+    pub fn forget(&mut self, id: &str) {
+        self.at.remove(id);
+    }
+
+    /// Remembers `id` as taken now. Each mark keeps its own place in the order, so an id taken again
+    /// is dropped from memory only when its newest mark expires.
     pub fn insert(&mut self, id: String, now: Instant) {
         self.expire(now);
-        if self.at.insert(id.clone(), now).is_none() {
-            self.order.push_back((id, now));
-        }
+        self.at.insert(id.clone(), now);
+        self.order.push_back((id, now));
         while self.order.len() > SEEN_MAX {
-            if let Some((old, _)) = self.order.pop_front() {
-                self.at.remove(&old);
+            if let Some((old, at)) = self.order.pop_front() {
+                if self.at.get(&old) == Some(&at) {
+                    self.at.remove(&old);
+                }
             }
         }
     }
@@ -193,7 +219,10 @@ impl Seen {
             if now.duration_since(*at) < SEEN_FOR {
                 break;
             }
-            self.at.remove(id);
+            // An id forgotten and taken again since has a newer mark, which stays.
+            if self.at.get(id) == Some(at) {
+                self.at.remove(id);
+            }
             self.order.pop_front();
         }
     }
@@ -737,14 +766,20 @@ impl Inbound {
         let Some(window) = lock(&self.windows).remove(&key) else {
             return;
         };
-        let message = match self.message(&window, &origin) {
-            Ok(message) => message,
-            Err(error) => {
-                tracing::error!(node_name = %self.node, error = %format!("{error:#}"),
-                    parts = window.parts, "a window's message was not built: it is lost");
-                return;
-            }
-        };
+        if self.send(&window, &origin).await.is_err() {
+            tracing::error!(node_name = %self.node, parts = window.parts,
+                "a window's message is lost");
+        }
+    }
+
+    /// Sends a window's message to Fluxbee, waiting up to a minute while the router's link is down.
+    /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`.
+    async fn send(&self, window: &Window, origin: &Origin) -> Result<(), NotTaken> {
+        let message = self.message(window, origin).map_err(|error| {
+            tracing::error!(node_name = %self.node, error = %format!("{error:#}"),
+                parts = window.parts, "a message was not built");
+            NotTaken::new("not_built")
+        })?;
         let sender = self.dispatcher.sender_snapshot();
         if !sender.is_connected()
             && tokio::time::timeout(ROUTER_WAIT, sender.wait_connected())
@@ -752,8 +787,8 @@ impl Inbound {
                 .is_err()
         {
             tracing::error!(node_name = %self.node, parts = window.parts,
-                "the router's link stayed down a minute: a window's message is lost");
-            return;
+                "the router's link stayed down a minute: a message did not go");
+            return Err(NotTaken::new("router_down"));
         }
         let mut act = vec!["message".to_string()];
         if window.parts > 1 {
@@ -771,11 +806,13 @@ impl Inbound {
         match sender.send_traced(message, note).await {
             Ok(()) => {
                 lock(&self.sent).remember(trace_id, remembered, Instant::now());
-                tracing::info!(node_name = %self.node, parts = window.parts, "a message went to Fluxbee")
+                tracing::info!(node_name = %self.node, parts = window.parts, "a message went to Fluxbee");
+                Ok(())
             }
             Err(error) => {
                 tracing::error!(node_name = %self.node, error = %error, parts = window.parts,
-                "a window's message was not sent: it is lost")
+                    "a message was not sent");
+                Err(NotTaken::new("router_down"))
             }
         }
     }
@@ -823,6 +860,9 @@ impl ArrivalSink for InboundHandle {
             }
         }
         let seen = seen_key(&arrival);
+        let Some(consolidate) = origin.consolidate else {
+            return self.take_whole(arrival, origin, seen).await;
+        };
         if lock(&inbound.seen).contains(&seen, Instant::now()) {
             tracing::debug!(node_name = %inbound.node, id = %arrival.id, "the source sent a message again: dropped");
             return Ok(());
@@ -862,11 +902,44 @@ impl ArrivalSink for InboundHandle {
             let handle = self.clone();
             let origin = origin.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(origin.consolidate).await;
+                tokio::time::sleep(consolidate).await;
                 handle.0.close(key, origin).await;
             });
         }
         Ok(())
+    }
+}
+
+impl InboundHandle {
+    /// A whole message (stage 2 §2): it goes alone and at once, as a window of one part. Unlike a
+    /// window's arrivals, it is taken only once its message went: one that did not go is not taken,
+    /// so the channel brings it again, and its id is forgotten for that. An instance's arrivals are
+    /// taken one at a time, so a delivery again waits for the first one's outcome.
+    async fn take_whole(
+        &self,
+        arrival: Arrival,
+        origin: &Origin,
+        seen: String,
+    ) -> Result<(), NotTaken> {
+        let inbound = &self.0;
+        if !lock(&inbound.seen).claim(seen.clone(), Instant::now()) {
+            tracing::debug!(node_name = %inbound.node, id = %arrival.id, "the source sent a message again: dropped");
+            return Ok(());
+        }
+        let taken = self.send_whole(&arrival, origin).await;
+        if taken.is_err() {
+            lock(&inbound.seen).forget(&seen);
+        }
+        taken
+    }
+
+    async fn send_whole(&self, arrival: &Arrival, origin: &Origin) -> Result<(), NotTaken> {
+        let inbound = &self.0;
+        let writer_ilk = inbound.writer_ilk(&arrival.from, origin).await?;
+        let (stored, left_out) = inbound.store_files(arrival)?;
+        let mut window = Window::new(arrival, writer_ilk);
+        window.add(&arrival.text, stored, left_out, arrival.reply.clone());
+        inbound.send(&window, origin).await
     }
 }
 
@@ -923,13 +996,38 @@ mod tests {
             "room-1".to_string(),
             &json!({"io": {"dst_node": "AI.a@motherbee", "consolidate_seconds": 120},
                     "identity": {"timeout_ms": 3000}}),
+            Arrives::InPieces,
         );
         assert_eq!(origin.dst_node.as_deref(), Some("AI.a@motherbee"));
-        assert_eq!(origin.consolidate, Duration::from_secs(120));
+        assert_eq!(origin.consolidate, Some(Duration::from_secs(120)));
         assert_eq!(origin.identity_timeout, Duration::from_millis(3000));
-        let bare = Origin::of("room-1".to_string(), &json!({}));
+        let bare = Origin::of("room-1".to_string(), &json!({}), Arrives::InPieces);
         assert_eq!(bare.dst_node, None);
-        assert_eq!(bare.consolidate, Duration::from_secs(CONSOLIDATE_DEFAULT_S));
+        assert_eq!(
+            bare.consolidate,
+            Some(Duration::from_secs(CONSOLIDATE_DEFAULT_S))
+        );
+        let whole = Origin::of(
+            "box@example.com".to_string(),
+            &json!({"io": {"dst_node": "AI.a@motherbee"}}),
+            Arrives::Whole,
+        );
+        assert_eq!(whole.consolidate, None);
+    }
+
+    #[test]
+    fn a_claimed_id_is_taken_once_and_a_forgotten_one_again() {
+        let mut seen = Seen::default();
+        let start = Instant::now();
+        assert!(seen.claim("c\u{1f}m-1".to_string(), start));
+        assert!(!seen.claim("c\u{1f}m-1".to_string(), start));
+        seen.forget("c\u{1f}m-1");
+        let later = start + Duration::from_secs(60);
+        assert!(seen.claim("c\u{1f}m-1".to_string(), later));
+        // The first mark's expiry does not drop the newer one.
+        let first_expired = start + SEEN_FOR + Duration::from_secs(1);
+        assert!(seen.contains("c\u{1f}m-1", first_expired));
+        assert!(!seen.contains("c\u{1f}m-1", later + SEEN_FOR + Duration::from_secs(1)));
     }
 
     fn sent(dst: Option<&str>) -> SentEntry {

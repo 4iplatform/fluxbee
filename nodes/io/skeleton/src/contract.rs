@@ -81,6 +81,27 @@ pub enum Reach {
     CalledIn { family: String },
 }
 
+/// How a channel's messages arrive (docs/io/io-skeleton-v1-stage-2.md §2): the channel's nature,
+/// declared once in its contract, never a config's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrives {
+    /// In pieces, as people write in a chat: a writer's messages in one conversation wait in a
+    /// window of `io.consolidate_seconds`, then go as one.
+    InPieces,
+    /// Whole, as a mail: each arrival goes alone, at once.
+    Whole,
+}
+
+impl Arrives {
+    /// Its name, as the contract's payload shows it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Arrives::InPieces => "in_pieces",
+            Arrives::Whole => "whole",
+        }
+    }
+}
+
 /// What a config failed, with the code a `CONFIG_SET`'s answer names.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {message}")]
@@ -107,11 +128,13 @@ pub struct Contract {
     fields: Vec<Field>,
     credentials: Vec<Credential>,
     reach: Reach,
+    arrives: Arrives,
 }
 
 impl Contract {
     /// A contract for the channel `channel` (`meta.ich`'s scheme and identity's channel type), whose
-    /// config lives under `key`. It dials out until `called_in` says otherwise.
+    /// config lives under `key`. It dials out until `called_in` says otherwise, and its messages
+    /// arrive in pieces until `whole_messages` says otherwise.
     pub fn new(channel: &str, key: &str) -> Self {
         Self {
             channel: channel.to_string(),
@@ -119,6 +142,7 @@ impl Contract {
             fields: Vec::new(),
             credentials: Vec::new(),
             reach: Reach::DialsOut,
+            arrives: Arrives::InPieces,
         }
     }
 
@@ -167,6 +191,13 @@ impl Contract {
         self
     }
 
+    /// The channel's messages arrive whole, as a mail does: each goes alone, at once, with no
+    /// window, and the config has no `io.consolidate_seconds`.
+    pub fn whole_messages(mut self) -> Self {
+        self.arrives = Arrives::Whole;
+        self
+    }
+
     pub fn channel(&self) -> &str {
         &self.channel
     }
@@ -185,6 +216,10 @@ impl Contract {
 
     pub fn reach(&self) -> &Reach {
         &self.reach
+    }
+
+    pub fn arrives(&self) -> Arrives {
+        self.arrives
     }
 
     /// Whether the node reports a connection of its own: it does when it dials out.
@@ -274,7 +309,7 @@ impl Contract {
             }
         }
         self.check_channel_part(object.get(&self.key))?;
-        check_io(object.get("io"))?;
+        check_io(object.get("io"), self.arrives)?;
         check_identity(object.get("identity"))?;
         Ok(())
     }
@@ -370,10 +405,10 @@ fn check_vault_ref(
     Ok(())
 }
 
-/// The skeleton's `io` keys: `dst_node`, `person_ilk` and `consolidate_seconds`. An IO has no frontdesk
-/// of its own: the router sends a writer without an identity there, by its policy (the operator,
-/// 2026-12-01).
-fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
+/// The skeleton's `io` keys: `dst_node`, `person_ilk` and, for a channel whose messages arrive in
+/// pieces, `consolidate_seconds`. An IO has no frontdesk of its own: the router sends a writer
+/// without an identity there, by its policy (the operator, 2026-12-01).
+fn check_io(io: Option<&Value>, arrives: Arrives) -> Result<(), ConfigError> {
     let Some(io) = io else { return Ok(()) };
     let io = io
         .as_object()
@@ -385,7 +420,7 @@ fn check_io(io: Option<&Value>) -> Result<(), ConfigError> {
                     return Err(ConfigError::invalid("'io.dst_node' must be a node's name"));
                 }
             }
-            "consolidate_seconds" => {
+            "consolidate_seconds" if arrives == Arrives::InPieces => {
                 let ok = value
                     .as_u64()
                     .is_some_and(|s| (CONSOLIDATE_MIN_S..=CONSOLIDATE_MAX_S).contains(&s));
@@ -573,6 +608,26 @@ mod tests {
             config[key] = value.clone();
             assert!(chat().check_config(&config).is_err(), "{key}: {value}");
         }
+    }
+
+    #[test]
+    fn a_whole_channel_has_no_window_in_its_config() {
+        assert_eq!(chat().arrives(), Arrives::InPieces);
+        let mail = chat().whole_messages();
+        assert_eq!(mail.arrives(), Arrives::Whole);
+        assert!(mail.problems().is_empty());
+
+        let err = mail.check_config(&good()).unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+        assert!(
+            err.message.contains("'io.consolidate_seconds' is unknown"),
+            "{err}"
+        );
+
+        let mut config = good();
+        config["io"] = json!({"dst_node": "AI.sales@motherbee"});
+        mail.check_config(&config)
+            .expect("a whole channel's config");
     }
 
     #[test]

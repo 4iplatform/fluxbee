@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use crate::channel::Channel;
 use crate::config::{Config, Secret};
-use crate::contract::{Contract, Reach};
+use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
 use crate::settings::Settings;
@@ -257,6 +257,14 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         Reach::DialsOut => json!({"kind": "dials_out"}),
         Reach::CalledIn { family } => json!({"kind": "called_in", "family": family}),
     };
+    let mut skeleton_keys = json!({
+        "io.dst_node": "text",
+        "io.person_ilk": "ilk",
+        "identity.timeout_ms": "number"
+    });
+    if contract.arrives() == Arrives::InPieces {
+        skeleton_keys["io.consolidate_seconds"] = json!("number (60 to 180, 60 by default)");
+    }
     json!({
         "node_family": "IO",
         "channel": contract.channel(),
@@ -264,12 +272,8 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         "fields": fields,
         "credentials": credentials,
         "reach": reach,
-        "skeleton_keys": {
-            "io.dst_node": "text",
-            "io.person_ilk": "ilk",
-            "io.consolidate_seconds": "number (60 to 180, 60 by default)",
-            "identity.timeout_ms": "number"
-        }
+        "arrives": contract.arrives().as_str(),
+        "skeleton_keys": skeleton_keys
     })
 }
 
@@ -405,7 +409,7 @@ impl<C: Channel> Control<C> {
     /// Runs `instance`, started with `config`: its `listen`, started again after it returns, with a
     /// backoff, and its arrivals handed to the inbound.
     fn run_instance(&self, instance: C, config: &Value) -> Running<C> {
-        let origin = Origin::of(instance.address(), config);
+        let origin = Origin::of(instance.address(), config, self.contract.arrives());
         let instance = Arc::new(instance);
         let (listen, mut ends) = listen_pair(LISTEN_QUEUE);
         let health = Arc::new(Mutex::new(ListenHealth::default()));
@@ -642,8 +646,10 @@ impl<C: Channel> Control<C> {
                 payload["extensions"]["connection"] = running.connection.borrow().to_status();
             }
         }
-        if let Some(config) = state.effective_config.as_ref() {
-            payload["extensions"]["consolidate_seconds"] = json!(consolidate_seconds(config));
+        if self.contract.arrives() == Arrives::InPieces {
+            if let Some(config) = state.effective_config.as_ref() {
+                payload["extensions"]["consolidate_seconds"] = json!(consolidate_seconds(config));
+            }
         }
         if let Some(person) = self.sink.person_status() {
             payload["extensions"]["person_ilk"] = person;
@@ -886,6 +892,10 @@ mod tests {
     }
 
     fn control_and_vault(label: &str) -> (Control<Fake>, Arc<Vault>) {
+        control_with(label, Fake::contract())
+    }
+
+    fn control_with(label: &str, contract: Contract) -> (Control<Fake>, Arc<Vault>) {
         let root = std::env::temp_dir().join(format!("io-skeleton-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -902,12 +912,7 @@ mod tests {
         let mut secrets = BTreeMap::new();
         secrets.insert("fake-token".to_string(), json!({"token": "t-1"}));
         let vault = Arc::new(Vault(Mutex::new(secrets)));
-        let control = Control::boot(
-            settings,
-            Fake::contract(),
-            vault.clone(),
-            Arc::new(NoInbound),
-        );
+        let control = Control::boot(settings, contract, vault.clone(), Arc::new(NoInbound));
         (control, vault)
     }
 
@@ -1070,5 +1075,37 @@ mod tests {
         );
         assert_eq!(payload["credentials"][0]["resource_type"], "fake");
         assert_eq!(payload["reach"]["kind"], "dials_out");
+        assert_eq!(payload["arrives"], "in_pieces");
+        assert!(payload["skeleton_keys"]["io.consolidate_seconds"].is_string());
+
+        let whole = contract_payload(&Fake::contract().whole_messages());
+        assert_eq!(whole["arrives"], "whole");
+        assert!(whole["skeleton_keys"]
+            .get("io.consolidate_seconds")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_channel_in_pieces_shows_its_window_in_the_status() {
+        let pieces = control("window-pieces");
+        let applied = pieces
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(
+            pieces.status_payload()["extensions"]["consolidate_seconds"],
+            60
+        );
+
+        let (whole, _vault) = control_with("window-whole", Fake::contract().whole_messages());
+        let applied = whole
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        let status = whole.status_payload();
+        assert!(
+            status["extensions"].get("consolidate_seconds").is_none(),
+            "{status}"
+        );
     }
 }

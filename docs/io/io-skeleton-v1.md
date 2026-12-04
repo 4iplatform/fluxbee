@@ -61,7 +61,8 @@ One trait. Everything else is the skeleton's.
 #[async_trait]
 pub trait Channel: Sized + Send + Sync + 'static {
     /// The channel's name, its config's key, its fields with their types, its credentials with their
-    /// vault resource type, and how events reach it (it dials out, or it is called through SY.edge).
+    /// vault resource type, how events reach it (it dials out, or it is called through SY.edge), and
+    /// whether its messages arrive whole.
     fn contract() -> Contract;
     /// Rules across fields that types cannot say. No credentials, no I/O. Runs before a config is
     /// taken.
@@ -137,7 +138,9 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - its config key;
   - typed fields: text, number, yes/no, list or object;
   - credentials, each with its vault resource type;
-  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge.
+  - how events reach it: `dials_out()`, or `called_in(Family)` through SY.edge;
+  - how its messages arrive: in pieces, the default, or `whole_messages()`, as a mail does
+    ([stage 2](io-skeleton-v1-stage-2.md) §2). It is the channel's nature, not a config's choice.
 - **`Arrival`**, what came in:
   - `from`: who wrote, in the channel's terms, as a person or an agent;
   - `conversation`, one of the SDK's three kinds: a thread inside a conversation, a conversation, or
@@ -192,7 +195,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **`CONFIG_GET`** answers:
   - the state (`UNCONFIGURED`, `CONFIGURED` or `FAILED_CONFIG`) and its last error;
   - the config, with credentials redacted;
-  - the contract, made from the node's `Contract`.
+  - the contract, made from the node's `Contract`, with `arrives`: `in_pieces` or `whole`.
 - **`CONFIG_SET`**, in this order. The first step that fails refuses the config; the running one
   stays, and the answer names the error.
   1. Shape, mode `replace`, a version that advances (`stale_config_version`).
@@ -209,7 +212,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   | --- | --- |
   | `io.dst_node` | where arrivals go; without it the router resolves |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
-  | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default) |
+  | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default); only for a channel whose messages arrive in pieces, unknown for one whose messages arrive whole |
   | `identity.timeout_ms` | how long to wait for identity |
 
   The nodes that answer the IO come from the SDK's constants (R6).
@@ -257,10 +260,17 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - When it closes, the window goes as **one** message: its texts in order, a line each, and all its
     files.
   - The window's length shows in `CONFIG_GET` and in the status (`extensions.consolidate_seconds`).
+- **Whole messages** ([stage 2](io-skeleton-v1-stage-2.md) §2): a channel whose contract says
+  `whole_messages()` has no window.
+  - Each arrival goes alone and at once, as a window of one part would.
+  - It is taken only once its message went. One that did not go is not taken (`not_built`, or
+    `router_down`), and its id is forgotten, so the channel's next delivery brings it again.
+  - Neither the config nor the status has `consolidate_seconds`.
 - **Repeats from the source** (Slack, WhatsApp, the outside):
   - a message id taken in the last 10 minutes is dropped (50,000 ids at most, in memory);
-  - inside a window, the same text again, with no file, is dropped.
-- **The writer** is resolved on a window's first message:
+  - inside a window, the same text again, with no file, is dropped. With no window (whole messages)
+    two arrivals with the same text are two messages.
+- **The writer** is resolved on a window's first message (on each whole message):
   - looked up in the hive's identity shared memory, by the channel, the address and the node's
     tenant;
   - or remembered for a minute after its provision, while that memory catches up;
@@ -275,7 +285,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - a blob that cannot be written makes the arrival not taken (`blob_failed`).
 - **`arrived`:**
   - with the router's link down, the arrival is not taken (`router_down`);
-  - `Ok` means the arrival waits in its window.
+  - `Ok` means the arrival waits in its window; for whole messages, that its message went.
 - **The message:**
   - `text/v1`;
   - `meta.src_ilk` is the writer's ILK;
@@ -399,6 +409,7 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   send.
 - **What waits in a consolidation window is lost** if the node restarts, and also if the router's
   link stays down for a minute when the window closes. The channel already counted it as taken.
+  A whole message waits in no window: it is taken only once it went.
 - **A message for an IO whose person is not confirmed yet** is not taken. A channel that cannot
   deliver it again (a webhook) loses it.
 - **A new writer's first message, while identity does not answer,** is not taken. A channel that

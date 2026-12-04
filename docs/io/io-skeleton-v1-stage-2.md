@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Nothing is built. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built so far: §2. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -41,19 +41,24 @@ the operator's choice, so it is not config.
 - **In pieces** (WhatsApp, Slack, Instagram): the window of rows 6 and 7 as today,
   `io.consolidate_seconds` from 60 to 180 s, 60 by default.
 - **Whole** (a mail; a system posting by API): each arrival goes alone, at once. With no window:
-  - `io.consolidate_seconds` is not a key of its config *(proposed: `CONFIG_SET` refuses it as any
-    unknown key)*;
-  - its status carries no `extensions.consolidate_seconds` *(proposed)*;
+  - `io.consolidate_seconds` is not a key of its config: `CONFIG_SET` refuses it as any unknown key;
+  - its status carries no `extensions.consolidate_seconds`;
   - the window's repeat check (the same text again) does not apply; the 10-minute check by message
     id does.
 - **Per IO, not per message:** no channel mixes the two. If one ever does, it moves to the arrival.
-- **Where:** the `Contract`, beside its channel, fields, credentials and reach *(proposed:
-  `Contract::whole_messages()`; in pieces stays the default)*.
+- **Where:** the `Contract`, beside its channel, fields, credentials and reach:
+  `Contract::whole_messages()`; in pieces stays the default. `CONFIG_GET`'s contract says which
+  (`arrives`: `in_pieces` or `whole`).
 - **Sending** does not change: no wait, one send at a time.
 
 **Example.** Juan writes "hola", "quería consultarte" and "¿tenés el presupuesto?" on WhatsApp
 within 20 s: when the window closes, the ED gets one message of three lines and answers once. Two
 mails from Juan in one thread within a minute reach the ED as two messages, each at once.
+
+**Built (2026-12-03),** with the details above agreed before the code. One more came with it: a
+whole message waits in no window, so it is taken only once it went. One that did not go is not taken
+(`not_built`, or `router_down`) and its id is forgotten, so the channel's next delivery brings it
+again. Its writer is resolved on each message. The spec's rows 6 and 7 say it.
 
 ## 3. The IO's own data in `meta.context.io`
 

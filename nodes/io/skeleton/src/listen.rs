@@ -150,8 +150,10 @@ pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
 }
 
 impl Listen {
-    /// Hands an arrival to the skeleton. `Ok` once the router took its message; `NotTaken` says why
-    /// not, and the channel keeps the arrival so its next delivery brings it again.
+    /// Hands an arrival to the skeleton. `Ok` once the skeleton took it: for a channel whose messages
+    /// arrive in pieces, once it waits in its window; for one whose messages arrive whole, once its
+    /// message went. `NotTaken` says why not, and the channel keeps the arrival so its next delivery
+    /// brings it again.
     pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
         if let Some(problem) = arrival.problem() {
             return Err(NotTaken::new(&format!("invalid_arrival: {problem}")));
