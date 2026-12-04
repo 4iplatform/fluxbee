@@ -1336,7 +1336,7 @@ package or per IO node. A connection's, abridged:
 | `family`, `address`, `credential`, `reports_connection` | a connection's sheet (below): the newest version's at the top, and each version's in it |
 
 **What ships today**, `system` and offered to every tenant. No capability and no infrastructure
-ships; capabilities Archi publishes (`catalog` or `custom`) are listed beside it.
+ships; capabilities Archi releases (`catalog` or `custom`) are listed beside it.
 
 | package | kind | versions | what |
 |---|---|---|---|
@@ -1726,18 +1726,25 @@ the operator forgets them.
 a `removed` deployment once its whole ED is removed (SY.deploy's `cd_forget`). Its record goes:
 `cd_get` answers `NOT_FOUND`, it leaves `cd_list` and `cd_tree`, and its `request_key` is free
 again, so an old order sent again under it would make a new deployment: never send one again.
-Read a `NOT_FOUND` for a deployment you kept as `removed` as forgotten, and drop it. They may also
-delete a package version no deployment holds (`cd_delete_source`): it leaves `cd_catalog`, and an
-order of it answers `SOURCE_NOT_FOUND`.
+Read a `NOT_FOUND` for a deployment you kept as `removed` as forgotten, and drop it.
 
 #### `cd_catalog` / `cd_tree`
 
 `cd_catalog` lists the packages ready to deploy that your tenant is offered, each as "The
 catalog" above describes it: the ones Fluxbee ships and Archi's (origin `system` and `catalog`,
-offered to every tenant), and those Archi made for your tenant alone (`custom`). A
-version Archi withdrew is not listed, and the deployments that run it keep it. On a new
-installation the catalog is empty until Archi publishes its packages, at its start: `cd_deploy`
-answers `CATALOG_NOT_READY` meanwhile. Its two params, both optional filters:
+offered to every tenant), and those Archi made for your tenant alone (`custom`). It is read when
+you ask (from 0.1.185, docs/package-catalog-one-store-v1.md), so a change shows at once:
+
+- a version the operator withdraws, or one of Archi's the operator deletes, leaves it, and an
+  order of it answers `SOURCE_NOT_FOUND`; a withdrawn version offered again comes back;
+- a version Fluxbee stops shipping leaves it with the update that stops shipping it;
+- a version Archi releases is in it from that moment;
+- the deployments that run a version that left keep running, each on its own copy: `cd_get` and
+  `cd_tree` show them as before, and `cd_remove` removes them.
+
+An empty catalog (no `sources`) is the operator's to look at, as is a package you expected and
+do not see: on an installation, the packages Fluxbee ships are there from its install. Its two
+params, both optional filters:
 
 - `params.kind`: `executive`, `connection`, `capability` or `infrastructure`;
 - `params.grouping_id`: one of your EDs (its `grouping.id` or short id; `NOT_FOUND` for any other):
@@ -1822,7 +1829,6 @@ as it was, in one step: two edits never lose each other.
 | `RUNTIME_NOT_AVAILABLE` | deploy | from 0.1.181 (FINDINGS A-414): a node of the package runs a runtime this installation has no current version of (one the package no longer brings). Nothing was done; up to 0.1.180 it answered `HIVE_UNAVAILABLE`, retryable | do not retry: the package cannot be deployed here; tell the operator |
 | `CONNECTION_FAILED` | deploy | the same order again of a deployment whose connection did not connect | read its `failure` with `cd_get`, and a new order under a new key (above) |
 | `CREDENTIAL_IN_USE` | deploy | from 0.1.172: a credential key the blanks name is held by another deployment of your tenant, or two blanks of the order name one key; `error_detail` names the blank and the holder, never the key. Nothing was done | a key of its own for each connection |
-| `CATALOG_NOT_READY` | deploy | the hive holds no package yet (a new installation, before Archi's first publish): nothing was done | send it again shortly with the same `request_key` |
 | `HIVE_UNAVAILABLE` | deploy | no live worker with room, the one named is not live, or a runtime cannot be resolved now: nothing was done | send it again later with the same `request_key` |
 | `BUSY` | deploy, remove | another run of the same ED is under way, or the hive could not read its identity registry or your credentials just then: nothing was done | send it again shortly |
 | `DEPLOYMENT_NOT_REMOVABLE` | remove | the founding deployment while its ED has others | remove the ED (`grouping_id`) |
@@ -2039,6 +2045,16 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.185
+
+- **The catalog is read when you ask** (docs/package-catalog-one-store-v1.md; §5.9, `cd_catalog`).
+  `cd_catalog` answers as before. A version Fluxbee stops shipping leaves it with the update that
+  stops shipping it; a version the operator withdraws, or one of Archi's the operator deletes,
+  leaves it at once, and its deployments keep running on their copies. An order of a version not
+  in it answers `SOURCE_NOT_FOUND`, as before.
+- **Gone: `CATALOG_NOT_READY`.** The catalog never waits for Archi: on a new installation the
+  packages Fluxbee ships are offered from its install. Drop its handling.
 
 ### 0.1.184
 

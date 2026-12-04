@@ -351,6 +351,8 @@ notice with its kind.
   parts.
 - **SY.admin's help** names the new field and codes; Archi's SCMD help follows.
 - **Archi's CI** reads the kind from the .deb's store and publishes it at start, as the others.
+  (Since 0.1.185 nothing is published: SY.deploy reads the same stores,
+  [package-catalog-one-store-v1](package-catalog-one-store-v1.md).)
   Archi's own releases stay limited to the three kinds of today; a connection made by an outside
   developer comes with the IO-scheme talk.
 

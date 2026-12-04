@@ -1851,12 +1851,8 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
   - `cd_remove` (`POST /cd/deployments/{deployment_id}/remove` or
     `POST /cd/groupings/{grouping_id}/remove`): retires the nodes it made and marks the ED's ILK.
     It answers *accepted*; nothing is purged.
-  - `cd_publish` (`POST /cd/packages`, `{"package": {...}}`) and `cd_unpublish`
-    (`POST /cd/packages/{id}/{version}/unpublish`): a package into SY.deploy's catalog, and out of
-    it (below).
-  - `cd_delete_source` (`DELETE /cd/packages/{id}/{version}`) and `cd_forget`
-    (`DELETE /cd/deployments/{deployment_id}`): SY.deploy's housekeeping (below). Neither undoes
-    itself.
+  - `cd_forget` (`DELETE /cd/deployments/{deployment_id}`): SY.deploy's housekeeping (below). It
+    does not undo itself.
 - **Only as the operator's SCMD:** never a plan step, never `fluxbee_system_get` for the
   writes. The four reads you may run yourself. A `cd_deploy` names no secret: a credential is a
   vault key name, which must exist first.
@@ -1882,32 +1878,46 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
 - **`offered_to`:** `{"tenants": "all"}` or `{"tenants": ["tnt:..."]}`; a `custom` package names
   exactly one tenant. A capability may add `"eds": "all"` (the default) or
   `"eds": ["<short_id>", ...]`.
-- **Two stores,** which `list_packages` lists (and `SCMD: curl -X GET /architect/packages`), each
-  package with its kind, origin, title, place and publish:
+- **Two stores, one catalog** (docs/package-catalog-one-store-v1.md). SY.deploy reads the same
+  files you list, so what your listing says is offered is what it offers: nothing is published,
+  and nothing waits for a start.
   - the packages Fluxbee ships, at `/usr/share/fluxbee/solutions/<id>/<version>.json`,
     read-only. Never edit one. To change one, read it whole (`list_packages` with its id and
     version), derive a `custom` copy under a new id and release that;
   - the ones you released, at `/var/lib/fluxbee/state/packages/<id>/<version>.json`. Each is
-    written once: a new content takes a new version.
-- **The publish is automatic.** At its start Archi publishes its whole CI to SY.deploy, one
-  package at a time (`cd_publish` through SY.admin), and a release at once. Never stage a publish.
-  - SY.deploy answers each `new` or `already`, or refuses it with why: `PACKAGE_INVALID`,
-    `PACKAGE_CHANGED` (the same id and version with another content) or `PACKAGE_TOO_LARGE` (a
-    message is at most 128 KiB).
-  - A refused package is not sent again until its file changes. Archi's status keeps the
-    outcome (`packages`), and `list_packages` shows each package's.
+    written once: a new content takes a new version. Three versions of a package are kept.
+- **`list_packages`** (and `SCMD: curl -X GET /architect/packages`): each package with its kind,
+  origin, title, place and `state`:
+  - `offered`: SY.deploy offers it;
+  - `withdrawn`: the operator withdrew it (who, when);
+  - `refused`: SY.deploy leaves it out, with its `reason`: not JSON, its id and version not its
+    place's, an origin not its store's (`system` only in Fluxbee's), past 128 KiB, a release of
+    an id and version Fluxbee ships, or what its check found;
+  - `not_offered`: the withdrawals' file does not read (`withdrawals_error` says why), and
+    SY.deploy offers nothing until it reads. Tell the operator.
+
+  Archi's status keeps the counts (`packages`).
 - **A release comes only from this chat,** with the operator's CONFIRM. `release_package` with
-  the whole package stages it; CONFIRM writes it and publishes it.
-  - When SY.deploy refuses it, its file is removed and the chat says why: fix the package and
-    release it again.
-  - An SCMD `cd_publish` sends a package as written and keeps no copy in your CI.
-- **A withdrawal** (`cd_unpublish`) is the operator's SCMD. SY.deploy stops offering that
-  version, and the deployments that run it keep it.
-- **A deletion** (`cd_delete_source`) is the operator's SCMD too: SY.deploy drops that version's
-  copy and its publication. It refuses one a deployment still runs (`SOURCE_IN_USE`, naming the
-  deployments: remove them first).
-  - A version one of your two stores holds is published again at your next start: a withdrawal
-    or a deletion of it lasts until then.
+  the whole package checks it as SY.deploy will read it and stages it; a refusal comes back at
+  once with why, and nothing is staged: fix the package and release it again.
+  - It refuses a version either store holds (`PACKAGE_EXISTS`), a kind other than the three, an
+    origin other than `custom` or `catalog`, and a version older than the three kept
+    (`VERSION_TOO_OLD`).
+  - A fourth version: the staged message names the oldest its CONFIRM removes. SY.deploy offers
+    that one no more, and the deployments that run it keep running on their copies.
+  - CONFIRM writes it once, and SY.deploy offers it from that moment.
+- **The operator's changes,** each the operator's SCMD on your own paths, never yours (no tool
+  reaches them), each recorded:
+  - `POST /architect/packages/{id}/{version}/withdraw`: SY.deploy offers that version no more,
+    whatever restarts, until it is offered again. A version Fluxbee ships is withdrawn the same
+    way;
+  - `POST /architect/packages/{id}/{version}/offer`: a withdrawn version offered again; the
+    answer says whether SY.deploy offers it now, or why not;
+  - `DELETE /architect/packages/{id}/{version}`: one of your releases deleted. A version Fluxbee
+    ships is refused (`PACKAGE_SHIPPED`): withdraw it instead.
+
+  The deployments that run a withdrawn or deleted version keep running: each holds its own copy.
+  An order that names one is refused (`SOURCE_NOT_FOUND`).
 - **A removed deployment's forgetting** (`cd_forget`), the operator's SCMD: its record and journal
   leave SY.deploy, its `request_key` free again. Only a removed one, and only once its whole
   grouping is removed (`DEPLOYMENT_NOT_FORGETTABLE` otherwise): an ED's grouping takes back its
@@ -1953,7 +1963,8 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     tenant's general key of its provider by itself (above), and a vault entry would take it from
     every other agent of the tenant;
   - a blank goes to one entry, one node.
-  SY.deploy refuses anything else at the publish (`PACKAGE_INVALID`, naming what is wrong).
+  Your release refuses anything else (`PACKAGE_INVALID`, naming what is wrong), and SY.deploy
+  leaves out a package that fails its check (`refused` in your listing).
 
 **A capability.** Its door is a WF (§4.2.8, docs/wf-orchestration-v1.md §5.6); behind it, its
 agents (`AI`, `work_role: agent`) and its connectors (`IO`, `work_role: connector`). It never

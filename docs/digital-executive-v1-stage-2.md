@@ -297,6 +297,11 @@ A deployment: `deploying` → `active` or `failed`; `active` or `failed` → `re
 
 ### 3.3 The catalog and its versions
 
+> **Superseded (0.1.185)** by [the package catalog from one store](package-catalog-one-store-v1.md)
+> (FINDINGS A-427): SY.deploy reads Archi's files and the .deb's, and copies a version only when an
+> order takes it. Archi's store keeps three versions; SY.deploy keeps each copy a deployment's
+> record names. What follows is the design as it was.
+
 - **Agreed** (the operator, 2026-11-26): Archi creates and publishes packages; SY.deploy copies a
   published source and keeps the copy, all on the motherbee. No polling: a publish is one event
   through SY.admin, and SY.deploy answers it at once, accepted or refused with the reason.

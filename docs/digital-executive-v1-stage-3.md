@@ -10,6 +10,7 @@ is complete.
 - **One kind of thing, the solution,** in three kinds: `executive`, `capability`, `infrastructure`.
 - **Archi's CI holds the deployable packages,** the ones Fluxbee ships (`system`, locked) and the
   ones Archi makes; Archi publishes them to SY.deploy; Cloud reads the catalog from SY.deploy.
+  (Since 0.1.185 nothing is published: SY.deploy reads Archi's stores, §3.)
 - **SY.deploy only deploys solutions:** the plain ED leaves its binary and becomes a system package.
 - **Capabilities:** a set of agents behind the ED, with IOs only to external systems, and a WF at
   its door. The conscious finds its capabilities in identity, reads each door's help, and asks it
@@ -81,6 +82,12 @@ external system; `capability` (5), a capability's entry WF.
 
 ## 3. Archi's CI and its publish
 
+> **Superseded (0.1.185, the operator's decision of 2026-12-04)** by
+> [the package catalog from one store](package-catalog-one-store-v1.md) (FINDINGS A-427): Archi
+> and SY.deploy read the same files, and nothing is published. `cd_publish`, `cd_unpublish`,
+> `cd_delete_source` and `CATALOG_NOT_READY` are gone; a withdrawal and a deletion are Archi's own
+> SCMDs, and Archi's store keeps three versions. What follows is the design as it was.
+
 - **Packages apart from the design:** Archi keeps designing in its manifests. Releasing one
   compiles it into a package (its blanks declared, its nodes' roles and assets), kept at
   `state/packages/<solution>/<version>.json`, written once.
@@ -101,7 +108,8 @@ external system; `capability` (5), a capability's entry WF.
 ## 4. SY.deploy
 
 - **Its catalog is what Archi published,** with its kinds and attributes; `cd_catalog` filters by
-  kind and by what the caller's tenant (and ED) is offered.
+  kind and by what the caller's tenant (and ED) is offered. (Since 0.1.185 its catalog is the
+  stores, read when asked: §3's note.)
 - **The infra grouping:** one per tenant, made by its first infrastructure deployment.
 - **A capability's deployment:** into an ED's grouping, its blanks from the grouping filled first;
   each node `works_for` the ED with its role; never `speaks_as`.
@@ -218,7 +226,7 @@ the ED's WhatsApp, in the same conversation.
 | SY.deploy's bounds (a reserved namespace, its own nodes only) | After the flow |
 | Loops between capabilities, a capability that asks another | When one needs it |
 | Upgrades of packages, waves, rollback | With the first new version |
-| An AI check of packages before a publish | Design §5.5 |
+| An AI check of packages before a release | Design §5.5 |
 | A result past WhatsApp's 24-hour window (a template) | When a capability needs it |
 
 ## 11. The operator's review (2026-11-28)
@@ -226,7 +234,8 @@ the ED's WhatsApp, in the same conversation.
 **Decided:**
 
 1. **Archi publishes its whole CI at its start,** by the normal path; the .deb's solutions are
-   only read-only for Archi (§3).
+   only read-only for Archi (§3). *Superseded in 0.1.185 by
+   [one store](package-catalog-one-store-v1.md): nothing is published.*
 2. **`ask_capability`'s bound is 60 s.** Cloud's list never goes through an AI: SY.deploy answers
    it.
 3. **A release comes only through Archi's chat,** with the operator's CONFIRM, or ready in the .deb.

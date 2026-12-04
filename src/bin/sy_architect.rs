@@ -9605,7 +9605,7 @@ async fn dynamic_handler(
         (Method::GET, _) if is_favicon_path(path) => serve_favicon(path),
         (Method::GET, _) if is_status_path(path) => {
             let mut status = state.cached_status.read().await.clone();
-            // What the CI's publish did, as it is now, not as the last refresh read it.
+            // The CI's counts as they are now, not as the last refresh read them.
             status.packages = Some(state.package_ci.summary());
             Json(status).into_response()
         }

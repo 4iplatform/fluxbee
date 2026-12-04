@@ -1,9 +1,9 @@
 # SY.deploy
 
 SY.deploy is the CD node: it deploys solutions from their packages into groupings, step by step
-through SY.admin, and records what it did. It only deploys solutions: its catalog is what Archi
-publishes to it (`cd_publish`), the packages Fluxbee ships (the plain Digital Executive,
-`plain-ed`) and the ones Archi makes. A package is of one of four kinds: an `executive`, whose
+through SY.admin, and records what it did. It only deploys solutions: its catalog is the package
+stores ([below](#the-catalog-the-package-stores)), the packages Fluxbee ships (the plain Digital
+Executive, `plain-ed`) and the ones Archi releases. A package is of one of four kinds: an `executive`, whose
 deployment is an ED's birth, the ED born with its email and no connector; a `capability`, agents
 behind an ED with a WF at its door; an `infrastructure`, general for a tenant's EDs; a
 `connection`, one IO that is an ED's channel (its mailbox), always a later order into the ED's
@@ -12,11 +12,13 @@ grouping. It keeps no ED data: what an ED is lives in identity (each part's
 
 Design: [digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md) §2 to §5 and §9,
 [digital-executive-v1-stage-3](../digital-executive-v1-stage-3.md) §1 to §4,
+[package-catalog-one-store-v1](../package-catalog-one-store-v1.md) (the catalog),
 [digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §2, §5 and §6,
 [digital-executive-v1](../digital-executive-v1.md) §61 (an ED born with its email and no
 connector), and [digital-executive-v1-design](../digital-executive-v1-design.md) §5. Source:
 `src/bin/sy_deploy.rs` and `src/bin/sy_deploy/` (the module of each part is named below). The
-package format, its checks and its templates are the core library's: `src/solution_package.rs`.
+package format, its checks and its templates are the core library's: `src/solution_package.rs`;
+so is the reader of the package stores, `src/package_store.rs`.
 The agent assets' code it shares with Archi: `src/agent_assets.rs`.
 
 | | |
@@ -36,11 +38,11 @@ motherbee whose `hive_id` is not `motherbee`); its unit's `ExecCondition` keeps 
 there at all.
 
 At its start it takes its instance lock, connects to the router as `SY.deploy`, and opens its
-state (`Deployer::open`, `service.rs`): it reads every record, refreshes its catalog from its own
-copies and their publications (below), and queues every deployment it left `deploying` or
-`removing`, which its runner resumes. It reads no package from the .deb itself: Archi publishes
-them at its start. On a new installation it holds none until then, and answers `cd_deploy` with
-`CATALOG_NOT_READY`; after a restart its copies are its catalog.
+state (`Deployer::open`, `service.rs`): it reads every record and the package copies they pin,
+removes a copy no record names, and queues every deployment it left `deploying` or `removing`,
+which its runner resumes. Its catalog is read from the package stores when an order asks
+([below](#the-catalog-the-package-stores)): a new installation offers the packages the .deb ships
+from SY.deploy's first answer.
 
 ## The orders
 
@@ -50,16 +52,13 @@ as a `command`, a read as a `query`, and waits 10 s. SY.deploy takes orders from
 `UNAUTHORIZED`. Every order is answered before any step: the writes one at a time, in the order
 they come, and each read in a task of its own. The answers are SY.wf-rules' envelope:
 `{"status":"ok", ...}` or `{"status":"error","error_code":"...","message":"..."}`, with
-`retryable: true` on `BUSY`, `HIVE_UNAVAILABLE` and `CATALOG_NOT_READY`.
+`retryable: true` on `BUSY` and `HIVE_UNAVAILABLE`.
 
 | Action | Kind | Fields | What it answers |
 | --- | --- | --- | --- |
 | `cd_deploy` | command | `tenant_id`, `request_key`, `source` `{id, version?}`, `grouping` `{kind, id?}`, `blanks`, `hive?` | `{"accepted": true, "deployment_id", "grouping": {kind, id, short_id, conscious?}, "source": {id, version, hash}, "state": "deploying"}`, which SY.admin answers 202; an ED's birth adds its `email` |
 | `cd_remove` | command | exactly one of `deployment_id`, `grouping_id` (an ED's ILK, a tenant's id, or a grouping's short id); `tenant_id?` | `{"accepted": true, "deployment_id", "deployment_ids", "grouping", "state": "removing"}` |
-| `cd_publish` | command | `package` (the package's JSON object) | `{"kept": "new"\|"already", "id", "version", "hash"}` |
-| `cd_unpublish` | command | `id`, `version` | `{"id", "version", "published": false, "deployments"}` (how many deployments still run it) |
-| `cd_delete_source` | command | `id`, `version` | `{"id", "version", "deleted": true}` ([housekeeping](#housekeeping-cd_delete_source-and-cd_forget)) |
-| `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_delete_source-and-cd_forget)) |
+| `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_forget)) |
 | `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}` |
 | `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status |
 | `cd_catalog` | query | `tenant_id?`, `kind?`, `grouping_id?` | `{"sources": [{id, kind, origin, offered_to, deploys_into, title, description, founds, newest, blanks, versions: [{version, hash, blanks, parts, deployments}]}]}`; a connection's, and each of its versions, with its `family`, `address`, `credential` and `reports_connection` |
@@ -70,9 +69,8 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   nothing of another tenant is found: `cd_get`, `cd_remove`, `cd_tree` and `cd_deploy` answer
   `NOT_FOUND` for another tenant, also when the order's own `tenant_id` names another than the
   claimed one; `cd_list` and `cd_catalog` list only for the claimed tenant, and nothing when the
-  order names another. A publish, a withdraw, a version's deletion and a deployment's forgetting
-  are Archi's and the operator's: with a claimed tenant they are refused (`INVALID_REQUEST`);
-  SY.admin never forwards them from Cloud.
+  order names another. A deployment's forgetting is Archi's and the operator's: with a claimed
+  tenant it is refused (`INVALID_REQUEST`); SY.admin never forwards it from Cloud.
 - **A null is an absent field,** at every depth (SY.admin drops the top-level ones).
 - **A field an order does not take** is refused (`INVALID_REQUEST`), never dropped.
 - **Each node's `status`** (`cd_get`, `cd_list`, `cd_tree`'s parts) is what `get_node_status`
@@ -86,16 +84,15 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   the deployment that holds it.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
-  `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`, `CATALOG_NOT_READY` (retryable);
-  an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS` and
-  `CONNECTION_FAILED` (below); a publish's `PACKAGE_INVALID`, `PACKAGE_CHANGED`,
-  `PACKAGE_TOO_LARGE`; and the housekeeping's `SOURCE_IN_USE` and `DEPLOYMENT_NOT_FORGETTABLE`
-  (below). A refusal names what is wrong, never a value.
+  `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`,
+  `RUNTIME_NOT_AVAILABLE`; an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`,
+  `ADDRESS_NOT_THE_EDS` and `CONNECTION_FAILED` (below); and the housekeeping's
+  `DEPLOYMENT_NOT_FORGETTABLE` (below). A refusal names what is wrong, never a value.
 
 ## The package
 
 One format for every solution (stage 3 §2), read and checked by the core library
-(`src/solution_package.rs`, `parse_package`), which SY.deploy reads every copy and every publish
+(`src/solution_package.rs`, `parse_package`), which SY.deploy reads every package and every copy
 through. Its sections:
 
 - `schema` (1), `id` and `version` (each 1 to 64 of `[a-z0-9._-]`), `title`, `description`;
@@ -145,7 +142,7 @@ through. Its sections:
     its tenant's general key of its provider, which the assignment would make one node's;
   - a blank goes to one entry: SY.vault keeps one list of the nodes that read a key.
 
-  Anything else refuses the package (`PACKAGE_INVALID`).
+  Anything else refuses the package: it is left out of the catalog, and Archi's listing says why.
 
 What its kind allows:
 
@@ -188,25 +185,36 @@ only the `$ref`s whose path starts with `grouping.`, `deployment.`, `nodes.` or 
 other `$ref` stays exactly as written, for the WF engine, and so do a JSON Schema's `$` keys
 (`$schema`, `$defs`).
 
-## The catalog: Archi's publishes
+## The catalog: the package stores
 
-`cd_publish` takes a released package (stage 3 §3): Archi publishes every package it has, the
-shipped ones and its own, one by one at its start, through SY.admin (Archi alone on the mesh, and
-the operator's HTTP, never Cloud).
+SY.deploy's catalog is the package stores (docs/package-catalog-one-store-v1.md), read at each
+`cd_catalog` and `cd_deploy` through the core library's one reader (`src/package_store.rs`), the
+one Archi lists its CI with. No action writes it: a package comes with the .deb, or by Archi's
+release with the operator's CONFIRM.
 
-- **The checks:** a package is at most 128 KiB (`PACKAGE_TOO_LARGE`); it reads and passes every
-  check above (`PACKAGE_INVALID`, its message the reason).
-- **Its copy:** a version new to SY.deploy is kept, written once (`kept: "new"`); the same content
-  again is `kept: "already"`; the same id and version with another content is refused
-  (`PACKAGE_CHANGED`): a change is a new version. The answer's `hash` is the copy's, `sha256:` of
-  its canonical bytes, the one a deployment pins.
-- **Its publication:** each publish writes the version's offer (`origin`, `offered_to`) and marks
-  it published; `cd_unpublish` marks it not published. A version not published is not in the
-  catalog and is deployed no more (`SOURCE_NOT_FOUND`); the deployments that run it keep it, and
-  converge and are removed with it as before. A publish of it again offers it again.
-- **Ready:** SY.deploy takes deployments while it holds a published version: until then
-  `cd_deploy` answers `CATALOG_NOT_READY`, retryable.
-- **What `cd_catalog` lists:** the published versions the caller's tenant is offered (`system` and
+- **The two stores:** the packages Fluxbee ships, which the .deb installs read-only
+  (`/usr/share/fluxbee/solutions/<id>/<version>.json`, origin `system`), and Archi's releases, each
+  written once (`/var/lib/fluxbee/state/packages/<id>/<version>.json`, origin `custom` or
+  `catalog`; three versions of a package at most).
+- **The checks:** each file where it lives: its id and version its place's, an origin of its
+  store, at most 128 KiB compact, and every check above. A file that does not read or does not
+  pass is left out, with one WARN per content, and Archi's listing says why; so is a release of an
+  id and version Fluxbee ships. A file is checked again only when its bytes change.
+- **The withdrawals:** `/var/lib/fluxbee/state/packages/withdrawn.json`, written by Archi alone, on
+  the operator's SCMD ([sy-architect](sy-architect.md)). A withdrawn version is not offered,
+  whatever restarts, until it is offered again. A withdrawals' file that does not read makes
+  SY.deploy offer nothing, with an ERROR: it fails closed.
+- **An order pins its version:** the package's copy, its canonical bytes, written once under
+  `sources/<id>/<version>.json` when the order is taken (under the lock its record is taken
+  under); the record keeps its hash, `sha256:` of those bytes. The deployment runs on its copy
+  whatever the stores do after: a version withdrawn, deleted by Archi, or no longer shipped after
+  an update leaves the catalog, and the deployments that run it keep running, converge and are
+  removed on their copies. A copy goes with the last record that names it (`cd_forget`).
+- **A change is a new version:** a version the stores hold with another content than a copy
+  SY.deploy keeps is left out of the catalog, with an ERROR. An order whose version changed while
+  it was checked takes nothing (`SOURCE_NOT_FOUND`); one checked before a withdrawal or a deletion
+  is taken, on the copy of what it read.
+- **What `cd_catalog` lists:** the versions offered to the caller's tenant (`system` and
   `catalog` packages to the tenants their `offered_to` names, every one for `all`; a `custom` one to
   its tenant), by `kind`; with a `grouping_id` (an ED's ILK or short id),
   the capabilities of one ED whose `eds` does not offer that ED are left out. Each package with its
@@ -255,9 +263,9 @@ is one more section in the desired state and in the step builder.
 ## The packages Fluxbee ships
 
 `packaging/solutions/<id>/<version>.json`, each a `system` package offered to every tenant, shipped
-by the .deb at `/usr/share/fluxbee/solutions/<id>/<version>.json` and published by Archi at its
-start. A new version is a Fluxbee release. A test of the core library reads every file there
-(`every_shipped_package_reads_and_lives_in_its_place`).
+by the .deb at `/usr/share/fluxbee/solutions/<id>/<version>.json`, offered from the first answer.
+A new version is a Fluxbee release, and a version a release stops shipping leaves the catalog with
+the update. A test of the core library reads every file there (`every_package_the_deb_ships_is_offered`).
 
 ### The plain ED (`plain-ed`)
 
@@ -320,10 +328,9 @@ mailbox.
    same deployment comes back; a `failed` one resumes where it stopped (a removal that failed
    answers `INVALID_REQUEST`: remove it again; one that failed at its connection answers
    `CONNECTION_FAILED`, below); another order under the key is `REQUEST_KEY_REUSED`;
-3. the catalog: a published version at all (`CATALOG_NOT_READY`);
-4. the package: published, offered to the tenant, at the version named or the newest
+3. the package: in the catalog, offered to the tenant, at the version named or the newest
    (`SOURCE_NOT_FOUND`);
-5. the grouping, of the kind the package deploys into (`grouping.kind`, else `INVALID_REQUEST`):
+4. the grouping, of the kind the package deploys into (`grouping.kind`, else `INVALID_REQUEST`):
    - an executive: a new ED grouping, named by no id. An order carries no connection: a
      `connections` field is refused as any field an order does not take (`INVALID_REQUEST`), and
      every connection is a later order into the ED's grouping (docs/digital-executive-v1.md §61);
@@ -337,20 +344,20 @@ mailbox.
    - a grouping with a run under way is `BUSY`; one that runs the package already, in a
      deployment that holds what its blanks gave it (not removed, and not failed at its
      connection), is `INVALID_REQUEST`;
-6. the blanks: exactly the package's, each by its type, an optional one left out
+5. the blanks: exactly the package's, each by its type, an optional one left out
    (`BLANK_INVALID`, naming the blank); each credential key the blanks give a node (every vault
    entry's key, a `vault_key` blank's) the node's alone (`CREDENTIAL_IN_USE`, FINDINGS A-395,
    [below](#one-key-one-node));
-7. the hive: the grouping's, or for a new one the one named or the live worker with the most room:
+6. the hive: the grouping's, or for a new one the one named or the live worker with the most room:
    connected in the hive registry, its router's link state fresh, and room for the order's nodes
    under the router's 1024 and the installation's 1024 remote nodes, counting the deployments
    under way (`HIVE_UNAVAILABLE`); each `AI`'s and `IO`'s runtime at the version its package
    names, a `current` one unless it names one (`RUNTIME_NOT_AVAILABLE`), never pinned: a release
    removes the old version of a runtime the .deb brings (FINDINGS A-417);
-8. the keys, through SY.admin's `vault_list` (metadata only): for each agent, a general key (no
+7. the keys, through SY.admin's `vault_list` (metadata only): for each agent, a general key (no
    owner, no assignment) of its provider in the tenant (`AI_KEY_MISSING`); each credential the
    blanks name, a connection's among them, of its type, in the tenant (`CREDENTIAL_MISSING`);
-9. the address (stage 4 §2.4, docs/digital-executive-v1.md §61), letter case not counting: an
+8. the address (stage 4 §2.4, docs/digital-executive-v1.md §61), letter case not counting: an
    executive's, the email its ED is born with (the blank of type email its person names); a
    connection's, its address. One rule for both:
    - an email connection into an ED born with its email carries that email
@@ -363,7 +370,7 @@ mailbox.
      naming the form). The ED a connection is for is no other: an ED's own email channel is its
      own. What the shared memory does not show (a marked ILK, a person's vouched email) identity
      refuses at the ED's creation (below);
-10. the ids: a new grouping's short id (and an ED's ILK), the deployment's id, one ILK id for each
+9. the ids: a new grouping's short id (and an ED's ILK), the deployment's id, one ILK id for each
     `AI` and `IO`, none held by an SHM entry or a record, nor the node names; in a grouping that
     is there already the names are fixed: one that is taken refuses the order
     (`INVALID_REQUEST`), by a node of a deployment that holds its names (not removed, and not
@@ -395,7 +402,7 @@ The order (docs/digital-executive-v1.md §61), through Cloud or the operator's
 ```
 
 One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, founding, with `email`
-`laura@acme.example` (lowercased), checked free before anything (step 9 of the checks). Its run:
+`laura@acme.example` (lowercased), checked free before anything (step 8 of the checks). Its run:
 
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
@@ -688,26 +695,19 @@ still fails after the last try, leaves the deployment `failed` with
   deployment of the same names into the grouping takes back
   ([above](#a-removed-deployments-nodes-taken-back)). Purging stays the operator's.
 
-## Housekeeping: `cd_delete_source` and `cd_forget`
+## Housekeeping: `cd_forget`
 
-Two commands, Archi's and the operator's (never Cloud's), for what SY.deploy keeps past its use:
-neither undoes itself, and neither touches a node, an ILK or a key.
+A command, Archi's and the operator's (never Cloud's), for what SY.deploy keeps past its use: it
+does not undo itself, and it touches no node, ILK or key.
 
-- **A version's deletion** (`cd_delete_source` `{id, version}`): its copy
-  (`sources/<id>/<version>.json`) and its publication go, a copy that no longer reads among them
-  (which `cd_catalog` leaves out). It is refused while a deployment that holds what its blanks
-  gave it (not removed, and not failed at its connection) runs the version: `SOURCE_IN_USE`,
-  `deployments` naming them, which `cd_remove` ends first. A version SY.deploy does not keep is
-  `SOURCE_NOT_FOUND`. An order checked while the version is deleted is refused at its record's
-  insert, with nothing kept (`SOURCE_NOT_FOUND`). Archi publishes again, at its next start, a
-  version one of its stores holds (the .deb's, or its own released ones).
 - **A deployment's forgetting** (`cd_forget` `{deployment_id}`): its record and its journal go,
   and with them its request key, which a later order may use again; `cd_get` then answers
   `NOT_FOUND`. Only a removed deployment is forgotten (`DEPLOYMENT_NOT_FORGETTABLE` otherwise), and
   only once its whole grouping holds nothing (no deployment of it that holds, as above): a removed
   deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys
   them again ([above](#a-removed-deployments-nodes-taken-back)). An ED's records are forgotten
-  once the whole ED is removed. `BUSY` while the grouping has a run under way.
+  once the whole ED is removed. `BUSY` while the grouping has a run under way. The package copy
+  its record pinned goes with the last record that names it.
 
 ## Its state
 
@@ -737,16 +737,13 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
   its removal when its record had none); a purged ILK's new one `minted`; a node a removal
   leaves to the deployment that took it back, `left` (with that deployment, `to`); each state.
   `cd_get`'s `progress` is the last try's steps from it, the gate's timings.
-- `sources/<id>/<version>.json`: each package's copy, its canonical bytes, written once.
-- `published/<id>/<version>.json`: each kept version's publication: `published`, `origin`,
-  `offered_to`, `by`, `updated_at_ms`.
-- At each start, after each publish and after each removal, SY.deploy keeps the last three
-  versions of each package and every version a deployment that is not removed runs (§3.3), and
-  removes the copies beyond them with their publications.
+- `sources/<id>/<version>.json`: the copy of each version an order pinned, its canonical bytes,
+  written once when the order is taken. It goes with the last record that names it
+  (`cd_forget`), and at SY.deploy's start when no record names it.
 
 The motherbee's snapshot is the backup. The factory reset removes `deployments/` and `journal/`
-with SY.deploy held down, and keeps `sources/` and `published/`, the installation's catalog, as it
-keeps the system packages the .deb installs.
+with SY.deploy held down, and `sources/` with them: the copies are the records'. It keeps the
+package stores, the .deb's and Archi's (its releases and the withdrawals).
 
 ## Ids and names
 
@@ -791,10 +788,13 @@ deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_wo
 ## Operations
 
 - Logs: `journalctl -u sy-deploy`; each order answered is one line (`order answered`, its action,
-  status and code); each publish and withdraw one more (`a package was published`, its id, version,
-  `kept` and who), each version's deletion (`a package version was deleted`, its id, version and
-  who) and each deployment's forgetting (`a removed deployment was forgotten`, its id, grouping
-  and who); each failure names its deployment, step and code.
+  status and code); each deployment's forgetting one more (`a removed deployment was forgotten`,
+  its id, grouping and who), and its copy's end (`a package copy went with the last record that
+  names it`); each failure names its deployment, step and code.
+- The catalog's ERRORs: a withdrawals' file that does not read (`SY.deploy offers no package until
+  it reads`), a version whose content is not its copy's (`a change is a new version, and this one
+  is left out of the catalog`), and a copy a record names that is missing (`that deployment cannot
+  converge`). A package that does not pass its check is one WARN per content, with why.
 - A package upgrade stops it with SY.admin (`deb-prerm`), so a deployment under way resumes when it
   starts again.
 - A connection that did not connect is logged (`a connection did not connect`, its deployment and

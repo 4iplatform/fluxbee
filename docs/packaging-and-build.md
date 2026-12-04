@@ -22,17 +22,17 @@ motherbee only — see [07-operaciones.md](history/07-operaciones.md) for the de
   wf-generic (Go) is not core since 0.1.124: it ships only as the `wf.engine` runtime below.
 - The **base runtimes** (`ai.generic`, `wf.engine`), defined declaratively in
   [`packaging/base-nodes.json`](../packaging/base-nodes.json) (the single source of truth).
-- The **system solutions** ([digital-executive-v1-stage-3](digital-executive-v1-stage-3.md) §3):
+- The **system solutions** ([package-catalog-one-store-v1](package-catalog-one-store-v1.md)):
   the deployable packages that ship with Fluxbee, `packaging/solutions/<id>/<version>.json` in the
   repo (today the plain Digital Executive alone, `plain-ed/4.json`: its versions 1 and 2 and the
-  connections of the channel IOs set aside on 2026-12-01 are test fixtures in `src/fixtures/packages/`;
-  a package dropped from here stays in SY.deploy's catalog until it is unpublished), installed read-only
-  (`0644`) at `/usr/share/fluxbee/solutions/<id>/<version>.json`. They are the package's, never
-  config: replaced on every upgrade, removed with the package, kept by the factory reset. Archi
-  reads them as `system` (it may derive a custom copy, never edit one) and publishes them to
-  SY.deploy at its start; SY.deploy reads none of them itself
+  connections of the channel IOs set aside on 2026-12-01 are test fixtures in `src/fixtures/packages/`),
+  installed read-only (`0644`) at `/usr/share/fluxbee/solutions/<id>/<version>.json`. They are the
+  package's, never config: replaced on every upgrade, removed with the package, kept by the factory
+  reset. Archi lists them as `system` (it may derive a custom copy, never edit one), and SY.deploy
+  offers them from there, read through the same reader as Archi's releases
   ([sy-deploy](nodes/sy-deploy.md)). A new system package, or a new version of one, is a file
-  there and a Fluxbee release.
+  there and a Fluxbee release; a package dropped from here leaves SY.deploy's catalog with the
+  update that drops it, and the deployments that run it keep running on their copies.
 
 There are **two layers**:
 

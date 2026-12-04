@@ -781,6 +781,9 @@ Options (b), a label over several agents, and (c), one node that does everything
   inside SY.deploy, built into its binary. Now the plain ED is a system solution of Archi's CI, which
   ships with the software and Archi cannot change at will; SY.deploy keeps only the copies Archi
   publishes to it (agreed on 2026-11-26: a publish is an event, SY.deploy copies and keeps it).
+  *Revised on 2026-12-04 (FINDINGS A-427): one store, which Archi writes and SY.deploy reads;
+  nothing is published, and SY.deploy copies a version only when an order takes it
+  ([package-catalog-one-store-v1](package-catalog-one-store-v1.md)).*
 - **Facts read for it (2026-11-28):**
   - SY.deploy already keeps its sources as copies (`state/sy-deploy/sources/<id>/<version>.json`)
     and reads them through one reader; the built-in `plain-ed` 1 is one of them.
@@ -901,6 +904,8 @@ Options (b), a label over several agents, and (c), one node that does everything
   special, only read-only for Archi; the path is the normal one: Archi has a CI ready and publishes
   it to SY.deploy. When everything starts, Archi finds what it has and publishes its CI; until that
   ends nothing does anything, and it is fast, since the CI is ready (released, read-only).
+  *Revised on 2026-12-04: SY.deploy reads the CI's stores itself, so nothing waits for Archi
+  ([package-catalog-one-store-v1](package-catalog-one-store-v1.md)).*
 - **Call 2, the bound:** yes. Cloud's list never goes through an AI: SY.deploy knows it.
 - **Call 3, releasing:** yes, only through Archi's chat, or it comes ready in the .deb.
 
@@ -1096,7 +1101,7 @@ Options (b), a label over several agents, and (c), one node that does everything
     is born with both.
   - Consequences: SY.deploy gets no second path (a connection is deployed and removed as a
     capability is). Cloud lists the connections from the catalog, so choosing a connection is
-    choosing its node. A new IO type comes by publishing a package, with no code in SY.deploy or
+    choosing its node. A new IO type comes as a package, with no code in SY.deploy or
     Cloud. SY.deploy refuses to remove an ED's last email connection. plain-ed loses its `io.wapp`
     and its `whatsapp` blank (WhatsApp becomes the `whatsapp` connection, added later), and the
     gate tools r160/r161 change with it. Cloud's IMAP form (the address, the servers, the user and

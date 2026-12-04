@@ -1,9 +1,10 @@
 # The package catalog from one store (v1)
 
-**Status:** design, 2026-12-04, from the talk of the same day on FINDINGS A-427. The direction is
-the operator's call: one store, which Archi writes and SY.deploy reads (*"sí, es mejor... ahora
-sabemos más detalles, por eso queda claro"*). The details marked **proposed** (§5) wait for the
-operator's OK, and each part (§6) is built after it. Nothing is built yet.
+**Status:** built, 2026-12-04, for 0.1.185, from the talk of the same day on FINDINGS A-427. The
+direction is the operator's call: one store, which Archi writes and SY.deploy reads (*"sí, es
+mejor... ahora sabemos más detalles, por eso queda claro"*). The details of §5 are the operator's
+OK of the same day (*"Ok, avanza"*), and parts 1 to 5 (§6) are built, each with its CI. What the
+build settled is in §9.
 
 It replaces the publish of [stage 3](digital-executive-v1-stage-3.md) §3 and §11 call 1, and
 SY.deploy's catalog copies of [stage 2](digital-executive-v1-stage-2.md) §3.3.
@@ -194,7 +195,7 @@ second catalog.
   - Archi's own store is empty;
   - SY.deploy keeps `plain-ed` 4's copy, which the standing test ED's record pins.
 
-## 5. Proposed details (for the operator's OK)
+## 5. The details (the operator's OK, 2026-12-04)
 
 - **P1, the withdrawals' file:** `state/packages/withdrawn.json`,
   `{"withdrawn": [{"id", "version", "by", "at_ms"}]}`.
@@ -276,3 +277,26 @@ One branch, `coa/one-store`, with a commit and CI per part; then one release and
   - Archi is refused at each start.
 - **A withdrawal removes Archi's file** (A-427's first idea). It is of no use for the .deb's
   packages, which Archi never writes, nor for a withdrawal, whose version must stay.
+
+## 9. As built
+
+Settled while building, within §5:
+
+- **A release's kinds:** `executive`, `capability` and `infrastructure`. A `connection` ships with
+  Fluxbee alone, with its channel IO (stage 3 §1).
+- **P4 at the staging:** a release older than the three versions kept is refused before any
+  CONFIRM (`VERSION_TOO_OLD`, now Archi's): its CONFIRM would remove it at once. The staged message
+  of a fourth names the oldest its CONFIRM removes.
+- **P1 at a release:** the withdrawals of versions no store holds go before each release, so a
+  release of an id and version once withdrawn and deleted is never withdrawn by the old line. A
+  release is refused while the withdrawals' file does not read (`WITHDRAWALS_UNREADABLE`).
+- **An order already checked** when a withdrawal or a deletion comes is taken, on the copy it
+  read: the copy is written at the order, and the deployment runs on it.
+- **The operator's SCMDs** answer `payload` `{id, version, changed, message, package}`, and are
+  recorded as `architect_package_withdraw`, `architect_package_offer` and
+  `architect_package_delete`.
+
+**Open, for the operator:** one of Archi's versions deleted, then released again under the same
+id and version with another content, while a deployment's copy holds the old one. SY.deploy
+leaves the new one out of its catalog (§3.4, with an ERROR), while Archi's listing shows it as
+offered.

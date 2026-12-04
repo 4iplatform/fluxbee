@@ -4,8 +4,8 @@ SY.architect ("Archi") is the operator's agent. It serves a chat UI and API on t
 loopback. The operator asks in plain language; Archi reads the system through SY.admin, and turns
 requested changes into executor plans that SY.admin runs after the operator confirms. It also
 runs a design pipeline for larger work, publishes runtime packages, keeps the agent assets
-(roles, skills, handbooks, personalities) that AI nodes use, keeps its CI of deployable packages
-and publishes it to SY.deploy, and shows the stored conversation turns.
+(roles, skills, handbooks, personalities) that AI nodes use, keeps its CI of deployable packages,
+the catalog SY.deploy offers, and shows the stored conversation turns.
 
 Source: `src/bin/sy_architect.rs`, with `src/bin/sy_architect/` (`pipeline_types.rs`,
 `reconciler.rs`, `artifact_loop.rs`, `failure_classifier.rs`, `messages_db.rs`, `package_ci.rs`).
@@ -49,10 +49,8 @@ Source: `src/bin/sy_architect.rs`, with `src/bin/sy_architect/` (`pipeline_types
      as they are. The file is rewritten atomically, and the journal gets one INFO line
      (`cookbook seeds upgraded`) naming the entries replaced and both versions.
    - A seed edit raises that seed's `seed_version` (`a_changed_seed_raises_its_seed_version`).
-6. Starts the system and incoming workers, a status refresh every 60 s
-   (`STATUS_REFRESH_INTERVAL_SECS`) and the publish of its CI to SY.deploy
-   (`package_publish_loop`, [Deployable packages](#deployable-packages-archis-ci)), then binds
-   HTTP: `JSR_ARCHITECT_LISTEN`, else `architect.listen`, else `127.0.0.1:3000`
+6. Starts the system and incoming workers and a status refresh every 60 s
+   (`STATUS_REFRESH_INTERVAL_SECS`), then binds HTTP: `JSR_ARCHITECT_LISTEN`, else `architect.listen`, else `127.0.0.1:3000`
    (`DEFAULT_ARCHITECT_LISTEN`).
 
 ## HTTP API
@@ -150,10 +148,11 @@ delete, and the user policy's clear (`opa_clear`). Before 0.1.152 the change was
 operator's `update_tenant`, `set_tenant_sponsor`, `add_tap`, `delete_tap` and `opa_clear` ran
 unrecorded, as reads. Since the Digital Executive's release 2D (its stage 2) the list adds
 whom an ILK works for (`set_ilk_works_for`), a person's document (`set_person_document`), and a
-deployment and its removal (`cd_deploy`, `cd_remove`), since release 3C (its stage 3) a
-package's publish and its withdrawal (`cd_publish`, `cd_unpublish`), and since 0.1.184 SY.deploy's
-housekeeping, a version's deletion and a removed deployment's forgetting (`cd_delete_source`,
-`cd_forget`).
+deployment and its removal (`cd_deploy`, `cd_remove`), and since 0.1.184 SY.deploy's
+housekeeping, a removed deployment's forgetting (`cd_forget`). From release 3C to 0.1.184 it held a
+package's publish, its withdrawal and a version's deletion (`cd_publish`, `cd_unpublish`,
+`cd_delete_source`), which went with the catalog from one store (0.1.185): the operator's changes
+to the CI are Archi's own SCMDs, recorded too ([Deployable packages](#deployable-packages-archis-ci)).
 
 **The Digital Executive's actions** (docs/digital-executive-v1-stage-2.md §1, §2):
 `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` (`set_ilk_works_for`, the body
@@ -165,16 +164,10 @@ hive: `POST /cd/deployments` (`cd_deploy`, the body as it came), `GET /cd/deploy
 keys alone), `POST /cd/deployments/{id}/remove` and `POST /cd/groupings/{id}/remove` (`cd_remove`,
 the path's id, refused when the body names the other), `GET /cd/catalog` (`cd_catalog`) and
 `GET /cd/tree?tenant_id=` (`cd_tree`). The two writes are the operator's SCMD only, never the AI's
-(`admin_action_allows_ai_write` leaves them out); the four reads are reads. Since release 3C,
-`POST /cd/packages` (`cd_publish`, the body `{"package": {...}}` as it came) and
-`POST /cd/packages/{id}/{version}/unpublish` (`cd_unpublish`, `{id, version}` from the path,
-refused when the body names either) are recorded changes too, never the AI's: its release goes
-through `release_package` and the operator's CONFIRM. Since 0.1.184, `DELETE /cd/packages/{id}/{version}`
-(`cd_delete_source`) and `DELETE /cd/deployments/{id}` (`cd_forget`), each named by its path alone
-(a body that names anything is refused), are recorded changes, the operator's SCMD only
-([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_delete_source-and-cd_forget)). A version
-one of Archi's stores still holds (the .deb's, or its own released ones) is published again at
-Archi's next start.
+(`admin_action_allows_ai_write` leaves them out); the four reads are reads. Since 0.1.184,
+`DELETE /cd/deployments/{id}` (`cd_forget`), named by its path alone (a body that names anything
+is refused), is a recorded change, the operator's SCMD only
+([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_forget)).
 
 **An identity's lifecycle** (since 0.1.152, the operator's ask) has SY.admin's own routes, each
 translated as SY.admin's route sends it ([SY.identity](sy-identity.md)):
@@ -236,10 +229,9 @@ gone, and the summary says both. A log that cannot be read leaves it open. The l
 recorded mutation SY.admin runs as a command (`action_in_command_log`): a hive's removal, a
 node's run, start, restart, kill or removal, a runtime's publish or version removal, a route, a VPN
 rule, a tap, an ILK's or a tenant's change (a purge included, since 0.1.152), a node's config, a
-message to a node, the storage, a WF instance's cancel, a deployment and its removal (`cd_deploy`,
-`cd_remove`), a package's publish and withdrawal (`cd_publish`, `cd_unpublish`), a version's
-deletion and a deployment's forgetting (`cd_delete_source`, `cd_forget`), which SY.admin runs as
-commands before it forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
+message to a node, the storage, a WF instance's cancel, a deployment, its removal and its
+forgetting (`cd_deploy`, `cd_remove`, `cd_forget`), which SY.admin runs as commands before it
+forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
 wf-rules writes (`opa_clear` among them) go another way in SY.admin and are not in it, so a
 timed-out one stays open in that chat, as before: Archi waits for each as long as SY.admin does,
 or longer. An identical request there is refused with a text that says so
@@ -639,59 +631,66 @@ the session's recovery route resumes or discards them.
 
 ## Deployable packages (Archi's CI)
 
-Archi keeps the packages SY.deploy deploys (docs/digital-executive-v1-stage-3.md §2, §3, §11),
-in SY.deploy's format, each an `executive`, a `capability`, an `infrastructure`, or a
-`connection`, which Fluxbee alone ships, with its channel IOs (none today: they are written
-again on the IO skeleton, the mailbox's first): Archi publishes the shipped ones of every kind,
-and releases only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
+Archi keeps the packages SY.deploy deploys (docs/package-catalog-one-store-v1.md;
+docs/digital-executive-v1-stage-3.md §2, §11), in SY.deploy's format, each an `executive`, a
+`capability`, an `infrastructure`, or a `connection`, which Fluxbee alone ships, with its channel
+IOs (none today: they are written again on the IO skeleton, the mailbox's first). Archi releases
+only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
 
-- **Two stores.** The packages Fluxbee ships, installed read-only by the .deb at
-  `/usr/share/fluxbee/solutions/<id>/<version>.json` (store `system`): Archi reads them and
-  never writes, edits or removes one. Archi's own, at
-  `/var/lib/fluxbee/state/packages/<id>/<version>.json` (store `own`), each written once.
+- **Two stores, one reader.** The packages Fluxbee ships, installed read-only by the .deb at
+  `/usr/share/fluxbee/solutions/<id>/<version>.json` (store `system`): Archi reads them and never
+  writes, edits or removes one. Archi's releases, at
+  `/var/lib/fluxbee/state/packages/<id>/<version>.json` (store `own`), each written once. Archi and
+  SY.deploy read both through the core library's one reader (`src/package_store.rs`), so what Archi
+  lists as offered is what SY.deploy offers: nothing is published.
 - **The listing** (`list_packages`, `SCMD: curl -X GET /architect/packages`, Archi's own path):
-  each package's id, version, kind, origin, title, `offered_to`, store, path and its publish this
-  run; with an id and a version (`GET /architect/packages/{id}/{version}`), that package whole.
-  A file Archi cannot publish as it is is listed with its `error`: its `id` and `version` not its
-  place's, not JSON, an origin that is not its store's (`system` for the shipped ones, `custom`
-  or `catalog` for Archi's own), or larger than a publish carries (`PACKAGE_MAX_BYTES`, the
-  128 KiB frame less 8 KiB for the command's envelope). Hidden files and files other than `.json`
-  are not packages.
-- **The publish** (`package_publish_loop`, started with Archi): every package of both stores, one
-  by one, the shipped ones first, with `cd_publish` (`{"package": ...}`) to the motherbee's
-  SY.admin, which forwards it to SY.deploy.
-  - SY.deploy's `kept` (`new` or `already`) settles a package; so does a refusal: any error that
-    is not retryable (`PACKAGE_INVALID`, `PACKAGE_CHANGED`, `PACKAGE_TOO_LARGE`, ...), and a
-    package Archi cannot send as it is, refused without a send. A refused package is not sent
-    again until its file changes (its bytes' SHA-256).
-  - No answer, SY.admin's `DEPLOY_UNAVAILABLE` or an answer marked `retryable` is no verdict: the
-    pass stops there, and the next one, 10 s later, goes on (`PACKAGE_PUBLISH_RETRY`). The log
-    says so once.
-  - Once every package has its verdict, a pass runs each minute (`PACKAGE_PUBLISH_RESCAN`) and
-    sends only a package new or changed since; a package whose file is gone is forgotten.
-  - Each pass that changed an outcome logs one line, `published its CI to SY.deploy: <n> new,
-    <n> already, <n> refused [<id> <version> (<store>): <why>; ...]` (a warning when one is
-    refused), and `GET /api/status` keeps it as `packages`: `new`, `already`, `refused` and
-    `pending`, each refused or pending with its reason. What each package's publish did is kept
-    in memory only: the next start publishes the CI again, and SY.deploy answers `already` for
-    what it holds.
-  - A publish is logged by its package's id, version, kind, origin and size, never whole
-    (`admin_params_for_log`).
-- **A release** comes only from the chat, with the operator's CONFIRM (§11):
-  - `release_package` takes the whole package and checks what Archi needs to keep it: an object
+  each package's id, version, kind, origin, title, `offered_to`, store, path and `state`:
+  `offered`; `withdrawn` (`withdrawn_by`, `withdrawn_at_ms`); `refused`, with its `reason` (its id
+  and version not its place's, not JSON, an origin not its store's, past 128 KiB compact
+  (`PACKAGE_MAX_BYTES`), a release of an id and version Fluxbee ships, or the package's check); or
+  `not_offered` while the withdrawals' file does not read (`withdrawals_error` says why). With an
+  id and a version (`GET /architect/packages/{id}/{version}`), that package whole. Hidden files
+  and files other than `.json` are not packages. `GET /api/status` keeps the counts as `packages`:
+  `offered`, `withdrawn`, each `refused` with why, and `withdrawals_error`.
+- **A release** comes only from the chat, with the operator's CONFIRM (stage 3 §11):
+  - `release_package` takes the whole package and checks it as SY.deploy will read it: an object
     whose id and version are each 1 to 64 of `[a-z0-9._-]`, its kind one of the three, its origin
-    `custom` or `catalog` (never `system`), a size a publish carries, and
-    a version neither store holds. SY.deploy checks the rest on the publish. A refusal comes back
-    as the tool's error.
+    `custom` or `catalog` (never `system`), at most 128 KiB compact, the package's whole check, a
+    version neither store holds, and one not older than the three versions Archi keeps. A refusal
+    comes back as the tool's error, with why, before any CONFIRM.
+  - Archi's store keeps three versions of a package (§5 P4): the staged message of a fourth names
+    the oldest its CONFIRM removes, which SY.deploy offers no more; the deployments that run it
+    keep running on their copies. A release older than the three kept is refused
+    (`VERSION_TOO_OLD`).
   - A staged release takes the place of a staged plan in that chat, as a new plan takes a staged
     release's, and the chat holds it as `package_release`: other messages are `blocked`, and the
     UI offers *Release package* or *Discard*.
-  - `CONFIRM` writes it once (the whole file under a hidden name, then linked in, mode 0644; a
-    version already there is refused) and publishes it at once, one publish at a time with the
-    CI's passes. `CANCEL` drops it: "Package release discarded: nothing was written."
-  - SY.deploy's refusal removes the file, and the chat says why. A publish with no verdict leaves
-    the file: the CI's next pass sends it, and removes it if SY.deploy refuses it then.
-  - An SCMD `cd_publish` sends a package as written and writes nothing to the CI.
+  - `CONFIRM` checks it again and writes it once (the whole file under a hidden name, then linked
+    in, mode 0644; a version already there is refused): SY.deploy offers it from that moment, and
+    no message goes to anyone. `CANCEL` drops it: "Package release discarded: nothing was
+    written."
+- **The operator's changes** (§5 P2), Archi's own SCMDs, answered at once on its store, never the
+  AI's (no tool reaches Archi's own paths), each recorded in the chat's `operations` table with
+  its outcome (`architect_package_withdraw`, `architect_package_offer`,
+  `architect_package_delete`; `handle_package_change_scmd`):
+  - `POST /architect/packages/{id}/{version}/withdraw`: SY.deploy offers it no more, whatever
+    restarts, until it is offered again; the deployments that run it keep running on their copies.
+    A version Fluxbee ships is withdrawn the same way.
+  - `POST /architect/packages/{id}/{version}/offer`: a withdrawn version offered again; the answer
+    says whether SY.deploy offers it, or why not.
+  - `DELETE /architect/packages/{id}/{version}`: one of Archi's releases deleted, its withdrawal
+    with it. A shipped version is refused (`PACKAGE_SHIPPED`: withdraw it; it leaves with the .deb
+    that stops shipping it).
+
+  Each names its package by its path (a body is `{}` or none), answers `payload` `{id, version,
+  changed, message, package}` (the version as the listing shows it after, null once deleted) or a
+  store's code (`NOT_FOUND`, `PACKAGE_SHIPPED`, `WITHDRAWALS_UNREADABLE`, `STORE_UNAVAILABLE`), and
+  logs one line (`the operator's change to its CI`).
+- **The withdrawals' file**, `/var/lib/fluxbee/state/packages/withdrawn.json`
+  (`{"withdrawn": [{id, version, by, at_ms}]}`), is Archi's alone, written whole (a temporary
+  file, then renamed). Withdrawing a version no store holds is refused; a line of a version no
+  store holds any more goes at the next write, and always before a release. A file that does not
+  read refuses every write over it, and SY.deploy offers nothing until it reads.
 
 ## Messages page
 
@@ -844,7 +843,7 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
   `VAULT_SECRET_CHANGED` is not gated.
 - **Incoming channel**: `user`, `chat` and `text` messages, stored to an impersonation session.
 - **Sends**: `ADMIN_COMMAND` to `SY.admin@<hive>` (reads, SCMD, the executor, `inventory` for
-  the status, `cd_publish` for its CI), vault reads, usage records, impersonation messages.
+  the status), vault reads, usage records, impersonation messages.
   Admin timeouts: 120 s for the executor (`JSR_ADMIN_EXECUTOR_TIMEOUT_SECS`), and 35 min more for each `add_hive` step of the
   plan it runs, since SY.admin's executor follows each join to its end, for up to 30 min, before
   the next step; 90 s more for each workflow deploy or removal; 240 s more for each
@@ -870,10 +869,11 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
 - `/var/lib/fluxbee/state/pipeline/<run_id>/`, `/var/lib/fluxbee/state/manifests/`,
   `/var/lib/fluxbee/state/cookbook/`, `/var/lib/fluxbee/state/software-upload-staging/`.
 - `/var/lib/fluxbee/state/packages/<id>/<version>.json`: Archi's released packages, each written
-  once; it reads the shipped ones at `/usr/share/fluxbee/solutions/<id>/<version>.json`.
+  once, three versions kept of each; `/var/lib/fluxbee/state/packages/withdrawn.json`, the
+  withdrawals, Archi's alone; it reads the shipped ones at
+  `/usr/share/fluxbee/solutions/<id>/<version>.json`. SY.deploy reads all three.
 - The blob root: attachments and uploads (`staging/`, then `active/`), and `agent-assets/`.
-- Pending plans, staged releases, the CI's publish outcomes and the status cache are kept in
-  memory only.
+- Pending plans, staged releases and the status cache are kept in memory only.
 
 ## Failure behavior
 
@@ -888,7 +888,8 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
 
 - `curl -s http://127.0.0.1:3000/healthz` on the motherbee: `status` (`loading`, `ok`,
   `degraded`), `router_connected`, `admin_available`, the state of the main components, and
-  `packages`, what the CI's publish to SY.deploy did.
+  `packages`, the CI's counts as SY.deploy reads it (`offered`, `withdrawn`, each `refused` with
+  why, `withdrawals_error`).
 - `systemctl status sy-architect`; the log line `sy.architect axum listening` marks HTTP up.
 - In the chat: `SCMD: curl -X GET /architect/control/config-get` shows whether the AI key and the
   messages database are configured.
@@ -899,6 +900,8 @@ relative `docs/archi/handbook_fluxbee.md`) and `build_archi_prompt` appends it a
 - [SY.orchestrator](sy-orchestrator.md): the watchdog's loopback check.
 - [SY.vault](sy-vault.md): the AI key and the `postgres` secret.
 - [SY.storage](sy-storage.md): writes the `turns` table the Messages page reads.
+- [SY.deploy](sy-deploy.md): deploys the packages Archi's CI offers, read from the same stores.
+- [The package catalog from one store](../package-catalog-one-store-v1.md): the CI's design.
 - [Archi spec](../history/onworking-coa/sy-architect-spec.md): the original design.
 - [Host posture spec](../host-posture-and-exposure-spec-v1.md): why Archi stays on loopback.
 - [Router stream](../router-stream-v1.md): usage records.

@@ -30,11 +30,11 @@ REMOVED (operator decisions, 2026-09-28):
     does not remove, and counts them in its log line (packages_left=);
   - nodes launched by users, on every hive: kill_node + purge_instance, which also deletes the
     node's ILK, its dedicated vault secrets and its timers;
-  - SY.deploy's records of what it deployed (state/sy-deploy/deployments/ and journal/): the
-    nodes and ILKs they name go with the users' above, so SY.deploy is held down from the start
-    (it would resume a deployment under way) and its records go once the ILKs are purged; its
-    packages' copies and their publications stay (state/sy-deploy/sources/ and published/, the
-    installation's catalog);
+  - SY.deploy's records of what it deployed (state/sy-deploy/deployments/ and journal/) and the
+    packages' copies they pinned (state/sy-deploy/sources/): the nodes and ILKs they name go with
+    the users' above, so SY.deploy is held down from the start (it would resume a deployment under
+    way) and its records and copies go once the ILKs are purged. The catalog is the package
+    stores, which stay (KEPT below);
   - the remaining user ILKs (humans/agents/temporaries created by messages or by Cloud), and
     every tenant but the root -- PURGED: identity's delete only marks (reversible, keys reserved),
     so the reset marks and then purges; ilks/tenants some earlier delete left marked go too;
@@ -50,7 +50,8 @@ REMOVED (operator decisions, 2026-09-28):
     the SYSTEM policy is baked into the router and untouched).
 
 KEPT: the installation (package, /etc/fluxbee, vault master key, TLS, mesh and spokes, the system
-solutions the package ships in /usr/share/fluxbee/solutions/), what
+solutions the package ships in /usr/share/fluxbee/solutions/), Archi's released packages and the
+operator's withdrawals (state/packages/, docs/package-catalog-one-store-v1.md), what
 starts as SYSTEM (SY.* nodes and ILKs with their ICH and config -- e.g. the Cloud door, SY.cloud's,
 stays published), routes/VPNs/taps and the operational history
 (admin command log, deploy history, vault audit, SY.admin's publication ledger, whose rows say
@@ -68,6 +69,7 @@ which has no API: its tables are truncated with the storage consumers stopped.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -102,10 +104,10 @@ WF_NODE_PREFIX = "WF."
 WF_HIVE_ROLES = ("motherbee", "worker")  # the roles that run SY.wf-rules (src/release_settings.rs)
 COGNITION_HIVE_ROLES = ("motherbee", "worker")  # the roles that run SY.cognition (the same)
 CONVERSATION_DIRS = ("thread-state", "immediate-memory")
-# SY.deploy's records of what it deployed (docs/nodes/sy-deploy.md): removed; its packages' copies
-# and their publications (sources/, published/) stay.
+# SY.deploy's records of what it deployed and the packages' copies they pinned (sources/<id>/, the
+# records' own, docs/nodes/sy-deploy.md): removed. The package stores stay: the .deb's and Archi's.
 DEPLOY_STATE = os.path.join(STATE_DIR, "state", "sy-deploy")
-DEPLOY_RECORD_DIRS = ("deployments", "journal")
+DEPLOY_RECORD_DIRS = ("deployments", "journal", "sources")
 
 
 def die(msg):
@@ -337,13 +339,18 @@ def deploy_records():
 
 
 def remove_deploy_records():
-    """Removes SY.deploy's records and journals, SY.deploy held down. Answers the paths left."""
+    """Removes SY.deploy's records, journals and the packages' copies they pinned (a directory
+    per package under sources/), SY.deploy held down. Answers the paths left."""
     left = []
     for d in DEPLOY_RECORD_DIRS:
         path = os.path.join(DEPLOY_STATE, d)
         try:
             for f in os.listdir(path):
-                os.remove(os.path.join(path, f))
+                entry = os.path.join(path, f)
+                if os.path.isdir(entry) and not os.path.islink(entry):
+                    shutil.rmtree(entry)
+                else:
+                    os.remove(entry)
         except FileNotFoundError:
             continue
         except OSError as e:
@@ -702,8 +709,9 @@ def main():
     for i in ilks_now:
         print("    %s  %-8s %s%s" % (i.get("ilk_id"), i.get("ilk_type"), i.get("display_name") or i.get("node_name") or "",
                                    "  [already marked]" if i.get("deleted_at_ms") else ""))
-    print("    + SY.deploy's records of what it deployed (state/sy-deploy/deployments/, journal/;"
-          " SY.deploy held down until they go): %d" % len(deployments))
+    print("    + SY.deploy's records of what it deployed and the copies they pinned"
+          " (state/sy-deploy/deployments/, journal/, sources/; SY.deploy held down until they go):"
+          " %d" % len(deployments))
     print("[4] vault secrets to delete (everything but infra): %d" % len(secrets_now))
     for s in secrets_now:
         md = s.get("metadata") or {}

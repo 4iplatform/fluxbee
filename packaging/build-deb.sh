@@ -251,10 +251,11 @@ ln -sf ../share/fluxbee/fluxbee-firstboot "$DEST/usr/bin/fluxbee-firstboot"
 # The base-node manifest travels to the target too: fluxbee-seed-runtimes reads it to register the
 # runtimes the package brings, and to retire those it no longer brings (FINDINGS A-413).
 install -m0644 packaging/base-nodes.json "$DEST/usr/share/fluxbee/base-nodes.json"
-# The system solutions (docs/digital-executive-v1-stage-3.md §3): the packages that ship with
-# Fluxbee, `packaging/solutions/<id>/<version>.json`, the plain ED's among them. Read-only for
-# Archi, which publishes them to SY.deploy at its start; replaced on every upgrade (the package's,
-# never config), and kept by the factory reset.
+# The system solutions (docs/package-catalog-one-store-v1.md): the packages that ship with
+# Fluxbee, `packaging/solutions/<id>/<version>.json`, the plain ED's among them. One of the two
+# package stores SY.deploy offers and Archi lists, both read-only; replaced on every upgrade (the
+# package's, never config), so a version the .deb stops shipping leaves the catalog with it, and
+# kept by the factory reset.
 install -d -m0755 "$DEST/usr/share/fluxbee/solutions"
 while IFS= read -r -d '' solution; do
   install -D -m0644 "$solution" "$DEST/usr/share/fluxbee/solutions/${solution#packaging/solutions/}"
@@ -288,7 +289,7 @@ Description: Fluxbee internal-network orchestration mesh
  architect, cognition, timer, wf-rules, deploy, opa-rules, frontdesk, edge,
  cloud, web, blob) plus the managed runtimes (ai.generic, wf.engine) seeded
  under dist/runtimes per packaging/base-nodes.json, and the system solutions
- Archi publishes to SY.deploy (/usr/share/fluxbee/solutions).
+ SY.deploy offers (/usr/share/fluxbee/solutions).
  Binaries + dist/core manifest (hashes baked at build), systemd units, and a
  first-boot helper. Run 'sudo fluxbee-firstboot' after install.
 EOF
