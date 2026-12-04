@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.185** | 2026-12-04 | `fb20e847` | motherbee + spokes (core): the package catalog from one store (FINDINGS A-427): one reader in the core library of the .deb's packages and Archi's releases, for Archi's listing and SY.deploy's catalog alike; SY.deploy's catalog read from the files, each order pinning its version's copy; Archi's release checked at staging, three versions kept, the operator's withdraw, offer and delete as Archi's own recorded SCMDs; SY.admin's `cd_publish`, `cd_unpublish` and `cd_delete_source` out (registry 34); `CATALOG_NOT_READY` gone | ✅ live, gate0285 29 PASS, 0 FAIL, no model call; A-427 closed; P5's `published/` removed by hand | snapshot `pre-onestore-0-1-185` |
 | **0.1.184** | 2026-12-04 | `3ff94dab` | motherbee + spokes (core): the ED's settings (an ED's zone, country, region and default language in its person's document; Cloud's `set_ed_settings`; ai.generic reads them live; plain-ed 4 with no `additional_languages`, FINDINGS A-423); the maintenance release (plain-ed 1 to 3, WhatsApp's blank and the old IO nodes' code out; SY.deploy's `cd_delete_source` and `cd_forget`); A-425 (a purge removes the person's documents) and A-426 (an unpublish deletes the exposure's keys) | ✅ live, gate0284 41 PASS (2 FAILs of the gate tool, redone), 4 model calls; 8.x's test data phase 2; found A-428 | snapshot `pre-maint-0-1-184` (`apt install fluxbee=0.1.183` alone leaves the standing ED without its definition) |
 | **0.1.183** | 2026-12-03 | `fd9e1181` | motherbee + spokes (core): FINDINGS A-417 (no runtime pin in SY.deploy: a deployment's nodes run the version their package names, `current` unless it names one; the record names none, and `cd_get`, `cd_list` and `cd_tree` name a node's version only in its `status`) and A-418 (a spoke's orchestrator writes needrestart's exclusion of Fluxbee's units with its core units, at each boot and each core update) | ✅ live, gate0283 19 PASS, 0 FAIL (1 SEE: the two old IO.imap nodes keep their pins, stopped); found A-420 | snapshot `pre-nopin-0-1-183` |
 | **0.1.182** | 2026-12-03 | `5ce31a04` | motherbee + spokes (core): io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md): SY.cloud, SY.web and SY.blob @motherbee, units of the .deb with system ILKs; the old IO nodes retired and Cloud's door published again (a new URL and token); `get_ilk` by email answers without `matches` (A-399), A-256 closed by deletion; the operator's brake, `close_all_exposures` | ✅ live, gate0282 34 PASS (2 FAILs of the gate tool, redone); found A-417, A-418, A-419 | snapshot `pre-sy-0-1-182` (the IO nodes are gone: `apt install fluxbee=0.1.181` alone does not bring them back) |
@@ -193,6 +194,79 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.185 — the package catalog from one store (FINDINGS A-427)
+
+- **Date:** 2026-12-04 · **Previous version:** 0.1.184 · **Commit:** `fb20e847`.
+- **Scope:** motherbee and the three spokes (core): the core library (`package_store`), SY.deploy,
+  SY.architect, SY.admin, SY.cloud, the SDK, the factory reset and the .deb's texts. Branch
+  `coa/one-store`, parts 1 to 5 (`7ea8f22f`, `4af1ce36`, `b14b1331`, `379b04e6`, `fb20e847`),
+  CI green on each.
+- **Why:** A-427: a withdrawal or a deletion of a package version lasted until Archi's next start,
+  since Archi published its whole CI at each start, and a version the .deb stopped shipping stayed
+  offered until it was removed by hand: two writers of one datum. The operator's call on
+  2026-12-04: one store, which Archi writes and SY.deploy reads
+  (docs/package-catalog-one-store-v1.md); its details (§5, P1 to P6) OK'd the same day.
+- **What changed:**
+  - **One reader** in the core library (`src/package_store.rs`) of the two stores, the .deb's
+    (`/usr/share/fluxbee/solutions`) and Archi's releases (`state/packages`), for Archi's listing
+    and SY.deploy's catalog alike; the withdrawals' file (`state/packages/withdrawn.json`), Archi's
+    alone, written whole, and one that does not read offers nothing.
+  - **SY.deploy:** its catalog is the stores, read at each `cd_catalog` and `cd_deploy`; an order
+    pins its version's copy under `sources/`, and a copy goes with the last record that names it.
+    `cd_publish`, `cd_unpublish`, `cd_delete_source`, `published/`, the versions kept,
+    `SOURCE_IN_USE` and `CATALOG_NOT_READY` out.
+  - **Archi:** the listing with each package's state (offered, withdrawn, refused, not offered);
+    a release checked whole at staging, written once at CONFIRM and offered at once; three
+    versions kept (`VERSION_TOO_OLD` for an older one); the operator's three SCMDs
+    (`POST /architect/packages/{id}/{version}/withdraw` and `/offer`,
+    `DELETE /architect/packages/{id}/{version}`), recorded in the chat's operations, never the
+    AI's; the publish loop out.
+  - **SY.admin:** the three actions out, the registry at 34 (138 actions). **Cloud:**
+    `cd_catalog` as before; `CATALOG_NOT_READY` gone (its contract's §9, 0.1.185).
+- **Build:** on fb-build 15:43:11–16:08:01Z (24.8 min); published in 14 s.
+- **The deploy:** the mark at 16:08:32Z; `ops deploy 0.1.185 --snapshot pre-onestore-0-1-185 --drop
+  pre-maint-0-1-184` in 279 s: snapshots 30.5 s, the motherbee's apt 135.0 s, its admin on the
+  version 41.2 s, the spokes answering 10.5 s, the installation update call 27.4 s, the hives on
+  the target 19.2 s (worker1 last, 44.5 s after the call), health 7.6 s, clean. SY.deploy's first
+  start on 0.1.185 logged nothing but its start: the one copy its store held, plain-ed 4, is the
+  standing ED's record's.
+- **P5, by hand** (the design's §5): SY.deploy's `published/` (one file, plain-ed 4's publication,
+  12 KB) removed on the motherbee in 1.6 s at 16:13:44Z. `sources/` holds plain-ed 4 alone, one
+  record. No code reads the old layout.
+- **Checked on 8.x (the gate, gate0285, 16:13:24–16:16:23Z; `scratchpad/gate-tools/r185_gate.py`,
+  git-ignored; 29 PASS, 0 FAIL; no model call; each step alone):**
+  - **The smoke:** a throwaway node RUNNING in 9.9 s on 0.1.185, stopped; a stopped one reads
+    STOPPED.
+  - **The catalog from the files:** the door's `cd_catalog` lists plain-ed 4 (0.63 s), its hash
+    the standing ED's copy's; Archi's listing: plain-ed 4 offered, store `system`, no withdrawals
+    error; Archi's status: `offered` 1, `withdrawn` 0, nothing refused.
+  - **A-427's proof:** the SCMD withdraw of plain-ed 4 (3.51 s through the guest agent), recorded
+    `succeeded`, with Archi's log line for the operator's change. The door's catalog left it out
+    (2.63 s at the client; the hive answered in 14 ms: the rest was the way to the door), and a
+    `cd_deploy` of it answered `SOURCE_NOT_FOUND` (0.83 s), nothing recorded. Archi's listing:
+    withdrawn, by the operator; withdrawn again: nothing changed. **SY.architect restarted** (3.2
+    s): still withdrawn 2.4 s later; **SY.deploy restarted** (3.1 s): the door's catalog empty 0.5
+    s later. Offered again (recorded): the door's catalog listed it (0.55 s).
+  - **A shipped version's deletion:** refused `PACKAGE_SHIPPED`, recorded as failed; still
+    offered. A withdrawal of a version no store holds (plain-ed 9): `NOT_FOUND`.
+  - **The standing test ED** (dp7amzgf6k, plain-ed 4 in `pruebas`): active through it all, its
+    conscious RUNNING.
+  - **An ED born, removed and forgotten:** active in 5.8 s, removed through the door in 3.2 s,
+    forgotten through SY.admin (`cd_forget`, 1.87 s); plain-ed 4's copy stays, since the standing
+    ED's record names it.
+  - **Clean:** the throwaway's person purged; its conscious's retired ILK purged by hand (the gate
+    tool read the node's ILK at the wrong key, `ilk_id` instead of `identity.ilk_id`, fixed in the
+    tool); the smoke node purged; the gate's Archi session deleted. Identity holds no marked ILK.
+- **The timeline (`ops timeline` since the mark):** no ERROR. The deploy's usual WARNs: SY.vault's
+  restart re-announced its secrets, and SY.identity and SY.storage restarted for it (A-420);
+  worker1's identity delta stream reconnected while the motherbee's SY.identity restarted.
+- **Rollback:** snapshot `pre-onestore-0-1-185`. With `apt install fluxbee=0.1.184` alone, 0.1.184's
+  SY.deploy finds its copy of plain-ed 4 with no publication (`published/` is gone), and 0.1.184's
+  Archi publishes the .deb's packages again at its start; the withdrawals' file is not read by
+  0.1.184. The standing ED runs on its copy either way.
+- **What stays on 8.x:** the root tenant; `pruebas` with its two AI keys, AI.pruebas@worker1, the
+  stopped AI.gate0233 and the standing ED (until io.imap's gate); the archi exposure; Cloud's door.
 
 ## 0.1.184 — the ED's settings, the maintenance release, and a purge's and an unpublish's leftovers (FINDINGS A-423, A-425, A-426)
 
