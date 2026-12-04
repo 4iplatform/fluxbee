@@ -249,6 +249,7 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `cd_remove` | relay | yes | remove a deployment (a connection, a capability), or a whole Digital Executive |
 | `cd_catalog` | relay | yes | the packages your tenant is offered, with their forms and a connection's sheet |
 | `cd_tree` | relay | yes | your tenant's Digital Executives, their parts, connections and deployments |
+| `set_ed_settings` | relay | yes | change one of your EDs' settings: its zone, country, region and default language (from 0.1.184, §5.9) |
 
 *relay* = SY.cloud turns it into a hive admin action; *local* = SY.cloud answers it itself, the fast
 identity reads straight from the hive's registry in memory. *refused*: the op takes no tenant and
@@ -1268,11 +1269,12 @@ own `ilk_id`.
   0.1.180 (§9). Before 0.1.160 the door answers
   these ops `INVALID_REQUEST` (an unknown op).
 - **Your tenant, always.** Each op takes the envelope `tenant_id` (rule 3) and acts on that tenant
-  alone: a deployment or an ED of another tenant answers `NOT_FOUND`, `cd_list` and `cd_tree` list
-  only yours, and `cd_catalog` what your tenant is offered.
+  alone: a deployment or an ED of another tenant answers `NOT_FOUND` (`ILK_NOT_FOUND` for
+  `set_ed_settings`), `cd_list` and `cd_tree` list only yours, and `cd_catalog` what your tenant is
+  offered.
 - **Each op takes only the params listed for it:** any other param is refused with
   `INVALID_REQUEST`, not ignored as rule 1 says for the other ops. A `null` reads as absent, inside
-  `blanks` too.
+  `blanks` too; in `set_ed_settings`' `settings`, `region_code: null` removes the region.
 - **No secret travels.** A credential is stored with `put_token`; an order and every answer carry
   its key's name only.
 - **An ED's nodes are SY.deploy's.** `list_nodes` shows them, `launched_by:
@@ -1291,6 +1293,7 @@ own `ilk_id`.
 | `cd_list` | `grouping_kind`, `grouping_id`: both optional filters; `limit`, `cursor`: a page (from 0.1.179) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
 | `cd_tree` | none | `{status, tenant_id, infra, eds}` |
+| `set_ed_settings` | `ilk_id`, `settings` (from 0.1.184) | `{status, ilk_id, document_hash, file}` |
 
 #### The catalog: Cloud's forms
 
@@ -1760,6 +1763,48 @@ answers `CATALOG_NOT_READY` meanwhile. Its two params, both optional filters:
 A removed ED leaves `eds` (its deployments stay in `cd_list`), and a birth that failed before its
 ED was made never shows there.
 
+#### `set_ed_settings`
+
+From 0.1.184. It changes an ED's settings, never who it is: its name, company, email, short id and
+persona stay as it was born with them. `tenant_id` at the root, and two params, nothing else:
+
+| field | | |
+|---|---|---|
+| `params.ilk_id` | required | the ED's `ilk_id`, as `cd_tree` lists it (its `grouping.id`) |
+| `params.settings` | required | an object of at least one of the four below, and nothing else |
+
+| setting | what |
+|---|---|
+| `timezone` | the ED's zone, as the IANA database spells it, its case included: `Europe/Madrid`, `America/Argentina/Buenos_Aires`, `UTC`. An old name the database keeps as a link, such as `America/Buenos_Aires`, passes |
+| `country_code` | the country where the ED works |
+| `region_code` | a region of it, optional: `null` removes it |
+| `primary_language` | the language the ED speaks by default, such as `es` |
+
+Each is text of at most 64 bytes, not empty, with no control character.
+
+The hive writes a new version of the ED's document, those settings changed and every other field
+as it was, in one step: two edits never lose each other.
+
+```json
+{"status":"ok","op":"set_ed_settings","result":{"status":"ok","ilk_id":"ilk:…",
+ "document_hash":"<64 hex>","file":"person-<uuid>_<16 hex>.json"}}
+```
+
+- **`cd_tree`** shows the new values in the ED's `document`. The deployment's `blanks` (`cd_get`)
+  stay what the birth was ordered with: its history, never the ED's state.
+- **The ED takes them within about 10 s,** with no restart: its prompt names the new zone, and a
+  "tomorrow at 9" is the new zone's 9. Its pending tasks keep their instants, shown in the new
+  zone: one set for Friday 09:00 in Buenos Aires shows as Friday 13:00 in Madrid. Its memory does
+  not change.
+- **The same settings again** change nothing and answer the same `document_hash`: after an answer
+  whose outcome is unknown (`ADMIN_UNAVAILABLE`, §6), send them again.
+
+| `error_code` | when | what to do |
+|---|---|---|
+| `INVALID_REQUEST` | a param or a setting it does not take, none, or one that is not text as above; a zone the IANA database does not spell so; an ED whose birth has not written its document yet | fix the request; `error_detail` says what |
+| `ILK_NOT_FOUND` | the ILK is no ED of your tenant: another tenant's ED, a person's account, a node's identity, or none at all | |
+| `DOCUMENT_WRITE_FAILED`, `DB_NOT_READY`, `IDENTITY_UNAVAILABLE` | the hive could not write it, or could not tell whether the ILK is an ED of yours, just then: nothing changed | send it again |
+
 #### Errors
 
 | `error_code` | op | when | what to do |
@@ -1796,8 +1841,9 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   login, stores what it gives with `put_token`, and the order names that key, as for a password.
 - **Infrastructure packages:** none ships, and `cd_tree`'s `infra` stays empty until one, or a
   capability for every ED, is deployed.
-- **No edit:** a deployment's blanks change by removing it and adding it again, and a connection
-  does not move to another ED (remove it, and add another).
+- **No edit but an ED's settings:** from 0.1.184 `set_ed_settings` changes an ED's zone, country,
+  region and default language. The rest of a deployment's blanks change by removing it and adding
+  it again, and a connection does not move to another ED (remove it, and add another).
 - **One email per ED,** the one it was born with.
 - **No channel IO runs from 0.1.179:** the channel IO nodes are being written again, on one
   skeleton, and the package no longer brings io.imap, io.wapp, io.slack or io.api. From 0.1.180
@@ -1994,6 +2040,13 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.184
+
+- **An ED's settings change** (docs/digital-executive-v1-cloud-asks.md §1): `set_ed_settings`
+  (§5.9) changes an ED's zone, country, region and default language, never who it is. Its conscious
+  takes them within about 10 s, with no restart. After the birth the ED's document is the truth:
+  `cd_tree` shows it, and the deployment's blanks stay what the birth was ordered with.
 
 ### 0.1.183
 

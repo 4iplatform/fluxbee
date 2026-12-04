@@ -96,6 +96,11 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     ("cd_remove", "cd_remove"),
     ("cd_catalog", "cd_catalog"),
     ("cd_tree", "cd_tree"),
+    // An ED's settings (docs/digital-executive-v1-cloud-asks.md §1.4): its zone, country, region
+    // and default language, never who it is. It relays to the settings mode of
+    // `set_person_document`, which SY.admin takes from SY.cloud for a virtual person of the tenant
+    // Cloud claims alone, never the whole document (`enforce_cloud_relay_content`).
+    ("set_ed_settings", "set_person_document"),
 ];
 
 /// The params each of SY.deploy's orders takes from Fluxbee Cloud (docs/digital-executive-v1-stage-2.md
@@ -167,6 +172,7 @@ pub const CLOUD_EXPOSED_ACTIONS: &[&str] = &[
     "cd_remove",
     "cd_catalog",
     "cd_tree",
+    "set_person_document",
 ];
 
 /// The [`CLOUD_EXPOSED_ACTIONS`] set computed from [`CLOUD_OP_ACTIONS`] (deduped, first-seen order).
@@ -288,6 +294,8 @@ pub fn cloud_action_catalog() -> Value {
           "summary": "Remove one deployment of YOUR tenant (the envelope tenant_id), params.deployment_id, or a whole grouping, an ED, params.grouping_id: exactly one of the two. Answers at once {accepted: true, ...}: read cd_get until removed. An ED's nodes are retired, their identities kept and marked, and the ED is marked; its credentials stay, for you to delete (delete_token). The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE. One of another tenant answers NOT_FOUND. BUSY and DEPLOY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_catalog", "category": "relay",
           "summary": "The packages ready to deploy that YOUR tenant (the envelope tenant_id) is offered: the system and catalog ones, offered to every tenant, and the custom ones made for yours. Each with its kind (executive: a new ED; connection: one IO, a channel of one ED, with its sheet; capability: an extension of one ED, deployed into it; infrastructure: for all your EDs), origin (system, catalog, custom), title, description, versions and blanks, the fields cd_deploy's params.blanks takes. params.kind (optional): one kind. params.grouping_id (optional): one ED, its grouping.id: a capability offered to named EDs only is listed only for one of them. DEPLOY_UNAVAILABLE (retryable): read it again." },
+        { "op": "set_ed_settings", "category": "relay",
+          "summary": "Change the settings of an ED of YOUR tenant (the envelope tenant_id), never who it is: params.ilk_id (the ED's, as cd_tree lists it) + params.settings, at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code (where the ED works), region_code (null removes it) and primary_language (the language it speaks by default), each text of at most 64 bytes. Identity writes a new version of the ED's document, which cd_tree shows; its conscious takes the settings within about 10 s, with no restart, and its pending tasks keep their instants, shown in the new zone. Returns {status, ilk_id, document_hash, file}; the same settings again change nothing. An ILK that is no ED of your tenant answers ILK_NOT_FOUND. INVALID_REQUEST: a zone the IANA database does not name so, a field it does not take, or an ED whose birth has not written its document yet. DOCUMENT_WRITE_FAILED, DB_NOT_READY and IDENTITY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_tree", "category": "relay",
           "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Never a secret. No params." }
     ])
@@ -372,7 +380,8 @@ mod tests {
                 "cd_list",
                 "cd_remove",
                 "cd_catalog",
-                "cd_tree"
+                "cd_tree",
+                "set_person_document"
             ]
         );
     }
@@ -417,6 +426,10 @@ mod tests {
             Some("list_tenant_nodes")
         );
         assert_eq!(admin_action_for_cloud_op("stop_node"), Some("kill_node"));
+        assert_eq!(
+            admin_action_for_cloud_op("set_ed_settings"),
+            Some("set_person_document")
+        );
         assert_eq!(admin_action_for_cloud_op("delete_node"), Some("kill_node"));
         assert_eq!(
             admin_action_for_cloud_op("get_usage"),

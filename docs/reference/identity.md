@@ -416,7 +416,8 @@ holds what it is inside Fluxbee ([digital-executive-v1-stage-2](../digital-execu
 §1). Three messages write it, each from exactly `SY.admin@motherbee` (no prefix, no other hive's
 SY.admin, never Archi or SY.deploy directly), on the primary. SY.admin's actions
 `create_virtual_person`, `set_ilk_works_for` and `set_person_document` send them, for SY.deploy, the
-operator and Archi. Each write is persisted in one transaction (`commit_ilk_changes`), sent to the
+operator and Archi, and `set_person_document`'s settings mode for Fluxbee Cloud too (SY.cloud's
+`set_ed_settings`, for an ED of its tenant, checked by SY.admin). Each write is persisted in one transaction (`commit_ilk_changes`), sent to the
 replicas as an `IlkUpsert` and applied to the SHM before the answer; the same request again
 changes nothing and sends no delta. A refusal's detail names what the request takes, never a value
 it sent (FINDINGS A-232). The IOs that work for the ED take its email over and add its other

@@ -352,7 +352,8 @@ SY.admin sends the operator's and Fluxbee Cloud's tenant and ILK operations
 (`handle_identity_command` in `src/bin/sy_admin.rs`), `ILK_RETIRE_HIVE` for its
 `retire_hive_ilks` and after each `remove_hive` (`handle_retire_hive_ilks`), and the Digital
 Executive's three (below) for its `create_virtual_person`, `set_ilk_works_for` and
-`set_person_document`, which SY.deploy, the operator and Archi call.
+`set_person_document`, which SY.deploy, the operator and Archi call, and Fluxbee Cloud for its
+EDs' settings alone (SY.cloud's `set_ed_settings`, checked by SY.admin).
 
 ## The Digital Executive's identity
 

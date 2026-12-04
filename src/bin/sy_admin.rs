@@ -6494,8 +6494,12 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // (docs/digital-executive-v1-stage-1.md §1.2).
         | "create_virtual_person"
         // Whom an ILK works for and a person's document (docs/digital-executive-v1-stage-2.md
-        // §1.1, §1.2): Archi and the operator in this stage, never Fluxbee Cloud, which reaches an
-        // ED only through SY.deploy (§8).
+        // §1.1, §1.2): Archi and the operator in this stage. Fluxbee Cloud reaches an ED's parts
+        // only through SY.deploy (§8), and its document only through its settings: SY.cloud's
+        // `set_ed_settings`, admitted by CLOUD_EXPOSED_ACTIONS and narrowed to the settings mode of
+        // an ED of the tenant it claims (`enforce_cloud_relay_content`,
+        // `refuse_cloud_settings_of_no_ed_of_its_tenant`; docs/digital-executive-v1-cloud-asks.md
+        // §1.4).
         | "set_ilk_works_for"
         | "set_person_document"
         | "delete_tenant"
@@ -11058,6 +11062,13 @@ async fn dispatch_internal_admin_command(
     {
         return Ok(refusal);
     }
+    // ...and changes the settings of an ED of the tenant it claims alone
+    // (docs/digital-executive-v1-cloud-asks.md §1.4).
+    if let Some(refusal) =
+        refuse_cloud_settings_of_no_ed_of_its_tenant(ctx, caller_l2_name, action, &params)
+    {
+        return Ok(refusal);
+    }
     let params = stamp_relay_facts(action, params, caller_l2_name, &ctx.hive_id);
     match action {
         "publish_artifact" => {
@@ -11931,6 +11942,12 @@ fn stamp_relay_facts(
             object.insert("include_deleted".to_string(), serde_json::Value::Bool(true));
             object.insert("exclude_root".to_string(), serde_json::Value::Bool(true));
         }
+        // An ED's settings: the claimed tenant was the check's (enforce_cloud_relay_content,
+        // refuse_cloud_settings_of_no_ed_of_its_tenant); SY.identity takes the person and its
+        // settings alone.
+        "set_person_document" if cloud_relay => {
+            object.remove("tenant_id");
+        }
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): who asks, and the tenant
         // Fluxbee Cloud claims, which enforce_cloud_relay_content checked: SY.deploy answers
         // NOT_FOUND for anything of another tenant and lists only that one. The operator (over
@@ -12040,6 +12057,26 @@ fn enforce_cloud_relay_content(
         "set_ilk_tenant" => {
             cloud_claimed_tenant(params.get("tenant_id"), action)?;
             only_fields(Some(params), &["ilk_id", "tenant_id", "on_behalf_of"])?;
+        }
+        // An ED's settings, SY.cloud's set_ed_settings (docs/digital-executive-v1-cloud-asks.md
+        // §1.4): the settings mode alone, never a whole document, for the claimed tenant. Whether
+        // the ILK is an ED of that tenant is read apart, from identity's shared memory
+        // (`refuse_cloud_settings_of_no_ed_of_its_tenant`).
+        "set_person_document" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(Some(params), &["ilk_id", "settings", "tenant_id"])?;
+            if params
+                .get("ilk_id")
+                .and_then(|v| v.as_str())
+                .is_none_or(|ilk_id| ilk_id.trim().is_empty())
+            {
+                return Err(format!("SY.cloud {action} must name the ED's ilk_id"));
+            }
+            if !params.get("settings").is_some_and(|v| v.is_object()) {
+                return Err(format!(
+                    "SY.cloud {action} carries an ED's settings, an object, and never a whole document"
+                ));
+            }
         }
         "update_tenant" => {
             cloud_claimed_tenant(params.get("tenant_id"), action)?;
@@ -12357,6 +12394,60 @@ async fn refuse_cloud_action_on_a_virtual_ilk(
         None => false,
     };
     is_virtual.then(|| internal_ilk_virtual(action))
+}
+
+/// Fluxbee Cloud's `set_person_document`, SY.cloud's `set_ed_settings`
+/// (docs/digital-executive-v1-cloud-asks.md §1.4), changes the settings of an ED of the tenant
+/// Cloud claims and of nobody else: the ILK must be a virtual person charged to that tenant, as
+/// identity's shared memory holds it (`ctx.ilk_by_id`). Any other answers `ILK_NOT_FOUND`, as one
+/// that does not exist, so Cloud never learns of another tenant's ED; a memory that cannot be read,
+/// `IDENTITY_UNAVAILABLE`, retryable, with nothing changed. `None` for every other caller and
+/// action, and for an ED of the claimed tenant, which goes on to SY.identity.
+fn refuse_cloud_settings_of_no_ed_of_its_tenant(
+    ctx: &AdminContext,
+    caller_l2_name: Option<&str>,
+    action: &str,
+    params: &serde_json::Value,
+) -> Option<InternalAdminDispatchResult> {
+    if action != "set_person_document" || !caller_l2_name.is_some_and(is_cloud_door_node) {
+        return None;
+    }
+    let field = |name: &str| {
+        params
+            .get(name)
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .unwrap_or_default()
+    };
+    let (ilk_id, tenant_id) = (field("ilk_id"), field("tenant_id"));
+    let held = match (ctx.ilk_by_id)(&ctx.hive_id, ilk_id) {
+        Ok(held) => held,
+        Err(reason) => {
+            return Some(internal_identity_unavailable(
+                action,
+                &format!(
+                    "identity's shared memory cannot be read ({reason}): whether the ILK is an \
+                     ED of the tenant is unknown, and nothing was changed; ask again"
+                ),
+            ))
+        }
+    };
+    let an_ed_of_the_tenant = held.is_some_and(|ilk| {
+        ilk.ilk_type == "human"
+            && ilk.is_virtual
+            && !tenant_id.is_empty()
+            && ilk.tenant_id == tenant_id
+    });
+    (!an_ed_of_the_tenant).then(|| InternalAdminDispatchResult {
+        http_status: error_code_to_http_status("ILK_NOT_FOUND"),
+        envelope: serde_json::json!({
+            "status": "error",
+            "action": action,
+            "payload": serde_json::Value::Null,
+            "error_code": "ILK_NOT_FOUND",
+            "error_detail": "no ED of the tenant Fluxbee Cloud claims has this ILK",
+        }),
+    })
 }
 
 /// Whether SY.identity's record of an ILK the shared memory does not hold, one marked deleted, is
@@ -17820,7 +17911,7 @@ fn admin_action_summary(action: &str) -> &'static str {
             "Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability); a capability may work for nobody, for every ED of its tenant. Null and null clear it. The identity SHM carries it."
         }
         "set_person_document" => {
-            "Write a new version of a person's document: SY.identity keeps it on the person, writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, and the identity SHM names its hash."
+            "Write a new version of a person's document, whole or only its settings (zone, country, region, default language): SY.identity keeps it on the person, writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, and the identity SHM names its hash."
         }
         "delete_tenant" => {
             "Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable."
@@ -18909,11 +19000,6 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
                 "The ILK's role for that person: conscious, channel, agent, connector (an IO to an external system) or capability (a capability's entry WF, the only role that may name no person). null, with a null works_for, clears the relation.",
             ),
         ],
-        "set_person_document" => vec![admin_action_body_field(
-            "document",
-            "object",
-            "The person's document, whole: an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public (docs/digital-executive-v1-stage-2.md §1.2).",
-        )],
         "vault_put" => vec![
             admin_action_body_field("key", "string", "Vault key to write."),
             admin_action_body_field(
@@ -18988,6 +19074,19 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
 
 fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        // Exactly one of the two (docs/digital-executive-v1-cloud-asks.md §1.4).
+        "set_person_document" => vec![
+            admin_action_body_field(
+                "document",
+                "object",
+                "The person's document, whole: an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public (docs/digital-executive-v1-stage-2.md §1.2); its personality.timezone, when it names one, a zone as the IANA database spells it. Exactly one of document and settings.",
+            ),
+            admin_action_body_field(
+                "settings",
+                "object",
+                "Only the person's settings, written into the personality of the document it holds, every other field as it was: at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code, region_code (null removes it) and primary_language (the default language), each text of at most 64 bytes. A person with no document yet has none to change. Exactly one of document and settings.",
+            ),
+        ],
         "list_admin_actions" => vec![admin_action_body_field(
             "view",
             "string",
@@ -19935,10 +20034,8 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
             "work_role": "conscious"
         }),
         "set_person_document" => serde_json::json!({
-            "document": {
-                "schema": 1,
-                "display_name": "Laura",
-                "company_name": "Client Co"
+            "settings": {
+                "timezone": "Europe/Madrid"
             }
         }),
         "create_tenant" => serde_json::json!({
@@ -20224,7 +20321,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
             r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/works-for -d '{"works_for":"ilk:550e8400-e29b-41d4-a716-446655440001","work_role":"conscious"}'"#
         }
         "set_person_document" => {
-            r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440001/document -d '{"document":{"schema":1,"display_name":"Laura","company_name":"Client Co"}}'"#
+            r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440001/document -d '{"settings":{"timezone":"Europe/Madrid"}}'"#
         }
         "delete_tenant" => {
             "curl -X DELETE /hives/motherbee/identity/tenants/tnt:550e8400-e29b-41d4-a716-446655440000"
@@ -20849,12 +20946,12 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "set_person_document" => vec![
             "A person's document (docs/digital-executive-v1-stage-2.md §1.2): sent to the primary's SY.identity as ILK_SET_DOCUMENT, which takes it from SY.admin@motherbee alone.",
-            "Body: {\"document\": {...}}: an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public. SY.identity checks it, and answers INVALID_REQUEST (400) otherwise.",
+            "Body: exactly one of {\"document\": {...}}, the document whole, an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public; and {\"settings\": {...}}, only its settings (docs/digital-executive-v1-cloud-asks.md §1.4): at least one of timezone, country_code, region_code and primary_language (the default language), each text of at most 64 bytes, not empty, with no control character, region_code null removing it, written into the personality of the document the person holds, every other field as it was. Either way the document's personality.timezone, when it names one, must be a zone as the IANA database spells it, such as Europe/Madrid. SY.identity checks the result whole, and answers INVALID_REQUEST (400) otherwise, and for settings of a person with no document yet or whose document has no personality.",
             "A person only: INVALID_ILK_TYPE (400) for any other ILK, ILK_NOT_FOUND (404) for one SY.identity does not hold.",
             "Each write is a new version: SY.identity keeps it on the person and writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, which the people folder (fluxbee-dist-people) sends to the workers; the identity SHM's document_hash, its hash's first 16 hex, names it. Another hive's SHM may name a file that has not arrived yet.",
             "The answer is {status, ilk_id, document_hash (the full SHA-256, 64 hex), file}. The document is never read through read_blob.",
             "503 DOCUMENT_WRITE_FAILED (the file could not be written) and 503 DB_NOT_READY (SY.identity's database not ready) changed nothing and carry payload.retryable true: ask again.",
-            "Callers: the operator's HTTP API and Archi. Fluxbee Cloud never: an ED's document is written by SY.deploy, which comes with its own row.",
+            "Callers: the operator's HTTP API and Archi, either way; SY.deploy, which writes an ED's document whole under its own row. Fluxbee Cloud only through SY.cloud's set_ed_settings: the settings alone, never a document (UNAUTHORIZED, 403), of an ED of the tenant it claims; any other ILK answers ILK_NOT_FOUND (404), and nothing is changed.",
         ],
         "create_virtual_person" => vec![
             "A virtual person is a human ILK marked virtual: a Digital Executive (docs/digital-executive-v1-design.md §3). It is created only this way, by the primary's SY.identity (ILK_CREATE_VIRTUAL, which takes it from SY.admin alone), never by a registration or a provision.",
@@ -25584,11 +25681,13 @@ fn works_for_request(payload: &serde_json::Value) -> Result<serde_json::Value, S
 }
 
 /// The ILK_SET_DOCUMENT request of a `set_person_document` (docs/digital-executive-v1-stage-2.md
-/// §1.2): the person and its document, an object. A field beyond these two is refused, never
-/// dropped. SY.identity decides the rest: the ILK is a person's, the document's schema, keys and
-/// size.
+/// §1.2, docs/digital-executive-v1-cloud-asks.md §1.4): the person and exactly one of its document,
+/// whole, and its settings, each an object (a `null` one is absent). A field beyond these is
+/// refused, never dropped. SY.identity decides the rest: the ILK is a person's; the document's
+/// schema, keys, zone and size; the settings' fields, and that a person whose settings change has a
+/// document.
 fn person_document_request(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-    const FIELDS: [&str; 2] = ["ilk_id", "document"];
+    const FIELDS: [&str; 3] = ["ilk_id", "document", "settings"];
     let Some(object) = payload.as_object() else {
         return Err("the request must be a JSON object".to_string());
     };
@@ -25598,13 +25697,21 @@ fn person_document_request(payload: &serde_json::Value) -> Result<serde_json::Va
         ));
     }
     let ilk_id = identity_request_ilk_id(object, "the person whose document it is")?;
-    let Some(document) = object.get("document").filter(|value| value.is_object()) else {
-        return Err(
-            "document is required: the person's document, a JSON object with \"schema\": 1"
+    let given = |name: &str| object.get(name).filter(|value| !value.is_null());
+    match (given("document"), given("settings")) {
+        (Some(document), None) if document.is_object() => {
+            Ok(serde_json::json!({ "ilk_id": ilk_id, "document": document }))
+        }
+        (None, Some(settings)) if settings.is_object() => {
+            Ok(serde_json::json!({ "ilk_id": ilk_id, "settings": settings }))
+        }
+        _ => Err(
+            "exactly one of document and settings is required: the person's document, whole, a \
+             JSON object with \"schema\": 1; or only its settings, an object of timezone, \
+             country_code, region_code and primary_language"
                 .to_string(),
-        );
-    };
-    Ok(serde_json::json!({ "ilk_id": ilk_id, "document": document }))
+        ),
+    }
 }
 
 async fn handle_identity_command(
@@ -32151,7 +32258,7 @@ mod tests {
         assert!(!owner_node_has_deterministic_ilk("AI.demo@motherbee"));
     }
 
-    /// The Cloud-exposed surface: these twenty, SY.web's exposure actions once the SDK's catalog
+    /// The Cloud-exposed surface: these twenty-one, SY.web's exposure actions once the SDK's catalog
     /// lists them (docs/io-web-v2-stage-2-1.md §8, R4, a later release of the SDK alone), and
     /// SY.deploy's six orders (docs/digital-executive-v1-stage-2.md §2). Every exposed action is in
     /// the registry, and `list_cloud_actions` projects exactly the exposed set.
@@ -32178,6 +32285,9 @@ mod tests {
             "start_node",
             "kill_node",
             "get_llm_usage",
+            // An ED's settings, SY.cloud's set_ed_settings (docs/digital-executive-v1-cloud-asks.md
+            // §1.4).
+            "set_person_document",
         ]
         .into_iter()
         .collect();
@@ -51743,9 +51853,11 @@ mod tests {
 
     /// set_ilk_works_for and set_person_document are actions of the catalog with their routes,
     /// help and examples: writes the operator confirms, which Archi asks for over the mesh or
-    /// stages in a plan, and nobody else on the mesh, Fluxbee Cloud included
-    /// (docs/digital-executive-v1-stage-2.md §1.1, §1.2). The help of create_virtual_person names its
-    /// ilk_id, run_node's its ilk_id, and kill_node's its retire_instance.
+    /// stages in a plan, and nobody else on the mesh (docs/digital-executive-v1-stage-2.md §1.1,
+    /// §1.2) but Fluxbee Cloud's door for set_person_document, an ED's settings alone
+    /// (docs/digital-executive-v1-cloud-asks.md §1.4, narrowed apart:
+    /// `cloud_changes_the_settings_of_an_ed_of_its_tenant_alone`). The help of create_virtual_person
+    /// names its ilk_id, run_node's its ilk_id, and kill_node's its retire_instance.
     #[test]
     fn the_eds_identity_actions_are_in_the_catalog_archi_reaches() {
         for (action, pattern, path, required) in [
@@ -51759,7 +51871,7 @@ mod tests {
                 "set_person_document",
                 "PUT /hives/{hive}/identity/ilks/{ilk_id}/document",
                 "/hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/document",
-                json!(["hive", "ilk_id", "document"]),
+                json!(["hive", "ilk_id"]),
             ),
         ] {
             let spec = resolve_internal_action_spec(action).expect("registered");
@@ -51797,7 +51909,7 @@ mod tests {
             )
             .is_ok());
             for caller in [
-                "SY.cloud@motherbee",
+                "SY.cloud@worker1",
                 "SY.frontdesk.gov@motherbee",
                 "SY.orchestrator@worker1",
                 "SY.orchestrator@motherbee",
@@ -51811,7 +51923,13 @@ mod tests {
                     "{caller} {action}"
                 );
             }
-            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            let cloud = action == "set_person_document";
+            assert_eq!(
+                mesh_admits("SY.cloud@motherbee", action, None, &params).is_ok(),
+                cloud,
+                "{action}"
+            );
+            assert_eq!(CLOUD_EXPOSED_ACTIONS.contains(&action), cloud, "{action}");
         }
         let notes = admin_action_request_notes("set_ilk_works_for");
         for words in [
@@ -51840,7 +51958,13 @@ mod tests {
             "document_hash",
             "read_blob",
             "INVALID_ILK_TYPE",
-            "Fluxbee Cloud never",
+            "exactly one of",
+            "primary_language",
+            "region_code null",
+            "IANA",
+            "a person with no document yet",
+            "set_ed_settings",
+            "ILK_NOT_FOUND (404)",
         ] {
             assert!(
                 notes.iter().any(|note| note.contains(words)),
@@ -52009,8 +52133,9 @@ mod tests {
     }
 
     /// set_person_document asks the primary's SY.identity for ILK_SET_DOCUMENT with the person and
-    /// the document, and answers its hash and its file; SY.identity's refusal is the answer. A
-    /// request that is not one is refused with nothing sent.
+    /// its document, whole, or its settings alone (docs/digital-executive-v1-cloud-asks.md §1.4),
+    /// exactly one of the two, a null one absent; and answers the new version's hash and its file.
+    /// SY.identity's refusal is the answer. A request that is not one is refused with nothing sent.
     #[tokio::test]
     async fn set_person_document_asks_identity_for_a_new_version() {
         let (ctx, mut harness) = opa_test_admin("set-person-document");
@@ -52051,6 +52176,28 @@ mod tests {
         assert_eq!(envelope["action"], json!("set_person_document"));
         assert_eq!(envelope["payload"]["document_hash"], json!(hash));
         assert_eq!(envelope["payload"]["file"], written["file"]);
+
+        // Its settings alone, as given: SY.identity reads them (region_code null removes it). A
+        // null document is no document.
+        let settings = json!({ "timezone": "Europe/Madrid", "region_code": null });
+        for body in [
+            json!({ "settings": settings }),
+            json!({ "document": null, "settings": settings }),
+        ] {
+            let body = body.to_string();
+            let route = handle_hive_paths("PUT", &path, &query, body.as_bytes(), &ctx, &ctx.rpc);
+            let (result, sent) = tokio::join!(
+                route,
+                answer_teardown(&mut harness, vec![("ILK_SET_DOCUMENT", written.clone())])
+            );
+            assert_eq!(
+                sent[0].payload,
+                json!({ "ilk_id": ed, "settings": settings }),
+                "{body}"
+            );
+            let (status, answer) = result.expect("answered").expect("routed");
+            assert_eq!(status, 200, "{body}: {answer}");
+        }
 
         // A node's ILK is no person: SY.identity's refusal is the answer.
         let refused = json!({
@@ -52102,6 +52249,11 @@ mod tests {
             json!({ "ilk_id": ed, "document": "Laura" }),
             json!({ "ilk_id": ed, "document": [1] }),
             json!({ "ilk_id": ed, "document": { "schema": 1 }, "hash": "x" }),
+            // Exactly one of the document and its settings, each an object.
+            json!({ "ilk_id": ed, "document": { "schema": 1 }, "settings": { "timezone": "UTC" } }),
+            json!({ "ilk_id": ed, "document": null, "settings": null }),
+            json!({ "ilk_id": ed, "settings": "Europe/Madrid" }),
+            json!({ "ilk_id": ed, "settings": [{ "timezone": "UTC" }] }),
         ] {
             let (status, answer) = handle_admin_command(
                 &ctx,
@@ -53976,6 +54128,184 @@ mod tests {
                 AdminOrigin::Http,
             ),
             answer_teardown(&mut harness, vec![("ILK_DELETE", ok.clone())])
+        );
+        assert_eq!(result.expect("dispatch").http_status, 200);
+    }
+
+    /// Fluxbee Cloud's set_person_document, SY.cloud's set_ed_settings
+    /// (docs/digital-executive-v1-cloud-asks.md §1.4), changes the settings of an ED of the tenant
+    /// it claims and of nobody else: SY.identity gets the person and its settings, never the
+    /// tenant. Another tenant's ED, a real person, a node's ILK and one identity's shared memory
+    /// does not hold answer ILK_NOT_FOUND, as an ILK that does not exist; a whole document, no
+    /// tenant or the root one, UNAUTHORIZED; a memory that cannot be read, IDENTITY_UNAVAILABLE,
+    /// retryable; each with nothing sent. The operator and Archi change any person's settings.
+    #[tokio::test]
+    async fn cloud_changes_the_settings_of_an_ed_of_its_tenant_alone() {
+        let (mut ctx, mut harness) = opa_test_admin("cloud-ed-settings");
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let another = "tnt:22222222-2222-4222-8222-222222222222";
+        let ed = "ilk:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let anothers_ed = "ilk:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let real = "ilk:cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let node = "ilk:dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let unknown = "ilk:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let ilk = |ilk_id: &str, tenant_id: &str, ilk_type: &str, is_virtual: bool| {
+            fluxbee_sdk::identity::IdentityIlkOption {
+                ilk_id: ilk_id.to_string(),
+                tenant_id: tenant_id.to_string(),
+                display_name: Some("someone".to_string()),
+                handler_node: None,
+                registration_status: "complete".to_string(),
+                ilk_type: ilk_type.to_string(),
+                role_hash: None,
+                skill_hashes: Vec::new(),
+                handbook_hashes: Vec::new(),
+                personality_hash: None,
+                is_virtual,
+                works_for: None,
+                work_role: None,
+                document_hash: None,
+            }
+        };
+        let held = [
+            ilk(ed, tenant, "human", true),
+            ilk(anothers_ed, another, "human", true),
+            ilk(real, tenant, "human", false),
+            ilk(node, tenant, "agent", false),
+        ];
+        ctx.ilk_by_id = Arc::new(move |hive: &str, ilk_id: &str| {
+            assert_eq!(hive, PRIMARY_HIVE_ID);
+            Ok(held.iter().find(|ilk| ilk.ilk_id == ilk_id).cloned())
+        });
+        let settings = json!({ "timezone": "Europe/Madrid", "region_code": null });
+        let asked = |ilk_id: &str, tenant_id: &str| json!({ "ilk_id": ilk_id, "settings": settings, "tenant_id": tenant_id });
+        let hash = "ab".repeat(32);
+        let written = json!({
+            "status": "ok",
+            "ilk_id": ed,
+            "document_hash": hash,
+            "file": format!("person-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa_{}.json", &hash[..16]),
+        });
+        let cloud = AdminOrigin::Mesh("SY.cloud@motherbee");
+        let dispatch = |params: Value, origin| {
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "set_person_document",
+                Some(PRIMARY_HIVE_ID),
+                params,
+                origin,
+            )
+        };
+
+        let (result, sent) = tokio::join!(
+            dispatch(asked(ed, tenant), cloud),
+            answer_teardown(&mut harness, vec![("ILK_SET_DOCUMENT", written.clone())])
+        );
+        assert_eq!(
+            dst_of(&sent[0]),
+            json!(format!("SY.identity@{PRIMARY_HIVE_ID}"))
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "ilk_id": ed, "settings": settings })
+        );
+        let result = result.expect("dispatch");
+        assert_eq!(result.http_status, 200, "{}", result.envelope);
+        assert_eq!(result.envelope["payload"]["document_hash"], json!(hash));
+
+        for (ilk_id, tenant_id) in [
+            (anothers_ed, tenant),
+            (ed, another),
+            (real, tenant),
+            (node, tenant),
+            (unknown, tenant),
+        ] {
+            let refused = dispatch(asked(ilk_id, tenant_id), cloud)
+                .await
+                .expect("dispatch");
+            assert_eq!(
+                refused.http_status, 404,
+                "{ilk_id} {tenant_id}: {}",
+                refused.envelope
+            );
+            assert_eq!(refused.envelope["error_code"], json!("ILK_NOT_FOUND"));
+            assert!(
+                harness
+                    .next_outgoing_within(Duration::from_millis(100))
+                    .await
+                    .is_none(),
+                "{ilk_id} {tenant_id}"
+            );
+        }
+
+        let document = json!({ "schema": 1, "display_name": "Laura" });
+        for params in [
+            json!({ "ilk_id": ed, "document": document, "tenant_id": tenant }),
+            json!({ "ilk_id": ed, "document": document, "settings": settings, "tenant_id": tenant }),
+            json!({ "ilk_id": ed, "settings": "Europe/Madrid", "tenant_id": tenant }),
+            json!({ "settings": settings, "tenant_id": tenant }),
+            json!({ "ilk_id": ed, "settings": settings }),
+            json!({
+                "ilk_id": ed,
+                "settings": settings,
+                "tenant_id": fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+            }),
+        ] {
+            let refused = dispatch(params.clone(), cloud).await.expect("dispatch");
+            assert_eq!(refused.http_status, 403, "{params}: {}", refused.envelope);
+            assert_eq!(refused.envelope["error_code"], json!("UNAUTHORIZED"));
+            assert!(
+                harness
+                    .next_outgoing_within(Duration::from_millis(100))
+                    .await
+                    .is_none(),
+                "{params}"
+            );
+        }
+
+        // The operator and Archi: any person's settings, SY.identity deciding.
+        for (origin, ilk_id) in [
+            (AdminOrigin::Http, real),
+            (AdminOrigin::Mesh("SY.architect@motherbee"), anothers_ed),
+        ] {
+            let (result, sent) = tokio::join!(
+                dispatch(json!({ "ilk_id": ilk_id, "settings": settings }), origin),
+                answer_teardown(&mut harness, vec![("ILK_SET_DOCUMENT", written.clone())])
+            );
+            assert_eq!(
+                sent[0].payload,
+                json!({ "ilk_id": ilk_id, "settings": settings })
+            );
+            assert_eq!(result.expect("dispatch").http_status, 200, "{origin:?}");
+        }
+
+        // A memory that cannot be read: Cloud's change waits, the operator's goes on.
+        ctx.ilk_by_id = Arc::new(|_: &str, _: &str| Err("no shared memory".to_string()));
+        let dispatch = |params: Value, origin| {
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "set_person_document",
+                Some(PRIMARY_HIVE_ID),
+                params,
+                origin,
+            )
+        };
+        let held = dispatch(asked(ed, tenant), cloud).await.expect("dispatch");
+        assert_eq!(held.http_status, 503, "{}", held.envelope);
+        assert_eq!(held.envelope["error_code"], json!("IDENTITY_UNAVAILABLE"));
+        assert_eq!(held.envelope["payload"], json!({ "retryable": true }));
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+        let (result, _) = tokio::join!(
+            dispatch(
+                json!({ "ilk_id": ed, "settings": settings }),
+                AdminOrigin::Http
+            ),
+            answer_teardown(&mut harness, vec![("ILK_SET_DOCUMENT", written.clone())])
         );
         assert_eq!(result.expect("dispatch").http_status, 200);
     }

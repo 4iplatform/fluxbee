@@ -2037,7 +2037,11 @@ messages) or `agent`. The identity SHM carries it to every hive.
   `set_ilk_works_for` (`PUT /hives/<hive>/identity/ilks/<ilk_id>/works-for`,
   `{"works_for": "ilk:…", "work_role": "conscious"}`; `null` and `null` clear it), and write a
   person's document with `set_person_document` (`PUT …/identity/ilks/<ilk_id>/document`,
-  `{"document": {"schema": 1, …}}`). Both are the operator's SCMD, run at once and recorded.
+  `{"document": {"schema": 1, …}}`), or only its settings with `{"settings": {"timezone":
+  "Europe/Madrid"}}`: any of `timezone` (an IANA zone), `country_code`, `region_code` (`null`
+  removes it) and `primary_language`, the rest of the document as it was. An ED's zone or default
+  language changes this way, and its conscious takes it within about 10 s. Both are the
+  operator's SCMD, run at once and recorded.
 - A relation alone changes nothing, and so does a config alone: an AI node speaks as a person only
   while its config names it (`speaks_as`) and identity confirms it, and an IO carries one only
   while its config names it (`io.person_ilk`) and identity confirms it. Their status says which

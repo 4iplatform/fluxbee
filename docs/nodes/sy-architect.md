@@ -156,7 +156,7 @@ package's publish and its withdrawal (`cd_publish`, `cd_unpublish`).
 **The Digital Executive's actions** (docs/digital-executive-v1-stage-2.md §1, §2):
 `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` (`set_ilk_works_for`, the body
 `{works_for, work_role}`) and `PUT .../ilks/{ilk_id}/document` (`set_person_document`, the body
-`{document}`), each with the path's ILK, as SY.admin's routes send them; and SY.deploy's six,
+`{document}` or, since the ED's settings release, `{settings}`), each with the path's ILK, as SY.admin's routes send them; and SY.deploy's six,
 which SY.admin forwards to `SY.deploy@motherbee` and which go to the motherbee's SY.admin with no
 hive: `POST /cd/deployments` (`cd_deploy`, the body as it came), `GET /cd/deployments/{id}`
 (`cd_get`), `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` (`cd_list`, those query

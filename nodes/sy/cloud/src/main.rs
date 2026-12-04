@@ -1116,6 +1116,37 @@ fn translate_cloud_op(
                 json!({ "ilk_id": ilk_id, "tenant_id": tenant_id }),
             ))
         }
+        // An ED's settings (docs/digital-executive-v1-cloud-asks.md §1.4): the settings mode of
+        // set_person_document, for an ED of the claimed tenant. SY.admin checks again that the ILK
+        // is a virtual person of that tenant, and SY.identity checks the settings.
+        "set_ed_settings" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            const TAKES: &str =
+                "set_ed_settings takes params.ilk_id (the ED's ilk:<uuid>) and params.settings (an object)";
+            let Some(fields) = params.as_object() else {
+                return Err(cloud_error(TAKES));
+            };
+            if let Some(other) = fields
+                .keys()
+                .find(|key| !matches!(key.as_str(), "ilk_id" | "settings"))
+            {
+                return Err(cloud_error(&format!("{TAKES}, not params.{other}")));
+            }
+            let ilk_id = required_string(params, "ilk_id")?;
+            if !ilk_id.starts_with("ilk:") {
+                return Err(cloud_error(TAKES));
+            }
+            let Some(settings) = fields
+                .get("settings")
+                .filter(|settings| settings.is_object())
+            else {
+                return Err(cloud_error(TAKES));
+            };
+            Ok((
+                "set_person_document",
+                json!({ "ilk_id": ilk_id, "settings": settings, "tenant_id": tenant_id }),
+            ))
+        }
         "delete_tenant" | "restore_tenant" => {
             let tenant_id = claimed_tenant(tenant_id, op)?;
             let action = if op == "delete_tenant" {
@@ -2401,6 +2432,10 @@ mod tests {
             let op_params = match *op {
                 "update_tenant" => json!({"name": "acme"}),
                 "get_usage" => json!({"since": "2026-10-01T00:00:00Z"}),
+                "set_ed_settings" => json!({
+                    "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
+                    "settings": {"timezone": "Europe/Madrid"},
+                }),
                 // SY.deploy's orders take only their own params (docs/io-cloud-api.md §5.9).
                 deploy_op if cloud_deploy_op_params(deploy_op).is_some() => json!({}),
                 _ => params.clone(),
@@ -2893,11 +2928,15 @@ mod tests {
             "delete_token",
             "update_tenant",
             "set_ilk_tenant",
+            "set_ed_settings",
         ] {
-            let op_params = if op == "update_tenant" {
-                json!({"name": "Acme"})
-            } else {
-                params.clone()
+            let op_params = match op {
+                "update_tenant" => json!({"name": "Acme"}),
+                "set_ed_settings" => json!({
+                    "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
+                    "settings": {"timezone": "Europe/Madrid"},
+                }),
+                _ => params.clone(),
             };
             let err = translate_cloud_op(op, Some(root), &op_params).unwrap_err();
             assert_eq!(err["error_code"], "TENANT_ROOT_PROTECTED", "{op}");
@@ -2989,6 +3028,55 @@ mod tests {
                 "{reserved}"
             );
         }
+    }
+
+    /// An ED's settings (docs/digital-executive-v1-cloud-asks.md §1.4): for the claimed tenant, the
+    /// ED's ILK and its settings, an object, relayed as set_person_document's settings mode and never
+    /// its whole document; anything else is refused, never dropped.
+    #[test]
+    fn translate_set_ed_settings_relays_an_eds_settings_alone() {
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let ed = "ilk:22222222-2222-4222-8222-222222222222";
+        let settings =
+            json!({"timezone": "Europe/Madrid", "country_code": "ES", "region_code": null});
+        let (action, payload) = translate_cloud_op(
+            "set_ed_settings",
+            Some(tenant),
+            &json!({"ilk_id": format!(" {ed} "), "settings": settings}),
+        )
+        .unwrap();
+        assert_eq!(action, "set_person_document");
+        assert_eq!(
+            payload,
+            json!({"ilk_id": ed, "settings": settings, "tenant_id": tenant})
+        );
+        for bad in [
+            json!({}),
+            json!({"settings": {"timezone": "Europe/Madrid"}}),
+            json!({"ilk_id": ed}),
+            json!({"ilk_id": ed, "settings": "Europe/Madrid"}),
+            json!({"ilk_id": ed, "settings": null}),
+            json!({"ilk_id": "22222222-2222-4222-8222-222222222222", "settings": {}}),
+            json!({"ilk_id": ed, "document": {"schema": 1}}),
+            json!({"ilk_id": ed, "settings": {}, "document": {"schema": 1}}),
+            json!({"ilk_id": ed, "settings": {}, "tenant_id": tenant}),
+        ] {
+            let err = translate_cloud_op("set_ed_settings", Some(tenant), &bad).unwrap_err();
+            assert_eq!(err["error_code"], "INVALID_REQUEST", "{bad}");
+        }
+        let err = translate_cloud_op(
+            "set_ed_settings",
+            Some(tenant),
+            &json!({"ilk_id": ed, "document": {}}),
+        )
+        .unwrap_err();
+        assert!(
+            err["error_detail"]
+                .as_str()
+                .unwrap()
+                .contains("not params.document"),
+            "{err}"
+        );
     }
 
     #[test]

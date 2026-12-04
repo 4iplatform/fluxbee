@@ -293,7 +293,7 @@ caller and the action; a command with no stamped caller is refused too.
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
 | `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
-| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions and SY.deploy's six orders among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `stamp_relay_facts` |
+| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's six orders and an ED's settings among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
@@ -413,8 +413,9 @@ one list that both `list_cloud_actions` advertises and the A-62 table admits fro
 `run_node`, `get_ilk`, `delete_ilk`, `restore_ilk`, `delete_tenant`, `restore_tenant`,
 `vault_list`, `vault_delete`, `update_tenant`, `set_ilk_tenant`, `vault_assign`, `get_tenant`,
 `list_tenants`, `list_tenant_nodes`, `get_node_status`, `start_node`, `kill_node`,
-`get_llm_usage`, the exposure actions (`list_exposures` among them), and SY.deploy's orders
-`cd_deploy`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and `cd_tree`.
+`get_llm_usage`, the exposure actions (`list_exposures` among them), SY.deploy's orders
+`cd_deploy`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and `cd_tree`, and, since the ED's
+settings release, `set_person_document`, SY.cloud's `set_ed_settings`.
 
 `enforce_cloud_relay_content` re-checks what SY.cloud sends, so a compromised door cannot widen
 it:
@@ -436,6 +437,14 @@ it:
   tenants.
 - SY.deploy's orders name the tenant Cloud claims and carry only the params the SDK lists for each
   (`CLOUD_DEPLOY_OP_PARAMS`, the list SY.cloud's translation reads), besides `tenant_id`.
+- `set_person_document` names the tenant Cloud claims and carries `ilk_id` and `settings`, an
+  object, alone: the settings mode, never a whole document
+  ([digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4). Apart from
+  these rules, `refuse_cloud_settings_of_no_ed_of_its_tenant` reads identity's shared memory: the
+  ILK must be a virtual person charged to that tenant, and any other answers `404 ILK_NOT_FOUND`,
+  as an ILK that does not exist, with nothing sent; a memory that cannot be read answers
+  `503 IDENTITY_UNAVAILABLE`, retryable. `stamp_relay_facts` then takes the tenant out: SY.identity
+  gets the person and its settings.
 - Most actions accept only a fixed set of fields (`only_fields`). The exposure actions carry
   their own and never a `tenant_id`: `publish_exposure` `label` and `upstream`;
   `enable_exposure` `exposure_id` and `duration_s`; `disable_exposure`, `unpublish_exposure` and
@@ -647,8 +656,14 @@ the release that maps them lists them in `is_mutating_admin_action` too.
   not hold is `404 ILK_NOT_FOUND`. The answer is `{status, ilk_id, works_for, work_role}`, and the
   identity SHM carries the relation.
 - **`set_person_document`** (`PUT /hives/{hive}/identity/ilks/{ilk_id}/document`, body
-  `{"document": {...}}`) sends `ILK_SET_DOCUMENT` (§1.2): an object with `"schema": 1`, at most
-  64 KiB, of the keys §1.2 names, for a person only (`400 INVALID_ILK_TYPE`). Each write is a new
+  `{"document": {...}}` or `{"settings": {...}}`, exactly one, a `null` one absent) sends
+  `ILK_SET_DOCUMENT` (§1.2): the document whole, an object with `"schema": 1`, at most 64 KiB, of
+  the keys §1.2 names; or only its settings (`timezone`, `country_code`, `region_code`,
+  `primary_language`), which SY.identity writes into the document the person holds
+  ([digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4). Either way a
+  `personality.timezone` must be a zone as the IANA database spells it. For a person only
+  (`400 INVALID_ILK_TYPE`). The operator, Archi and SY.deploy write either; Fluxbee Cloud the
+  settings of an ED of its tenant alone ([Cloud relay rules](#cloud-relay-rules)). Each write is a new
   version, written once by SY.identity as `blob/people/person-<uuid>_<hash16>.json` on the
   motherbee, which `fluxbee-dist-people` sends to the workers
   ([SY.orchestrator](sy-orchestrator.md#syncthing)); the identity SHM's `document_hash` names it.
@@ -2499,7 +2514,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `purge_ilk` | `POST /hives/{hive}/identity/ilks/{ilk_id}/purge` | Physically and finally remove one identity ILK that is ALREADY marked deleted (ILK_NOT_DELETED otherwise); a system ILK only once it is retired (SYSTEM_ILK_PROTECTED otherwise). |
 | `create_virtual_person` | `POST /hives/{hive}/identity/virtual-people` | Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels but an optional email that identifies it, unique in the installation (ADDRESS_TAKEN otherwise); an optional ilk_id makes it idempotent (ILK_ID_TAKEN for another holder). The operator and Archi, never Fluxbee Cloud. |
 | `set_ilk_works_for` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` | Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability; a capability may work for nobody, for every ED of its tenant). The operator and Archi, never Fluxbee Cloud. |
-| `set_person_document` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/document` | Write a new version of a person's document, kept by SY.identity and written as blob/people/person-<uuid>_<hash16>.json on the motherbee. The operator and Archi, never Fluxbee Cloud. |
+| `set_person_document` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/document` | Write a new version of a person's document, whole or only its settings (zone, country, region, default language), kept by SY.identity and written as blob/people/person-<uuid>_<hash16>.json on the motherbee. The operator, Archi and SY.deploy; Fluxbee Cloud the settings of an ED of its tenant alone (SY.cloud's set_ed_settings). |
 | `delete_tenant` | `DELETE /hives/{hive}/identity/tenants/{tenant_id}` | Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable. |
 | `restore_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/restore` | Undo the deleted mark of one tenant: it comes back as it was. |
 | `purge_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/purge` | Physically and finally remove one tenant ALREADY marked deleted and the ILKs marked in it. |

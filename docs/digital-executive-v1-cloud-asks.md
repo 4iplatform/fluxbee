@@ -3,7 +3,8 @@
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
 The settings release (§1, §3) was agreed with the operator the same day and is built part by part.
-**Built:** its part 1, SY.identity's settings mode and zone check (§1.4).
+**Built:** its parts 1 and 2, SY.identity's settings mode and zone check, and the edit through
+SY.admin, SY.cloud's `set_ed_settings` and Archi (§1.4).
 
 Fluxbee Cloud asked for two things:
 
@@ -108,8 +109,8 @@ one point of its control plane (§2.6), which goes into
     and every other field as it was. It does so in one step on the primary, so two edits never lose
     each other.
 - **Who:**
-  - Cloud, through SY.cloud: a relayed op, `set_ed_settings` *(proposed)*, as `update_tenant` is.
-    It takes the `settings` mode only, and only for an ED of the tenant Cloud claims.
+  - Cloud, through SY.cloud: a relayed op, `set_ed_settings`, as `update_tenant` is. It takes the
+    `settings` mode only, and only for an ED of the tenant Cloud claims.
   - Archi and the operator.
 - **Checked:**
   - The person has a document, so it is an ED that was born.
@@ -134,6 +135,20 @@ the conscious's own reading (`EdZone::is_iana_name` in the AI SDK, which the cor
 new dependency): the IANA database's spelling, its case, no white space around it; an old name kept
 as a link, such as `America/Buenos_Aires`, passes. Identity's spec
 ([sy-identity](nodes/sy-identity.md), [the reference](reference/identity.md) §2.10) says it.
+
+**Built (2026-12-03), part 2: SY.admin, SY.cloud, the SDK and Archi.** SY.admin's
+`set_person_document` takes exactly one of `document` and `settings`, each an object (a `null` one
+is absent), and sends it to SY.identity as it came. SY.cloud's `set_ed_settings` takes
+`params.ilk_id` and `params.settings` alone, with the tenant Cloud claims, and relays them as that
+action's settings mode, in the SDK's one list of Cloud's ops and exposed actions. Cloud's path has
+SY.admin's three checks: the door's name for an exposed action; the content (the claimed tenant,
+never the root one, and `ilk_id` and `settings` alone, never a document: `UNAUTHORIZED`); and,
+read from identity's shared memory, an ED of that tenant (a virtual person charged to it), which
+any other ILK is not: `ILK_NOT_FOUND`, as one that does not exist, so Cloud never learns of
+another tenant's ED. A memory that cannot be read answers `IDENTITY_UNAVAILABLE`, retryable. The
+tenant is checked in SY.admin and never sent to SY.identity, which stays the same for every
+caller. Archi needed no code: its SCMD passes the body as it is, and its handbook names the
+settings mode. Cloud's contract ([io-cloud-api](io-cloud-api.md) §5.9) has the op's section.
 
 **Example.** Laura, an ED, moves to Madrid. Cloud sends `set_ed_settings` with Laura's ILK and
 `{"timezone": "Europe/Madrid", "country_code": "ES"}`.
@@ -271,8 +286,9 @@ Its status says `waiting_credential` meanwhile. This goes into
   before keep running as they are.
 
   Its gate on 8.x:
-  1. A plain-ed 4 ED is born in the lab's test tenant, and stays as plain-ed 4's test ED (an ED is
-     not removed alone). Its definition composes whole, and its zone comes from its document.
+  1. A plain-ed 4 ED is born in the lab's test tenant. Its definition composes whole, and its zone
+     comes from its document. It stays until io.imap's gate, which gives it its email connection,
+     and is removed after it (`cd_remove` with its `grouping_id`).
   2. The standing test ED's zone is changed through Cloud's door. Its conscious takes the zone
      within about 10 s, with no restart.
   3. A task set before the edit shows in the new zone, the same instant: a turn through a
