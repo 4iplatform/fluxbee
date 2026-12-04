@@ -58,6 +58,8 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
 | `cd_remove` | command | exactly one of `deployment_id`, `grouping_id` (an ED's ILK, a tenant's id, or a grouping's short id); `tenant_id?` | `{"accepted": true, "deployment_id", "deployment_ids", "grouping", "state": "removing"}` |
 | `cd_publish` | command | `package` (the package's JSON object) | `{"kept": "new"\|"already", "id", "version", "hash"}` |
 | `cd_unpublish` | command | `id`, `version` | `{"id", "version", "published": false, "deployments"}` (how many deployments still run it) |
+| `cd_delete_source` | command | `id`, `version` | `{"id", "version", "deleted": true}` ([housekeeping](#housekeeping-cd_delete_source-and-cd_forget)) |
+| `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_delete_source-and-cd_forget)) |
 | `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}` |
 | `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status |
 | `cd_catalog` | query | `tenant_id?`, `kind?`, `grouping_id?` | `{"sources": [{id, kind, origin, offered_to, deploys_into, title, description, founds, newest, blanks, versions: [{version, hash, blanks, parts, deployments}]}]}`; a connection's, and each of its versions, with its `family`, `address`, `credential` and `reports_connection` |
@@ -68,8 +70,9 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   nothing of another tenant is found: `cd_get`, `cd_remove`, `cd_tree` and `cd_deploy` answer
   `NOT_FOUND` for another tenant, also when the order's own `tenant_id` names another than the
   claimed one; `cd_list` and `cd_catalog` list only for the claimed tenant, and nothing when the
-  order names another. A publish and a withdraw are Archi's and the operator's: with a claimed
-  tenant they are refused (`INVALID_REQUEST`); SY.admin never forwards them from Cloud.
+  order names another. A publish, a withdraw, a version's deletion and a deployment's forgetting
+  are Archi's and the operator's: with a claimed tenant they are refused (`INVALID_REQUEST`);
+  SY.admin never forwards them from Cloud.
 - **A null is an absent field,** at every depth (SY.admin drops the top-level ones).
 - **A field an order does not take** is refused (`INVALID_REQUEST`), never dropped.
 - **Each node's `status`** (`cd_get`, `cd_list`, `cd_tree`'s parts) is what `get_node_status`
@@ -85,8 +88,9 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
   `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`, `CATALOG_NOT_READY` (retryable);
   an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS` and
-  `CONNECTION_FAILED` (below); and a publish's `PACKAGE_INVALID`, `PACKAGE_CHANGED`,
-  `PACKAGE_TOO_LARGE`. A refusal names what is wrong, never a value.
+  `CONNECTION_FAILED` (below); a publish's `PACKAGE_INVALID`, `PACKAGE_CHANGED`,
+  `PACKAGE_TOO_LARGE`; and the housekeeping's `SOURCE_IN_USE` and `DEPLOYMENT_NOT_FORGETTABLE`
+  (below). A refusal names what is wrong, never a value.
 
 ## The package
 
@@ -684,6 +688,27 @@ still fails after the last try, leaves the deployment `failed` with
   deployment of the same names into the grouping takes back
   ([above](#a-removed-deployments-nodes-taken-back)). Purging stays the operator's.
 
+## Housekeeping: `cd_delete_source` and `cd_forget`
+
+Two commands, Archi's and the operator's (never Cloud's), for what SY.deploy keeps past its use:
+neither undoes itself, and neither touches a node, an ILK or a key.
+
+- **A version's deletion** (`cd_delete_source` `{id, version}`): its copy
+  (`sources/<id>/<version>.json`) and its publication go, a copy that no longer reads among them
+  (which `cd_catalog` leaves out). It is refused while a deployment that holds what its blanks
+  gave it (not removed, and not failed at its connection) runs the version: `SOURCE_IN_USE`,
+  `deployments` naming them, which `cd_remove` ends first. A version SY.deploy does not keep is
+  `SOURCE_NOT_FOUND`. An order checked while the version is deleted is refused at its record's
+  insert, with nothing kept (`SOURCE_NOT_FOUND`). Archi publishes again, at its next start, a
+  version one of its stores holds (the .deb's, or its own released ones).
+- **A deployment's forgetting** (`cd_forget` `{deployment_id}`): its record and its journal go,
+  and with them its request key, which a later order may use again; `cd_get` then answers
+  `NOT_FOUND`. Only a removed deployment is forgotten (`DEPLOYMENT_NOT_FORGETTABLE` otherwise), and
+  only once its whole grouping holds nothing (no deployment of it that holds, as above): a removed
+  deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys
+  them again ([above](#a-removed-deployments-nodes-taken-back)). An ED's records are forgotten
+  once the whole ED is removed. `BUSY` while the grouping has a run under way.
+
 ## Its state
 
 Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any file, only key names:
@@ -767,7 +792,9 @@ deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_wo
 
 - Logs: `journalctl -u sy-deploy`; each order answered is one line (`order answered`, its action,
   status and code); each publish and withdraw one more (`a package was published`, its id, version,
-  `kept` and who); each failure names its deployment, step and code.
+  `kept` and who), each version's deletion (`a package version was deleted`, its id, version and
+  who) and each deployment's forgetting (`a removed deployment was forgotten`, its id, grouping
+  and who); each failure names its deployment, step and code.
 - A package upgrade stops it with SY.admin (`deb-prerm`), so a deployment under way resumes when it
   starts again.
 - A connection that did not connect is logged (`a connection did not connect`, its deployment and

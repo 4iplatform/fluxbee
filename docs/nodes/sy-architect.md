@@ -150,8 +150,10 @@ delete, and the user policy's clear (`opa_clear`). Before 0.1.152 the change was
 operator's `update_tenant`, `set_tenant_sponsor`, `add_tap`, `delete_tap` and `opa_clear` ran
 unrecorded, as reads. Since the Digital Executive's release 2D (its stage 2) the list adds
 whom an ILK works for (`set_ilk_works_for`), a person's document (`set_person_document`), and a
-deployment and its removal (`cd_deploy`, `cd_remove`), and since release 3C (its stage 3) a
-package's publish and its withdrawal (`cd_publish`, `cd_unpublish`).
+deployment and its removal (`cd_deploy`, `cd_remove`), since release 3C (its stage 3) a
+package's publish and its withdrawal (`cd_publish`, `cd_unpublish`), and since 0.1.184 SY.deploy's
+housekeeping, a version's deletion and a removed deployment's forgetting (`cd_delete_source`,
+`cd_forget`).
 
 **The Digital Executive's actions** (docs/digital-executive-v1-stage-2.md §1, §2):
 `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` (`set_ilk_works_for`, the body
@@ -167,7 +169,12 @@ the path's id, refused when the body names the other), `GET /cd/catalog` (`cd_ca
 `POST /cd/packages` (`cd_publish`, the body `{"package": {...}}` as it came) and
 `POST /cd/packages/{id}/{version}/unpublish` (`cd_unpublish`, `{id, version}` from the path,
 refused when the body names either) are recorded changes too, never the AI's: its release goes
-through `release_package` and the operator's CONFIRM.
+through `release_package` and the operator's CONFIRM. Since 0.1.184, `DELETE /cd/packages/{id}/{version}`
+(`cd_delete_source`) and `DELETE /cd/deployments/{id}` (`cd_forget`), each named by its path alone
+(a body that names anything is refused), are recorded changes, the operator's SCMD only
+([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_delete_source-and-cd_forget)). A version
+one of Archi's stores still holds (the .deb's, or its own released ones) is published again at
+Archi's next start.
 
 **An identity's lifecycle** (since 0.1.152, the operator's ask) has SY.admin's own routes, each
 translated as SY.admin's route sends it ([SY.identity](sy-identity.md)):
@@ -230,8 +237,9 @@ recorded mutation SY.admin runs as a command (`action_in_command_log`): a hive's
 node's run, start, restart, kill or removal, a runtime's publish or version removal, a route, a VPN
 rule, a tap, an ILK's or a tenant's change (a purge included, since 0.1.152), a node's config, a
 message to a node, the storage, a WF instance's cancel, a deployment and its removal (`cd_deploy`,
-`cd_remove`), a package's publish and withdrawal (`cd_publish`, `cd_unpublish`), which SY.admin
-runs as commands before it forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
+`cd_remove`), a package's publish and withdrawal (`cd_publish`, `cd_unpublish`), a version's
+deletion and a deployment's forgetting (`cd_delete_source`, `cd_forget`), which SY.admin runs as
+commands before it forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
 wf-rules writes (`opa_clear` among them) go another way in SY.admin and are not in it, so a
 timed-out one stays open in that chat, as before: Archi waits for each as long as SY.admin does,
 or longer. An identical request there is refused with a text that says so

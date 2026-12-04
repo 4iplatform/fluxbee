@@ -12381,9 +12381,9 @@ const COMMAND_LOG_MAX_PAGES: usize = 5;
 
 /// Whether SY.admin's command log keeps a tracked mutation of `action` (FINDINGS A-320): the ones
 /// SY.admin runs as commands (`handle_admin_command`), each with its outcome once it ends: the
-/// deployment writes among them (`cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`, which
-/// SY.admin runs as commands before it forwards them to SY.deploy; the `cd_*` reads are reads,
-/// never recorded). Of the actions an
+/// deployment writes among them (`cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`,
+/// `cd_delete_source`, `cd_forget`, which SY.admin runs as commands before it forwards them to
+/// SY.deploy; the `cd_*` reads are reads, never recorded). Of the actions an
 /// SCMD records, `update`, `sync_hint` and the OPA and wf-rules writes go another way in SY.admin
 /// and are not in it, so a timed-out one stays open, as before: Archi waits for each of them as
 /// long as SY.admin does, or longer. `add_hive` is read in the hive registry instead.
@@ -12681,8 +12681,10 @@ fn system_get_may_run(method: &str, action: &str) -> bool {
 /// it: an ILK's charge to a tenant and its purge, a virtual person's creation, whom an ILK works
 /// for, a person's document, a tenant's creation, its update, its sponsor and its purge, a tap,
 /// the global user policy's clear, a deployment and its removal (SY.deploy's `cd_deploy` and
-/// `cd_remove`, docs/digital-executive-v1-stage-2.md §2), and a package's publish and its
-/// withdrawal (`cd_publish`, `cd_unpublish`, docs/digital-executive-v1-stage-3.md §3).
+/// `cd_remove`, docs/digital-executive-v1-stage-2.md §2), a package's publish and its
+/// withdrawal (`cd_publish`, `cd_unpublish`, docs/digital-executive-v1-stage-3.md §3), and
+/// SY.deploy's housekeeping: a version's deletion and a removed deployment's forgetting
+/// (`cd_delete_source`, `cd_forget`, docs/nodes/sy-deploy.md).
 fn is_mutating_admin_action(action: &str) -> bool {
     admin_action_allows_ai_write(action)
         || matches!(
@@ -12696,6 +12698,8 @@ fn is_mutating_admin_action(action: &str) -> bool {
                 | "cd_remove"
                 | "cd_publish"
                 | "cd_unpublish"
+                | "cd_delete_source"
+                | "cd_forget"
                 | "create_tenant"
                 | "update_tenant"
                 | "set_tenant_sponsor"
@@ -14551,6 +14555,24 @@ fn translate_scmd(
             target_hive: local_hive_id.to_string(),
             params: json!({ "deployment_id": deployment_id }),
         }),
+        // A removed deployment's forgetting (SY.deploy's housekeeping): the path names it alone.
+        ("DELETE", ["cd", "deployments", deployment_id]) => {
+            let params = parsed.body.unwrap_or_else(|| json!({}));
+            let Some(fields) = params.as_object() else {
+                return Err("SCMD body for cd_forget must be a JSON object".into());
+            };
+            if !fields.is_empty() {
+                return Err(
+                    "SCMD for cd_forget names its deployment by the path: its body is empty".into(),
+                );
+            }
+            Ok(AdminTranslation {
+                admin_target,
+                action: "cd_forget".to_string(),
+                target_hive: local_hive_id.to_string(),
+                params: json!({ "deployment_id": deployment_id }),
+            })
+        }
         // A removal names exactly one of a deployment or a grouping: the path's.
         ("POST", ["cd", kind @ ("deployments" | "groupings"), id, "remove"]) => {
             let (field, other) = if *kind == "deployments" {
@@ -14625,6 +14647,25 @@ fn translate_scmd(
                 action: "cd_unpublish".to_string(),
                 target_hive: local_hive_id.to_string(),
                 params,
+            })
+        }
+        // A version's deletion from SY.deploy (its housekeeping): the path names the package alone.
+        ("DELETE", ["cd", "packages", id, version]) => {
+            let params = parsed.body.unwrap_or_else(|| json!({}));
+            let Some(fields) = params.as_object() else {
+                return Err("SCMD body for cd_delete_source must be a JSON object".into());
+            };
+            if !fields.is_empty() {
+                return Err(
+                    "SCMD for cd_delete_source names its package by the path: its body is empty"
+                        .into(),
+                );
+            }
+            Ok(AdminTranslation {
+                admin_target,
+                action: "cd_delete_source".to_string(),
+                target_hive: local_hive_id.to_string(),
+                params: json!({ "id": id, "version": version }),
             })
         }
         ("PUT", ["config", "storage"]) => {
@@ -35935,6 +35976,8 @@ mod tests {
             ("POST", format!("/cd/groupings/{ilk}/remove")),
             ("POST", "/cd/packages".to_string()),
             ("POST", "/cd/packages/billing/1/unpublish".to_string()),
+            ("DELETE", "/cd/packages/billing/1".to_string()),
+            ("DELETE", "/cd/deployments/dp7xk3m2qa".to_string()),
             ("POST", "/hives/worker1/nodes".to_string()),
             ("POST", format!("{node}/start")),
             ("POST", format!("{node}/restart")),
@@ -36002,6 +36045,8 @@ mod tests {
             "cd_remove",
             "cd_publish",
             "cd_unpublish",
+            "cd_delete_source",
+            "cd_forget",
             "create_tenant",
             "update_tenant",
             "set_tenant_sponsor",
@@ -36043,7 +36088,14 @@ mod tests {
         // A deployment's order is a command SY.admin runs and logs before it forwards it to
         // SY.deploy: a timed-out one is settled by the log. The deployments' reads are reads,
         // never recorded.
-        for action in ["cd_deploy", "cd_remove", "cd_publish", "cd_unpublish"] {
+        for action in [
+            "cd_deploy",
+            "cd_remove",
+            "cd_publish",
+            "cd_unpublish",
+            "cd_delete_source",
+            "cd_forget",
+        ] {
             assert!(action_in_command_log(action), "{action}");
             assert!(open_operation_is_read(action), "{action}");
         }
@@ -36054,11 +36106,11 @@ mod tests {
     }
 
     /// The deployments' SCMD (docs/digital-executive-v1-stage-2.md §2, the contract of release
-    /// 2D): the six `cd_*` actions on SY.admin's paths, sent to the motherbee's SY.admin, which
-    /// forwards them to SY.deploy. A write's body goes as it came; a read's query gives its fields,
-    /// decoded, and nothing else. The two writes are recorded, never the AI's to stage, and never
-    /// run by `fluxbee_system_get`; the four reads are reads. Their examples are not read from
-    /// SY.admin's catalog here: SY.admin's side lands on its own branch.
+    /// 2D): the `cd_*` actions on SY.admin's paths, sent to the motherbee's SY.admin, which
+    /// forwards them to SY.deploy. A deploy's and a removal's body goes as it came, a forgetting
+    /// names its deployment by the path alone; a read's query gives its fields, decoded, and
+    /// nothing else. The three writes are recorded, never the AI's to stage, and never run by
+    /// `fluxbee_system_get`; the four reads are reads.
     #[test]
     fn the_deployments_translate_as_sy_admins_cd_routes() {
         let tenant = "tnt:550e8400-e29b-41d4-a716-446655440000";
@@ -36115,6 +36167,12 @@ mod tests {
                 json!({ "grouping_id": grouping }),
             ),
             (
+                "DELETE",
+                "curl -X DELETE /cd/deployments/dp7xk3m2qa".to_string(),
+                "cd_forget",
+                json!({ "deployment_id": "dp7xk3m2qa" }),
+            ),
+            (
                 "GET",
                 "curl -X GET /cd/catalog".to_string(),
                 "cd_catalog",
@@ -36134,7 +36192,7 @@ mod tests {
             assert_eq!(translated.target_hive, "worker1", "{raw}");
             assert_eq!(translated.params, params, "{raw}");
             assert!(!admin_action_allows_ai_write(action), "{action}");
-            let write = method == "POST";
+            let write = method != "GET";
             assert_eq!(is_mutating_admin_action(action), write, "{action}");
             assert_eq!(system_get_may_run(method, action), !write, "{action}");
         }
@@ -36147,15 +36205,19 @@ mod tests {
             r#"curl -X POST /cd/groupings/ed4qm7k2xa/remove -d '{"deployment_id":"dp7xk3m2qa"}'"#
                 .to_string(),
             "curl -X POST /cd/deployments -d '[]'".to_string(),
+            r#"curl -X DELETE /cd/deployments/dp7xk3m2qa -d '{"deployment_id":"dp5zzzzzzz"}'"#
+                .to_string(),
+            "curl -X DELETE /cd/deployments/dp7xk3m2qa -d '[]'".to_string(),
         ] {
             assert!(translate_scmd("motherbee", parse(&raw)).is_err(), "{raw}");
         }
     }
 
-    /// A package's publish and its withdrawal (docs/digital-executive-v1-stage-3.md §3, the
-    /// contract of release 3C) on SY.admin's routes, sent to the motherbee's SY.admin: a publish's
-    /// body as it came, an unpublish's package from its path alone. Both are recorded changes,
-    /// never the AI's to stage as a plan and never run by `fluxbee_system_get`.
+    /// A package's publish, its withdrawal (docs/digital-executive-v1-stage-3.md §3, the contract
+    /// of release 3C) and a version's deletion (SY.deploy's housekeeping) on SY.admin's routes,
+    /// sent to the motherbee's SY.admin: a publish's body as it came, an unpublish's and a
+    /// deletion's package from its path alone. All are recorded changes, never the AI's to stage
+    /// as a plan and never run by `fluxbee_system_get`.
     #[test]
     fn a_packages_publish_and_withdrawal_translate_as_sy_admins_routes() {
         let body = json!({ "package": { "schema": 1, "id": "billing", "version": "1",
@@ -36176,6 +36238,16 @@ mod tests {
                 "cd_unpublish",
                 json!({ "id": "plain-ed", "version": "4.0.2" }),
             ),
+            (
+                "curl -X DELETE /cd/packages/billing/1".to_string(),
+                "cd_delete_source",
+                json!({ "id": "billing", "version": "1" }),
+            ),
+            (
+                "curl -X DELETE /cd/packages/plain-ed/3 -d '{}'".to_string(),
+                "cd_delete_source",
+                json!({ "id": "plain-ed", "version": "3" }),
+            ),
         ] {
             let translated =
                 translate_scmd("worker1", parse(&raw)).unwrap_or_else(|err| panic!("{raw}: {err}"));
@@ -36186,10 +36258,13 @@ mod tests {
             assert!(is_mutating_admin_action(action), "{action}");
             assert!(!admin_action_allows_ai_write(action), "{action}");
             assert!(!system_get_may_run("POST", action), "{action}");
+            assert!(!system_get_may_run("DELETE", action), "{action}");
             assert!(action_in_command_log(action), "{action}");
         }
         for raw in [
             "curl -X POST /cd/packages -d '[]'",
+            r#"curl -X DELETE /cd/packages/billing/1 -d '{"version":"2"}'"#,
+            "curl -X DELETE /cd/packages/billing/1 -d '[]'",
             r#"curl -X POST /cd/packages/billing/1/unpublish -d '{"id":"other"}'"#,
             r#"curl -X POST /cd/packages/billing/1/unpublish -d '{"version":"2"}'"#,
             "curl -X POST /cd/packages/billing/unpublish",

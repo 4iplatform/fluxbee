@@ -195,6 +195,10 @@ pub mod fake {
         /// Whether a retire marks the node's ILK (`ilk_retired`).
         pub retire_marks: bool,
         pub now_ms: u64,
+        /// An action whose calls wait until the test lets them go (`notify_waiters`), to set a
+        /// request in the middle of another's; and how many calls have waited so.
+        pub held: Option<(String, std::sync::Arc<tokio::sync::Notify>)>,
+        pub held_calls: usize,
     }
 
     impl FakeState {
@@ -805,6 +809,21 @@ pub mod fake {
     #[async_trait]
     impl AdminApi for Fake {
         async fn call(&self, call: &AdminCall) -> AdminOutcome {
+            let held = {
+                let mut state = self.state.lock().expect("fake");
+                let release = state
+                    .held
+                    .as_ref()
+                    .filter(|(action, _)| *action == call.action)
+                    .map(|(_, release)| std::sync::Arc::clone(release));
+                if release.is_some() {
+                    state.held_calls += 1;
+                }
+                release
+            };
+            if let Some(release) = held {
+                release.notified().await;
+            }
             self.answer(call)
         }
     }

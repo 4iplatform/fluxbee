@@ -368,6 +368,25 @@ impl Store {
             .map_err(|err| format!("the deployment's journal could not be written: {err}"))
     }
 
+    /// Forgets a deployment: its record, then its journal (none is fine). A record left because its
+    /// file could not be removed is an error, and the journal stays with it.
+    pub fn forget_deployment(&self, deployment_id: &str) -> Result<(), String> {
+        if !safe_name(deployment_id) {
+            return Err("a deployment id names no file".to_string());
+        }
+        for path in [
+            self.deployments_dir().join(format!("{deployment_id}.json")),
+            self.journal_dir().join(format!("{deployment_id}.jsonl")),
+        ] {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("{} could not be removed: {err}", path.display())),
+            }
+        }
+        Ok(())
+    }
+
     /// A deployment's journal, its lines in order; a line that does not read is left out.
     pub fn read_journal(&self, deployment_id: &str) -> Vec<Value> {
         if !safe_name(deployment_id) {
@@ -418,7 +437,33 @@ impl Store {
         let path = self
             .source_path(id, version)
             .ok_or("a source's id or version names no file")?;
-        fs::remove_file(path).map_err(|err| err.to_string())
+        fs::remove_file(&path).map_err(|err| err.to_string())?;
+        remove_if_empty(&path);
+        Ok(())
+    }
+
+    /// Deletes a version's copy, then its publication, each if it is there: whether either was. A
+    /// copy that does not read goes as any other. A file that could not be removed is an error; a
+    /// publication left so is removed with the catalog's next refresh, its copy gone.
+    pub fn delete_source(&self, id: &str, version: &str) -> Result<bool, String> {
+        let (Some(copy), Some(publication)) = (
+            self.source_path(id, version),
+            self.published_path(id, version),
+        ) else {
+            return Err("a source's id or version names no file".to_string());
+        };
+        let mut deleted = false;
+        for path in [copy, publication] {
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    deleted = true;
+                    remove_if_empty(&path);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("{} could not be removed: {err}", path.display())),
+            }
+        }
+        Ok(deleted)
     }
 
     fn published_path(&self, id: &str, version: &str) -> Option<PathBuf> {
@@ -454,8 +499,17 @@ impl Store {
 
     pub fn remove_publication(&self, id: &str, version: &str) {
         if let Some(path) = self.published_path(id, version) {
-            let _ = fs::remove_file(path);
+            if fs::remove_file(&path).is_ok() {
+                remove_if_empty(&path);
+            }
         }
+    }
+}
+
+/// A package's folder (`sources/<id>`, `published/<id>`) goes with its last version.
+fn remove_if_empty(file: &Path) {
+    if let Some(folder) = file.parent() {
+        let _ = fs::remove_dir(folder);
     }
 }
 
@@ -532,6 +586,45 @@ pub mod tests {
         );
         store.remove_source_copy("plain-ed", "1").expect("removed");
         assert!(store.source_copies().is_empty());
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn a_deleted_version_and_a_forgotten_deployment_leave_no_file() {
+        let store = temp_store();
+        store
+            .keep_source_copy("billing", "1", b"{not a package")
+            .expect("kept");
+        store
+            .save_publication("billing", "1", &json!({"published": true}))
+            .expect("saved");
+        assert_eq!(store.delete_source("billing", "1"), Ok(true));
+        assert!(store.source_copies().is_empty() && store.publications().is_empty());
+        assert!(!store.root().join("sources/billing").exists());
+        assert!(!store.root().join("published/billing").exists());
+        assert_eq!(store.delete_source("billing", "1"), Ok(false));
+        assert!(store.delete_source("../x", "1").is_err());
+
+        let record = crate::desired::tests::founding_record();
+        store.save_deployment(&record).expect("saved");
+        store
+            .append_journal(&record.deployment_id, &json!({"event": "accepted"}))
+            .expect("journaled");
+        store
+            .forget_deployment(&record.deployment_id)
+            .expect("forgotten");
+        let (records, unreadable) = store.load_deployments();
+        assert!(records.is_empty() && unreadable.is_empty());
+        assert!(store.read_journal(&record.deployment_id).is_empty());
+        assert!(!store
+            .root()
+            .join(format!("journal/{}.jsonl", record.deployment_id))
+            .exists());
+        // Forgotten again: nothing left, nothing wrong.
+        store
+            .forget_deployment(&record.deployment_id)
+            .expect("again");
+        assert!(store.forget_deployment("../x").is_err());
         let _ = fs::remove_dir_all(store.root());
     }
 

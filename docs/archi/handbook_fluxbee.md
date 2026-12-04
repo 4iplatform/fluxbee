@@ -1883,6 +1883,9 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox, its W
   - `cd_publish` (`POST /cd/packages`, `{"package": {...}}`) and `cd_unpublish`
     (`POST /cd/packages/{id}/{version}/unpublish`): a package into SY.deploy's catalog, and out of
     it (below).
+  - `cd_delete_source` (`DELETE /cd/packages/{id}/{version}`) and `cd_forget`
+    (`DELETE /cd/deployments/{deployment_id}`): SY.deploy's housekeeping (below). Neither undoes
+    itself.
 - **Only as the operator's SCMD:** never a plan step, never `fluxbee_system_get` for the
   writes. The four reads you may run yourself. A `cd_deploy` names no secret: a credential is a
   vault key name, which must exist first.
@@ -1929,6 +1932,15 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
   - An SCMD `cd_publish` sends a package as written and keeps no copy in your CI.
 - **A withdrawal** (`cd_unpublish`) is the operator's SCMD. SY.deploy stops offering that
   version, and the deployments that run it keep it.
+- **A deletion** (`cd_delete_source`) is the operator's SCMD too: SY.deploy drops that version's
+  copy and its publication. It refuses one a deployment still runs (`SOURCE_IN_USE`, naming the
+  deployments: remove them first).
+  - A version one of your two stores holds is published again at your next start: a withdrawal
+    or a deletion of it lasts until then.
+- **A removed deployment's forgetting** (`cd_forget`), the operator's SCMD: its record and journal
+  leave SY.deploy, its `request_key` free again. Only a removed one, and only once its whole
+  grouping is removed (`DEPLOYMENT_NOT_FORGETTABLE` otherwise): an ED's grouping takes back its
+  removed nodes' ILKs from those records.
 
 **The format,** as SY.deploy reads it (its refusal names what is wrong):
 

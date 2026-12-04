@@ -495,7 +495,7 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `web_status` | answered by SY.admin from what it holds (the exposures registry, the edge's and SY.web's last answers, the ACME client), plus two reads of SY.web: `SY.orchestrator@motherbee` and `SY.web@motherbee` | `get_node_status` (`msg_type: admin`), `NODE_STATUS_GET` ([The web door's status](#the-web-doors-status)) |
 | `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link` | `SY.vault@motherbee` (an enable's key), the public edge (a publish's and an unpublish's routes) and `SY.web@motherbee` | `VAULT_PUT`, `EDGE_WEB_ROUTES`, `IO_WEB_EXPOSURES`, `IO_WEB_ACCESS_LINK`, each waited 5 s ([The exposures](#the-exposures)) |
 | `list_exposures` | answered by SY.admin from its registry | |
-| `cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
+| `cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`, `cd_delete_source`, `cd_forget`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
 | catalog, help, `list_recent_commands` | answered by SY.admin | |
 
 Timeouts (`admin_action_timeout`; seconds, with environment overrides): `add_hive` 30
@@ -700,6 +700,8 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
 | `cd_tree` | `GET /cd/tree?tenant_id=` | query | `{tenant_id}` |
 | `cd_publish` | `POST /cd/packages` | command | the body: `{package}`, one released package ([stage 3](../digital-executive-v1-stage-3.md) §2, §3) |
 | `cd_unpublish` | `POST /cd/packages/{id}/{version}/unpublish` | command | `{id, version}`, the path's |
+| `cd_delete_source` | `DELETE /cd/packages/{id}/{version}` | command | `{id, version}`, the path's ([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_delete_source-and-cd_forget)) |
+| `cd_forget` | `DELETE /cd/deployments/{deployment_id}` | command | `{deployment_id}`, the path's (the same) |
 
 - **The caller, stamped:** every order carries `_caller` `{by, tenant_id}` (`stamp_relay_facts`),
   from the router-stamped caller (`launched_by_for_caller`): `by` is `operator` (the HTTP API, the
@@ -713,11 +715,13 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   `connections`, and SY.deploy refuses one that does, whoever asks
   ([digital-executive-v1](../digital-executive-v1.md) §61). The catalog's two writes, `cd_publish` and `cd_unpublish`, are Archi's,
   the HTTP API's and the executor's alone: Fluxbee Cloud reads the catalog and never writes it
-  (neither is in `CLOUD_EXPOSED_ACTIONS`). SY.deploy itself may ask for no order.
+  (neither is in `CLOUD_EXPOSED_ACTIONS`); so is SY.deploy's housekeeping, `cd_delete_source` and
+  `cd_forget`. SY.deploy itself may ask for no order.
 - **Refused before SY.deploy is asked** (`deploy_order_request_error`): a payload that is no JSON
   object, a `cd_remove` that names other than exactly one of `deployment_id` and `grouping_id`, a
-  non-empty string, a `cd_publish` whose `package` is no JSON object, and a `cd_unpublish` that does
-  not name `id` and `version`, each a non-empty string: `400 INVALID_REQUEST`. SY.deploy checks the
+  non-empty string, a `cd_publish` whose `package` is no JSON object, a `cd_unpublish` or a
+  `cd_delete_source` that does not name `id` and `version`, each a non-empty string, and a
+  `cd_forget` that does not name its `deployment_id`, a non-empty string: `400 INVALID_REQUEST`. SY.deploy checks the
   rest, a package's whole format included. A field that is `null` reads as absent and is not sent,
   as the executor passes `null` for an optional field a plan leaves out.
 - **A package past one message** (stage 3 §3: a message is at most 128 KiB): SY.admin measures the
@@ -750,7 +754,14 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   retryable. A `cd_deploy` while SY.deploy holds no package at all (before Archi's first publish on
   a new installation) answers `CATALOG_NOT_READY` `503`, with `payload.retryable: true`. A withdrawn
   version is offered no more; the deployments that run it keep it.
-- **The audit log:** the four writes are in SY.admin's command log, with the `_caller` stamped on
+- **The housekeeping's answers** ([SY.deploy](sy-deploy.md#housekeeping-cd_delete_source-and-cd_forget)):
+  a version deleted is `200` `{status: ok, id, version, deleted: true}`, refused with
+  `SOURCE_IN_USE` `409` while a deployment that holds runs it (`payload.deployments` names them)
+  and `SOURCE_NOT_FOUND` `404` for a version SY.deploy does not keep; a deployment forgotten is
+  `200` `{status: ok, deployment_id, forgotten: true}`, refused with `DEPLOYMENT_NOT_FORGETTABLE`
+  `409` (not removed, or its grouping still holds a deployment) and `NOT_FOUND` `404`. None of
+  them is retryable; `BUSY` is, as for every order.
+- **The audit log:** the six writes are in SY.admin's command log, with the `_caller` stamped on
   them; the reads are not. A publish is logged by its package's `id`, `version`, `kind`, `origin`
   and size (`bytes`), never the package whole (`deploy_order_log_params`).
 - **SY.deploy's row** (§8, agreed by the operator on 2026-11-26): `SY.deploy@motherbee`, its name
@@ -2446,7 +2457,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 31, 138 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 33, 141 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2591,6 +2602,8 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `cd_tree` | `GET /cd/tree` | Read one tenant's tree from SY.deploy: its infra, its EDs with their documents, each ED's parts (the ILKs that work for it) and its deployments. Never a secret. |
 | `cd_publish` | `POST /cd/packages` | Publish one released package to SY.deploy's catalog (Archi's CI): SY.deploy checks its format and keeps a copy, answering kept new or already with its id, version and hash; PACKAGE_INVALID says why, PACKAGE_CHANGED is the same id and version with other content, PACKAGE_TOO_LARGE one past a mesh message (128 KiB). |
 | `cd_unpublish` | `POST /cd/packages/{id}/{version}/unpublish` | Withdraw one version of a package from SY.deploy's catalog: it is offered no more and no new deployment takes it; the deployments that run it keep it. |
+| `cd_delete_source` | `DELETE /cd/packages/{id}/{version}` | Delete one version of a package from SY.deploy: its copy and its publication go, so it is neither offered nor kept; refused while a deployment that holds what it was given runs it (SOURCE_IN_USE). A copy that no longer reads goes as well. |
+| `cd_forget` | `DELETE /cd/deployments/{deployment_id}` | Forget a removed deployment in SY.deploy: its record and its journal go, and its request_key with them; only once its whole grouping is removed (DEPLOYMENT_NOT_FORGETTABLE otherwise). |
 
 ### HTTP routes outside the catalog
 

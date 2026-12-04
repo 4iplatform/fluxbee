@@ -5497,7 +5497,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "32";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "33";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -6363,6 +6363,20 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         requires_target: false,
         allow_legacy_hive_id: false,
     },
+    // SY.deploy's housekeeping: a package version deleted, its copy and its publication, and a
+    // removed deployment's record forgotten.
+    InternalActionSpec {
+        action: "cd_delete_source",
+        route: InternalActionRoute::DeployCommand,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "cd_forget",
+        route: InternalActionRoute::DeployCommand,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
 ];
 
 /// A-62: who on the mesh may ask for an action (docs/control-path-hardening-v1.md §2). The HTTP
@@ -6577,7 +6591,11 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // publishes its CI's and withdraws one, never Fluxbee Cloud, which reads the catalog
         // (neither is in `CLOUD_EXPOSED_ACTIONS`).
         | "cd_publish"
-        | "cd_unpublish" => MeshAccess::Archi,
+        | "cd_unpublish"
+        // SY.deploy's housekeeping, the operator's through Archi: a version deleted, a removed
+        // deployment forgotten (neither is in `CLOUD_EXPOSED_ACTIONS`).
+        | "cd_delete_source"
+        | "cd_forget" => MeshAccess::Archi,
         _ => return None,
     };
     Some(access)
@@ -13742,6 +13760,21 @@ async fn handle_cd_paths(
             )
             .await?
         }
+        ("DELETE", ["packages", package_id, version]) => {
+            let payload = serde_json::json!({
+                "id": decode_percent(package_id),
+                "version": decode_percent(version),
+            });
+            dispatch_internal_admin_command(
+                ctx,
+                client,
+                "cd_delete_source",
+                None,
+                payload,
+                AdminOrigin::Http,
+            )
+            .await?
+        }
         ("POST", ["packages", package_id, version, "unpublish"]) => {
             let payload = serde_json::json!({
                 "id": decode_percent(package_id),
@@ -13772,6 +13805,18 @@ async fn handle_cd_paths(
             let payload = serde_json::json!({ "deployment_id": decode_percent(deployment_id) });
             dispatch_internal_admin_command(ctx, client, "cd_get", None, payload, AdminOrigin::Http)
                 .await?
+        }
+        ("DELETE", ["deployments", deployment_id]) => {
+            let payload = serde_json::json!({ "deployment_id": decode_percent(deployment_id) });
+            dispatch_internal_admin_command(
+                ctx,
+                client,
+                "cd_forget",
+                None,
+                payload,
+                AdminOrigin::Http,
+            )
+            .await?
         }
         ("POST", ["deployments", deployment_id, "remove"]) => {
             let payload = serde_json::json!({ "deployment_id": decode_percent(deployment_id) });
@@ -15623,6 +15668,10 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // name: a key is one node's (FINDINGS A-395).
         | "CREDENTIAL_IN_USE"
         | "DEPLOYMENT_NOT_REMOVABLE"
+        // SY.deploy's housekeeping: a version a deployment runs, and a deployment not removed or
+        // whose grouping still holds one.
+        | "SOURCE_IN_USE"
+        | "DEPLOYMENT_NOT_FORGETTABLE"
         // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
         // connection of one ED, and an email connection of an ED that carries another email than
         // the ED's. SY.deploy's ADDRESS_TAKEN (another holds the address) is identity's 409 below.
@@ -16442,9 +16491,10 @@ fn normalize_wf_rules_target(target: Option<String>, fallback_hive: &str) -> Str
 
 /// SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2), in the registry's order:
 /// `cd_deploy` and `cd_remove` (writes, `InternalActionRoute::DeployCommand`), `cd_get`, `cd_list`,
-/// `cd_catalog` and `cd_tree` (reads, `InternalActionRoute::DeployQuery`), and the writes of its
-/// catalog, `cd_publish` and `cd_unpublish` (docs/digital-executive-v1-stage-3.md §3).
-const DEPLOY_ORDERS: [&str; 8] = [
+/// `cd_catalog` and `cd_tree` (reads, `InternalActionRoute::DeployQuery`), the writes of its
+/// catalog, `cd_publish` and `cd_unpublish` (docs/digital-executive-v1-stage-3.md §3), and its
+/// housekeeping, `cd_delete_source` and `cd_forget` (docs/nodes/sy-deploy.md).
+const DEPLOY_ORDERS: [&str; 10] = [
     "cd_deploy",
     "cd_get",
     "cd_list",
@@ -16453,6 +16503,8 @@ const DEPLOY_ORDERS: [&str; 8] = [
     "cd_tree",
     "cd_publish",
     "cd_unpublish",
+    "cd_delete_source",
+    "cd_forget",
 ];
 
 /// What SY.admin answers a `cd_publish` whose message to SY.deploy would not fit one frame
@@ -16487,9 +16539,10 @@ fn deploy_request_timeout() -> Duration {
 
 /// Why an order cannot go to SY.deploy as it is: it is no JSON object, a `cd_remove` names other
 /// than exactly one of a deployment and a grouping (docs/digital-executive-v1-stage-2.md §2), a
-/// `cd_publish` carries no `package` object, or a `cd_unpublish` does not name the package's `id`
-/// and `version` (docs/digital-executive-v1-stage-3.md §3). SY.deploy checks the rest: the source,
-/// the blanks, the ids, the tenant, and a package's whole format.
+/// `cd_publish` carries no `package` object, a `cd_unpublish` or a `cd_delete_source` does not name
+/// the package's `id` and `version` (docs/digital-executive-v1-stage-3.md §3), or a `cd_forget` its
+/// `deployment_id`. SY.deploy checks the rest: the source, the blanks, the ids, the tenant, and a
+/// package's whole format.
 fn deploy_order_request_error(action: &str, payload: &serde_json::Value) -> Option<String> {
     let Some(object) = payload.as_object() else {
         return Some(format!("{action} takes a JSON object"));
@@ -16518,6 +16571,13 @@ fn deploy_order_request_error(action: &str, payload: &serde_json::Value) -> Opti
         "cd_unpublish" if !(named("id") && named("version")) => Some(
             "cd_unpublish names the package's id and version, each a non-empty string".to_string(),
         ),
+        "cd_delete_source" if !(named("id") && named("version")) => Some(
+            "cd_delete_source names the package's id and version, each a non-empty string"
+                .to_string(),
+        ),
+        "cd_forget" if !named("deployment_id") => {
+            Some("cd_forget names the deployment_id, a non-empty string".to_string())
+        }
         _ => None,
     }
 }
@@ -17759,11 +17819,14 @@ fn admin_action_is_read_only(action: &str) -> bool {
             | "issue_exposure_link"
             | "close_all_exposures"
             // SY.deploy's writes: a deployment made, or ended (docs/digital-executive-v1-stage-2.md
-            // §2), and a package published to its catalog, or withdrawn (stage 3, §3).
+            // §2), a package published to its catalog, or withdrawn (stage 3, §3), a version
+            // deleted and a removed deployment forgotten.
             | "cd_deploy"
             | "cd_remove"
             | "cd_publish"
             | "cd_unpublish"
+            | "cd_delete_source"
+            | "cd_forget"
     )
 }
 
@@ -17841,6 +17904,9 @@ fn admin_action_requires_confirmation(action: &str) -> bool {
             // its own path, the operator's chat says so first.
             | "cd_publish"
             | "cd_unpublish"
+            // A version's copy deleted, a removed deployment's record forgotten: neither comes back.
+            | "cd_delete_source"
+            | "cd_forget"
     )
 }
 
@@ -18050,6 +18116,8 @@ fn admin_action_summary(action: &str) -> &'static str {
         "cd_catalog" => "List the packages SY.deploy holds, ready to deploy: each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id).",
         "cd_publish" => "Publish one released package to SY.deploy's catalog (Archi's CI): SY.deploy checks its format and keeps a copy, answering kept new or already with its id, version and hash; PACKAGE_INVALID says why, PACKAGE_CHANGED is the same id and version with other content, PACKAGE_TOO_LARGE one past a mesh message (128 KiB).",
         "cd_unpublish" => "Withdraw one version of a package from SY.deploy's catalog: it is offered no more and no new deployment takes it; the deployments that run it keep it.",
+        "cd_delete_source" => "Delete one version of a package from SY.deploy: its copy and its publication go, so it is neither offered nor kept; refused while a deployment that holds what it was given runs it (SOURCE_IN_USE). A copy that no longer reads goes as well.",
+        "cd_forget" => "Forget a removed deployment in SY.deploy: its record and its journal go, and its request_key with them; only once its whole grouping is removed (DEPLOYMENT_NOT_FORGETTABLE otherwise).",
         "cd_tree" => "Read one tenant's tree from SY.deploy: its infra, its EDs with their documents, each ED's parts (the ILKs that work for it) and its deployments. Never a secret.",
         _ => "Admin action.",
     }
@@ -18320,6 +18388,8 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "cd_tree" => vec!["GET /cd/tree"],
         "cd_publish" => vec!["POST /cd/packages"],
         "cd_unpublish" => vec!["POST /cd/packages/{id}/{version}/unpublish"],
+        "cd_delete_source" => vec!["DELETE /cd/packages/{id}/{version}"],
+        "cd_forget" => vec!["DELETE /cd/deployments/{deployment_id}"],
         _ => Vec::new(),
     }
 }
@@ -18476,6 +18546,23 @@ fn admin_action_path_params(action: &str) -> Vec<serde_json::Value> {
                 "The version of it to withdraw; the others stay offered.",
             ),
         ],
+        "cd_delete_source" => vec![
+            admin_action_path_param(
+                "id",
+                "string",
+                "The package's id, as cd_publish answered it (cd_catalog lists it).",
+            ),
+            admin_action_path_param(
+                "version",
+                "string",
+                "The version of it to delete; the others stay as they are.",
+            ),
+        ],
+        "cd_forget" => vec![admin_action_path_param(
+            "deployment_id",
+            "string",
+            "A removed deployment, as cd_deploy answered it (cd_list lists it).",
+        )],
         // The name the route stores and the orchestrator reads (A-172's family).
         "get_hive" | "remove_hive" => vec![admin_action_path_param(
             "hive_id",
@@ -20155,6 +20242,8 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
             }
         }),
         "cd_unpublish" => serde_json::json!({ "id": "policies", "version": "1" }),
+        "cd_delete_source" => serde_json::json!({ "id": "policies", "version": "1" }),
+        "cd_forget" => serde_json::json!({ "deployment_id": "dp7xk3m2qa" }),
         _ => serde_json::Value::Null,
     }
 }
@@ -20502,6 +20591,8 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
             ));
         }
         "cd_unpublish" => "curl -X POST /cd/packages/policies/1/unpublish",
+        "cd_delete_source" => "curl -X DELETE /cd/packages/policies/1",
+        "cd_forget" => "curl -X DELETE /cd/deployments/dp7xk3m2qa",
         _ => return None,
     };
     Some(text.to_string())
@@ -20539,6 +20630,9 @@ const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-
 /// What both writes of SY.deploy's catalog say of their path, their callers and their codes
 /// (docs/digital-executive-v1-stage-3.md §3).
 const PACKAGE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as a command (docs/digital-executive-v1-stage-3.md §3) with _caller {by, tenant_id: null} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Archi's over the mesh, and the operator's over HTTP and through the executor; never Fluxbee Cloud's, which reads the catalog (cd_catalog). In the command log, a publish by its package's id, version, kind, origin and size. Codes: 400 INVALID_REQUEST, PACKAGE_INVALID (its message says why); 409 PACKAGE_CHANGED; 413 PACKAGE_TOO_LARGE; 503 BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true: a publish sent again answers kept already once its copy is kept.";
+
+/// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
+const DEPLOY_HOUSEKEEPING_NOTE: &str = "Forwarded to SY.deploy@motherbee as a command with _caller {by, tenant_id: null} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST). Archi's over the mesh, and the operator's over HTTP and through the executor; never Fluxbee Cloud's. Neither undoes itself: what goes does not come back. Codes besides each one's: 400 INVALID_REQUEST; 503 BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What every removal says of the public pages it leaves up (`pages_left_up`, FINDINGS A-242).
 const PAGES_LEFT_UP_NOTE: &str = "No removal is refused for public pages (FINDINGS A-242): a page outlives its publisher, its tenant and its hive, and stays up until its expires_at (24 h after its publish by default, 30 days at most, never renewed; the edge then serves it no more and SY.admin's sweep retires it) or until it is taken down. The ok answer names the pages it leaves up in payload.pages_left_up: {count, pages: [{publication_id, expires_at (epoch seconds), status, filename_original, publisher_l2_name, tenant_id, edge_node}], more}, soonest to expire first, at most 20 of them in 8 KiB (more counts the rest), never a link's key. A ledger SY.admin cannot read gives {count: null, error}, and refuses nothing. GET /artifacts lists every page that is up; POST /artifacts/unpublish takes one down by its publication_id.";
@@ -21364,6 +21458,16 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "A package whose message to SY.deploy would pass one mesh message (128 KiB, less the router's reserve) is refused by SY.admin with 413 PACKAGE_TOO_LARGE and nothing is sent; asking again cannot pass.",
             "Archi publishes every package it has at its start, one by one (docs/digital-executive-v1-stage-3.md §3, §11); until SY.deploy holds one, its cd_deploy answers CATALOG_NOT_READY (503, retryable).",
             PACKAGE_ORDER_NOTE,
+        ],
+        "cd_delete_source" => vec![
+            "The package's id and version, the path's (DELETE /cd/packages/{id}/{version}): each a non-empty string, or INVALID_REQUEST before SY.deploy is asked. SY.deploy deletes that version's copy and its publication: it neither offers nor keeps it, and no deployment of it can be made or resumed after. 404 SOURCE_NOT_FOUND: SY.deploy keeps no such version.",
+            "Refused while a deployment that holds what its blanks gave it (not removed, and not failed at its connection) runs the version: 409 SOURCE_IN_USE, payload.deployments naming them; remove them first (cd_remove). A copy that no longer reads, which cd_catalog leaves out, is deleted as well. Archi's CI publishes the version again while one of its stores holds its file.",
+            DEPLOY_HOUSEKEEPING_NOTE,
+        ],
+        "cd_forget" => vec![
+            "The deployment, the path's (DELETE /cd/deployments/{deployment_id}). SY.deploy forgets a removed deployment: its record and its journal go, and with them what it held, its request_key among them; cd_get then answers 404 NOT_FOUND.",
+            "Refused (409 DEPLOYMENT_NOT_FORGETTABLE) for a deployment that is not removed (cd_remove ends it first), and while its grouping holds a deployment (not removed, and not failed at its connection): a removed deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys them again (FINDINGS A-373). An ED's records are forgotten once the whole ED is removed.",
+            DEPLOY_HOUSEKEEPING_NOTE,
         ],
         "cd_unpublish" => vec![
             "The package's id and version, the path's (POST /cd/packages/{id}/{version}/unpublish): each a non-empty string, or INVALID_REQUEST before SY.deploy is asked. That version is offered no more (cd_catalog leaves it out) and no new deployment takes it; the deployments that run it keep it, and its copy stays while one does.",
@@ -41888,7 +41992,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "32");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "33");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -52680,7 +52784,7 @@ mod tests {
                 false,
                 json!(["GET /cd/deployments/{deployment_id}"]),
                 "/cd/deployments/dp7xk3m2qa",
-                vec!["GET"],
+                vec!["DELETE", "GET"],
                 json!(["deployment_id"]),
             ),
             (
@@ -53523,6 +53627,130 @@ mod tests {
         assert_eq!(deploy_order_log_params("cd_deploy", &stamped), stamped);
     }
 
+    /// SY.deploy's housekeeping, `cd_delete_source` and `cd_forget` (docs/nodes/sy-deploy.md):
+    /// commands that wait for confirmation, Archi's over the mesh and the operator's by their
+    /// DELETE paths, never Fluxbee Cloud's; what SY.admin refuses before SY.deploy is asked, and
+    /// SY.deploy's refusals as HTTP statuses.
+    #[test]
+    fn sy_deploys_housekeeping_is_archis_and_the_operators() {
+        for (action, pattern, path, methods, required) in [
+            (
+                "cd_delete_source",
+                "DELETE /cd/packages/{id}/{version}",
+                "/cd/packages/policies/1",
+                vec!["DELETE"],
+                json!(["id", "version"]),
+            ),
+            (
+                "cd_forget",
+                "DELETE /cd/deployments/{deployment_id}",
+                "/cd/deployments/dp7xk3m2qa",
+                vec!["DELETE", "GET"],
+                json!(["deployment_id"]),
+            ),
+        ] {
+            let spec = resolve_internal_action_spec(action).expect("registered");
+            assert!(
+                matches!(spec.route, InternalActionRoute::DeployCommand),
+                "{action}"
+            );
+            assert!(!spec.requires_target, "{action}");
+            let doc = build_admin_action_doc(spec);
+            assert_eq!(doc["read_only"], json!(false), "{action}");
+            assert_eq!(doc["confirmation_required"], json!(true), "{action}");
+            assert_eq!(doc["executor_available"], json!(true), "{action}");
+            assert_eq!(doc["handler"], json!("deploy_command"), "{action}");
+            assert_eq!(doc["path_patterns"], json!([pattern]), "{action}");
+            assert_eq!(admin_methods_allowed_for_path(path), methods, "{action}");
+            let schema = &doc["executor_contract"]["function_schema"];
+            assert_eq!(schema["required"], required, "{action}: {schema}");
+            assert!(
+                admin_action_request_notes(action).contains(&DEPLOY_HOUSEKEEPING_NOTE),
+                "{action}"
+            );
+            assert!(DEPLOY_ORDERS.contains(&action), "{action}");
+            assert_eq!(mesh_access(action), Some(MeshAccess::Archi), "{action}");
+            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            assert!(
+                fluxbee_sdk::cloud::cloud_deploy_op_params(action).is_none(),
+                "{action}"
+            );
+            assert!(
+                mesh_admits("SY.architect@motherbee", action, None, &json!({})).is_ok(),
+                "{action}"
+            );
+            for caller in [
+                "SY.cloud@motherbee",
+                "SY.deploy@motherbee",
+                "SY.architect@worker1",
+                "SY.orchestrator@motherbee",
+                "AI.ed4qm7k2xa@worker1",
+                "WF.billing.ed4qm7k2xa@worker1",
+            ] {
+                assert!(
+                    mesh_admits(caller, action, None, &json!({})).is_err(),
+                    "{caller} {action}"
+                );
+            }
+            let example = admin_action_example_payload(action);
+            assert_eq!(
+                deploy_order_request_error(action, &example),
+                None,
+                "{action}"
+            );
+            assert_eq!(deploy_order_log_params(action, &example), example);
+        }
+        assert_eq!(
+            admin_action_example_scmd("cd_delete_source").as_deref(),
+            Some("curl -X DELETE /cd/packages/policies/1")
+        );
+        assert_eq!(
+            admin_action_example_scmd("cd_forget").as_deref(),
+            Some("curl -X DELETE /cd/deployments/dp7xk3m2qa")
+        );
+        for words in [
+            "SY.deploy@motherbee",
+            "_caller",
+            "never Fluxbee Cloud",
+            "DEPLOY_UNAVAILABLE",
+        ] {
+            assert!(DEPLOY_HOUSEKEEPING_NOTE.contains(words), "{words}");
+        }
+        // What SY.admin refuses before SY.deploy is asked.
+        for (action, payload) in [
+            ("cd_delete_source", json!({})),
+            ("cd_delete_source", json!({ "id": "policies" })),
+            ("cd_delete_source", json!({ "id": " ", "version": "1" })),
+            (
+                "cd_delete_source",
+                json!({ "id": "policies", "version": 1 }),
+            ),
+            (
+                "cd_delete_source",
+                json!([{ "id": "policies", "version": "1" }]),
+            ),
+            ("cd_forget", json!({})),
+            ("cd_forget", json!({ "deployment_id": "" })),
+            ("cd_forget", json!({ "deployment_id": 7 })),
+            ("cd_forget", json!(["dp7xk3m2qa"])),
+        ] {
+            assert!(
+                deploy_order_request_error(action, &payload).is_some(),
+                "{action} {payload}"
+            );
+        }
+        // SY.deploy's refusals: what still runs or holds is a conflict, never retryable.
+        for (code, status) in [
+            ("SOURCE_IN_USE", 409),
+            ("DEPLOYMENT_NOT_FORGETTABLE", 409),
+            ("SOURCE_NOT_FOUND", 404),
+            ("NOT_FOUND", 404),
+        ] {
+            assert_eq!(deploy_error_http_status(code), status, "{code}");
+            assert!(!DEPLOY_RETRYABLE_CODES.contains(&code), "{code}");
+        }
+    }
+
     /// SY.admin forwards a publish and a withdraw to SY.deploy@motherbee as commands, with the
     /// caller it stamps, and answers what SY.deploy says: kept is a 200, PACKAGE_CHANGED a 409. A
     /// package too large for one message, one that is no object, SY.cloud and SY.deploy asking:
@@ -53704,6 +53932,215 @@ mod tests {
                 "cd_unpublish",
                 json!({ "id": "policies", "version": "1", "_caller": { "by": "operator" } }),
                 AdminOrigin::Mesh("SY.architect@motherbee"),
+                400,
+            ),
+        ] {
+            let result = dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                action,
+                Some(PRIMARY_HIVE_ID),
+                params.clone(),
+                origin,
+            )
+            .await
+            .expect("dispatch");
+            assert_eq!(
+                result.http_status, status,
+                "{action} {params}: {}",
+                result.envelope
+            );
+        }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+    }
+
+    /// SY.admin forwards SY.deploy's housekeeping to SY.deploy@motherbee as commands, with the
+    /// caller it stamps: the operator's by the DELETE paths, Archi's over the mesh; a deletion or a
+    /// forgetting is a 200, SY.deploy's refusal a 409 with its payload. SY.cloud asking, or a
+    /// forged caller: refused, nothing sent.
+    #[tokio::test]
+    async fn sy_admin_forwards_the_housekeeping_to_sy_deploy() {
+        let (ctx, mut harness) = opa_test_admin("deploy-housekeeping");
+        let no_query = HashMap::new();
+        let wait = Duration::from_secs(5);
+        fn deploy_answer(sent: &Message, payload: Value) -> Message {
+            let mut reply = reply_to(sent, "", payload);
+            reply.meta.msg_type = format!("{}_response", sent.meta.msg_type);
+            reply.meta.msg = None;
+            reply.meta.action = sent.meta.action.clone();
+            reply
+        }
+        let envelope_of = |body: &str| -> Value { serde_json::from_str(body).expect("JSON") };
+
+        // The operator's deletion, by its path: a command with the id, the version and the caller.
+        let route = handle_cd_paths(
+            "DELETE",
+            "/cd/packages/policies/1",
+            &no_query,
+            b"",
+            &ctx,
+            &ctx.rpc,
+        );
+        let deploy = async {
+            let sent = harness
+                .next_outgoing_within(wait)
+                .await
+                .expect("the deletion");
+            assert_eq!(dst_of(&sent), json!(format!("SY.deploy@{PRIMARY_HIVE_ID}")));
+            assert_eq!(sent.meta.msg_type, "command");
+            assert_eq!(sent.meta.action.as_deref(), Some("cd_delete_source"));
+            assert_eq!(
+                sent.payload,
+                json!({
+                    "id": "policies",
+                    "version": "1",
+                    "_caller": { "by": "operator", "tenant_id": null },
+                })
+            );
+            let deleted = json!({
+                "status": "ok",
+                "id": "policies",
+                "version": "1",
+                "deleted": true,
+            });
+            harness
+                .inject(deploy_answer(&sent, deleted))
+                .await
+                .expect("injected");
+        };
+        let (result, ()) = tokio::join!(route, deploy);
+        let (status, body) = result.expect("answered").expect("routed");
+        assert_eq!(status, 200, "{body}");
+        let envelope = envelope_of(&body);
+        assert_eq!(envelope["status"], json!("ok"));
+        assert_eq!(envelope["payload"]["deleted"], json!(true));
+        let logged = fs::read_to_string(admin_command_log_path(&ctx.state_dir)).expect("the log");
+        let entry: Value =
+            serde_json::from_str(logged.lines().last().expect("an entry")).expect("JSON");
+        assert_eq!(entry["action"], json!("cd_delete_source"));
+        assert_eq!(entry["origin"], json!("http"));
+        assert_eq!(entry["params"]["id"], json!("policies"));
+
+        // Archi's deletion of a version a deployment runs: SOURCE_IN_USE is a 409 that names it.
+        let run = dispatch_internal_admin_command(
+            &ctx,
+            &ctx.rpc,
+            "cd_delete_source",
+            Some(PRIMARY_HIVE_ID),
+            json!({ "id": "policies", "version": "1" }),
+            AdminOrigin::Mesh("SY.architect@motherbee"),
+        );
+        let deploy = async {
+            let sent = harness
+                .next_outgoing_within(wait)
+                .await
+                .expect("the deletion");
+            assert_eq!(
+                sent.payload["_caller"],
+                json!({ "by": "archi", "tenant_id": null })
+            );
+            let in_use = json!({
+                "status": "error",
+                "error_code": "SOURCE_IN_USE",
+                "message": "1 deployments run policies version 1: remove them first (cd_remove)",
+                "deployments": ["dp7xk3m2qa"],
+            });
+            harness
+                .inject(deploy_answer(&sent, in_use))
+                .await
+                .expect("injected");
+        };
+        let (result, ()) = tokio::join!(run, deploy);
+        let result = result.expect("dispatch");
+        assert_eq!(result.http_status, 409, "{}", result.envelope);
+        assert_eq!(result.envelope["error_code"], json!("SOURCE_IN_USE"));
+        assert_eq!(
+            result.envelope["payload"]["deployments"],
+            json!(["dp7xk3m2qa"])
+        );
+        assert!(result.envelope["payload"].get("retryable").is_none());
+
+        // The operator's forgetting, by its path; then one SY.deploy refuses: a 409.
+        for (answer, status) in [
+            (
+                json!({ "status": "ok", "deployment_id": "dp7xk3m2qa", "forgotten": true }),
+                200,
+            ),
+            (
+                json!({
+                    "status": "error",
+                    "error_code": "DEPLOYMENT_NOT_FORGETTABLE",
+                    "message": "only a removed deployment is forgotten: this one is active (cd_remove ends it)",
+                }),
+                409,
+            ),
+        ] {
+            let route = handle_cd_paths(
+                "DELETE",
+                "/cd/deployments/dp7xk3m2qa",
+                &no_query,
+                b"",
+                &ctx,
+                &ctx.rpc,
+            );
+            let deploy = async {
+                let sent = harness
+                    .next_outgoing_within(wait)
+                    .await
+                    .expect("the forgetting");
+                assert_eq!(sent.meta.msg_type, "command");
+                assert_eq!(sent.meta.action.as_deref(), Some("cd_forget"));
+                assert_eq!(
+                    sent.payload,
+                    json!({
+                        "deployment_id": "dp7xk3m2qa",
+                        "_caller": { "by": "operator", "tenant_id": null },
+                    })
+                );
+                harness
+                    .inject(deploy_answer(&sent, answer.clone()))
+                    .await
+                    .expect("injected");
+            };
+            let (result, ()) = tokio::join!(route, deploy);
+            let (got, body) = result.expect("answered").expect("routed");
+            assert_eq!(got, status, "{body}");
+            let envelope = envelope_of(&body);
+            if status == 409 {
+                assert_eq!(envelope["error_code"], json!("DEPLOYMENT_NOT_FORGETTABLE"));
+                assert!(envelope["payload"].get("retryable").is_none());
+            } else {
+                assert_eq!(envelope["payload"]["forgotten"], json!(true));
+            }
+        }
+
+        // Refused, nothing sent: SY.cloud's and SY.deploy's own, a forged caller, no version.
+        for (action, params, origin, status) in [
+            (
+                "cd_forget",
+                json!({ "deployment_id": "dp7xk3m2qa" }),
+                AdminOrigin::Mesh("SY.cloud@motherbee"),
+                403,
+            ),
+            (
+                "cd_delete_source",
+                json!({ "id": "policies", "version": "1" }),
+                AdminOrigin::Mesh("SY.deploy@motherbee"),
+                403,
+            ),
+            (
+                "cd_forget",
+                json!({ "deployment_id": "dp7xk3m2qa", "_caller": { "by": "operator" } }),
+                AdminOrigin::Mesh("SY.architect@motherbee"),
+                400,
+            ),
+            (
+                "cd_delete_source",
+                json!({ "id": "policies" }),
+                AdminOrigin::Executor,
                 400,
             ),
         ] {

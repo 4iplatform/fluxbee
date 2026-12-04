@@ -2160,6 +2160,243 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     let _ = std::fs::remove_dir_all(store.root());
 }
 
+// --- a version deleted, a deployment forgotten ----------------------------------------------------
+
+/// `cd_delete_source`, as the operator or Archi sends it.
+async fn delete_source(deployer: &Deployer, id: &str, version: &str, caller: Value) -> Value {
+    deployer
+        .handle(
+            "command",
+            "cd_delete_source",
+            json!({"id": id, "version": version, "_caller": caller}),
+        )
+        .await
+}
+
+/// `cd_forget`, as the operator or Archi sends it.
+async fn forget(deployer: &Deployer, deployment_id: &str, caller: Value) -> Value {
+    deployer
+        .handle(
+            "command",
+            "cd_forget",
+            json!({"deployment_id": deployment_id, "_caller": caller}),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_package_version_is_deleted_once_no_deployment_runs_it() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, billing_value()).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-del").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let capability = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("cap-del", "billing", json!({"kind": "ed", "id": short_id})),
+        )
+        .await;
+    assert_eq!(capability["accepted"], json!(true), "{capability}");
+    drain(&deployer, &mut rx).await;
+    // A version a deployment runs is not deleted: the refusal names it.
+    let refused = delete_source(&deployer, "billing", "1", operator()).await;
+    assert_eq!(code(&refused), "SOURCE_IN_USE", "{refused}");
+    assert_eq!(refused["deployments"], json!([capability["deployment_id"]]));
+    // A tenant's claim deletes nothing.
+    let claimed = delete_source(&deployer, "billing", "1", cloud(TENANT)).await;
+    assert_eq!(code(&claimed), "INVALID_REQUEST", "{claimed}");
+    // Removed, it runs nothing: the copy and its publication go, and the catalog offers it no more.
+    deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"deployment_id": capability["deployment_id"]}),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    let deleted = delete_source(&deployer, "billing", "1", operator()).await;
+    assert_eq!(
+        deleted,
+        json!({"status": "ok", "id": "billing", "version": "1", "deleted": true})
+    );
+    assert!(store
+        .source_copies()
+        .iter()
+        .all(|(id, _, _)| id != "billing"));
+    assert!(store
+        .publications()
+        .iter()
+        .all(|(id, _, _)| id != "billing"));
+    let catalog = deployer
+        .handle("query", "cd_catalog", json!({"kind": "capability"}))
+        .await;
+    assert_eq!(catalog["sources"], json!([]), "{catalog}");
+    let order = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order(
+                "cap-del-2",
+                "billing",
+                json!({"kind": "ed", "id": short_id}),
+            ),
+        )
+        .await;
+    assert_eq!(code(&order), "SOURCE_NOT_FOUND", "{order}");
+    // The removed deployment still reads, its copy gone.
+    let id = capability["deployment_id"].as_str().expect("id");
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    assert_eq!(got["status"], json!("ok"), "{got}");
+    assert_eq!(
+        deployer.record(id).expect("record").state,
+        DeploymentState::Removed
+    );
+    // Deleted again: SY.deploy keeps no such version.
+    let again = delete_source(&deployer, "billing", "1", operator()).await;
+    assert_eq!(code(&again), "SOURCE_NOT_FOUND", "{again}");
+    // A copy that does not read, which the catalog leaves out, goes as well, with its publication.
+    store
+        .keep_source_copy("old-ed", "1", b"{\"schema\": 1, \"kind\": \"ed\"}")
+        .expect("kept");
+    store
+        .save_publication("old-ed", "1", &json!({"published": true}))
+        .expect("saved");
+    deployer.refresh_catalog().expect("refreshed");
+    let unread = delete_source(&deployer, "old-ed", "1", operator()).await;
+    assert_eq!(unread["deleted"], json!(true), "{unread}");
+    assert!(store
+        .source_copies()
+        .iter()
+        .all(|(id, _, _)| id != "old-ed"));
+    assert!(store.publications().iter().all(|(id, _, _)| id != "old-ed"));
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn an_order_whose_version_is_deleted_while_it_is_checked_takes_nothing() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    publish(&deployer, billing_value()).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-race").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let records = lock_records(&deployer);
+    let release = Arc::new(tokio::sync::Notify::new());
+    fake.state.lock().expect("fake").held = Some(("vault_list".to_string(), Arc::clone(&release)));
+    let order = capability_order("cap-race", "billing", json!({"kind": "ed", "id": short_id}));
+    let (answer, deleted) = tokio::join!(deployer.handle("command", "cd_deploy", order), async {
+        // The order waits at its keys' check, not yet recorded: the version goes meanwhile.
+        while fake.state.lock().expect("fake").held_calls == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(lock_records(&deployer), records);
+        let deleted = delete_source(&deployer, "billing", "1", operator()).await;
+        fake.state.lock().expect("fake").held = None;
+        release.notify_waiters();
+        deleted
+    });
+    assert_eq!(deleted["deleted"], json!(true), "{deleted}");
+    assert_eq!(code(&answer), "SOURCE_NOT_FOUND", "{answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("deleted while the order was checked")),
+        "{answer}"
+    );
+    // Nothing of the order is left: no record, on disk or in memory, and no journal.
+    assert_eq!(lock_records(&deployer), records);
+    assert_eq!(store.load_deployments().0.len(), records);
+    let journals = std::fs::read_dir(store.root().join("journal"))
+        .expect("journal")
+        .count();
+    assert_eq!(journals, records);
+    drain(&deployer, &mut rx).await;
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn a_removed_deployment_is_forgotten_once_its_grouping_holds_nothing() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-f").await;
+    let founding = record_of(&deployer, &ed);
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    // Not removed: not forgotten.
+    let active = forget(&deployer, &founding.deployment_id, operator()).await;
+    assert_eq!(code(&active), "DEPLOYMENT_NOT_FORGETTABLE", "{active}");
+    // The mailbox removed while its ED lives: its record names its IO's retired ILK, which the ED
+    // takes back when the mailbox is added again (FINDINGS A-373).
+    deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"deployment_id": mailbox_record.deployment_id}),
+        )
+        .await;
+    drain(&deployer, &mut rx).await;
+    assert_eq!(
+        deployer
+            .record(&mailbox_record.deployment_id)
+            .expect("record")
+            .state,
+        DeploymentState::Removed
+    );
+    let alive = forget(&deployer, &mailbox_record.deployment_id, operator()).await;
+    assert_eq!(code(&alive), "DEPLOYMENT_NOT_FORGETTABLE", "{alive}");
+    assert!(
+        alive["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&founding.deployment_id)),
+        "{alive}"
+    );
+    // A tenant's claim forgets nothing; an id that is none, or no id, neither.
+    let claimed = forget(&deployer, &mailbox_record.deployment_id, cloud(TENANT)).await;
+    assert_eq!(code(&claimed), "INVALID_REQUEST", "{claimed}");
+    assert_eq!(
+        code(&forget(&deployer, "dp5zzzzzzz", operator()).await),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        code(&forget(&deployer, "x", operator()).await),
+        "INVALID_REQUEST"
+    );
+    // The whole ED removed: each record goes, with its journal.
+    deployer
+        .handle("command", "cd_remove", json!({"grouping_id": short_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    for id in [&mailbox_record.deployment_id, &founding.deployment_id] {
+        let forgotten = forget(&deployer, id, operator()).await;
+        assert_eq!(
+            forgotten,
+            json!({"status": "ok", "deployment_id": id, "forgotten": true})
+        );
+        assert!(deployer.record(id).is_none());
+        assert!(store.read_journal(id).is_empty());
+        assert_eq!(code(&forget(&deployer, id, operator()).await), "NOT_FOUND");
+        let got = deployer
+            .handle("query", "cd_get", json!({"deployment_id": id}))
+            .await;
+        assert_eq!(code(&got), "NOT_FOUND", "{got}");
+    }
+    // Its request key is held no more: an order under it is a new deployment.
+    let again = deployer
+        .handle("command", "cd_deploy", birth("cloud-ed-f", "ana@lab.test"))
+        .await;
+    assert_eq!(again["accepted"], json!(true), "{again}");
+    // SY.deploy started again does not read them back.
+    let (reopened, _rx) = open_empty(&fake, &store);
+    assert!(reopened.record(&founding.deployment_id).is_none());
+    assert!(reopened.record(&mailbox_record.deployment_id).is_none());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
 #[tokio::test]
 async fn the_catalog_offers_each_tenant_its_own_by_kind_and_each_ed_its_capabilities() {
     let fake = Arc::new(Fake::installation());

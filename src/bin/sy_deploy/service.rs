@@ -90,9 +90,22 @@ pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
 pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
 pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
 pub use crate::store::CONNECTION_FAILED;
+/// A package version a deployment that holds what its blanks gave it runs: its copy is not
+/// deleted (`cd_delete_source`).
+pub const SOURCE_IN_USE: &str = "SOURCE_IN_USE";
+/// A deployment that is not removed, or one whose grouping still holds a deployment: its record is
+/// not forgotten (`cd_forget`).
+pub const DEPLOYMENT_NOT_FORGETTABLE: &str = "DEPLOYMENT_NOT_FORGETTABLE";
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
-pub const COMMANDS: &[&str] = &["cd_deploy", "cd_remove", "cd_publish", "cd_unpublish"];
+pub const COMMANDS: &[&str] = &[
+    "cd_deploy",
+    "cd_remove",
+    "cd_publish",
+    "cd_unpublish",
+    "cd_delete_source",
+    "cd_forget",
+];
 pub const QUERIES: &[&str] = &["cd_get", "cd_list", "cd_catalog", "cd_tree"];
 
 /// The versions of each package kept (§3.3): the last three, and every one a deployment runs.
@@ -757,6 +770,8 @@ impl Deployer {
             ("command", "cd_remove") => self.cd_remove(payload),
             ("command", "cd_publish") => self.cd_publish(payload),
             ("command", "cd_unpublish") => self.cd_unpublish(payload),
+            ("command", "cd_delete_source") => self.cd_delete_source(payload),
+            ("command", "cd_forget") => self.cd_forget(payload),
             ("query", "cd_get") => self.cd_get(payload).await,
             ("query", "cd_list") => self.cd_list(payload).await,
             ("query", "cd_catalog") => self.cd_catalog(payload),
@@ -1128,6 +1143,22 @@ impl Deployer {
         let deployment_id = record.deployment_id.clone();
         {
             let mut inner = lock(&self.inner);
+            // The version, deleted while the order was checked (`cd_delete_source`, which takes it
+            // out of the catalog under this lock): the order takes nothing, and what it wrote goes.
+            let source = (record.source.id.clone(), record.source.version.clone());
+            if !inner.catalog.contains_key(&source) {
+                drop(inner);
+                if let Err(err) = self.store.forget_deployment(&deployment_id) {
+                    tracing::error!(deployment_id = %deployment_id, error = %err, "an order whose version was deleted left its record");
+                }
+                return Err(error_answer(
+                    SOURCE_NOT_FOUND,
+                    format!(
+                        "{} version {} was deleted while the order was checked",
+                        source.0, source.1
+                    ),
+                ));
+            }
             inner.busy.insert(record.grouping_key().to_string());
             inner.records.insert(deployment_id.clone(), record);
         }
@@ -2530,6 +2561,132 @@ impl Deployer {
             "version": version,
             "published": false,
             "deployments": deployments,
+        }))
+    }
+
+    /// Deletes one version of a package, Archi's or the operator's word: its copy and its
+    /// publication go, so SY.deploy neither offers it nor keeps it. Refused while a deployment that
+    /// holds what its blanks gave it runs the version (`SOURCE_IN_USE`, naming them): a removed
+    /// one, or one that failed at its connection, runs nothing. A copy that no longer reads, which
+    /// the catalog leaves out, is deleted as well. The version leaves the catalog under the lock an
+    /// order is recorded under, so no order takes it after (`cd_deploy`). Archi's CI publishes it
+    /// again while one of its stores holds its file.
+    fn cd_delete_source(&self, payload: Value) -> Answer {
+        let (caller, fields) = split_order(payload)?;
+        only_fields(&fields, &["id", "version"], "cd_delete_source")?;
+        Self::publisher(&caller)?;
+        let id = text_field(&fields, "id")?
+            .ok_or_else(|| error_answer(INVALID_REQUEST, "id is required"))?;
+        let version = text_field(&fields, "version")?
+            .ok_or_else(|| error_answer(INVALID_REQUEST, "version is required"))?;
+        {
+            let mut inner = lock(&self.inner);
+            let running: Vec<String> = inner
+                .records
+                .values()
+                .filter(|record| {
+                    record.holds() && record.source.id == id && record.source.version == version
+                })
+                .map(|record| record.deployment_id.clone())
+                .collect();
+            if !running.is_empty() {
+                let mut refusal = error_answer(
+                    SOURCE_IN_USE,
+                    format!(
+                        "{} deployments run {id} version {version}: remove them first (cd_remove)",
+                        running.len()
+                    ),
+                );
+                refusal["deployments"] = json!(running);
+                return Err(refusal);
+            }
+            inner.catalog.remove(&(id.clone(), version.clone()));
+        }
+        let deleted = self.store.delete_source(&id, &version);
+        self.refresh_catalog()
+            .map_err(|err| error_answer(BUSY, err))?;
+        match deleted {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(error_answer(
+                    SOURCE_NOT_FOUND,
+                    "SY.deploy keeps no such package version",
+                ))
+            }
+            Err(err) => return Err(error_answer(BUSY, err)),
+        }
+        tracing::info!(package = %id, version = %version, by = %caller.by, "a package version was deleted");
+        Ok(json!({
+            "status": "ok",
+            "id": id,
+            "version": version,
+            "deleted": true,
+        }))
+    }
+
+    /// Forgets a removed deployment, Archi's or the operator's word: its record and its journal
+    /// leave SY.deploy, which then holds nothing of it, its request key among them. Only once its
+    /// whole grouping holds nothing (no deployment of it that holds what its blanks gave it): a
+    /// removed deployment's record names its nodes' retired ILKs, which its grouping takes back
+    /// when it deploys those nodes again (FINDINGS A-373).
+    fn cd_forget(&self, payload: Value) -> Answer {
+        let (caller, fields) = split_order(payload)?;
+        only_fields(&fields, &["deployment_id"], "cd_forget")?;
+        if caller.tenant_id.is_some() {
+            return Err(error_answer(
+                INVALID_REQUEST,
+                "a deployment is forgotten by Archi or the operator, never for a claimed tenant",
+            ));
+        }
+        let deployment_id = text_field(&fields, "deployment_id")?
+            .ok_or_else(|| error_answer(INVALID_REQUEST, "deployment_id is required"))?;
+        if !ids::is_deployment_id(&deployment_id) {
+            return Err(error_answer(INVALID_REQUEST, DEPLOYMENT_ID_FORM));
+        }
+        let mut inner = lock(&self.inner);
+        let record = inner
+            .records
+            .get(&deployment_id)
+            .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))?;
+        if record.state != DeploymentState::Removed {
+            return Err(error_answer(
+                DEPLOYMENT_NOT_FORGETTABLE,
+                format!(
+                    "only a removed deployment is forgotten: this one is {} (cd_remove ends it)",
+                    record.state.as_str()
+                ),
+            ));
+        }
+        let grouping = record.grouping_key().to_string();
+        if inner.busy.contains(&grouping) {
+            return Err(error_answer(
+                BUSY,
+                format!("the grouping {grouping} has a run under way"),
+            ));
+        }
+        if let Some(holder) = inner
+            .records
+            .values()
+            .find(|other| other.grouping_key() == grouping && other.holds())
+        {
+            return Err(error_answer(
+                DEPLOYMENT_NOT_FORGETTABLE,
+                format!(
+                    "its grouping {grouping} holds the deployment {}: a removed deployment is forgotten once its grouping holds nothing, since the grouping takes back its nodes' retired ILKs from its record",
+                    holder.deployment_id
+                ),
+            ));
+        }
+        self.store
+            .forget_deployment(&deployment_id)
+            .map_err(|err| error_answer(BUSY, err))?;
+        inner.records.remove(&deployment_id);
+        drop(inner);
+        tracing::info!(deployment_id = %deployment_id, grouping = %grouping, by = %caller.by, "a removed deployment was forgotten");
+        Ok(json!({
+            "status": "ok",
+            "deployment_id": deployment_id,
+            "forgotten": true,
         }))
     }
 
