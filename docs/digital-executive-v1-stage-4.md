@@ -76,7 +76,7 @@ plain-ed's version 1 until they are removed.
   executive founds a new ED grouping; a capability of one ED goes into that grouping as a
   deployment of its own (`solution_package.rs` 102–156, 454–462).
 - plain-ed carries its io.wapp, its WhatsApp blank, and a document that lists the channel
-  (`packaging/solutions/plain-ed/1.json`).
+  (`packaging/solutions/plain-ed/1.json`, since removed).
 - An executive's steps: the ED's ILK, its document, then each node (assets, `run_node`, works_for,
   definition), then the vault, all journaled and converged on a retry or a restart (`steps.rs`
   171–366, `runner.rs` 203–346).

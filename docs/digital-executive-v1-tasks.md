@@ -50,7 +50,7 @@ change in nothing.
 **The ED's zone:**
 
 - Every ED has one. `plain-ed` 2 takes `personality.timezone` at the birth
-  (`packaging/solutions/plain-ed/2.json:41`, `:82`).
+  (`packaging/solutions/plain-ed/2.json:41`, `:82`, since removed).
 - The conscious loads it with its definition (`LoadedPersonalityAsset`,
   `nodes/ai/ai-generic/src/bin/ai_node_runner.rs:2236`), and refuses a definition without it
   (`:2780`).

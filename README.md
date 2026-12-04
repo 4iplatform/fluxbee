@@ -255,7 +255,7 @@ to the other hives.
 ## Current status
 
 Fluxbee runs end to end on a multi-hive lab (motherbee, workers, ingress, egress) and is in active
-development: APIs and docs still change. This section describes version 0.1.79.
+development: APIs and docs still change. This section describes version 0.1.184.
 
 ### Working today
 
@@ -268,20 +268,24 @@ development: APIs and docs still change. This section describes version 0.1.79.
 - Install (`.deb` and `fluxbee-firstboot`, then `add_hive`) and packages (scaffold, publish,
   `run_node`).
 - Workflows on `wf.engine`, deployed by `SY.wf-rules`; persistent timers in `SY.timer`.
-- The public door (`SY.edge`), `IO.cloud` for Fluxbee Cloud, and `IO.blob` for public files.
+- The public door (`SY.edge`), `SY.cloud` for Fluxbee Cloud, `SY.blob` for public files, and
+  `SY.web`, which serves a hive's web apps through the exposures Fluxbee Cloud enables
+  ([docs/io-web-v2.md](docs/io-web-v2.md)).
+- Digital Executives: `SY.deploy` deploys the packages Archi publishes, an ED's birth with its
+  email (`plain-ed` 4) and the capabilities it is given, and removes them
+  ([docs/digital-executive-v1.md](docs/digital-executive-v1.md)).
 
 ### Next
 
-- Archi and `io.web` reachable through Fluxbee Cloud, with the edge as reverse proxy
-  ([docs/io-web-v2.md](docs/io-web-v2.md): direction agreed, not built).
+- The channel IO nodes, written again on the IO skeleton
+  ([docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox (`io.imap`) first: none
+  ships today.
 
 ### Known limits
 
 - The admin API and Archi have no authentication. They listen on loopback only.
 - Fluxbee does not manage the host firewall yet: stage 4 of
   [docs/host-posture-and-exposure-spec-v1.md](docs/host-posture-and-exposure-spec-v1.md) is parked.
-- Archi writes agent assets to the motherbee's blob store, and they are not synced to workers. An
-  agent that needs a definition runs on the motherbee.
 
 ---
 
@@ -498,10 +502,12 @@ can write all four kinds, personality included.
 
 ### 7. Connect a channel
 
-An IO node launched for the same tenant (`io.api`, `io.slack`, `io.wapp` or `io.imap`) carries a
-channel's messages: its `io.dst_node` setting names the agent, and when it is unset the user policy
-picks the target. Each runtime lists its settings in its `CONFIG_GET` contract
-(`control/config-get`, as above). What the agent spends shows up under its tenant:
+A channel's IO node, launched for the same tenant, carries its messages: its `io.dst_node` setting
+names the agent, and when it is unset the router resolves arrivals by the user policy. Each IO
+lists its settings in its `CONFIG_GET` contract (`control/config-get`, as above). The channel IOs
+are being written again on the IO skeleton ([nodes/io/README.md](nodes/io/README.md),
+[docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox (`io.imap`) first: none ships
+today. What the agent spends shows up under its tenant:
 
 ```bash
 curl -sS "$ADMIN/hives/motherbee/usage?tenant_id=$TENANT" | jq .

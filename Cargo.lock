@@ -76,17 +76,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai-test-gov"
-version = "0.1.0"
-dependencies = [
- "fluxbee-sdk",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2912,19 +2901,6 @@ dependencies = [
  "thiserror 2.0.18",
  "time",
  "tokio",
-]
-
-[[package]]
-name = "io-test"
-version = "0.1.0"
-dependencies = [
- "fluxbee-sdk",
- "nix",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

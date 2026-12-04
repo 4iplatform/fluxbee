@@ -107,7 +107,7 @@ Runtime/package names are **lowercase** and do **not** include `@hive`.
 Examples:
 - `ai.generic`
 - `wf.engine`
-- a channel IO's runtime is `io.<channel>`, `io.slack` for one; none is installed today (§4.3)
+- a channel IO's runtime is `io.<channel>`, `io.imap` for the mailbox; none is installed today (§4.3)
 
 Rules:
 - Do not create new mixed-case runtime names.
@@ -115,34 +115,6 @@ Rules:
 - `AI.sales@motherbee` is a node (an instance of `ai.generic`).
 - `ai.generic` is a runtime.
 - `SY.*` nodes are core services, not runtimes: never `run_node` them.
-
-### 2.3 Creating an Internet-facing `IO.api`
-
-> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: `io.api`, `io.slack`,
-> `io.wapp`, `io.email` and `io.linkedhelper` were set aside, to be written again one by one on
-> the IO skeleton. Until one is published again, never `run_node` it or stage it in a plan: tell
-> the operator that channel is not available yet. What this section says of them is how they
-> were.
-
-`IO.api` is an instanced runtime, not a singleton service and not a direct HTTP listener. Each
-instance owns one ICH and publishes `/e/<ich>` through the configured `SY.edge`.
-
-Required sequence:
-
-1. Choose the tenant the API serves (never the hive's root tenant
-   `tnt:00000000-0000-0000-0000-000000000001`, see §8.2), a unique node name, `api_channel_id`,
-   fixed `dst_node` and Edge node.
-2. Spawn `runtime=io.api` through `run_node`; Orchestrator injects the instance ILK/tenant.
-3. Apply the Edge-native config without credentials. IO.api self-externalizes and `SY.admin` mints
-   and stores the Edge bearer through the canonical ingress flow.
-4. Capture `runtime.publication.entry_token` from the successful `CONFIG_SET` response when present;
-   it is a one-time delivery and must not be logged or requested through Vault.
-5. Read node `CONFIG_GET` until `runtime.publication.status=published`; return its `ich`/`url` and
-   the separately captured bearer to the operator.
-
-Do not generate `listen`, `auth.api_keys`, `integrations`, webhook, multipart or attachment config.
-Do not place tenant or `dst_node` in the public request. The full contract and the operational
-flow are in `docs/io/io-api-node-spec.md` (§10).
 
 ---
 
@@ -1237,11 +1209,10 @@ A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (
 
 ### 4.3 IO nodes
 
-> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: `io.api`, `io.slack`,
-> `io.wapp`, `io.email` and `io.linkedhelper` were set aside, to be written again one by one on
-> the IO skeleton. Until one is published again, never `run_node` it or stage it in a plan: tell
-> the operator that channel is not available yet. What this section says of them is how they
-> were.
+> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: they are written again
+> one by one on the IO skeleton, the mailbox (`io.imap`) first. Until one ships, never `run_node`
+> one or stage it in a plan: tell the operator that channel is not available yet. Where the
+> workflow sections above name `io.slack`, `io.wapp` or `io.api`, they say how those IOs were.
 
 Use for external ingress/egress only:
 - HTTP/API
@@ -1854,14 +1825,14 @@ lookup and of the identity SHM, their rows kept. `list_ilks` with `include_delet
 ### 4.4.7 Digital Executives: deployments and a node's person
 
 A Digital Executive (ED) is a virtual person, an ILK in identity, with its parts: an AI node, its
-conscious, that answers as the ED, and its IOs, its channels (its mailbox, its WhatsApp number).
+conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 `SY.deploy`, on the motherbee, deploys and removes them (docs/digital-executive-v1-stage-2.md
 §2-§9, docs/digital-executive-v1-stage-4.md §2).
 
-- **Deployments are SY.deploy's to run.** SY.admin forwards six `cd_*` actions to it, and it
+- **Deployments are SY.deploy's to run.** SY.admin forwards the `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED (`plain-ed` 3), born with its email (a blank of its own, free in
+    grouping id it founds a new ED (`plain-ed` 4), born with its email (a blank of its own, free in
     the whole installation, `ADDRESS_TAKEN` otherwise) and no connection
     (docs/digital-executive-v1.md §61). With an ED's id, a capability or a connection of that ED,
     each an order of its own: a connection's IO comes first and its connection is checked; one
@@ -1902,7 +1873,7 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
   - `capability` extends an ED: agents behind it, connectors to external systems, and a WF at its
     door. Into the ED's grouping, or into the tenant's for all of its EDs;
   - `infrastructure` serves all of a tenant's EDs, into the tenant's grouping;
-  - `connection` is one IO, an ED's channel to people (its mailbox, its WhatsApp), into the ED's
+  - `connection` is one IO, an ED's channel to people (its mailbox), into the ED's
     grouping, always after its birth. Fluxbee ships the connections, with its channel IOs (none
     ships today: they are being written again): you release the other three kinds, never a
     connection.
@@ -1950,7 +1921,7 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
   `reports_connection` (Fluxbee's, as above).
 - **`blanks`:** what the user fills in Cloud's form, each `{name, type, description}`, and
   `"optional": true` for one the user may leave out. The types: `name`, `personality`,
-  `whatsapp_channel`, `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email`,
+  `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email`,
   `host` (a host name or an IP), `port` (a number, 1 to 65535), `choice` (with its `options`) and
   `fingerprint` (64 lowercase hex).
   - A blank's value goes in place as `{"$blank": "<name>"}`, or `"<name>.<field>"` for a field
@@ -1976,9 +1947,8 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     infrastructure's `agent` or `connector`; a connection's `channel`, its one IO.
 - **`vault`:** each `{"key": {"$blank": ...}, "resource_type": ..., "to": "<role>"}`, a key of
   the tenant given to a node:
-  - the key is a blank's, exactly: `{"$blank": "<a vault_key blank>"}` or
-    `{"$blank": "<a whatsapp_channel blank>.credential_key"}`; never a key's name written in,
-    nor a `$ref`: each order names its own key;
+  - the key is a blank's, exactly: `{"$blank": "<a vault_key blank>"}`; never a key's name
+    written in, nor a `$ref`: each order names its own key;
   - its `resource_type` is its blank's, and never `anthropic` or `openai`: an agent reads its
     tenant's general key of its provider by itself (above), and a vault entry would take it from
     every other agent of the tenant;
@@ -2637,19 +2607,15 @@ Rules:
 
 ### 8.2 IO tenant naming
 
-An IO channel node (`io.api`, `io.slack`, `io.wapp`, `io.linkedhelper`, ...) is launched by the
-tenant that needs it, or by an operator for that tenant, and runs with that tenant. None runs in the
+An IO channel node (`io.<channel>`, none installed today, §4.3) is launched for the tenant that
+needs it, and runs with that tenant. None runs in the
 hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: only the core is born there, the
 `SY.*` and `RT.*` nodes. Fluxbee Cloud's door, the web node behind the exposures and the public
 blobs' curator are SY services, `SY.cloud`, `SY.web` and `SY.blob`: the package installs them and
 they always run on the motherbee, so you never launch them. The orchestrator refuses any IO node
 in the root tenant with `TENANT_ROOT_NOT_ALLOWED`. Every binding is its own instance of its
-runtime:
-
-- `IO.slack.T126@motherbee` — one Slack binding, named after its tenant or workspace token
-- `IO.wapp.acme@motherbee` — one WhatsApp number of the tenant `acme`
-
-Use the same short tenant token consistently across related nodes.
+runtime, and an ED's channel is SY.deploy's to name (§4.4.7): `IO.imap.ed4qm7k2xa@worker1` is
+the mailbox of the ED whose grouping is `ed4qm7k2xa`.
 
 ---
 

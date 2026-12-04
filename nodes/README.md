@@ -8,7 +8,6 @@ A node's name starts with its kind (docs/reference/architecture.md §3.1). Its c
 | `AI` | `nodes/ai/` | the AI runtime (`ai.generic`) and its common code |
 | `IO` | `nodes/io/` | the channel IO nodes, each built on the IO skeleton (`nodes/io/README.md`, docs/io/io-skeleton-v1.md) |
 | `WF` | `go/nodes/wf/` | the workflow engine (`wf.engine`) |
-| tests | `nodes/test/` | nodes for the tests |
 
 **A new SY service of Fluxbee written as a crate of its own goes in `nodes/sy/<name>`**: crate and
 binary `sy-<name>`, a member of the root workspace, its shared code in `nodes/sy/common`. The

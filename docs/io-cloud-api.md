@@ -625,10 +625,9 @@ while the hive cannot tell (its identity registry still loading), they keep what
   exist to own or use it). A credential the node needs at its first start is general, or assigned
   right after the node exists.
 - The value's shape is not checked anywhere: a wrong shape fails when the node uses it. Shapes the
-  hive's nodes expect today: `openai`/`anthropic` → `{"api_key":…}`; `slack` →
-  `{"app_token":…,"bot_token":…}`; `postgres` → `{"postgres_url":"postgresql://user:pass@host:5432"}`
-  (no database name); a Digital Executive's connections (§5.9, whose sheet names the fields):
-  `imap` → `{"password":…}`, `whatsapp` → `{"access_token":…,"app_secret":…,"verify_token":…}`.
+  hive's nodes expect today: `openai`/`anthropic` → `{"api_key":…}`; `postgres` →
+  `{"postgres_url":"postgresql://user:pass@host:5432"}` (no database name); a Digital Executive's
+  connections (§5.9, whose sheet names the fields): `imap` → `{"password":…}`.
 - It does not check that the tenant exists.
 
 | `error_code` | when |
@@ -1252,13 +1251,12 @@ work for it:
 - its **conscious**, an AI agent that speaks as the ED: it answers in the first person, with the
   ED's name and manner;
 - its **connections**, each one IO node with one credential, which carries the ED's messages on
-  one channel: its mailbox, its WhatsApp number.
+  one channel: its mailbox.
 
 An ED is born with its email and no connection (from 0.1.180): the email is a field of its own,
 unique in the whole installation (no other ED, Cloud login or person may hold it), and **Cloud
 proves the user holds it** (a code sent to that address) before it orders the birth: the hive trusts
-the order. Each connection (its mailbox, its WhatsApp) is an order of its own, added later into the
-ED. Up to 0.1.179 a birth carried exactly one email connection, whose address became the ED's
+the order. Each connection (its mailbox) is an order of its own, added later into the ED. Up to 0.1.179 a birth carried exactly one email connection, whose address became the ED's
 email. The hive's deployer, SY.deploy, makes all of it from the
 **packages** of its catalog and your **blanks** (what the user fills in Cloud's forms), and keeps a
 record of each **deployment**. An ED is one **grouping** of deployments: the executive's, which
@@ -1342,21 +1340,21 @@ ships; capabilities Archi publishes (`catalog` or `custom`) are listed beside it
 
 | package | kind | versions | what |
 |---|---|---|---|
-| `plain-ed` | `executive` | `3` | the ED: its names, its email and its personality (below). Versions `1` and `2` (an ED born with its email connection) are withdrawn: the EDs born on them keep running, and an order of them answers `INVALID_REQUEST` |
+| `plain-ed` | `executive` | `4` | the ED: its names, its email and its personality (below). Versions `1` to `3` are gone from 0.1.184: an order of them answers `SOURCE_NOT_FOUND` |
 
 **No connection ships from 0.1.180:** the channel IO nodes are being written again, and each comes
 back with its connection package and its sheet (the email's of 0.1.168–0.1.179, `email-imap`, and
-`whatsapp` were withdrawn with their IOs). Until then an ED is born and lives with no channel. What
+the others were withdrawn with their IOs). Until then an ED is born and lives with no channel. What
 follows about connections is how they work once one ships.
 
-`plain-ed` 3's blanks:
+`plain-ed` 4's blanks:
 
 | blank | type | optional | what |
 |---|---|---|---|
 | `display_name` | `name`, at most 128 bytes | no | the ED's name, as the people who write to it see it |
 | `company_name` | `name`, at most 128 bytes | no | the ED's company |
 | `email` | `email` | no | the ED's email, unique in the installation; Cloud proves the user holds it before the order. An email connection added later carries it |
-| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `additional_languages`, `description`, `biographical`, `narrative` |
+| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `description`, `biographical`, `narrative`. The first four are the ED's settings, kept in its document: `set_ed_settings` changes them later |
 
 **A blank** is `{name, type, description, optional, max_bytes?, resource_type?, options?}`:
 
@@ -1366,8 +1364,7 @@ follows about connections is how they work once one ships.
   default);
 - `optional`: `true` when it may be left out (absent or `null`);
 - `max_bytes`: a `name`'s most bytes (128 without it);
-- `resource_type`: a `vault_key`'s or a `whatsapp_channel`'s: the `resource_type` of the credential
-  its key names;
+- `resource_type`: a `vault_key`'s: the `resource_type` of the credential its key names;
 - `options`: a `choice`'s values.
 
 `params.blanks` takes exactly a package's blanks: each one that is not optional, and nothing else.
@@ -1376,14 +1373,13 @@ The first one wrong answers `BLANK_INVALID`, its `error_detail` naming it and wh
 | `type` | value | accepted |
 |---|---|---|
 | `name` | string | text, at most `max_bytes` bytes (128 without it), no control character (no line break) |
-| `personality` | object | `timezone`, `country_code` and `primary_language`, each a string of at most 64 bytes; optionally `region_code` (a string), `additional_languages` (a list of at most 16 strings), `description` (one line of at most 4,096 bytes), `biographical` and `narrative` (objects); nothing else |
+| `personality` | object | `timezone`, `country_code` and `primary_language`, each a string of at most 64 bytes, the `timezone` a zone as the IANA database spells it, its case included (`America/Argentina/Buenos_Aires`; an old name the database keeps as a link, such as `America/Buenos_Aires`, passes); optionally `region_code` (a string), `description` (one line of at most 4,096 bytes), `biographical` and `narrative` (objects); nothing else (from 0.1.184 no `additional_languages`: an ED has its default language alone) |
 | `email` | string | `local@domain`: one `@`, a local part of at most 64 bytes, a domain with a dot, at most 254 bytes in all, and no white space, control character or any of `< > , ; " ( ) [ ] \` |
 | `host` | string | a host name (labels of letters, digits and hyphens, joined by dots, at most 253 bytes) or an IP address |
 | `port` | number | a whole number from 1 to 65535, a JSON number (`"993"` is refused) |
 | `choice` | string | one of `options` |
 | `fingerprint` | string | 64 lowercase hex characters: the SHA-256 of a certificate's DER, as a failed connection names it |
 | `vault_key` | string | the name of a credential of your tenant of the blank's `resource_type`, as `put_token` takes a key |
-| `whatsapp_channel` | object | `phone_number_id` (1 to 32 digits, a string), `waba_id` (a string of at most 64 bytes) and `credential_key` (a credential of the blank's `resource_type`); nothing else |
 
 The format has two more types, which no shipped package uses: `tenant_ilk` (an `ilk:<uuid>`) and
 `value` (any JSON).
@@ -1392,10 +1388,10 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
 
 | field | what |
 |---|---|
-| `family` | its channel: `email` or `whatsapp`. An ED holds one `email` connection |
-| `address` | the blank, or the blank's field, that holds the connection's address: `address`, the ED's email, in `email-imap`; `whatsapp.phone_number_id` in `whatsapp`. No other deployment may hold the same address |
+| `family` | its channel, `email` for a mailbox. An ED holds one `email` connection |
+| `address` | the blank, or the blank's field, that holds the connection's address: `address`, the ED's email, in `email-imap`. No other deployment may hold the same address |
 | `credential` | what Cloud asks the user for, and how it stores it: `kind` (`password`, `token` or `oauth`), `resource_type` (the one `put_token` takes) and, for a password or a token, the value's `fields`, each `{name, description}`; for `oauth`, its `provider` and its `scopes` (none ships yet) |
-| `reports_connection` | `true`: the IO says whether it connected, and the deployment waits for it (`email-imap`). `false`: nothing is checked at deploy (`whatsapp`: Meta calls the hive, and the IO opens no connection of its own) |
+| `reports_connection` | `true`: the IO says whether it connected, and the deployment waits for it (`email-imap`). `false`: nothing is checked at deploy, for a channel whose IO opens no connection of its own |
 
 **The two forms, from the sheet:**
 
@@ -1405,8 +1401,7 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
    `put_token`: the value is one JSON object, each field by its name (`{"password": "…"}`), the
    `resource_type` is `credential.resource_type`, and the key is yours to name, one per connection
    (`imap:tnt:…:laura`, §5.3).
-3. **The key's name** goes in the blank of type `vault_key` of that `resource_type`, or in a
-   `whatsapp_channel`'s `credential_key`.
+3. **The key's name** goes in the blank of type `vault_key` of that `resource_type`.
 
 A connection without TLS is never made.
 
@@ -1430,20 +1425,19 @@ A connection without TLS is never made.
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
  "params": {
    "request_key": "cloud-ed-laura-1",
-   "source": {"id": "plain-ed", "version": "3"},
+   "source": {"id": "plain-ed", "version": "4"},
    "grouping": {"kind": "ed"},
    "blanks": {"display_name": "Laura Gómez", "company_name": "Acme",
               "email": "laura@acme.example",
               "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR",
-                              "primary_language": "es", "additional_languages": ["en"],
-                              "description": "…"}}}}
+                              "primary_language": "es", "description": "…"}}}}
 ```
 
 ```json
 {"status": "ok", "op": "cd_deploy", "result": {
   "status": "ok", "accepted": true, "deployment_id": "dp7xk3m2qa",
   "grouping": {"kind": "ed", "id": "ilk:…", "short_id": "ed4qm7k2xa"},
-  "source": {"id": "plain-ed", "version": "3", "hash": "sha256:…"},
+  "source": {"id": "plain-ed", "version": "4", "hash": "sha256:…"},
   "state": "deploying", "email": "laura@acme.example"}}
 ```
 
@@ -1521,35 +1515,33 @@ name or dates; the check is never turned off:
 
 #### An ED's connections
 
-**Adding one** (WhatsApp, for one, as it shipped up to 0.1.179): `put_token` of its credential,
-`{"access_token": …, "app_secret": …, "verify_token": …}` with `resource_type: "whatsapp"`; then
-`cd_deploy` of the connection's package into the ED's grouping, `{"kind": "ed", "id": "<its
-grouping.id>"}` (its short id works too), with a `request_key` of its own. An email connection is
-added the same way, its address the ED's email (`ADDRESS_NOT_THE_EDS` otherwise); its IO comes
-first and its connection is checked (`run_node:mailbox`, `vault_assign:mailbox`,
+**Adding one** (the email's, as it shipped up to 0.1.179): `put_token` of its credential,
+`{"password": …}` with `resource_type: "imap"`; then `cd_deploy` of the connection's package into
+the ED's grouping, `{"kind": "ed", "id": "<its grouping.id>"}` (its short id works too), with a
+`request_key` of its own. Its address is the ED's email (`ADDRESS_NOT_THE_EDS` otherwise); its IO
+comes first and its connection is checked (`run_node:mailbox`, `vault_assign:mailbox`,
 `check_connection:mailbox`, for up to 90 s), then it works for the ED and takes its email as its
 own address:
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…",
- "params": {"request_key": "cloud-ed-laura-wapp-1",
-            "source": {"id": "whatsapp", "version": "1"},
+ "params": {"request_key": "cloud-ed-laura-mail-1",
+            "source": {"id": "email-imap", "version": "1"},
             "grouping": {"kind": "ed", "id": "ilk:…"},
-            "blanks": {"whatsapp": {"phone_number_id": "1234567890", "waba_id": "9876543210",
-                                    "credential_key": "whatsapp:tnt:94cd37b8-…:laura"}}}}
+            "blanks": {"address": "laura@acme.example", "imap_host": "imap.acme.example",
+                       "smtp_host": "smtp.acme.example",
+                       "credential_key": "imap:tnt:94cd37b8-…:laura"}}}
 ```
 
 The answer is one deployment's, its `grouping` naming the ED's conscious (`conscious`). Its steps:
-`run_node:channel`, `vault_assign:channel`, `set_ilk_works_for:channel`, `check_person:channel` and
-`record_active`, about 15 s on PROD. A WhatsApp connection is not checked at deploy
-(`reports_connection: false`): a wrong token is not caught there.
+`run_node:mailbox`, `vault_assign:mailbox`, `check_connection:mailbox`,
+`set_ilk_works_for:mailbox`, `check_person:mailbox` and `record_active`.
 
 - The ED's founding deployment must be `active` (`INVALID_REQUEST` while it is not), with no other
   run of the ED under way (`BUSY`).
 - **One connection of each package per ED:** the same package again, while the ED runs it, answers
   `INVALID_REQUEST`, naming the deployment that runs it.
-- **One email connection per ED:** a second answers `ONE_EMAIL_PER_ED`. A WhatsApp number is one
-  deployment's in the whole installation (`NUMBER_TAKEN`).
+- **One email connection per ED:** a second answers `ONE_EMAIL_PER_ED`.
 - **One credential key per connection:** SY.deploy gives a key to its connection's IO alone (the
   assignment replaces who uses it). From 0.1.172 an order whose blanks name a key another
   deployment of your tenant holds, or one key twice, answers `CREDENTIAL_IN_USE` before anything
@@ -1590,7 +1582,7 @@ An ED's connections are its deployments that carry `connection` and are not `rem
   birth a failure is the server's or the password's: the IO keeps trying, a minute apart at most,
   and Cloud shows it to the user (`auth_failed`: a new password, below).
 - `extensions.person_ilk`: whether identity confirms the ED the IO works for; it takes no mail
-  until it does. A `whatsapp` connection's IO says this one alone.
+  until it does.
 - `extensions.mailbox` and `extensions.own_address` (`email-imap`): the inbox (IDLE, keywords, its
   last look for new mail) and the ED's email held by the IO.
 - `health_state` says the node runs with its config, not that its server answers: read
@@ -1623,8 +1615,7 @@ one was removed.
   same tenant, `resource_type: "imap"`, the value `{"password": "…"}`, with neither `owner_node`
   nor `nodes`, so the key stays the IO's. The IO reads it again as soon as the vault tells it, and
   within 60 s in any case, and logs in with it: nothing to deploy. Its `connection.state` reads
-  `connected` again, or `auth_failed` if the server refuses the new one. WhatsApp's tokens change
-  the same way (`resource_type: "whatsapp"`).
+  `connected` again, or `auth_failed` if the server refuses the new one.
 - **Other settings** (the server, a port, the security, the user, the pin): no op edits a
   deployment. Remove the connection and add it again with the new blanks (for email, the same
   address), under a new `request_key`; its IO comes back on the same identity.
@@ -1640,7 +1631,7 @@ one was removed.
 | `params.hive` | optional | the worker of a new ED; without it, the live worker with the most room. A connection or a capability goes to its ED's hive (another one is `INVALID_REQUEST`) |
 
 The hive checks everything before any step, in this order: your tenant (active), the request key,
-the catalog, the package, the grouping, the blanks, the WhatsApp numbers, a worker with room, the
+the catalog, the package, the grouping, the blanks, a worker with room, the
 keys in your tenant (the AI key and each credential the blanks name), the ED's email or the
 connection's address, and the nodes' names. Then it records the deployment and answers at once, `accepted: true`. Read
 `cd_get` until `active` or `failed`.
@@ -1651,8 +1642,7 @@ the installation as another ED's address, a Fluxbee Cloud login (an account `reg
 or a signup not finished) or a person's email channel in any tenant: `ADDRESS_TAKEN`, its
 `error_detail` naming which. What this check cannot see (a person's vouched email; a removed ED's
 or person's email, until the operator purges it) identity refuses when it makes the ED, and the
-birth fails at `create_virtual_person` (below). An order of an executive whose person names no
-email (`plain-ed` 1 or 2) answers `INVALID_REQUEST`, naming the version to use.
+birth fails at `create_virtual_person` (below).
 
 **The same `request_key` again**, with the same content:
 
@@ -1752,8 +1742,8 @@ answers `CATALOG_NOT_READY` meanwhile. Its two params, both optional filters:
   ED); none until one is deployed.
 - `eds`: your tenant's EDs, the virtual persons identity holds, each `{ilk_id, display_name,
   short_id, document_state, document, parts, deployments}`:
-  - `document`: the ED's document (`plain-ed` 2's: `schema`, `display_name`, `company_name`,
-    `short_id`, `personality`), and `document_state`: `ok`, `not_yet` (its file has not arrived
+  - `document`: the ED's document (`schema`, `display_name`, `company_name`, `short_id`, and
+    `personality`, its settings among its fields), and `document_state`: `ok`, `not_yet` (its file has not arrived
     yet), `none` or `unreadable`;
   - `parts`: the identities that work for it, each `{ilk_id, work_role, node_name, status}`;
   - `deployments`: its grouping's, each `{deployment_id, source, state, hive, nodes, assets,
@@ -1809,7 +1799,7 @@ as it was, in one step: two edits never lose each other.
 
 | `error_code` | op | when | what to do |
 |---|---|---|---|
-| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` in any order (from 0.1.180 an ED is born with no connection); an executive whose person names no email (`plain-ed` 1 or 2); an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
+| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` in any order (from 0.1.180 an ED is born with no connection); an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
 | `NOT_FOUND` | any | no such deployment, ED or grouping in your tenant (another tenant's included), or a tenant the hive does not know | |
 | `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection | fix the blank |
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
@@ -1817,7 +1807,6 @@ as it was, in one step: two edits never lose each other.
 | `ONE_EMAIL_PER_ED` | deploy | an email connection into an ED that holds one | one email per ED |
 | `ADDRESS_TAKEN` | deploy | the connection's address is held: by another deployment, or in identity as another ED's address, a Fluxbee Cloud login or a person's email channel (`error_detail` says which) | another address |
 | `ADDRESS_NOT_THE_EDS` | deploy | an email connection into an ED, with another address than the ED's email | the ED's email |
-| `NUMBER_TAKEN` | deploy | another deployment holds the WhatsApp `phone_number_id`: a `whatsapp` connection's, or a `plain-ed` 1 ED's | another number |
 | `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count | `put_token` a general one |
 | `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` | `put_token` it first |
 | `RUNTIME_NOT_AVAILABLE` | deploy | from 0.1.181 (FINDINGS A-414): a node of the package runs a runtime this installation has no current version of (one the package no longer brings). Nothing was done; up to 0.1.180 it answered `HIVE_UNAVAILABLE`, retryable | do not retry: the package cannot be deployed here; tell the operator |
@@ -2047,6 +2036,13 @@ post '{"op":"list_cloud_actions"}'
   (§5.9) changes an ED's zone, country, region and default language, never who it is. Its conscious
   takes them within about 10 s, with no restart. After the birth the ED's document is the truth:
   `cd_tree` shows it, and the deployment's blanks stay what the birth was ordered with.
+- **`plain-ed` 4** (docs/digital-executive-v1-cloud-asks.md §1.3), the birth's package (§5.9): its
+  blanks are 3's but for the personality, which takes no `additional_languages` (an ED has its
+  default language alone) and answers `BLANK_INVALID` for a `timezone` the IANA database does not
+  name (before, a typo left the ED in UTC). Its settings live in its document alone. Versions 1 to
+  3 are gone: an order of them answers `SOURCE_NOT_FOUND`.
+- **Gone with the WhatsApp connection** (withdrawn in 0.1.179): the blank type `whatsapp_channel`
+  and the code `NUMBER_TAKEN`.
 
 ### 0.1.183
 

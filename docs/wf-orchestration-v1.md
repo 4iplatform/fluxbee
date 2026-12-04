@@ -459,7 +459,7 @@ IO node's exit as the router, however many agents take part.
   Case 1 it also sees the WF's block, `meta.context.wf` (§5.2.1).
 - IO.api sends every message to one configured `io.dst_node`, here the WF. It only takes messages
   in: it ignores any answer (`run_router_loop`), and this version has no outbound delivery
-  (docs/io/io-api-node-spec.md).
+  (io.api's spec, removed with io.api in 0.1.179).
 
 **The test.** The operator: no extra pieces in the infrastructure for now; the integrated tests
 come later.

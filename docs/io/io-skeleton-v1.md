@@ -470,7 +470,7 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
 - **Vault:** `VAULT_GET` and `VAULT_SECRET_CHANGED`. No new resource type.
 - **SY.deploy:** reads `extensions.connection` and `extensions.person_ilk`, with the fields of row 4.
 - **Cloud and Archi:** read `CONFIG_GET`'s contract and the status. The ED's connection packages
-  (`packaging/solutions/email-imap`, `whatsapp`) are redone with each new channel IO.
+  are redone with each new channel IO, each shipped beside it in `packaging/solutions/`.
 - **Observability:** the SDK's log, the status's extensions, and trace entries that say what arrived.
 - **Posture:** managed nodes still run as root (FINDINGS A-60, parked). Nothing new listens.
 - **`fluxbee-sdk`, by addition:**

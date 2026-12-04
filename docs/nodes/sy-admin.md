@@ -735,7 +735,7 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
   `200`. SY.deploy's codes: `INVALID_REQUEST` and `BLANK_INVALID` `400`; `NOT_FOUND` and
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
   `CREDENTIAL_IN_USE` (a credential key another deployment of the tenant holds, or two blanks of
-  the order name: a key is one node's, FINDINGS A-395), `NUMBER_TAKEN` and
+  the order name: a key is one node's, FINDINGS A-395) and
   `DEPLOYMENT_NOT_REMOVABLE` `409`; an ED's email's and a connection's
   ([notes](../digital-executive-v1.md) §61, [stage 4](../digital-executive-v1-stage-4.md) §2.4)
   `ADDRESS_TAKEN` (another ED's address, a Cloud login or a person's email in identity, or another

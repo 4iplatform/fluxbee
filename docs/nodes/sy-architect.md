@@ -641,9 +641,9 @@ the session's recovery route resumes or discards them.
 
 Archi keeps the packages SY.deploy deploys (docs/digital-executive-v1-stage-3.md §2, §3, §11),
 in SY.deploy's format, each an `executive`, a `capability`, an `infrastructure`, or a
-`connection`, which Fluxbee alone ships in this stage (`email-imap`, `whatsapp`:
-docs/digital-executive-v1-stage-4.md §5, §6): Archi publishes the shipped ones of every kind, and
-releases only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
+`connection`, which Fluxbee alone ships, with its channel IOs (none today: they are written
+again on the IO skeleton, the mailbox's first): Archi publishes the shipped ones of every kind,
+and releases only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
 
 - **Two stores.** The packages Fluxbee ships, installed read-only by the .deb at
   `/usr/share/fluxbee/solutions/<id>/<version>.json` (store `system`): Archi reads them and
@@ -679,8 +679,8 @@ releases only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KI
     (`admin_params_for_log`).
 - **A release** comes only from the chat, with the operator's CONFIRM (§11):
   - `release_package` takes the whole package and checks what Archi needs to keep it: an object
-    whose id and version are each 1 to 64 of `[a-z0-9._-]`, its kind one of the three (never the
-    `ed` alias), its origin `custom` or `catalog` (never `system`), a size a publish carries, and
+    whose id and version are each 1 to 64 of `[a-z0-9._-]`, its kind one of the three, its origin
+    `custom` or `catalog` (never `system`), a size a publish carries, and
     a version neither store holds. SY.deploy checks the rest on the publish. A refusal comes back
     as the tool's error.
   - A staged release takes the place of a staged plan in that chat, as a new plan takes a staged

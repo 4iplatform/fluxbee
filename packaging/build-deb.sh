@@ -285,11 +285,10 @@ Installed-Size: ${INSTALLED_KB}
 Maintainer: 4i Platform <ops@4iplatform.com>
 Description: Fluxbee internal-network orchestration mesh
  Core services (router, orchestrator, identity, vault, storage, admin,
- architect, cognition, timer, wf-rules, deploy, opa-rules, frontdesk, edge)
- plus the managed IO/AI runtimes (io.api, io.blob, io.cloud, io.slack, io.wapp,
- io.imap, ai.generic, wf.engine, io.linkedhelper) seeded under dist/runtimes per
- packaging/base-nodes.json (io.blob + io.cloud are motherbee-only managed nodes),
- and the system solutions Archi publishes to SY.deploy (/usr/share/fluxbee/solutions).
+ architect, cognition, timer, wf-rules, deploy, opa-rules, frontdesk, edge,
+ cloud, web, blob) plus the managed runtimes (ai.generic, wf.engine) seeded
+ under dist/runtimes per packaging/base-nodes.json, and the system solutions
+ Archi publishes to SY.deploy (/usr/share/fluxbee/solutions).
  Binaries + dist/core manifest (hashes baked at build), systemd units, and a
  first-boot helper. Run 'sudo fluxbee-firstboot' after install.
 EOF

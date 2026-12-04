@@ -18,8 +18,6 @@ members = [
     "nodes/sy/cloud",
     "nodes/sy/web",
     "nodes/sy/blob",
-    "nodes/test/io-test",
-    "nodes/test/ai-test-gov",
 ]
 
 # CI runs clippy with warnings denied (.github/workflows/rust-tests.yml). These structural lints

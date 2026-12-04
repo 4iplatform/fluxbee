@@ -30,8 +30,8 @@ capability works as now.
   roles and no released mark. Archi keeps the last three and the newest executed one (0.1.160).
 - **SY.deploy** (0.1.160) keeps its sources as copies under `state/sy-deploy/sources/<id>/
   <version>.json` and reads them through one reader. `plain-ed` 1 is built into its binary
-  (`src/bin/sy_deploy/sources/plain-ed-1.json`). A deployment into an existing grouping is its
-  model; its groupings are of kind `ed` only.
+  (`src/bin/sy_deploy/sources/plain-ed-1.json`, since removed). A deployment into an existing
+  grouping is its model; its groupings are of kind `ed` only.
 - **The package format** is SY.deploy's (`src/bin/sy_deploy/source.rs`): blanks with types,
   `founds`, nodes with their roles, configs and assets, vault mappings, templates `$blank`/`$ref`.
 - **Identity's relation** (0.1.157): `work_role` 0 none, 1 conscious, 2 channel, 3 agent.

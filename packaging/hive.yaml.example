@@ -151,11 +151,11 @@ dist:
 #
 # It does NOT route motherbee. That is deliberate — Fluxbee never rewrites the control
 # plane's own default route (doing it from a yaml field, on every boot and every watchdog
-# tick, with no rollback, on the box that provisions the egress, is a lockout). But
-# motherbee is where the nodes that call the internet run (IO.slack.*, IO.wapp.*, AI.*),
-# so the orchestrator VERIFIES motherbee's route against this value and logs
-# EGRESS_MOTHERBEE_BYPASS when they differ. Put motherbee on the egress path at the
-# host/network level if you want it there — or accept the bypass knowingly (PB-8).
+# tick, with no rollback, on the box that provisions the egress, is a lockout). But nodes
+# that call the internet run on motherbee too (SY.architect's model calls, and any AI.* or
+# IO.* node placed there), so the orchestrator VERIFIES motherbee's route against this
+# value and logs EGRESS_MOTHERBEE_BYPASS when they differ. Put motherbee on the egress path
+# at the host/network level if you want it there — or accept the bypass knowingly (PB-8).
 #
 # egress:
 #   enabled: true

@@ -164,8 +164,9 @@ Behavior:
 ## 9. Security Notes (pilot)
 
 - Node secrets live in SY.vault, encrypted at rest (AES-256-GCM), not in `config.json`. An IO node
-  that takes credentials names their vault key in its config (`auth.type: vault_ref`,
-  `nodes/io/common`; io.slack since 2026-07-24); an AI node reads its provider key from SY.vault.
+  that takes credentials names their vault key in its config (a `vault_ref`, `{"type":
+  "vault_ref", "resource_type", "key"}`, the IO skeleton's, `nodes/io/skeleton`); an AI node reads
+  its provider key from SY.vault.
 - Restrict access to `config.json` by filesystem permissions and host hardening.
 
 ---
