@@ -38,6 +38,15 @@ impl EdZone {
             .map_err(|_| format!("{name:?} is no IANA zone name"))
     }
 
+    /// Whether `name` is a zone exactly as the IANA database spells it: `Europe/Madrid`, `UTC`, or
+    /// an old name the database keeps as a link, such as `America/Buenos_Aires`; in the database's
+    /// case, with no white space around it. What a person's document and the plain ED's blank take
+    /// as a zone (docs/digital-executive-v1-cloud-asks.md §1.4), so whatever they hold `named`
+    /// reads.
+    pub fn is_iana_name(name: &str) -> bool {
+        name.trim() == name && name.parse::<Tz>().is_ok()
+    }
+
     /// Its name, as a date is written with it: the IANA name, or `UTC`.
     pub fn name(self) -> &'static str {
         self.0.map_or("UTC", |tz| tz.name())
@@ -220,6 +229,29 @@ mod tests {
         ] {
             let why = EdZone::named(named).expect_err("UTC");
             assert!(why.contains(said), "{named:?}: {why}");
+        }
+    }
+
+    /// The zone a person's document and the plain ED's blank take (docs/digital-executive-v1-cloud-
+    /// asks.md §1.4): a name as the database spells it, its old names kept as links among them, and
+    /// each one `named` reads.
+    #[test]
+    fn an_iana_name_is_a_zone_as_the_database_spells_it() {
+        for name in [BUENOS_AIRES, "America/Buenos_Aires", "Europe/Madrid", "UTC"] {
+            assert!(EdZone::is_iana_name(name), "{name}");
+            assert_eq!(zone(name).name(), name);
+        }
+        for name in [
+            "",
+            " ",
+            "Europe/Madrid ",
+            " UTC",
+            "Europe/Madrid\n",
+            "europe/madrid",
+            "Mars/Olympus",
+            "-03:00",
+        ] {
+            assert!(!EdZone::is_iana_name(name), "{name:?}");
         }
     }
 

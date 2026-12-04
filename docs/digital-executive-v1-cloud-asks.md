@@ -2,7 +2,8 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Nothing is built.
+The settings release (§1, §3) was agreed with the operator the same day and is built part by part.
+**Built:** its part 1, SY.identity's settings mode and zone check (§1.4).
 
 Fluxbee Cloud asked for two things:
 
@@ -100,7 +101,7 @@ one point of its control plane (§2.6), which goes into
 
 ### 1.4 The edit
 
-- **One identity action, with a narrow mode** *(proposed)*. `set_person_document` takes exactly one
+- **One identity action, with a narrow mode.** `set_person_document` takes exactly one
   of:
   - `document`: the whole document, as today. For SY.deploy at the birth, the operator and Archi.
   - `settings`: only the fields of §1.2. SY.identity writes a new version with those fields changed
@@ -121,6 +122,18 @@ one point of its control plane (§2.6), which goes into
   - It takes the change within 10 s, once the file has reached its hive.
   - Its pending tasks keep their instants. They already show in the ED's current zone, naming it.
   - Its memory does not change.
+
+**Built (2026-12-03), the release's part 1: SY.identity.** `ILK_SET_DOCUMENT` takes exactly one of
+`document` and `settings`. The settings are an object of at least one of `timezone`,
+`country_code`, `region_code` and `primary_language`, nothing else, each text of at most 64 bytes,
+not empty, with no control character (the blank's rule); `region_code: null` removes it. They are
+written into the `personality` of the document the person holds, every other field as it was, and
+the result is checked as a whole document. A person with no document yet, or whose document has no
+`personality`, answers `INVALID_REQUEST`. Every document's `personality.timezone` is checked with
+the conscious's own reading (`EdZone::is_iana_name` in the AI SDK, which the core already used: no
+new dependency): the IANA database's spelling, its case, no white space around it; an old name kept
+as a link, such as `America/Buenos_Aires`, passes. Identity's spec
+([sy-identity](nodes/sy-identity.md), [the reference](reference/identity.md) §2.10) says it.
 
 **Example.** Laura, an ED, moves to Madrid. Cloud sends `set_ed_settings` with Laura's ILK and
 `{"timezone": "Europe/Madrid", "country_code": "ES"}`.
@@ -249,12 +262,26 @@ Its status says `waiting_credential` meanwhile. This goes into
   ai.generic and plain-ed 4 go in the same release: until the former changes, it refuses an asset
   without settings.
 
+  **Agreed with the operator (2026-12-03),** in five parts, each built on its own and checked by
+  CI: (1) SY.identity; (2) SY.admin, SY.cloud, the SDK and Archi; (3) ai.generic; (4) SY.deploy,
+  the blank, the builder and plain-ed 4; (5) the docs. **A clean cut** (*"corte limpio, borra
+  todo"*): plain-ed 3 leaves the repo and is withdrawn after the deploy, and `additional_languages`
+  leaves the blank, the document, the asset and Cloud's contract, with no transition. Cloud's team
+  hears of both changes (version 4, no `additional_languages`) before the deploy. The EDs born
+  before keep running as they are.
+
   Its gate on 8.x:
-  1. A live ED's zone is changed through Cloud's door.
-  2. Its conscious takes the zone with no restart.
-  3. A task shows in the new zone.
+  1. A plain-ed 4 ED is born in the lab's test tenant, and stays as plain-ed 4's test ED (an ED is
+     not removed alone). Its definition composes whole, and its zone comes from its document.
+  2. The standing test ED's zone is changed through Cloud's door. Its conscious takes the zone
+     within about 10 s, with no restart.
+  3. A task set before the edit shows in the new zone, the same instant: a turn through a
+     throwaway mesh client (3 or 4 model calls).
   4. The tree shows the change.
-  5. A zone that is not IANA is refused, both at the birth and at the edit.
+  5. A zone that is not IANA is refused, both at the birth (`BLANK_INVALID`, nothing recorded) and
+     at the edit (`INVALID_REQUEST`). Cloud's door refuses the document mode and another tenant's
+     ED.
+  6. The test ED's zone goes back.
 - **B (§2.2 to §2.5): with io.imap's first release,** since its `email-imap` package is the first
   connection since 0.1.179. It touches:
   - SY.vault: the reservation;

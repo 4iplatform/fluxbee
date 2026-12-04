@@ -27,6 +27,9 @@ use fluxbee_sdk::{
     NodeConfig, NodeSender, OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcher,
     VaultCallerOwned, VaultClient, NODE_CONFIG_APPLY_MODE_REPLACE,
 };
+// The zone an ED's clock runs in, as its conscious reads it: a person's document names one the same
+// way (`check_person_document`).
+use fluxbee_ai_sdk::EdZone;
 use json_router::mesh_reply::{self, PageAsk};
 use json_router::release_settings::{self, HiveRole};
 use json_router::shm::{
@@ -242,6 +245,17 @@ const PERSON_DOCUMENT_KEYS: [&str; 10] = [
     "responsibilities",
     "public",
 ];
+/// What ILK_SET_DOCUMENT's settings mode changes (docs/digital-executive-v1-cloud-asks.md §1.2):
+/// the fields of a person's `personality` the system uses, never who the person is. Each is text of
+/// at most `PERSON_SETTING_MAX_BYTES`, the plain ED's blank's limit; `region_code` alone may be
+/// removed.
+const PERSON_SETTINGS_FIELDS: [&str; 4] = [
+    "timezone",
+    "country_code",
+    "region_code",
+    "primary_language",
+];
+const PERSON_SETTING_MAX_BYTES: usize = 64;
 /// The people folder (`fluxbee-dist-people`): `<blob_root>/people`, the agent-assets folder's
 /// sibling, which the motherbee's SY.identity writes and Syncthing sends to the workers. Each
 /// person keeps its newest three files there.
@@ -536,12 +550,46 @@ struct IlkSetWorksForRequest {
     change_reason: Option<String>,
 }
 
-/// ILK_SET_DOCUMENT: a person's document (docs/digital-executive-v1-stage-2.md §1.2).
+/// ILK_SET_DOCUMENT: a person's document (docs/digital-executive-v1-stage-2.md §1.2), whole
+/// (`document`), or only its settings (`settings`, docs/digital-executive-v1-cloud-asks.md §1.4):
+/// exactly one of the two, a `null` one read as absent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IlkSetDocumentRequest {
     ilk_id: String,
-    document: Value,
+    #[serde(default)]
+    document: Option<Value>,
+    #[serde(default)]
+    settings: Option<Value>,
+}
+
+/// What an ILK_SET_DOCUMENT writes: a whole document, or only a person's settings.
+enum DocumentChange {
+    Whole(Value),
+    Settings(Value),
+}
+
+impl IlkSetDocumentRequest {
+    /// The mode it asks for, for the log.
+    fn mode(&self) -> &'static str {
+        if self.settings.is_some() {
+            "settings"
+        } else {
+            "document"
+        }
+    }
+
+    /// Its person and its one change, or why not: exactly one of `document` and `settings`.
+    fn change(self) -> Result<(String, DocumentChange), String> {
+        match (self.document, self.settings) {
+            (Some(document), None) => Ok((self.ilk_id, DocumentChange::Whole(document))),
+            (None, Some(settings)) => Ok((self.ilk_id, DocumentChange::Settings(settings))),
+            _ => Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "ILK_SET_DOCUMENT takes exactly one of document and settings",
+            )),
+        }
+    }
 }
 
 /// A key that must be there, with a string or `null`: with `deserialize_with` and no `default`,
@@ -2563,15 +2611,18 @@ impl IdentityStore {
     }
 
     /// ILK_SET_DOCUMENT's checks (docs/digital-executive-v1-stage-2.md §1.2), which change nothing:
-    /// the ILK is an active `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`), and its
-    /// document passes `check_person_document`. The document's canonical value, bytes and hash, and
-    /// whether it is a new version: the same document again (the same hash) is none.
+    /// exactly one of `document` and `settings`; the ILK is an active `human`, real or virtual
+    /// (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`); settings change the document it holds
+    /// (`document_with_settings`); and the document passes `check_person_document`. The document's
+    /// canonical value, bytes and hash, and whether it is a new version: the same document again
+    /// (the same hash) is none.
     fn prepare_person_document(
         &self,
         req: IlkSetDocumentRequest,
     ) -> Result<PersonDocument, String> {
-        let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
-        let person = match self.ilks.get(&req.ilk_id) {
+        let (ilk_id, change) = req.change()?;
+        let _ = parse_prefixed_uuid(&ilk_id, "ilk")?;
+        let person = match self.ilks.get(&ilk_id) {
             Some(person) if person.deleted_at_ms.is_none() => person,
             _ => return Err("ILK_NOT_FOUND".to_string()),
         };
@@ -2581,11 +2632,17 @@ impl IdentityStore {
                 "only a person (human), real or virtual, has a document",
             ));
         }
-        let (document, bytes) = check_person_document(&req.document)?;
+        let document = match change {
+            DocumentChange::Whole(document) => document,
+            DocumentChange::Settings(settings) => {
+                document_with_settings(person.document.as_ref(), &settings)?
+            }
+        };
+        let (document, bytes) = check_person_document(&document)?;
         let hash = sha256_hex_of(&bytes);
         let changed = person.document_hash.as_deref() != Some(hash.as_str());
         Ok(PersonDocument {
-            ilk_id: req.ilk_id,
+            ilk_id,
             document,
             bytes,
             hash,
@@ -3982,10 +4039,74 @@ impl PersonDocument {
     }
 }
 
+/// A person's document with `settings` written into its `personality`, every other field as it was:
+/// ILK_SET_DOCUMENT's settings mode (docs/digital-executive-v1-cloud-asks.md §1.4), which changes the
+/// document a person was born with and never makes one. `settings` is an object of at least one of
+/// `PERSON_SETTINGS_FIELDS`, each text of at most 64 bytes with no control character, as the plain
+/// ED's blank takes it; `region_code` may be `null`, which removes it. The zone is checked with the
+/// whole document (`check_person_document`). Each refusal is `INVALID_REQUEST` and names what the
+/// settings take, never a value (FINDINGS A-232).
+fn document_with_settings(document: Option<&Value>, settings: &Value) -> Result<Value, String> {
+    let invalid = |detail: &str| lifecycle_error("INVALID_REQUEST", detail);
+    let takes =
+        "settings takes timezone, country_code, region_code and primary_language, at least one";
+    let Some(settings) = settings.as_object().filter(|settings| !settings.is_empty()) else {
+        return Err(invalid(&format!("{takes}, in a JSON object")));
+    };
+    if settings
+        .keys()
+        .any(|key| !PERSON_SETTINGS_FIELDS.contains(&key.as_str()))
+    {
+        return Err(invalid(&format!("{takes}, and nothing else")));
+    }
+    for (field, value) in settings {
+        let removed = field == "region_code" && value.is_null();
+        let text = value.as_str().is_some_and(|text| {
+            !text.trim().is_empty()
+                && text.len() <= PERSON_SETTING_MAX_BYTES
+                && !text.chars().any(char::is_control)
+        });
+        if !removed && !text {
+            let or_null = if field == "region_code" {
+                ", or null to remove it"
+            } else {
+                ""
+            };
+            return Err(invalid(&format!(
+                "settings' {field} is text of at most {PERSON_SETTING_MAX_BYTES} bytes, not empty, \
+                 with no control character{or_null}"
+            )));
+        }
+    }
+    let Some(mut document) = document.cloned() else {
+        return Err(invalid(
+            "the person has no document yet: settings change the document a person was born with",
+        ));
+    };
+    let Some(personality) = document
+        .get_mut("personality")
+        .and_then(Value::as_object_mut)
+    else {
+        return Err(invalid(
+            "the person's document has no personality for the settings to change",
+        ));
+    };
+    for (field, value) in settings {
+        if value.is_null() {
+            personality.remove(field);
+        } else {
+            personality.insert(field.clone(), value.clone());
+        }
+    }
+    Ok(document)
+}
+
 /// A person's document's checks (docs/digital-executive-v1-stage-2.md §1.2): a JSON object, of
-/// `"schema": 1`, with top-level keys from `PERSON_DOCUMENT_KEYS` only, at most 64 KiB in its
-/// canonical bytes. Each refusal is `INVALID_REQUEST` and names what the document takes, never a
-/// value it holds (FINDINGS A-232). Answers its canonical form and its canonical bytes:
+/// `"schema": 1`, with top-level keys from `PERSON_DOCUMENT_KEYS` only, its personality's zone, when
+/// it names one, a name the IANA database spells so (`EdZone::is_iana_name`, docs/digital-
+/// executive-v1-cloud-asks.md §1.4), at most 64 KiB in its canonical bytes. Each refusal is
+/// `INVALID_REQUEST` and names what the document takes, never a value it holds (FINDINGS A-232).
+/// Answers its canonical form and its canonical bytes:
 /// serde_json's compact serialization (`to_vec`, no spaces) of the canonical form (`canonical_json`,
 /// every object's keys sorted by their bytes, at every depth). Their SHA-256 is the document's hash,
 /// and they are its file's content.
@@ -4013,6 +4134,20 @@ fn check_person_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
             "INVALID_REQUEST",
             "document must hold \"schema\": 1",
         ));
+    }
+    // The zone an ED's clock runs in: whoever writes it, a name its conscious reads, never a typo
+    // that would leave the ED in UTC.
+    if let Some(zone) = fields
+        .get("personality")
+        .and_then(|personality| personality.get("timezone"))
+    {
+        if !zone.as_str().is_some_and(EdZone::is_iana_name) {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "document's personality.timezone must be a zone as the IANA database spells it, \
+                 such as Europe/Madrid",
+            ));
+        }
     }
     let canonical = canonical_json(document);
     let bytes = serde_json::to_vec(&canonical)
@@ -5206,26 +5341,32 @@ impl IdentityRuntime {
             }
             MSG_ILK_SET_DOCUMENT => {
                 match serde_json::from_value::<IlkSetDocumentRequest>(msg.payload.clone()) {
-                    Ok(req) => match self.store.prepare_person_document(req) {
-                        Ok(document) => {
-                            tracing::info!(
-                                action,
-                                trace_id = %trace_id,
-                                src_l2_name = src_l2_name.unwrap_or("<unknown>"),
-                                ilk_id = %document.ilk_id,
-                                document_hash = %document.hash,
-                                bytes = document.bytes.len(),
-                                changed = document.changed,
-                                "identity received a person's document"
-                            );
-                            self.commit_person_document(&mut deltas, document).await
+                    Ok(req) => {
+                        let mode = req.mode();
+                        match self.store.prepare_person_document(req) {
+                            Ok(document) => {
+                                tracing::info!(
+                                    action,
+                                    trace_id = %trace_id,
+                                    src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                    ilk_id = %document.ilk_id,
+                                    mode,
+                                    document_hash = %document.hash,
+                                    bytes = document.bytes.len(),
+                                    changed = document.changed,
+                                    "identity received a person's document"
+                                );
+                                self.commit_person_document(&mut deltas, document).await
+                            }
+                            Err(code) => {
+                                op_error_payload(&code, "failed to set the person's document")
+                            }
                         }
-                        Err(code) => op_error_payload(&code, "failed to set the person's document"),
-                    },
+                    }
                     // A fixed text: the request's values are not repeated (FINDINGS A-232).
                     Err(_) => error_payload(
                         "INVALID_REQUEST",
-                        "ILK_SET_DOCUMENT takes {ilk_id, document} and nothing else",
+                        "ILK_SET_DOCUMENT takes {ilk_id, document} or {ilk_id, settings}, and nothing else",
                     ),
                 }
             }
@@ -17625,9 +17766,45 @@ mod tests {
         ilk_id: &str,
         document: Value,
     ) -> Result<PersonDocument, String> {
+        store.prepare_person_document(ed2_whole(ilk_id, document))
+    }
+
+    /// ILK_SET_DOCUMENT's whole mode, as SY.deploy sends it at a birth.
+    fn ed2_whole(ilk_id: &str, document: Value) -> IlkSetDocumentRequest {
+        IlkSetDocumentRequest {
+            ilk_id: ilk_id.to_string(),
+            document: Some(document),
+            settings: None,
+        }
+    }
+
+    /// ILK_SET_DOCUMENT's settings mode (docs/digital-executive-v1-cloud-asks.md §1.4).
+    fn ed2_settings(
+        store: &IdentityStore,
+        ilk_id: &str,
+        settings: Value,
+    ) -> Result<PersonDocument, String> {
         store.prepare_person_document(IlkSetDocumentRequest {
             ilk_id: ilk_id.to_string(),
-            document,
+            document: None,
+            settings: Some(settings),
+        })
+    }
+
+    /// Laura's document as the plain ED's package writes it at her birth: her names, her short id
+    /// and her personality, its asset's hash and its settings.
+    fn ed2_plain_ed_document() -> Value {
+        json!({
+            "schema": 1,
+            "display_name": "Laura Gómez",
+            "company_name": "Acme",
+            "short_id": "ed4qm7k2xa",
+            "personality": {
+                "asset": format!("sha256:{}", "a".repeat(64)),
+                "timezone": "America/Argentina/Buenos_Aires",
+                "country_code": "AR",
+                "primary_language": "es",
+            },
         })
     }
 
@@ -18073,6 +18250,16 @@ mod tests {
         }
         every.insert("schema".to_string(), json!(1));
         check_person_document(&Value::Object(every)).expect("every key");
+        // A zone as the IANA database spells it, an old name kept as a link among them; or a
+        // personality that names none.
+        for personality in [
+            json!({"timezone": "America/Buenos_Aires"}),
+            json!({"timezone": "Europe/Madrid", "country_code": "ES"}),
+            json!({"country_code": "AR"}),
+        ] {
+            check_person_document(&json!({"schema": 1, "personality": personality}))
+                .expect("a zone, or none");
+        }
 
         // Exactly 64 KiB once serialized is fine; one byte more is not.
         let at_limit = |extra: usize| {
@@ -18096,12 +18283,23 @@ mod tests {
                 "top-level keys",
             ),
             (at_limit(1), "65536 bytes"),
+            (
+                json!({"schema": 1, "personality": {"timezone": "America/Buenos Aires"}}),
+                "IANA",
+            ),
+            (
+                json!({"schema": 1, "personality": {"timezone": "europe/madrid"}}),
+                "IANA",
+            ),
+            (json!({"schema": 1, "personality": {"timezone": 3}}), "IANA"),
         ] {
             let (code, detail) = ed_refusal(check_person_document(&document).expect_err("refused"));
             assert_eq!(code, "INVALID_REQUEST", "{document}");
             assert!(detail.contains(reason), "{detail}");
             // The detail names what the document takes, never what it held.
-            assert!(!detail.contains("laura@acme.com"), "{detail}");
+            for value in ["laura@acme.com", "Buenos Aires", "europe/madrid"] {
+                assert!(!detail.contains(value), "{detail}");
+            }
         }
     }
 
@@ -18173,6 +18371,186 @@ mod tests {
         assert_eq!(
             document.file_name().as_deref(),
             Some(format!("person-{uuid}_{}.json", &document.hash[..16]).as_str())
+        );
+    }
+
+    /// ILK_SET_DOCUMENT's request: its person and one of `document` and `settings`, a null one read
+    /// as absent; any other field, or no person, is refused before any check, with a fixed text
+    /// (`process_system_message`).
+    #[test]
+    fn the_document_request_reads_a_document_or_settings_and_nothing_else() {
+        let parse = serde_json::from_value::<IlkSetDocumentRequest>;
+        let settings = parse(json!({"ilk_id": "ilk:x", "settings": {"timezone": "Europe/Madrid"}}))
+            .expect("settings");
+        assert_eq!(settings.mode(), "settings");
+        assert!(settings.document.is_none());
+        let whole = parse(json!({"ilk_id": "ilk:x", "document": {"schema": 1}, "settings": null}))
+            .expect("a document");
+        assert_eq!(whole.mode(), "document");
+        assert!(whole.settings.is_none());
+        for payload in [
+            json!({"ilk_id": "ilk:x", "document": {"schema": 1}, "tenant_id": "tnt:x"}),
+            json!({"document": {"schema": 1}}),
+            json!({"ilk_id": 7, "settings": {"timezone": "Europe/Madrid"}}),
+        ] {
+            assert!(parse(payload.clone()).is_err(), "{payload}");
+        }
+    }
+
+    /// The settings mode (docs/digital-executive-v1-cloud-asks.md §1.4): only the settings it names
+    /// change, in the personality of the document the person was born with, every other field as
+    /// it was; `region_code` is set and removed; the same settings again are no new version; an old
+    /// zone name kept as a link is taken.
+    #[test]
+    fn a_persons_settings_change_only_its_settings() {
+        let mut store = rg_store();
+        let laura = ed_laura(&mut store);
+        let born = ed2_document(&store, &laura, ed2_plain_ed_document()).expect("born");
+        store.apply_person_document(&born);
+
+        // Laura moves to Madrid.
+        let moved = ed2_settings(
+            &store,
+            &laura,
+            json!({"timezone": "Europe/Madrid", "country_code": "ES"}),
+        )
+        .expect("moved");
+        let mut expected = ed2_plain_ed_document();
+        expected["personality"]["timezone"] = json!("Europe/Madrid");
+        expected["personality"]["country_code"] = json!("ES");
+        assert_eq!(moved.document, expected);
+        assert!(moved.changed);
+        assert_eq!(moved.hash, sha256_hex_of(&moved.bytes));
+        // Checking changes nothing; applying does.
+        assert_eq!(
+            store.ilks[&laura].document_hash.as_deref(),
+            Some(born.hash.as_str())
+        );
+        store.apply_person_document(&moved);
+        assert_eq!(store.ilks[&laura].document.as_ref(), Some(&expected));
+
+        // The same settings again: the same version.
+        let again = ed2_settings(&store, &laura, json!({"country_code": "ES"})).expect("again");
+        assert!(!again.changed);
+        assert_eq!(again.hash, moved.hash);
+
+        // A region set, then removed with an old zone name the database keeps as a link.
+        let region = ed2_settings(&store, &laura, json!({"region_code": "MD"})).expect("a region");
+        assert_eq!(region.document["personality"]["region_code"], json!("MD"));
+        store.apply_person_document(&region);
+        let back = ed2_settings(
+            &store,
+            &laura,
+            json!({"region_code": null, "timezone": "America/Buenos_Aires"}),
+        )
+        .expect("back");
+        let mut expected = ed2_plain_ed_document();
+        expected["personality"]["timezone"] = json!("America/Buenos_Aires");
+        expected["personality"]["country_code"] = json!("ES");
+        assert_eq!(back.document, expected);
+        // Removing what is not there changes nothing.
+        store.apply_person_document(&back);
+        let none = ed2_settings(&store, &laura, json!({"region_code": null})).expect("none");
+        assert!(!none.changed);
+    }
+
+    /// The settings mode's refusals, each INVALID_REQUEST naming what it takes and never a value:
+    /// its own shape; a zone the IANA database does not spell so; a person with no document yet, or
+    /// one whose document has no personality; both modes at once, or neither. The person's ILK is
+    /// checked as in the whole mode.
+    #[test]
+    fn a_persons_settings_are_checked_and_change_only_a_born_persons_document() {
+        let mut store = rg_store();
+        let laura = ed_laura(&mut store);
+        let ana = rg_with_ana(&mut store);
+        let node = ed2_node(&mut store, "AI.ed4qm7k2xa@worker1", LC_TENANT);
+        let born = ed2_document(&store, &laura, ed2_plain_ed_document()).expect("born");
+        store.apply_person_document(&born);
+
+        for (settings, reason) in [
+            (json!("Europe/Madrid"), "in a JSON object"),
+            (json!({}), "in a JSON object"),
+            (json!({"display_name": "Lucía"}), "and nothing else"),
+            (
+                json!({"timezone": "Europe/Madrid", "email": "lucia@acme.com"}),
+                "and nothing else",
+            ),
+            (json!({"timezone": null}), "timezone is text"),
+            (json!({"country_code": ""}), "country_code is text"),
+            (json!({"country_code": "  "}), "country_code is text"),
+            (json!({"primary_language": 7}), "primary_language is text"),
+            (
+                json!({"primary_language": "e".repeat(65)}),
+                "at most 64 bytes",
+            ),
+            (json!({"region_code": "M\nD"}), "or null to remove it"),
+            (json!({"timezone": "Europe/Atlantis"}), "IANA"),
+            (json!({"timezone": "europe/madrid"}), "IANA"),
+            (json!({"timezone": " Europe/Madrid"}), "IANA"),
+        ] {
+            let (code, detail) =
+                ed_refusal(ed2_settings(&store, &laura, settings.clone()).expect_err("refused"));
+            assert_eq!(code, "INVALID_REQUEST", "{settings}");
+            assert!(detail.contains(reason), "{settings}: {detail}");
+            for value in ["Lucía", "lucia@acme.com", "Atlantis", "europe/madrid"] {
+                assert!(!detail.contains(value), "{detail}");
+            }
+        }
+
+        // A person with no document yet, then one whose document has no personality.
+        let (code, detail) = ed_refusal(
+            ed2_settings(&store, &ana, json!({"timezone": "Europe/Madrid"})).expect_err("none yet"),
+        );
+        assert_eq!(code, "INVALID_REQUEST");
+        assert!(detail.contains("no document yet"), "{detail}");
+        let bare = ed2_document(&store, &ana, json!({"schema": 1, "display_name": "Ana"}))
+            .expect("a document with no personality");
+        store.apply_person_document(&bare);
+        let (code, detail) = ed_refusal(
+            ed2_settings(&store, &ana, json!({"timezone": "Europe/Madrid"})).expect_err("none"),
+        );
+        assert_eq!(code, "INVALID_REQUEST");
+        assert!(detail.contains("no personality"), "{detail}");
+
+        // Both modes at once, or neither.
+        for (document, settings) in [
+            (
+                Some(ed2_plain_ed_document()),
+                Some(json!({"timezone": "Europe/Madrid"})),
+            ),
+            (None, None),
+        ] {
+            let (code, detail) = ed_refusal(
+                store
+                    .prepare_person_document(IlkSetDocumentRequest {
+                        ilk_id: laura.clone(),
+                        document,
+                        settings,
+                    })
+                    .expect_err("exactly one"),
+            );
+            assert_eq!(code, "INVALID_REQUEST");
+            assert!(
+                detail.contains("exactly one of document and settings"),
+                "{detail}"
+            );
+        }
+
+        // An ILK that is no active person, as in the whole mode.
+        for (ilk_id, code) in [
+            (node.as_str(), "INVALID_ILK_TYPE"),
+            ("ilk:9d9d9d9d-9d9d-49d9-89d9-9d9d9d9d9d9d", "ILK_NOT_FOUND"),
+        ] {
+            let (seen, _) = ed_refusal(
+                ed2_settings(&store, ilk_id, json!({"timezone": "Europe/Madrid"}))
+                    .expect_err("refused"),
+            );
+            assert_eq!(seen, code, "{ilk_id}");
+        }
+        // No refusal changed Laura's document.
+        assert_eq!(
+            store.ilks[&laura].document_hash.as_deref(),
+            Some(born.hash.as_str())
         );
     }
 
@@ -18279,10 +18657,7 @@ mod tests {
 
         let document = runtime
             .store
-            .prepare_person_document(IlkSetDocumentRequest {
-                ilk_id: laura.clone(),
-                document: ed2_laura_document(),
-            })
+            .prepare_person_document(ed2_whole(&laura, ed2_laura_document()))
             .expect("checked");
         let hash = document.hash.clone();
         let file = document.file_name().expect("its file");
@@ -18312,10 +18687,7 @@ mod tests {
         // The same again: no delta. With its file removed by hand, the file comes back, no delta.
         let again = runtime
             .store
-            .prepare_person_document(IlkSetDocumentRequest {
-                ilk_id: laura.clone(),
-                document: ed2_laura_document(),
-            })
+            .prepare_person_document(ed2_whole(&laura, ed2_laura_document()))
             .expect("checked");
         assert!(!again.changed);
         let mut deltas = Vec::new();
@@ -18341,10 +18713,7 @@ mod tests {
             changed["short_id"] = json!(format!("v{n}"));
             let next = runtime
                 .store
-                .prepare_person_document(IlkSetDocumentRequest {
-                    ilk_id: laura.clone(),
-                    document: changed,
-                })
+                .prepare_person_document(ed2_whole(&laura, changed))
                 .expect("checked");
             // Each file older than the next, whatever the clock's grain.
             for (index, name) in files.iter().enumerate() {
@@ -18372,10 +18741,7 @@ mod tests {
         changed["short_id"] = json!("v6");
         let next = runtime
             .store
-            .prepare_person_document(IlkSetDocumentRequest {
-                ilk_id: laura.clone(),
-                document: changed,
-            })
+            .prepare_person_document(ed2_whole(&laura, changed))
             .expect("checked");
         let mut deltas = Vec::new();
         let answer = runtime.commit_person_document(&mut deltas, next).await;

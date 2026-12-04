@@ -477,13 +477,26 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
   (`apply_work_relation_to_ilk_entry`, §6).
 - No replica changes it: a replica publishes its hive's system ILKs alone (§5.4).
 
-**`ILK_SET_DOCUMENT {ilk_id, document}`** (`prepare_person_document`, `commit_person_document`):
+**`ILK_SET_DOCUMENT {ilk_id, document}` or `{ilk_id, settings}`** (`prepare_person_document`,
+`commit_person_document`): a person's document, whole, or only its settings:
 
+- Exactly one of `document` and `settings` (a `null` one is absent); anything else, or another
+  field, `INVALID_REQUEST`.
 - The ILK is an active `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`).
 - The document (`check_person_document`, each refusal `INVALID_REQUEST`): a JSON object, with
   `"schema": 1`; top-level keys only from `schema`, `display_name`, `company_name`, `short_id`,
   `personality`, `channels`, `position`, `reports_to`, `responsibilities` and `public` (layer 2,
-  the profile's room and layer 1's); at most 64 KiB in its canonical bytes.
+  the profile's room and layer 1's); its `personality.timezone`, when it names one, a zone as the
+  IANA database spells it (`EdZone::is_iana_name`: `Europe/Madrid`, `UTC`, an old name kept as a
+  link such as `America/Buenos_Aires`; its case, no white space around it); at most 64 KiB in its
+  canonical bytes.
+- **The settings** (`document_with_settings`, `docs/digital-executive-v1-cloud-asks.md` §1.4): an
+  object of at least one of `timezone`, `country_code`, `region_code` and `primary_language`,
+  nothing else, each text of at most 64 bytes, not empty, with no control character;
+  `region_code: null` removes it. They are written into the `personality` of the document the
+  person holds, every other field as it was; the result is checked as a whole document. A person
+  with no document yet, or whose document has no `personality`, has none to change
+  (`INVALID_REQUEST`). Identity takes one message at a time, so two edits never lose each other.
 - **Its canonical bytes:** serde_json's compact serialization (`to_vec`) of the document with every
   object's keys sorted by their bytes, at every depth (`canonical_json`, which keeps the order
   whether or not serde_json's `preserve_order` feature is on). Its `document_hash` is their

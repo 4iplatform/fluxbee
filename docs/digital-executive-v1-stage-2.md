@@ -135,7 +135,8 @@ The profile's JSON (design §10.4) becomes the person's document. Identity keeps
   `public`, layer 1 (the internet identity's stage). Neither is written in this stage.
 - **Set by `ILK_SET_DOCUMENT`,** taken from exactly `SY.admin@motherbee`, for a person only. Its
   SY.admin action is `set_person_document`, for SY.deploy, the operator and Archi. A change is a new
-  version.
+  version. Since the ED's settings release it also takes only a person's settings, and checks the
+  zone ([digital-executive-v1-cloud-asks](digital-executive-v1-cloud-asks.md) §1.4).
 - **Not through `read_blob`** (design §10.4). In this stage it is read on the motherbee by SY.admin
   and SY.deploy, for Cloud's tree. The people tool for agents comes with the profile.
 - **The versions:** the last three files of each person are kept. On another hive the SHM may name

@@ -396,11 +396,15 @@ sends no delta.
   `change_reason` goes to the log (`identity set whom an ILK works for`). Answers `{ilk_id,
   works_for, work_role}`. No replica changes it: a replica publishes its hive's system ILKs alone
   (FINDINGS A-385).
-- **`ILK_SET_DOCUMENT {ilk_id, document}`** (`prepare_person_document`,
-  `commit_person_document`): a person's document, layer 2 now. The ILK is an active `human`, real
-  or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
+- **`ILK_SET_DOCUMENT {ilk_id, document}` or `{ilk_id, settings}`** (`prepare_person_document`,
+  `commit_person_document`): a person's document, layer 2 now, whole or only its settings; exactly
+  one of the two (a `null` one is absent), anything else `INVALID_REQUEST`. The ILK is an active
+  `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
   `"schema": 1`, top-level keys from `schema`, `display_name`, `company_name`, `short_id`,
-  `personality`, `channels`, `position`, `reports_to`, `responsibilities` and `public` only, and at
+  `personality`, `channels`, `position`, `reports_to`, `responsibilities` and `public` only, its
+  `personality.timezone`, when it names one, a zone as the IANA database spells it
+  (`EdZone::is_iana_name`: `Europe/Madrid`, `UTC`, an old name kept as a link such as
+  `America/Buenos_Aires`; its case, no white space around it), and at
   most 64 KiB in its canonical bytes (`check_person_document`): serde_json's compact serialization
   of the document with every object's keys sorted, at every depth (`canonical_json`). Its
   `document_hash` is the SHA-256 of those bytes, 64 hex. The record keeps the document and the
@@ -415,8 +419,18 @@ sends no delta.
     Each person keeps its newest three files, by modification time, the current one always
     (`prune_person_documents`); nothing else in the folder is touched. A replica never writes
     there: the orchestrator's Syncthing folder `fluxbee-dist-people` brings it to the workers.
+  - **The settings** (`document_with_settings`,
+    [digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4): an object of
+    at least one of `timezone`, `country_code`, `region_code` and `primary_language`, nothing else,
+    each text of at most 64 bytes, not empty, with no control character, as the plain ED's blank
+    takes it; `region_code: null` removes it. They are written into the `personality` of the
+    document the person holds, every other field as it was, and the result is checked as a whole
+    document, its zone with it. A person with no document yet, or whose document has no
+    `personality`, has none to change (`INVALID_REQUEST`). The change is one step on the primary:
+    identity takes one message at a time, so two edits never lose each other.
   - The same document again (the same hash, whatever its keys' order) is no new version; it
     writes its file again only when the file is missing. Answers `{ilk_id, document_hash, file}`.
+    The log line `identity received a person's document` names the mode.
   - `ILK_GET` returns the document and its hash with the record; an `ILK_LIST` row carries only
     `document_hash`, and only for a person who has one. No replica changes a document.
 
