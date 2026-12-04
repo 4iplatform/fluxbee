@@ -7,10 +7,16 @@
 //! `cd_catalog` and `cd_deploy` through the core library's one reader (`package_store`): every
 //! package the .deb ships and Archi released that passes its check, less the versions Archi
 //! withdrew. An order pins its version: the package's copy, written once under `sources/` when the
-//! order is taken, which its deployment runs on whatever the stores do after. A copy goes with the
-//! last record that names it (`cd_forget`), and at SY.deploy's start when no record names it. A
-//! version the stores hold with another content than a copy SY.deploy keeps is left out of the
-//! catalog, with an ERROR: a change is a new version.
+//! order is taken, which its deployment runs on whatever the stores do after. A copy stays while a
+//! record not forgotten holds it among its last three versions or runs to it
+//! (docs/deployment-versions-v1.md D7): it goes with the last record that holds it (`cd_forget`),
+//! and at SY.deploy's start when no record holds it. A version the stores hold with another
+//! content than a copy SY.deploy keeps is left out of the catalog, with an ERROR: a change is a new
+//! version.
+//!
+//! A deployment's versions (docs/deployment-versions-v1.md §3.1): each run that ends well makes
+//! one, of its package and its blanks' values; `cd_get` shows them, `cd_list` each by its number and
+//! hash.
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
 //! executive's order makes the ED alone, its person born with the email of the blank its person
@@ -322,12 +328,50 @@ fn scoped_tenant(caller: &Caller, named: Option<String>) -> Result<Option<String
     }
 }
 
+/// A deployment's whole record as `cd_get` shows it: its versions, its current one and its run's
+/// target among it (docs/deployment-versions-v1.md D9), but no order's content hash.
 fn record_view(record: &DeploymentRecord) -> Value {
     let mut view = serde_json::to_value(record).unwrap_or(Value::Null);
     if let Some(fields) = view.as_object_mut() {
         fields.remove("request_hash");
     }
+    if let Some(versions) = view.get_mut("versions").and_then(Value::as_array_mut) {
+        for version in versions {
+            if let Some(fields) = version.as_object_mut() {
+                fields.remove("request_hash");
+            }
+        }
+    }
+    if let Some(fields) = view.get_mut("target").and_then(Value::as_object_mut) {
+        fields.remove("request_hash");
+    }
     view
+}
+
+/// A version as a listing shows it: its number, hash, package, how and when, no values.
+fn version_line(version: &crate::store::DeploymentVersion) -> Value {
+    let mut line = json!({
+        "n": version.n,
+        "hash": version.hash,
+        "package": version.package,
+        "how": version.how,
+        "at_ms": version.at_ms,
+        "by": version.by,
+    });
+    if let Some(back_to) = version.back_to {
+        line["back_to"] = json!(back_to);
+    }
+    line
+}
+
+/// A run's target as an answer shows it: the package it goes to, how, and the version it goes
+/// back to.
+fn target_line(target: &crate::store::RunTarget) -> Value {
+    let mut line = json!({"package": target.package, "how": target.how, "by": target.by, "at_ms": target.at_ms});
+    if let Some(back_to) = target.back_to {
+        line["back_to"] = json!(back_to);
+    }
+    line
 }
 
 fn summary_view(record: &DeploymentRecord) -> Value {
@@ -339,9 +383,14 @@ fn summary_view(record: &DeploymentRecord) -> Value {
         "state": record.state.as_str(),
         "hive": record.hive,
         "nodes": record.nodes,
+        "current": record.current,
+        "versions": record.versions.iter().map(version_line).collect::<Vec<_>>(),
         "created_at_ms": record.created_at_ms,
         "updated_at_ms": record.updated_at_ms,
     });
+    if let Some(target) = &record.target {
+        view["target"] = target_line(target);
+    }
     if let Some(failure) = &record.failure {
         view["failure"] = json!(failure);
     }
@@ -495,25 +544,27 @@ impl Deployer {
         Ok(deployer)
     }
 
-    /// The copies, as SY.deploy starts: each one a record names, read. A copy no record names goes:
-    /// its last record was forgotten while it could not be removed, or its order took nothing. A
-    /// record whose copy is missing, or does not read, cannot converge, and is logged.
+    /// The copies, as SY.deploy starts: each one a record holds (D7: its current version's, its
+    /// run's target's, and those of its last three versions), read. A copy no record holds goes:
+    /// its last record was forgotten while it could not be removed, its order took nothing, or
+    /// it fell out of every record's last three versions. A record whose copy is missing, or does
+    /// not read, cannot converge or go back to it, and is logged.
     fn load_sources(&self) {
         let mut inner = lock(&self.inner);
         let named: BTreeSet<(String, String)> = inner
             .records
             .values()
-            .map(|record| (record.source.id.clone(), record.source.version.clone()))
+            .flat_map(DeploymentRecord::held_copies)
             .collect();
         for (id, version, bytes) in self.store.source_copies() {
             let key = (id.clone(), version.clone());
             if !named.contains(&key) {
                 match self.store.remove_source_copy(&id, &version) {
                     Ok(()) => {
-                        tracing::info!(package = %id, version = %version, "a package copy no record names was removed")
+                        tracing::info!(package = %id, version = %version, "a package copy no record holds was removed")
                     }
                     Err(err) => {
-                        tracing::error!(package = %id, version = %version, error = %err, "a package copy no record names could not be removed")
+                        tracing::error!(package = %id, version = %version, error = %err, "a package copy no record holds could not be removed")
                     }
                 }
                 continue;
@@ -535,7 +586,7 @@ impl Deployer {
         }
         for (id, version) in named {
             if !inner.sources.contains_key(&(id.clone(), version.clone())) {
-                tracing::error!(package = %id, version = %version, "SY.deploy holds no copy of a version a deployment's record names: that deployment cannot converge");
+                tracing::error!(package = %id, version = %version, "SY.deploy holds no copy of a version a deployment's record holds: that deployment cannot converge on it, nor go back to it");
             }
         }
     }
@@ -567,6 +618,8 @@ impl Deployer {
             .collect()
     }
 
+    /// The runs left under way go on: every deployment left `deploying` or `upgrading` (an
+    /// upgrade's or a going back's run, to its target), and every removal.
     fn resume(&self) {
         let mut jobs = Vec::new();
         {
@@ -574,7 +627,7 @@ impl Deployer {
             let mut removals: BTreeMap<String, Vec<DeploymentRecord>> = BTreeMap::new();
             for record in inner.records.values() {
                 match record.state {
-                    DeploymentState::Deploying => jobs.push((
+                    DeploymentState::Deploying | DeploymentState::Upgrading => jobs.push((
                         record.grouping_key().to_string(),
                         Job::Deploy(record.deployment_id.clone()),
                     )),
@@ -650,30 +703,34 @@ impl Deployer {
         lock(&self.inner).busy.remove(grouping_key);
     }
 
-    /// The package a deployment runs, offered or not: its copy, pinned by its hash at its order.
-    pub fn source_of(&self, record: &DeploymentRecord) -> Result<ParsedPackage, String> {
+    /// A package a deployment runs or ran, offered or not: its copy, pinned by its hash at its
+    /// order.
+    pub fn copy_of(&self, source: &SourceRef) -> Result<ParsedPackage, String> {
         let inner = lock(&self.inner);
         let parsed = inner
             .sources
-            .get(&(record.source.id.clone(), record.source.version.clone()))
+            .get(&(source.id.clone(), source.version.clone()))
             .cloned()
             .ok_or_else(|| {
                 format!(
                     "SY.deploy holds no copy of the source {} version {}",
-                    record.source.id, record.source.version
+                    source.id, source.version
                 )
             })?;
-        if parsed.hash != record.source.hash {
+        if parsed.hash != source.hash {
             return Err(format!(
                 "the copy of the source {} version {} is not the one the deployment pinned",
-                record.source.id, record.source.version
+                source.id, source.version
             ));
         }
         Ok(parsed)
     }
 
+    /// What a deployment's run converges on: its target's package and values while an upgrade or
+    /// a going back runs (D1), else its first order's.
     pub fn desired_for(&self, record: &DeploymentRecord) -> Result<DesiredState, String> {
-        desired_state(&self.source_of(record)?, record)
+        let (source, _) = record.run_source();
+        desired_state(&self.copy_of(source)?, record)
     }
 
     /// Serves one order: a write as a `command`, a read as a `query` (the 2D contracts §1, §2).
@@ -924,7 +981,7 @@ impl Deployer {
             .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
         // The credential keys: each one the blanks give a node, that node's alone (FINDINGS
         // A-395).
-        self.check_credentials(&tenant_id, &part)?;
+        self.check_credentials(&tenant_id, &part, None)?;
 
         // The hive: a live worker with room under the router's 1024.
         let node_count = package.nodes.len();
@@ -1009,6 +1066,9 @@ impl Deployer {
             nodes,
             assets: BTreeMap::new(),
             vault: Vec::new(),
+            versions: Vec::new(),
+            current: None,
+            target: None,
             state: DeploymentState::Deploying,
             failure: None,
             removal: None,
@@ -1316,11 +1376,12 @@ impl Deployer {
     /// The same order again (§2.1, §2.2): the same deployment; a failed one resumes where it
     /// stopped. One that failed at its connection resumes never: its IO was retired and nothing
     /// else was made, so the answer is its failure (`CONNECTION_FAILED`, with what the IO said),
-    /// and the order goes again under a new request key.
+    /// and the order goes again under a new request key. One whose first run ended well (it has a
+    /// version) is done, whatever its later upgrades did: an upgrade's failure is its own order's.
     fn replay(&self, existing: DeploymentRecord, caller: &Caller) -> Answer {
         match existing.state {
             DeploymentState::Deploying => Ok(self.accepted_answer(&existing)),
-            DeploymentState::Failed => {
+            DeploymentState::Failed if existing.current.is_none() => {
                 let failure = existing.failure.clone();
                 if failure
                     .as_ref()
@@ -1462,18 +1523,26 @@ impl Deployer {
     /// one that did not connect sent again, take their key back), and no two blanks of the order
     /// name one. The refusal (`CREDENTIAL_IN_USE`) names the blank, by its place in the order
     /// (`blank`), and the deployment that holds the key (`held_by`) or the other blank
-    /// (`same_key_as`); never the key. The replay of an order is no new one. Every vault entry
+    /// (`same_key_as`); never the key. The replay of an order is no new one, and an upgrade's or a
+    /// going back's deployment (`own`) holds its own keys. A key a run's target gives is held
+    /// while it runs. Every vault entry
     /// names a blank, and none an AI provider's key, so the tenant's general AI key is no blank's
     /// (the package's check, FINDINGS A-400..A-402).
-    fn check_credentials(&self, tenant_id: &str, part: &Part) -> Result<(), Value> {
+    fn check_credentials(
+        &self,
+        tenant_id: &str,
+        part: &Part,
+        own: Option<&str>,
+    ) -> Result<(), Value> {
         let inner = lock(&self.inner);
         let mut named: BTreeMap<String, String> = BTreeMap::new();
         for (blank, key) in part.credential_blanks() {
             let path = format!("blanks.{blank}");
             if let Some(holder) = inner.records.values().find(|record| {
                 record.tenant_id == tenant_id
+                    && Some(record.deployment_id.as_str()) != own
                     && record.holds()
-                    && record.vault.iter().any(|entry| entry.key == key)
+                    && record.held_keys().any(|held| held == key)
             }) {
                 let mut answer = error_answer(
                     CREDENTIAL_IN_USE,
@@ -1719,6 +1788,8 @@ impl Deployer {
                             runtime: format!("wf.{workflow}"),
                             work_role: node.work_role.clone(),
                             revived_from,
+                            config: None,
+                            retired: false,
                         },
                         _ => RecordNode {
                             role: node.role.clone(),
@@ -1727,6 +1798,8 @@ impl Deployer {
                             runtime: node.runtime.clone(),
                             work_role: node.work_role.clone(),
                             revived_from,
+                            config: None,
+                            retired: false,
                         },
                     }
                 })
@@ -1880,11 +1953,7 @@ impl Deployer {
             .cloned()
             .collect();
         live.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
-        if inner.busy.contains(&grouping_key)
-            || live
-                .iter()
-                .any(|record| record.state == DeploymentState::Deploying)
-        {
+        if inner.busy.contains(&grouping_key) || live.iter().any(|record| record.state.runs()) {
             return Err(error_answer(BUSY, "the grouping has a run under way"));
         }
         let (targets, whole) = match &named {
@@ -2096,6 +2165,11 @@ impl Deployer {
             Self::with_statuses(&mut view, &statuses, &shown);
         }
         view["progress"] = self.progress(&record.deployment_id);
+        // The versions a going back takes (D5): its last three, but its current one.
+        view["rollback_to"] = json!(record
+            .earlier_versions()
+            .map(|version| version.n)
+            .collect::<Vec<_>>());
         Ok(json!({"status": "ok", "deployment": view}))
     }
 
@@ -2311,8 +2385,8 @@ impl Deployer {
     }
 
     /// Forgets a removed deployment, Archi's or the operator's word: its record and its journal
-    /// leave SY.deploy, which then holds nothing of it, its request key among them, and its
-    /// package's copy goes when no other record names it. Only once its whole grouping holds
+    /// leave SY.deploy, which then holds nothing of it, its request key among them, and each
+    /// package copy it held goes when no other record holds it (D7). Only once its whole grouping holds
     /// nothing (no deployment of it that holds what its blanks gave it): a removed deployment's
     /// record names its nodes' retired ILKs, which its grouping takes back when it deploys those
     /// nodes again (FINDINGS A-373).
@@ -2345,7 +2419,7 @@ impl Deployer {
             ));
         }
         let grouping = record.grouping_key().to_string();
-        let source = (record.source.id.clone(), record.source.version.clone());
+        let copies = record.held_copies();
         if inner.busy.contains(&grouping) {
             return Err(error_answer(
                 BUSY,
@@ -2369,19 +2443,20 @@ impl Deployer {
             .forget_deployment(&deployment_id)
             .map_err(|err| error_answer(BUSY, err))?;
         inner.records.remove(&deployment_id);
-        // The copy goes with the last record that names it.
-        if !inner
+        // A copy goes with the last record that holds it (D7).
+        let still: BTreeSet<(String, String)> = inner
             .records
             .values()
-            .any(|other| other.source.id == source.0 && other.source.version == source.1)
-        {
-            inner.sources.remove(&source);
+            .flat_map(DeploymentRecord::held_copies)
+            .collect();
+        for source in copies.difference(&still) {
+            inner.sources.remove(source);
             match self.store.remove_source_copy(&source.0, &source.1) {
                 Ok(()) => {
-                    tracing::info!(package = %source.0, version = %source.1, "a package copy went with the last record that names it")
+                    tracing::info!(package = %source.0, version = %source.1, "a package copy went with the last record that holds it")
                 }
                 Err(err) => {
-                    tracing::error!(package = %source.0, version = %source.1, error = %err, "a package copy no record names stays until SY.deploy starts again")
+                    tracing::error!(package = %source.0, version = %source.1, error = %err, "a package copy no record holds stays until SY.deploy starts again")
                 }
             }
         }
@@ -2480,8 +2555,9 @@ fn taken_over(
     taken
 }
 
-/// The nodes whose status a deployment's view shows: none of a removed one, and none another
-/// deployment took back from it (`taken_over`), whose status that deployment's view shows.
+/// The nodes whose status a deployment's view shows: none of a removed one, none a version
+/// dropped, and none another deployment took back from it (`taken_over`), whose status that
+/// deployment's view shows.
 fn shown_nodes(
     records: &BTreeMap<String, DeploymentRecord>,
     record: &DeploymentRecord,
@@ -2491,8 +2567,7 @@ fn shown_nodes(
     }
     let taken = taken_over(records, record, &[]);
     record
-        .nodes
-        .iter()
+        .live_nodes()
         .map(|node| node.node_name.clone())
         .filter(|name| !taken.contains_key(name))
         .collect()
@@ -2510,14 +2585,22 @@ fn key_read_refusal(outcome: &AdminOutcome) -> Value {
     )
 }
 
-/// A deployment's part of the answer to a write that is taken.
+/// A deployment's part of the answer to a write that is taken: its version, and the target of
+/// an upgrade's or a going back's run.
 pub fn accepted_view(record: &DeploymentRecord) -> Value {
-    json!({
+    let mut view = json!({
         "status": "ok",
         "accepted": true,
         "deployment_id": record.deployment_id,
         "grouping": record.grouping,
         "source": record.source,
         "state": record.state.as_str(),
-    })
+    });
+    if let Some(current) = record.current {
+        view["current"] = json!(current);
+    }
+    if let Some(target) = &record.target {
+        view["target"] = target_line(target);
+    }
+    view
 }

@@ -234,7 +234,8 @@ pub fn desired_state(
     record: &DeploymentRecord,
 ) -> Result<DesiredState, String> {
     let package = &parsed.package;
-    let blanks = &record.blanks;
+    // An upgrade's or a going back's run converges on its target's values (D1).
+    let (_, blanks) = record.run_source();
     let ed = is_ed_grouping(&record.grouping);
     let mut refs: BTreeMap<String, Value> = BTreeMap::new();
     if ed {
@@ -466,9 +467,14 @@ pub mod tests {
                 runtime: "ai.generic".to_string(),
                 work_role: "conscious".to_string(),
                 revived_from: None,
+                config: None,
+                retired: false,
             }],
             assets: BTreeMap::new(),
             vault: Vec::new(),
+            versions: Vec::new(),
+            current: None,
+            target: None,
             state: DeploymentState::Deploying,
             failure: None,
             removal: None,
@@ -579,6 +585,8 @@ pub mod tests {
                 runtime: "ai.generic".to_string(),
                 work_role: "agent".to_string(),
                 revived_from: None,
+                config: None,
+                retired: false,
             },
             RecordNode {
                 role: "crm".to_string(),
@@ -587,6 +595,8 @@ pub mod tests {
                 runtime: "io.crm".to_string(),
                 work_role: "connector".to_string(),
                 revived_from: None,
+                config: None,
+                retired: false,
             },
             RecordNode {
                 role: "door".to_string(),
@@ -595,6 +605,8 @@ pub mod tests {
                 runtime: "wf.billing.ed4qm7k2xa".to_string(),
                 work_role: "capability".to_string(),
                 revived_from: None,
+                config: None,
+                retired: false,
             },
         ];
         record
@@ -705,6 +717,8 @@ pub mod tests {
             runtime: "io.imap".to_string(),
             work_role: "channel".to_string(),
             revived_from: None,
+            config: None,
+            retired: false,
         }];
         record
     }

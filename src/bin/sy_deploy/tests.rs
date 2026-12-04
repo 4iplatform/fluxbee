@@ -2061,7 +2061,7 @@ async fn a_version_the_stores_hold_with_another_content_is_left_out() {
     // The ED runs on its copy, the first content's.
     let record = record_of(&deployer, &ed);
     assert_eq!(
-        deployer.source_of(&record).expect("its copy").hash,
+        deployer.copy_of(&record.source).expect("its copy").hash,
         plain_ed_4().hash
     );
     // Once no record names the copy, the version is offered as the stores hold it.
@@ -4394,5 +4394,143 @@ async fn an_io_whose_person_is_never_confirmed_fails_with_person_not_confirmed_a
         DeploymentState::Active
     );
     assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+// --- a deployment's versions (docs/deployment-versions-v1.md) -----------------------------------
+
+/// A birth's first run, ended well, makes its version 1 (D1, D2): its package and its values,
+/// which `cd_get` shows whole and `cd_list` by its number and hash, never the order's content
+/// hash; each node is recorded with the config it was given (D8).
+#[tokio::test]
+async fn a_birth_that_ends_well_makes_its_version_1_which_cd_get_and_cd_list_show() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-v1"))
+        .await;
+    assert_eq!(ed["accepted"], json!(true), "{ed}");
+    // Under way: no version yet.
+    let record = record_of(&deployer, &ed);
+    assert!(record.versions.is_empty() && record.current.is_none());
+    assert!(ed.get("current").is_none(), "{ed}");
+    drain(&deployer, &mut rx).await;
+
+    let record = record_of(&deployer, &ed);
+    assert_eq!(record.state, DeploymentState::Active);
+    assert_eq!(record.current, Some(1));
+    let version = record.current_version().expect("version 1");
+    assert_eq!(
+        version.hash,
+        crate::store::version_hash(&plain_ed_4().hash, &ed_blanks(LAURA))
+    );
+    assert_eq!(
+        (version.how.as_str(), version.by.as_str(), version.request_key.as_str()),
+        ("deploy", "cloud", "cloud-ed-v1")
+    );
+    assert_eq!(version.package, record.source);
+    let conscious = &record.nodes[0];
+    assert_eq!(
+        conscious.config,
+        Some(json!({
+            "behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
+            "speaks_as": ed["grouping"]["id"],
+        }))
+    );
+    let journal = store.read_journal(&record.deployment_id);
+    let active = journal
+        .iter()
+        .find(|entry| entry["event"] == "state" && entry["state"] == "active")
+        .expect("journaled");
+    assert_eq!(active["version"]["n"], json!(1));
+    assert_eq!(active["version"]["hash"], json!(version.hash));
+
+    let id = record.deployment_id.clone();
+    let got = deployer
+        .handle(
+            "query",
+            "cd_get",
+            json!({"deployment_id": id, "_caller": cloud(TENANT)}),
+        )
+        .await;
+    let view = &got["deployment"];
+    assert_eq!(view["current"], json!(1), "{got}");
+    assert_eq!(view["versions"][0]["n"], json!(1));
+    assert_eq!(view["versions"][0]["hash"], json!(version.hash));
+    assert_eq!(view["versions"][0]["blanks"], ed_blanks(LAURA));
+    assert_eq!(view["rollback_to"], json!([]));
+    assert!(view.get("target").is_none(), "{got}");
+    assert!(!got.to_string().contains("request_hash"), "{got}");
+
+    let listed = deployer
+        .handle("query", "cd_list", json!({"_caller": cloud(TENANT)}))
+        .await;
+    let line = &listed["deployments"][0];
+    assert_eq!(line["current"], json!(1), "{listed}");
+    assert_eq!(line["versions"][0]["n"], json!(1));
+    assert_eq!(line["versions"][0]["hash"], json!(version.hash));
+    assert!(line["versions"][0].get("blanks").is_none(), "{listed}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A version of plain-ed made for a test: plain-ed 4 under another version number.
+fn plain_ed_as(version: &str) -> json_router::solution_package::ParsedPackage {
+    let mut value = plain_ed_4_value();
+    value["version"] = json!(version);
+    parse_package_value(&value).expect("parses")
+}
+
+/// SY.deploy keeps a copy while a record not forgotten holds it among its last three versions
+/// (D7): at its start, the copy of a version that fell out of them goes, and the rest stay.
+#[tokio::test]
+async fn at_the_start_a_copy_out_of_every_record_s_last_three_versions_goes() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let mut record = crate::desired::tests::founding_record();
+    let packages: Vec<_> = ["4", "5", "6", "7"]
+        .into_iter()
+        .map(plain_ed_as)
+        .collect();
+    for (n, parsed) in packages.iter().enumerate() {
+        store
+            .keep_source_copy("plain-ed", &parsed.package.version, &parsed.canonical)
+            .expect("kept");
+        let source = crate::store::SourceRef {
+            id: "plain-ed".to_string(),
+            version: parsed.package.version.clone(),
+            hash: parsed.hash.clone(),
+        };
+        if n == 0 {
+            record.source = source;
+            record.version_made(1);
+        } else {
+            record.target = Some(crate::store::RunTarget {
+                package: source,
+                blanks: record.blanks.clone(),
+                how: "upgrade".to_string(),
+                back_to: None,
+                update_id: None,
+                by: "operator".to_string(),
+                at_ms: n as u64,
+                request_key: format!("up-{n}"),
+                request_hash: "h".to_string(),
+                assets: Default::default(),
+                vault: Vec::new(),
+            });
+            record.version_made(n as u64 + 1);
+        }
+    }
+    store.save_deployment(&record).expect("saved");
+    let (deployer, _rx) = open_empty(&fake, &store);
+    let kept: Vec<String> = store
+        .source_copies()
+        .into_iter()
+        .map(|(_, version, _)| version)
+        .collect();
+    assert_eq!(kept, ["5", "6", "7"]);
+    let inner = deployer.inner.lock().expect("inner");
+    assert_eq!(inner.sources.len(), 3);
+    drop(inner);
     let _ = std::fs::remove_dir_all(store.root());
 }

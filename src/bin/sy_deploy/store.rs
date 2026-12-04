@@ -3,12 +3,17 @@
 //!   renamed;
 //! - `journal/<deployment_id>.jsonl`, appended before and after each step;
 //! - `sources/<source_id>/<version>.json`, the packages' copies, each written once by the first
-//!   order of its version and removed with the last record that names it
-//!   (docs/package-catalog-one-store-v1.md §3.4).
+//!   order of its version (docs/package-catalog-one-store-v1.md §3.4), and kept while a record not
+//!   forgotten holds it among its last three versions or runs to it
+//!   (docs/deployment-versions-v1.md D7).
+//!
+//! A record keeps its deployment's versions (D1): each run that ended well made one, of its
+//! package and its blanks' values. A record written before versions does not read, and is left
+//! alone (D1, §9).
 //!
 //! No secret in any: a credential is its key's name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -46,6 +51,12 @@ pub struct SourceRef {
 /// retired and not purged: `revived_from` names that deployment, and its steps restore the ILK
 /// (`restore_ilk`) before the node is launched on it. An ILK found purged is replaced by a new
 /// one, and `revived_from` goes.
+///
+/// `config` is what the node was last given (docs/deployment-versions-v1.md D8): an AI's or an
+/// IO's config at its launch or its last config set, a WF's definition at its last compile; an
+/// upgrade compares it with its target's. A node a version dropped is `retired`, its ILK marked
+/// and never purged; a later version that brings its role back takes that ILK back, its
+/// `revived_from` naming its own deployment.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordNode {
     pub role: String,
@@ -55,6 +66,10 @@ pub struct RecordNode {
     pub work_role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revived_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
 }
 
 impl RecordNode {
@@ -84,13 +99,16 @@ pub struct RecordVault {
     pub assigned_to: String,
 }
 
-/// A deployment's state (§2.2): `deploying` → `active` or `failed`; `active` or `failed` →
-/// `removing` → `removed`.
+/// A deployment's state (§2.2; docs/deployment-versions-v1.md D3): `deploying` → `active` or
+/// `failed`; `active`, or `failed` by an upgrade or a going back, → `upgrading` → `active` or
+/// `failed`; `active` or `failed` → `removing` → `removed`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DeploymentState {
     Deploying,
     Active,
+    /// An upgrade or a going back runs, in place.
+    Upgrading,
     Failed,
     Removing,
     Removed,
@@ -101,11 +119,82 @@ impl DeploymentState {
         match self {
             DeploymentState::Deploying => "deploying",
             DeploymentState::Active => "active",
+            DeploymentState::Upgrading => "upgrading",
             DeploymentState::Failed => "failed",
             DeploymentState::Removing => "removing",
             DeploymentState::Removed => "removed",
         }
     }
+
+    /// Whether a run is under way: a deployment's first, or an upgrade's or a going back's.
+    pub fn runs(self) -> bool {
+        matches!(self, DeploymentState::Deploying | DeploymentState::Upgrading)
+    }
+}
+
+/// How a version was made (D1): its deployment's first run, an upgrade, or a going back.
+pub const HOW_DEPLOY: &str = "deploy";
+pub const HOW_UPGRADE: &str = "upgrade";
+pub const HOW_ROLLBACK: &str = "rollback";
+
+/// How many of a deployment's versions it can go back to, and SY.deploy keeps the copies of
+/// (§3.4, D7): its last three.
+pub const KEPT_VERSIONS: usize = 3;
+
+/// A version's hash (D2): the SHA-256 of the canonical JSON of its package's hash and its blanks'
+/// values.
+pub fn version_hash(package_hash: &str, blanks: &Value) -> String {
+    json_router::agent_assets::sha256_hex(&json_router::solution_package::canonical_bytes(
+        &serde_json::json!({"package_hash": package_hash, "blanks": blanks}),
+    ))
+}
+
+/// One version of a deployment (docs/deployment-versions-v1.md §3.1, D1): its package and its
+/// blanks' values (a credential by its key's name), which its hash covers (D2); made by a run that
+/// ended well, its order's request key with it. A going back's names the version whose content it
+/// took (`back_to`): 1 (A), 2 (B), 3 (A).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeploymentVersion {
+    pub n: u32,
+    pub hash: String,
+    pub package: SourceRef,
+    pub blanks: Value,
+    pub at_ms: u64,
+    pub by: String,
+    /// `deploy`, `upgrade` or `rollback`.
+    pub how: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<u32>,
+    /// The group update that made it (Release 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_id: Option<String>,
+    pub request_key: String,
+    /// The hash of its order's content, for the request key's check.
+    pub request_hash: String,
+}
+
+/// An upgrade's or a going back's run (D1, D3): the version it makes when it ends well, its order
+/// and the keys and assets it gives; kept when it fails, so the same order again resumes it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunTarget {
+    pub package: SourceRef,
+    pub blanks: Value,
+    /// `upgrade` or `rollback`.
+    pub how: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_id: Option<String>,
+    pub by: String,
+    pub at_ms: u64,
+    pub request_key: String,
+    pub request_hash: String,
+    /// The assets of each agent and the keys the target gives, which the record takes when the run
+    /// ends well.
+    #[serde(default)]
+    pub assets: BTreeMap<String, RecordAssets>,
+    #[serde(default)]
+    pub vault: Vec<RecordVault>,
 }
 
 /// Why a deployment is `failed`: the operation, the step, its code and its detail. A connection
@@ -113,7 +202,7 @@ impl DeploymentState {
 /// what its IO's status said of it: `{state, detail?, fingerprint?, subject?, issuer?}`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Failure {
-    /// `deploy` or `remove`.
+    /// `deploy`, `upgrade`, `rollback` or `remove`.
     pub operation: String,
     pub step: String,
     pub error_code: String,
@@ -161,8 +250,9 @@ pub struct HistoryEntry {
 
 /// A deployment's record (§3.1): what SY.deploy did, and with what. The ED's names are in its
 /// document; its parts and its channels, in identity (their `works_for`). One order, one
-/// deployment, one run: an ED is born alone, and each connection is a later order into its
-/// grouping (docs/digital-executive-v1.md §61).
+/// deployment: an ED is born alone, and each connection is a later order into its grouping
+/// (docs/digital-executive-v1.md §61). An upgrade or a going back runs on the same deployment, in
+/// place (docs/deployment-versions-v1.md §3.2, §3.4).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeploymentRecord {
     pub deployment_id: String,
@@ -171,6 +261,7 @@ pub struct DeploymentRecord {
     pub request_key: String,
     /// The hash of the order's content, for the request key's check (§2.1).
     pub request_hash: String,
+    /// The package its current version runs; its first order's until that run ends well.
     pub source: SourceRef,
     /// Whether this deployment founded its grouping (made its person).
     pub founding: bool,
@@ -186,14 +277,24 @@ pub struct DeploymentRecord {
     /// (FINDINGS A-373), so the relation alone no longer says the check passed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_checked_at_ms: Option<u64>,
+    /// Its current version's blanks; its first order's until that run ends well.
     pub blanks: Value,
     pub hive: String,
     pub nodes: Vec<RecordNode>,
-    /// The assets of each agent, by its role.
+    /// The assets of each agent, by its role, and the keys its current version gives.
     #[serde(default)]
     pub assets: BTreeMap<String, RecordAssets>,
     #[serde(default)]
     pub vault: Vec<RecordVault>,
+    /// Its versions, oldest first (D1): no field of a record written before them, which does not
+    /// read.
+    pub versions: Vec<DeploymentVersion>,
+    /// The version it runs, its last one; none until its first run ends well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<u32>,
+    /// An upgrade's or a going back's run, under way or failed: what it goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<RunTarget>,
     pub state: DeploymentState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
@@ -214,6 +315,104 @@ impl DeploymentRecord {
 
     pub fn node(&self, role: &str) -> Option<&RecordNode> {
         self.nodes.iter().find(|node| node.role == role)
+    }
+
+    /// Its nodes that are there: none a version dropped.
+    pub fn live_nodes(&self) -> impl Iterator<Item = &RecordNode> {
+        self.nodes.iter().filter(|node| !node.retired)
+    }
+
+    pub fn current_version(&self) -> Option<&DeploymentVersion> {
+        let n = self.current?;
+        self.versions.iter().find(|version| version.n == n)
+    }
+
+    /// The versions it can go back to (§3.4, D5): its last three, but its current one, newest
+    /// first.
+    pub fn earlier_versions(&self) -> impl Iterator<Item = &DeploymentVersion> {
+        let current = self.current;
+        self.versions
+            .iter()
+            .rev()
+            .take(KEPT_VERSIONS)
+            .filter(move |version| Some(version.n) != current)
+    }
+
+    /// The package and the blanks a run goes to: its target's, else its first order's.
+    pub fn run_source(&self) -> (&SourceRef, &Value) {
+        match &self.target {
+            Some(target) => (&target.package, &target.blanks),
+            None => (&self.source, &self.blanks),
+        }
+    }
+
+    /// The package copies it holds (D7): its current one (its first order's while that runs), the
+    /// one its run goes to, and those of its last three versions.
+    pub fn held_copies(&self) -> BTreeSet<(String, String)> {
+        let mut held = BTreeSet::new();
+        held.insert((self.source.id.clone(), self.source.version.clone()));
+        if let Some(target) = &self.target {
+            held.insert((target.package.id.clone(), target.package.version.clone()));
+        }
+        for version in self.versions.iter().rev().take(KEPT_VERSIONS) {
+            held.insert((version.package.id.clone(), version.package.version.clone()));
+        }
+        held
+    }
+
+    /// The keys it gives, its current version's and its run's target's: none another deployment
+    /// of the tenant may take (FINDINGS A-395).
+    pub fn held_keys(&self) -> impl Iterator<Item = &str> {
+        self.vault
+            .iter()
+            .chain(self.target.iter().flat_map(|target| target.vault.iter()))
+            .map(|entry| entry.key.as_str())
+    }
+
+    /// Its run ended well (D1, D3): a new version, the next number, of what the run ran (its
+    /// target's package and values, else its first order's), its current one; the record active
+    /// on it, with the target's assets and keys. Its number.
+    pub fn version_made(&mut self, at_ms: u64) -> u32 {
+        let n = self.versions.last().map_or(1, |last| last.n + 1);
+        let version = match self.target.take() {
+            Some(target) => {
+                self.assets = target.assets;
+                self.vault = target.vault;
+                DeploymentVersion {
+                    n,
+                    hash: version_hash(&target.package.hash, &target.blanks),
+                    package: target.package,
+                    blanks: target.blanks,
+                    at_ms,
+                    by: target.by,
+                    how: target.how,
+                    back_to: target.back_to,
+                    update_id: target.update_id,
+                    request_key: target.request_key,
+                    request_hash: target.request_hash,
+                }
+            }
+            None => DeploymentVersion {
+                n,
+                hash: version_hash(&self.source.hash, &self.blanks),
+                package: self.source.clone(),
+                blanks: self.blanks.clone(),
+                at_ms,
+                by: self.requested_by.clone(),
+                how: HOW_DEPLOY.to_string(),
+                back_to: None,
+                update_id: None,
+                request_key: self.request_key.clone(),
+                request_hash: self.request_hash.clone(),
+            },
+        };
+        self.source = version.package.clone();
+        self.blanks = version.blanks.clone();
+        self.versions.push(version);
+        self.current = Some(n);
+        self.state = DeploymentState::Active;
+        self.failure = None;
+        n
     }
 
     /// Whether it failed at its connection (`CONNECTION_FAILED`): it holds nothing.
@@ -507,6 +706,166 @@ pub mod tests {
         assert_eq!(lines, [json!({"n": 0}), json!({"n": 1}), json!({"n": 2})]);
         assert!(store.read_journal("../etc").is_empty());
         assert!(store.append_journal("../x", &json!({})).is_err());
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    /// A record's first run that ends well makes its version 1, of its order's package and
+    /// values; an upgrade's makes the next one, of its target's, which the record then runs; a
+    /// going back's, a new version with an old one's content and hash (D1, D2, D3).
+    #[test]
+    fn each_run_that_ends_well_makes_the_next_version() {
+        let mut record = crate::desired::tests::founding_record();
+        assert!(record.versions.is_empty() && record.current.is_none());
+        let first_hash = version_hash(&record.source.hash, &record.blanks);
+        assert_eq!(record.version_made(10), 1);
+        assert_eq!(record.state, DeploymentState::Active);
+        let first = record.current_version().expect("version 1").clone();
+        assert_eq!(
+            (first.n, first.hash.as_str(), first.how.as_str()),
+            (1, first_hash.as_str(), HOW_DEPLOY)
+        );
+        assert_eq!(first.request_key, record.request_key);
+        assert_eq!(first.by, "cloud");
+
+        // An upgrade with one blank changed: the same package, another version's hash.
+        let mut blanks = record.blanks.clone();
+        blanks["company_name"] = json!("Acme SA");
+        record.state = DeploymentState::Upgrading;
+        record.target = Some(RunTarget {
+            package: record.source.clone(),
+            blanks: blanks.clone(),
+            how: HOW_UPGRADE.to_string(),
+            back_to: None,
+            update_id: None,
+            by: "operator".to_string(),
+            at_ms: 20,
+            request_key: "up-1".to_string(),
+            request_hash: "h".to_string(),
+            assets: BTreeMap::new(),
+            vault: vec![RecordVault {
+                key: "acme-crm".to_string(),
+                resource_type: "api_key".to_string(),
+                assigned_to: "AI.ed4qm7k2xa@worker1".to_string(),
+            }],
+        });
+        assert_eq!(
+            record.held_keys().collect::<Vec<_>>(),
+            ["acme-crm"],
+            "the target's keys are held while it runs"
+        );
+        assert_eq!(record.version_made(30), 2);
+        let second = record.current_version().expect("version 2").clone();
+        assert_eq!(second.package, first.package);
+        assert_ne!(second.hash, first.hash);
+        assert_eq!(second.hash, version_hash(&first.package.hash, &blanks));
+        assert_eq!(record.blanks, blanks);
+        assert!(record.target.is_none());
+        assert_eq!(record.vault.len(), 1, "the record takes the target's keys");
+
+        // Back to 1: version 3, with 1's hash.
+        record.target = Some(RunTarget {
+            package: first.package.clone(),
+            blanks: first.blanks.clone(),
+            how: HOW_ROLLBACK.to_string(),
+            back_to: Some(1),
+            update_id: None,
+            by: "operator".to_string(),
+            at_ms: 40,
+            request_key: "back-1".to_string(),
+            request_hash: "h".to_string(),
+            assets: BTreeMap::new(),
+            vault: Vec::new(),
+        });
+        assert_eq!(record.version_made(50), 3);
+        let third = record.current_version().expect("version 3");
+        assert_eq!((third.hash.as_str(), third.back_to), (first.hash.as_str(), Some(1)));
+        assert_eq!(
+            record
+                .earlier_versions()
+                .map(|version| version.n)
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+    }
+
+    /// The copies a record holds (D7): its current one, its run's target's, and those of its last
+    /// three versions; the older ones go.
+    #[test]
+    fn a_record_holds_the_copies_of_its_last_three_versions() {
+        let mut record = crate::desired::tests::founding_record();
+        record.version_made(1);
+        for (n, version) in ["5", "6", "7"].into_iter().enumerate() {
+            let package = SourceRef {
+                id: "plain-ed".to_string(),
+                version: version.to_string(),
+                hash: format!("hash-{version}"),
+            };
+            record.target = Some(RunTarget {
+                package,
+                blanks: record.blanks.clone(),
+                how: HOW_UPGRADE.to_string(),
+                back_to: None,
+                update_id: None,
+                by: "operator".to_string(),
+                at_ms: n as u64,
+                request_key: format!("up-{n}"),
+                request_hash: "h".to_string(),
+                assets: BTreeMap::new(),
+                vault: Vec::new(),
+            });
+            record.version_made(n as u64 + 2);
+        }
+        let held = |record: &DeploymentRecord| -> Vec<String> {
+            record
+                .held_copies()
+                .into_iter()
+                .map(|(_, version)| version)
+                .collect()
+        };
+        // Version 1 ran plain-ed 4: no longer among the last three.
+        assert_eq!(held(&record), ["5", "6", "7"]);
+        assert_eq!(
+            record
+                .earlier_versions()
+                .map(|version| version.n)
+                .collect::<Vec<_>>(),
+            [3, 2]
+        );
+        record.target = Some(RunTarget {
+            package: SourceRef {
+                id: "plain-ed".to_string(),
+                version: "8".to_string(),
+                hash: "hash-8".to_string(),
+            },
+            blanks: record.blanks.clone(),
+            how: HOW_UPGRADE.to_string(),
+            back_to: None,
+            update_id: None,
+            by: "operator".to_string(),
+            at_ms: 9,
+            request_key: "up-8".to_string(),
+            request_hash: "h".to_string(),
+            assets: BTreeMap::new(),
+            vault: Vec::new(),
+        });
+        assert_eq!(held(&record), ["5", "6", "7", "8"]);
+    }
+
+    /// A record written before versions does not read (D1, §9): SY.deploy leaves it alone.
+    #[test]
+    fn a_record_written_before_versions_does_not_read() {
+        let store = temp_store();
+        let mut old = serde_json::to_value(crate::desired::tests::founding_record()).expect("json");
+        old.as_object_mut().expect("object").remove("versions");
+        fs::write(
+            store.root().join("deployments/dp7xk3m2qa.json"),
+            serde_json::to_vec(&old).expect("bytes"),
+        )
+        .expect("written");
+        let (records, unreadable) = store.load_deployments();
+        assert!(records.is_empty());
+        assert_eq!(unreadable.len(), 1);
+        assert!(unreadable[0].contains("versions"), "{}", unreadable[0]);
         let _ = fs::remove_dir_all(store.root());
     }
 

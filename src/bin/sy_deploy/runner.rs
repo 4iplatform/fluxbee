@@ -43,7 +43,10 @@ use crate::steps::{
     build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT, KILL_WAIT,
     MOTHERBEE, WF_WAIT,
 };
-use crate::store::{DeploymentRecord, DeploymentState, Failure, RecordNode, CONNECTION_FAILED};
+use crate::store::{
+    DeploymentRecord, DeploymentState, Failure, RecordNode, CONNECTION_FAILED, HOW_DEPLOY,
+    HOW_ROLLBACK, HOW_UPGRADE,
+};
 use crate::world::{AdminCall, AdminOutcome};
 
 /// A run's failure when an IO's status never said identity confirms the person it carries within
@@ -199,6 +202,15 @@ pub fn failure(operation: &str, step: &str, code: &str, detail: &str, at_ms: u64
     }
 }
 
+/// What a node is given, as its record keeps it (D8): an AI's or an IO's config, a WF's
+/// definition.
+pub fn given(node: &DesiredNode) -> Value {
+    match (&node.workflow, node.is_wf()) {
+        (Some(definition), true) => definition.clone(),
+        _ => node.config.clone(),
+    }
+}
+
 /// What a connection's IO said of it, as its failure keeps it: its state and the detail of the
 /// failure, the fields io-common's `ConnectionStatus` writes.
 fn connection_detail(connection: &Map<String, Value>) -> Value {
@@ -289,9 +301,10 @@ impl Deployer {
         self.journal(deployment_id, entry);
     }
 
-    /// Fails a deployment that is still `deploying` at a step, with what its IO said of its
-    /// connection when it did not connect.
-    fn fail_deploy(
+    /// Fails a run that is still under way at a step, with what its IO said of its connection
+    /// when it did not connect: a deployment's first (`deploy`), or an upgrade's or a going
+    /// back's (its target's `how`), whose current version stays (D3).
+    fn fail_run(
         &self,
         deployment_id: &str,
         step: &str,
@@ -299,13 +312,18 @@ impl Deployer {
         detail: &str,
         connection: Option<Value>,
     ) {
-        if !self
-            .record(deployment_id)
-            .is_some_and(|record| record.state == DeploymentState::Deploying)
-        {
+        let Some(record) = self.record(deployment_id) else {
             return;
-        }
-        let mut failure = failure("deploy", step, code, detail, self.world.now_ms());
+        };
+        let operation = match record.state {
+            DeploymentState::Deploying => HOW_DEPLOY,
+            DeploymentState::Upgrading => record
+                .target
+                .as_ref()
+                .map_or(HOW_UPGRADE, |target| target.how.as_str()),
+            _ => return,
+        };
+        let mut failure = failure(operation, step, code, detail, self.world.now_ms());
         failure.connection = connection;
         self.fail(deployment_id, failure);
     }
@@ -359,18 +377,23 @@ impl Deployer {
 
     // --- a deployment -----------------------------------------------------------------------------
 
-    /// A deployment's run, while it is `deploying`.
+    /// A deployment's run, while one is under way: its first (`deploying`), or an upgrade's or a
+    /// going back's (`upgrading`), in place.
     async fn run_deploy(&self, deployment_id: &str) {
         let Some(record) = self.record(deployment_id) else {
             return;
         };
-        if record.state != DeploymentState::Deploying {
+        if !record.state.runs() {
             return;
         }
+        let operation = match &record.target {
+            Some(target) => target.how.clone(),
+            None => HOW_DEPLOY.to_string(),
+        };
         let mut desired = match self.desired_for(&record) {
             Ok(desired) => desired,
             Err(err) => {
-                self.fail_deploy(
+                self.fail_run(
                     deployment_id,
                     "desired_state",
                     "SOURCE_NOT_FOUND",
@@ -395,7 +418,7 @@ impl Deployer {
                         json!({"event": "observe", "attempt": attempt, "error_code": code, "error_detail": detail}),
                     );
                     if attempt >= tries {
-                        self.fail_deploy(deployment_id, "observe", &code, &detail, None);
+                        self.fail_run(deployment_id, "observe", &code, &detail, None);
                         return;
                     }
                     self.pause(attempt).await;
@@ -406,7 +429,7 @@ impl Deployer {
                 Ok(Some(learned)) => desired = learned,
                 Ok(None) => {}
                 Err(err) => {
-                    self.fail_deploy(
+                    self.fail_run(
                         deployment_id,
                         "desired_state",
                         "SOURCE_NOT_FOUND",
@@ -419,7 +442,7 @@ impl Deployer {
             let steps = build_steps(&desired, &observed);
             let mut run = json!({
                 "event": "run",
-                "operation": "deploy",
+                "operation": operation,
                 "attempt": attempt,
                 "plan": steps.iter().map(|step| step.label.clone()).collect::<Vec<_>>(),
             });
@@ -440,7 +463,7 @@ impl Deployer {
                     break;
                 }
                 if step.kind == StepKind::RecordActive {
-                    self.record_active(deployment_id, attempt);
+                    self.record_active(&desired, attempt);
                     return;
                 }
                 let outcome = self
@@ -462,7 +485,7 @@ impl Deployer {
                         break;
                     }
                     StepOutcome::Fail { code, detail } => {
-                        self.fail_deploy(deployment_id, &step.label, &code, &detail, None);
+                        self.fail_run(deployment_id, &step.label, &code, &detail, None);
                         return;
                     }
                     StepOutcome::ConnectionFailed { connection } => {
@@ -471,7 +494,7 @@ impl Deployer {
                     }
                     StepOutcome::IlkPurged => {
                         let StepKind::RestoreIlk { role } = &step.kind else {
-                            self.fail_deploy(
+                            self.fail_run(
                                 deployment_id,
                                 &step.label,
                                 "UNEXPECTED",
@@ -516,32 +539,61 @@ impl Deployer {
                 return;
             };
             if attempt >= tries {
-                self.fail_deploy(deployment_id, &label, &code, &detail, None);
+                self.fail_run(deployment_id, &label, &code, &detail, None);
                 return;
             }
             self.pause(attempt).await;
         }
     }
 
-    /// The record goes `active`, journaled.
-    fn record_active(&self, deployment_id: &str, attempt: usize) {
+    /// The run ended well (D1, D3): the record makes its next version, of what the run ran, and
+    /// goes `active` on it, journaled. Each node it runs is recorded with what it was given (its
+    /// config, a WF's definition) and its role's work; a connection, with its address.
+    fn record_active(&self, desired: &DesiredState, attempt: usize) {
+        let deployment_id = desired.deployment_id.as_str();
         let at_ms = self.world.now_ms();
         self.journal(
             deployment_id,
             json!({"event": "step", "phase": "start", "step": "record_active"}),
         );
+        let mut made = None;
         self.update_record(deployment_id, |record| {
-            let by = record.requested_by.clone();
-            record.state = DeploymentState::Active;
-            record.failure = None;
-            record.note(at_ms, "deployed", &by, None);
+            for node in &desired.nodes {
+                if let Some(made) = record.nodes.iter_mut().find(|made| made.role == node.role) {
+                    made.config = Some(given(node));
+                    made.work_role = node.work_role.clone();
+                }
+            }
+            if let (Some(connection), Some(held)) =
+                (&desired.connection, record.connection.as_mut())
+            {
+                held.address = connection.address.clone();
+            }
+            let n = record.version_made(at_ms);
+            let version = record.current_version().cloned();
+            let (what, by) = match version.as_ref().map(|version| version.how.as_str()) {
+                Some(HOW_UPGRADE) => ("upgraded", version.as_ref().map(|v| v.by.clone())),
+                Some(HOW_ROLLBACK) => ("rolled_back", version.as_ref().map(|v| v.by.clone())),
+                _ => ("deployed", Some(record.requested_by.clone())),
+            };
+            record.note(
+                at_ms,
+                what,
+                &by.unwrap_or_else(|| "SY.deploy".to_string()),
+                Some(format!("version {n}")),
+            );
+            made = version;
         });
         self.journal(
             deployment_id,
             json!({"event": "step", "phase": "done", "step": "record_active", "duration_ms": 0}),
         );
-        self.journal(deployment_id, json!({"event": "state", "state": "active"}));
-        tracing::info!(deployment_id = %deployment_id, attempt, "a deployment is active");
+        let mut state = json!({"event": "state", "state": "active"});
+        if let Some(version) = &made {
+            state["version"] = json!({"n": version.n, "hash": version.hash, "how": version.how, "package": version.package});
+        }
+        self.journal(deployment_id, state);
+        tracing::info!(deployment_id = %deployment_id, attempt, version = made.as_ref().map(|version| version.n), "a deployment is active");
     }
 
     /// A connection that did not connect (stage 4 §2.4): its IO retired, as a removal retires it,
@@ -564,7 +616,7 @@ impl Deployer {
             )),
         }
         tracing::warn!(deployment_id = %desired.deployment_id, state, "a connection did not connect");
-        self.fail_deploy(
+        self.fail_run(
             &desired.deployment_id,
             &step.label,
             CONNECTION_FAILED,
@@ -1019,7 +1071,8 @@ impl Deployer {
                 // A node a later deployment of the grouping took back (a connection that did not
                 // connect, sent again, FINDINGS A-393) is that deployment's now: left to it.
                 let taken = self.nodes_taken_over(&record, deployment_ids);
-                for node in record.nodes.iter().rev() {
+                // A node a version dropped is retired already.
+                for node in record.live_nodes().collect::<Vec<_>>().into_iter().rev() {
                     if let Some(holder) = taken.get(&node.node_name) {
                         self.leave_node(deployment_id, node, holder);
                         continue;
@@ -1182,7 +1235,7 @@ impl Deployer {
         &self,
         record: &DeploymentRecord,
     ) -> Result<(), (String, String, String)> {
-        for node in record.nodes.iter().rev() {
+        for node in record.live_nodes().collect::<Vec<_>>().into_iter().rev() {
             let mut attempt = 0;
             loop {
                 attempt += 1;

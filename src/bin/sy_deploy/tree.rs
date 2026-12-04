@@ -17,7 +17,9 @@ fn deployment_leaf(record: &DeploymentRecord) -> Value {
         "source": record.source,
         "state": record.state.as_str(),
         "hive": record.hive,
-        "nodes": record.nodes.iter().map(|node| json!({
+        "current": record.current,
+        // A node a version dropped is no part.
+        "nodes": record.live_nodes().map(|node| json!({
             "role": node.role,
             "node_name": node.node_name,
             "ilk_id": node.ilk_id,
