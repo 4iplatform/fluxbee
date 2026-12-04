@@ -1,8 +1,8 @@
 //! The solution package (docs/digital-executive-v1-stage-3.md §1, §2): the one format of a
 //! deployable solution, its checks, the templates its configs, documents, assets and WF
-//! definitions are written with, and the checks of its blanks' values. SY.deploy reads every
-//! package through it, the copies it keeps and Archi's publishes; Archi relies on SY.deploy's
-//! answer to a publish.
+//! definitions are written with, and the checks of its blanks' values. Every package is read
+//! through it: the stores' (`package_store`), by Archi and SY.deploy alike, and the copies
+//! SY.deploy keeps.
 //!
 //! A package holds:
 //! - its `kind`: `executive` (the base of an ED: it founds the ED and its conscious),
@@ -43,7 +43,8 @@ use crate::agent_assets::{canonical_agent_asset_bytes, sha256_hex};
 /// The one schema of a package this release reads.
 pub const PACKAGE_SCHEMA: u64 = 1;
 
-/// A package's most bytes, as one message carries it (stage 3 §3: `PACKAGE_TOO_LARGE`).
+/// A package's most bytes, serialized compact (`PACKAGE_TOO_LARGE`;
+/// docs/package-catalog-one-store-v1.md §5 P6).
 pub const PACKAGE_MAX_BYTES: usize = 128 * 1024;
 
 /// A package's sections.
@@ -704,7 +705,7 @@ pub fn parse_package(raw: &str) -> Result<ParsedPackage, String> {
     parse_package_value(&value)
 }
 
-/// The same, of a package already read as JSON (a publish's).
+/// The same, of a package already read as JSON (a store's, or a release's).
 pub fn parse_package_value(value: &Value) -> Result<ParsedPackage, String> {
     let Some(sections) = value.as_object() else {
         return Err("a package is a JSON object".to_string());
@@ -2973,57 +2974,6 @@ pub mod tests {
     }
 
     // --- stage 4: connections ----------------------------------------------------------------
-
-    /// Every file the .deb installs at /usr/share/fluxbee/solutions reads as a publish, lives at
-    /// its place (`<id>/<version>.json`, as Archi's CI reads its system store), is of origin
-    /// system, and fits one message.
-    #[test]
-    fn every_shipped_package_reads_and_lives_in_its_place() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/solutions");
-        let mut read = Vec::new();
-        for id_dir in std::fs::read_dir(&root).expect("packaging/solutions") {
-            let id_dir = id_dir.expect("an entry").path();
-            let id = id_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("a name")
-                .to_string();
-            for file in std::fs::read_dir(&id_dir).expect("a package dir") {
-                let path = file.expect("an entry").path();
-                let version = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .expect("a version")
-                    .to_string();
-                assert_eq!(
-                    path.extension().and_then(|ext| ext.to_str()),
-                    Some("json"),
-                    "{}",
-                    path.display()
-                );
-                let raw = std::fs::read_to_string(&path).expect("readable");
-                let parsed =
-                    parse_package(&raw).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-                let package = &parsed.package;
-                assert_eq!(
-                    (package.id.as_str(), package.version.as_str()),
-                    (id.as_str(), version.as_str()),
-                    "{}",
-                    path.display()
-                );
-                assert_eq!(package.offer.origin, Origin::System, "{}", path.display());
-                let value: Value = serde_json::from_str(&raw).expect("json");
-                assert!(
-                    serde_json::to_vec(&value).expect("bytes").len() <= PACKAGE_MAX_BYTES,
-                    "{}",
-                    path.display()
-                );
-                read.push(format!("{id}/{version}"));
-            }
-        }
-        read.sort();
-        assert_eq!(read, ["plain-ed/4"]);
-    }
 
     #[test]
     fn a_connection_is_one_io_in_the_channel_role_with_its_family_address_and_credential() {

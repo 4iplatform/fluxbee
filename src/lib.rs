@@ -5,6 +5,7 @@ pub mod instance_lock;
 pub mod mesh_hmac;
 pub mod mesh_reply;
 mod opa;
+pub mod package_store;
 pub mod paths;
 pub mod release_settings;
 pub mod router;
