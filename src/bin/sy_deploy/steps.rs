@@ -591,7 +591,6 @@ mod tests {
     /// Everything the plain ED's deployment makes, as the SHM, the disk, the nodes and the vault
     /// show it once it is done.
     fn all_done(desired: &DesiredState) -> Observed {
-        let person = desired.person.as_ref().expect("person");
         let definition = desired.nodes[0].definition.as_ref().expect("definition");
         let node_ilk = |node: &DesiredNode, defined: bool| IlkView {
             ilk_id: node.ilk_id.clone(),
