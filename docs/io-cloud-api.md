@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.185** (2026-12-04). Read from the code,
+> Contract as of **fluxbee 0.1.186** (2026-12-04). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -244,7 +244,9 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `issue_exposure_link` | relay | refused | a one-time link that lets a person into an open exposure |
 | `list_exposures` | relay | refused | the exposures and their states |
 | `cd_deploy` | relay | yes | deploy a package into a grouping: a new Digital Executive with its email, or a connection or a capability of one (§5.9) |
-| `cd_get` | relay | yes | one deployment, its state, its nodes and their status |
+| `cd_upgrade` | relay | yes | take one deployment, in place, to another version of its package, or to its version with other blanks (from 0.1.186, §5.9) |
+| `cd_rollback` | relay | yes | take one deployment back, in place, to one of its last three versions (from 0.1.186, §5.9) |
+| `cd_get` | relay | yes | one deployment, its state, its versions, its nodes and their status |
 | `cd_list` | relay | yes | your tenant's deployments |
 | `cd_remove` | relay | yes | remove a deployment (a connection, a capability), or a whole Digital Executive |
 | `cd_catalog` | relay | yes | the packages your tenant is offered, with their forms and a connection's sheet |
@@ -1287,7 +1289,9 @@ own `ilk_id`.
 |---|---|---|
 | `cd_catalog` | `kind`, `grouping_id`: both optional filters | `{status, sources}`: the packages your tenant is offered, each with its form, a connection's with its sheet |
 | `cd_deploy` | `request_key`, `source`, `grouping`, `blanks`, `hive` (optional) | `{status, accepted: true, deployment_id, grouping, source, state: "deploying"}`; a birth's also `email` |
-| `cd_get` | `deployment_id` | `{status, deployment}`: its state, its nodes with their status, its steps, its failure |
+| `cd_upgrade` | `deployment_id`, `version`, `request_key`, `blanks` (optional: the ones that change) (from 0.1.186) | `{status, accepted: true, deployment_id, grouping, source, state: "upgrading", current, target}` |
+| `cd_rollback` | `deployment_id`, `request_key`, `to` (optional: a version's number) (from 0.1.186) | the same, its `target` with `how: "rollback"` and `back_to`; a `warning` when that version is no longer offered |
+| `cd_get` | `deployment_id` | `{status, deployment}`: its state, its versions, its nodes with their status, its steps, its failure |
 | `cd_list` | `grouping_kind`, `grouping_id`: both optional filters; `limit`, `cursor`: a page (from 0.1.179) | `{status, count, deployments, next_cursor?}`, the newest first |
 | `cd_remove` | exactly one of `deployment_id` and `grouping_id` | `{status, accepted: true, deployment_id, deployment_ids, grouping, state: "removing"}` |
 | `cd_tree` | none | `{status, tenant_id, infra, eds}` |
@@ -1616,9 +1620,12 @@ one was removed.
   nor `nodes`, so the key stays the IO's. The IO reads it again as soon as the vault tells it, and
   within 60 s in any case, and logs in with it: nothing to deploy. Its `connection.state` reads
   `connected` again, or `auth_failed` if the server refuses the new one.
-- **Other settings** (the server, a port, the security, the user, the pin): no op edits a
-  deployment. Remove the connection and add it again with the new blanks (for email, the same
-  address), under a new `request_key`; its IO comes back on the same identity.
+- **Other settings** (the server, a port, the security, the user, the pin): from 0.1.186,
+  `cd_upgrade` of the connection's deployment to the version it runs, with the blanks that change,
+  under a new `request_key` (below). Its IO keeps its identity and takes its new config live, with
+  no restart; the run does not check its connection again, so read its `connection.state` in
+  `cd_get` after it. For email the address stays the ED's email. Up to 0.1.185 no op edited a
+  deployment: the connection was removed and added again.
 
 #### `cd_deploy`
 
@@ -1656,10 +1663,11 @@ birth fails at `create_virtual_person` (below).
 
 With other content the key answers `REQUEST_KEY_REUSED`.
 
-**A deployment's states:** `deploying`, then `active` or `failed`; `active` or `failed`, then
-`removing`, then `removed`. A failed one stays `failed` with its `failure`: `{operation, step,
-error_code, error_detail, at_ms, connection?}`, where `operation` is `deploy` or `remove`, and
-`connection` is what the IO said. Nothing is undone by itself, but the IO of a connection that did not connect.
+**A deployment's states:** `deploying`, then `active` or `failed`; `active`, or `failed` by an
+upgrade or a going back, then `upgrading`, then `active` on its next version or `failed` (from
+0.1.186); `active` or `failed`, then `removing`, then `removed`. A failed one stays `failed` with
+its `failure`: `{operation, step, error_code, error_detail, at_ms, connection?}`, where `operation`
+is `deploy`, `upgrade`, `rollback` or `remove`, and `connection` is what the IO said. Nothing is undone by itself, but the IO of a connection that did not connect.
 Two ways out: `cd_deploy` again with the same `request_key` resumes it (not one that failed at its
 connection), and `cd_remove` ends what it made.
 
@@ -1687,11 +1695,18 @@ connection), and `cd_remove` ends what it made.
 - `failure` and `removal` when there is one, `requested_by`, and `history`, each
   `{at_ms, what, by, detail?}`;
 - `progress`: the last try's steps, each `{step, outcome, at_ms, duration_ms}` (`outcome`: `done`,
-  `retry` or `failed`).
+  `retry` or `failed`);
+- from 0.1.186, its versions (below): `versions`, oldest first, each `{n, hash, package {id,
+  version, hash}, blanks, how, back_to?, at_ms, by, request_key}`; `current`, the number of the
+  version it runs (`source` and `blanks` are that one's); `target` `{package, how, back_to?, by,
+  at_ms}` while an upgrade or a going back runs, or after it failed; and `rollback_to`, the
+  versions `cd_rollback` takes, newest first. Each node also says what it was last given
+  (`config`), and a node a version dropped shows `retired: true` and no status.
 
 `cd_list` answers `{"status": "ok", "count", "deployments": [...]}`, the newest first, removed ones
-included, each `{deployment_id, grouping, tenant_id, source, state, hive, nodes, created_at_ms,
-updated_at_ms, failure?, connection?}`, its nodes with their status. Its
+included, each `{deployment_id, grouping, tenant_id, source, state, hive, nodes, current,
+versions, created_at_ms, updated_at_ms, target?, failure?, connection?}`, its nodes with their
+status, each version `{n, hash, package, how, back_to?, at_ms, by}`, with no blanks (from 0.1.186). Its
 filters: `grouping_kind` (`ed` or `tenant`) and `grouping_id` (an ED's `grouping.id` or short id).
 **It pages** (from 0.1.179, FINDINGS A-391): `params.limit`, the rows of one page, from 1 to 200
 (100 without it), and `params.cursor`, the `next_cursor` of the page before. While more follow,
@@ -1727,6 +1742,68 @@ a `removed` deployment once its whole ED is removed (SY.deploy's `cd_forget`). I
 `cd_get` answers `NOT_FOUND`, it leaves `cd_list` and `cd_tree`, and its `request_key` is free
 again, so an old order sent again under it would make a new deployment: never send one again.
 Read a `NOT_FOUND` for a deployment you kept as `removed` as forgotten, and drop it.
+
+#### `cd_upgrade` / `cd_rollback`
+
+From 0.1.186 (docs/deployment-versions-v1.md). A deployment has **versions**: its package and its
+blanks' values, each with a hash of both. Only a run that ends well makes one: the `cd_deploy`'s
+makes version 1, and each upgrade or going back that ends well the next. A failed one makes none.
+An upgrade and a going back work **in place**: the same deployment, its nodes and their
+identities, never a new deployment.
+
+**`cd_upgrade`**, one deployment of your tenant:
+
+| field | | |
+|---|---|---|
+| `params.deployment_id` | required | the deployment |
+| `params.version` | required | a version of its package `cd_catalog` offers it, or the version it runs, to change its blanks alone (offered or not) |
+| `params.blanks` | optional | the blanks that change; a blank not sent keeps its value. A blank the version adds must be sent, unless it is optional |
+| `params.request_key` | required | your id for this order, unique in your tenant across every order (births, upgrades, goings back) |
+
+```json
+{"op": "cd_upgrade", "tenant_id": "tnt:94cd37b8-…",
+ "params": {"deployment_id": "dp7xk3m2qa", "version": "2",
+            "blanks": {"erp_key": "acme-erp"}, "request_key": "cloud-billing-up-2"}}
+```
+
+- **An ED's own blanks do not change this way:** a blank that goes into the ED's person (its
+  names, its email, its zone, country, region and language) answers `BLANK_INVALID`; its settings
+  change with `set_ed_settings`.
+- **A version keeps each node:** a version that would change a node's name or runtime answers
+  `INVALID_REQUEST`. Each node takes its new config live, or with a restart where its runtime reads
+  the change only at its start; a node the version adds is launched, one it drops retired (its
+  identity kept, marked).
+- **Checked before anything moves,** as a new order is: `NOT_FOUND`, `SOURCE_NOT_FOUND` (a version
+  not offered), `BLANK_INVALID`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE`, `AI_KEY_MISSING`,
+  `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `ADDRESS_NOT_THE_EDS`, `REQUEST_KEY_REUSED`;
+  `INVALID_REQUEST` for an order that changes nothing, or a deployment that is neither `active`
+  nor `failed` by an upgrade or a going back (a failed birth resumes with its own `cd_deploy`);
+  `BUSY` while another run of its ED is under way.
+
+**`cd_rollback`**, one deployment of your tenant back to one of its last three versions, other
+than the one it runs:
+
+| field | | |
+|---|---|---|
+| `params.deployment_id` | required | the deployment |
+| `params.to` | optional | a version's number, one of `cd_get`'s `rollback_to`; the previous one without it |
+| `params.request_key` | required | your id for this order, as above |
+
+- **A new version with that one's content:** its package and its blanks, its number the next and
+  its `back_to` the one it took. A history reads 1 (A), 2 (B), 3 (A).
+- **Whatever the catalog says:** a version withdrawn, or no longer offered, is gone back to all
+  the same, and the answer carries a `warning` that says so.
+- **Checked as an upgrade is:** a credential its blanks name that is no longer in your vault
+  answers `CREDENTIAL_MISSING`, and nothing moves. A deployment that ran one version, a `to` that
+  is not among the three, and a going back to the content it runs answer `INVALID_REQUEST`.
+
+**Both** answer at once, `{status, accepted: true, deployment_id, grouping, source, state:
+"upgrading", current, target}`; read `cd_get` until `active` (its `current` the new version) or
+`failed`. A failed one keeps the version it ran as `current`, its nodes as the run left them, and
+its `failure` names `operation` `upgrade` or `rollback`, the step and the code. Then: the same
+order again, with its `request_key`, resumes it where it stopped; or another upgrade, or a going
+back. Nothing goes back by itself. The same order again after it ended well answers `accepted:
+false`.
 
 #### `cd_catalog` / `cd_tree`
 
@@ -2045,6 +2122,24 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.186
+
+- **A deployment's versions** (docs/deployment-versions-v1.md; §5.9): `cd_get` gives each
+  deployment's `versions`, its `current` one, its run's `target` and `rollback_to`; `cd_list` each
+  one's `current` and `versions` (number, hash, package, how and when). A failure's `operation` may
+  be `upgrade` or `rollback` too.
+- **New: `cd_upgrade` and `cd_rollback`** (§5.9), for one deployment of your tenant, in place:
+  to another version of its package, or to its version with other blanks (a connection's server,
+  for one), and back to one of its last three versions. Each answers at once, its deployment
+  `upgrading` until `active` on a new version or `failed`.
+- **A new state, `upgrading`,** while an upgrade or a going back runs; other orders into its ED
+  answer `BUSY` meanwhile.
+- **A `request_key` is one order's** across births, upgrades and goings back: a key a birth took
+  is no upgrade's, nor the other way.
+- **On 8.x the deployments were born again:** a record written before versions does not read, so
+  every deployment of 0.1.185 was removed and forgotten before the update, and the standing ED
+  born again: its old ids answer `NOT_FOUND`.
 
 ### 0.1.185
 

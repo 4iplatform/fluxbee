@@ -4,7 +4,8 @@
 versions, which began at the corner the catalog's design left open
 ([package-catalog-one-store-v1.md](package-catalog-one-store-v1.md) §9). Its five topics (§3) are
 the operator's calls, each quoted where it is set out. The operator's review of the same day
-decided the four points it left open (§9). Nothing is built.
+decided the four points it left open (§9). Release 1 is built for 0.1.186, in six parts on
+`coa/deploy-versions`; what the build settled is in §10. Releases 2 and 3 are not built.
 
 What it answers or changes:
 
@@ -477,3 +478,56 @@ The four points the design left open, decided:
 - **An update's waves:** five, fixed for now (D6).
 - **An update's undoing:** straight to its waves, with no pilot, since the version each deployment
   goes back to already ran there (§3.4, D6).
+
+## 10. What the build settled (Release 1)
+
+Built in six parts, each with its CI: the record's versions (`fef8584c`), the run in place and
+`cd_upgrade` (`3843cad8`), `cd_rollback` (`a2c16fc6`), the catalog's corner (`e6f206c4`),
+SY.admin, Cloud's door and Archi (part 5), and the docs (part 6). The pages:
+[SY.deploy](nodes/sy-deploy.md#its-versions-cd_upgrade-and-cd_rollback),
+[SY.admin](nodes/sy-admin.md#sydeploys-orders), [SY.architect](nodes/sy-architect.md), Archi's
+handbook (§4.4.7) and [Cloud's contract](io-cloud-api.md) (§5.9, §9 0.1.186).
+
+What the design left to the build, and how it went:
+
+- **An upgrade to the version a deployment runs** needs no offer: it runs on its own copy, withdrawn
+  or not, for its blanks alone (§4's "a blank changed"). Any other version must be offered to it
+  (D4).
+- **A version is the same part:** its grouping's kind, founding or not, and its channel's family
+  (`INVALID_REQUEST` otherwise). It keeps each role's node, its name and its runtime: a version
+  that would rename a role's node or change its runtime is refused; that is a role dropped and
+  another added. A role it adds never takes a name another role of the deployment runs or ran.
+- **A blank the version no longer declares goes;** one it adds is sent, unless it is optional.
+  There are no blank defaults in a package, so D4's "takes its default" is an optional blank left
+  out.
+- **D8 before Release 3's config types:** ai.generic takes its `behavior` live and restarts for any
+  other top-level key (`speaks_as`, `runtime`); a node on the IO skeleton takes its whole config
+  live; any other runtime restarts. The CONFIG_SET's `config_version` is the time in milliseconds,
+  since SY.deploy has no CONFIG_GET; `stale_config_version` is tried again.
+- **Each node records what it was last given** (`config`), so a run compares the target with
+  that, and a dropped node is `retired` in the record, never deleted from it: a version that
+  brings its role back takes its ILK back.
+- **A request key is one order's** across births, upgrades and goings back, in its tenant.
+- **A failed deployment by an upgrade or a going back takes any new order in place,** its target
+  replaced: the same order again resumes, another order goes to its own target. `CONFIG_REFUSED`
+  (D4) waits for Release 3 (D10): until then a config the runtime refuses fails the run at its
+  CONFIG_SET (ai.generic's `invalid_config`).
+- **A going back's `to` is a number;** the previous version is the default, and a going back to
+  the content the deployment runs changes nothing and is refused.
+- **`cd_list` gives each version without its blanks;** `cd_get` gives them whole. Neither gives an
+  order's content hash.
+- **D9's CONFIRM in Archi:** the four writes are the operator's SCMDs, never the AI's, as
+  `cd_deploy`, `cd_remove` and `cd_forget` were; SY.admin's help marks them
+  `confirmation_required`, and an SCMD the operator types is that confirmation. Their HTTP routes
+  take the deployment from the path, and refuse a body that names one.
+- **The Cloud catalog's bound:** the two orders took `list_cloud_actions` past the 100 KiB its test
+  holds it to, so their texts are short and point to `cd_deploy`'s notes for the codes; it has
+  698 bytes of room left (FINDINGS A-433).
+- **SY.admin's registry** goes to 35, with 140 actions.
+
+Found while building, pending, each in FINDINGS: a connection's upgrade does not check its
+connection again (A-429); a key a version no longer gives stays assigned (A-430); an ED's
+document keeps its birth's personality reference (A-431); the room check does not count an
+upgrade's new nodes (A-432); the Cloud catalog's room (A-433); and after a failed upgrade,
+`cd_rollback` does not go back to the version the deployment runs, `cd_upgrade` to that version
+does (A-434, the operator's call).

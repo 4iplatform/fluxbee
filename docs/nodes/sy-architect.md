@@ -148,8 +148,9 @@ delete, and the user policy's clear (`opa_clear`). Before 0.1.152 the change was
 operator's `update_tenant`, `set_tenant_sponsor`, `add_tap`, `delete_tap` and `opa_clear` ran
 unrecorded, as reads. Since the Digital Executive's release 2D (its stage 2) the list adds
 whom an ILK works for (`set_ilk_works_for`), a person's document (`set_person_document`), and a
-deployment and its removal (`cd_deploy`, `cd_remove`), and since 0.1.184 SY.deploy's
-housekeeping, a removed deployment's forgetting (`cd_forget`). From release 3C to 0.1.184 it held a
+deployment and its removal (`cd_deploy`, `cd_remove`), since 0.1.184 SY.deploy's
+housekeeping, a removed deployment's forgetting (`cd_forget`), and since 0.1.186 a deployment's
+upgrade and its going back (`cd_upgrade`, `cd_rollback`). From release 3C to 0.1.184 it held a
 package's publish, its withdrawal and a version's deletion (`cd_publish`, `cd_unpublish`,
 `cd_delete_source`), which went with the catalog from one store (0.1.185): the operator's changes
 to the CI are Archi's own SCMDs, recorded too ([Deployable packages](#deployable-packages-archis-ci)).
@@ -157,14 +158,18 @@ to the CI are Archi's own SCMDs, recorded too ([Deployable packages](#deployable
 **The Digital Executive's actions** (docs/digital-executive-v1-stage-2.md §1, §2):
 `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` (`set_ilk_works_for`, the body
 `{works_for, work_role}`) and `PUT .../ilks/{ilk_id}/document` (`set_person_document`, the body
-`{document}` or, since the ED's settings release, `{settings}`), each with the path's ILK, as SY.admin's routes send them; and SY.deploy's six,
+`{document}` or, since the ED's settings release, `{settings}`), each with the path's ILK, as SY.admin's routes send them; and SY.deploy's eight,
 which SY.admin forwards to `SY.deploy@motherbee` and which go to the motherbee's SY.admin with no
 hive: `POST /cd/deployments` (`cd_deploy`, the body as it came), `GET /cd/deployments/{id}`
 (`cd_get`), `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` (`cd_list`, those query
 keys alone), `POST /cd/deployments/{id}/remove` and `POST /cd/groupings/{id}/remove` (`cd_remove`,
-the path's id, refused when the body names the other), `GET /cd/catalog` (`cd_catalog`) and
-`GET /cd/tree?tenant_id=` (`cd_tree`). The two writes are the operator's SCMD only, never the AI's
-(`admin_action_allows_ai_write` leaves them out); the four reads are reads. Since 0.1.184,
+the path's id, refused when the body names the other), `POST /cd/deployments/{id}/upgrade`
+(`cd_upgrade`) and `POST /cd/deployments/{id}/rollback` (`cd_rollback`), each the body as it came
+with the path's id, refused when the body is no object or names a `deployment_id` of its own
+([SY.deploy's versions](sy-deploy.md#its-versions-cd_upgrade-and-cd_rollback)), `GET /cd/catalog`
+(`cd_catalog`) and `GET /cd/tree?tenant_id=` (`cd_tree`). The four writes are the operator's SCMD
+only, never the AI's (`admin_action_allows_ai_write` leaves them out): typed by the operator, an
+SCMD is the confirmation SY.admin's help asks of them; the four reads are reads. Since 0.1.184,
 `DELETE /cd/deployments/{id}` (`cd_forget`), named by its path alone (a body that names anything
 is refused), is a recorded change, the operator's SCMD only
 ([SY.deploy's housekeeping](sy-deploy.md#housekeeping-cd_forget)).
@@ -229,9 +234,9 @@ gone, and the summary says both. A log that cannot be read leaves it open. The l
 recorded mutation SY.admin runs as a command (`action_in_command_log`): a hive's removal, a
 node's run, start, restart, kill or removal, a runtime's publish or version removal, a route, a VPN
 rule, a tap, an ILK's or a tenant's change (a purge included, since 0.1.152), a node's config, a
-message to a node, the storage, a WF instance's cancel, a deployment, its removal and its
-forgetting (`cd_deploy`, `cd_remove`, `cd_forget`), which SY.admin runs as commands before it
-forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
+message to a node, the storage, a WF instance's cancel, a deployment, its upgrade, its going back,
+its removal and its forgetting (`cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`,
+`cd_forget`), which SY.admin runs as commands before it forwards them to SY.deploy. `update`, `sync_hint` and the OPA and
 wf-rules writes (`opa_clear` among them) go another way in SY.admin and are not in it, so a
 timed-out one stays open in that chat, as before: Archi waits for each as long as SY.admin does,
 or longer. An identical request there is refused with a text that says so
@@ -648,7 +653,10 @@ only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
   `offered`; `withdrawn` (`withdrawn_by`, `withdrawn_at_ms`); `refused`, with its `reason` (its id
   and version not its place's, not JSON, an origin not its store's, past 128 KiB compact
   (`PACKAGE_MAX_BYTES`), a release of an id and version Fluxbee ships, or the package's check); or
-  `not_offered` while the withdrawals' file does not read (`withdrawals_error` says why). With an
+  `not_offered`, with its `reason`: while the withdrawals' file does not read (`withdrawals_error`
+  says why), or for a version a deployment runs, runs to or can go back to with another content
+  than this file's (SY.deploy's copy, read through the same reader, by its content's hash: a change
+  is a new version, docs/deployment-versions-v1.md §3.5), the .deb's packages included. With an
   id and a version (`GET /architect/packages/{id}/{version}`), that package whole. Hidden files
   and files other than `.json` are not packages. `GET /api/status` keeps the counts as `packages`:
   `offered`, `withdrawn`, each `refused` with why, and `withdrawals_error`.
@@ -656,8 +664,11 @@ only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
   - `release_package` takes the whole package and checks it as SY.deploy will read it: an object
     whose id and version are each 1 to 64 of `[a-z0-9._-]`, its kind one of the three, its origin
     `custom` or `catalog` (never `system`), at most 128 KiB compact, the package's whole check, a
-    version neither store holds, and one not older than the three versions Archi keeps. A refusal
-    comes back as the tool's error, with why, before any CONFIRM.
+    version neither store holds, one not older than the three versions Archi keeps, and one whose
+    id and version no copy of SY.deploy's holds with another content (`VERSION_IN_USE`: a
+    deployment runs it, or can go back to it, so a new content takes a new version; the copy's own
+    content is a restore, and is taken). A refusal comes back as the tool's error, with why, before
+    any CONFIRM.
   - Archi's store keeps three versions of a package (§5 P4): the staged message of a fourth names
     the oldest its CONFIRM removes, which SY.deploy offers no more; the deployments that run it
     keep running on their copies. A release older than the three kept is refused
@@ -666,7 +677,8 @@ only the other three (`src/bin/sy_architect/package_ci.rs`, `RELEASE_KINDS`).
     release's, and the chat holds it as `package_release`: other messages are `blocked`, and the
     UI offers *Release package* or *Discard*.
   - `CONFIRM` checks it again and writes it once (the whole file under a hidden name, then linked
-    in, mode 0644; a version already there is refused): SY.deploy offers it from that moment, and
+    in, mode 0644; a version already there is refused, and so is one a copy holds with another
+    content): SY.deploy offers it from that moment, and
     no message goes to anyone. `CANCEL` drops it: "Package release discarded: nothing was
     written."
 - **The operator's changes** (§5 P2), Archi's own SCMDs, answered at once on its store, never the

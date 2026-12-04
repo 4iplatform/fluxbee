@@ -293,7 +293,7 @@ caller and the action; a command with no stamped caller is refused too.
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
 | `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
-| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's six orders and an ED's settings among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts` |
+| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders and an ED's settings among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
@@ -414,8 +414,9 @@ one list that both `list_cloud_actions` advertises and the A-62 table admits fro
 `vault_list`, `vault_delete`, `update_tenant`, `set_ilk_tenant`, `vault_assign`, `get_tenant`,
 `list_tenants`, `list_tenant_nodes`, `get_node_status`, `start_node`, `kill_node`,
 `get_llm_usage`, the exposure actions (`list_exposures` among them), SY.deploy's orders
-`cd_deploy`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and `cd_tree`, and, since the ED's
-settings release, `set_person_document`, SY.cloud's `set_ed_settings`.
+`cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and
+`cd_tree` (the upgrade and the going back since 0.1.186), and, since the ED's settings release,
+`set_person_document`, SY.cloud's `set_ed_settings`.
 
 `enforce_cloud_relay_content` re-checks what SY.cloud sends, so a compromised door cannot widen
 it:
@@ -495,7 +496,7 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | `web_status` | answered by SY.admin from what it holds (the exposures registry, the edge's and SY.web's last answers, the ACME client), plus two reads of SY.web: `SY.orchestrator@motherbee` and `SY.web@motherbee` | `get_node_status` (`msg_type: admin`), `NODE_STATUS_GET` ([The web door's status](#the-web-doors-status)) |
 | `publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link` | `SY.vault@motherbee` (an enable's key), the public edge (a publish's and an unpublish's routes) and `SY.web@motherbee` | `VAULT_PUT`, `EDGE_WEB_ROUTES`, `IO_WEB_EXPOSURES`, `IO_WEB_ACCESS_LINK`, each waited 5 s ([The exposures](#the-exposures)) |
 | `list_exposures` | answered by SY.admin from its registry | |
-| `cd_deploy`, `cd_remove`, `cd_forget`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
+| `cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`, `cd_forget`; `cd_get`, `cd_list`, `cd_catalog`, `cd_tree` | `SY.deploy@motherbee` | a `command` (the writes) or a `query` (the reads) with the action's name, the request and the `_caller` SY.admin stamps (`handle_deploy_order`, `send_l2_action_request`) ([SY.deploy's orders](#sydeploys-orders)) |
 | catalog, help, `list_recent_commands` | answered by SY.admin | |
 
 Timeouts (`admin_action_timeout`; seconds, with environment overrides): `add_hive` 30
@@ -693,8 +694,10 @@ the `wf_rules_*` reads to SY.wf-rules: `send_l2_action_request`, a `command` for
 | Action | HTTP | Kind | Payload |
 | --- | --- | --- | --- |
 | `cd_deploy` | `POST /cd/deployments` | command | the body: `tenant_id`, `request_key`, `source` `{id, version}`, `grouping` `{kind, id}`, `blanks` and an optional `hive`; an ED is born with no connection, so `connections` is refused ([notes](../digital-executive-v1.md) §61) |
-| `cd_get` | `GET /cd/deployments/{deployment_id}` | query | `{deployment_id}`, the path's |
-| `cd_list` | `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` | query | the query's params as fields, each an optional filter |
+| `cd_upgrade` | `POST /cd/deployments/{deployment_id}/upgrade` | command | the body, `version`, `request_key` and `blanks?` (the ones that change), with the path's `deployment_id`, which the body may not name ([SY.deploy's versions](sy-deploy.md#its-versions-cd_upgrade-and-cd_rollback)) |
+| `cd_rollback` | `POST /cd/deployments/{deployment_id}/rollback` | command | the body, `request_key` and `to?` (one of its last three versions; the previous one without it), with the path's `deployment_id`, which the body may not name |
+| `cd_get` | `GET /cd/deployments/{deployment_id}` | query | `{deployment_id}`, the path's; the answer gives its `versions`, its `current` one, its run's `target` and `rollback_to` |
+| `cd_list` | `GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=` | query | the query's params as fields, each an optional filter; each deployment with its `current` version and its versions by number and hash |
 | `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | command | exactly one of `deployment_id` and `grouping_id`, the path's |
 | `cd_catalog` | `GET /cd/catalog?kind=&grouping_id=` | query | the query's params as fields, each an optional filter: a package's `kind` (`executive`, `capability`, `infrastructure`, `connection`) and one ED, `grouping_id`, for what is offered to it ([stage 3](../digital-executive-v1-stage-3.md) §4, §7); Fluxbee Cloud's the same two (`CLOUD_DEPLOY_OP_PARAMS`) |
 | `cd_tree` | `GET /cd/tree?tenant_id=` | query | `{tenant_id}` |
@@ -713,19 +716,23 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
   for anything of another tenant, and `cd_list` and `cd_tree` list only that one. A request that
   carries `_caller` is refused with `400 INVALID_REQUEST` before anything else, and nothing is sent.
 - **Who asks:** the operator's HTTP API, the executor, Archi (`MeshAccess::Archi`), and Fluxbee Cloud
-  through its door, SY.cloud, the six in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
-  `CLOUD_DEPLOY_OP_PARAMS`. An ED is born with its email and no connection: `cd_deploy` names no
+  through its door, SY.cloud, the eight in `CLOUD_EXPOSED_ACTIONS` with their params in the SDK's
+  `CLOUD_DEPLOY_OP_PARAMS` (an upgrade and a going back of its own tenant's deployments,
+  docs/deployment-versions-v1.md §3.8). An ED is born with its email and no connection: `cd_deploy` names no
   `connections`, and SY.deploy refuses one that does, whoever asks
   ([digital-executive-v1](../digital-executive-v1.md) §61). SY.deploy's housekeeping, `cd_forget`,
   is Archi's, the HTTP API's and the executor's alone (not in `CLOUD_EXPOSED_ACTIONS`). SY.deploy
   itself may ask for no order.
 - **Refused before SY.deploy is asked** (`deploy_order_request_error`): a payload that is no JSON
   object, a `cd_remove` that names other than exactly one of `deployment_id` and `grouping_id`, a
-  non-empty string, and a `cd_forget` that does not name its `deployment_id`, a non-empty string:
-  `400 INVALID_REQUEST`. SY.deploy checks the rest. A field that is `null` reads as absent and is
+  non-empty string, and a `cd_forget`, a `cd_upgrade` or a `cd_rollback` that does not name its
+  `deployment_id`, a non-empty string (over HTTP, a body that is no object or names a
+  `deployment_id` of its own, `in_place_order`): `400 INVALID_REQUEST`. SY.deploy checks the rest. A field that is `null` reads as absent and is
   not sent, as the executor passes `null` for an optional field a plan leaves out.
 - **The answers:** an accepted write (`{status: ok, accepted: true, deployment_id, grouping,
-  state: deploying}`) is `202` with its status `ok`, so a mesh caller reads it as ok; any other ok,
+  state: deploying}`; an upgrade's or a going back's `state: upgrading`, with its `current` and its
+  `target`, and a going back's `warning` when its version is no longer offered) is `202` with its
+  status `ok`, so a mesh caller reads it as ok; any other ok,
   `200`. SY.deploy's codes: `INVALID_REQUEST` and `BLANK_INVALID` `400`; `NOT_FOUND` and
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
   `CREDENTIAL_IN_USE` (a credential key another deployment of the tenant holds, or two blanks of
@@ -745,7 +752,7 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
   forgotten is `200` `{status: ok, deployment_id, forgotten: true}`, refused with
   `DEPLOYMENT_NOT_FORGETTABLE` `409` (not removed, or its grouping still holds a deployment) and
   `NOT_FOUND` `404`. Neither is retryable; `BUSY` is, as for every order.
-- **The audit log:** the three writes are in SY.admin's command log, with the `_caller` stamped on
+- **The audit log:** the five writes are in SY.admin's command log, with the `_caller` stamped on
   them; the reads are not.
 - **SY.deploy's row** (§8, agreed by the operator on 2026-11-26): `SY.deploy@motherbee`, its name
   exactly, has a clause of its own in `authorize_mesh_caller`, next to Archi's and SY.cloud's,
@@ -2443,7 +2450,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 34, 138 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 35, 140 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2581,7 +2588,9 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `list_exposures` | `GET /web/exposures` | List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states. |
 | `close_all_exposures` | `POST /web/exposures/close` | The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms. |
 | `cd_deploy` | `POST /cd/deployments` | Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed. |
-| `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said. |
+| `cd_upgrade` | `POST /cd/deployments/{deployment_id}/upgrade` | Upgrade one deployment in place through SY.deploy: to a version of its package offered to it, or to the version it runs with other blanks. The same nodes and ILKs: new configs live or with a restart, a role added launched, one dropped retired. Answers 202 at once; cd_get follows it to active on a new version, or failed with its version kept. |
+| `cd_rollback` | `POST /cd/deployments/{deployment_id}/rollback` | Take one deployment back in place through SY.deploy, to one of its last three versions (the previous one by default), as a new version with that one's package, on SY.deploy's copy, and its blanks. Answers 202 at once, with a warning when that version is no longer offered; cd_get follows it. |
+| `cd_get` | `GET /cd/deployments/{deployment_id}` | Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection that did not connect what its IO said. |
 | `cd_list` | `GET /cd/deployments` | List SY.deploy's deployments, by tenant, grouping kind or grouping. |
 | `cd_remove` | `POST /cd/deployments/{deployment_id}/remove`, `POST /cd/groupings/{grouping_id}/remove` | Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed. |
 | `cd_catalog` | `GET /cd/catalog` | List the packages SY.deploy offers, ready to deploy (the ones Fluxbee ships and Archi's releases, less those the operator withdrew): each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id). |

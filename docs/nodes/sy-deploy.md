@@ -9,10 +9,15 @@ behind an ED with a WF at its door; an `infrastructure`, general for a tenant's 
 `connection`, one IO that is an ED's channel (its mailbox), always a later order into the ED's
 grouping. It keeps no ED data: what an ED is lives in identity (each part's
 `works_for`, the ED's channels, the person's document); SY.deploy's records are its deployments.
+A deployment has versions, each its package and its blanks' values, and only a run that ends well
+makes one: its order's first, then each upgrade (`cd_upgrade`) or going back (`cd_rollback`),
+which run on the deployment in place ([below](#its-versions-cd_upgrade-and-cd_rollback)).
 
 Design: [digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md) §2 to §5 and §9,
 [digital-executive-v1-stage-3](../digital-executive-v1-stage-3.md) §1 to §4,
 [package-catalog-one-store-v1](../package-catalog-one-store-v1.md) (the catalog),
+[deployment-versions-v1](../deployment-versions-v1.md) (a deployment's versions, its upgrade and
+its going back),
 [digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §2, §5 and §6,
 [digital-executive-v1](../digital-executive-v1.md) §61 (an ED born with its email and no
 connector), and [digital-executive-v1-design](../digital-executive-v1-design.md) §5. Source:
@@ -38,9 +43,9 @@ motherbee whose `hive_id` is not `motherbee`); its unit's `ExecCondition` keeps 
 there at all.
 
 At its start it takes its instance lock, connects to the router as `SY.deploy`, and opens its
-state (`Deployer::open`, `service.rs`): it reads every record and the package copies they pin,
-removes a copy no record names, and queues every deployment it left `deploying` or `removing`,
-which its runner resumes. Its catalog is read from the package stores when an order asks
+state (`Deployer::open`, `service.rs`): it reads every record and the package copies they hold,
+removes a copy no record holds ([its state](#its-state)), and queues every deployment it left
+`deploying`, `upgrading` or `removing`, which its runner resumes. Its catalog is read from the package stores when an order asks
 ([below](#the-catalog-the-package-stores)): a new installation offers the packages the .deb ships
 from SY.deploy's first answer.
 
@@ -57,17 +62,19 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
 | Action | Kind | Fields | What it answers |
 | --- | --- | --- | --- |
 | `cd_deploy` | command | `tenant_id`, `request_key`, `source` `{id, version?}`, `grouping` `{kind, id?}`, `blanks`, `hive?` | `{"accepted": true, "deployment_id", "grouping": {kind, id, short_id, conscious?}, "source": {id, version, hash}, "state": "deploying"}`, which SY.admin answers 202; an ED's birth adds its `email` |
+| `cd_upgrade` | command | `deployment_id`, `version`, `blanks?` (the ones that change), `request_key`, `tenant_id?` | `{"accepted": true, "deployment_id", "grouping", "source", "state": "upgrading", "current", "target": {package, how: "upgrade", by, at_ms}}` ([its versions](#its-versions-cd_upgrade-and-cd_rollback)) |
+| `cd_rollback` | command | `deployment_id`, `to?` (a version's number), `request_key`, `tenant_id?` | the same, its `target` with `how: "rollback"` and `back_to`; a `warning` when that version is withdrawn or no longer in the catalog |
 | `cd_remove` | command | exactly one of `deployment_id`, `grouping_id` (an ED's ILK, a tenant's id, or a grouping's short id); `tenant_id?` | `{"accepted": true, "deployment_id", "deployment_ids", "grouping", "state": "removing"}` |
 | `cd_forget` | command | `deployment_id` | `{"deployment_id", "forgotten": true}` ([housekeeping](#housekeeping-cd_forget)) |
-| `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}` |
-| `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status |
+| `cd_get` | query | `deployment_id`, `tenant_id?` | `{"deployment": <the record, each node with its status, and the last try's steps in progress>}`: its `versions`, its `current` one, its run's `target`, and `rollback_to`, the versions a going back takes |
+| `cd_list` | query | `tenant_id?`, `grouping_kind?`, `grouping_id?`, `limit?` (100, at most 200), `cursor?` | `{"deployments": [...], "count", "next_cursor"?}`, newest first, each node with its status, its `current` version and each version by its number, hash, package, how and when, with no values |
 | `cd_catalog` | query | `tenant_id?`, `kind?`, `grouping_id?` | `{"sources": [{id, kind, origin, offered_to, deploys_into, title, description, founds, newest, blanks, versions: [{version, hash, blanks, parts, deployments}]}]}`; a connection's, and each of its versions, with its `family`, `address`, `credential` and `reports_connection` |
 | `cd_tree` | query | `tenant_id` | the tenant's tree (below) |
 
 - **Who asked:** SY.admin adds `_caller` `{by, tenant_id}` to every order; no caller may send it.
   `by` goes into the record's history. With `_caller.tenant_id` set (Fluxbee Cloud's claim),
-  nothing of another tenant is found: `cd_get`, `cd_remove`, `cd_tree` and `cd_deploy` answer
-  `NOT_FOUND` for another tenant, also when the order's own `tenant_id` names another than the
+  nothing of another tenant is found: `cd_get`, `cd_remove`, `cd_tree`, `cd_deploy`, `cd_upgrade`
+  and `cd_rollback` answer `NOT_FOUND` for another tenant, also when the order's own `tenant_id` names another than the
   claimed one; `cd_list` and `cd_catalog` list only for the claimed tenant, and nothing when the
   order names another. A deployment's forgetting is Archi's and the operator's: with a claimed
   tenant it is refused (`INVALID_REQUEST`); SY.admin never forwards it from Cloud.
@@ -205,15 +212,20 @@ release with the operator's CONFIRM.
   whatever restarts, until it is offered again. A withdrawals' file that does not read makes
   SY.deploy offer nothing, with an ERROR: it fails closed.
 - **An order pins its version:** the package's copy, its canonical bytes, written once under
-  `sources/<id>/<version>.json` when the order is taken (under the lock its record is taken
-  under); the record keeps its hash, `sha256:` of those bytes. The deployment runs on its copy
-  whatever the stores do after: a version withdrawn, deleted by Archi, or no longer shipped after
-  an update leaves the catalog, and the deployments that run it keep running, converge and are
-  removed on their copies. A copy goes with the last record that names it (`cd_forget`).
-- **A change is a new version:** a version the stores hold with another content than a copy
-  SY.deploy keeps is left out of the catalog, with an ERROR. An order whose version changed while
-  it was checked takes nothing (`SOURCE_NOT_FOUND`); one checked before a withdrawal or a deletion
-  is taken, on the copy of what it read.
+  `sources/<id>/<version>.json` when the order is taken (a `cd_deploy`, or a `cd_upgrade` to
+  another version; under the lock its record is taken under); the record keeps its hash, `sha256:`
+  of those bytes. The deployment runs on its copy whatever the stores do after: a version
+  withdrawn, deleted by Archi, or no longer shipped after an update leaves the catalog, and the
+  deployments that run it keep running, converge, go back to it and are removed on their copies.
+  A copy stays while a record holds it ([its state](#its-state)).
+- **A change is a new version:** the stores' reader reads SY.deploy's copies too, each by its
+  content's hash (docs/deployment-versions-v1.md §3.5), so a version the stores hold with another
+  content than a copy is left out of the catalog by the reader itself, with an ERROR here, and
+  Archi's listing says the same (`not_offered`, with why), the .deb's packages included. Archi
+  refuses such a release at its staging and at its write (`VERSION_IN_USE`: a new content takes a
+  new version), and takes one with the copy's own content, a restore. An order whose version
+  changed while it was checked takes nothing (`SOURCE_NOT_FOUND`); one checked before a withdrawal
+  or a deletion is taken, on the copy of what it read.
 - **What `cd_catalog` lists:** the versions offered to the caller's tenant (`system` and
   `catalog` packages to the tenants their `offered_to` names, every one for `all`; a `custom` one to
   its tenant), by `kind`; with a `grouping_id` (an ED's ILK or short id),
@@ -664,6 +676,133 @@ A step that fails for good (a WF definition SY.wf-rules refuses, `COMPILE_ERROR`
 still fails after the last try, leaves the deployment `failed` with
 `failure: {operation, step, error_code, error_detail, at_ms}`. Nothing is undone by itself.
 
+## Its versions: `cd_upgrade` and `cd_rollback`
+
+A deployment's version (docs/deployment-versions-v1.md §3.1, D1 to D3) is its package and its
+blanks' values, a credential by its key's name, never its secret. Its hash is the SHA-256 of the
+canonical JSON of `{package_hash, blanks}`: the package's hash is every deployment's of that
+version, the version's is the deployment's alone. The runtime is not in it: what ran at a moment
+is the deployment's version and Fluxbee's.
+
+- **Only a run that ends well makes one:** a `cd_deploy`'s makes version 1, and each upgrade or
+  going back that ends well the next. A failed run makes none; its history keeps it.
+- **The record keeps them all** (`versions`, oldest first, each `{n, hash, package {id, version,
+  hash}, blanks, how, back_to?, at_ms, by, request_key}`, `how` being `deploy`, `upgrade` or
+  `rollback`), its `current` one, and while a run goes, or after it failed, its `target`. Its
+  `source` and `blanks` are its current version's.
+- **A run in place is `upgrading`:** it ends `active` on its new version, or `failed` with
+  `failure.operation` `upgrade` or `rollback`, its step and its code, `current` still the version
+  it ran, and its nodes there (a failed deployment holds what it holds).
+- **One request key, one order:** a request key is new in its tenant across births, upgrades and
+  goings back. The same order again under its key is done (`accepted: false`), answered as it is
+  while it runs, and resumes where it stopped when it failed (`resumed` in the history); another
+  order under it is `REQUEST_KEY_REUSED`.
+
+### One deployment's upgrade
+
+`cd_upgrade` takes one deployment, in place, to another version of its package, or to the version
+it runs with other blanks. Through Cloud's door for a deployment of its tenant, or the operator's
+`POST /cd/deployments/{deployment_id}/upgrade` (Archi's SCMD, with its CONFIRM):
+
+```json
+{"deployment_id": "dp7xk3m2qa", "version": "2", "blanks": {"erp_key": "acme-erp"}, "request_key": "billing-up-2"}
+```
+
+- **The version:** one the catalog offers the deployment (to its tenant, and for a part of one ED
+  to that ED; `SOURCE_NOT_FOUND` otherwise), or the one it runs, on its own copy, offered or not,
+  for its blanks alone. A withdrawn version is no upgrade's target, but a deployment that runs it
+  takes other blanks on it.
+- **Its blanks:** a blank sent takes its value; one not sent keeps the deployment's while the
+  version declares it; one the version adds with no value is refused unless optional
+  (`BLANK_INVALID`), as a new order's is.
+- **The deployment stays itself:** its id, its grouping, and its nodes' names and ILKs.
+  - A version deploys the part the deployment is (its grouping's kind, founding or not, its
+    channel's family) and keeps each role's node, its name and its runtime; a role it adds never
+    takes a name another role of the deployment runs or ran (`INVALID_REQUEST`).
+  - An executive's version changes no blank that goes into its person (its names, its email, its
+    document's settings: `BLANK_INVALID`): identity holds the ED's information since its birth,
+    and it is edited there (docs/digital-executive-v1-cloud-asks.md §1).
+- **Its checks, before anything moves,** in this order: the deployment (`NOT_FOUND`, another
+  tenant's too); the request key; the deployment `active`, or `failed` by an upgrade or a going
+  back (`INVALID_REQUEST`: a failed birth resumes with its own order, a failed removal is removed
+  again), with no run in its grouping (`BUSY`); the version; the part and the blanks; an order
+  that changes nothing (`INVALID_REQUEST`); a new order's credentials (`CREDENTIAL_IN_USE`), names
+  and ILKs for the roles it adds and room for them on its hive (`HIVE_UNAVAILABLE`), runtimes
+  (`RUNTIME_NOT_AVAILABLE`), keys (`AI_KEY_MISSING`, `CREDENTIAL_MISSING`) and address (a
+  connection's, as a new one's; an ED's email stays its own).
+
+Then its target is recorded, with the copy of its version pinned, the deployment goes
+`upgrading`, the order is answered *accepted* (202) with its `current` and its `target`, and its
+run is queued.
+
+### Going back
+
+`cd_rollback` takes one deployment back to one of its last three versions, other than the one it
+runs, the previous one by default; `cd_get`'s `rollback_to` lists them, newest first. The
+operator's `POST /cd/deployments/{deployment_id}/rollback`, or Cloud's door:
+
+```json
+{"deployment_id": "dp7xk3m2qa", "to": 1, "request_key": "billing-back-1"}
+```
+
+- **A new version with that one's content:** its package, on SY.deploy's copy, and its blanks;
+  its number the next, its `back_to` the one it took. A history reads 1 (A), 2 (B), 3 (A).
+- **It does not depend on the catalog:** a version withdrawn, or no longer in the catalog, is gone
+  back to all the same, and the answer says so (`"warning": "billing version 1 is withdrawn: the
+  deployment goes back to it on SY.deploy's copy, and no new deployment or upgrade takes it"`).
+- **Its checks are an upgrade's:** a key its blanks name that is no longer in the tenant's vault
+  refuses it (`CREDENTIAL_MISSING`), with nothing moved. A deployment that ran one version, or a
+  `to` not among the three, is `INVALID_REQUEST` (naming the ones it takes), and so is a going back
+  to the content it runs.
+
+### The run in place
+
+An upgrade's and a going back's run takes the deployment to its target with the same ILKs, as any
+run does: each try reads first and sends only what is missing.
+
+- **A node that runs, given another config,** takes it live: `node_control_config_set` (the hive)
+  `{node_name, schema_version: 1, config_version, apply_mode: replace, config, requested_by:
+  SY.deploy}`, with `subsystem: ai_node` for ai.generic, its `config_version` stamped as it is sent
+  (the time in milliseconds), past the one the node holds.
+- **A restart only where it must** (D8): after the node's relation and definition,
+  `restart_node`, when its runtime reads what changed only at its start. ai.generic swaps its
+  `behavior` live and reads every other key (`speaks_as`, `runtime`) at its start; a node on the IO
+  skeleton applies a whole config live; any other runtime restarts.
+- **A WF given another definition** is compiled again (`wf_rules_compile_apply`).
+- **A role the version adds** is launched as a new order's node, a name the grouping's
+  deployments that hold nothing left took back on its retired ILK
+  ([below](#a-removed-deployments-nodes-taken-back)).
+- **A role it drops is retired** (`retire_node:<role>`: `kill_node` with `retire_instance`, or
+  `wf_rules_delete` in its retire mode for a WF), its ILK marked, never purged, and its record's
+  node `retired` (`node_retired` in the history). A later version that brings the role back takes
+  that ILK back (`restore_ilk`, `revived_from` the deployment itself).
+- **The person and its document are never written again;** definitions, relations and keys
+  converge as in any run.
+- **Each node is recorded with what it was given** (`config`: an AI's or an IO's config at its
+  launch or its last CONFIG_SET, a WF's definition at its compile), as each step ends, so a try
+  that follows sends only what differs. `stale_config_version` and a node gone (`NODE_ABSENT`) are
+  tried again; a config the runtime refuses (ai.generic's `invalid_config`) fails the run at its
+  step.
+
+billing's version 2 adds an ERP connector, changes its agent's model and its door's text, and
+drops its CRM connector. Its upgrade, in `ed4qm7k2xa`:
+
+| # | Step | SY.admin action and arguments |
+| --- | --- | --- |
+| 1 | `node_control_config_set:billing` | `node_control_config_set` (the hive) `{node_name: AI.billing.ed4qm7k2xa@worker1, subsystem: ai_node, config, ...}` |
+| 2 | `restart_node:billing` | `restart_node` `{node_name}`: a key beyond its `behavior` changed |
+| 3 | `run_node:erp` | `run_node` `{node_name: IO.erp.ed4qm7k2xa@worker1, ...}` |
+| 4 | `set_ilk_works_for:erp` | `{ilk_id, works_for: <the ED>, work_role: connector}` |
+| 5 | `wf_rules_compile_apply:door` | its new definition |
+| 6 | `read_node:door` | none: the nodes read again |
+| 7 | `vault_assign:erp` | the ERP's key, to its connector |
+| 8 | `retire_node:crm` | `kill_node` `{node_name: IO.crm.ed4qm7k2xa@worker1, retire_instance: true}` |
+| 9 | `record_active` | none: version 2 |
+
+Its going back to 1 gives the agent its config of version 1 again (and restarts it), restores the
+CRM connector's ILK and launches it on it, compiles the door again and retires the ERP connector:
+version 3, with version 1's hash.
+
 ## The end: `cd_remove`
 
 - **A grouping** (`grouping_id`): its deployments that are not removed, the newest first (an ED's
@@ -687,7 +826,9 @@ still fails after the last try, leaves the deployment `failed` with
   SY.deploy's own `delete_ilk` on the ILK it recorded. A node already gone (`NODE_NOT_FOUND`), and a
   WF after its workflow's delete, have their ILK marked the same way while the SHM still holds it
   as active; an ILK already marked or gone (`ILK_NOT_FOUND`) is done.
-- A removal is `BUSY` while its grouping has a run under way. One that fails leaves its records
+- **A node a version dropped** is retired already: a removal leaves it as it is.
+- A removal is `BUSY` while its grouping has a run under way, an upgrade's or a going back's among
+  them; a deployment whose upgrade failed is removed as any. One that fails leaves its records
   `failed` (`operation: remove`), and `cd_remove` again resumes it.
 - **What stays:** the ILKs, marked, with their relations; the ED's document; the ED's email, held
   by its marked ILK until it is purged; the credentials, for Cloud to delete; pages until their
@@ -706,8 +847,8 @@ does not undo itself, and it touches no node, ILK or key.
   only once its whole grouping holds nothing (no deployment of it that holds, as above): a removed
   deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys
   them again ([above](#a-removed-deployments-nodes-taken-back)). An ED's records are forgotten
-  once the whole ED is removed. `BUSY` while the grouping has a run under way. The package copy
-  its record pinned goes with the last record that names it.
+  once the whole ED is removed. `BUSY` while the grouping has a run under way. A package copy
+  goes once no record holds it ([its state](#its-state)).
 
 ## Its state
 
@@ -715,31 +856,40 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
 
 - `deployments/<deployment_id>.json`: the record, written to a temporary file, synced and renamed:
   `deployment_id`, `grouping` `{kind, id, short_id, conscious?}`, `tenant_id`, `request_key`,
-  `source` `{id, version, hash}`, `founding`, a founding deployment's `email` (its ED's, its
-  executive's blank of type email, lowercased), a connection's `connection` `{family, address}`
-  and `connection_checked_at_ms` (when its check passed), `blanks`, `hive`, `nodes` (`role`,
-  `node_name`, `ilk_id`, `runtime`, `work_role`; a WF's ILK empty until
-  learned, its runtime `wf.<workflow>`; `revived_from`, the deployment that holds nothing, removed
-  or failed at its connection, whose node's ILK it took back), `assets` (each agent's hashes),
-  `vault` (`key`, `resource_type`, `assigned_to`, the keys it gives its nodes, which no other
-  deployment of the tenant that holds one may name, [above](#one-key-one-node)),
-  `state`, `failure` (`operation`, `step`, `error_code`, `error_detail`, `at_ms`, and
-  `connection` for a `CONNECTION_FAILED`), `removal`, `requested_by`, the times and the `history`
-  (`at_ms`, `what`, `by`; `ilk_minted` when an ILK to take back was purged). A record of before
-  stage 4 reads with none of the new fields; one written while a birth carried its connections
-  (0.1.167 to 0.1.178) reads too, its `connections`, `birth` and a failure's `deployment_id` left
-  out.
-- `journal/<deployment_id>.jsonl`, appended and synced: `accepted` (with the ids, before step 1);
+  `source` `{id, version, hash}` and `blanks` (its current version's, its first order's until
+  that run ends well), `founding`, a founding deployment's `email` (its ED's, its executive's blank
+  of type email, lowercased), a connection's `connection` `{family, address}` and
+  `connection_checked_at_ms` (when its check passed), `hive`, `nodes` (`role`, `node_name`,
+  `ilk_id`, `runtime`, `work_role`; a WF's ILK empty until learned, its runtime `wf.<workflow>`;
+  `revived_from`, the deployment that holds nothing, removed or failed at its connection, whose
+  node's ILK it took back, or the deployment itself for a role a version brings back; `config`,
+  what the node was last given; `retired`, a node a version dropped), `assets` (each agent's
+  hashes), `vault` (`key`, `resource_type`, `assigned_to`, the keys it gives its nodes, which no
+  other deployment of the tenant that holds one may name, [above](#one-key-one-node)), `versions`,
+  `current` and `target` ([its versions](#its-versions-cd_upgrade-and-cd_rollback)), `state`,
+  `failure` (`operation`: `deploy`, `upgrade`, `rollback` or `remove`; `step`, `error_code`,
+  `error_detail`, `at_ms`, and `connection` for a `CONNECTION_FAILED`), `removal`,
+  `requested_by`, the times and the `history` (`at_ms`, `what`, `by`; `ilk_minted` when an ILK to
+  take back was purged; `upgrade_accepted`, `rollback_accepted`, `upgraded`, `rolled_back` and
+  `node_retired` for a run in place). A record written before versions (0.1.185 and before) does
+  not read: SY.deploy leaves it alone, with an ERROR at its start (no code reads the old layout;
+  the deployments it held are born again, docs/deployment-versions-v1.md §9).
+- `journal/<deployment_id>.jsonl`, appended and synced: `accepted` (with the ids, before step 1;
+  an upgrade's or a going back's with its `operation`, its target and its nodes);
   each run (`run`, with its plan; `continues: true` on a read again or a plan made again within a
   try); each step's `start` (its action, target and arguments) and its end (`done`, `retry` or
   `failed`, with `duration_ms`; a connection that did not connect with its `connection`; a
   restore that found the ILK purged with `ilk_purged`); a WF's ILK `learned` (at its read, or at
   its removal when its record had none); a purged ILK's new one `minted`; a node a removal
-  leaves to the deployment that took it back, `left` (with that deployment, `to`); each state.
+  leaves to the deployment that took it back, `left` (with that deployment, `to`); each state
+  (`active` with the version its run made).
   `cd_get`'s `progress` is the last try's steps from it, the gate's timings.
 - `sources/<id>/<version>.json`: the copy of each version an order pinned, its canonical bytes,
-  written once when the order is taken. It goes with the last record that names it
-  (`cd_forget`), and at SY.deploy's start when no record names it.
+  written once when the order is taken. A copy stays while a record not forgotten holds it (D7):
+  its current version's, the one its run goes to, and those of its last three versions, the ones
+  it can go back to. It goes at `cd_forget` once no record holds it, and at SY.deploy's start; a
+  record whose copy is missing is logged (it cannot converge on it, nor go back to it). The stores'
+  reader reads these copies ([the catalog](#the-catalog-the-package-stores)).
 
 The motherbee's snapshot is the backup. The factory reset removes `deployments/` and `journal/`
 with SY.deploy held down, and `sources/` with them: the copies are the records'. It keeps the
@@ -799,12 +949,17 @@ deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_wo
   starts again.
 - A connection that did not connect is logged (`a connection did not connect`, its deployment and
   state) before its deployment fails.
+- An upgrade or a going back taken logs its operation, package and version (`an order in place is
+  taken`); a node its version drops, its retire (`a node its version drops is retired`); a run that
+  ends well, its version (`a deployment is active`).
 - A deployment that takes back the ILK of one that holds nothing logs each node (`a deployment
   takes back the retired ILK a node of one that holds nothing left`, its node, ILK and that
   deployment); one whose ILK was purged logs it (`a retired ILK to revive was purged`) and takes a
   new one. A removal that leaves a node to the deployment that took it back logs it (`a removal
   leaves a node to the deployment that took it back`, its node and that deployment).
-- Left for later (stage 3 §10): upgrades of packages and waves, relations for the agents and
+- Left for later: a group update of the deployments of one package version, in waves after a
+  pilot, and its undoing (docs/deployment-versions-v1.md §3.3, Release 2); a node's config checked
+  against its runtime's config types (§3.6, Release 3); and (stage 3 §10) relations for the agents and
   connectors of a capability of every ED, a WF's definition checked before the order is taken (it
   is checked by SY.wf-rules at its step), the sections for routes, VPN rules and the user policy,
   and SY.deploy's bounds in SY.admin.
