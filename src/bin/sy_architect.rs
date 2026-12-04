@@ -170,7 +170,7 @@ A workflow's instances are reads: `GET /hives/{hive}/nodes/WF.<workflow_name>/wf
 
 ## Deployable packages: Archi's CI
 
-The solutions SY.deploy deploys (an ED, its capabilities, a tenant's infrastructure) are packages (handbook §4.4.7). `list_packages` lists your CI: the packages Fluxbee ships, read-only (never edit one: derive a custom copy under a new id), and the ones you released. A package is released only from this chat: `release_package` stages it for the operator's CONFIRM, which writes it once and publishes it to SY.deploy. Archi publishes its whole CI to SY.deploy at its start by itself: never stage a publish. Before you release a capability, check its door's definition (`POST /hives/{hive}/wf-rules/check`, its templates filled with sample values).
+The solutions SY.deploy deploys (an ED, its capabilities, a tenant's infrastructure) are packages (handbook §4.4.7). `list_packages` lists your CI as SY.deploy reads it: the packages Fluxbee ships, read-only (never edit one: derive a custom copy under a new id), and the ones you released, each with its state (`offered`, `withdrawn` by the operator, or `refused` with why). A package is released only from this chat: `release_package` checks it whole and stages it for the operator's CONFIRM, which writes it once, and SY.deploy offers it from that moment. Your store keeps three versions of a package: a fourth removes the oldest, and the CONFIRM says so. Withdrawing a version, offering it again and deleting one of your releases are the operator's SCMDs, never yours to stage. Before you release a capability, check its door's definition (`POST /hives/{hive}/wf-rules/check`, its templates filled with sample values).
 
 ## Pipeline confirmation rules
 
@@ -442,8 +442,9 @@ struct ArchitectStatus {
     nodes_by_status: BTreeMap<String, u32>,
     components: Vec<ArchitectComponentStatus>,
     error: Option<String>,
-    /// The publish of Archi's CI to SY.deploy this run (`PackageCi::summary`): how many packages
-    /// it kept new and had already, each refused and each not answered yet, with why.
+    /// Archi's CI as SY.deploy reads it (`PackageCi::summary`): how many packages it offers and
+    /// how many are withdrawn, each refused with why, and why the withdrawals' file does not
+    /// read, if it does not.
     packages: Option<Value>,
 }
 
@@ -4839,14 +4840,16 @@ impl FunctionTool for ListPackagesTool {
     fn definition(&self) -> FunctionToolDefinition {
         FunctionToolDefinition {
             name: "list_packages".to_string(),
-            description: "List Archi's CI: the deployable packages (solutions) SY.deploy deploys, \
-                each an executive, a capability or an infrastructure. Two stores: the packages \
-                Fluxbee ships (store system, origin system, read-only: never edited; derive a \
-                custom copy under a new id) and the ones you released (store own). Each with its \
-                id, version, kind, origin, title, offered_to, where it lives, and its publish to \
-                SY.deploy this run (new, already, refused with the reason, pending). Name an id \
-                and a version to read that package whole. Read-only. What SY.deploy offers a \
-                tenant: fluxbee_system_get GET /cd/catalog."
+            description: "List Archi's CI as SY.deploy reads it: the deployable packages \
+                (solutions) SY.deploy deploys, each an executive, a capability or an \
+                infrastructure. Two stores: the packages Fluxbee ships (store system, origin \
+                system, read-only: never edited; derive a custom copy under a new id) and the \
+                ones you released (store own, three versions of a package at most). Each with \
+                its id, version, kind, origin, title, offered_to, where it lives, and its state: \
+                offered (SY.deploy offers it), withdrawn (by the operator: by whom, when), \
+                refused (with the reason), or not_offered while the withdrawals' file does not \
+                read. Name an id and a version to read that package whole. Read-only. What \
+                SY.deploy offers a tenant: fluxbee_system_get GET /cd/catalog."
                 .to_string(),
             parameters_json_schema: json!({
                 "type": "object",
@@ -4892,8 +4895,8 @@ impl FunctionTool for ListPackagesTool {
 }
 
 /// A package's release from the chat (docs/digital-executive-v1-stage-3.md §11: a release comes
-/// only through Archi's chat, with the operator's CONFIRM): staged here, written and published on
-/// CONFIRM (`confirm_package_release`).
+/// only through Archi's chat, with the operator's CONFIRM): checked whole and staged here, written
+/// once on CONFIRM (`confirm_package_release`).
 struct ReleasePackageTool {
     context: ArchitectAdminToolContext,
 }
@@ -4903,15 +4906,17 @@ impl FunctionTool for ReleasePackageTool {
     fn definition(&self) -> FunctionToolDefinition {
         FunctionToolDefinition {
             name: "release_package".to_string(),
-            description: "Release a deployable package into Archi's CI. It stages the package \
-                for the operator's CONFIRM, which writes it once to Archi's store \
-                (state/packages/<id>/<version>.json) and publishes it to SY.deploy (cd_publish \
-                through SY.admin), which checks it; a package SY.deploy refuses is removed and \
-                the reason told. The package is in SY.deploy's format (handbook 4.4.7). Its \
-                origin is custom (one tenant) or catalog (every tenant), never system: those \
-                ship with Fluxbee. A version is released once: a new content takes a new \
-                version. After it returns status release_ready, call no more tools: present its \
-                message, which says how to confirm."
+            description: "Release a deployable package into Archi's CI. It checks the package \
+                whole, with the check SY.deploy reads it with, and stages it for the operator's \
+                CONFIRM, which writes it once to Archi's store \
+                (state/packages/<id>/<version>.json): SY.deploy offers it from that moment. The \
+                package is in SY.deploy's format (handbook 4.4.7). Its origin is custom (one \
+                tenant) or catalog (every tenant), never system: those ship with Fluxbee, and an \
+                id and version Fluxbee ships is never released. A version is released once: a \
+                new content takes a new version. Archi's store keeps three versions of a \
+                package: a fourth removes the oldest, and the message says so; one older than \
+                the three kept is refused. After it returns status release_ready, call no more \
+                tools: present its message, which says how to confirm."
                 .to_string(),
             parameters_json_schema: json!({
                 "type": "object",
@@ -4960,22 +4965,16 @@ impl FunctionTool for ReleasePackageTool {
     }
 }
 
-/// The operator's CONFIRM of a staged release: the package written once to Archi's store and
-/// published to SY.deploy at once (`PackageCi::confirm_release`); SY.deploy's refusal removes the
-/// file and the chat says why.
-async fn confirm_package_release(
+/// The operator's CONFIRM of a staged release: the package checked again and written once to
+/// Archi's store (`PackageCi::confirm_release`), which SY.deploy offers from that moment; a
+/// refusal says why, and nothing is written.
+fn confirm_package_release(
     state: &ArchitectState,
     session_id: &str,
     session_title: &str,
     release: package_ci::PendingRelease,
 ) -> ChatResponse {
-    let context = admin_tool_context(state, Some(session_id));
-    let result = state
-        .package_ci
-        .confirm_release(&release, |package| {
-            publish_package_through_admin(&context, package)
-        })
-        .await;
+    let result = state.package_ci.confirm_release(&release);
     let (status, message) = result.message(&release.id, &release.version);
     tracing::info!(
         id = %release.id,
@@ -6728,13 +6727,6 @@ async fn main() -> Result<(), ArchitectError> {
     let refresh_state = Arc::clone(&state);
     tokio::spawn(async move {
         status_refresh_loop(refresh_state).await;
-    });
-
-    // Archi's CI to SY.deploy (docs/digital-executive-v1-stage-3.md §3, §11): every package it
-    // has, once SY.admin answers, and then any package new or changed since.
-    let publish_state = Arc::clone(&state);
-    tokio::spawn(async move {
-        package_publish_loop(publish_state).await;
     });
 
     // Vault state changes arrive via VAULT_SECRET_CHANGED broadcasts
@@ -9978,8 +9970,8 @@ async fn handle_chat_message(
         {
             handle_pipeline_confirm2(state, &session, pipeline_run).await
         } else if let Some(release) = state.package_ci.take_release(&resolved_session_id) {
-            // A package `release_package` staged: written once and published.
-            confirm_package_release(state, &resolved_session_id, &session.title, release).await
+            // A package `release_package` staged: written once, and offered from that moment.
+            confirm_package_release(state, &resolved_session_id, &session.title, release)
         } else {
             // A plan the plan compiler staged: the one thing left to confirm. An SCMD never
             // waits for a CONFIRM: it runs as the operator types it.
@@ -11822,7 +11814,8 @@ fn operation_model_summary(record: &ChatOperationRecord) -> String {
 /// An operator's SCMD, run as typed, with no CONFIRM: a read goes to SY.admin and back, and every
 /// change (`is_mutating_admin_action`) is recorded in the chat's operations table, whether or not
 /// `admin_action_allows_ai_write` lists it: an ILK's or a tenant's purge, which that list leaves
-/// out, is recorded as any other.
+/// out, is recorded as any other. Archi answers its own paths itself
+/// (`handle_local_architect_scmd`), and records its CI's changes the same way.
 async fn handle_scmd(
     state: &ArchitectState,
     session_id: &str,
@@ -11832,7 +11825,7 @@ async fn handle_scmd(
         return Ok(output);
     }
     let parsed = parse_scmd(raw)?;
-    if let Some(output) = handle_local_architect_scmd(state, &parsed).await? {
+    if let Some(output) = handle_local_architect_scmd(state, session_id, raw, &parsed).await? {
         return Ok(output);
     }
     let translated = translate_scmd(&state.hive_id, parsed)?;
@@ -11908,9 +11901,10 @@ fn handle_meta_scmd(raw: &str) -> Option<Value> {
                 "SCMD: curl -X POST /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/purge",
                 "A node's ILK works for a person (a Digital Executive's part), with its role, conscious, channel or agent; null and null clear it. A deployment is SY.deploy's to run: cd_deploy answers accepted, and GET /cd/deployments/{deployment_id} follows it to active or failed.",
                 "SCMD: curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/works-for -d '{\"works_for\":\"ilk:550e8400-e29b-41d4-a716-446655440001\",\"work_role\":\"conscious\"}'",
-                "Archi's CI (GET /architect/packages) is published to SY.deploy at Archi's start by itself, and a release from the chat (release_package, with CONFIRM) at once. A publish typed here sends the package as written and keeps no copy in Archi's CI; a withdrawal stops SY.deploy offering a version, and the deployments that run it keep it.",
-                "SCMD: curl -X POST /cd/packages -d '{\"package\":{\"schema\":1,\"id\":\"billing\",\"version\":\"1\",\"kind\":\"capability\",\"origin\":\"custom\",\"offered_to\":{\"tenants\":[\"tnt:550e8400-e29b-41d4-a716-446655440000\"]},\"title\":\"Invoices\",\"blanks\":[],\"nodes\":[]}}'",
-                "SCMD: curl -X POST /cd/packages/billing/1/unpublish",
+                "Archi's CI (GET /architect/packages) is what SY.deploy offers: the packages Fluxbee ships and Archi's releases (release_package in the chat, with CONFIRM). A withdrawal stops SY.deploy offering a version, whatever restarts, until it is offered again; the deployments that run it keep running on their copies. A deletion removes one of Archi's releases: a version Fluxbee ships is withdrawn, never deleted. Each runs at once, as typed.",
+                "SCMD: curl -X POST /architect/packages/plain-ed/4/withdraw",
+                "SCMD: curl -X POST /architect/packages/plain-ed/4/offer",
+                "SCMD: curl -X DELETE /architect/packages/billing/1",
                 "The installation's ai.default_provider and ai.providers.<provider>.model are in its installation file (docs/hive-config-update-v1.md §4); SY.architect's own model, of that provider: SCMD: curl -X POST /architect/control/config-set -d '{\"config\":{\"ai\":{\"model\":\"<model>\"}}}' (null for the hive's)."
             ]
         }
@@ -11918,13 +11912,22 @@ fn handle_meta_scmd(raw: &str) -> Option<Value> {
 }
 
 /// The SCMD paths Archi answers itself, never SY.admin: its own config, and its CI of deployable
-/// packages (docs/digital-executive-v1-stage-3.md §3), whole or one package.
+/// packages (docs/package-catalog-one-store-v1.md §3.3), whole or one package, and the operator's
+/// change to a version of it (§5 P2): withdrawn, offered again, or deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LocalArchitectScmd {
     ConfigGet,
     ConfigSet,
     Packages,
-    Package { id: String, version: String },
+    Package {
+        id: String,
+        version: String,
+    },
+    PackageChange {
+        change: package_ci::PackageChange,
+        id: String,
+        version: String,
+    },
 }
 
 /// Which of Archi's own paths an SCMD names, its path read as `translate_scmd` reads every other
@@ -11941,12 +11944,98 @@ fn local_architect_scmd(parsed: &ParsedScmd) -> Option<LocalArchitectScmd> {
             id: (*id).to_string(),
             version: (*version).to_string(),
         }),
+        (method, ["architect", "packages", id, version, rest @ ..]) => {
+            let change = match (method, rest) {
+                ("POST", ["withdraw"]) => package_ci::PackageChange::Withdraw,
+                ("POST", ["offer"]) => package_ci::PackageChange::Offer,
+                ("DELETE", []) => package_ci::PackageChange::Delete,
+                _ => return None,
+            };
+            Some(LocalArchitectScmd::PackageChange {
+                change,
+                id: (*id).to_string(),
+                version: (*version).to_string(),
+            })
+        }
         _ => None,
     }
 }
 
+/// The operator's change to a version of Archi's CI (docs/package-catalog-one-store-v1.md §5 P2):
+/// run on Archi's own store at once, as typed, and recorded in the chat's operations table as
+/// every SCMD change is, first as dispatched, then with its outcome. Never the AI's: no tool
+/// reaches Archi's own paths (`fluxbee_system_get` translates to SY.admin's actions alone). Its
+/// package is named by its path: a body, if any, is `{}`.
+async fn handle_package_change_scmd(
+    state: &ArchitectState,
+    session_id: &str,
+    raw: &str,
+    parsed: &ParsedScmd,
+    change: package_ci::PackageChange,
+    id: &str,
+    version: &str,
+) -> Result<Value, ArchitectError> {
+    if parsed
+        .body
+        .as_ref()
+        .is_some_and(|body| body.as_object().is_none_or(|fields| !fields.is_empty()))
+    {
+        return Err(format!(
+            "SCMD for {} names its package by the path: its body is empty",
+            change.action()
+        )
+        .into());
+    }
+    let params = json!({ "id": id, "version": version });
+    let now = now_epoch_ms();
+    let mut operation = ChatOperationRecord {
+        operation_id: Uuid::new_v4().to_string(),
+        session_id: session_id.to_string(),
+        scope_id: operation_scope_id(session_id),
+        origin: "scmd".to_string(),
+        action: change.action().to_string(),
+        target_hive: state.hive_id.clone(),
+        params_json: serde_json::to_string(&params).unwrap_or_else(|_| "{}".into()),
+        params_hash: params_hash(&params),
+        preview_command: sanitize_user_message_for_persistence(&format!("SCMD: {raw}")),
+        status: "dispatched".to_string(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        dispatched_at_ms: now,
+        completed_at_ms: 0,
+        request_id: String::new(),
+        trace_id: String::new(),
+        error_summary: String::new(),
+    };
+    save_operation(state, &operation).await?;
+    let mut output = state
+        .package_ci
+        .change(change, id, version, "operator", now);
+    operation.status = operation_status_from_output(&output);
+    operation.updated_at_ms = now_epoch_ms();
+    operation.completed_at_ms = operation.updated_at_ms;
+    operation.error_summary = output
+        .get("error_detail")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    save_operation(state, &operation).await?;
+    tracing::info!(
+        action = %operation.action,
+        package = %id,
+        version = %version,
+        status = %operation.status,
+        "sy.architect: the operator's change to its CI"
+    );
+    output["operation_id"] = Value::String(operation.operation_id);
+    output["operation_status"] = Value::String(operation.status);
+    Ok(output)
+}
+
 async fn handle_local_architect_scmd(
     state: &ArchitectState,
+    session_id: &str,
+    raw: &str,
     parsed: &ParsedScmd,
 ) -> Result<Option<Value>, ArchitectError> {
     match local_architect_scmd(parsed) {
@@ -11982,6 +12071,14 @@ async fn handle_local_architect_scmd(
                 }),
             }))
         }
+        Some(LocalArchitectScmd::PackageChange {
+            change,
+            id,
+            version,
+        }) => Ok(Some(
+            handle_package_change_scmd(state, session_id, raw, parsed, change, &id, &version)
+                .await?,
+        )),
         None => Ok(None),
     }
 }
@@ -12381,12 +12478,12 @@ const COMMAND_LOG_MAX_PAGES: usize = 5;
 
 /// Whether SY.admin's command log keeps a tracked mutation of `action` (FINDINGS A-320): the ones
 /// SY.admin runs as commands (`handle_admin_command`), each with its outcome once it ends: the
-/// deployment writes among them (`cd_deploy`, `cd_remove`, `cd_publish`, `cd_unpublish`,
-/// `cd_delete_source`, `cd_forget`, which SY.admin runs as commands before it forwards them to
-/// SY.deploy; the `cd_*` reads are reads, never recorded). Of the actions an
-/// SCMD records, `update`, `sync_hint` and the OPA and wf-rules writes go another way in SY.admin
-/// and are not in it, so a timed-out one stays open, as before: Archi waits for each of them as
-/// long as SY.admin does, or longer. `add_hive` is read in the hive registry instead.
+/// deployment writes among them (`cd_deploy`, `cd_remove`, `cd_forget`, which SY.admin runs as
+/// commands before it forwards them to SY.deploy; the `cd_*` reads are reads, never recorded). Of
+/// the actions an SCMD records, `update`, `sync_hint` and the OPA and wf-rules writes go another
+/// way in SY.admin and are not in it, so a timed-out one stays open, as before: Archi waits for
+/// each of them as long as SY.admin does, or longer. `add_hive` is read in the hive registry
+/// instead.
 fn action_in_command_log(action: &str) -> bool {
     is_mutating_admin_action(action)
         && !matches!(action, "add_hive" | "update" | "sync_hint")
@@ -12681,10 +12778,9 @@ fn system_get_may_run(method: &str, action: &str) -> bool {
 /// it: an ILK's charge to a tenant and its purge, a virtual person's creation, whom an ILK works
 /// for, a person's document, a tenant's creation, its update, its sponsor and its purge, a tap,
 /// the global user policy's clear, a deployment and its removal (SY.deploy's `cd_deploy` and
-/// `cd_remove`, docs/digital-executive-v1-stage-2.md §2), a package's publish and its
-/// withdrawal (`cd_publish`, `cd_unpublish`, docs/digital-executive-v1-stage-3.md §3), and
-/// SY.deploy's housekeeping: a version's deletion and a removed deployment's forgetting
-/// (`cd_delete_source`, `cd_forget`, docs/nodes/sy-deploy.md).
+/// `cd_remove`, docs/digital-executive-v1-stage-2.md §2), and a removed deployment's forgetting
+/// (`cd_forget`, docs/nodes/sy-deploy.md). Archi's CI's changes are its own SCMDs, recorded by
+/// `handle_package_change_scmd`.
 fn is_mutating_admin_action(action: &str) -> bool {
     admin_action_allows_ai_write(action)
         || matches!(
@@ -12696,9 +12792,6 @@ fn is_mutating_admin_action(action: &str) -> bool {
                 | "set_person_document"
                 | "cd_deploy"
                 | "cd_remove"
-                | "cd_publish"
-                | "cd_unpublish"
-                | "cd_delete_source"
                 | "cd_forget"
                 | "create_tenant"
                 | "update_tenant"
@@ -14611,63 +14704,6 @@ fn translate_scmd(
             target_hive: local_hive_id.to_string(),
             params: scmd_text_params(raw_query, &["tenant_id"]),
         }),
-        // A package's publish to SY.deploy and its withdrawal (docs/digital-executive-v1-stage-3.md
-        // §3), on SY.admin's routes as the other deployment writes: a publish's body,
-        // `{"package": {...}}`, goes as it came; an unpublish names its package by the path alone.
-        ("POST", ["cd", "packages"]) => {
-            let params = parsed.body.unwrap_or_else(|| json!({}));
-            if !params.is_object() {
-                return Err("SCMD body for cd_publish must be a JSON object".into());
-            }
-            Ok(AdminTranslation {
-                admin_target,
-                action: "cd_publish".to_string(),
-                target_hive: local_hive_id.to_string(),
-                params,
-            })
-        }
-        ("POST", ["cd", "packages", id, version, "unpublish"]) => {
-            let mut params = parsed.body.unwrap_or_else(|| json!({}));
-            if !params.is_object() {
-                return Err("SCMD body for cd_unpublish must be a JSON object".into());
-            }
-            for field in ["id", "version"] {
-                if params.get(field).is_some() {
-                    return Err(format!(
-                        "SCMD for cd_unpublish names its package by the path: its body must not \
-                         name {field}"
-                    )
-                    .into());
-                }
-            }
-            params["id"] = Value::String((*id).to_string());
-            params["version"] = Value::String((*version).to_string());
-            Ok(AdminTranslation {
-                admin_target,
-                action: "cd_unpublish".to_string(),
-                target_hive: local_hive_id.to_string(),
-                params,
-            })
-        }
-        // A version's deletion from SY.deploy (its housekeeping): the path names the package alone.
-        ("DELETE", ["cd", "packages", id, version]) => {
-            let params = parsed.body.unwrap_or_else(|| json!({}));
-            let Some(fields) = params.as_object() else {
-                return Err("SCMD body for cd_delete_source must be a JSON object".into());
-            };
-            if !fields.is_empty() {
-                return Err(
-                    "SCMD for cd_delete_source names its package by the path: its body is empty"
-                        .into(),
-                );
-            }
-            Ok(AdminTranslation {
-                admin_target,
-                action: "cd_delete_source".to_string(),
-                target_hive: local_hive_id.to_string(),
-                params: json!({ "id": id, "version": version }),
-            })
-        }
         ("PUT", ["config", "storage"]) => {
             let params = parsed.body.unwrap_or_else(|| json!({}));
             if !params.is_object() {
@@ -15109,90 +15145,6 @@ async fn execute_admin_action_with_context(
         "request_id": out.request_id,
         "trace_id": out.trace_id,
     }))
-}
-
-/// How long the CI's publish waits after a pass every package of which got its verdict: then it
-/// looks for a package new or changed since (a release is published at once, never by this).
-const PACKAGE_PUBLISH_RESCAN: Duration = Duration::from_secs(60);
-/// How long it waits after a pass SY.admin or SY.deploy did not answer: at the start, until they
-/// do.
-const PACKAGE_PUBLISH_RETRY: Duration = Duration::from_secs(10);
-
-/// One `cd_publish` through the motherbee's SY.admin, which forwards it to SY.deploy
-/// (docs/digital-executive-v1-stage-3.md §3): `{"package": ...}`. Its answer as SY.admin gave it,
-/// or why none came.
-async fn publish_package_through_admin(
-    context: &ArchitectAdminToolContext,
-    package: Value,
-) -> Result<Value, String> {
-    execute_admin_action_with_context(
-        context,
-        &format!("SY.admin@{}", context.hive_id),
-        "cd_publish",
-        Some(&context.hive_id),
-        json!({ "package": package }),
-        "packages.publish",
-    )
-    .await
-    .map_err(|err| err.to_string())
-}
-
-/// Archi's CI published to SY.deploy (docs/digital-executive-v1-stage-3.md §3, §11): at its start,
-/// once SY.admin answers, every package it has, shipped or its own, one by one (`publish_pass`);
-/// then, each minute, any package new or changed since: a refused one is not sent again until its
-/// file changes. One log line says what each pass that changed something did: new, already, and
-/// each refused with why; Archi's status keeps it (`ArchitectStatus::packages`).
-async fn package_publish_loop(state: Arc<ArchitectState>) {
-    let context = admin_tool_context(&state, None);
-    let mut said_unanswered = false;
-    loop {
-        let report = state
-            .package_ci
-            .publish_pass(|package| publish_package_through_admin(&context, package))
-            .await;
-        for removed in &report.removed {
-            tracing::warn!(
-                package = %removed,
-                "sy.architect: a released package SY.deploy refused on its publish is removed"
-            );
-        }
-        match &report.unanswered {
-            Some(reason) if !said_unanswered => {
-                tracing::warn!(
-                    reason = %reason,
-                    "sy.architect: the CI's publish got no answer from SY.admin or SY.deploy; asked \
-                     again every 10 s"
-                );
-                said_unanswered = true;
-            }
-            Some(_) => {}
-            None => said_unanswered = false,
-        }
-        if report.changed && report.unanswered.is_none() {
-            let summary = state.package_ci.summary();
-            let line = state.package_ci.summary_line();
-            let refused = summary["refused"]
-                .as_array()
-                .is_some_and(|refused| !refused.is_empty());
-            if refused {
-                tracing::warn!(
-                    sent = report.sent,
-                    "sy.architect: published its CI to SY.deploy: {line}"
-                );
-            } else {
-                tracing::info!(
-                    sent = report.sent,
-                    "sy.architect: published its CI to SY.deploy: {line}"
-                );
-            }
-        }
-        time::sleep(if report.unanswered.is_some() {
-            PACKAGE_PUBLISH_RETRY
-        } else {
-            PACKAGE_PUBLISH_RESCAN
-        })
-        .await;
-    }
 }
 
 async fn status_refresh_loop(state: Arc<ArchitectState>) {
@@ -16893,22 +16845,6 @@ fn sanitize_user_message_for_persistence(user_message: &str) -> String {
 /// (a postgres URL), went to the journal in clear.
 fn admin_params_for_log(action: &str, params: &Value) -> Value {
     let mut logged = shown_once::kept(params);
-    // A package's publish names its package, never the whole of it (up to 120 KiB a line).
-    if action == "cd_publish" {
-        if let Some(package) = logged.get_mut("package") {
-            let bytes = serde_json::to_vec(&*package)
-                .map(|bytes| bytes.len())
-                .unwrap_or(0);
-            *package = json!({
-                "id": package.get("id"),
-                "version": package.get("version"),
-                "kind": package.get("kind"),
-                "origin": package.get("origin"),
-                "bytes": bytes,
-            });
-        }
-        return logged;
-    }
     let steps = match action {
         "executor_validate_plan" => "/execution/steps",
         "executor_execute_plan" => "/plan/execution/steps",
@@ -35503,8 +35439,44 @@ mod tests {
                     version: "1".to_string(),
                 }),
             ),
+            (
+                "curl -X POST /architect/packages/plain-ed/4/withdraw",
+                Some(LocalArchitectScmd::PackageChange {
+                    change: package_ci::PackageChange::Withdraw,
+                    id: "plain-ed".to_string(),
+                    version: "4".to_string(),
+                }),
+            ),
+            (
+                "curl -X POST /architect/packages/plain-ed/4/offer -d '{}'",
+                Some(LocalArchitectScmd::PackageChange {
+                    change: package_ci::PackageChange::Offer,
+                    id: "plain-ed".to_string(),
+                    version: "4".to_string(),
+                }),
+            ),
+            (
+                "curl -X DELETE /architect/packages/billing/1",
+                Some(LocalArchitectScmd::PackageChange {
+                    change: package_ci::PackageChange::Delete,
+                    id: "billing".to_string(),
+                    version: "1".to_string(),
+                }),
+            ),
             ("curl -X POST /architect/packages", None),
             ("curl -X GET /architect/packages/plain-ed", None),
+            ("curl -X GET /architect/packages/plain-ed/4/withdraw", None),
+            (
+                "curl -X DELETE /architect/packages/plain-ed/4/withdraw",
+                None,
+            ),
+            ("curl -X POST /architect/packages/plain-ed/4", None),
+            ("curl -X POST /architect/packages/plain-ed/4/publish", None),
+            (
+                "curl -X POST /architect/packages/plain-ed/4/withdraw/now",
+                None,
+            ),
+            ("curl -X DELETE /architect/packages/plain-ed", None),
             ("curl -X GET /architect/control/config-set", None),
             ("curl -X POST /architect/control/config-get", None),
             ("curl -X GET /architect/control/config%2Dget%2", None),
@@ -35974,9 +35946,6 @@ mod tests {
             ("POST", "/cd/deployments".to_string()),
             ("POST", "/cd/deployments/dp7xk3m2qa/remove".to_string()),
             ("POST", format!("/cd/groupings/{ilk}/remove")),
-            ("POST", "/cd/packages".to_string()),
-            ("POST", "/cd/packages/billing/1/unpublish".to_string()),
-            ("DELETE", "/cd/packages/billing/1".to_string()),
             ("DELETE", "/cd/deployments/dp7xk3m2qa".to_string()),
             ("POST", "/hives/worker1/nodes".to_string()),
             ("POST", format!("{node}/start")),
@@ -36043,9 +36012,6 @@ mod tests {
             "set_person_document",
             "cd_deploy",
             "cd_remove",
-            "cd_publish",
-            "cd_unpublish",
-            "cd_delete_source",
             "cd_forget",
             "create_tenant",
             "update_tenant",
@@ -36088,14 +36054,7 @@ mod tests {
         // A deployment's order is a command SY.admin runs and logs before it forwards it to
         // SY.deploy: a timed-out one is settled by the log. The deployments' reads are reads,
         // never recorded.
-        for action in [
-            "cd_deploy",
-            "cd_remove",
-            "cd_publish",
-            "cd_unpublish",
-            "cd_delete_source",
-            "cd_forget",
-        ] {
+        for action in ["cd_deploy", "cd_remove", "cd_forget"] {
             assert!(action_in_command_log(action), "{action}");
             assert!(open_operation_is_read(action), "{action}");
         }
@@ -36213,108 +36172,78 @@ mod tests {
         }
     }
 
-    /// A package's publish, its withdrawal (docs/digital-executive-v1-stage-3.md §3, the contract
-    /// of release 3C) and a version's deletion (SY.deploy's housekeeping) on SY.admin's routes,
-    /// sent to the motherbee's SY.admin: a publish's body as it came, an unpublish's and a
-    /// deletion's package from its path alone. All are recorded changes, never the AI's to stage
-    /// as a plan and never run by `fluxbee_system_get`.
-    #[test]
-    fn a_packages_publish_and_withdrawal_translate_as_sy_admins_routes() {
-        let body = json!({ "package": { "schema": 1, "id": "billing", "version": "1",
-                                        "kind": "capability", "origin": "custom" } });
-        for (raw, action, params) in [
-            (
-                format!("curl -X POST /cd/packages -d '{body}'"),
-                "cd_publish",
-                body.clone(),
-            ),
-            (
-                "curl -X POST /cd/packages/billing/1/unpublish".to_string(),
-                "cd_unpublish",
-                json!({ "id": "billing", "version": "1" }),
-            ),
-            (
-                "curl -X POST /cd/packages/plain-ed/4.0.2/unpublish -d '{}'".to_string(),
-                "cd_unpublish",
-                json!({ "id": "plain-ed", "version": "4.0.2" }),
-            ),
-            (
-                "curl -X DELETE /cd/packages/billing/1".to_string(),
-                "cd_delete_source",
-                json!({ "id": "billing", "version": "1" }),
-            ),
-            (
-                "curl -X DELETE /cd/packages/plain-ed/3 -d '{}'".to_string(),
-                "cd_delete_source",
-                json!({ "id": "plain-ed", "version": "3" }),
-            ),
-        ] {
-            let translated =
-                translate_scmd("worker1", parse(&raw)).unwrap_or_else(|err| panic!("{raw}: {err}"));
-            assert_eq!(translated.action, action, "{raw}");
-            assert_eq!(translated.admin_target, "SY.admin@worker1", "{raw}");
-            assert_eq!(translated.target_hive, "worker1", "{raw}");
-            assert_eq!(translated.params, params, "{raw}");
-            assert!(is_mutating_admin_action(action), "{action}");
-            assert!(!admin_action_allows_ai_write(action), "{action}");
-            assert!(!system_get_may_run("POST", action), "{action}");
-            assert!(!system_get_may_run("DELETE", action), "{action}");
-            assert!(action_in_command_log(action), "{action}");
-        }
+    /// SY.deploy's package actions are gone (docs/package-catalog-one-store-v1.md §3.5): no SCMD
+    /// translates to `cd_publish`, `cd_unpublish` or `cd_delete_source`, and none of them is a
+    /// change Archi records. The operator's changes to Archi's CI are Archi's own paths (§5 P2),
+    /// answered before any translation, so `fluxbee_system_get`, which only translates, never
+    /// reaches them; a change names its package by its path, and a body is refused before
+    /// anything is recorded or written.
+    #[tokio::test]
+    async fn the_packages_changes_are_archis_own_scmds_and_sy_deploys_actions_are_gone() {
         for raw in [
-            "curl -X POST /cd/packages -d '[]'",
-            r#"curl -X DELETE /cd/packages/billing/1 -d '{"version":"2"}'"#,
-            "curl -X DELETE /cd/packages/billing/1 -d '[]'",
-            r#"curl -X POST /cd/packages/billing/1/unpublish -d '{"id":"other"}'"#,
-            r#"curl -X POST /cd/packages/billing/1/unpublish -d '{"version":"2"}'"#,
-            "curl -X POST /cd/packages/billing/unpublish",
+            r#"curl -X POST /cd/packages -d '{"package":{}}'"#,
+            "curl -X POST /cd/packages/billing/1/unpublish",
+            "curl -X DELETE /cd/packages/billing/1",
+            "curl -X POST /architect/packages/plain-ed/4/withdraw",
+            "curl -X POST /architect/packages/plain-ed/4/offer",
+            "curl -X DELETE /architect/packages/billing/1",
         ] {
             assert!(translate_scmd("motherbee", parse(raw)).is_err(), "{raw}");
         }
+        for action in ["cd_publish", "cd_unpublish", "cd_delete_source"] {
+            assert!(!is_mutating_admin_action(action), "{action}");
+            assert!(!action_in_command_log(action), "{action}");
+            assert!(!admin_action_allows_ai_write(action), "{action}");
+        }
+        let root = std::env::temp_dir().join(format!("fluxbee-change-{}", Uuid::new_v4()));
+        let ci = package_ci::PackageCi::new(root.join("system"), root.join("own"));
+        let (state, _router) = harness_state_with_ci(ci);
+        for raw in [
+            r#"curl -X POST /architect/packages/plain-ed/4/withdraw -d '{"version":"5"}'"#,
+            "curl -X POST /architect/packages/plain-ed/4/offer -d '[]'",
+            r#"curl -X DELETE /architect/packages/billing/1 -d '{"id":"other"}'"#,
+        ] {
+            let err = handle_local_architect_scmd(&state, "s1", raw, &parse(raw))
+                .await
+                .expect_err(raw);
+            assert!(
+                err.to_string().contains("names its package by the path"),
+                "{raw}: {err}"
+            );
+        }
+        assert!(!root.exists(), "nothing written");
     }
 
-    /// A package's publish is logged by its package, never whole: a package may take 120 KiB.
-    #[test]
-    fn a_publish_is_logged_by_its_package_never_whole() {
-        let params = json!({ "package": { "id": "billing", "version": "1", "kind": "capability",
-                                          "origin": "custom", "description": "x".repeat(4096) } });
-        let logged = admin_params_for_log("cd_publish", &params);
-        assert_eq!(logged["package"]["id"], "billing");
-        assert_eq!(logged["package"]["version"], "1");
-        assert_eq!(logged["package"]["kind"], "capability");
-        assert_eq!(logged["package"]["origin"], "custom");
-        assert!(logged["package"]["bytes"].as_u64().unwrap() > 4096);
-        assert!(logged["package"].get("description").is_none());
-        // Any other action's params as before.
-        let other = json!({ "deployment_id": "dp7xk3m2qa" });
-        assert_eq!(admin_params_for_log("cd_remove", &other), other);
-    }
-
-    /// A release from the chat (docs/digital-executive-v1-stage-3.md §11): `release_package`
-    /// stages the package in place of a staged plan, and the chat holds a release to confirm;
-    /// CONFIRM writes it once to Archi's store and sends `cd_publish` with `{"package": ...}` to
-    /// the motherbee's SY.admin; SY.deploy's refusal removes the file and the chat says why.
+    /// A release from the chat (docs/package-catalog-one-store-v1.md §3.3, stage 3 §11 call 3):
+    /// `release_package` checks the package whole and stages it in place of a staged plan, and
+    /// the chat holds a release to confirm; CONFIRM writes it once to Archi's store, and it is
+    /// offered from that moment, with no message to anyone. A version is released once: refused
+    /// at staging, and at CONFIRM when another release wrote it meanwhile.
     #[tokio::test]
-    async fn a_release_is_staged_by_its_tool_and_published_through_sy_admin_on_confirm() {
+    async fn a_release_is_staged_by_its_tool_and_written_once_on_confirm() {
         let root = std::env::temp_dir().join(format!("fluxbee-release-{}", Uuid::new_v4()));
-        let own = root.join("state").join(package_ci::OWN_PACKAGES_SUBDIR);
+        let own = root
+            .join("state")
+            .join(json_router::package_store::OWN_PACKAGES_SUBDIR);
         let ci = package_ci::PackageCi::new(root.join("system"), own.clone());
-        let (state, mut router) = harness_state_with_ci(ci);
+        let (state, _router) = harness_state_with_ci(ci);
         let package = |id: &str, origin: &str| {
-            json!({
-                "schema": 1, "id": id, "version": "1", "kind": "capability", "origin": origin,
-                "offered_to": { "tenants": ["tnt:550e8400-e29b-41d4-a716-446655440000"] },
-                "title": "Invoices", "description": "The state of an invoice.", "blanks": [],
-                "nodes": [{ "role": "door", "kind": "WF", "middle": id, "work_role": "capability",
-                            "definition": { "start_from": [{ "$ref": "grouping.conscious" }] } }],
-                "vault": [],
-            })
+            let mut package: Value =
+                serde_json::from_str(include_str!("../../packaging/solutions/plain-ed/4.json"))
+                    .expect("plain-ed 4");
+            package["id"] = json!(id);
+            package["version"] = json!("1");
+            package["origin"] = json!(origin);
+            package["offered_to"] =
+                json!({ "tenants": ["tnt:550e8400-e29b-41d4-a716-446655440000"] });
+            package
         };
         let tool = ReleasePackageTool {
             context: admin_tool_context(&state, Some("s1")),
         };
 
-        // A system package is never released.
+        // A system package is never released, and one the package's check refuses is refused
+        // with why, before any CONFIRM.
         let err = tool
             .call(json!({ "package": package("billing", "system") }))
             .await
@@ -36323,6 +36252,13 @@ mod tests {
             err.to_string().contains("system packages ship in the .deb"),
             "{err}"
         );
+        let mut kindless = package("billing", "custom");
+        kindless.as_object_mut().unwrap().remove("kind");
+        let err = tool
+            .call(json!({ "package": kindless }))
+            .await
+            .expect_err("kindless");
+        assert!(err.to_string().contains("PACKAGE_INVALID"), "{err}");
         assert!(state.package_ci.staged_release("s1").is_none());
 
         // Staged in place of a staged plan.
@@ -36342,6 +36278,10 @@ mod tests {
         assert_eq!(staged["pending_confirmation"], true);
         assert!(tool_output_requests_confirmation(&staged));
         let message = staged["message"].as_str().unwrap();
+        assert!(
+            message.contains("It passes the package's check"),
+            "{message}"
+        );
         assert!(message.ends_with("Reply CONFIRM to release it or CANCEL to discard."));
         assert_eq!(
             staged["package"]["path"],
@@ -36359,65 +36299,47 @@ mod tests {
             "staging writes nothing"
         );
 
-        // CONFIRM: written once, published through the motherbee's SY.admin.
+        // CONFIRM: written once, and offered from that moment.
         let release = state.package_ci.take_release("s1").expect("the release");
-        let (answer, sent) = tokio::join!(
-            confirm_package_release(&state, "s1", "Operator chat", release),
-            answer_admin_command(
-                &mut router,
-                "cd_publish",
-                json!({ "status": "ok", "action": "cd_publish",
-                        "payload": { "status": "ok", "kept": "new", "id": "billing",
-                                     "version": "1", "hash": "sha256:00" } }),
-            ),
-        );
-        assert!(
-            matches!(&sent.routing.dst, Destination::Unicast(dst) if dst == "SY.admin@motherbee"),
-            "{:?}",
-            sent.routing.dst
-        );
-        assert_eq!(sent.payload["target"], "motherbee", "{}", sent.payload);
-        assert_eq!(
-            sent.payload["params"],
-            json!({ "package": package("billing", "custom") })
-        );
+        let answer = confirm_package_release(&state, "s1", "Operator chat", release);
         assert_eq!(answer.status, "ok", "{}", answer.output);
         assert_eq!(answer.mode, "chat");
         let told = answer.output["message"].as_str().unwrap();
         assert!(told.contains("Package billing 1 is released"), "{told}");
+        assert!(told.contains("SY.deploy offers it from now on"), "{told}");
         let written: Value =
             serde_json::from_slice(&fs::read(own.join("billing/1.json")).unwrap()).unwrap();
         assert_eq!(written, package("billing", "custom"));
         assert!(state.package_ci.staged_release("s1").is_none());
-        let summary = state.package_ci.summary();
-        assert_eq!(summary["new"], 1, "{summary}");
+        assert_eq!(
+            state.package_ci.entry("billing", "1").expect("listed")["state"],
+            "offered"
+        );
+        assert_eq!(state.package_ci.summary()["offered"], 1);
 
-        // Refused by SY.deploy: the file is removed and the reason told.
+        // A version is released once.
+        let err = tool
+            .call(json!({ "package": package("billing", "custom") }))
+            .await
+            .expect_err("once");
+        assert!(err.to_string().contains("released already"), "{err}");
         tool.call(json!({ "package": package("crm", "custom") }))
             .await
             .expect("staged");
         let release = state.package_ci.take_release("s1").expect("the release");
-        let (answer, _) = tokio::join!(
-            confirm_package_release(&state, "s1", "Operator chat", release),
-            answer_admin_command(
-                &mut router,
-                "cd_publish",
-                json!({ "status": "error", "action": "cd_publish",
-                        "error_code": "PACKAGE_INVALID",
-                        "error_detail": "a capability has exactly one door",
-                        "payload": { "status": "error", "error_code": "PACKAGE_INVALID",
-                                     "message": "a capability has exactly one door" } }),
-            ),
-        );
-        assert_eq!(answer.status, "error");
+        let other = state
+            .package_ci
+            .stage_release("s2", package("crm", "custom"))
+            .expect("staged in another chat");
+        assert!(matches!(
+            state.package_ci.confirm_release(&other),
+            package_ci::ReleaseResult::Released(_)
+        ));
+        let answer = confirm_package_release(&state, "s1", "Operator chat", release);
+        assert_eq!(answer.status, "error", "{}", answer.output);
         let told = answer.output["message"].as_str().unwrap();
-        assert!(
-            told.contains("PACKAGE_INVALID: a capability has exactly one door"),
-            "{told}"
-        );
-        assert!(told.contains("Its file was removed"), "{told}");
-        assert!(!own.join("crm/1.json").exists());
-        assert!(own.join("billing/1.json").exists());
+        assert!(told.contains("Package crm 1 was not released"), "{told}");
+        assert!(told.contains("released already"), "{told}");
         let _ = fs::remove_dir_all(&root);
     }
 
