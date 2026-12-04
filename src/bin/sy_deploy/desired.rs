@@ -12,12 +12,12 @@ use serde_json::{json, Value};
 
 use json_router::agent_assets::{
     build_handbook_asset_value, build_personality_asset_value, build_role_asset_value,
-    build_skill_asset_value, prepare_agent_asset, sha256_hex,
+    build_skill_asset_value, prepare_agent_asset,
 };
 
 use json_router::solution_package::{
-    asset_ref, canonical_bytes, connection_address, node_ilk_ref, node_name_ref, resolve_template,
-    resolve_workflow, rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
+    asset_ref, connection_address, node_ilk_ref, node_name_ref, resolve_template, resolve_workflow,
+    rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
     REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK, REF_GROUPING_SHORT_ID,
     REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
 };
