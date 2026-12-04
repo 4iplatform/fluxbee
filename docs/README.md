@@ -71,6 +71,9 @@ Decisions as they were taken, with the operator's reasons. Dated; not rewritten 
 - [io-web-v2](io-web-v2.md) *(in progress)*: the edge as reverse proxy with io.web behind it, Archi
   through Cloud on its own host, artifacts served by the edge; where the track stands and what is
   withdrawn.
+- [package-catalog-one-store-v1](package-catalog-one-store-v1.md) *(designed, not built)*: the
+  package catalog from one store: Archi writes, SY.deploy reads, and each deployment keeps its
+  own copy (A-427).
 - [io-to-sy-v1](io-to-sy-v1.md): IO.cloud, IO.web and IO.blob become the SY services SY.cloud,
   SY.web and SY.blob (0.1.182).
 - [control-path-hardening-v1](control-path-hardening-v1.md): what a spoke may ask of the control
