@@ -107,6 +107,9 @@ pub const NODE_WF: &str = "WF";
 /// it.
 pub const WF_ENGINE: &str = "wf.engine";
 
+/// The one AI runtime: every AI node a package deploys runs it.
+pub const RUNTIME_AI_GENERIC: &str = "ai.generic";
+
 /// The runtime version a package's AI or IO runs when it names none: the installation's, as the
 /// runtimes manifest's pointer moves (FINDINGS A-417).
 pub const RUNTIME_VERSION_CURRENT: &str = "current";
@@ -1515,6 +1518,54 @@ fn check_template(
     }
 }
 
+/// The blanks a template names, each `$blank` path once: where what it makes comes from (for an
+/// executive's person, docs/deployment-versions-v1.md D4).
+pub fn template_blanks(template: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    collect_template_blanks(template, &mut paths);
+    paths
+}
+
+fn collect_template_blanks(template: &Value, paths: &mut Vec<String>) {
+    match placeholder(template, TemplateKind::Plain) {
+        Ok(Some(Placeholder::Blank { path, .. })) => {
+            if !paths.iter().any(|known| known == path) {
+                paths.push(path.to_string());
+            }
+        }
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => match template {
+            Value::Object(fields) => fields
+                .values()
+                .for_each(|value| collect_template_blanks(value, paths)),
+            Value::Array(items) => items
+                .iter()
+                .for_each(|value| collect_template_blanks(value, paths)),
+            _ => {}
+        },
+    }
+}
+
+/// The blanks whose values go into the person an executive founds: its names, its email, and its
+/// document's (docs/deployment-versions-v1.md D4). Identity holds that person once it is born, and
+/// an edit changes it there (docs/digital-executive-v1-cloud-asks.md §1), never a version.
+pub fn person_blanks(founds: &FoundsSpec) -> Vec<String> {
+    let mut paths = Vec::new();
+    let person = &founds.person;
+    for template in [
+        Some(&person.display_name),
+        person.company_name.as_ref(),
+        Some(&person.email),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(std::iter::once(&founds.document))
+    {
+        collect_template_blanks(template, &mut paths);
+    }
+    paths
+}
+
 /// `value` with every null object field dropped, at every depth: a field sent as null is one left
 /// out (SY.admin drops the top-level ones before it forwards an order).
 pub fn without_nulls(value: &Value) -> Value {
@@ -2332,6 +2383,35 @@ pub mod tests {
         assert_eq!(plain_ed_4().hash, parsed.hash);
         let changed = PLAIN_ED_4.replace("\"version\": \"4\"", "\"version\": \"5\"");
         assert_ne!(parse_package(&changed).expect("v5").hash, parsed.hash);
+    }
+
+    #[test]
+    fn an_executive_s_person_blanks_are_those_its_founds_name() {
+        let parsed = plain_ed_4();
+        let founds = parsed.package.founds.as_ref().expect("founds");
+        let mut named = person_blanks(founds);
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                "company_name",
+                "display_name",
+                "email",
+                "personality.country_code",
+                "personality.primary_language",
+                "personality.region_code",
+                "personality.timezone",
+            ]
+        );
+        // A $ref is no blank, and a blank is named once.
+        assert_eq!(
+            template_blanks(&json!({
+                "a": {"$blank": "x.y"},
+                "b": [{"$ref": "grouping.short_id"}, {"$blank": "x.y", "optional": true}],
+                "c": {"$blank": "z"}
+            })),
+            ["x.y", "z"]
+        );
     }
 
     #[test]

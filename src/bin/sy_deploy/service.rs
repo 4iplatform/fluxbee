@@ -1,5 +1,5 @@
 //! SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2, §3, §5.1, §9; stage 3 §4): the
-//! seven `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
+//! eight `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
 //! is recorded and journaled first, answered *accepted*, and run in the background by the runner
 //! (`runner.rs`), one deployment at a time, with a lock per grouping.
 //!
@@ -16,7 +16,11 @@
 //!
 //! A deployment's versions (docs/deployment-versions-v1.md §3.1): each run that ends well makes
 //! one, of its package and its blanks' values; `cd_get` shows them, `cd_list` each by its number and
-//! hash.
+//! hash. `cd_upgrade` takes one deployment to a version of its package offered to it, or to the
+//! version it runs with other blanks (its own copy), in place (§3.2, D4): the same deployment, its
+//! ED and its nodes' names and ILKs; a blank not sent keeps its value, and none that goes into an
+//! executive's person changes, since identity holds it. Its checks are a new order's, and a failed
+//! run is resumed by the same order again.
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
 //! executive's order makes the ED alone, its person born with the email of the blank its person
@@ -50,9 +54,9 @@ use json_router::package_store::PackageStores;
 
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
-    compare_versions, connection_address, key_requirements, parse_package, person_email,
-    without_nulls, Offer, PackageKind, ParsedPackage, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT,
-    RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
+    compare_versions, connection_address, key_requirements, parse_package, person_blanks,
+    person_email, without_nulls, Offer, Package, PackageKind, ParsedPackage, FAMILY_EMAIL,
+    GROUPING_ED, GROUPING_TENANT, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -60,7 +64,7 @@ use crate::ids;
 use crate::steps::MOTHERBEE;
 use crate::store::{
     DeploymentRecord, DeploymentState, Failure, GroupingRef, RecordConnection, RecordNode, Removal,
-    SourceRef, Store,
+    RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_UPGRADE,
 };
 use crate::tree::assemble_tree;
 use crate::world::{
@@ -100,7 +104,7 @@ pub use crate::store::CONNECTION_FAILED;
 pub const DEPLOYMENT_NOT_FORGETTABLE: &str = "DEPLOYMENT_NOT_FORGETTABLE";
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
-pub const COMMANDS: &[&str] = &["cd_deploy", "cd_remove", "cd_forget"];
+pub const COMMANDS: &[&str] = &["cd_deploy", "cd_upgrade", "cd_remove", "cd_forget"];
 pub const QUERIES: &[&str] = &["cd_get", "cd_list", "cd_catalog", "cd_tree"];
 
 /// A listing's page: 100 deployments without a limit, 200 at most.
@@ -314,6 +318,134 @@ fn split_order(payload: Value) -> Result<(Caller, Map<String, Value>), Value> {
         Some(_) => return Err(error_answer(INVALID_REQUEST, "_caller is an object")),
     };
     Ok((caller, fields))
+}
+
+/// The hash of an order's content, for its request key's check (§2.1).
+fn order_hash(content: &Value) -> String {
+    sha256_hex(&json_router::solution_package::canonical_bytes(content))
+}
+
+/// An order's request key: required, 1 to 64 of `[A-Za-z0-9._:-]`.
+fn request_key_field(fields: &Map<String, Value>) -> Result<String, Value> {
+    let request_key = text_field(fields, "request_key")?
+        .ok_or_else(|| error_answer(INVALID_REQUEST, "request_key is required"))?;
+    if !ids::is_request_key(&request_key) {
+        return Err(error_answer(
+            INVALID_REQUEST,
+            "request_key is 1 to 64 of [A-Za-z0-9._:-]",
+        ));
+    }
+    Ok(request_key)
+}
+
+/// An order's deployment: its id, required.
+fn deployment_id_field(fields: &Map<String, Value>) -> Result<String, Value> {
+    let deployment_id = text_field(fields, "deployment_id")?
+        .ok_or_else(|| error_answer(INVALID_REQUEST, "deployment_id is required"))?;
+    if !ids::is_deployment_id(&deployment_id) {
+        return Err(error_answer(INVALID_REQUEST, DEPLOYMENT_ID_FORM));
+    }
+    Ok(deployment_id)
+}
+
+/// What a request key names in a deployment's record: its first order (`cd_deploy`, whose own
+/// replay checks its content), or, with that order's content hash, a version an upgrade or a going
+/// back made, or the target of one under way or failed.
+enum KeyUse {
+    Birth,
+    Version(String),
+    Target(String),
+}
+
+fn key_use(record: &DeploymentRecord, request_key: &str) -> Option<KeyUse> {
+    if record.request_key == request_key {
+        return Some(KeyUse::Birth);
+    }
+    if let Some(target) = record
+        .target
+        .as_ref()
+        .filter(|target| target.request_key == request_key)
+    {
+        return Some(KeyUse::Target(target.request_hash.clone()));
+    }
+    record
+        .versions
+        .iter()
+        .filter(|version| version.how != HOW_DEPLOY)
+        .find(|version| version.request_key == request_key)
+        .map(|version| KeyUse::Version(version.request_hash.clone()))
+}
+
+/// An upgrade's blanks (D4): each one sent, and each other blank the target declares that the
+/// deployment fills now, its value kept. A blank the target no longer declares goes, unless it is
+/// sent, which the blanks' check refuses.
+fn merged_blanks(package: &Package, current: &Value, sent: &Map<String, Value>) -> Value {
+    let mut blanks = sent.clone();
+    for blank in &package.blanks {
+        if blanks.contains_key(&blank.name) {
+            continue;
+        }
+        if let Some(value) = current.get(&blank.name).filter(|value| !value.is_null()) {
+            blanks.insert(blank.name.clone(), value.clone());
+        }
+    }
+    Value::Object(blanks)
+}
+
+/// A version deploys the part the deployment is (§3.2: the deployment stays itself): into its
+/// grouping's kind, founding its person or not, with its channel's family.
+fn same_part(record: &DeploymentRecord, package: &Package) -> Result<(), Value> {
+    let family = package
+        .connection
+        .as_ref()
+        .map(|connection| connection.family.as_str());
+    let held = record
+        .connection
+        .as_ref()
+        .map(|connection| connection.family.as_str());
+    if package.deploys_into() != record.grouping.kind
+        || package.founds.is_some() != record.founding
+        || family != held
+    {
+        return Err(error_answer(
+            INVALID_REQUEST,
+            format!(
+                "{} version {} deploys another kind of part than the deployment is: a version keeps the part's kind, its person and its channel",
+                package.id, package.version
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// An executive's person as identity holds it (D4): no blank that goes into it (its names, its
+/// email, its document's) changes in a version, since the ED's information is edited in identity
+/// (docs/digital-executive-v1-cloud-asks.md §1).
+fn person_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> Result<(), Value> {
+    let Some(founds) = &package.founds else {
+        return Ok(());
+    };
+    match person_blanks(founds)
+        .into_iter()
+        .find(|path| blank_value(blanks, path) != blank_value(&record.blanks, path))
+    {
+        Some(path) => Err(error_answer(
+            BLANK_INVALID,
+            format!(
+                "the blank '{path}' goes into the ED's person, which identity holds since its birth: it is edited there (the person's names, its settings), never by a version"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// An upgrade's or a going back's order, as its run's target records it.
+struct InPlaceOrder {
+    how: &'static str,
+    back_to: Option<u32>,
+    request_key: String,
+    request_hash: String,
+    by: String,
 }
 
 /// The tenant an order is scoped to: the one Cloud claims, or the one the order names; when both
@@ -737,6 +869,7 @@ impl Deployer {
     pub async fn handle(&self, kind: &str, action: &str, payload: Value) -> Value {
         let answer = match (kind, action) {
             ("command", "cd_deploy") => self.cd_deploy(payload).await,
+            ("command", "cd_upgrade") => self.cd_upgrade(payload).await,
             ("command", "cd_remove") => self.cd_remove(payload),
             ("command", "cd_forget") => self.cd_forget(payload),
             ("query", "cd_get") => self.cd_get(payload).await,
@@ -807,14 +940,7 @@ impl Deployer {
                 ))
             }
         }
-        let request_key = text_field(&fields, "request_key")?
-            .ok_or_else(|| error_answer(INVALID_REQUEST, "request_key is required"))?;
-        if !ids::is_request_key(&request_key) {
-            return Err(error_answer(
-                INVALID_REQUEST,
-                "request_key is 1 to 64 of [A-Za-z0-9._:-]",
-            ));
-        }
+        let request_key = request_key_field(&fields)?;
         let source_ask = fields
             .get("source")
             .and_then(Value::as_object)
@@ -854,14 +980,33 @@ impl Deployer {
             "blanks": blanks,
             "hive": hive_ask,
         });
-        let request_hash = sha256_hex(&json_router::solution_package::canonical_bytes(&content));
+        let request_hash = order_hash(&content);
 
-        // The request key: new in this tenant, or the same content as before.
-        let existing = lock(&self.inner)
-            .records
-            .values()
-            .find(|record| record.tenant_id == tenant_id && record.request_key == request_key)
-            .cloned();
+        // The request key: new in this tenant, or the same content as before. One an upgrade or a
+        // going back holds names another order.
+        let (existing, in_place) = {
+            let inner = lock(&self.inner);
+            let mine = inner
+                .records
+                .values()
+                .filter(|record| record.tenant_id == tenant_id);
+            let mut existing = None;
+            let mut in_place = false;
+            for record in mine {
+                match key_use(record, &request_key) {
+                    Some(KeyUse::Birth) => existing = Some(record.clone()),
+                    Some(KeyUse::Version(_) | KeyUse::Target(_)) => in_place = true,
+                    None => {}
+                }
+            }
+            (existing, in_place)
+        };
+        if in_place {
+            return Err(error_answer(
+                REQUEST_KEY_REUSED,
+                "the request_key names another order of this tenant",
+            ));
+        }
         if let Some(existing) = existing {
             if existing.request_hash != request_hash {
                 return Err(error_answer(
@@ -992,36 +1137,7 @@ impl Deployer {
             }
             None => self.pick_hive(hive_ask.as_deref(), node_count)?,
         };
-        // The runtimes: each at the version its package names, `current` unless it names one
-        // (FINDINGS A-417), never pinned by SY.deploy; a WF's is SY.wf-rules'.
-        for node in package.nodes.iter().filter(|node| !node.is_wf()) {
-            match self
-                .world
-                .runtime_has_version(&node.runtime, &node.runtime_version)
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    let version = if node.runtime_version == RUNTIME_VERSION_CURRENT {
-                        "a current version".to_string()
-                    } else {
-                        format!("the version {}", node.runtime_version)
-                    };
-                    return Err(error_answer(
-                        RUNTIME_NOT_AVAILABLE,
-                        format!(
-                            "the runtime {} has no {version} in this installation: the package cannot be deployed here",
-                            node.runtime
-                        ),
-                    ));
-                }
-                Err(err) => {
-                    return Err(error_answer(
-                        HIVE_UNAVAILABLE,
-                        format!("the runtimes manifest cannot be read: {err}"),
-                    ))
-                }
-            }
-        }
+        self.check_runtimes(package)?;
 
         // The keys: each agent's provider key, and each credential the blanks name.
         self.check_keys(&tenant_id, &part).await?;
@@ -1106,37 +1222,10 @@ impl Deployer {
         let deployment_id = record.deployment_id.clone();
         {
             let mut inner = lock(&self.inner);
-            // The order pins its version: its copy, written once, under the lock a record is taken
-            // and forgotten under, so no `cd_forget` removes it meanwhile. A copy of the version
-            // kept with another content (the stores changed while the order was checked, and
-            // another order pinned the change), or one that cannot be written: the order takes
-            // nothing, and what it wrote goes.
-            let source = (record.source.id.clone(), record.source.version.clone());
-            let kept = inner.sources.get(&source).map(|copy| copy.hash.clone());
-            let pinned = match kept {
-                Some(hash) if hash == part.parsed.hash => Ok(()),
-                Some(_) => Err(error_answer(
-                    SOURCE_NOT_FOUND,
-                    format!(
-                        "{} version {} changed while the order was checked: a change is a new version",
-                        source.0, source.1
-                    ),
-                )),
-                None => match self.store.keep_source_copy(
-                    &source.0,
-                    &source.1,
-                    &part.parsed.canonical,
-                ) {
-                    Ok(_) => {
-                        inner.sources.insert(source.clone(), part.parsed.clone());
-                        Ok(())
-                    }
-                    Err(err) => Err(error_answer(BUSY, err)),
-                },
-            };
-            if let Err(refusal) = pinned {
+            // The order pins its version; one that pins none takes nothing, and what it wrote goes.
+            if let Err(refusal) = self.pin_copy(&mut inner, &part.parsed) {
                 drop(inner);
-                tracing::error!(deployment_id = %deployment_id, package = %source.0, version = %source.1, refusal = %refusal, "an order pinned no copy of its version: it takes nothing");
+                tracing::error!(deployment_id = %deployment_id, package = %record.source.id, version = %record.source.version, refusal = %refusal, "an order pinned no copy of its version: it takes nothing");
                 if let Err(err) = self.store.forget_deployment(&deployment_id) {
                     tracing::error!(deployment_id = %deployment_id, error = %err, "an order that pinned no copy left its record");
                 }
@@ -1180,6 +1269,68 @@ impl Deployer {
                 "SY.deploy offers the tenant no such package, or no such version of it",
             )
         })
+    }
+
+    /// The runtimes a package's nodes run, each at the version its package names, `current` unless
+    /// it names one (FINDINGS A-417), never pinned by SY.deploy; a WF's is SY.wf-rules'.
+    fn check_runtimes(&self, package: &Package) -> Result<(), Value> {
+        for node in package.nodes.iter().filter(|node| !node.is_wf()) {
+            match self
+                .world
+                .runtime_has_version(&node.runtime, &node.runtime_version)
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    let version = if node.runtime_version == RUNTIME_VERSION_CURRENT {
+                        "a current version".to_string()
+                    } else {
+                        format!("the version {}", node.runtime_version)
+                    };
+                    return Err(error_answer(
+                        RUNTIME_NOT_AVAILABLE,
+                        format!(
+                            "the runtime {} has no {version} in this installation: the package cannot be deployed here",
+                            node.runtime
+                        ),
+                    ));
+                }
+                Err(err) => {
+                    return Err(error_answer(
+                        HIVE_UNAVAILABLE,
+                        format!("the runtimes manifest cannot be read: {err}"),
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An order pins its version (D7): its copy, written once, under the lock a record is taken
+    /// and forgotten under, so no `cd_forget` removes it meanwhile. A copy of the version kept
+    /// with another content (the stores changed while the order was checked, and another order
+    /// pinned the change), or one that cannot be written, refuses the order.
+    fn pin_copy(&self, inner: &mut Inner, parsed: &ParsedPackage) -> Result<(), Value> {
+        let source = (parsed.package.id.clone(), parsed.package.version.clone());
+        match inner.sources.get(&source).map(|copy| copy.hash.clone()) {
+            Some(hash) if hash == parsed.hash => Ok(()),
+            Some(_) => Err(error_answer(
+                SOURCE_NOT_FOUND,
+                format!(
+                    "{} version {} changed while the order was checked: a change is a new version",
+                    source.0, source.1
+                ),
+            )),
+            None => match self
+                .store
+                .keep_source_copy(&source.0, &source.1, &parsed.canonical)
+            {
+                Ok(_) => {
+                    inner.sources.insert(source, parsed.clone());
+                    Ok(())
+                }
+                Err(err) => Err(error_answer(BUSY, err)),
+            },
+        }
     }
 
     /// The address an order holds, before anything (stage 4 §2.4, docs/digital-executive-v1.md
@@ -1880,6 +2031,477 @@ impl Deployer {
             .map(|_| ids::mint_ilk_id())
             .find(|ilk| !held.contains(ilk) && !recorded.contains(ilk))
             .ok_or_else(|| (BUSY.to_string(), "no free ILK was minted".to_string()))
+    }
+
+    // --- cd_upgrade (docs/deployment-versions-v1.md §3.2, D4) ------------------------------------
+
+    /// One deployment's upgrade, in place (§3.2, D4): to a version of its package offered to it, or
+    /// to the version it runs (its own copy, offered or not) with other blanks; a blank not sent
+    /// keeps its value. Checked as a new order is, then taken: its target recorded, the deployment
+    /// `upgrading`, answered *accepted*, and its run queued.
+    async fn cd_upgrade(&self, payload: Value) -> Answer {
+        let (caller, fields) = split_order(payload)?;
+        only_fields(
+            &fields,
+            &[
+                "deployment_id",
+                "version",
+                "blanks",
+                "request_key",
+                "tenant_id",
+            ],
+            "cd_upgrade",
+        )?;
+        let tenant = scoped_tenant(&caller, text_field(&fields, "tenant_id")?)?;
+        let deployment_id = deployment_id_field(&fields)?;
+        let request_key = request_key_field(&fields)?;
+        let version = text_field(&fields, "version")?.ok_or_else(|| {
+            error_answer(
+                INVALID_REQUEST,
+                "version is required: the version of its package the deployment goes to",
+            )
+        })?;
+        let sent = match fields.get("blanks").map(without_nulls) {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(blanks)) => blanks,
+            Some(_) => {
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    "blanks is an object: the blanks that change",
+                ))
+            }
+        };
+        let request_hash = order_hash(&json!({
+            "operation": HOW_UPGRADE,
+            "deployment_id": deployment_id,
+            "version": version,
+            "blanks": sent,
+        }));
+        let record = self.in_scope_record(&deployment_id, tenant.as_deref())?;
+        if let Some(answer) = self.replay_in_place(&record, &request_key, &request_hash, &caller)? {
+            return Ok(answer);
+        }
+        self.may_run_in_place(&record)?;
+        // The version: the one it runs, on its own copy, for its blanks alone; else one offered to
+        // it (§3.5).
+        let parsed = if version == record.source.version {
+            self.copy_of(&record.source)
+                .map_err(|err| error_answer(SOURCE_NOT_FOUND, err))?
+        } else {
+            self.offered_to(&record, &version)?
+        };
+        let blanks = merged_blanks(&parsed.package, &record.blanks, &sent);
+        let order = InPlaceOrder {
+            how: HOW_UPGRADE,
+            back_to: None,
+            request_key,
+            request_hash,
+            by: caller.by,
+        };
+        self.start_in_place(record, Part { parsed, blanks }, order)
+            .await
+    }
+
+    /// A deployment as an order names it: of the tenant Cloud claims, when it claims one.
+    fn in_scope_record(
+        &self,
+        deployment_id: &str,
+        tenant: Option<&str>,
+    ) -> Result<DeploymentRecord, Value> {
+        lock(&self.inner)
+            .records
+            .get(deployment_id)
+            .filter(|record| tenant.is_none_or(|tenant| record.tenant_id == tenant))
+            .cloned()
+            .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))
+    }
+
+    /// An upgrade's or a going back's request key (§2.1's rule): new in its tenant, or its own order
+    /// again. That order's run that made its version is done (`accepted` false); one under way is
+    /// answered as it was; one that failed resumes where it stopped, the order that converges
+    /// (§3.2). A key that names another order of the tenant, or this one with another content, is
+    /// refused. `None`: a new order.
+    fn replay_in_place(
+        &self,
+        record: &DeploymentRecord,
+        request_key: &str,
+        request_hash: &str,
+        caller: &Caller,
+    ) -> Result<Option<Value>, Value> {
+        let named = lock(&self.inner)
+            .records
+            .values()
+            .filter(|other| other.tenant_id == record.tenant_id)
+            .find_map(|other| key_use(other, request_key).map(|used| (other.clone(), used)));
+        let Some((holder, used)) = named else {
+            return Ok(None);
+        };
+        let reused = || {
+            error_answer(
+                REQUEST_KEY_REUSED,
+                "the request_key names another order of this tenant",
+            )
+        };
+        if holder.deployment_id != record.deployment_id {
+            return Err(reused());
+        }
+        match used {
+            KeyUse::Version(hash) if hash == request_hash => {
+                let mut answer = self.accepted_answer(&holder);
+                answer["accepted"] = json!(false);
+                Ok(Some(answer))
+            }
+            KeyUse::Target(hash) if hash == request_hash => match holder.state {
+                DeploymentState::Failed => self.resume_in_place(holder, caller).map(Some),
+                _ => Ok(Some(self.accepted_answer(&holder))),
+            },
+            _ => Err(reused()),
+        }
+    }
+
+    /// A failed upgrade or going back, its own order again (§3.2): it resumes where it stopped,
+    /// `upgrading` to the same target, and converges.
+    fn resume_in_place(&self, existing: DeploymentRecord, caller: &Caller) -> Answer {
+        if lock(&self.inner).busy.contains(existing.grouping_key()) {
+            return Err(error_answer(BUSY, "the grouping has a run under way"));
+        }
+        let now = self.world.now_ms();
+        let by = caller.by.clone();
+        let resumed = self
+            .update_record(&existing.deployment_id, |record| {
+                if record.state == DeploymentState::Failed && record.target.is_some() {
+                    record.state = DeploymentState::Upgrading;
+                    let step = record.failure.take().map(|failure| failure.step);
+                    record.note(now, "resumed", &by, step);
+                }
+            })
+            .ok_or_else(|| error_answer(NOT_FOUND, "no such deployment"))?;
+        self.journal(
+            &existing.deployment_id,
+            json!({"event": "resumed", "by": caller.by}),
+        );
+        lock(&self.inner)
+            .busy
+            .insert(resumed.grouping_key().to_string());
+        let _ = self.jobs.send(Job::Deploy(resumed.deployment_id.clone()));
+        Ok(self.accepted_answer(&resumed))
+    }
+
+    /// Whether a deployment takes an upgrade or a going back (D4): `active`, or `failed` by one,
+    /// with no run under way in its grouping. One whose birth failed resumes with its own order,
+    /// and one whose removal failed is removed again.
+    fn may_run_in_place(&self, record: &DeploymentRecord) -> Result<(), Value> {
+        if lock(&self.inner).busy.contains(record.grouping_key()) {
+            return Err(error_answer(BUSY, "the grouping has a run under way"));
+        }
+        match (record.state, record.failure.as_ref()) {
+            (DeploymentState::Active, _) => Ok(()),
+            (DeploymentState::Failed, Some(failure)) if failure.in_place() => Ok(()),
+            (DeploymentState::Failed, Some(failure)) if failure.operation == "remove" => {
+                Err(error_answer(
+                    INVALID_REQUEST,
+                    "the deployment's removal failed: ask for its removal again",
+                ))
+            }
+            (DeploymentState::Failed, _) => Err(error_answer(
+                INVALID_REQUEST,
+                "the deployment's birth failed: it resumes with its own order, sent again",
+            )),
+            (state, _) => Err(error_answer(
+                INVALID_REQUEST,
+                format!(
+                    "the deployment is {}: an upgrade or a going back takes one that is active, or that one of them failed",
+                    state.as_str()
+                ),
+            )),
+        }
+    }
+
+    /// A version of a deployment's package the catalog offers it (§3.5): to its tenant, and to its
+    /// ED for a part of one ED.
+    fn offered_to(&self, record: &DeploymentRecord, version: &str) -> Result<ParsedPackage, Value> {
+        let (parsed, offer) =
+            self.offered_package(&record.tenant_id, &record.source.id, Some(version))?;
+        if record.grouping.kind == GROUPING_ED
+            && !record.founding
+            && !offer.eds.admits(&record.grouping.short_id)
+        {
+            return Err(error_answer(
+                SOURCE_NOT_FOUND,
+                "SY.deploy offers that ED no such version",
+            ));
+        }
+        Ok(parsed)
+    }
+
+    /// The email a deployment's ED was born with: its own for its founding deployment, else its
+    /// founding deployment's.
+    fn ed_email(&self, record: &DeploymentRecord) -> Option<String> {
+        if record.founding {
+            return record.email.clone();
+        }
+        lock(&self.inner)
+            .records
+            .values()
+            .find(|other| {
+                other.founding
+                    && other.grouping_key() == record.grouping_key()
+                    && other.state != DeploymentState::Removed
+            })
+            .and_then(|other| other.email.clone())
+    }
+
+    /// An upgrade or a going back, checked as a new order is (§3.2, D4), then taken: its blanks,
+    /// its person kept, a change, its credentials, its nodes and the room for the new ones, its
+    /// runtimes, its keys and its address. Its target is recorded with what it gives, the
+    /// deployment goes `upgrading` and its run is queued; nothing moves when a check refuses it.
+    async fn start_in_place(
+        &self,
+        record: DeploymentRecord,
+        part: Part,
+        order: InPlaceOrder,
+    ) -> Answer {
+        let package = &part.parsed.package;
+        same_part(&record, package)?;
+        check_blanks(package, &part.blanks)
+            .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
+        person_kept(&record, package, &part.blanks)?;
+        if record.state == DeploymentState::Active
+            && part.parsed.hash == record.source.hash
+            && part.blanks == record.blanks
+        {
+            return Err(error_answer(
+                INVALID_REQUEST,
+                "the order changes nothing: the deployment runs that version with those blanks",
+            ));
+        }
+        self.check_credentials(&record.tenant_id, &part, Some(&record.deployment_id))?;
+        let (nodes, added) = self.place_nodes(&record, package)?;
+        if added > 0 {
+            self.room_on(&record.hive, added)?;
+        }
+        self.check_runtimes(package)?;
+        self.check_keys(&record.tenant_id, &part).await?;
+        // An ED's email stays its own; a connection's address is checked as a new one's.
+        let ed_email = self.ed_email(&record);
+        self.check_address(&part, Some(&record.grouping.id), ed_email.as_deref())?;
+        let now = self.world.now_ms();
+        let mut next = record.clone();
+        next.nodes = nodes;
+        next.target = Some(RunTarget {
+            package: SourceRef {
+                id: package.id.clone(),
+                version: package.version.clone(),
+                hash: part.parsed.hash.clone(),
+            },
+            blanks: part.blanks.clone(),
+            how: order.how.to_string(),
+            back_to: order.back_to,
+            update_id: None,
+            by: order.by.clone(),
+            at_ms: now,
+            request_key: order.request_key.clone(),
+            request_hash: order.request_hash.clone(),
+            assets: BTreeMap::new(),
+            vault: Vec::new(),
+        });
+        let desired =
+            desired_state(&part.parsed, &next).map_err(|err| error_answer(BLANK_INVALID, err))?;
+        let (assets, vault) = record_parts(&desired);
+        if let Some(target) = next.target.as_mut() {
+            target.assets = assets;
+            target.vault = vault;
+        }
+        next.state = DeploymentState::Upgrading;
+        next.failure = None;
+        next.note(
+            now,
+            &format!("{}_accepted", order.how),
+            &order.by,
+            Some(format!("{} version {}", package.id, package.version)),
+        );
+        {
+            let mut inner = lock(&self.inner);
+            // Nothing else moved it meanwhile: no run in its grouping, and its record as read.
+            let unchanged = inner
+                .records
+                .get(&record.deployment_id)
+                .is_some_and(|now| now.updated_at_ms == record.updated_at_ms);
+            if inner.busy.contains(record.grouping_key()) || !unchanged {
+                return Err(error_answer(
+                    BUSY,
+                    "the deployment or its grouping changed while the order was checked: ask again",
+                ));
+            }
+            self.pin_copy(&mut inner, &part.parsed)?;
+            self.store
+                .save_deployment(&next)
+                .map_err(|err| error_answer(BUSY, err))?;
+            inner.busy.insert(next.grouping_key().to_string());
+            inner
+                .records
+                .insert(next.deployment_id.clone(), next.clone());
+        }
+        self.journal(
+            &next.deployment_id,
+            json!({
+                "event": "accepted",
+                "operation": order.how,
+                "by": order.by,
+                "target": {"package": next.target.as_ref().map(|target| &target.package), "back_to": order.back_to},
+                "nodes": next.nodes,
+            }),
+        );
+        tracing::info!(deployment_id = %next.deployment_id, operation = order.how, package = %package.id, version = %package.version, "an order in place is taken");
+        let _ = self.jobs.send(Job::Deploy(next.deployment_id.clone()));
+        Ok(self.accepted_answer(&next))
+    }
+
+    /// The nodes of a deployment that goes to another version in place (§3.2): each role the
+    /// version names keeps its node, its name and its ILK; one an earlier version dropped comes
+    /// back on its retired ILK, restored at its step (FINDINGS A-373); a role the version adds gets
+    /// its node as a new order's would, a name a deployment of the grouping that holds nothing left
+    /// taking back its ILK. A version keeps each role's node: a role whose node would change (its
+    /// name or its runtime), or a new role on a name another role of the deployment runs or ran, is
+    /// refused. The roles it drops stay, for its run to retire. The nodes, and how many it
+    /// launches.
+    fn place_nodes(
+        &self,
+        record: &DeploymentRecord,
+        package: &Package,
+    ) -> Result<(Vec<RecordNode>, usize), Value> {
+        let ilks = self.world.identity().map_err(|err| {
+            error_answer(BUSY, format!("the identity SHM cannot be read now: {err}"))
+        })?;
+        let mut nodes = record.nodes.clone();
+        let mut added = 0;
+        for node in &package.nodes {
+            let node_name = ids::node_name(
+                &node.kind,
+                node.middle.as_deref(),
+                &record.grouping.short_id,
+                &record.hive,
+            );
+            let runtime = match ids::workflow_name(&node_name) {
+                Some(workflow) if node.is_wf() => format!("wf.{workflow}"),
+                _ => node.runtime.clone(),
+            };
+            if let Some(made) = nodes.iter_mut().find(|made| made.role == node.role) {
+                if made.node_name != node_name || made.runtime != runtime {
+                    return Err(error_answer(
+                        INVALID_REQUEST,
+                        format!(
+                            "the role '{}' runs the node {} ({}), and the version would run {node_name} ({runtime}) in its place: a version keeps each role's node",
+                            node.role, made.node_name, made.runtime
+                        ),
+                    ));
+                }
+                if made.retired {
+                    // Back on its retired ILK, restored at its step; a WF's never known is the
+                    // orchestrator's again.
+                    made.retired = false;
+                    made.revived_from =
+                        (!made.ilk_id.is_empty()).then(|| record.deployment_id.clone());
+                    added += 1;
+                }
+                continue;
+            }
+            if let Some(other) = nodes.iter().find(|made| made.node_name == node_name) {
+                return Err(error_answer(
+                    INVALID_REQUEST,
+                    format!(
+                        "the role '{}' would run the node {node_name}, which the role '{}' runs or ran: a version keeps each role's node",
+                        node.role, other.role
+                    ),
+                ));
+            }
+            let (ilk_id, revived_from) =
+                self.new_node_ilk(record, &node_name, node.is_wf(), &ilks)?;
+            nodes.push(RecordNode {
+                role: node.role.clone(),
+                node_name,
+                ilk_id,
+                runtime,
+                work_role: node.work_role.clone(),
+                revived_from,
+                config: None,
+                retired: false,
+            });
+            added += 1;
+        }
+        Ok((nodes, added))
+    }
+
+    /// The ILK of a node a version adds, as `mint_ids` gives a new order's in a grouping that is
+    /// there: a name a deployment that holds its names holds, or an ILK identity holds active, is
+    /// taken (`INVALID_REQUEST`); a name only deployments of the grouping that hold nothing left
+    /// takes back the newest one's ILK (FINDINGS A-373, A-393); a WF's is the orchestrator's; any
+    /// other is minted. The ILK, and the deployment it is taken back from.
+    fn new_node_ilk(
+        &self,
+        record: &DeploymentRecord,
+        node_name: &str,
+        wf: bool,
+        ilks: &[crate::world::IlkView],
+    ) -> Result<(String, Option<String>), Value> {
+        let taken = |by: String| {
+            error_answer(
+                INVALID_REQUEST,
+                format!("the node name {node_name} is taken in the grouping: {by}"),
+            )
+        };
+        let revivable = {
+            let inner = lock(&self.inner);
+            if let Some(holder) = inner.records.values().find(|other| {
+                other.deployment_id != record.deployment_id
+                    && other.holds()
+                    && other.live_nodes().any(|made| made.node_name == node_name)
+            }) {
+                return Err(taken(format!("by the deployment {}", holder.deployment_id)));
+            }
+            inner
+                .records
+                .values()
+                .filter(|other| !other.holds() && other.grouping_key() == record.grouping_key())
+                .filter_map(|other| {
+                    other
+                        .nodes
+                        .iter()
+                        .find(|made| made.node_name == node_name && !made.ilk_id.is_empty())
+                        .map(|made| {
+                            (
+                                other.created_at_ms,
+                                made.ilk_id.clone(),
+                                other.deployment_id.clone(),
+                            )
+                        })
+                })
+                .max_by_key(|(at, _, _)| *at)
+        };
+        if ilks
+            .iter()
+            .any(|ilk| ilk.handler_node.as_deref() == Some(node_name))
+        {
+            return Err(taken("by an ILK identity holds active".to_string()));
+        }
+        match revivable {
+            Some((_, ilk, from)) => {
+                if ilks
+                    .iter()
+                    .any(|held| held.ilk_id.eq_ignore_ascii_case(&ilk))
+                {
+                    return Err(taken(format!(
+                        "its retired ILK {ilk} is active in identity"
+                    )));
+                }
+                Ok((ilk, Some(from)))
+            }
+            None if wf => Ok((String::new(), None)),
+            None => self
+                .mint_free_ilk()
+                .map(|ilk| (ilk, None))
+                .map_err(|(_, detail)| error_answer(BUSY, detail)),
+        }
     }
 
     // --- cd_remove (§9) ------------------------------------------------------------------------

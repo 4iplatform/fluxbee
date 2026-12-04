@@ -4535,3 +4535,641 @@ async fn at_the_start_a_copy_out_of_every_record_s_last_three_versions_goes() {
     drop(inner);
     let _ = std::fs::remove_dir_all(store.root());
 }
+
+// --- one deployment's upgrade, in place (docs/deployment-versions-v1.md §3.2, D4) ---------------
+
+/// cd_upgrade's order, as Cloud sends it for its tenant: a deployment to a version of its package,
+/// with the blanks that change.
+fn upgrade(key: &str, id: &str, version: &str, blanks: Value) -> Value {
+    json!({
+        "deployment_id": id,
+        "version": version,
+        "blanks": blanks,
+        "request_key": key,
+        "_caller": cloud(TENANT),
+    })
+}
+
+/// billing's version 2: its agent on another model and given its ERP's node name in place of its
+/// CRM's (a key ai.generic reads at its start); its CRM's connector dropped for an ERP's, whose key
+/// a blank of its own names; its door's description changed.
+fn billing_2_value() -> Value {
+    let mut value = billing_value();
+    value["version"] = json!("2");
+    value["blanks"] = json!([{
+        "name": "erp_key",
+        "type": "vault_key",
+        "resource_type": "api_key",
+        "description": "The ERP's key, by its name in the tenant's vault."
+    }]);
+    value["nodes"][0]["config"] = json!({
+        "behavior": {"kind": "ai_chat", "model": "claude-opus-5-5"},
+        "erp": {"$ref": "nodes.erp.node_name"}
+    });
+    value["nodes"][1] = json!({
+        "role": "erp",
+        "kind": "IO",
+        "middle": "erp",
+        "runtime": "io.erp",
+        "work_role": "connector",
+        "config": {
+            "auth": {"type": "vault_ref", "resource_type": "api_key", "key": {"$blank": "erp_key"}},
+            "dst_node": {"$ref": "nodes.billing.node_name"}
+        }
+    });
+    value["nodes"][2]["definition"]["description"] =
+        json!("Invoices, read in the ERP: the state of an invoice, by its number.");
+    value["vault"] =
+        json!([{"key": {"$blank": "erp_key"}, "resource_type": "api_key", "to": "erp"}]);
+    value
+}
+
+/// The plain ED born, and billing's version 1 deployed into it, active: the birth's answer and the
+/// capability's deployment id.
+async fn billing_1_in_an_ed(
+    deployer: &Deployer,
+    rx: &mut mpsc::UnboundedReceiver<Job>,
+    store: &Store,
+    key: &str,
+) -> (Value, String) {
+    release(store, billing_value());
+    let ed = born(deployer, rx, key).await;
+    let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order(
+                &format!("{key}-cap"),
+                "billing",
+                json!({"kind": "ed", "id": person}),
+            ),
+        )
+        .await;
+    assert_eq!(answer["accepted"], json!(true), "{answer}");
+    drain(deployer, rx).await;
+    let id = answer["deployment_id"].as_str().expect("id").to_string();
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.current),
+        (DeploymentState::Active, Some(1))
+    );
+    (ed, id)
+}
+
+/// A capability's upgrade, in place (§3.2, D4, D8): its agent given its new config by a CONFIG_SET
+/// and restarted, since a key it reads at its start changed; the ERP's connector the version adds
+/// launched, related and given its key; its door compiled again; the CRM's connector it drops
+/// retired on its ILK, marked, never purged. The same deployment, nodes and ILKs, on version 2.
+#[tokio::test]
+async fn an_upgrade_runs_in_place_and_makes_the_next_version() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-up").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let before = deployer.record(&id).expect("record");
+    release(&store, billing_2_value());
+    add_secret(&fake, "acme-erp", "api_key");
+
+    fake.clear_calls();
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-2", &id, "2", json!({"erp_key": "acme-erp"})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    assert_eq!(taken["state"], json!("upgrading"), "{taken}");
+    assert_eq!(taken["current"], json!(1), "{taken}");
+    assert_eq!(taken["target"]["package"]["version"], json!("2"), "{taken}");
+    // While it runs, another order on it waits; nothing moved before its run.
+    let busy = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-3", &id, "1", json!({})),
+        )
+        .await;
+    assert_eq!(code(&busy), "BUSY", "{busy}");
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let record = deployer.record(&id).expect("record");
+    let erp = record.node("erp").expect("the ERP's node").clone();
+    assert_eq!(erp.node_name, format!("IO.erp.{short_id}@worker1"));
+    assert!(crate::ids::is_ilk_id(&erp.ilk_id) && erp.config.is_none());
+    drain(&deployer, &mut rx).await;
+
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_writes(
+        &fake,
+        &[
+            "node_control_config_set AI.billing.",
+            "restart_node AI.billing.",
+            "run_node IO.erp.",
+            "set_ilk_works_for",
+            "wf_rules_compile_apply billing.",
+            "vault_assign acme-erp",
+            "kill_node IO.crm.",
+        ],
+    );
+    // Version 2: billing 2 with its blanks, the record's source and blanks now.
+    assert_eq!(record.current, Some(2));
+    assert_eq!(record.versions.len(), 2);
+    let second = record.current_version().expect("version 2");
+    assert_eq!(
+        (
+            second.how.as_str(),
+            second.by.as_str(),
+            second.request_key.as_str()
+        ),
+        ("upgrade", "cloud", "up-2")
+    );
+    assert_eq!(second.package.version, "2");
+    assert_eq!(second.blanks, json!({"erp_key": "acme-erp"}));
+    assert_eq!(
+        second.hash,
+        crate::store::version_hash(&second.package.hash, &second.blanks)
+    );
+    assert_eq!(record.source, second.package);
+    assert_eq!(record.blanks, json!({"erp_key": "acme-erp"}));
+    assert!(record.target.is_none() && record.failure.is_none());
+    // The same nodes and ILKs; the CRM's retired, the ERP's added.
+    for role in ["billing", "door"] {
+        let (now, then) = (
+            record.node(role).expect(role),
+            before.node(role).expect(role),
+        );
+        assert_eq!(
+            (&now.node_name, &now.ilk_id, now.retired),
+            (&then.node_name, &then.ilk_id, false)
+        );
+    }
+    let crm = record.node("crm").expect("crm");
+    assert!(crm.retired, "{record:#?}");
+    assert_eq!(crm.ilk_id, before.node("crm").expect("crm").ilk_id);
+    assert_eq!(record.node("erp").expect("erp").ilk_id, erp.ilk_id);
+    assert_eq!(
+        record
+            .vault
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.assigned_to.as_str()))
+            .collect::<Vec<_>>(),
+        [("acme-erp", erp.node_name.as_str())]
+    );
+    {
+        let state = fake.state.lock().expect("fake");
+        let agent = &state.nodes[&format!("AI.billing.{short_id}@worker1")];
+        assert_eq!(agent.config["behavior"]["model"], json!("claude-opus-5-5"));
+        assert_eq!(agent.config["erp"], json!(erp.node_name));
+        assert_eq!(
+            agent.started_with, agent.config,
+            "restarted on its new config"
+        );
+        assert!(!state.nodes.contains_key(&crm.node_name));
+        assert!(state.marked.contains_key(&crm.ilk_id) && !state.ilks.contains_key(&crm.ilk_id));
+        assert_eq!(
+            state.ilks[&erp.ilk_id].work_role.as_deref(),
+            Some("connector")
+        );
+        assert_eq!(state.secrets["acme-erp"].3, vec![erp.ilk_id.clone()]);
+        let door = &state.workflows[&("worker1".to_string(), format!("billing.{short_id}"))];
+        assert_eq!(
+            door["description"],
+            json!("Invoices, read in the ERP: the state of an invoice, by its number.")
+        );
+    }
+    let set = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "node_control_config_set")
+        .expect("the config set");
+    assert_eq!(set.params["subsystem"], json!("ai_node"));
+    assert_eq!(set.params["apply_mode"], json!("replace"));
+    assert_eq!(set.params["requested_by"], json!("SY.deploy"));
+    assert!(set.params["config_version"]
+        .as_u64()
+        .is_some_and(|version| version > 0));
+    // Each node is recorded with what it runs now.
+    assert_eq!(
+        record.node("billing").and_then(|node| node.config.clone()),
+        Some(
+            json!({"behavior": {"kind": "ai_chat", "model": "claude-opus-5-5"}, "erp": erp.node_name})
+        )
+    );
+    let journal = store.read_journal(&id);
+    assert!(journal
+        .iter()
+        .any(|entry| entry["event"] == "run" && entry["operation"] == "upgrade"));
+    assert!(journal
+        .iter()
+        .any(|entry| entry["event"] == "accepted" && entry["operation"] == "upgrade"));
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    let view = &got["deployment"];
+    assert_eq!(view["current"], json!(2), "{got}");
+    assert_eq!(view["rollback_to"], json!([1]), "{got}");
+    assert_eq!(view["versions"][1]["how"], json!("upgrade"));
+    // A read shows each node with its status, but the retired one, marked so.
+    let nodes = view["nodes"].as_array().expect("nodes");
+    let shown = |role: &str| {
+        nodes
+            .iter()
+            .find(|node| node["role"] == json!(role))
+            .cloned()
+            .expect(role)
+    };
+    assert_eq!(shown("crm")["retired"], json!(true), "{got}");
+    assert!(shown("crm").get("status").is_none(), "{got}");
+    assert!(shown("erp").get("status").is_some(), "{got}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A blank changed (§4): an upgrade to the version the deployment runs, on its own copy though
+/// that version is withdrawn, makes version 2 with the same package hash; its connector takes its
+/// new key live (the IO skeleton applies a whole config), and nothing restarts. The same order
+/// again is done; its key on another order, the birth's key, and one that changes nothing are
+/// refused, and an upgrade's key is no new order's.
+#[tokio::test]
+async fn an_upgrade_of_its_blanks_alone_runs_on_its_own_copy_and_keeps_its_package() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-blank").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    assert!(matches!(
+        deployer.packages.withdraw("billing", "1", "operator", 1),
+        Ok(WithdrawOutcome::Withdrawn(_))
+    ));
+    add_secret(&fake, "acme-crm-2", "api_key");
+
+    fake.clear_calls();
+    let order = upgrade("up-key", &id, "1", json!({"crm_key": "acme-crm-2"}));
+    let taken = deployer
+        .handle("command", "cd_upgrade", order.clone())
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    assert_writes(
+        &fake,
+        &["node_control_config_set IO.crm.", "vault_assign acme-crm-2"],
+    );
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.current, Some(2), "{record:#?}");
+    let (first, second) = (&record.versions[0], &record.versions[1]);
+    assert_eq!(first.package, second.package);
+    assert_ne!(first.hash, second.hash);
+    assert_eq!(second.blanks, json!({"crm_key": "acme-crm-2"}));
+    let set = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "node_control_config_set")
+        .expect("the config set");
+    assert!(set.params.get("subsystem").is_none(), "{:?}", set.params);
+    assert_eq!(set.params["config"]["auth"]["key"], json!("acme-crm-2"));
+    {
+        let state = fake.state.lock().expect("fake");
+        let crm = &state.nodes[&format!("IO.crm.{short_id}@worker1")];
+        assert_eq!(crm.config["auth"]["key"], json!("acme-crm-2"));
+        assert_eq!(state.secrets["acme-crm-2"].3, vec![crm.ilk_id.clone()]);
+    }
+
+    fake.clear_calls();
+    let again = deployer.handle("command", "cd_upgrade", order).await;
+    assert_eq!(again["accepted"], json!(false), "{again}");
+    assert_eq!(again["current"], json!(2), "{again}");
+    let other = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-key", &id, "1", json!({"crm_key": "acme-crm"})),
+        )
+        .await;
+    assert_eq!(code(&other), "REQUEST_KEY_REUSED", "{other}");
+    let birth_key = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade(
+                "cloud-ed-blank-cap",
+                &id,
+                "1",
+                json!({"crm_key": "acme-crm"}),
+            ),
+        )
+        .await;
+    assert_eq!(code(&birth_key), "REQUEST_KEY_REUSED", "{birth_key}");
+    let nothing = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-none", &id, "1", json!({"crm_key": "acme-crm-2"})),
+        )
+        .await;
+    assert_eq!(code(&nothing), "INVALID_REQUEST", "{nothing}");
+    let person = ed["grouping"]["id"].as_str().expect("ED");
+    let deploy_key = deployer
+        .handle(
+            "command",
+            "cd_deploy",
+            capability_order("up-key", "billing", json!({"kind": "ed", "id": person})),
+        )
+        .await;
+    assert_eq!(code(&deploy_key), "REQUEST_KEY_REUSED", "{deploy_key}");
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A failed upgrade (§3.2, §3.7, D3): a config its runtime refuses fails the run at its
+/// CONFIG_SET, named, with no new version; the deployment runs version 1 still and keeps its
+/// target. Once the runtime takes the config, the same order again resumes and converges.
+#[tokio::test]
+async fn a_failed_upgrade_keeps_its_version_and_the_same_order_again_converges() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (_, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-fail").await;
+    let mut verbose = billing_value();
+    verbose["version"] = json!("2");
+    verbose["nodes"][0]["config"]["behavior"]["verbosity"] = json!("high");
+    release(&store, verbose);
+    fake.state.lock().expect("fake").unknown_config_field = Some("verbosity".to_string());
+
+    let order = upgrade("up-v", &id, "2", json!({}));
+    let taken = deployer
+        .handle("command", "cd_upgrade", order.clone())
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Failed, "{record:#?}");
+    let failure = record.failure.as_ref().expect("its failure");
+    assert_eq!(
+        (
+            failure.operation.as_str(),
+            failure.step.as_str(),
+            failure.error_code.as_str()
+        ),
+        (
+            "upgrade",
+            "node_control_config_set:billing",
+            "invalid_config"
+        )
+    );
+    assert_eq!(
+        (
+            record.current,
+            record.versions.len(),
+            record.source.version.as_str()
+        ),
+        (Some(1), 1, "1")
+    );
+    assert_eq!(
+        record
+            .target
+            .as_ref()
+            .map(|target| target.package.version.as_str()),
+        Some("2")
+    );
+    let sets = fake
+        .calls()
+        .iter()
+        .filter(|call| call.action == "node_control_config_set")
+        .count();
+    assert_eq!(sets, 1, "a refused config is not tried again");
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    assert_eq!(got["deployment"]["state"], json!("failed"), "{got}");
+    assert_eq!(got["deployment"]["current"], json!(1), "{got}");
+    assert_eq!(
+        got["deployment"]["target"]["package"]["version"],
+        json!("2"),
+        "{got}"
+    );
+    // Its key on another order is refused.
+    let other = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-v", &id, "1", json!({"crm_key": "acme-crm"})),
+        )
+        .await;
+    assert_eq!(code(&other), "REQUEST_KEY_REUSED", "{other}");
+
+    // The runtime takes the field now: the same order again resumes, and converges.
+    fake.state.lock().expect("fake").unknown_config_field = None;
+    fake.clear_calls();
+    let resumed = deployer.handle("command", "cd_upgrade", order).await;
+    assert_eq!(resumed["accepted"], json!(true), "{resumed}");
+    assert_eq!(resumed["state"], json!("upgrading"), "{resumed}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!((record.current, record.versions.len()), (Some(2), 2));
+    assert!(record.failure.is_none() && record.target.is_none());
+    // Its behavior alone changed: live, no restart.
+    assert_writes(&fake, &["node_control_config_set AI.billing."]);
+    let history: Vec<&str> = record
+        .history
+        .iter()
+        .map(|entry| entry.what.as_str())
+        .collect();
+    assert!(
+        history.ends_with(&["upgrade_accepted", "failed", "resumed", "upgraded"]),
+        "{history:?}"
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// An executive's upgrade (§3.2, D4): its conscious takes its new behavior live, its personality's
+/// new narrative goes into its definition, and its person and its document are never written; a
+/// blank that goes into its person is refused, since identity holds it.
+#[tokio::test]
+async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-x").await;
+    let id = ed["deployment_id"].as_str().expect("id").to_string();
+    let person = ed["grouping"]["id"].clone();
+    let mut five = plain_ed_4_value();
+    five["version"] = json!("5");
+    five["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
+    ship(&store, five);
+    let mut personality = ed_blanks(LAURA)["personality"].clone();
+    personality["narrative"] = json!({"voice": "calm"});
+
+    fake.clear_calls();
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-ed", &id, "5", json!({"personality": personality})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    assert_writes(
+        &fake,
+        &["node_control_config_set AI.", "set_ilk_definition"],
+    );
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(
+        (record.current, record.source.version.as_str()),
+        (Some(2), "5")
+    );
+    assert_eq!(record.email.as_deref(), Some(LAURA));
+    let set = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "node_control_config_set")
+        .expect("the config set");
+    assert_eq!(set.params["config"]["speaks_as"], person);
+    {
+        let state = fake.state.lock().expect("fake");
+        let conscious = &state.nodes[&record.nodes[0].node_name];
+        assert_eq!(
+            conscious.config["behavior"]["model"],
+            json!("claude-opus-5-5")
+        );
+        assert_eq!(
+            conscious.started_with["behavior"]["model"],
+            json!("claude-sonnet-5-5"),
+            "its behavior is taken live"
+        );
+    }
+
+    for (blank, value) in [
+        ("display_name", json!("Laura G.")),
+        ("company_name", json!("Acme SA")),
+        ("email", json!("laura.g@lab.test")),
+    ] {
+        let refused = deployer
+            .handle(
+                "command",
+                "cd_upgrade",
+                upgrade(&format!("up-{blank}"), &id, "5", json!({blank: value})),
+            )
+            .await;
+        assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(blank)),
+            "{refused}"
+        );
+    }
+    let mut moved = ed_blanks(LAURA)["personality"].clone();
+    moved["timezone"] = json!("Europe/Madrid");
+    let refused = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-zone", &id, "5", json!({"personality": moved})),
+        )
+        .await;
+    assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("personality.timezone")),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// cd_upgrade's refusals, before anything (D4): an unknown deployment, another tenant's, one whose
+/// birth failed, a version not offered, a blank the version adds that is not sent, and a version
+/// that would change a role's node (its name, its runtime) or run a new role on a name another
+/// role runs; nothing moves.
+#[tokio::test]
+async fn an_upgrade_is_refused_before_anything_when_its_checks_fail() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (_, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-no").await;
+    // A birth that failed: it resumes with its own order.
+    fake.state.lock().expect("fake").refused.insert(
+        "create_virtual_person".to_string(),
+        "PERSON_INVALID".to_string(),
+    );
+    let failed = deployer
+        .handle("command", "cd_deploy", birth("cloud-ed-f", "ana@lab.test"))
+        .await;
+    drain(&deployer, &mut rx).await;
+    let failed = record_of(&deployer, &failed);
+    assert_eq!(failed.state, DeploymentState::Failed);
+    fake.state.lock().expect("fake").refused.clear();
+
+    fake.clear_calls();
+    let ask = |key: &str, id: &str, version: &str, caller: Value| {
+        let mut order = upgrade(key, id, version, json!({}));
+        order["_caller"] = caller;
+        order
+    };
+    // Version 2 adds a blank, not sent. It is asked for before 3, 4 and 5 are released: Archi's
+    // store keeps three versions of a package, and they leave 1 and 2 to SY.deploy's copies.
+    release(&store, billing_2_value());
+    let answer = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            ask("no-5", &id, "2", cloud(TENANT)),
+        )
+        .await;
+    assert_eq!(code(&answer), "BLANK_INVALID", "{answer}");
+    let mut renamed = billing_value();
+    renamed["version"] = json!("3");
+    renamed["nodes"][1]["middle"] = json!("crm2");
+    release(&store, renamed);
+    let mut other_runtime = billing_value();
+    other_runtime["version"] = json!("4");
+    other_runtime["nodes"][1]["runtime"] = json!("io.erp");
+    release(&store, other_runtime);
+    let mut new_role = billing_value();
+    new_role["version"] = json!("5");
+    new_role["nodes"][1]["role"] = json!("ledger");
+    new_role["nodes"][0]["config"]["crm"] = json!({"$ref": "nodes.ledger.node_name"});
+    new_role["vault"][0]["to"] = json!("ledger");
+    release(&store, new_role);
+
+    for (order, expected) in [
+        (ask("no-1", "dp2aaaaaaa", "1", cloud(TENANT)), "NOT_FOUND"),
+        (ask("no-2", &id, "1", cloud(OTHER_TENANT)), "NOT_FOUND"),
+        (
+            ask("no-3", &failed.deployment_id, "4", cloud(TENANT)),
+            "INVALID_REQUEST",
+        ),
+        (ask("no-4", &id, "9", cloud(TENANT)), "SOURCE_NOT_FOUND"),
+        (ask("no-6", &id, "3", cloud(TENANT)), "INVALID_REQUEST"),
+        (ask("no-7", &id, "4", cloud(TENANT)), "INVALID_REQUEST"),
+        (ask("no-8", &id, "5", cloud(TENANT)), "INVALID_REQUEST"),
+        (ask("no-9", "dp-1", "1", cloud(TENANT)), "INVALID_REQUEST"),
+    ] {
+        let answer = deployer
+            .handle("command", "cd_upgrade", order.clone())
+            .await;
+        assert_eq!(code(&answer), expected, "{order}: {answer}");
+    }
+    let rename = deployer
+        .handle("command", "cd_upgrade", ask("no-10", &id, "5", operator()))
+        .await;
+    assert!(
+        rename["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("the role 'crm' runs or ran")),
+        "{rename}"
+    );
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.current),
+        (DeploymentState::Active, Some(1))
+    );
+    assert!(record.target.is_none());
+    let _ = std::fs::remove_dir_all(store.root());
+}

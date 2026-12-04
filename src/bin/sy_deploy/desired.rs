@@ -22,7 +22,7 @@ use json_router::solution_package::{
     REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
 };
 
-use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordVault};
+use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordNode, RecordVault};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesiredState {
@@ -36,6 +36,12 @@ pub struct DesiredState {
     pub connection: Option<DesiredConnection>,
     pub nodes: Vec<DesiredNode>,
     pub vault: Vec<DesiredVault>,
+    /// Whether the run is an upgrade's or a going back's, in place (docs/deployment-versions-v1.md
+    /// §3.2): it never writes the person or its document again.
+    pub in_place: bool,
+    /// The record's nodes whose role the run's package does not name: its run retires them, their
+    /// ILKs marked, never purged (§3.2).
+    pub dropped: Vec<RecordNode>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +263,7 @@ pub fn desired_state(
     for node in &package.nodes {
         let made = record
             .node(&node.role)
+            .filter(|made| !made.retired)
             .ok_or_else(|| format!("the record holds no node of the role '{}'", node.role))?;
         refs.insert(node_name_ref(&node.role), json!(made.node_name));
         if !node.is_wf() {
@@ -391,6 +398,11 @@ pub fn desired_state(
             ilk_id: node.ilk_id.clone(),
         });
     }
+    let dropped = record
+        .live_nodes()
+        .filter(|made| !package.nodes.iter().any(|node| node.role == made.role))
+        .cloned()
+        .collect();
     Ok(DesiredState {
         deployment_id: record.deployment_id.clone(),
         tenant_id: record.tenant_id.clone(),
@@ -400,6 +412,8 @@ pub fn desired_state(
         connection,
         nodes,
         vault,
+        in_place: record.target.is_some(),
+        dropped,
     })
 }
 

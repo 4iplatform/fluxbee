@@ -222,6 +222,12 @@ impl Failure {
     pub fn at_connection(&self) -> bool {
         self.error_code == CONNECTION_FAILED
     }
+
+    /// Whether it is an upgrade's or a going back's (D3): the deployment runs its current version
+    /// still, and the same order again, another upgrade or a going back follows it.
+    pub fn in_place(&self) -> bool {
+        self.operation == HOW_UPGRADE || self.operation == HOW_ROLLBACK
+    }
 }
 
 /// A deployment's failure when its connection did not connect (stage 4 §2.4).

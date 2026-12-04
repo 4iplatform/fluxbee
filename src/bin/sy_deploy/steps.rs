@@ -28,11 +28,20 @@
 //! Before the record goes active, each IO that carries a person (a channel of its ED) has its
 //! status read until it says identity confirms that person (`check_person`, FINDINGS A-382), so
 //! its first messages already name the ED; one whose status said so already is not read again.
+//!
+//! An upgrade's or a going back's run is in place (docs/deployment-versions-v1.md §3.2): the same
+//! ILKs, and the person and its document never written again. A node that runs and was last given
+//! another config takes the new one live (`node_control_config_set`), and restarts after its
+//! relation and its definition only where its runtime reads what changed at its start
+//! (`restart_needed`, D8); a WF given another definition is compiled again. A node the version adds
+//! is launched as any; one it drops is retired (`retire_node`), its ILK marked, never purged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use json_router::solution_package::{NODE_IO, RUNTIME_AI_GENERIC};
 
 use crate::desired::{DesiredNode, DesiredState};
 use crate::world::{AdminCall, IlkView};
@@ -84,6 +93,9 @@ pub struct Observed {
     pub assets_present: BTreeSet<String>,
     /// Each key's assigned ILKs.
     pub vault_assigned: BTreeMap<String, Vec<String>>,
+    /// What each node was last given, by its role, as its record keeps it (D8): an AI's or an IO's
+    /// config, a WF's definition. A run in place compares it with what its target gives.
+    pub given: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +150,22 @@ pub enum StepKind {
     VaultAssign {
         key: String,
     },
+    /// A node that runs, given a new config live (`node_control_config_set`, D8); `restart` when its
+    /// runtime reads what changed at its start, and a `RestartNode` follows.
+    SetConfig {
+        role: String,
+        restart: bool,
+    },
+    /// A node restarted to read its new config (`restart_node`), after its relation and its
+    /// definition.
+    RestartNode {
+        role: String,
+    },
+    /// A node the run's version drops, retired as a removal retires it: its ILK marked, never
+    /// purged (docs/deployment-versions-v1.md §3.2).
+    RetireNode {
+        role: String,
+    },
     /// The record goes `active`.
     RecordActive,
 }
@@ -177,6 +205,103 @@ fn start_step(node: &DesiredNode, hive: &str) -> Step {
             ACTION_WAIT,
         ),
     )
+}
+
+/// Whether a node must restart to take a new config after its CONFIG_SET (D8), until the runtimes'
+/// config types say it (Release 3): ai.generic swaps its `behavior` live and reads every other key
+/// (its `speaks_as`, its `runtime`) at its start; a node on the IO skeleton applies a whole config
+/// live, with a new instance of its channel. Any other runtime restarts, and so does a node whose
+/// last config is not known.
+pub fn restart_needed(kind: &str, runtime: &str, before: Option<&Value>, after: &Value) -> bool {
+    if kind == NODE_IO {
+        return false;
+    }
+    if runtime != RUNTIME_AI_GENERIC {
+        return true;
+    }
+    let (Some(before), Some(after)) = (before.and_then(Value::as_object), after.as_object()) else {
+        return true;
+    };
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|key| key.as_str() != "behavior")
+        .any(|key| before.get(key) != after.get(key))
+}
+
+/// The CONFIG_SET of a node's new config (D8): the whole config, in place of the one it runs. Its
+/// `config_version` is stamped when it is sent (`runner::stamped`), past the one the node holds.
+fn config_set_call(node: &DesiredNode) -> Option<AdminCall> {
+    let mut params = json!({
+        "node_name": node.node_name,
+        "schema_version": 1,
+        "config_version": 0,
+        "apply_mode": "replace",
+        "config": node.config,
+        "requested_by": "SY.deploy",
+    });
+    // ai.generic routes a CONFIG_SET by its subsystem; the IO skeleton takes none.
+    if node.runtime == RUNTIME_AI_GENERIC {
+        params["subsystem"] = json!("ai_node");
+    }
+    admin("node_control_config_set", node.hive(), params, ACTION_WAIT)
+}
+
+/// A node that runs and was last given another config, in a run in place: its new config live,
+/// and whether it restarts after.
+fn push_config(
+    steps: &mut Vec<Step>,
+    desired: &DesiredState,
+    node: &DesiredNode,
+    seen: Option<&NodeObserved>,
+    observed: &Observed,
+) -> bool {
+    let running = matches!(
+        seen.map(|seen| &seen.presence),
+        Some(NodePresence::Present(_))
+    );
+    let given = observed.given.get(&node.role);
+    if !desired.in_place || !running || given == Some(&node.config) {
+        return false;
+    }
+    let restart = restart_needed(&node.kind, &node.runtime, given, &node.config);
+    steps.push(step(
+        StepKind::SetConfig {
+            role: node.role.clone(),
+            restart,
+        },
+        format!("node_control_config_set:{}", node.role),
+        config_set_call(node),
+    ));
+    restart
+}
+
+fn restart_step(node: &DesiredNode) -> Step {
+    step(
+        StepKind::RestartNode {
+            role: node.role.clone(),
+        },
+        format!("restart_node:{}", node.role),
+        admin(
+            "restart_node",
+            node.hive(),
+            json!({"node_name": node.node_name}),
+            ACTION_WAIT,
+        ),
+    )
+}
+
+/// Each node the run's version drops, retired (docs/deployment-versions-v1.md §3.2).
+fn push_retires(steps: &mut Vec<Step>, desired: &DesiredState) {
+    for node in &desired.dropped {
+        steps.push(step(
+            StepKind::RetireNode {
+                role: node.role.clone(),
+            },
+            format!("retire_node:{}", node.role),
+            None,
+        ));
+    }
 }
 
 /// Whether identity holds the node's relation already: whom it works for, and as what.
@@ -285,7 +410,9 @@ fn push_launch(
 /// document is the ED's truth, which an edit changes (`set_person_document`'s settings), so a run
 /// of the founding deployment never writes it again (docs/digital-executive-v1-cloud-asks.md §1.3).
 fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) {
-    let Some(person) = &desired.person else {
+    // An upgrade or a going back never writes the person or its document again (§3.2): identity
+    // holds them since the birth, and an edit changes them there.
+    let Some(person) = desired.person.as_ref().filter(|_| !desired.in_place) else {
         return;
     };
     let document = step(
@@ -332,8 +459,30 @@ enum Flow {
     Stop,
 }
 
-/// Each node in the package's order: its assets, its launch, its relation and its definition; a
-/// WF by its compile, read again before its relation.
+/// A WF's definition compiled and applied, its node made or restarted by SY.wf-rules.
+fn compile_step(desired: &DesiredState, node: &DesiredNode) -> Step {
+    step(
+        StepKind::CompileWorkflow {
+            role: node.role.clone(),
+        },
+        format!("wf_rules_compile_apply:{}", node.role),
+        admin(
+            "wf_rules_compile_apply",
+            node.hive(),
+            json!({
+                "workflow_name": crate::ids::workflow_name(&node.node_name),
+                "definition": node.workflow,
+                "auto_spawn": true,
+                "tenant_id": desired.tenant_id,
+            }),
+            WF_WAIT,
+        ),
+    )
+}
+
+/// Each node in the package's order: its assets, its launch (or, in place, its new config), its
+/// relation and its definition, then its restart when its new config needs one; a WF by its
+/// compile, read again before its relation.
 fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) -> Flow {
     for node in &desired.nodes {
         let seen = observed.nodes.get(&node.role);
@@ -365,23 +514,7 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                     // A revived door's ILK first: SY.wf-rules launches its node with no ILK, and
                     // the orchestrator registers it on the active ILK that holds its name.
                     push_restore(steps, desired, node, seen);
-                    steps.push(step(
-                        StepKind::CompileWorkflow {
-                            role: node.role.clone(),
-                        },
-                        format!("wf_rules_compile_apply:{}", node.role),
-                        admin(
-                            "wf_rules_compile_apply",
-                            hive,
-                            json!({
-                                "workflow_name": crate::ids::workflow_name(&node.node_name),
-                                "definition": node.workflow,
-                                "auto_spawn": true,
-                                "tenant_id": desired.tenant_id,
-                            }),
-                            WF_WAIT,
-                        ),
-                    ));
+                    steps.push(compile_step(desired, node));
                     steps.push(step(
                         StepKind::Reobserve {
                             role: node.role.clone(),
@@ -395,6 +528,11 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                     steps.push(start_step(node, hive))
                 }
                 Some(NodePresence::Present(_)) => {}
+            }
+            // A WF given another definition in a run in place is compiled again: SY.wf-rules
+            // restarts its node, on the ILK it holds.
+            if desired.in_place && observed.given.get(&node.role) != node.workflow.as_ref() {
+                steps.push(compile_step(desired, node));
             }
             if node.ilk_id.is_empty() {
                 steps.push(step(
@@ -410,6 +548,7 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
             continue;
         }
         push_launch(steps, desired, node, seen);
+        let restart = push_config(steps, desired, node, seen, observed);
         push_relation(steps, node, ilk);
         if let Some(definition) = &node.definition {
             let hashes = |assets: &[crate::desired::DesiredAsset]| -> Vec<String> {
@@ -440,6 +579,9 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                     ),
                 ));
             }
+        }
+        if restart {
+            steps.push(restart_step(node));
         }
     }
     Flow::Go
@@ -507,7 +649,11 @@ fn push_connection_io(
     check: bool,
 ) {
     for node in &desired.nodes {
-        push_launch(steps, desired, node, observed.nodes.get(&node.role));
+        let seen = observed.nodes.get(&node.role);
+        push_launch(steps, desired, node, seen);
+        if push_config(steps, desired, node, seen, observed) {
+            steps.push(restart_step(node));
+        }
     }
     push_vault(steps, desired, observed);
     if let Some(connection) = desired.connection.as_ref().filter(|_| check) {
@@ -537,8 +683,8 @@ fn push_connection_relations(steps: &mut Vec<Step>, desired: &DesiredState, obse
 /// The steps still missing, in order, the record's last; or, while a WF's ILK is not known yet,
 /// up to the read of its node. A connection's: its IO, its key, its connection checked until its
 /// check passed or its IO works for the ED (a revived IO's relation, kept from its former life,
-/// does not count), then its relation. Each IO that carries a person is read until identity
-/// confirms it, right before the record.
+/// does not count), then its relation. The nodes a run in place drops are retired after the keys.
+/// Each IO that carries a person is read until identity confirms it, right before the record.
 pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
     let mut steps = Vec::new();
     if let Some(connection) = &desired.connection {
@@ -555,6 +701,7 @@ pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
         let check = !connection.checked && (revived || !working);
         push_connection_io(&mut steps, desired, observed, check);
         push_connection_relations(&mut steps, desired, observed);
+        push_retires(&mut steps, desired);
         push_person_checks(&mut steps, desired, observed);
         steps.push(record_active());
         return steps;
@@ -564,6 +711,7 @@ pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
         return steps;
     }
     push_vault(&mut steps, desired, observed);
+    push_retires(&mut steps, desired);
     push_person_checks(&mut steps, desired, observed);
     steps.push(record_active());
     steps
@@ -640,6 +788,7 @@ mod tests {
                 .map(|asset| asset.hash.clone())
                 .collect(),
             vault_assigned: BTreeMap::new(),
+            given: BTreeMap::new(),
         }
     }
 
@@ -808,6 +957,107 @@ mod tests {
             work_role: Some(role.to_string()),
             ..IlkView::default()
         }
+    }
+
+    #[test]
+    fn ai_generic_restarts_for_a_key_it_reads_at_its_start_and_an_io_never() {
+        let before = json!({"behavior": {"kind": "ai_chat", "model": "a"}, "speaks_as": PERSON});
+        let model = json!({"behavior": {"kind": "ai_chat", "model": "b"}, "speaks_as": PERSON});
+        assert!(!restart_needed("AI", "ai.generic", Some(&before), &model));
+        let speaks = json!({"behavior": {"kind": "ai_chat", "model": "a"}, "speaks_as": AGENT});
+        assert!(restart_needed("AI", "ai.generic", Some(&before), &speaks));
+        let added = json!({"behavior": {"kind": "ai_chat", "model": "a"}, "speaks_as": PERSON, "runtime": {}});
+        assert!(restart_needed("AI", "ai.generic", Some(&before), &added));
+        // A config not known: restarted.
+        assert!(restart_needed("AI", "ai.generic", None, &model));
+        // The IO skeleton applies a whole config live; any other runtime restarts.
+        assert!(!restart_needed("IO", "io.imap", Some(&before), &speaks));
+        assert!(!restart_needed("IO", "io.crm", None, &speaks));
+        assert!(restart_needed("AI", "ai.other", Some(&before), &model));
+    }
+
+    /// A run in place (docs/deployment-versions-v1.md §3.2): the person and its document never
+    /// written, whatever is read of them; a node that runs and was last given another config takes
+    /// the new one live, and restarts after its relation and its definition only for a key its
+    /// runtime reads at its start (D8).
+    #[test]
+    fn a_run_in_place_never_writes_the_person_and_gives_a_new_config_live() {
+        let mut desired = desired();
+        desired.in_place = true;
+        assert_eq!(
+            labels(&build_steps(&desired, &Observed::default())),
+            [
+                "write_assets:conscious",
+                "run_node:conscious",
+                "set_ilk_works_for:conscious",
+                "set_ilk_definition:conscious",
+                "record_active",
+            ]
+        );
+        let conscious = &desired.nodes[0];
+        let mut done = all_done(&desired);
+        done.given
+            .insert("conscious".to_string(), conscious.config.clone());
+        assert_eq!(labels(&build_steps(&desired, &done)), ["record_active"]);
+
+        // Last given another model: its new config alone, live.
+        let mut before = conscious.config.clone();
+        before["behavior"]["model"] = json!("claude-haiku-5-5");
+        done.given.insert("conscious".to_string(), before);
+        let steps = build_steps(&desired, &done);
+        assert_eq!(
+            labels(&steps),
+            ["node_control_config_set:conscious", "record_active"]
+        );
+        assert_eq!(
+            steps[0].kind,
+            StepKind::SetConfig {
+                role: "conscious".to_string(),
+                restart: false
+            }
+        );
+        let call = steps[0].call.clone().expect("the config set");
+        assert_eq!(
+            (call.action.as_str(), call.target.as_str()),
+            ("node_control_config_set", "worker1")
+        );
+        assert_eq!(
+            call.params,
+            json!({
+                "node_name": "AI.ed4qm7k2xa@worker1",
+                "subsystem": "ai_node",
+                "schema_version": 1,
+                "config_version": 0,
+                "apply_mode": "replace",
+                "config": conscious.config,
+                "requested_by": "SY.deploy",
+            })
+        );
+
+        // Last given another person to speak as, its definition to set: restarted last.
+        let mut before = conscious.config.clone();
+        before["speaks_as"] = json!(AGENT);
+        done.given.insert("conscious".to_string(), before);
+        done.nodes
+            .get_mut("conscious")
+            .and_then(|seen| seen.ilk.as_mut())
+            .expect("ilk")
+            .role_hash = None;
+        assert_eq!(
+            labels(&build_steps(&desired, &done)),
+            [
+                "node_control_config_set:conscious",
+                "set_ilk_definition:conscious",
+                "restart_node:conscious",
+                "record_active",
+            ]
+        );
+        // A run that is no upgrade's never compares a config.
+        desired.in_place = false;
+        assert_eq!(
+            labels(&build_steps(&desired, &done)),
+            ["set_ilk_definition:conscious", "record_active"]
+        );
     }
 
     #[test]

@@ -144,6 +144,10 @@ pub mod fake {
         pub tenant_id: String,
         pub runtime: String,
         pub config: Value,
+        /// The config's version, which a CONFIG_SET must pass.
+        pub config_version: u64,
+        /// The config it read at its last start: a CONFIG_SET's is read at the next.
+        pub started_with: Value,
     }
 
     /// A channel identity holds: its ILK, type, address and scope.
@@ -194,6 +198,9 @@ pub mod fake {
         pub refused: BTreeMap<String, String>,
         /// Whether a retire marks the node's ILK (`ilk_retired`).
         pub retire_marks: bool,
+        /// A config field no runtime knows: a CONFIG_SET whose config, or its `behavior`, holds it
+        /// is refused (`invalid_config`), as ai.generic refuses one.
+        pub unknown_config_field: Option<String>,
         pub now_ms: u64,
         /// An action whose calls wait until the test lets them go (`notify_waiters`), to set a
         /// request in the middle of another's; and how many calls have waited so.
@@ -489,6 +496,8 @@ pub mod fake {
                             tenant_id: text("tenant_id"),
                             runtime: text("runtime"),
                             config: params["config"].clone(),
+                            config_version: 0,
+                            started_with: params["config"].clone(),
                         },
                     );
                     state.listed_gone.remove(&node_name);
@@ -522,15 +531,51 @@ pub mod fake {
                         None => refused("ILK_NOT_FOUND"),
                     }
                 }
-                "start_node" => {
+                // A start, or a restart, reads the config on disk.
+                "start_node" | "restart_node" => {
                     let node_name = text("node_name");
                     match state.nodes.get_mut(&node_name) {
                         Some(node) => {
                             node.lifecycle = "RUNNING".to_string();
+                            node.started_with = node.config.clone();
                             AdminOutcome::Ok(json!({"status": "ok"}))
                         }
                         None => refused("NODE_NOT_FOUND"),
                     }
+                }
+                // As a node's CONFIG_SET through SY.admin (`node_control_config_set`): a running
+                // node takes a config whose version passes its own, whole, onto its disk; a refusal
+                // is the node's code, 422. One that does not run answers nothing.
+                "node_control_config_set" => {
+                    let node_name = text("node_name");
+                    let unknown = state.unknown_config_field.clone();
+                    let Some(node) = state.nodes.get_mut(&node_name) else {
+                        return refused("NODE_NOT_FOUND");
+                    };
+                    if node.lifecycle != "RUNNING" {
+                        return AdminOutcome::Unanswered(format!("{node_name} does not answer"));
+                    }
+                    let config = params["config"].clone();
+                    let version = params["config_version"].as_u64().unwrap_or_default();
+                    if version <= node.config_version {
+                        return refused("stale_config_version");
+                    }
+                    if let Some(field) = unknown.filter(|field| {
+                        config.get(field).is_some() || config["behavior"].get(field).is_some()
+                    }) {
+                        return AdminOutcome::Refused {
+                            code: "invalid_config".to_string(),
+                            detail: format!("Invalid payload.config: unknown field '{field}'"),
+                            retryable: false,
+                            payload: Value::Null,
+                        };
+                    }
+                    node.config = config;
+                    node.config_version = version;
+                    AdminOutcome::Ok(json!({
+                        "status": "ok",
+                        "payload": {"node_name": node_name, "node_ok": true, "response": {"ok": true, "config_version": version}}
+                    }))
                 }
                 // As the orchestrator's NODE_STATUS_GET (`get_node_status_flow`): a node with its
                 // lifecycle, its config on disk and its identity from it, and a running node's
@@ -743,6 +788,7 @@ pub mod fake {
                                 tenant_id: text("tenant_id"),
                                 runtime: format!("wf.{workflow}"),
                                 config: json!({}),
+                                ..FakeNode::default()
                             },
                         );
                         state.listed_gone.remove(&node_name);

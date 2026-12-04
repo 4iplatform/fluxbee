@@ -30,7 +30,14 @@
 //! is how the orchestrator answers for a node retired a moment ago (FINDINGS A-373). The plan
 //! launches it, and a check that reads its node absent does not wait for it: `NODE_ABSENT`, which
 //! the tries take again.
+//!
+//! An upgrade's or a going back's run (docs/deployment-versions-v1.md §3.2) reads what each node
+//! was last given from its record, which each launch, compile, CONFIG_SET and restart writes as it
+//! ends, so a retry sends only what is still missing; a CONFIG_SET whose node restarts after it is
+//! written once the restart ends. A CONFIG_SET's `config_version` is stamped as it is sent. A node
+//! the version drops is retired, and its record says so.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use serde_json::{json, Map, Value};
@@ -410,7 +417,7 @@ impl Deployer {
         let mut continues = false;
         loop {
             attempt += 1;
-            let observed = match self.observe(&desired).await {
+            let mut observed = match self.observe(&desired).await {
                 Ok(observed) => observed,
                 Err((code, detail)) => {
                     self.journal(
@@ -425,6 +432,7 @@ impl Deployer {
                     continue;
                 }
             };
+            observed.given = self.given_of(deployment_id);
             match self.learn_wf_ilks(deployment_id, &observed) {
                 Ok(Some(learned)) => desired = learned,
                 Ok(None) => {}
@@ -466,6 +474,7 @@ impl Deployer {
                     self.record_active(&desired, attempt);
                     return;
                 }
+                let step = &self.stamped(step);
                 let outcome = self
                     .journaled(
                         deployment_id,
@@ -475,11 +484,21 @@ impl Deployer {
                     )
                     .await;
                 match outcome {
-                    StepOutcome::Done(_) => {
-                        if let StepKind::CheckConnection { .. } = step.kind {
-                            self.connection_checked(&mut desired);
+                    StepOutcome::Done(_) => match &step.kind {
+                        StepKind::CheckConnection { .. } => self.connection_checked(&mut desired),
+                        // What the node runs now, so a retry does not send it again.
+                        StepKind::RunNode { role }
+                        | StepKind::CompileWorkflow { role }
+                        | StepKind::SetConfig {
+                            role,
+                            restart: false,
                         }
-                    }
+                        | StepKind::RestartNode { role } => self.record_given(&desired, role),
+                        StepKind::RetireNode { role } => {
+                            desired.dropped.retain(|node| node.role != *role)
+                        }
+                        _ => {}
+                    },
                     StepOutcome::Retry { code, detail } => {
                         retry = Some((step.label.clone(), code, detail));
                         break;
@@ -544,6 +563,86 @@ impl Deployer {
             }
             self.pause(attempt).await;
         }
+    }
+
+    /// What each node of a deployment that is there was last given, by its role, as its record
+    /// keeps it (D8).
+    fn given_of(&self, deployment_id: &str) -> BTreeMap<String, Value> {
+        self.record(deployment_id)
+            .map(|record| {
+                record
+                    .live_nodes()
+                    .filter_map(|node| Some((node.role.clone(), node.config.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A node's step ended well: what the node runs now (its config, a WF's definition) written
+    /// into its record (D8).
+    fn record_given(&self, desired: &DesiredState, role: &str) {
+        let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
+            return;
+        };
+        let given = given(node);
+        self.update_record(&desired.deployment_id, |record| {
+            if let Some(made) = record.nodes.iter_mut().find(|made| made.role == role) {
+                made.config = Some(given);
+            }
+        });
+    }
+
+    /// A step as it is sent: a CONFIG_SET's `config_version` stamped now, in milliseconds, so it
+    /// passes the one the node holds (SY.deploy is given no CONFIG_GET to read it, and each
+    /// CONFIG_SET it sends is later than the one before).
+    fn stamped(&self, step: &Step) -> Step {
+        let mut step = step.clone();
+        if let (StepKind::SetConfig { .. }, Some(call)) = (&step.kind, step.call.as_mut()) {
+            call.params["config_version"] = json!(self.world.now_ms());
+        }
+        step
+    }
+
+    /// A node the run's version drops (§3.2), retired as a removal retires it (its ILK marked,
+    /// never purged), then `retired` in its record, so no later run retires it again, and a
+    /// version that brings its role back takes its ILK back.
+    async fn retire_dropped(&self, desired: &DesiredState, role: &str) -> StepOutcome {
+        let Some(node) = desired.dropped.iter().find(|node| node.role == role) else {
+            return StepOutcome::Fail {
+                code: "UNEXPECTED".to_string(),
+                detail: format!("the run drops no node of the role {role}"),
+            };
+        };
+        if let Err((label, code, detail, retry)) = self
+            .retire_one(
+                &desired.deployment_id,
+                &desired.hive,
+                node,
+                &desired.tenant_id,
+            )
+            .await
+        {
+            let detail = format!("{label}: {detail}");
+            return if retry {
+                StepOutcome::Retry { code, detail }
+            } else {
+                StepOutcome::Fail { code, detail }
+            };
+        }
+        let at_ms = self.world.now_ms();
+        self.update_record(&desired.deployment_id, |record| {
+            if let Some(made) = record.nodes.iter_mut().find(|made| made.role == role) {
+                made.retired = true;
+            }
+            record.note(
+                at_ms,
+                "node_retired",
+                "SY.deploy",
+                Some(format!("{role}: {}", node.node_name)),
+            );
+        });
+        tracing::info!(deployment_id = %desired.deployment_id, role, node_name = %node.node_name, "a node its version drops is retired");
+        StepOutcome::Done(json!({"retired": node.node_name}))
     }
 
     /// The run ended well (D1, D3): the record makes its next version, of what the run ran, and
@@ -894,10 +993,27 @@ impl Deployer {
             }
             return StepOutcome::Done(json!({"written": written}));
         }
+        if let StepKind::RetireNode { role } = &step.kind {
+            return self.retire_dropped(desired, role).await;
+        }
         let Some(call) = &step.call else {
             return StepOutcome::Done(Value::Null);
         };
         match (self.admin.call(call).await, &step.kind) {
+            // A node gone between the read and its new config: the next try launches it with it.
+            (
+                AdminOutcome::Refused { code, detail, .. },
+                StepKind::SetConfig { .. } | StepKind::RestartNode { .. },
+            ) if code == "NODE_NOT_FOUND" => StepOutcome::Retry {
+                code: NODE_ABSENT.to_string(),
+                detail: format!("{detail}: the next try launches it"),
+            },
+            // Another CONFIG_SET reached the node first: the next try stamps a later one.
+            (AdminOutcome::Refused { code, detail, .. }, StepKind::SetConfig { .. })
+                if code == "stale_config_version" =>
+            {
+                StepOutcome::Retry { code, detail }
+            }
             // A node launched by an earlier try that read as absent: it is there.
             (AdminOutcome::Refused { code, .. }, StepKind::RunNode { .. })
                 if code == "NODE_ALREADY_EXISTS" =>
