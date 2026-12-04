@@ -1981,26 +1981,6 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// The versions of one package SY.deploy keeps: the newest `keep`, and every version a deployment
-/// still runs, which a converge and a removal need.
-pub fn versions_kept(
-    versions: &[String],
-    in_use: &BTreeSet<String>,
-    keep: usize,
-) -> BTreeSet<String> {
-    let mut sorted: Vec<&String> = versions.iter().collect();
-    sorted.sort_by(|a, b| compare_versions(b, a));
-    sorted.dedup();
-    let mut kept: BTreeSet<String> = sorted.into_iter().take(keep).cloned().collect();
-    kept.extend(
-        versions
-            .iter()
-            .filter(|version| in_use.contains(*version))
-            .cloned(),
-    );
-    kept
-}
-
 /// The blanks of a package as the catalog shows them: Cloud's form, each with its type, its
 /// description (the help) and whether it is optional, and a choice's options.
 pub fn catalog_blanks(package: &Package) -> Value {
@@ -2958,19 +2938,12 @@ pub mod tests {
     }
 
     #[test]
-    fn three_versions_are_kept_and_every_one_in_use() {
-        let versions: Vec<String> = ["1", "2", "10", "3", "4"]
-            .iter()
-            .map(|v| v.to_string())
-            .collect();
-        let none = BTreeSet::new();
-        assert_eq!(
-            versions_kept(&versions, &none, 3),
-            BTreeSet::from(["10".to_string(), "4".to_string(), "3".to_string()])
-        );
-        let in_use = BTreeSet::from(["1".to_string()]);
-        assert_eq!(versions_kept(&versions, &in_use, 3).len(), 4);
-        assert_eq!(compare_versions("9", "10"), std::cmp::Ordering::Less);
+    fn versions_compare_as_numbers_when_both_are_and_a_number_is_older_than_a_word() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions("9", "10"), Ordering::Less);
+        assert_eq!(compare_versions("10", "10"), Ordering::Equal);
+        assert_eq!(compare_versions("10", "beta"), Ordering::Less);
+        assert_eq!(compare_versions("beta", "alpha"), Ordering::Greater);
     }
 
     // --- stage 4: connections ----------------------------------------------------------------

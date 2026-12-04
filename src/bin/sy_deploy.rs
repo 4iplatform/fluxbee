@@ -1,9 +1,10 @@
-//! SY.deploy, the CD node (docs/digital-executive-v1-stage-2.md §3, stage 3 §3 and §4,
-//! docs/nodes/sy-deploy.md): it deploys solutions from the packages Archi publishes into groupings,
-//! step by step through SY.admin, and records what it did. Motherbee only. It takes its orders from
-//! `SY.admin@motherbee` alone, the eight `cd_*` actions SY.admin forwards; it keeps its state in
-//! plain files under `/var/lib/fluxbee/state/sy-deploy`; it keeps no ED data, which lives in
-//! identity. Its package format is the core library's (`json_router::solution_package`).
+//! SY.deploy, the CD node (docs/digital-executive-v1-stage-2.md §3, stage 3 §4,
+//! docs/nodes/sy-deploy.md): it deploys solutions into groupings, step by step through SY.admin,
+//! and records what it did. Motherbee only. It takes its orders from `SY.admin@motherbee` alone,
+//! the seven `cd_*` actions SY.admin forwards; its catalog is the package stores, which the .deb
+//! and Archi write and it reads (docs/package-catalog-one-store-v1.md); it keeps its state in plain
+//! files under `/var/lib/fluxbee/state/sy-deploy`; it keeps no ED data, which lives in identity.
+//! Its package format is the core library's (`json_router::solution_package`).
 
 #[path = "sy_deploy/desired.rs"]
 mod desired;
@@ -186,8 +187,14 @@ async fn main() -> Result<(), DeployError> {
         blob_root: mesh::blob_root(hive.blob.as_ref().and_then(|blob| blob.path.as_deref())),
     });
     let (jobs_tx, jobs_rx) = mpsc::unbounded_channel();
-    let deployer =
-        service::Deployer::open(admin, world, store, service::Timings::production(), jobs_tx)?;
+    let deployer = service::Deployer::open(
+        admin,
+        world,
+        store,
+        json_router::package_store::PackageStores::installed(),
+        service::Timings::production(),
+        jobs_tx,
+    )?;
     tokio::spawn(Arc::clone(&deployer).run_jobs(jobs_rx));
 
     // The writes one at a time, in the order they come; each read in a task of its own, so none

@@ -2,8 +2,10 @@
 //! (`world::fake`): an ED born with its email and no connector (docs/digital-executive-v1.md §61),
 //! its mailbox added later (the IO first, then its relation), the request key, the checks, the
 //! tenant scope, a failure and its resume, a restart in the middle, the removal and its refusals,
-//! the catalog and the tree; stage 3's: the publish and its withdraw, the catalog's offer, the
-//! tenant's grouping, and a capability's deployment and removal; and stage 4's connections: an
+//! the catalog and the tree; the catalog from the package stores (docs/package-catalog-one-store-v1.md):
+//! a version shipped, released, withdrawn, deleted, dropped or changed, and the copy an order pins;
+//! stage 3's: the catalog's offer, the tenant's grouping, and a capability's deployment and
+//! removal; and stage 4's connections: an
 //! address another holds, a connection that does not connect, one email per ED, one that did not
 //! connect sent again (FINDINGS A-393), and a credential key that is one node's (A-395).
 
@@ -13,6 +15,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use json_router::package_store::{
+    OfferOutcome, PackageStore, PackageStores, Released, WithdrawOutcome,
+};
 use json_router::solution_package::{parse_package_value, rfc3339_utc};
 
 use crate::fixtures::{
@@ -39,40 +44,58 @@ fn timings() -> Timings {
     }
 }
 
-/// SY.deploy as it starts, from its state alone.
+/// The package stores of a test's state, beside SY.deploy's own files: the .deb's
+/// (`solutions/`) and Archi's (`packages/`).
+fn packages_of(store: &Store) -> PackageStores {
+    PackageStores::new(
+        store.root().join("solutions"),
+        store.root().join("packages"),
+    )
+}
+
+/// SY.deploy as it starts, from its state and the package stores alone.
 fn open_empty(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::UnboundedReceiver<Job>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let admin: Arc<dyn AdminApi> = fake.clone();
     let world: Arc<dyn World> = fake.clone();
-    let deployer = Deployer::open(admin, world, store.clone(), timings(), tx).expect("opened");
+    let deployer = Deployer::open(
+        admin,
+        world,
+        store.clone(),
+        packages_of(store),
+        timings(),
+        tx,
+    )
+    .expect("opened");
     (deployer, rx)
 }
 
-/// SY.deploy started, and Archi's publish of the packages Fluxbee ships, as at Archi's start.
+/// SY.deploy started on an installation that ships plain-ed 4, and the connection email-imap 1,
+/// the fixture the connection tests use until io.imap brings its own package.
 async fn open(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::UnboundedReceiver<Job>) {
-    let (deployer, rx) = open_empty(fake, store);
-    publish_shipped(&deployer).await;
-    (deployer, rx)
+    ship(store, plain_ed_4_value());
+    ship(store, email_imap_value());
+    open_empty(fake, store)
 }
 
-/// What Archi publishes at its start, plain-ed 4, and the connection email-imap 1, the fixture the
-/// connection tests use until io.imap brings its own package.
-async fn publish_shipped(deployer: &Deployer) {
-    for package in [plain_ed_4_value(), email_imap_value()] {
-        let published = publish(deployer, package).await;
-        assert_eq!(published["status"], json!("ok"), "{published}");
-    }
+/// A package the .deb ships: its file in the .deb's store, as an update writes it.
+fn ship(store: &Store, package: Value) {
+    let id = package["id"].as_str().expect("an id");
+    let version = package["version"].as_str().expect("a version");
+    let path = packages_of(store).place(PackageStore::System, id, version);
+    std::fs::create_dir_all(path.parent().expect("a dir")).expect("the dir");
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&package).expect("serializes"),
+    )
+    .expect("written");
 }
 
-/// A package published as Archi publishes one, through SY.admin.
-async fn publish(deployer: &Deployer, package: Value) -> Value {
-    deployer
-        .handle(
-            "command",
-            "cd_publish",
-            json!({"package": package, "_caller": {"by": "SY.architect", "tenant_id": null}}),
-        )
-        .await
+/// A package Archi releases: written once in its store, offered from that moment.
+fn release(store: &Store, package: Value) -> Released {
+    packages_of(store)
+        .write_release(&package)
+        .expect("released")
 }
 
 async fn drain(deployer: &Deployer, rx: &mut mpsc::UnboundedReceiver<Job>) {
@@ -523,7 +546,7 @@ async fn the_checks_come_before_any_step_and_record_nothing() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, _rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let refused = |change: &dyn Fn(&mut Value)| {
         let mut order = order("cloud-ed-check");
         change(&mut order);
@@ -973,8 +996,7 @@ async fn a_package_whose_two_blanks_name_one_key_is_refused_and_each_key_goes_to
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    let published = publish(&deployer, billing_erp_value()).await;
-    assert_eq!(published["kept"], json!("new"), "{published}");
+    release(&store, billing_erp_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-erp").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     let grouping = json!({"kind": "ed", "id": short_id});
@@ -1386,7 +1408,7 @@ async fn an_ed_holds_one_email_connection_and_one_added_again_carries_its_email(
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, email_other_value()).await;
+    ship(&store, email_other_value());
     let (ed, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-e").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let founding = record_of(&deployer, &ed);
@@ -1472,7 +1494,7 @@ async fn a_connection_added_later_that_does_not_connect_retires_its_io_alone() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, email_other_value()).await;
+    ship(&store, email_other_value());
     let (ed, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-x").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let founding = record_of(&deployer, &ed);
@@ -1796,74 +1818,64 @@ async fn the_catalog_lists_the_shipped_packages_and_each_connection_with_its_she
         .filter_map(|s| s["id"].as_str())
         .collect();
     assert_eq!(ids, ["email-imap"]);
-    // Each copy is kept, and its publication.
-    assert_eq!(store.source_copies().len(), 2);
-    assert!(store
-        .publications()
-        .iter()
-        .all(|(_, _, state)| state["published"] == json!(true)));
+    // A copy is pinned by an order alone.
+    assert!(store.source_copies().is_empty());
     let _ = std::fs::remove_dir_all(store.root());
 }
 
 #[tokio::test]
-async fn three_versions_of_a_source_are_kept_and_every_one_a_deployment_runs() {
+async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_copies() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
-    // A deployment of version 4 runs.
-    let record = crate::desired::tests::founding_record();
-    store.save_deployment(&record).expect("saved");
-    let (deployer, _rx) = open(&fake, &store).await;
-    for version in ["6", "7", "8"] {
-        let mut package = plain_ed_4_value();
-        package["version"] = json!(version);
-        let published = publish(&deployer, package).await;
-        assert_eq!(published["kept"], json!("new"), "{published}");
-    }
-    let versions = |store: &Store| -> Vec<String> {
-        store
-            .source_copies()
-            .into_iter()
-            .filter(|(id, _, _)| id == "plain-ed")
-            .map(|(_, version, _)| version)
-            .collect()
-    };
-    assert_eq!(versions(&store), ["4", "6", "7", "8"]);
-    // A version's publication goes with its copy.
-    let published = |store: &Store| -> Vec<String> {
-        store
-            .publications()
-            .into_iter()
-            .filter(|(id, _, _)| id == "plain-ed")
-            .map(|(_, version, _)| version)
-            .collect()
-    };
-    assert_eq!(published(&store), ["4", "6", "7", "8"]);
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-up").await;
+    // An update ships plain-ed 5 and drops 4.
+    let mut five = plain_ed_4_value();
+    five["version"] = json!("5");
+    ship(&store, five);
+    std::fs::remove_file(
+        deployer
+            .packages
+            .place(PackageStore::System, "plain-ed", "4"),
+    )
+    .expect("dropped");
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    assert_eq!(catalog["sources"][0]["newest"], json!("8"));
-    // A version that would be neither among the three newest nor run by a deployment is refused:
-    // it would not be kept (FINDINGS A-375).
-    let mut older = plain_ed_4_value();
-    older["version"] = json!("5");
-    let refused = publish(&deployer, older).await;
-    assert_eq!(code(&refused), "VERSION_TOO_OLD", "{refused}");
-    assert_eq!(versions(&store), ["4", "6", "7", "8"]);
-    // A deployment that failed at its connection runs nothing and keeps no version (A-403).
-    deployer.update_record(&record.deployment_id, |record| {
-        record.state = DeploymentState::Failed;
-        record.failure = Some(crate::store::Failure {
-            operation: "deploy".to_string(),
-            step: "check_connection:mailbox".to_string(),
-            error_code: crate::store::CONNECTION_FAILED.to_string(),
-            error_detail: "the connection answered auth_failed".to_string(),
-            at_ms: 1,
-            connection: None,
-        });
-    });
-    deployer.refresh_catalog().expect("refreshed");
-    assert_eq!(versions(&store), ["6", "7", "8"]);
-    assert_eq!(published(&store), ["6", "7", "8"]);
+    let versions: Vec<&str> = catalog["sources"][0]["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .filter_map(|version| version["version"].as_str())
+        .collect();
+    assert_eq!(versions, ["5"], "{catalog}");
+    let mut four = birth("cloud-ed-up-4", "ana@lab.test");
+    let refused = deployer.handle("command", "cd_deploy", four.clone()).await;
+    assert_eq!(code(&refused), "SOURCE_NOT_FOUND", "{refused}");
+    // A new ED is born of 5, which its order pins.
+    four["source"]["version"] = json!("5");
+    let newer = deployer.handle("command", "cd_deploy", four).await;
+    assert_eq!(newer["accepted"], json!(true), "{newer}");
+    drain(&deployer, &mut rx).await;
+    let copies: Vec<String> = store
+        .source_copies()
+        .into_iter()
+        .map(|(id, version, _)| format!("{id}/{version}"))
+        .collect();
+    assert_eq!(copies, ["plain-ed/4", "plain-ed/5"]);
+    // The ED of 4 runs on its copy: it is removed with it, after a restart too.
+    drop(deployer);
+    let (deployer, mut rx) = open_empty(&fake, &store);
+    let removing = deployer
+        .handle(
+            "command",
+            "cd_remove",
+            json!({"grouping_id": ed["grouping"]["id"]}),
+        )
+        .await;
+    assert_eq!(removing["accepted"], json!(true), "{removing}");
+    drain(&deployer, &mut rx).await;
+    assert_eq!(record_of(&deployer, &ed).state, DeploymentState::Removed);
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -1937,10 +1949,17 @@ async fn an_order_of_the_wrong_kind_or_unknown_is_refused() {
         code(&deployer.handle("command", "cd_list", json!({})).await),
         "INVALID_REQUEST"
     );
-    assert_eq!(
-        code(&deployer.handle("command", "cd_publish", json!({})).await),
-        "INVALID_REQUEST"
-    );
+    // The publish is gone: the catalog is the package stores.
+    for gone in ["cd_publish", "cd_unpublish", "cd_delete_source"] {
+        let answer = deployer.handle("command", gone, json!({})).await;
+        assert_eq!(code(&answer), "INVALID_REQUEST", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("has no action")),
+            "{answer}"
+        );
+    }
     assert_eq!(
         code(
             &deployer
@@ -1952,7 +1971,7 @@ async fn an_order_of_the_wrong_kind_or_unknown_is_refused() {
     let _ = std::fs::remove_dir_all(store.root());
 }
 
-// --- stage 3: the catalog from publishes --------------------------------------------------------
+// --- the catalog from the package stores --------------------------------------------------------
 
 /// A capability's order into a grouping.
 fn capability_order(key: &str, id: &str, grouping: Value) -> Value {
@@ -1967,113 +1986,104 @@ fn capability_order(key: &str, id: &str, grouping: Value) -> Value {
 }
 
 #[tokio::test]
-async fn no_deployment_is_taken_until_a_package_is_published() {
+async fn a_new_installation_offers_what_the_deb_ships_from_its_first_answer() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
+    // Nothing shipped: nothing offered, and an order finds no package.
     let (deployer, _rx) = open_empty(&fake, &store);
+    let catalog = deployer.handle("query", "cd_catalog", json!({})).await;
+    assert_eq!(catalog["sources"], json!([]), "{catalog}");
     let answer = deployer
         .handle("command", "cd_deploy", order("cloud-ed-early"))
         .await;
-    assert_eq!(code(&answer), "CATALOG_NOT_READY", "{answer}");
-    assert_eq!(answer["retryable"], json!(true));
-    let catalog = deployer.handle("query", "cd_catalog", json!({})).await;
-    assert_eq!(catalog["sources"], json!([]), "{catalog}");
-    let published = publish(&deployer, plain_ed_4_value()).await;
+    assert_eq!(code(&answer), "SOURCE_NOT_FOUND", "{answer}");
+    // The .deb's package, read at the next call: nothing published, nothing started again.
+    ship(&store, plain_ed_4_value());
+    let catalog = deployer
+        .handle("query", "cd_catalog", json!({"kind": "executive"}))
+        .await;
     assert_eq!(
-        (published["kept"].clone(), published["hash"].clone()),
-        (json!("new"), json!(plain_ed_4().hash)),
-        "{published}"
+        catalog["sources"][0]["versions"][0]["hash"],
+        json!(plain_ed_4().hash),
+        "{catalog}"
     );
-    publish_shipped(&deployer).await;
     let answer = deployer
         .handle("command", "cd_deploy", order("cloud-ed-early"))
         .await;
     assert_eq!(answer["accepted"], json!(true), "{answer}");
-    // After a restart, its own copies are its catalog.
+    // The order pinned its version's copy, the package's canonical bytes.
+    assert_eq!(
+        store.source_copies(),
+        [(
+            "plain-ed".to_string(),
+            "4".to_string(),
+            plain_ed_4().canonical
+        )]
+    );
+    // SY.deploy started again offers the same.
     drop(deployer);
     let (deployer, _rx) = open_empty(&fake, &store);
-    assert!(deployer.catalog_ready());
+    assert_eq!(deployer.catalog().len(), 1);
     let _ = std::fs::remove_dir_all(store.root());
 }
 
 #[tokio::test]
-async fn a_publish_keeps_its_copy_once_and_refuses_another_content_under_its_version() {
+async fn a_version_the_stores_hold_with_another_content_is_left_out() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
-    let (deployer, _rx) = open(&fake, &store).await;
-    let again = publish(&deployer, plain_ed_4_value()).await;
-    assert_eq!(
-        again,
-        json!({"status": "ok", "kept": "already", "id": "plain-ed", "version": "4", "hash": plain_ed_4().hash})
-    );
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-ch").await;
+    // An update ships plain-ed 4 changed: a change is a new version, so it is left out. A package
+    // that does not pass its check is left out as well.
     let mut changed = plain_ed_4_value();
     changed["title"] = json!("Another title");
-    assert_eq!(code(&publish(&deployer, changed).await), "PACKAGE_CHANGED");
-    // The copy is the first one's bytes.
-    let copy = store
-        .source_copies()
-        .into_iter()
-        .find(|(id, version, _)| id == "plain-ed" && version == "4")
-        .expect("plain-ed 4's copy");
-    assert_eq!(copy.2, plain_ed_4().canonical);
-    // A package the checks refuse names why; one past a message's bytes is refused as such. A
-    // package names its kind and its offer, and an executive's person its email.
-    for (section, why) in [
-        ("kind", "kind"),
-        ("offered_to", "offered_to"),
-        ("email", "names its email"),
-    ] {
-        let mut wrong = plain_ed_4_value();
-        wrong["version"] = json!("5");
-        let sections = if section == "email" {
-            &mut wrong["founds"]["person"]
-        } else {
-            &mut wrong
-        };
-        sections.as_object_mut().expect("o").remove(section);
-        let invalid = publish(&deployer, wrong).await;
-        assert_eq!(code(&invalid), "PACKAGE_INVALID", "{section}: {invalid}");
-        assert!(
-            invalid["message"]
-                .as_str()
-                .is_some_and(|message| message.contains(why)),
-            "{section}: {invalid}"
-        );
-    }
-    let mut two_doors = billing_value();
-    let door = two_doors["nodes"][2].clone();
-    two_doors["nodes"].as_array_mut().expect("nodes").push(door);
-    let invalid = publish(&deployer, two_doors).await;
-    assert_eq!(code(&invalid), "PACKAGE_INVALID", "{invalid}");
-    let mut no_credential = email_imap_value();
-    no_credential["id"] = json!("email-broken");
-    no_credential
-        .as_object_mut()
-        .expect("o")
-        .remove("credential");
-    let invalid = publish(&deployer, no_credential).await;
-    assert_eq!(code(&invalid), "PACKAGE_INVALID", "{invalid}");
-    let mut large = billing_value();
-    large["description"] = json!("x".repeat(json_router::solution_package::PACKAGE_MAX_BYTES));
-    assert_eq!(code(&publish(&deployer, large).await), "PACKAGE_TOO_LARGE");
-    // A tenant's claim publishes nothing; a publish takes its package alone.
-    let claimed = deployer
+    ship(&store, changed.clone());
+    let mut kindless = plain_ed_4_value();
+    kindless["version"] = json!("6");
+    kindless.as_object_mut().expect("o").remove("kind");
+    ship(&store, kindless);
+    let catalog = deployer
+        .handle("query", "cd_catalog", json!({"kind": "executive"}))
+        .await;
+    assert_eq!(catalog["sources"], json!([]), "{catalog}");
+    assert_eq!(
+        code(
+            &deployer
+                .handle(
+                    "command",
+                    "cd_deploy",
+                    birth("cloud-ed-ch2", "ana@lab.test")
+                )
+                .await
+        ),
+        "SOURCE_NOT_FOUND"
+    );
+    // The ED runs on its copy, the first content's.
+    let record = record_of(&deployer, &ed);
+    assert_eq!(
+        deployer.source_of(&record).expect("its copy").hash,
+        plain_ed_4().hash
+    );
+    // Once no record names the copy, the version is offered as the stores hold it.
+    deployer
         .handle(
             "command",
-            "cd_publish",
-            json!({"package": billing_value(), "_caller": cloud(TENANT)}),
+            "cd_remove",
+            json!({"grouping_id": ed["grouping"]["id"]}),
         )
         .await;
-    assert_eq!(code(&claimed), "INVALID_REQUEST", "{claimed}");
-    let extra = deployer
-        .handle(
-            "command",
-            "cd_publish",
-            json!({"package": billing_value(), "force": true}),
-        )
+    drain(&deployer, &mut rx).await;
+    let forgotten = forget(&deployer, &record.deployment_id, operator()).await;
+    assert_eq!(forgotten["forgotten"], json!(true), "{forgotten}");
+    assert!(store.source_copies().is_empty());
+    let catalog = deployer
+        .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    assert_eq!(code(&extra), "INVALID_REQUEST");
-    assert_eq!(store.source_copies().len(), 2);
+    assert_eq!(
+        catalog["sources"][0]["versions"][0]["hash"],
+        json!(parse_package_value(&changed).expect("parses").hash),
+        "{catalog}"
+    );
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -2082,31 +2092,25 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    assert_eq!(
-        publish(&deployer, billing_value()).await["kept"],
-        json!("new")
-    );
     let ed = born(&deployer, &mut rx, "cloud-ed-w").await;
     // A newer version, then the ED's own withdrawn.
     let mut newer = plain_ed_4_value();
     newer["version"] = json!("5");
-    assert_eq!(publish(&deployer, newer).await["kept"], json!("new"));
-    let withdrawn = deployer
-        .handle(
-            "command",
-            "cd_unpublish",
-            json!({"id": "plain-ed", "version": "4", "_caller": operator()}),
-        )
-        .await;
-    assert_eq!(
-        withdrawn,
-        json!({"status": "ok", "id": "plain-ed", "version": "4", "published": false, "deployments": 1})
-    );
+    ship(&store, newer);
+    assert!(matches!(
+        deployer.packages.withdraw("plain-ed", "4", "operator", 1),
+        Ok(WithdrawOutcome::Withdrawn(_))
+    ));
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
     // Version 5 is still offered: the newest offered is the catalog's.
     assert_eq!(catalog["sources"][0]["newest"], json!("5"), "{catalog}");
+    assert_eq!(
+        catalog["sources"][0]["versions"].as_array().map(Vec::len),
+        Some(1),
+        "{catalog}"
+    );
     assert_eq!(
         code(
             &deployer
@@ -2115,9 +2119,17 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
         ),
         "SOURCE_NOT_FOUND"
     );
-    // The ED that runs it is removed with it, after a restart too.
+    // The ED that runs it is removed with it, after a restart too: still withdrawn.
     drop(deployer);
     let (deployer, mut rx) = open_empty(&fake, &store);
+    assert_eq!(
+        code(
+            &deployer
+                .handle("command", "cd_deploy", order("cloud-ed-w2"))
+                .await
+        ),
+        "SOURCE_NOT_FOUND"
+    );
     let removing = deployer
         .handle(
             "command",
@@ -2127,15 +2139,11 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
         .await;
     assert_eq!(removing["accepted"], json!(true), "{removing}");
     drain(&deployer, &mut rx).await;
-    let id = ed["deployment_id"].as_str().expect("id");
+    assert_eq!(record_of(&deployer, &ed).state, DeploymentState::Removed);
+    // Offered again, it is listed again.
     assert_eq!(
-        deployer.record(id).expect("record").state,
-        DeploymentState::Removed
-    );
-    // Published again, it is offered again; an unknown version is not withdrawn.
-    assert_eq!(
-        publish(&deployer, plain_ed_4_value()).await["kept"],
-        json!("already")
+        deployer.packages.offer("plain-ed", "4"),
+        Ok(OfferOutcome::Offered)
     );
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
@@ -2145,33 +2153,14 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
         Some(2),
         "{catalog}"
     );
-    assert_eq!(
-        code(
-            &deployer
-                .handle(
-                    "command",
-                    "cd_unpublish",
-                    json!({"id": "plain-ed", "version": "9"})
-                )
-                .await
-        ),
-        "SOURCE_NOT_FOUND"
-    );
+    // A withdrawals' file that does not read offers nothing: it fails closed.
+    std::fs::write(deployer.packages.withdrawals_path(), b"{").expect("written");
+    let catalog = deployer.handle("query", "cd_catalog", json!({})).await;
+    assert_eq!(catalog["sources"], json!([]), "{catalog}");
     let _ = std::fs::remove_dir_all(store.root());
 }
 
 // --- a version deleted, a deployment forgotten ----------------------------------------------------
-
-/// `cd_delete_source`, as the operator or Archi sends it.
-async fn delete_source(deployer: &Deployer, id: &str, version: &str, caller: Value) -> Value {
-    deployer
-        .handle(
-            "command",
-            "cd_delete_source",
-            json!({"id": id, "version": version, "_caller": caller}),
-        )
-        .await
-}
 
 /// `cd_forget`, as the operator or Archi sends it.
 async fn forget(deployer: &Deployer, deployment_id: &str, caller: Value) -> Value {
@@ -2185,11 +2174,11 @@ async fn forget(deployer: &Deployer, deployment_id: &str, caller: Value) -> Valu
 }
 
 #[tokio::test]
-async fn a_package_version_is_deleted_once_no_deployment_runs_it() {
+async fn a_deleted_version_leaves_the_catalog_and_its_deployment_runs_on_its_copy() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-del").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     let capability = deployer
@@ -2201,35 +2190,11 @@ async fn a_package_version_is_deleted_once_no_deployment_runs_it() {
         .await;
     assert_eq!(capability["accepted"], json!(true), "{capability}");
     drain(&deployer, &mut rx).await;
-    // A version a deployment runs is not deleted: the refusal names it.
-    let refused = delete_source(&deployer, "billing", "1", operator()).await;
-    assert_eq!(code(&refused), "SOURCE_IN_USE", "{refused}");
-    assert_eq!(refused["deployments"], json!([capability["deployment_id"]]));
-    // A tenant's claim deletes nothing.
-    let claimed = delete_source(&deployer, "billing", "1", cloud(TENANT)).await;
-    assert_eq!(code(&claimed), "INVALID_REQUEST", "{claimed}");
-    // Removed, it runs nothing: the copy and its publication go, and the catalog offers it no more.
+    // Deleted while a deployment runs it: the catalog offers it no more, and no order takes it.
     deployer
-        .handle(
-            "command",
-            "cd_remove",
-            json!({"deployment_id": capability["deployment_id"]}),
-        )
-        .await;
-    drain(&deployer, &mut rx).await;
-    let deleted = delete_source(&deployer, "billing", "1", operator()).await;
-    assert_eq!(
-        deleted,
-        json!({"status": "ok", "id": "billing", "version": "1", "deleted": true})
-    );
-    assert!(store
-        .source_copies()
-        .iter()
-        .all(|(id, _, _)| id != "billing"));
-    assert!(store
-        .publications()
-        .iter()
-        .all(|(id, _, _)| id != "billing"));
+        .packages
+        .delete_own("billing", "1")
+        .expect("deleted");
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "capability"}))
         .await;
@@ -2246,66 +2211,94 @@ async fn a_package_version_is_deleted_once_no_deployment_runs_it() {
         )
         .await;
     assert_eq!(code(&order), "SOURCE_NOT_FOUND", "{order}");
-    // The removed deployment still reads, its copy gone.
+    // The deployment runs on its copy: it is removed with it, after a restart too.
+    drop(deployer);
+    let (deployer, mut rx) = open_empty(&fake, &store);
     let id = capability["deployment_id"].as_str().expect("id");
-    let got = deployer
-        .handle("query", "cd_get", json!({"deployment_id": id}))
+    deployer
+        .handle("command", "cd_remove", json!({"deployment_id": id}))
         .await;
-    assert_eq!(got["status"], json!("ok"), "{got}");
+    drain(&deployer, &mut rx).await;
     assert_eq!(
         deployer.record(id).expect("record").state,
         DeploymentState::Removed
     );
-    // Deleted again: SY.deploy keeps no such version.
-    let again = delete_source(&deployer, "billing", "1", operator()).await;
-    assert_eq!(code(&again), "SOURCE_NOT_FOUND", "{again}");
-    // A copy that does not read, which the catalog leaves out, goes as well, with its publication.
-    store
-        .keep_source_copy("old-ed", "1", b"{\"schema\": 1, \"kind\": \"ed\"}")
-        .expect("kept");
-    store
-        .save_publication("old-ed", "1", &json!({"published": true}))
-        .expect("saved");
-    deployer.refresh_catalog().expect("refreshed");
-    let unread = delete_source(&deployer, "old-ed", "1", operator()).await;
-    assert_eq!(unread["deleted"], json!(true), "{unread}");
-    assert!(store
-        .source_copies()
-        .iter()
-        .all(|(id, _, _)| id != "old-ed"));
-    assert!(store.publications().iter().all(|(id, _, _)| id != "old-ed"));
+    // Each copy goes with the last record that names it, once its grouping holds nothing.
+    deployer
+        .handle("command", "cd_remove", json!({"grouping_id": short_id}))
+        .await;
+    drain(&deployer, &mut rx).await;
+    let copies = |store: &Store| -> Vec<String> {
+        store
+            .source_copies()
+            .into_iter()
+            .map(|(id, version, _)| format!("{id}/{version}"))
+            .collect()
+    };
+    assert_eq!(copies(&store), ["billing/1", "plain-ed/4"]);
+    assert_eq!(
+        forget(&deployer, id, operator()).await["forgotten"],
+        json!(true)
+    );
+    assert_eq!(copies(&store), ["plain-ed/4"]);
+    let founding = ed["deployment_id"].as_str().expect("id");
+    assert_eq!(
+        forget(&deployer, founding, operator()).await["forgotten"],
+        json!(true)
+    );
+    assert!(copies(&store).is_empty());
     let _ = std::fs::remove_dir_all(store.root());
 }
 
 #[tokio::test]
-async fn an_order_whose_version_is_deleted_while_it_is_checked_takes_nothing() {
+async fn a_copy_no_record_names_goes_at_the_start() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    store
+        .keep_source_copy("old-ed", "1", b"{\"schema\": 1}")
+        .expect("kept");
+    let (deployer, _rx) = open(&fake, &store).await;
+    assert!(store.source_copies().is_empty());
+    assert!(deployer.inner.lock().expect("inner").sources.is_empty());
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+#[tokio::test]
+async fn an_order_whose_version_changed_while_it_was_checked_takes_nothing() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-race").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
     let records = lock_records(&deployer);
-    let release = Arc::new(tokio::sync::Notify::new());
-    fake.state.lock().expect("fake").held = Some(("vault_list".to_string(), Arc::clone(&release)));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    fake.state.lock().expect("fake").held = Some(("vault_list".to_string(), Arc::clone(&gate)));
     let order = capability_order("cap-race", "billing", json!({"kind": "ed", "id": short_id}));
-    let (answer, deleted) = tokio::join!(deployer.handle("command", "cd_deploy", order), async {
-        // The order waits at its keys' check, not yet recorded: the version goes meanwhile.
+    let (answer, ()) = tokio::join!(deployer.handle("command", "cd_deploy", order), async {
+        // The order waits at its keys' check, not yet recorded: meanwhile another content of
+        // billing 1 is pinned, as by an order of the version changed in the stores.
         while fake.state.lock().expect("fake").held_calls == 0 {
             tokio::task::yield_now().await;
         }
         assert_eq!(lock_records(&deployer), records);
-        let deleted = delete_source(&deployer, "billing", "1", operator()).await;
+        let mut changed = billing_value();
+        changed["title"] = json!("Billing, changed");
+        let parsed = parse_package_value(&changed).expect("parses");
+        deployer
+            .inner
+            .lock()
+            .expect("inner")
+            .sources
+            .insert(("billing".to_string(), "1".to_string()), parsed);
         fake.state.lock().expect("fake").held = None;
-        release.notify_waiters();
-        deleted
+        gate.notify_waiters();
     });
-    assert_eq!(deleted["deleted"], json!(true), "{deleted}");
     assert_eq!(code(&answer), "SOURCE_NOT_FOUND", "{answer}");
     assert!(
         answer["message"]
             .as_str()
-            .is_some_and(|message| message.contains("deleted while the order was checked")),
+            .is_some_and(|message| message.contains("changed while the order was checked")),
         "{answer}"
     );
     // Nothing of the order is left: no record, on disk or in memory, and no journal.
@@ -2404,17 +2397,17 @@ async fn the_catalog_offers_each_tenant_its_own_by_kind_and_each_ed_its_capabili
     let (deployer, mut rx) = open(&fake, &store).await;
     let ed = born(&deployer, &mut rx, "cloud-ed-c").await;
     let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     // A custom capability of the other tenant, and one narrowed to another ED.
     let mut custom = billing_value();
     custom["id"] = json!("billing-custom");
     custom["origin"] = json!("custom");
     custom["offered_to"] = json!({"tenants": [OTHER_TENANT]});
-    assert_eq!(publish(&deployer, custom).await["kept"], json!("new"));
+    release(&store, custom);
     let mut narrowed = billing_value();
     narrowed["id"] = json!("billing-narrow");
     narrowed["offered_to"] = json!({"tenants": "all", "eds": ["ed5aaaaaaa"]});
-    publish(&deployer, narrowed).await;
+    release(&store, narrowed);
     let listed = |answer: &Value| -> Vec<String> {
         answer["sources"]
             .as_array()
@@ -2529,7 +2522,7 @@ async fn a_capability_goes_into_its_ed_its_door_last_and_leaves_first() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-cap").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let short_id = ed["grouping"]["short_id"]
@@ -2738,7 +2731,7 @@ async fn an_ed_s_removal_removes_its_capabilities_and_connections_first() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let (ed, mailbox_record) = born_with_mailbox(&deployer, &mut rx, "cloud-ed-r").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let short_id = ed["grouping"]["short_id"]
@@ -2795,7 +2788,7 @@ async fn the_tenant_s_grouping_is_made_by_the_first_deployment_that_needs_it() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, every_ed_value()).await;
+    release(&store, every_ed_value());
     // An infrastructure: an agent and a connector, general for every ED of the tenant.
     let mut infrastructure = billing_value();
     infrastructure["id"] = json!("crm-sync");
@@ -2811,10 +2804,7 @@ async fn the_tenant_s_grouping_is_made_by_the_first_deployment_that_needs_it() {
             .deploys_into(),
         "tenant"
     );
-    assert_eq!(
-        publish(&deployer, infrastructure).await["kept"],
-        json!("new")
-    );
+    release(&store, infrastructure);
     // A capability of every ED goes into the tenant's grouping, never an ED's.
     let into_ed = deployer
         .handle(
@@ -2955,7 +2945,7 @@ async fn a_door_whose_retire_left_its_ilk_active_is_marked_by_sy_deploy() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-m").await;
     let short_id = ed["grouping"]["short_id"]
         .as_str()
@@ -3686,7 +3676,7 @@ async fn a_connection_added_later_that_meets_an_untrusted_certificate_is_sent_ag
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, email_other_value()).await;
+    ship(&store, email_other_value());
     let (ed, _) = mailbox_removed(&deployer, &mut rx, "cloud-ed-pin").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let short_id = ed["grouping"]["short_id"]
@@ -3817,7 +3807,7 @@ async fn a_capability_removed_and_added_again_takes_back_its_agent_s_connector_s
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     let ed = born(&deployer, &mut rx, "cloud-ed-rc").await;
     let person = ed["grouping"]["id"].as_str().expect("ED").to_string();
     let short_id = ed["grouping"]["short_id"]
@@ -3986,11 +3976,11 @@ async fn a_name_a_deployment_not_removed_or_an_active_ilk_holds_is_still_refused
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, billing_value()).await;
+    release(&store, billing_value());
     // Another capability whose nodes have billing's names.
     let mut copy = billing_value();
     copy["id"] = json!("billing-copy");
-    assert_eq!(publish(&deployer, copy).await["kept"], json!("new"));
+    release(&store, copy);
     let ed = born(&deployer, &mut rx, "cloud-ed-rn").await;
     let short_id = ed["grouping"]["short_id"]
         .as_str()
@@ -4238,7 +4228,7 @@ async fn an_infrastructure_removed_from_a_living_tenant_grouping_takes_back_its_
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
-    publish(&deployer, every_ed_value()).await;
+    release(&store, every_ed_value());
     let mut infrastructure = billing_value();
     infrastructure["id"] = json!("crm-sync");
     infrastructure["kind"] = json!("infrastructure");
@@ -4246,7 +4236,7 @@ async fn an_infrastructure_removed_from_a_living_tenant_grouping_takes_back_its_
     infrastructure["nodes"].as_array_mut().expect("nodes").pop();
     infrastructure["nodes"][0]["middle"] = json!("sync");
     infrastructure["nodes"][1]["middle"] = json!("sync");
-    publish(&deployer, infrastructure).await;
+    release(&store, infrastructure);
     let all = deployer
         .handle(
             "command",

@@ -1,8 +1,16 @@
-//! SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2, §3, §5.1, §9; stage 3 §3, §4): the
-//! eight `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
+//! SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2, §3, §5.1, §9; stage 3 §4): the
+//! seven `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
 //! is recorded and journaled first, answered *accepted*, and run in the background by the runner
-//! (`runner.rs`), one deployment at a time, with a lock per grouping. Its catalog is what Archi
-//! published (`cd_publish`, `cd_unpublish`): each package's copy, and whether it is offered.
+//! (`runner.rs`), one deployment at a time, with a lock per grouping.
+//!
+//! Its catalog is the package stores (docs/package-catalog-one-store-v1.md), read at each
+//! `cd_catalog` and `cd_deploy` through the core library's one reader (`package_store`): every
+//! package the .deb ships and Archi released that passes its check, less the versions Archi
+//! withdrew. An order pins its version: the package's copy, written once under `sources/` when the
+//! order is taken, which its deployment runs on whatever the stores do after. A copy goes with the
+//! last record that names it (`cd_forget`), and at SY.deploy's start when no record names it. A
+//! version the stores hold with another content than a copy SY.deploy keeps is left out of the
+//! catalog, with an ERROR: a change is a new version.
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
 //! executive's order makes the ED alone, its person born with the email of the blank its person
@@ -32,12 +40,13 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
 use json_router::agent_assets::sha256_hex;
+use json_router::package_store::PackageStores;
 
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
-    compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
-    person_email, versions_kept, without_nulls, Offer, PackageKind, ParsedPackage, FAMILY_EMAIL,
-    GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
+    compare_versions, connection_address, key_requirements, parse_package, person_email,
+    without_nulls, Offer, PackageKind, ParsedPackage, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT,
+    RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -70,16 +79,6 @@ pub const HIVE_UNAVAILABLE: &str = "HIVE_UNAVAILABLE";
 pub const RUNTIME_NOT_AVAILABLE: &str = "RUNTIME_NOT_AVAILABLE";
 pub const BUSY: &str = "BUSY";
 pub const DEPLOYMENT_NOT_REMOVABLE: &str = "DEPLOYMENT_NOT_REMOVABLE";
-/// No package is published yet (stage 3 §3): retryable, as Archi publishes its packages at its
-/// start.
-pub const CATALOG_NOT_READY: &str = "CATALOG_NOT_READY";
-/// A publish's codes (stage 3 §3).
-pub const PACKAGE_INVALID: &str = "PACKAGE_INVALID";
-pub const PACKAGE_CHANGED: &str = "PACKAGE_CHANGED";
-pub const PACKAGE_TOO_LARGE: &str = "PACKAGE_TOO_LARGE";
-/// A version older than every version SY.deploy keeps of its package, and in use by none: it would
-/// not be kept (FINDINGS A-375).
-pub const VERSION_TOO_OLD: &str = "VERSION_TOO_OLD";
 /// An address's and a connection's codes (docs/digital-executive-v1-stage-4.md §2.4,
 /// docs/digital-executive-v1.md §61): an address another holds (the email an ED is born with, a
 /// connection's address), in identity or in SY.deploy's deployments; a second email connection of
@@ -90,26 +89,13 @@ pub const ADDRESS_TAKEN: &str = "ADDRESS_TAKEN";
 pub const ONE_EMAIL_PER_ED: &str = "ONE_EMAIL_PER_ED";
 pub const ADDRESS_NOT_THE_EDS: &str = "ADDRESS_NOT_THE_EDS";
 pub use crate::store::CONNECTION_FAILED;
-/// A package version a deployment that holds what its blanks gave it runs: its copy is not
-/// deleted (`cd_delete_source`).
-pub const SOURCE_IN_USE: &str = "SOURCE_IN_USE";
 /// A deployment that is not removed, or one whose grouping still holds a deployment: its record is
 /// not forgotten (`cd_forget`).
 pub const DEPLOYMENT_NOT_FORGETTABLE: &str = "DEPLOYMENT_NOT_FORGETTABLE";
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
-pub const COMMANDS: &[&str] = &[
-    "cd_deploy",
-    "cd_remove",
-    "cd_publish",
-    "cd_unpublish",
-    "cd_delete_source",
-    "cd_forget",
-];
+pub const COMMANDS: &[&str] = &["cd_deploy", "cd_remove", "cd_forget"];
 pub const QUERIES: &[&str] = &["cd_get", "cd_list", "cd_catalog", "cd_tree"];
-
-/// The versions of each package kept (§3.3): the last three, and every one a deployment runs.
-pub const SOURCE_VERSIONS_KEPT: usize = 3;
 
 /// A listing's page: 100 deployments without a limit, 200 at most.
 const LIST_DEFAULT_LIMIT: usize = 100;
@@ -136,7 +122,7 @@ const MINT_TRIES: usize = 8;
 /// that changed nothing and may pass when asked again.
 pub fn error_answer(code: &str, message: impl Into<String>) -> Value {
     let mut answer = json!({"status": "error", "error_code": code, "message": message.into()});
-    if matches!(code, BUSY | HIVE_UNAVAILABLE | CATALOG_NOT_READY) {
+    if matches!(code, BUSY | HIVE_UNAVAILABLE) {
         answer["retryable"] = json!(true);
     }
     answer
@@ -206,55 +192,6 @@ pub enum Job {
     },
 }
 
-/// A version's publication (stage 3 §3): whether it is offered, and its offer, as the last publish
-/// or withdraw left it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Publication {
-    pub published: bool,
-    pub offer: Offer,
-    pub by: String,
-    pub at_ms: u64,
-}
-
-impl Publication {
-    fn to_value(&self, kind: PackageKind) -> Value {
-        json!({
-            "published": self.published,
-            "origin": self.offer.origin.as_str(),
-            "offered_to": self.offer.offered_to_value(kind),
-            "by": self.by,
-            "updated_at_ms": self.at_ms,
-        })
-    }
-
-    fn from_value(kind: PackageKind, value: &Value) -> Result<Publication, String> {
-        Ok(Publication {
-            published: value["published"].as_bool().unwrap_or(false),
-            offer: Offer::parse(kind, &value["origin"], &value["offered_to"])?,
-            by: value["by"].as_str().unwrap_or_default().to_string(),
-            at_ms: value["updated_at_ms"].as_u64().unwrap_or_default(),
-        })
-    }
-}
-
-/// A version SY.deploy keeps: its package, and its publication; a copy whose publication is
-/// missing or does not read has none, and serves only the deployments that run it.
-#[derive(Debug, Clone)]
-pub struct CatalogEntry {
-    pub parsed: ParsedPackage,
-    pub publication: Option<Publication>,
-}
-
-impl CatalogEntry {
-    /// Its offer, while it is published.
-    pub fn offered(&self) -> Option<&Offer> {
-        self.publication
-            .as_ref()
-            .filter(|publication| publication.published)
-            .map(|publication| &publication.offer)
-    }
-}
-
 /// A grouping a deployment goes into that is there already, and its hive; an ED's with the email
 /// that identifies it.
 struct Existing {
@@ -299,14 +236,17 @@ pub struct Inner {
     pub records: BTreeMap<String, DeploymentRecord>,
     /// The groupings with a run queued or under way: their lock.
     pub busy: BTreeSet<String>,
-    /// The versions SY.deploy keeps, by id and version.
-    pub catalog: BTreeMap<(String, String), CatalogEntry>,
+    /// The copies SY.deploy keeps, by id and version: each version a deployment's record names,
+    /// pinned at its order.
+    pub sources: BTreeMap<(String, String), ParsedPackage>,
 }
 
 pub struct Deployer {
     pub admin: Arc<dyn AdminApi>,
     pub world: Arc<dyn World>,
     pub store: Store,
+    /// The package stores, the catalog's one reader.
+    pub packages: PackageStores,
     pub timings: Timings,
     pub inner: Mutex<Inner>,
     jobs: mpsc::UnboundedSender<Job>,
@@ -517,13 +457,14 @@ pub fn vault_list_call(
 }
 
 impl Deployer {
-    /// Opens SY.deploy's state: its records, its catalog (the copies and their publications, the
-    /// versions beyond what is kept removed), and the runs to resume: every deployment left
-    /// `deploying` or `removing`.
+    /// Opens SY.deploy's state: its records, the copies they name (a copy no record names goes),
+    /// and the runs to resume: every deployment left `deploying` or `removing`. The catalog is the
+    /// package stores, read at each call.
     pub fn open(
         admin: Arc<dyn AdminApi>,
         world: Arc<dyn World>,
         store: Store,
+        packages: PackageStores,
         timings: Timings,
         jobs: mpsc::UnboundedSender<Job>,
     ) -> Result<Arc<Deployer>, String> {
@@ -538,6 +479,7 @@ impl Deployer {
             admin,
             world,
             store,
+            packages,
             timings,
             inner: Mutex::new(Inner {
                 records: records
@@ -548,27 +490,40 @@ impl Deployer {
             }),
             jobs,
         });
-        deployer.refresh_catalog()?;
+        deployer.load_sources();
         deployer.resume();
         Ok(deployer)
     }
 
-    /// The catalog: the copies and their publications, the versions kept of each (§3.3), the
-    /// copies beyond them removed with their publications.
-    pub fn refresh_catalog(&self) -> Result<(), String> {
-        let mut known: BTreeMap<(String, String), ParsedPackage> = BTreeMap::new();
-        let copies = self.store.source_copies();
-        let on_disk: BTreeSet<(String, String)> = copies
-            .iter()
-            .map(|(id, version, _)| (id.clone(), version.clone()))
+    /// The copies, as SY.deploy starts: each one a record names, read. A copy no record names goes:
+    /// its last record was forgotten while it could not be removed, or its order took nothing. A
+    /// record whose copy is missing, or does not read, cannot converge, and is logged.
+    fn load_sources(&self) {
+        let mut inner = lock(&self.inner);
+        let named: BTreeSet<(String, String)> = inner
+            .records
+            .values()
+            .map(|record| (record.source.id.clone(), record.source.version.clone()))
             .collect();
-        for (id, version, bytes) in copies {
+        for (id, version, bytes) in self.store.source_copies() {
+            let key = (id.clone(), version.clone());
+            if !named.contains(&key) {
+                match self.store.remove_source_copy(&id, &version) {
+                    Ok(()) => {
+                        tracing::info!(package = %id, version = %version, "a package copy no record names was removed")
+                    }
+                    Err(err) => {
+                        tracing::error!(package = %id, version = %version, error = %err, "a package copy no record names could not be removed")
+                    }
+                }
+                continue;
+            }
             match std::str::from_utf8(&bytes)
                 .map_err(|err| err.to_string())
                 .and_then(parse_package)
             {
                 Ok(parsed) if parsed.package.id == id && parsed.package.version == version => {
-                    known.insert((id, version), parsed);
+                    inner.sources.insert(key, parsed);
                 }
                 Ok(_) => {
                     tracing::error!(package = %id, version = %version, "a package copy names another package; it is left out")
@@ -578,80 +533,38 @@ impl Deployer {
                 }
             }
         }
-        let mut publications: BTreeMap<(String, String), Value> = self
-            .store
-            .publications()
-            .into_iter()
-            .map(|(id, version, state)| ((id, version), state))
-            .collect();
-        let mut inner = lock(&self.inner);
-        // A deployment that failed at its connection runs nothing and keeps no version (A-403).
-        let in_use: BTreeSet<(String, String)> = inner
-            .records
-            .values()
-            .filter(|record| record.holds())
-            .map(|record| (record.source.id.clone(), record.source.version.clone()))
-            .collect();
-        let ids: BTreeSet<String> = known.keys().map(|(id, _)| id.clone()).collect();
-        let mut catalog = BTreeMap::new();
-        for id in ids {
-            let versions: Vec<String> = known
-                .keys()
-                .filter(|(of, _)| *of == id)
-                .map(|(_, version)| version.clone())
-                .collect();
-            let used: BTreeSet<String> = in_use
-                .iter()
-                .filter(|(of, _)| *of == id)
-                .map(|(_, version)| version.clone())
-                .collect();
-            let kept = versions_kept(&versions, &used, SOURCE_VERSIONS_KEPT);
-            for version in versions {
-                let key = (id.clone(), version.clone());
-                let Some(parsed) = known.remove(&key) else {
-                    continue;
-                };
-                let state = publications.remove(&key);
-                if kept.contains(&version) {
-                    let publication = match state
-                        .map(|state| Publication::from_value(parsed.package.kind, &state))
-                        .transpose()
-                    {
-                        Ok(publication) => publication,
-                        Err(err) => {
-                            tracing::error!(package = %id, version = %version, error = %err, "a version's publication does not read: it is not offered");
-                            None
-                        }
-                    };
-                    catalog.insert(
-                        key,
-                        CatalogEntry {
-                            parsed,
-                            publication,
-                        },
-                    );
-                } else if self.store.remove_source_copy(&id, &version).is_ok() {
-                    self.store.remove_publication(&id, &version);
-                    tracing::info!(package = %id, version = %version, "a package version beyond the ones kept was removed");
-                }
+        for (id, version) in named {
+            if !inner.sources.contains_key(&(id.clone(), version.clone())) {
+                tracing::error!(package = %id, version = %version, "SY.deploy holds no copy of a version a deployment's record names: that deployment cannot converge");
             }
         }
-        // A publication whose copy is gone goes too; one whose copy does not read stays with it.
-        for (id, version) in publications.into_keys() {
-            if !on_disk.contains(&(id.clone(), version.clone())) {
-                self.store.remove_publication(&id, &version);
-            }
-        }
-        inner.catalog = catalog;
-        Ok(())
     }
 
-    /// Whether SY.deploy takes deployments: it holds a published package (stage 3 §3).
-    pub fn catalog_ready(&self) -> bool {
-        lock(&self.inner)
-            .catalog
-            .values()
-            .any(|entry| entry.offered().is_some())
+    /// The catalog, read from the package stores now (docs/package-catalog-one-store-v1.md §3.2):
+    /// every package that passes its check and is not withdrawn. A withdrawals' file that does not
+    /// read offers nothing. A version the stores hold with another content than the copy
+    /// SY.deploy keeps of it is left out: a change is a new version.
+    pub fn catalog(&self) -> Vec<ParsedPackage> {
+        let catalog = self.packages.read();
+        if let Err(why) = &catalog.withdrawals {
+            tracing::error!(error = %why, "the withdrawals' file does not read: SY.deploy offers no package until it reads");
+            return Vec::new();
+        }
+        let inner = lock(&self.inner);
+        catalog
+            .offered()
+            .filter(|(stored, parsed)| {
+                let key = (stored.id.clone(), stored.version.clone());
+                match inner.sources.get(&key) {
+                    Some(copy) if copy.hash != parsed.hash => {
+                        tracing::error!(package = %stored.id, version = %stored.version, store = stored.store.as_str(), "the stores hold a version with another content than the copy its deployments run: a change is a new version, and this one is left out of the catalog");
+                        false
+                    }
+                    _ => true,
+                }
+            })
+            .map(|(_, parsed)| parsed.clone())
+            .collect()
     }
 
     fn resume(&self) {
@@ -737,13 +650,13 @@ impl Deployer {
         lock(&self.inner).busy.remove(grouping_key);
     }
 
-    /// The package a deployment runs, published or not: its copy, pinned by its hash.
+    /// The package a deployment runs, offered or not: its copy, pinned by its hash at its order.
     pub fn source_of(&self, record: &DeploymentRecord) -> Result<ParsedPackage, String> {
         let inner = lock(&self.inner);
         let parsed = inner
-            .catalog
+            .sources
             .get(&(record.source.id.clone(), record.source.version.clone()))
-            .map(|entry| entry.parsed.clone())
+            .cloned()
             .ok_or_else(|| {
                 format!(
                     "SY.deploy holds no copy of the source {} version {}",
@@ -768,9 +681,6 @@ impl Deployer {
         let answer = match (kind, action) {
             ("command", "cd_deploy") => self.cd_deploy(payload).await,
             ("command", "cd_remove") => self.cd_remove(payload),
-            ("command", "cd_publish") => self.cd_publish(payload),
-            ("command", "cd_unpublish") => self.cd_unpublish(payload),
-            ("command", "cd_delete_source") => self.cd_delete_source(payload),
             ("command", "cd_forget") => self.cd_forget(payload),
             ("query", "cd_get") => self.cd_get(payload).await,
             ("query", "cd_list") => self.cd_list(payload).await,
@@ -905,14 +815,7 @@ impl Deployer {
             return self.replay(existing, &caller);
         }
 
-        // The catalog: what Archi published, or the copies kept before a restart.
-        if !self.catalog_ready() {
-            return Err(error_answer(
-                CATALOG_NOT_READY,
-                "SY.deploy holds no published package yet: Archi publishes its packages at its start",
-            ));
-        }
-        // The package: a published version, offered to the tenant.
+        // The package: a version the catalog offers the tenant.
         let (parsed, offer) =
             self.offered_package(&tenant_id, &source_id, source_version.as_deref())?;
         let package = &parsed.package;
@@ -1143,21 +1046,41 @@ impl Deployer {
         let deployment_id = record.deployment_id.clone();
         {
             let mut inner = lock(&self.inner);
-            // The version, deleted while the order was checked (`cd_delete_source`, which takes it
-            // out of the catalog under this lock): the order takes nothing, and what it wrote goes.
+            // The order pins its version: its copy, written once, under the lock a record is taken
+            // and forgotten under, so no `cd_forget` removes it meanwhile. A copy of the version
+            // kept with another content (the stores changed while the order was checked, and
+            // another order pinned the change), or one that cannot be written: the order takes
+            // nothing, and what it wrote goes.
             let source = (record.source.id.clone(), record.source.version.clone());
-            if !inner.catalog.contains_key(&source) {
-                drop(inner);
-                if let Err(err) = self.store.forget_deployment(&deployment_id) {
-                    tracing::error!(deployment_id = %deployment_id, error = %err, "an order whose version was deleted left its record");
-                }
-                return Err(error_answer(
+            let kept = inner.sources.get(&source).map(|copy| copy.hash.clone());
+            let pinned = match kept {
+                Some(hash) if hash == part.parsed.hash => Ok(()),
+                Some(_) => Err(error_answer(
                     SOURCE_NOT_FOUND,
                     format!(
-                        "{} version {} was deleted while the order was checked",
+                        "{} version {} changed while the order was checked: a change is a new version",
                         source.0, source.1
                     ),
-                ));
+                )),
+                None => match self.store.keep_source_copy(
+                    &source.0,
+                    &source.1,
+                    &part.parsed.canonical,
+                ) {
+                    Ok(_) => {
+                        inner.sources.insert(source.clone(), part.parsed.clone());
+                        Ok(())
+                    }
+                    Err(err) => Err(error_answer(BUSY, err)),
+                },
+            };
+            if let Err(refusal) = pinned {
+                drop(inner);
+                tracing::error!(deployment_id = %deployment_id, package = %source.0, version = %source.1, refusal = %refusal, "an order pinned no copy of its version: it takes nothing");
+                if let Err(err) = self.store.forget_deployment(&deployment_id) {
+                    tracing::error!(deployment_id = %deployment_id, error = %err, "an order that pinned no copy left its record");
+                }
+                return Err(refusal);
             }
             inner.busy.insert(record.grouping_key().to_string());
             inner.records.insert(deployment_id.clone(), record);
@@ -1166,38 +1089,30 @@ impl Deployer {
         Ok(answer)
     }
 
-    /// The published version of a package the tenant is offered: the one named, or the newest.
+    /// The version of a package the catalog offers the tenant: the one named, or the newest.
     fn offered_package(
         &self,
         tenant_id: &str,
         source_id: &str,
         version: Option<&str>,
     ) -> Result<(ParsedPackage, Offer), Value> {
-        let inner = lock(&self.inner);
-        let mut versions: Vec<&CatalogEntry> = inner
-            .catalog
-            .iter()
-            .filter(|((id, _), entry)| {
-                *id == source_id
-                    && entry
-                        .offered()
-                        .is_some_and(|offer| offer.tenants.admits(tenant_id))
+        let mut versions: Vec<ParsedPackage> = self
+            .catalog()
+            .into_iter()
+            .filter(|parsed| {
+                parsed.package.id == source_id && parsed.package.offer.tenants.admits(tenant_id)
             })
-            .map(|(_, entry)| entry)
             .collect();
-        versions
-            .sort_by(|a, b| compare_versions(&b.parsed.package.version, &a.parsed.package.version));
+        versions.sort_by(|a, b| compare_versions(&b.package.version, &a.package.version));
         match version {
             Some(version) => versions
                 .into_iter()
-                .find(|entry| entry.parsed.package.version == version),
+                .find(|parsed| parsed.package.version == version),
             None => versions.into_iter().next(),
         }
-        .and_then(|entry| {
-            entry
-                .offered()
-                .cloned()
-                .map(|offer| (entry.parsed.clone(), offer))
+        .map(|parsed| {
+            let offer = parsed.package.offer.clone();
+            (parsed, offer)
         })
         .ok_or_else(|| {
             error_answer(
@@ -2287,8 +2202,8 @@ impl Deployer {
         Ok(answer)
     }
 
-    /// The published packages the caller's tenant is offered (stage 3 §4): system and catalog ones
-    /// to every tenant, a custom one to its tenant; by kind; with a grouping (an ED), only the
+    /// The packages the catalog offers the caller's tenant (stage 3 §4): system and catalog ones to
+    /// every tenant, a custom one to its tenant; by kind; with a grouping (an ED), only the
     /// capabilities its `eds` offers that ED.
     fn cd_catalog(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
@@ -2308,8 +2223,10 @@ impl Deployer {
                 })
             })
             .transpose()?;
+        let grouping_id = text_field(&fields, "grouping_id")?;
+        let catalog = self.catalog();
         let inner = lock(&self.inner);
-        let ed = match text_field(&fields, "grouping_id")? {
+        let ed = match grouping_id {
             Some(id) => Some(
                 inner
                     .records
@@ -2328,12 +2245,10 @@ impl Deployer {
             ),
             None => None,
         };
-        let mut by_id: BTreeMap<String, Vec<&CatalogEntry>> = BTreeMap::new();
-        for ((id, _), entry) in &inner.catalog {
-            let Some(offer) = entry.offered() else {
-                continue;
-            };
-            let package = &entry.parsed.package;
+        let mut by_id: BTreeMap<String, Vec<&ParsedPackage>> = BTreeMap::new();
+        for parsed in &catalog {
+            let package = &parsed.package;
+            let offer = &package.offer;
             let offered = tenant
                 .as_ref()
                 .is_none_or(|tenant| offer.tenants.admits(tenant))
@@ -2344,17 +2259,15 @@ impl Deployer {
                         || offer.eds.admits(ed)
                 });
             if offered {
-                by_id.entry(id.clone()).or_default().push(entry);
+                by_id.entry(package.id.clone()).or_default().push(parsed);
             }
         }
         let sources: Vec<Value> = by_id
             .into_iter()
             .map(|(id, mut versions)| {
-                versions.sort_by(|a, b| {
-                    compare_versions(&b.parsed.package.version, &a.parsed.package.version)
-                });
-                let newest = &versions[0].parsed.package;
-                let offer = versions[0].offered();
+                versions.sort_by(|a, b| compare_versions(&b.package.version, &a.package.version));
+                let newest = &versions[0].package;
+                let offer = &newest.offer;
                 let in_use = |version: &str| {
                     inner
                         .records
@@ -2369,23 +2282,23 @@ impl Deployer {
                 let mut source = json!({
                     "id": id,
                     "kind": newest.kind.as_str(),
-                    "origin": offer.map(|offer| offer.origin.as_str()),
-                    "offered_to": offer.map(|offer| offer.offered_to_value(newest.kind)),
+                    "origin": offer.origin.as_str(),
+                    "offered_to": offer.offered_to_value(newest.kind),
                     "deploys_into": newest.deploys_into(),
                     "title": newest.title,
                     "description": newest.description,
                     "founds": newest.founds.is_some(),
                     "newest": newest.version,
                     "blanks": catalog_blanks(newest),
-                    "versions": versions.iter().map(|entry| {
+                    "versions": versions.iter().map(|parsed| {
                         let mut version = json!({
-                            "version": entry.parsed.package.version,
-                            "hash": entry.parsed.hash,
-                            "blanks": catalog_blanks(&entry.parsed.package),
-                            "parts": catalog_parts(&entry.parsed.package),
-                            "deployments": in_use(&entry.parsed.package.version),
+                            "version": parsed.package.version,
+                            "hash": parsed.hash,
+                            "blanks": catalog_blanks(&parsed.package),
+                            "parts": catalog_parts(&parsed.package),
+                            "deployments": in_use(&parsed.package.version),
                         });
-                        with_connection_sheet(&mut version, &entry.parsed.package);
+                        with_connection_sheet(&mut version, &parsed.package);
                         version
                     }).collect::<Vec<_>>(),
                 });
@@ -2397,238 +2310,12 @@ impl Deployer {
         Ok(json!({"status": "ok", "sources": sources}))
     }
 
-    // --- cd_publish, cd_unpublish (stage 3 §3) -------------------------------------------------
-
-    /// A publish's caller: Archi or the operator, through SY.admin; never a tenant's claim.
-    fn publisher(caller: &Caller) -> Result<(), Value> {
-        match caller.tenant_id {
-            Some(_) => Err(error_answer(
-                INVALID_REQUEST,
-                "a package is published by Archi or the operator, never for a claimed tenant",
-            )),
-            None => Ok(()),
-        }
-    }
-
-    /// Whether a new `version` of the package `id` would be among the versions SY.deploy keeps: the
-    /// `SOURCE_VERSIONS_KEPT` newest, and those a deployment that holds something runs.
-    fn would_keep(&self, id: &str, version: &str) -> bool {
-        let inner = lock(&self.inner);
-        let mut versions: Vec<String> = inner
-            .catalog
-            .keys()
-            .filter(|(of, _)| of == id)
-            .map(|(_, kept)| kept.clone())
-            .collect();
-        versions.push(version.to_string());
-        let used: BTreeSet<String> = inner
-            .records
-            .values()
-            .filter(|record| record.holds() && record.source.id == id)
-            .map(|record| record.source.version.clone())
-            .collect();
-        versions_kept(&versions, &used, SOURCE_VERSIONS_KEPT).contains(version)
-    }
-
-    /// Takes a released package: checks it, keeps its copy (written once), and offers it. The same
-    /// version again is `already`; the same version with another content, `PACKAGE_CHANGED`.
-    fn cd_publish(&self, payload: Value) -> Answer {
-        let (caller, fields) = split_order(payload)?;
-        only_fields(&fields, &["package"], "cd_publish")?;
-        Self::publisher(&caller)?;
-        let package = match fields.get("package") {
-            Some(package @ Value::Object(_)) => package,
-            _ => {
-                return Err(error_answer(
-                    INVALID_REQUEST,
-                    "package is required, the package's JSON object",
-                ))
-            }
-        };
-        let size = serde_json::to_vec(package)
-            .map(|bytes| bytes.len())
-            .unwrap_or(usize::MAX);
-        if size > PACKAGE_MAX_BYTES {
-            return Err(error_answer(
-                PACKAGE_TOO_LARGE,
-                format!("the package is {size} bytes: a package is at most {PACKAGE_MAX_BYTES}"),
-            ));
-        }
-        let parsed =
-            parse_package_value(package).map_err(|why| error_answer(PACKAGE_INVALID, why))?;
-        let id = parsed.package.id.clone();
-        let version = parsed.package.version.clone();
-        let changed = || {
-            error_answer(
-                PACKAGE_CHANGED,
-                format!(
-                    "SY.deploy keeps {id} version {version} with another content: a change is a new version"
-                ),
-            )
-        };
-        let existing = lock(&self.inner)
-            .catalog
-            .get(&(id.clone(), version.clone()))
-            .map(|entry| entry.parsed.clone());
-        if existing.is_none() && !self.would_keep(&id, &version) {
-            return Err(error_answer(
-                VERSION_TOO_OLD,
-                format!(
-                    "SY.deploy keeps the {SOURCE_VERSIONS_KEPT} newest versions of {id} and those deployed: {version} is older than all of them and would not be kept; publish a newer version"
-                ),
-            ));
-        }
-        let (kept, hash) = match existing {
-            Some(copy) if copy.hash == parsed.hash => ("already", copy.hash),
-            Some(_) => return Err(changed()),
-            None => match self
-                .store
-                .keep_source_copy(&id, &version, &parsed.canonical)
-            {
-                Ok(true) => ("new", parsed.hash.clone()),
-                Ok(false) => ("already", parsed.hash.clone()),
-                Err(_) => return Err(changed()),
-            },
-        };
-        let publication = Publication {
-            published: true,
-            offer: parsed.package.offer.clone(),
-            by: caller.by.clone(),
-            at_ms: self.world.now_ms(),
-        };
-        self.store
-            .save_publication(&id, &version, &publication.to_value(parsed.package.kind))
-            .map_err(|err| error_answer(BUSY, err))?;
-        self.refresh_catalog()
-            .map_err(|err| error_answer(BUSY, err))?;
-        tracing::info!(package = %id, version = %version, kept, by = %caller.by, "a package was published");
-        Ok(json!({
-            "status": "ok",
-            "kept": kept,
-            "id": id,
-            "version": version,
-            "hash": hash,
-        }))
-    }
-
-    /// Withdraws a version: it is no longer offered; the deployments that run it keep it.
-    fn cd_unpublish(&self, payload: Value) -> Answer {
-        let (caller, fields) = split_order(payload)?;
-        only_fields(&fields, &["id", "version"], "cd_unpublish")?;
-        Self::publisher(&caller)?;
-        let id = text_field(&fields, "id")?
-            .ok_or_else(|| error_answer(INVALID_REQUEST, "id is required"))?;
-        let version = text_field(&fields, "version")?
-            .ok_or_else(|| error_answer(INVALID_REQUEST, "version is required"))?;
-        let (entry, deployments) = {
-            let inner = lock(&self.inner);
-            let entry = inner
-                .catalog
-                .get(&(id.clone(), version.clone()))
-                .cloned()
-                .ok_or_else(|| {
-                    error_answer(SOURCE_NOT_FOUND, "SY.deploy keeps no such package version")
-                })?;
-            let deployments = inner
-                .records
-                .values()
-                .filter(|record| {
-                    record.holds() && record.source.id == id && record.source.version == version
-                })
-                .count();
-            (entry, deployments)
-        };
-        if let Some(mut publication) = entry.publication {
-            if publication.published {
-                publication.published = false;
-                publication.by = caller.by.clone();
-                publication.at_ms = self.world.now_ms();
-                self.store
-                    .save_publication(
-                        &id,
-                        &version,
-                        &publication.to_value(entry.parsed.package.kind),
-                    )
-                    .map_err(|err| error_answer(BUSY, err))?;
-                self.refresh_catalog()
-                    .map_err(|err| error_answer(BUSY, err))?;
-                tracing::info!(package = %id, version = %version, by = %caller.by, deployments, "a package was withdrawn");
-            }
-        }
-        Ok(json!({
-            "status": "ok",
-            "id": id,
-            "version": version,
-            "published": false,
-            "deployments": deployments,
-        }))
-    }
-
-    /// Deletes one version of a package, Archi's or the operator's word: its copy and its
-    /// publication go, so SY.deploy neither offers it nor keeps it. Refused while a deployment that
-    /// holds what its blanks gave it runs the version (`SOURCE_IN_USE`, naming them): a removed
-    /// one, or one that failed at its connection, runs nothing. A copy that no longer reads, which
-    /// the catalog leaves out, is deleted as well. The version leaves the catalog under the lock an
-    /// order is recorded under, so no order takes it after (`cd_deploy`). Archi's CI publishes it
-    /// again while one of its stores holds its file.
-    fn cd_delete_source(&self, payload: Value) -> Answer {
-        let (caller, fields) = split_order(payload)?;
-        only_fields(&fields, &["id", "version"], "cd_delete_source")?;
-        Self::publisher(&caller)?;
-        let id = text_field(&fields, "id")?
-            .ok_or_else(|| error_answer(INVALID_REQUEST, "id is required"))?;
-        let version = text_field(&fields, "version")?
-            .ok_or_else(|| error_answer(INVALID_REQUEST, "version is required"))?;
-        {
-            let mut inner = lock(&self.inner);
-            let running: Vec<String> = inner
-                .records
-                .values()
-                .filter(|record| {
-                    record.holds() && record.source.id == id && record.source.version == version
-                })
-                .map(|record| record.deployment_id.clone())
-                .collect();
-            if !running.is_empty() {
-                let mut refusal = error_answer(
-                    SOURCE_IN_USE,
-                    format!(
-                        "{} deployments run {id} version {version}: remove them first (cd_remove)",
-                        running.len()
-                    ),
-                );
-                refusal["deployments"] = json!(running);
-                return Err(refusal);
-            }
-            inner.catalog.remove(&(id.clone(), version.clone()));
-        }
-        let deleted = self.store.delete_source(&id, &version);
-        self.refresh_catalog()
-            .map_err(|err| error_answer(BUSY, err))?;
-        match deleted {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(error_answer(
-                    SOURCE_NOT_FOUND,
-                    "SY.deploy keeps no such package version",
-                ))
-            }
-            Err(err) => return Err(error_answer(BUSY, err)),
-        }
-        tracing::info!(package = %id, version = %version, by = %caller.by, "a package version was deleted");
-        Ok(json!({
-            "status": "ok",
-            "id": id,
-            "version": version,
-            "deleted": true,
-        }))
-    }
-
     /// Forgets a removed deployment, Archi's or the operator's word: its record and its journal
-    /// leave SY.deploy, which then holds nothing of it, its request key among them. Only once its
-    /// whole grouping holds nothing (no deployment of it that holds what its blanks gave it): a
-    /// removed deployment's record names its nodes' retired ILKs, which its grouping takes back
-    /// when it deploys those nodes again (FINDINGS A-373).
+    /// leave SY.deploy, which then holds nothing of it, its request key among them, and its
+    /// package's copy goes when no other record names it. Only once its whole grouping holds
+    /// nothing (no deployment of it that holds what its blanks gave it): a removed deployment's
+    /// record names its nodes' retired ILKs, which its grouping takes back when it deploys those
+    /// nodes again (FINDINGS A-373).
     fn cd_forget(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
         only_fields(&fields, &["deployment_id"], "cd_forget")?;
@@ -2658,6 +2345,7 @@ impl Deployer {
             ));
         }
         let grouping = record.grouping_key().to_string();
+        let source = (record.source.id.clone(), record.source.version.clone());
         if inner.busy.contains(&grouping) {
             return Err(error_answer(
                 BUSY,
@@ -2681,6 +2369,22 @@ impl Deployer {
             .forget_deployment(&deployment_id)
             .map_err(|err| error_answer(BUSY, err))?;
         inner.records.remove(&deployment_id);
+        // The copy goes with the last record that names it.
+        if !inner
+            .records
+            .values()
+            .any(|other| other.source.id == source.0 && other.source.version == source.1)
+        {
+            inner.sources.remove(&source);
+            match self.store.remove_source_copy(&source.0, &source.1) {
+                Ok(()) => {
+                    tracing::info!(package = %source.0, version = %source.1, "a package copy went with the last record that names it")
+                }
+                Err(err) => {
+                    tracing::error!(package = %source.0, version = %source.1, error = %err, "a package copy no record names stays until SY.deploy starts again")
+                }
+            }
+        }
         drop(inner);
         tracing::info!(deployment_id = %deployment_id, grouping = %grouping, by = %caller.by, "a removed deployment was forgotten");
         Ok(json!({

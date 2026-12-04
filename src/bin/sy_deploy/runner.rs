@@ -246,9 +246,6 @@ impl Deployer {
                 self.run_remove(&deployment_ids, person.as_deref(), &tenant_id)
                     .await;
                 self.release(&grouping_key);
-                if let Err(err) = self.refresh_catalog() {
-                    tracing::error!(error = %err, "the catalog after a removal");
-                }
             }
         }
     }
@@ -1389,7 +1386,12 @@ mod tests {
             person_wait: Duration::from_secs(5),
             person_poll: Duration::from_millis(10),
         };
-        let deployer = Deployer::open(admin, world, store.clone(), timings, jobs).expect("opened");
+        let packages = json_router::package_store::PackageStores::new(
+            store.root().join("solutions"),
+            store.root().join("packages"),
+        );
+        let deployer =
+            Deployer::open(admin, world, store.clone(), packages, timings, jobs).expect("opened");
         let desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
         let node = desired.nodes[0].node_name.clone();
         assert!(desired.nodes[0].carries_person());
