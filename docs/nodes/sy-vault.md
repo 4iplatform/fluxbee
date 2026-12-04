@@ -271,7 +271,8 @@ of them. SY.admin enforces them in its admin API (`src/bin/sy_admin.rs`):
   and deletes them.
 - `web_exposure_key:<exposure uuid>:<a|b>` is the namespace of SY.web's session keys, two per
   exposure ([io.web stage 2.1](../io-web-v2-stage-2-1.md) §3.1; `web_exposure_vault_key` names
-  them): SY.admin puts one at each enable, `resource_type: web_session_key`, in the root tenant,
+  them; SY.admin deletes both at the exposure's unpublish, from 0.1.184, FINDINGS A-426): SY.admin
+  puts one at each enable, `resource_type: web_session_key`, in the root tenant,
   owned by SY.web's system ILK (`deterministic_system_ilk_id` of `SY.web@motherbee`), and SY.web
   alone reads it ([SY.web](sy-web.md)). No admin-API caller, the operator included, reads the
   value of one or assigns one: `403 RESERVED_KEY` (`refuse_node_secret_read_back`, stage 2.1

@@ -2183,10 +2183,13 @@ Source: `src/bin/sy_admin/exposures.rs`.
   renewed one ends at once.
 - **disable_exposure** `{exposure_id}` clears the enablements, pushes SY.web's set, then writes:
   `{exposure, was_enabled, persisted}`. **unpublish_exposure** `{exposure_id}` removes the
-  exposure, pushes the edge's routes and SY.web's set, then writes: `{exposure_id, host, removed,
-  route, io_web, persisted}`; its keys stay in the vault, and its name on the certificate until
-  the renewal. An id no exposure has answers `404 EXPOSURE_NOT_FOUND`: after an unpublish whose
-  answer was lost, it means done.
+  exposure, pushes the edge's routes and SY.web's set and deletes its two keys from the vault
+  (`VAULT_DELETE` in the root tenant, together; FINDINGS A-426, from 0.1.184), then writes:
+  `{exposure_id, host, removed, route, io_web, persisted}`. A slot never written answers
+  `KEY_NOT_FOUND`, done too; a key the vault did not delete stays for the operator's
+  `vault_delete`, named in a WARN, and the answer is the same. Its name stays on the certificate
+  until the renewal. An id no exposure has answers `404 EXPOSURE_NOT_FOUND`: after an unpublish
+  whose answer was lost, it means done.
 - **close_all_exposures**, the operator's brake (since 0.1.182; `handle_close_all_exposures`):
   every exposure with a live enablement closed at once, as a disable closes one: their
   enablements cleared in one change, SY.web's set pushed once for them all (SY.web drops their

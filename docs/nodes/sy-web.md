@@ -279,7 +279,8 @@ header.
   `INVALID_REQUEST`, and changes nothing.
 
 **The keys.** Each enablement's secret `K` is in SY.vault, in its exposure's key slot
-`web_exposure_key:<uuid>:<slot>`, which SY.admin put at the enable and forgot (§3.1). SY.web reads
+`web_exposure_key:<uuid>:<slot>`, which SY.admin put at the enable and forgot (§3.1), and deletes
+at the exposure's unpublish (from 0.1.184, FINDINGS A-426). SY.web reads
 it:
 
 - as its owner, with its system ILK, within 3 s, every missing key at once;

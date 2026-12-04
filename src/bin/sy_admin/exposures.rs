@@ -50,7 +50,8 @@ use fluxbee_sdk::protocol::{
 };
 use fluxbee_sdk::vault::{web_exposure_vault_key, WEB_SESSION_KEY_RESOURCE_TYPE};
 use fluxbee_sdk::{
-    RouterDispatcher, DEFAULT_ROOT_TENANT_ID, MSG_VAULT_PUT, MSG_VAULT_PUT_RESPONSE,
+    RouterDispatcher, DEFAULT_ROOT_TENANT_ID, MSG_VAULT_DELETE, MSG_VAULT_DELETE_RESPONSE,
+    MSG_VAULT_PUT, MSG_VAULT_PUT_RESPONSE,
 };
 
 use super::{
@@ -2113,6 +2114,65 @@ async fn put_key(
         .ok_or_else(|| "SY.vault's answer named no version".to_string())
 }
 
+/// The vault delete of one of an unpublished exposure's key slots (FINDINGS A-426), in the root
+/// tenant, where [`put_key`] wrote it. A slot never written answers `KEY_NOT_FOUND`: done too.
+async fn delete_key(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    vault_key: &str,
+) -> Result<(), String> {
+    let target = format!("SY.vault@{}", ctx.hive_id);
+    let answer = send_system_request_with_meta(
+        client,
+        &target,
+        MSG_VAULT_DELETE,
+        MSG_VAULT_DELETE_RESPONSE,
+        json!({ "key": vault_key, "tenant_id": DEFAULT_ROOT_TENANT_ID }),
+        16,
+        Some(ctx.self_ilk_id.clone()),
+        None,
+        Some(target.clone()),
+        Some("vault_delete".to_string()),
+        None,
+        EXPOSURE_CALL_TIMEOUT,
+    )
+    .await
+    .map_err(|err| {
+        format!(
+            "SY.vault did not answer: {}",
+            no_answer_detail(&err, EXPOSURE_CALL_TIMEOUT)
+        )
+    })?;
+    let code = payload_error_code(&answer);
+    if payload_is_ok(&answer) || code.as_deref() == Some("KEY_NOT_FOUND") {
+        return Ok(());
+    }
+    Err(format!(
+        "SY.vault refused the delete ({}): {}",
+        code.unwrap_or_else(|| "ERROR".to_string()),
+        payload_error_detail(&answer).unwrap_or_default()
+    ))
+}
+
+/// An unpublished exposure's two key slots deleted from the vault, together (FINDINGS A-426): only
+/// its enablements used them, and nothing else ever will. Answers each slot whose key stays, with
+/// why; the exposure is gone either way.
+async fn delete_keys(
+    ctx: &AdminContext,
+    client: &RouterDispatcher,
+    exposure_id: &str,
+) -> Vec<(WebExposureKeySlot, String)> {
+    let delete = |slot: WebExposureKeySlot| async move {
+        let outcome = match web_exposure_vault_key(exposure_id, slot) {
+            Some(vault_key) => delete_key(ctx, client, &vault_key).await,
+            None => Err(format!("{exposure_id} is not an exposure id")),
+        };
+        outcome.err().map(|detail| (slot, detail))
+    };
+    let (a, b) = tokio::join!(delete(WebExposureKeySlot::A), delete(WebExposureKeySlot::B));
+    a.into_iter().chain(b).collect()
+}
+
 /// `enable_exposure {exposure_id, duration_s}` (§5.1): (1) the window, the lock, (2) a new key put
 /// in the free slot, owned by SY.web's system ILK, (3) the file, (4) SY.web's set pushed, (5) the
 /// answer, `{exposure, renewed}`. With at most two enablements live, a retried enable (after a
@@ -2310,8 +2370,10 @@ async fn disable(
 }
 
 /// `unpublish_exposure {exposure_id}` (§5.1): the exposure removed in memory, the edge's routes
-/// and SY.web's set pushed, then the file written. Nothing is ordered: the name stays on the
-/// certificate until its renewal.
+/// and SY.web's set pushed and its two keys deleted from the vault, together (FINDINGS A-426), then
+/// the file written. A key the vault did not delete stays for the operator (`vault_delete`), named
+/// in a WARN; the answer is the same. Nothing is ordered: the name stays on the certificate until
+/// its renewal.
 async fn unpublish(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -2345,12 +2407,22 @@ async fn unpublish(
             .retain(|record| record.exposure_id != request.exposure_id)
     });
     let generation = ctx.exposures.file().generation;
-    let ((routes, _), sy_web) = tokio::join!(
+    let ((routes, _), sy_web, keys_left) = tokio::join!(
         ctx.web.push_once(client, EXPOSURE_CALL_TIMEOUT),
         ctx.exposures
-            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT)
+            .push_sy_web(client, &ctx.hive_id, EXPOSURE_CALL_TIMEOUT),
+        delete_keys(ctx, client, &exposure.exposure_id)
     );
     let _ = ctx.exposures.persist();
+    for (slot, detail) in &keys_left {
+        tracing::warn!(
+            exposure_id = %exposure.exposure_id,
+            host = %exposure.host,
+            slot = %slot.as_str(),
+            detail = %detail,
+            "an unpublished exposure's key stays in the vault: the operator deletes it (vault_delete)"
+        );
+    }
     tracing::info!(
         exposure_id = %exposure.exposure_id,
         host = %exposure.host,

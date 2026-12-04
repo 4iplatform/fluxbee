@@ -86,14 +86,15 @@ enum SyWebScript {
     Absent,
 }
 
-/// How SY.vault answers a put.
+/// How SY.vault answers a put or a delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultScript {
-    /// It writes the key: its next version.
+    /// It writes the key, its next version; it deletes a key it holds, and answers `KEY_NOT_FOUND`
+    /// for one it does not.
     Writes,
     /// It does not answer.
     Silent,
-    /// It refuses the put.
+    /// It refuses the put or the delete.
     Refuses,
 }
 
@@ -211,6 +212,35 @@ fn vault_answer(
     Some(reply_to(sent, MSG_VAULT_PUT_RESPONSE, payload))
 }
 
+/// SY.vault's answer to the delete in `sent`: it must name the root tenant, where the puts write.
+fn vault_delete_answer(
+    sent: &Message,
+    script: VaultScript,
+    versions: &mut HashMap<String, i64>,
+) -> Option<Message> {
+    assert_eq!(sent.payload["tenant_id"], json!(DEFAULT_ROOT_TENANT_ID));
+    let payload = match script {
+        VaultScript::Writes => {
+            let key = sent.payload["key"].as_str().expect("a key");
+            match versions.remove(key) {
+                Some(_) => json!({ "status": "ok" }),
+                None => json!({
+                    "status": "error",
+                    "error_code": "KEY_NOT_FOUND",
+                    "error_detail": "no such key",
+                }),
+            }
+        }
+        VaultScript::Silent => return None,
+        VaultScript::Refuses => json!({
+            "status": "error",
+            "error_code": "FORBIDDEN",
+            "error_detail": "the caller may not delete it",
+        }),
+    };
+    Some(reply_to(sent, MSG_VAULT_DELETE_RESPONSE, payload))
+}
+
 /// Answer what SY.admin sends, by `mesh`'s script, until nothing more comes for 300 ms.
 async fn serve(harness: &mut RouterDispatcherTestHarness, mesh: &mut Mesh) {
     while let Some(sent) = harness
@@ -239,6 +269,7 @@ async fn serve(harness: &mut RouterDispatcherTestHarness, mesh: &mut Mesh) {
                 link.map(|link| reply_to(&sent, MSG_IO_WEB_ACCESS_LINK_RESPONSE, link))
             }
             Some(MSG_VAULT_PUT) => vault_answer(&sent, mesh.vault, &mut mesh.versions),
+            Some(MSG_VAULT_DELETE) => vault_delete_answer(&sent, mesh.vault, &mut mesh.versions),
             _ => None,
         };
         mesh.sent.push(sent);
@@ -1686,12 +1717,21 @@ async fn the_sy_web_loop_writes_what_a_closing_change_left_and_pushes_every_minu
 }
 
 /// unpublish: the exposure leaves memory, the edge's routes and SY.web's set are pushed while the
-/// file still holds it, then the file is written; its key stays in the vault. Unknown: 404.
+/// file still holds it, its two key slots are deleted from the vault in the root tenant (FINDINGS
+/// A-426: the one never written answers KEY_NOT_FOUND, done too), then the file is written.
+/// Unknown: 404, and nothing sent.
 #[tokio::test(start_paused = true)]
-async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found() {
+async fn unpublish_removes_the_route_and_the_keys_then_writes_and_an_unknown_one_is_not_found() {
     let mut admin = exposures_admin("web21-unpublish", Some(EDGE));
     let id = admin.publish("shop", shop_upstream()).await;
     admin.enable(&id, 3600).await;
+    let slot_a = web_exposure_vault_key(&id, WebExposureKeySlot::A).expect("slot a");
+    let slot_b = web_exposure_vault_key(&id, WebExposureKeySlot::B).expect("slot b");
+    assert_eq!(
+        admin.mesh.versions.keys().collect::<Vec<_>>(),
+        [&slot_a],
+        "the enable wrote slot a alone"
+    );
     let published = admin.on_disk();
     admin.mesh.on_disk_at_push.clear();
 
@@ -1710,7 +1750,11 @@ async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found
             "persisted": true,
         })
     );
-    assert_eq!(names_of(&sent), [MSG_EDGE_WEB_ROUTES, MSG_IO_WEB_EXPOSURES]);
+    let pushes: Vec<&str> = names_of(&sent)
+        .into_iter()
+        .filter(|name| *name != MSG_VAULT_DELETE)
+        .collect();
+    assert_eq!(pushes, [MSG_EDGE_WEB_ROUTES, MSG_IO_WEB_EXPOSURES]);
     assert_eq!(
         sent_named(&sent, MSG_EDGE_WEB_ROUTES).payload,
         json!({ "routes": [] })
@@ -1718,6 +1762,20 @@ async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found
     assert!(set_of(sent_named(&sent, MSG_IO_WEB_EXPOSURES))
         .exposures
         .is_empty());
+    let mut deletes: Vec<Value> = sent
+        .iter()
+        .filter(|message| message.meta.msg.as_deref() == Some(MSG_VAULT_DELETE))
+        .map(|message| message.payload.clone())
+        .collect();
+    deletes.sort_by_key(|payload| payload["key"].as_str().unwrap_or_default().to_string());
+    assert_eq!(
+        deletes,
+        [
+            json!({ "key": slot_a, "tenant_id": DEFAULT_ROOT_TENANT_ID }),
+            json!({ "key": slot_b, "tenant_id": DEFAULT_ROOT_TENANT_ID }),
+        ]
+    );
+    assert!(admin.mesh.versions.is_empty(), "{:?}", admin.mesh.versions);
     assert_eq!(admin.mesh.on_disk_at_push, vec![Some(published)]);
     assert!(admin.on_disk().exposures.is_empty());
     assert!(admin.views().is_empty());
@@ -1728,6 +1786,52 @@ async fn unpublish_removes_the_route_then_writes_and_an_unknown_one_is_not_found
     assert_eq!(answer.http_status, 404, "{}", answer.envelope);
     assert_eq!(error_code(&answer), "EXPOSURE_NOT_FOUND");
     assert!(sent.is_empty());
+}
+
+/// unpublish (FINDINGS A-426): a vault that does not answer, or refuses the deletes, leaves the
+/// keys for the operator, and the exposure goes all the same: the same answer, the route and
+/// SY.web's set pushed, the file written without it.
+#[tokio::test(start_paused = true)]
+async fn unpublish_goes_through_when_the_vault_keeps_the_keys() {
+    let mut admin = exposures_admin("web21-unpublish-vault", Some(EDGE));
+    for (label, script) in [
+        ("shop", VaultScript::Silent),
+        ("docs", VaultScript::Refuses),
+    ] {
+        admin.mesh.vault = VaultScript::Writes;
+        let id = admin.publish(label, shop_upstream()).await;
+        admin.enable(&id, 3600).await;
+        let slot_a = web_exposure_vault_key(&id, WebExposureKeySlot::A).expect("slot a");
+        admin.mesh.vault = script;
+        let (answer, sent) = admin
+            .cloud("unpublish_exposure", json!({ "exposure_id": id }))
+            .await;
+        assert_eq!(answer.http_status, 200, "{script:?}: {}", answer.envelope);
+        let payload = &answer.envelope["payload"];
+        assert_eq!(payload["exposure_id"], json!(id), "{script:?}");
+        assert_eq!(payload["removed"], json!(true), "{script:?}");
+        assert_eq!(payload["persisted"], json!(true), "{script:?}");
+        assert_eq!(
+            names_of(&sent)
+                .iter()
+                .filter(|name| **name == MSG_VAULT_DELETE)
+                .count(),
+            2,
+            "{script:?}"
+        );
+        assert!(
+            admin.mesh.versions.contains_key(&slot_a),
+            "{script:?}: the key stays"
+        );
+        assert!(
+            admin
+                .on_disk()
+                .exposures
+                .iter()
+                .all(|record| record.exposure_id != id),
+            "{script:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

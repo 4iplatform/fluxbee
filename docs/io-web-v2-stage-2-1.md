@@ -166,7 +166,8 @@ boot and holds it in `AdminContext` (admin:328) behind an `RwLock`.
 use, so a failed or unanswered put never touches a live enablement's key, and no rollback is needed.
 That matters because a rollback swaps values and cannot follow a lost answer (admin:9317-9322). The
 slots keep the vault at two keys per exposure. Secrets are never deleted automatically: they go only
-with a tenant's deletion, or by the operator's hand.
+with a tenant's deletion, or by the operator's hand. (From 0.1.184 an exposure's unpublish, which
+Fluxbee Cloud asks for, deletes its two keys too: nothing else ever used them, FINDINGS A-426.)
 
 ---
 
