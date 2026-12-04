@@ -515,10 +515,17 @@ impl<C: Channel> Control<C> {
     /// Whether SY.vault's `VAULT_SECRET_CHANGED` (`payload`) is about a credential of the node: its
     /// key is one the node's config names. SY.vault is one, at the motherbee, and keeps each secret
     /// under its key; its notice carries that key as stored (the operator, 2026-12-01).
+    ///
+    /// A notice that comes while a config is applied (or the credentials are read) counts too: it
+    /// may be for a credential of a config not in force yet, which would otherwise wait for the
+    /// 15-minute check (stage 2 §6).
     pub fn concerns(&self, payload: &Value) -> bool {
         let Some(key) = payload.get("key").and_then(Value::as_str) else {
             return false;
         };
+        if self.apply.try_lock().is_err() {
+            return true;
+        }
         let Some(config) = self.state().effective_config else {
             return false;
         };
@@ -653,6 +660,13 @@ impl<C: Channel> Control<C> {
             let slot = lock(&self.slot);
             if let Some(running) = slot.running.as_ref() {
                 payload["extensions"]["connection"] = running.connection.borrow().to_status();
+            } else if state.current_state == ManagedNodeLifecycleState::Configured
+                && slot.stopped.code == "missing_secret"
+            {
+                // Waiting for a credential SY.vault does not hold: at boot, after a CONFIG_SET, or
+                // after it was deleted (stage 2 §6).
+                payload["extensions"]["connection"] =
+                    json!({"state": "waiting_credential", "detail": slot.stopped.message});
             }
         }
         if self.contract.arrives() == Arrives::InPieces {
@@ -783,7 +797,13 @@ impl<C: Channel> Control<C> {
             object.entry("tenant_id").or_insert_with(|| json!(tenant));
         }
         check_candidate::<C>(&self.contract, &candidate)?;
-        let (instance, secrets) = self.start_instance(&candidate).await?;
+        // A credential SY.vault does not hold yet does not refuse the config: it is taken, and the
+        // channel waits for SY.vault's notice of the credential, as at boot (stage 2 §6).
+        let started = match self.start_instance(&candidate).await {
+            Ok(started) => Ok(started),
+            Err(error) if error.code == "missing_secret" => Err(error),
+            Err(error) => return Err(error),
+        };
         persist_effective_config_private_with_root(
             own,
             set.config_version,
@@ -791,7 +811,14 @@ impl<C: Channel> Control<C> {
             &self.settings.nodes_root,
         )
         .map_err(|error| problem("config_persist_error", error.to_string()))?;
-        self.install(instance, &candidate, secrets);
+        match started {
+            Ok((instance, secrets)) => self.install(instance, &candidate, secrets),
+            Err(waiting) => {
+                tracing::info!(node_name = %own, error = %waiting.message,
+                    "the config is taken; the channel waits for its credential");
+                self.cut(waiting);
+            }
+        }
         *lock(&self.plane) = ManagedControlPlaneState {
             current_state: ManagedNodeLifecycleState::Configured,
             schema_version: set.schema_version,
@@ -933,6 +960,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_config_whose_credential_is_not_there_yet_is_taken_and_waits() {
+        let (control, vault) = control_and_vault("waiting");
+        let control = Arc::new(control);
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(token_running(&control).as_deref(), Some("t-1"));
+
+        let applied = control
+            .config_set(&config_set(3, "general", "later-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(applied["config_version"], 3);
+        assert!(
+            token_running(&control).is_none(),
+            "the old config's channel stops"
+        );
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(
+            status["extensions"]["connection"]["state"],
+            "waiting_credential"
+        );
+
+        // SY.vault's notice of the key starts it.
+        vault.set("later-token", Some(json!({"token": "t-2"})));
+        assert!(control.concerns(&json!({"key": "later-token"})));
+        control.refresh_credentials().await;
+        assert_eq!(token_running(&control).as_deref(), Some("t-2"));
+        let state = control.status_payload()["extensions"]["connection"]["state"].clone();
+        assert!(state == "connecting" || state == "connected", "{state}");
+        control.stop();
+    }
+
+    #[tokio::test]
     async fn a_credential_that_changes_or_goes_moves_the_channel() {
         let (control, vault) = control_and_vault("refresh");
         let control = Arc::new(control);
@@ -951,12 +1014,17 @@ mod tests {
         control.refresh_credentials().await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
 
-        // Deleted: the channel is cut, missing_secret.
+        // Deleted: the channel is cut, missing_secret, and waits for it.
         vault.set("fake-token", None);
         control.refresh_credentials().await;
         assert!(token_running(&control).is_none());
         assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
-        assert_eq!(control.status_payload()["health_state"], "DEGRADED");
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(
+            status["extensions"]["connection"]["state"],
+            "waiting_credential"
+        );
 
         // Back: the channel starts again.
         vault.set("fake-token", Some(json!({"token": "t-3"})));
@@ -1087,7 +1155,6 @@ mod tests {
         for (message, code) in [
             (config_set(2, "other", "fake-token"), "stale_config_version"),
             (config_set(3, " ", "fake-token"), "invalid_config"),
-            (config_set(4, "other", "missing-token"), "missing_secret"),
             (
                 config_set(5, "broken", "fake-token"),
                 "channel_start_failed",

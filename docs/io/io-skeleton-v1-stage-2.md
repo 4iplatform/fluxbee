@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built so far: §2, §3, and §5's control 1. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built so far: §2, §3, §5's control 1 and §6. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -205,7 +205,7 @@ with its state.
   ([Cloud's asks §2.3](../digital-executive-v1-cloud-asks.md)), or one not assigned to it yet, also
   reads as `missing_secret`. The node waits the same way, until SY.vault's notice of the key's value
   or of its assignment starts it.
-- **The status says so** *(proposed name)*. `extensions.connection.state` is `waiting_credential`
+- **The status says so.** `extensions.connection.state` is `waiting_credential`
   whenever the node waits for a credential SY.vault does not hold: at boot, after a `CONFIG_SET`,
   or after its credential was deleted.
   - Today the status carries no `connection` while the channel does not run.
@@ -214,6 +214,21 @@ with its state.
   - A config whose channel does not start with the credentials it has, such as a wrong password, is
     refused, and the running config stays (the operator, 2026-12-01).
   - When SY.vault does not answer (`vault_unavailable`), the config is refused too.
+
+**Built (2026-12-03),** with the details agreed before the code:
+
+- What waits is what SY.vault's answer already made `missing_secret`: a key that does not exist,
+  one not assigned to the node, one with no value yet, and one of another type. The last waits too,
+  so a boot and a `CONFIG_SET` do the same; its reason stays in `last_error`, and SY.vault's notice
+  of the corrected key starts the channel.
+- A `CONFIG_SET` taken this way stops the instance of the config before it: the new one is in force.
+- `waiting_credential` is for a channel that dials out, which reports a connection, as io.imap; one
+  called in through SY.edge stays as before, `DEGRADED` with the reason in `last_error`. The health
+  is `DEGRADED` while it waits.
+- Found while building: SY.vault's notice is matched against the config in force, so one that came
+  while a `CONFIG_SET` was applied would be dropped, and the channel would wait for the 15-minute
+  check. A notice that comes while a config is applied now counts, and is read after it.
+- SY.deploy's side, not to retire an IO that waits, ships with B in io.imap's first release.
 
 ## 7. Found on the way, and the AI SDK's part
 

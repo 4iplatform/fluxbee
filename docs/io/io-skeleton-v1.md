@@ -203,7 +203,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   1. Shape, mode `replace`, a version that advances (`stale_config_version`).
   2. Every key known; every field of its type; `check` (`invalid_config`). The orchestrator's
      `_system` and `tenant_id` pass.
-  3. The credentials read (`missing_secret`).
+  3. The credentials read (`vault_unavailable`). One SY.vault does not hold yet
+     (`missing_secret`) does not refuse it ([stage 2](io-skeleton-v1-stage-2.md) §6): the config
+     is written and taken, the old instance stops, and the channel waits for SY.vault's notice of
+     the credential, as at boot.
   4. A new instance started (`channel_start_failed`).
   5. The file written (`config_persist_error`).
   6. The swap: the old instance's `listen` stopped and its send in flight finished, then the new
@@ -225,7 +228,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   arrival. The answer is the SDK's managed status payload with its extensions:
   - `extensions.connection`, for a channel that dials out: `state` (`connecting`, `connected`,
     `auth_failed`, `untrusted_certificate` or `unreachable`), `detail`, and for a certificate its
-    `fingerprint`, `subject` and `issuer`. These are the fields SY.deploy reads.
+    `fingerprint`, `subject` and `issuer`. These are the fields SY.deploy reads. While the channel
+    waits for a credential SY.vault does not hold (at boot, after a `CONFIG_SET`, or after it was
+    deleted), `state` is `waiting_credential` and `detail` says why
+    ([stage 2](io-skeleton-v1-stage-2.md) §6).
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
     waits on.
   - `extensions.sends`: the last send that failed, and when.
@@ -241,12 +247,14 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   Its resource type must be the contract's.
 - **When it is read again:**
   - on a `VAULT_SECRET_CHANGED` whose key is one of its credentials' (SY.vault is one, at the
-    motherbee, and its notice carries the key as stored);
+    motherbee, and its notice carries the key as stored), and on any that comes while a config is
+    applied, which may be for a credential of a config not in force yet;
   - after a router reconnect, when a notice may have been missed;
   - every 15 minutes, a slow check. A read every minute would fill SY.vault's log (FINDINGS A-410).
 - **What a read gives** (the operator, 2026-12-01):
   - At boot, a vault that does not answer is tried again from 5 to 60 s. A credential the vault
-    does not hold waits for its notice.
+    does not hold waits for its notice, at boot as after a `CONFIG_SET`: one that does not exist,
+    is not assigned to the node, has no value yet, or is of another type.
   - Later, a vault that does not answer keeps the value in use.
   - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
     `missing_secret`.
