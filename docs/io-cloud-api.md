@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.183** (2026-12-03). Read from the code,
+> Contract as of **fluxbee 0.1.185** (2026-12-04). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2613,6 +2613,13 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.185:** on PROD, 2026-12-04 from 16:13Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
+0.1.185): `cd_catalog` offered `plain-ed` 4 in 0.63 s, its version's hash the one a running ED's
+deployment names. Once the operator withdrew it, `cd_catalog` left it out and a `cd_deploy` of it
+answered `SOURCE_NOT_FOUND` in 0.83 s, nothing recorded; it stayed out through the restarts of the
+hive's Archi and SY.deploy, and came back when offered again. The running ED stayed `active`
+throughout. An ED born from it was `active` in 5.8 s and removed in 3.2 s.
 
 **0.1.181:** on PROD, 2026-12-02 from 05:38Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
 0.1.181): a Cloud signup with an ED's email in upper case answered `ADDRESS_TAKEN` in 0.60 s; a
