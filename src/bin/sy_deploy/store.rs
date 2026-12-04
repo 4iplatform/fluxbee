@@ -128,7 +128,10 @@ impl DeploymentState {
 
     /// Whether a run is under way: a deployment's first, or an upgrade's or a going back's.
     pub fn runs(self) -> bool {
-        matches!(self, DeploymentState::Deploying | DeploymentState::Upgrading)
+        matches!(
+            self,
+            DeploymentState::Deploying | DeploymentState::Upgrading
+        )
     }
 }
 
@@ -778,7 +781,10 @@ pub mod tests {
         });
         assert_eq!(record.version_made(50), 3);
         let third = record.current_version().expect("version 3");
-        assert_eq!((third.hash.as_str(), third.back_to), (first.hash.as_str(), Some(1)));
+        assert_eq!(
+            (third.hash.as_str(), third.back_to),
+            (first.hash.as_str(), Some(1))
+        );
         assert_eq!(
             record
                 .earlier_versions()

@@ -4426,7 +4426,11 @@ async fn a_birth_that_ends_well_makes_its_version_1_which_cd_get_and_cd_list_sho
         crate::store::version_hash(&plain_ed_4().hash, &ed_blanks(LAURA))
     );
     assert_eq!(
-        (version.how.as_str(), version.by.as_str(), version.request_key.as_str()),
+        (
+            version.how.as_str(),
+            version.by.as_str(),
+            version.request_key.as_str()
+        ),
         ("deploy", "cloud", "cloud-ed-v1")
     );
     assert_eq!(version.package, record.source);
@@ -4488,10 +4492,7 @@ async fn at_the_start_a_copy_out_of_every_record_s_last_three_versions_goes() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let mut record = crate::desired::tests::founding_record();
-    let packages: Vec<_> = ["4", "5", "6", "7"]
-        .into_iter()
-        .map(plain_ed_as)
-        .collect();
+    let packages: Vec<_> = ["4", "5", "6", "7"].into_iter().map(plain_ed_as).collect();
     for (n, parsed) in packages.iter().enumerate() {
         store
             .keep_source_copy("plain-ed", &parsed.package.version, &parsed.canonical)
