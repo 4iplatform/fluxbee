@@ -13960,8 +13960,9 @@ fn translate_scmd(
         }),
         // Whom a node's ILK works for, and a person's document (docs/digital-executive-v1-stage-2.md
         // §1.1, §1.2), as SY.admin's routes take them: the body ({works_for, work_role}, or
-        // {document}) and the path's ILK. The operator's SCMD runs each at once, recorded like the
-        // other identity writes (`is_mutating_admin_action`).
+        // {document} or {settings}, docs/digital-executive-v1-cloud-asks.md §1.4) and the path's
+        // ILK. The operator's SCMD runs each at once, recorded like the other identity writes
+        // (`is_mutating_admin_action`).
         ("PUT", ["hives", hive_id, "identity", "ilks", ilk_id, "works-for"]) => {
             let mut params = parsed.body.unwrap_or_else(|| json!({}));
             if !params.is_object() {
@@ -35770,11 +35771,11 @@ mod tests {
                         "work_role": "conscious" }),
             ),
             (
-                r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440001/document -d '{"document":{"schema":1,"display_name":"Laura","company_name":"Client Co"}}'"#
+                r#"curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440001/document -d '{"settings":{"timezone":"Europe/Madrid"}}'"#
                     .to_string(),
                 "set_person_document",
                 json!({ "ilk_id": "ilk:550e8400-e29b-41d4-a716-446655440001",
-                        "document": { "schema": 1, "display_name": "Laura", "company_name": "Client Co" } }),
+                        "settings": { "timezone": "Europe/Madrid" } }),
             ),
             (
                 r#"curl -X POST /hives/motherbee/identity/tenants -d '{"name":"Client Co","domain":"client.example","status":"active","sponsor_tenant_id":"tnt:11111111-1111-1111-1111-111111111111"}'"#
@@ -35812,6 +35813,21 @@ mod tests {
             assert!(is_mutating_admin_action(action), "{action}");
             assert!(!system_get_may_run("POST", action), "{action}");
         }
+
+        // A person's document goes whole the same way as its settings alone: the body as it is
+        // (docs/digital-executive-v1-cloud-asks.md §1.4).
+        let whole = translate_scmd(
+            "motherbee",
+            parse(&format!(
+                r#"curl -X PUT /hives/motherbee/identity/ilks/{ilk}/document -d '{{"document":{{"schema":1,"display_name":"Laura"}}}}'"#
+            )),
+        )
+        .expect("a whole document");
+        assert_eq!(whole.action, "set_person_document");
+        assert_eq!(
+            whole.params,
+            json!({ "ilk_id": ilk, "document": { "schema": 1, "display_name": "Laura" } })
+        );
 
         // The path names the hive, and its id is decoded once, as SY.admin's route decodes it.
         let purge = translate_scmd(
