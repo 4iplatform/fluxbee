@@ -71,7 +71,7 @@ Decisions as they were taken, with the operator's reasons. Dated; not rewritten 
 - [io-web-v2](io-web-v2.md) *(in progress)*: the edge as reverse proxy with io.web behind it, Archi
   through Cloud on its own host, artifacts served by the edge; where the track stands and what is
   withdrawn.
-- [deployment-versions-v1](deployment-versions-v1.md) *(Release 1 built, 0.1.186)*: a
+- [deployment-versions-v1](deployment-versions-v1.md) *(Release 1 live, 0.1.186)*: a
   deployment's versions by hash, one deployment's upgrade and its going back in place, the group
   update in waves (Release 2), and every node on its runtime's current (Release 3).
 - [package-catalog-one-store-v1](package-catalog-one-store-v1.md) *(built, 0.1.185)*: the

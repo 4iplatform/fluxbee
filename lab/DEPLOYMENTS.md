@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.186** | 2026-12-04 | `63c413a3` | motherbee + spokes (core): deployment versions, Release 1 (docs/deployment-versions-v1.md): a deployment's versions by hash, its package and its blanks' values, one per run that ends well; `cd_upgrade` in place and `cd_rollback` to one of its last three versions as a new version, each node's config set live or with a restart (an IO never restarted), the nodes a version drops retired and taken back on their own ILKs; SY.deploy's copies held by the first order, the target and the last three versions; Archi's release refused for a version a deployment holds with another content (`VERSION_IN_USE`); SY.admin's two orders (registry 35, 140 actions) and Cloud's door (40); 8.x's deployments removed and forgotten before the deploy, the standing ED born again | ✅ live, gate0286 61 PASS, 1 FAIL (the gate tool's read, redone), 4 model turns; found A-435 | snapshot `pre-versions-0-1-186` (`apt install fluxbee=0.1.185` alone reads the records, but not one `upgrading`, and a retired node as live) |
 | **0.1.185** | 2026-12-04 | `fb20e847` | motherbee + spokes (core): the package catalog from one store (FINDINGS A-427): one reader in the core library of the .deb's packages and Archi's releases, for Archi's listing and SY.deploy's catalog alike; SY.deploy's catalog read from the files, each order pinning its version's copy; Archi's release checked at staging, three versions kept, the operator's withdraw, offer and delete as Archi's own recorded SCMDs; SY.admin's `cd_publish`, `cd_unpublish` and `cd_delete_source` out (registry 34); `CATALOG_NOT_READY` gone | ✅ live, gate0285 29 PASS, 0 FAIL, no model call; A-427 closed; P5's `published/` removed by hand | snapshot `pre-onestore-0-1-185` |
 | **0.1.184** | 2026-12-04 | `3ff94dab` | motherbee + spokes (core): the ED's settings (an ED's zone, country, region and default language in its person's document; Cloud's `set_ed_settings`; ai.generic reads them live; plain-ed 4 with no `additional_languages`, FINDINGS A-423); the maintenance release (plain-ed 1 to 3, WhatsApp's blank and the old IO nodes' code out; SY.deploy's `cd_delete_source` and `cd_forget`); A-425 (a purge removes the person's documents) and A-426 (an unpublish deletes the exposure's keys) | ✅ live, gate0284 41 PASS (2 FAILs of the gate tool, redone), 4 model calls; 8.x's test data phase 2; found A-428 | snapshot `pre-maint-0-1-184` (`apt install fluxbee=0.1.183` alone leaves the standing ED without its definition) |
 | **0.1.183** | 2026-12-03 | `fd9e1181` | motherbee + spokes (core): FINDINGS A-417 (no runtime pin in SY.deploy: a deployment's nodes run the version their package names, `current` unless it names one; the record names none, and `cd_get`, `cd_list` and `cd_tree` name a node's version only in its `status`) and A-418 (a spoke's orchestrator writes needrestart's exclusion of Fluxbee's units with its core units, at each boot and each core update) | ✅ live, gate0283 19 PASS, 0 FAIL (1 SEE: the two old IO.imap nodes keep their pins, stopped); found A-420 | snapshot `pre-nopin-0-1-183` |
@@ -194,6 +195,115 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.186 — deployment versions, Release 1 (docs/deployment-versions-v1.md)
+
+- **Date:** 2026-12-04 · **Previous version:** 0.1.185 · **Commit:** `63c413a3`.
+- **Scope:** motherbee and the three spokes (core): SY.deploy, the core library
+  (`solution_package`, `package_store`), SY.architect, SY.admin, SY.cloud, the SDK and the docs.
+  Branch `coa/deploy-versions`, parts 1 to 6 (`fef8584c`, `e9bdfdb8`, `3843cad8`, `a2c16fc6`,
+  `e6f206c4`, `fd7ca494`, `63c413a3`), CI green on each.
+- **Why:** the operator's design of 2026-12-04 (docs/deployment-versions-v1.md, `73e4a7ad`): a
+  deployment's versions recorded by hash, each run that ends well a new version; one deployment's
+  upgrade in place and its going back; the four points of its review decided (§9). Release 1 of
+  three; the group update (Release 2) and the runtime's and config's checks (Release 3) are not
+  built.
+- **What changed:**
+  - **SY.deploy, versions (D1 to D3):** a version is the package and the blanks' values, its hash
+    the sha256 of both; the record holds `versions`, `current` and a run's `target`; the state
+    `upgrading`; a failure names its operation (`upgrade`, `rollback`) and `current` stays.
+  - **`cd_upgrade` (D4), in place:** checked as a new order; the version the deployment runs taken
+    on its own copy (offered or not), any other only as offered; the ED's own blanks refused
+    (`BLANK_INVALID`); each role keeps its node. Each node's config is set live where its runtime
+    takes it (ai.generic's `behavior`), else with a restart, and an IO is never restarted (D8); a
+    node the version adds is launched, one it drops retired (its ILK marked `node_retired`) and
+    taken back on its own ILK by a later version.
+  - **`cd_rollback` (D5):** to one of the last three versions but the current one, as a new
+    version with its `back_to`; a version withdrawn or no longer in the catalog taken all the same,
+    with a `warning`.
+  - **Copies (D7):** each held by the first order, the target and the last three versions; removed
+    at `cd_forget` and at SY.deploy's start. A request key names one order in its tenant, births
+    and orders in place alike.
+  - **Archi:** the catalog's corner closed: a release is refused at staging and at write
+    (`VERSION_IN_USE`) for a version a deployment runs or can go back to with another content; the
+    listing says why a version is not offered.
+  - **SY.admin and Cloud:** `cd_upgrade` and `cd_rollback` (`POST /cd/deployments/{id}/upgrade` and
+    `/rollback`), Archi's through the operator's SCMD (`confirmation_required`), registry 35 (140
+    actions); Cloud's door, 40 actions, its tenant's deployments only; `cd_get` shows `versions`,
+    `current`, `rollback_to` and a run's `target`, `cd_list` the versions without their values.
+  - **Docs:** SY.deploy's, SY.admin's and SY.architect's pages, Archi's handbook, Cloud's contract
+    (§5.9 `cd_upgrade` / `cd_rollback`, §9 0.1.186) and the design's §10, what the build settled.
+- **Build:** on fb-build 22:47:43–23:15:24Z (27.7 min); published in 14 s.
+- **The transition** (the operator's call, before the deploy; 23:16:11–23:16:40Z, 29 s, 8 PASS):
+  8.x's three deployments, two of them Fluxbee Cloud's. The two groupings still running removed
+  through SY.admin (Cloud's ED `ed2g7bfq7k` in `pruebas`, 7.3 s; the standing ED `ed6hlwrsjs`, 3.1
+  s) and the three records forgotten (`dp5z3d3sfl` 2.13 s; `dp67xxc7nq`, Cloud's, removed already,
+  1.79 s; `dp7amzgf6k` 1.47 s); SY.deploy held none and no copy. The standing ED's person and
+  conscious purged (1.42 s, 1.62 s), its blanks kept for its rebirth; Cloud's two EDs' ILKs left
+  marked, as Cloud's.
+- **The deploy:** the mark at 23:16:46Z; `ops deploy 0.1.186 --snapshot pre-versions-0-1-186 --drop
+  pre-onestore-0-1-185` in 307 s: snapshots 32.7 s, the motherbee's apt 159.8 s, its admin on the
+  version 47.1 s, the spokes answering 10.3 s, the installation update call 22.5 s, the hives on
+  the target 19.6 s (worker1 last, 40.7 s after the call), health 6.4 s, clean.
+- **Checked on 8.x (the gate, gate0286, 23:22:24–23:29:07Z; `scratchpad/gate-tools/r186_gate.py`,
+  git-ignored; 61 PASS, 1 FAIL, the gate tool's; 4 model turns, Archi's releases; each step
+  alone):**
+  - **The smoke:** a throwaway node RUNNING in 5.5 s on 0.1.186 (`run_node` 3.9 s), stopped; a
+    stopped one reads STOPPED.
+  - **The standing ED born again** through the door (plain-ed 4, `pruebas`, worker1, its old
+    blanks): accepted in 1.00 s, `ed7ci2cfjs` (`dp24j2eixz`) active in 2.9 s; `cd_get` and
+    `cd_list` (0.64 s): version 1 (`deploy`), `rollback_to` empty, no values in the list.
+  - **Archi's releases:** `gate-versions` 1 (billing and crm, two agents, and the door) and 2
+    (billing on another model, erp in crm's place, the door's text) through Archi's chat, each
+    staged and confirmed (29.7 s, 31.8 s); Archi checked the door with sample values first and
+    named 2's role changes. The door's `cd_catalog` (0.58 s) listed both.
+  - **Version 1 into a gate ED** (`ed6t5rw7y5`, born in 3.5 s): active in 14.1 s.
+  - **`cd_upgrade` 1 → 2** (accepted in 0.71 s, active 9.1 s later): billing's config set live (57
+    ms; claude-opus-5-5, the same process: no restart); erp launched and working for the ED; crm
+    stopped and retired, its ILK marked `node_retired`; the door compiled again (3.7 s); versions
+    1 and 2, `rollback_to` [1]. The gate tool read billing's config wrong (a pair taken for the
+    config: FAIL); read again with the tool fixed: PASS.
+  - **A blank alone** (`desk_name`, version 2 again): version 3, version 2's package hash and its
+    own; only the door compiled (4.2 s); 9.1 s.
+  - **`cd_rollback` to 1:** version 4, `back_to` 1, version 1's hash; crm back on its own ILK
+    (`restore_ilk`), erp retired, billing back on claude-sonnet-5-5; 9.3 s.
+  - **A withdrawn version:** the SCMD withdraw of 2 (3.27 s); an upgrade to it `SOURCE_NOT_FOUND`
+    (0.55 s), nothing moved; a going back to version 3 (2's content) taken with its warning
+    ("gate-versions version 2 is withdrawn: ..."): version 5, 9.6 s.
+  - **A failed upgrade:** `gate-versions` 3 (billing's `behavior` with an unknown field) released;
+    Archi named the field before the CONFIRM, which the package's check takes (Release 3's). Its
+    upgrade failed at `node_control_config_set:billing` (`invalid_config`: unknown field) 1.9 s
+    after its answer, `current` 5, nothing else moved; the same order again resumed and failed at
+    the same step (2.6 s); `cd_upgrade` to the version it runs (2, withdrawn, on its copy) ended
+    well in 2.9 s, its one step `record_active`: version 6 with version 5's hash (A-434's way).
+    After it, `rollback_to` [5, 4] offered 5, version 6's own content, and a going back to it
+    answered `INVALID_REQUEST` (0.58 s): FINDINGS A-435.
+  - **Another tenant:** `cd_upgrade` and `cd_rollback` `NOT_FOUND` (0.69 s, 0.80 s), nothing moved.
+  - **The copies:** SY.deploy restarted (3.7 s), answering 4.4 s later: the failed target's copy
+    (`gate-versions` 3) gone, 1, 2 and plain-ed 4 kept; the capability active on version 6.
+  - **A version deleted:** the SCMD delete of 1 (3.94 s); a going back to version 4 (1's content)
+    taken with its warning ("no longer in the catalog"): version 7, 9.0 s. Archi refused another
+    content under `gate-versions` 1 at staging (`VERSION_IN_USE`, 19.8 s) and released nothing
+    under another number.
+  - **The standing ED** active (version 1), its conscious RUNNING.
+  - **Clean:** the gate ED removed through the door (7.6 s), its two records forgotten, its six
+    ILKs purged; Archi's releases deleted; SY.deploy's copies: plain-ed 4 alone; the smoke node
+    purged; the gate's Archi sessions deleted. Identity holds four marked ILKs, the persons and
+    consciouses of Cloud's two EDs.
+- **The timeline (`ops timeline` since the mark):** no ERROR; 103 WARN, the deploy's usual:
+  worker1's identity delta stream reconnecting while the motherbee's SY.identity restarted (17),
+  EGRESS_MOTHERBEE_BYPASS (5), SY.cloud's door channel registered again while the mesh started
+  (3), the WAN links and the RPC clients reconnecting through the restarts, SY.architect waiting
+  for the vault (2), hive.yaml's notes.
+- **Rollback:** snapshot `pre-versions-0-1-186`. With `apt install fluxbee=0.1.185` alone, 0.1.185's
+  SY.deploy reads 0.1.186's records as its own (it ignores the versions, the target and the nodes'
+  `config` and `retired`, so a retired node reads as one of its deployment's), but lists a record
+  `upgrading` at that moment as unreadable (a state it does not know). The standing ED's record
+  reads whole.
+- **What stays on 8.x:** the root tenant; `pruebas` with its two AI keys, AI.pruebas@worker1, the
+  stopped AI.gate0233 and the standing ED, now `ed7ci2cfjs` (`dp24j2eixz`, until io.imap's gate);
+  the archi exposure; Cloud's door; Cloud's tenant `tnt:30627ee2…` and the four marked ILKs of
+  Cloud's two EDs.
 
 ## 0.1.185 — the package catalog from one store (FINDINGS A-427)
 

@@ -4,8 +4,9 @@
 versions, which began at the corner the catalog's design left open
 ([package-catalog-one-store-v1.md](package-catalog-one-store-v1.md) §9). Its five topics (§3) are
 the operator's calls, each quoted where it is set out. The operator's review of the same day
-decided the four points it left open (§9). Release 1 is built for 0.1.186, in six parts on
-`coa/deploy-versions`; what the build settled is in §10. Releases 2 and 3 are not built.
+decided the four points it left open (§9). Release 1 is live in 0.1.186 (gate0286, 2026-12-04),
+built in six parts on `coa/deploy-versions`; what the build settled is in §10. Releases 2 and 3
+are not built.
 
 What it answers or changes:
 
@@ -530,4 +531,6 @@ connection again (A-429); a key a version no longer gives stays assigned (A-430)
 document keeps its birth's personality reference (A-431); the room check does not count an
 upgrade's new nodes (A-432); the Cloud catalog's room (A-433); and after a failed upgrade,
 `cd_rollback` does not go back to the version the deployment runs, `cd_upgrade` to that version
-does (A-434, the operator's call).
+does (A-434, the operator's call). Found in Release 1's gate (gate0286): after that way out,
+`rollback_to` offers the version whose content the deployment runs, which a going back refuses
+(A-435, one call with A-434).
