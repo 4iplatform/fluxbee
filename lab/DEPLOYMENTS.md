@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.184** | 2026-12-04 | `3ff94dab` | motherbee + spokes (core): the ED's settings (an ED's zone, country, region and default language in its person's document; Cloud's `set_ed_settings`; ai.generic reads them live; plain-ed 4 with no `additional_languages`, FINDINGS A-423); the maintenance release (plain-ed 1 to 3, WhatsApp's blank and the old IO nodes' code out; SY.deploy's `cd_delete_source` and `cd_forget`); A-425 (a purge removes the person's documents) and A-426 (an unpublish deletes the exposure's keys) | ✅ live, gate0284 41 PASS (2 FAILs of the gate tool, redone), 4 model calls; 8.x's test data phase 2; found A-428 | snapshot `pre-maint-0-1-184` (`apt install fluxbee=0.1.183` alone leaves the standing ED without its definition) |
 | **0.1.183** | 2026-12-03 | `fd9e1181` | motherbee + spokes (core): FINDINGS A-417 (no runtime pin in SY.deploy: a deployment's nodes run the version their package names, `current` unless it names one; the record names none, and `cd_get`, `cd_list` and `cd_tree` name a node's version only in its `status`) and A-418 (a spoke's orchestrator writes needrestart's exclusion of Fluxbee's units with its core units, at each boot and each core update) | ✅ live, gate0283 19 PASS, 0 FAIL (1 SEE: the two old IO.imap nodes keep their pins, stopped); found A-420 | snapshot `pre-nopin-0-1-183` |
 | **0.1.182** | 2026-12-03 | `5ce31a04` | motherbee + spokes (core): io.cloud, io.web and io.blob become SY services (docs/io-to-sy-v1.md): SY.cloud, SY.web and SY.blob @motherbee, units of the .deb with system ILKs; the old IO nodes retired and Cloud's door published again (a new URL and token); `get_ilk` by email answers without `matches` (A-399), A-256 closed by deletion; the operator's brake, `close_all_exposures` | ✅ live, gate0282 34 PASS (2 FAILs of the gate tool, redone); found A-417, A-418, A-419 | snapshot `pre-sy-0-1-182` (the IO nodes are gone: `apt install fluxbee=0.1.181` alone does not bring them back) |
 | **0.1.181** | 2026-12-02 | `b0d5b51c` | motherbee + spokes (core): FINDINGS A-383 (an ED's email is no one else's on `ILK_ADD_CHANNEL` to a person and on a person's restore) and A-414 (a package whose runtime the installation lacks answers `RUNTIME_NOT_AVAILABLE`, not retryable) | ✅ live, gate0281 12 PASS (1 FAIL of the gate tool, redone) | snapshot `pre-a383-0-1-181` · `apt install fluxbee=0.1.180` |
@@ -192,6 +193,91 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.184 — the ED's settings, the maintenance release, and a purge's and an unpublish's leftovers (FINDINGS A-423, A-425, A-426)
+
+- **Date:** 2026-12-04 · **Previous version:** 0.1.183 · **Commit:** `3ff94dab`.
+- **Scope:** motherbee and the three spokes (core): SY.identity, SY.admin, SY.cloud, SY.deploy,
+  SY.architect, ai.generic, the SDKs and the solution packages. Branches `coa/ed-settings` (parts 1
+  to 5), `coa/maintenance` (parts A to C) and `coa/purge-leftovers`, CI green on each.
+- **Why:** the ED's settings edit Cloud asked for (docs/digital-executive-v1-cloud-asks.md §1),
+  decided with the operator on 2026-12-03; the operator's call on 2026-12-04 to take out what is old
+  and the test data (*"mejor saca un .deb haciendo mantenimiento"*); and two leftovers 8.x's cleanup
+  found (A-425, A-426), in the release at the operator's call.
+- **What changed:**
+  - **The ED's settings:** an ED's zone, country, region and default language live in its person's
+    document. SY.identity's `settings` mode writes them, with an IANA check; Cloud's
+    `set_ed_settings` (op 38) reaches it through SY.cloud and SY.admin, narrowed to the settings of
+    an ED of the claimed tenant; Archi and the operator have `set_person_document`. ai.generic reads
+    the settings from the document, live. plain-ed 4 is the birth's package, with no
+    `additional_languages` (A-423); plain-ed 3 left (a clean cut).
+  - **The maintenance:** plain-ed 1, 2 and 3, WhatsApp's blank type and `NUMBER_TAKEN`, the person
+    document's `channels` and the old IO nodes' specifics out of the code; SY.deploy's
+    housekeeping, `cd_delete_source` and `cd_forget` (the operator's and Archi's, never Cloud's);
+    14 scripts, four diag bins, `nodes/test` and two examples out of the repo.
+  - **A-425:** a purge removes the purged people's documents (the primary; Syncthing the replicas).
+  - **A-426:** an exposure's unpublish deletes its two keys from the vault.
+- **Build:** on fb-build 06:24:37–06:52:34Z (28.0 min); published in 13 s.
+- **The deploy:** the mark at 06:53:17Z; `ops deploy 0.1.184 --snapshot pre-maint-0-1-184 --drop
+  pre-cleanup-0-1-184` in 284 s: snapshots 37.0 s, the motherbee's apt 115.8 s, its admin on the
+  version 43.5 s, the spokes answering 18.4 s, the installation update call 32.0 s, the hives on
+  the target 18.6 s (worker1 last, 46.8 s after the call), health 8.4 s, clean.
+- **8.x's test data, phase 2** (the operator's *"Borra todo vos"*, with the release's own
+  functions, before the gate): SY.deploy's store held 11 package versions and 72 records of removed
+  deployments with their journals (584 KB). Ten versions deleted (`cd_delete_source`: email-imap 1,
+  gate-a375 1 to 3, gate-a414 1, gate-billing 1, plain-ed 1 to 3, whatsapp 1) and the 72 records
+  forgotten (`cd_forget`): 82 calls in 110.5 s, 1.0 to 2.4 s each through ops.py's guest-agent
+  path, none failed. The store holds plain-ed 4 alone, no record, no journal, and the catalog is
+  plain-ed 4. The three copies 0.1.184 no longer reads (plain-ed 1 and 2, whatsapp 1) were logged
+  as left out at SY.deploy's start, until their deletion. The eight documents of people purged
+  before A-425's fix removed by hand on the motherbee (2.3 s), worker1's by Syncthing.
+- **Checked on 8.x (the gate, gate0284, 06:59:10–07:08:05Z; `scratchpad/gate-tools/r184_gate.py`,
+  git-ignored; 41 PASS, 2 FAILs of the gate tool, redone; 4 model calls; each step alone):**
+  - **The smoke:** a throwaway node RUNNING in 9.4 s on 0.1.184, stopped; a stopped one reads
+    STOPPED.
+  - **Cloud's catalog:** plain-ed 4 alone (0.56 s); `list_cloud_actions` 38 ops with
+    `set_ed_settings`; `cd_deploy` with plain-ed 3 `SOURCE_NOT_FOUND`, and with
+    `additional_languages` or a zone that is not IANA `BLANK_INVALID`, each detail naming it;
+    nothing recorded.
+  - **The standing test ED** (plain-ed 4 in `pruebas`, AI.ed6hlwrsjs@worker1; it stays until
+    io.imap's gate): active in 4.2 s. Its conscious composed its definition 24 s after the order,
+    once the assets reached worker1 (it polls every 10 s; identity confirmed its person at +14 s),
+    with its settings from its document and the zone Buenos Aires. The tool checked 5 s after
+    `active`, too early: the two FAILs, redone. Nothing reaches it in that window today, since an
+    ED is born with no channel.
+  - **A task, then the zone:** a turn through a throwaway mesh client playing an email IO (2 model
+    calls) set a task for Tuesday 09:00 in Buenos Aires, due 12:00Z in SY.timer. `set_ed_settings`
+    Europe/Madrid through the door answered in 0.60 s; the conscious took the zone 17.8 s after
+    the document's write (Syncthing delivered the file in 10.3 s, then its next poll), with no
+    restart: **A-428**. `cd_tree` shows the new zone, the same settings again answer the same hash,
+    and `cd_get`'s blanks stay the birth's. A second turn (2 model calls): the task "at 13:00 in
+    Madrid, the same time" as Tuesday 09:00 in Argentina, its instant unchanged; the ED closed it
+    in the same turn. The zone back to Buenos Aires.
+  - **Refusals:** a zone that is not IANA and a whole document `INVALID_REQUEST`; a person's ILK,
+    the conscious's node ILK and an unknown ILK `ILK_NOT_FOUND`.
+  - **A removed deployment forgotten:** a throwaway ED born, removed through the door (3.4 s) and
+    forgotten through SY.admin (`cd_forget`, 1.34 s); `cd_get` `NOT_FOUND`.
+  - **A-425:** that ED's person purged through SY.admin (1.87 s): its documents left the
+    motherbee at once and worker1 within 23 s. Its conscious's retired ILK purged too (no history).
+  - **A-426:** a test exposure published (0.70 s), enabled (a key in slot a) and unpublished
+    (0.81 s): both slots `KEY_NOT_FOUND`.
+  - **Clean:** the test person (`register_human`) marked and purged, the smoke node purged.
+- **Found:** A-428 (low): an ED takes a settings change in about 20 s, not the 10 s Cloud's contract
+  said. The contract and Archi's handbook corrected (`5144499b`); a faster path is the operator's
+  call.
+- **The timeline (`ops timeline` since the mark):** no ERROR but SY.deploy's three unreadable
+  copies (above). SY.vault's restart re-announced its secrets, and SY.identity and SY.storage
+  restarted for it (A-420); SY.cloud's door registration failed once, then held. Archi's CI
+  publish retried twice while SY.admin and SY.deploy restarted, then passed. worker1's Syncthing
+  failed once to delete `wf.engine/0.1.183` (not empty yet) and deleted it at its next pass. During
+  the gate, worker1's orchestrator could not read the identity SHM once (a seqlock wait past its
+  5 ms, A-303's class) at the throwaway ED's launch, and launched its conscious as before.
+- **Rollback:** snapshot `pre-maint-0-1-184`. With `apt install fluxbee=0.1.183` alone the standing
+  ED loses its definition: its plain-ed 4 asset carries no settings, which ai.generic 0.1.183
+  refuses (docs/digital-executive-v1-cloud-asks.md §3); and 0.1.183's SY.deploy would find only
+  plain-ed 4, which it was not built for (plain-ed 1 to 3 are deleted).
+- **What stays on 8.x:** the root tenant; `pruebas` with its two AI keys, AI.pruebas@worker1, the
+  stopped AI.gate0233 and the standing ED (until io.imap's gate); the archi exposure; Cloud's door.
 
 ## 0.1.183 — no runtime pin in SY.deploy, and needrestart's exclusion on the spokes (FINDINGS A-417, A-418)
 
