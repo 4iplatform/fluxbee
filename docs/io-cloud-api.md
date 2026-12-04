@@ -1791,7 +1791,8 @@ as it was, in one step: two edits never lose each other.
 
 - **`cd_tree`** shows the new values in the ED's `document`. The deployment's `blanks` (`cd_get`)
   stay what the birth was ordered with: its history, never the ED's state.
-- **The ED takes them within about 10 s,** with no restart: its prompt names the new zone, and a
+- **The ED takes them within about 20 s,** with no restart (the new document reaches the ED's hive
+  in about 10 s, and the ED reads it within the next 10 s): its prompt names the new zone, and a
   "tomorrow at 9" is the new zone's 9. Its pending tasks keep their instants, shown in the new
   zone: one set for Friday 09:00 in Buenos Aires shows as Friday 13:00 in Madrid. Its memory does
   not change.
@@ -2043,7 +2044,7 @@ post '{"op":"list_cloud_actions"}'
 
 - **An ED's settings change** (docs/digital-executive-v1-cloud-asks.md §1): `set_ed_settings`
   (§5.9) changes an ED's zone, country, region and default language, never who it is. Its conscious
-  takes them within about 10 s, with no restart. After the birth the ED's document is the truth:
+  takes them within about 20 s, with no restart. After the birth the ED's document is the truth:
   `cd_tree` shows it, and the deployment's blanks stay what the birth was ordered with.
 - **`plain-ed` 4** (docs/digital-executive-v1-cloud-asks.md §1.3), the birth's package (§5.9): its
   blanks are 3's but for the personality, which takes no `additional_languages` (an ED has its

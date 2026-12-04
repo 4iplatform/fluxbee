@@ -2022,7 +2022,8 @@ messages) or `agent`. The identity SHM carries it to every hive.
   `{"document": {"schema": 1, …}}`), or only its settings with `{"settings": {"timezone":
   "Europe/Madrid"}}`: any of `timezone` (an IANA zone), `country_code`, `region_code` (`null`
   removes it) and `primary_language`, the rest of the document as it was. An ED's zone or default
-  language changes this way, and its conscious takes it within about 10 s. Both are the
+  language changes this way, and its conscious takes it within about 20 s (the document reaches
+  its hive in about 10 s, and the conscious reads it within the next 10 s). Both are the
   operator's SCMD, run at once and recorded.
 - A relation alone changes nothing, and so does a config alone: an AI node speaks as a person only
   while its config names it (`speaks_as`) and identity confirms it, and an IO carries one only
@@ -2064,7 +2065,7 @@ conscious.
 - **Their dates** are in the ED's zone, written beside each one:
   `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · ...`. The zone is the
   `timezone` of the ED's person's document (its settings, which `set_person_document` changes; the
-  conscious takes a new one within about 10 s, with no restart), or of its personality asset while
+  conscious takes a new one within about 20 s, with no restart), or of its personality asset while
   its person has no document. Settings with no IANA zone date in UTC, `(UTC)`, and lines written in
   UTC before the zone stay as they are.
 
