@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built so far: §2, and §5's control 1. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built so far: §2, §3, and §5's control 1. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -70,17 +70,27 @@ again. Its writer is resolved on each message. The spec's rows 6 and 7 say it.
   there, where the AI side already reads it ([stage 4](../digital-executive-v1-stage-4.md)), so the
   AI does not change.
 - **The skeleton's names stay its own:** `channel`, `entrypoint`, `sender`, `conversation`,
-  `message`, `reply_target`. An IO that uses one has a bug: the arrival is not taken, and an ERROR
-  names the key *(proposed reason: `reserved_name`)*. No message goes out where a skeleton name
+  `message`, `reply_target`. An IO that uses one has a bug: the arrival is not taken
+  (`invalid_arrival`, naming the key), with an ERROR. No message goes out where a skeleton name
   means something else.
 - **In a window** (in pieces), the last data an arrival brought goes, as `reply_target` does today.
-- **At most 8 KiB,** serialized. Past it the arrival is not taken, with an ERROR *(proposed reason:
-  `data_too_large`)*. It never goes without its data: a copy without its `notice` would reach the ED
+- **At most 8 KiB,** serialized. Past it the arrival is not taken (`invalid_arrival`, with its
+  size), with an ERROR. It never goes without its data: a copy without its `notice` would reach the ED
   as a direct mail. Keeping the data small is the IO's work. A message travels in a frame of at most
   128 KiB, and its text uses up to 64 KiB before it goes to a blob.
 - **A name is read only where a reader has a contract for it.** Today only `notice` has one, the AI.
   Anything else travels and stays in the thread's history, but no code reads it and the model does
   not see it: what the ED must see goes in the text.
+
+**Built (2026-12-03),** with the details agreed before the code:
+
+- An IO adds its data by name: `Arrival::data("notice", json!({...}))`. The same name again replaces
+  it.
+- Both refusals use the reason an arrival the IO built wrong already had, `invalid_arrival: <the
+  problem>`, in place of two new names: for the channel both are a bug to fix in the IO's code.
+  Every `invalid_arrival` now logs an ERROR; none did before.
+- In a window, the data of the last arrival that brought any replaces the earlier: they do not
+  merge. A dropped repeat changes nothing. A whole message carries its own.
 
 **The readers of `meta.context.io` today** (read in the code): `notice` (the AI runtime and the
 runner's block), `reply_target` (answers, tasks, capabilities), `sender` (a hint, the frontdesk),

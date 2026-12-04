@@ -156,6 +156,7 @@ impl Listen {
     /// brings it again.
     pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
         if let Some(problem) = arrival.problem() {
+            tracing::error!(id = %arrival.id, problem = %problem, "the IO built an arrival wrong: not taken");
             return Err(NotTaken::new(&format!("invalid_arrival: {problem}")));
         }
         let (answer, answered) = oneshot::channel();

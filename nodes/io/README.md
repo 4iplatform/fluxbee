@@ -92,6 +92,9 @@ fn main() { io_skeleton::run::<Chat>() }
   is the skeleton's text for the writer, shown as the channel allows.
 - An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery
   brings it again.
+- An arrival's own data (`.data(name, value)`) goes at the top of `meta.context.io`, for a reader
+  with a contract for its name (today `notice`, the AI): never one of the skeleton's names, at most
+  8 KiB. What the ED must see goes in the text.
 
 **4. What the skeleton does for it** (the spec's §4): its config (`CONFIG_GET`, `CONFIG_SET`), its
 status, its credentials from SY.vault, the writer's ILK, the consolidation of a writer's pieces

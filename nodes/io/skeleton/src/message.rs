@@ -3,10 +3,23 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The longest address identity keeps: its shared memory holds an address in 256 bytes.
 pub const ADDRESS_MAX_BYTES: usize = 255;
+
+/// The most an arrival's own data takes, serialized (stage 2 §3).
+pub const DATA_MAX_BYTES: usize = 8 * 1024;
+
+/// The names the skeleton writes in `meta.context.io`, which an arrival's own data never uses.
+pub const SKELETON_IO_NAMES: [&str; 6] = [
+    "channel",
+    "entrypoint",
+    "sender",
+    "conversation",
+    "message",
+    "reply_target",
+];
 
 /// Who wrote, in the channel's terms. Its address names who, never where: one person writing in two
 /// conversations of a channel has one address.
@@ -103,6 +116,8 @@ pub struct Arrival {
     pub files: Vec<File>,
     /// How to answer it. Without one, an answer to it cannot be sent.
     pub reply: Option<Reply>,
+    /// The IO's own data, at the top of `meta.context.io` (stage 2 §3).
+    pub data: Map<String, Value>,
 }
 
 impl Arrival {
@@ -115,6 +130,7 @@ impl Arrival {
             text: text.to_string(),
             files: Vec::new(),
             reply: None,
+            data: Map::new(),
         }
     }
 
@@ -146,8 +162,15 @@ impl Arrival {
         self
     }
 
-    /// What makes it unfit to take, if anything: an empty id or address, or an address longer than
-    /// identity keeps.
+    /// One name of the IO's own data, which goes at the top of `meta.context.io` beside the
+    /// skeleton's names and is never read by it (stage 2 §3). The same name again replaces it.
+    pub fn data(mut self, name: &str, value: Value) -> Self {
+        self.data.insert(name.to_string(), value);
+        self
+    }
+
+    /// What makes it unfit to take, if anything: an empty id or address, an address longer than
+    /// identity keeps, or its own data under a skeleton's name or past 8 KiB. Each is the IO's bug.
     pub fn problem(&self) -> Option<String> {
         if self.id.trim().is_empty() {
             return Some("the arrival has no id".to_string());
@@ -159,6 +182,19 @@ impl Arrival {
         if address.len() > ADDRESS_MAX_BYTES {
             return Some(format!(
                 "the writer's address is longer than {ADDRESS_MAX_BYTES} bytes"
+            ));
+        }
+        if let Some(name) = self
+            .data
+            .keys()
+            .find(|name| SKELETON_IO_NAMES.contains(&name.as_str()))
+        {
+            return Some(format!("'{name}' is a name of the skeleton"));
+        }
+        let size = serde_json::to_vec(&self.data).map_or(usize::MAX, |bytes| bytes.len());
+        if size > DATA_MAX_BYTES {
+            return Some(format!(
+                "the arrival's data is {size} bytes, past {DATA_MAX_BYTES}"
             ));
         }
         None
@@ -252,5 +288,11 @@ mod tests {
         let mut long = base();
         long.from = Writer::person(&"x".repeat(ADDRESS_MAX_BYTES + 1));
         assert!(long.problem().unwrap().contains("longer"));
+        let notice = || base().data("notice", json!({"kind": "copy"}));
+        assert!(notice().problem().is_none());
+        let reserved = notice().data("sender", json!("someone"));
+        assert!(reserved.problem().unwrap().contains("'sender'"));
+        let large = notice().data("body", json!("x".repeat(DATA_MAX_BYTES)));
+        assert!(large.problem().unwrap().contains("past"));
     }
 }

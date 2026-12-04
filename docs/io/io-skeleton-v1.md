@@ -147,7 +147,9 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
     a pair;
   - `id`: the message's id in the channel, for duplicates;
   - `text`, and `files` (name, type, bytes);
-  - `reply`: how to answer it (a kind, an address and the channel's own parameters).
+  - `reply`: how to answer it (a kind, an address and the channel's own parameters);
+  - `data`: the IO's own data, by name (`.data(name, value)`, [stage 2](io-skeleton-v1-stage-2.md)
+    §3).
 - **`Outbound`**, a message for the channel:
   - its text and its files, with the blobs already read;
   - its conversation and thread id;
@@ -284,6 +286,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - a larger file is left out, and a line in the text names it;
   - a blob that cannot be written makes the arrival not taken (`blob_failed`).
 - **`arrived`:**
+  - an arrival the IO built wrong is not taken (`invalid_arrival: <the problem>`), with an ERROR: no
+    id, no writer, an address past 255 bytes, its data under a skeleton's name or past 8 KiB;
   - with the router's link down, the arrival is not taken (`router_down`);
   - `Ok` means the arrival waits in its window; for whole messages, that its message went.
 - **The message:**
@@ -295,7 +299,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **`meta.context.io`** keeps the names the AI side reads today: `reply_target`, which an answer
   carries back (the window's last one); `channel`; `conversation` (`kind`, `id`, `thread_id`);
   `sender` (`kind`, `id`, `name`); `message` (`id`, `timestamp`, `parts`); and `entrypoint`.
-  `notice` waits for the ED's details.
+  The IO's own data goes at the top, beside these names ([stage 2](io-skeleton-v1-stage-2.md) §3):
+  never one of them, at most 8 KiB serialized, and in a window the last data an arrival brought.
+  The skeleton never reads it; a reader with a contract for a name does (today `notice`, the AI).
 - **The trace:** the IO's entry says `message`, and how many parts it joined.
 - **No frontdesk:** a writer without a complete identity is the router's matter (R7).
 

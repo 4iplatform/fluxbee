@@ -25,7 +25,7 @@ use fluxbee_sdk::{
     compute_thread_id, resolve_ilk_from_hive_id, stable_ich_id, IdentityIlkOption,
     RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
@@ -241,6 +241,8 @@ pub(crate) struct Window {
     pub left_out: Vec<String>,
     /// The last message's reply: where the answer goes.
     pub reply: Option<Reply>,
+    /// The IO's own data the last arrival that brought any brought (stage 2 §3).
+    pub data: Map<String, Value>,
     pub parts: usize,
 }
 
@@ -256,18 +258,20 @@ impl Window {
             attachments: Vec::new(),
             left_out: Vec::new(),
             reply: None,
+            data: Map::new(),
             parts: 0,
         }
     }
 
-    /// Adds an arrival's text, files and reply. An arrival whose text the window already holds, with
-    /// no files, is the source's repeat: false, and nothing changes.
+    /// Adds an arrival's text, files, reply and own data. An arrival whose text the window already
+    /// holds, with no files, is the source's repeat: false, and nothing changes.
     pub fn add(
         &mut self,
         text: &str,
         attachments: Vec<BlobRef>,
         left_out: Vec<String>,
         reply: Option<Reply>,
+        data: &Map<String, Value>,
     ) -> bool {
         let text = text.trim();
         if attachments.is_empty()
@@ -285,6 +289,9 @@ impl Window {
         if reply.is_some() {
             self.reply = reply;
         }
+        if !data.is_empty() {
+            self.data = data.clone();
+        }
         self.parts += 1;
         true
     }
@@ -295,6 +302,42 @@ impl Window {
         lines.extend(self.left_out.iter().cloned());
         lines.join("\n")
     }
+}
+
+/// A window's `meta.context.io`: the skeleton's names, and the IO's own data at the top beside them,
+/// the last an arrival brought (stage 2 §3). An arrival whose data uses a skeleton's name is not
+/// taken, so it never reaches here; were it to, the skeleton's would stay.
+fn io_context(
+    window: &Window,
+    channel: &str,
+    address: &str,
+    kind: &str,
+    conversation_id: &str,
+    thread_id: &str,
+) -> Value {
+    let mut io = json!({
+        "channel": channel,
+        "entrypoint": {"kind": "address", "id": address},
+        "sender": {"kind": if window.writer.agent { "agent" } else { "user" }, "id": window.writer.address.trim()},
+        "conversation": {"kind": kind, "id": conversation_id, "thread_id": thread_id},
+        "message": {"id": window.first_id, "parts": window.parts},
+    });
+    if let Some(name) = window.writer.name.as_deref() {
+        io["sender"]["name"] = json!(name);
+    }
+    if let Some(at) = window.first_at.as_deref() {
+        io["message"]["timestamp"] = json!(at);
+    }
+    if let Some(reply) = window.reply.as_ref() {
+        io["reply_target"] =
+            json!({"kind": reply.kind, "address": reply.address, "params": reply.params});
+    }
+    if let Some(names) = io.as_object_mut() {
+        for (name, value) in &window.data {
+            names.entry(name.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    io
 }
 
 /// A message sent to Fluxbee, remembered for a `NOT_TAKEN` of it.
@@ -580,23 +623,7 @@ impl Inbound {
             ),
         };
         let thread_id = compute_thread_id(thread_input)?;
-        let mut io = json!({
-            "channel": channel,
-            "entrypoint": {"kind": "address", "id": address},
-            "sender": {"kind": if window.writer.agent { "agent" } else { "user" }, "id": window.writer.address.trim()},
-            "conversation": {"kind": kind, "id": conversation_id, "thread_id": thread_id},
-            "message": {"id": window.first_id, "parts": window.parts},
-        });
-        if let Some(name) = window.writer.name.as_deref() {
-            io["sender"]["name"] = json!(name);
-        }
-        if let Some(at) = window.first_at.as_deref() {
-            io["message"]["timestamp"] = json!(at);
-        }
-        if let Some(reply) = window.reply.as_ref() {
-            io["reply_target"] =
-                json!({"kind": reply.kind, "address": reply.address, "params": reply.params});
-        }
+        let io = io_context(window, channel, address, kind, &conversation_id, &thread_id);
         let payload = self
             .blobs
             .build_text_v1_payload(&window.text(), window.attachments.clone())?
@@ -886,7 +913,13 @@ impl ArrivalSink for InboundHandle {
                         windows.insert(key.clone(), Window::new(&arrival, ilk));
                     }
                     let window = windows.get_mut(&key).expect("the window just checked");
-                    if !window.add(&arrival.text, stored, left_out, arrival.reply.clone()) {
+                    if !window.add(
+                        &arrival.text,
+                        stored,
+                        left_out,
+                        arrival.reply.clone(),
+                        &arrival.data,
+                    ) {
                         tracing::debug!(node_name = %inbound.node, id = %arrival.id,
                             "the same text again in the window: dropped");
                     }
@@ -938,7 +971,13 @@ impl InboundHandle {
         let writer_ilk = inbound.writer_ilk(&arrival.from, origin).await?;
         let (stored, left_out) = inbound.store_files(arrival)?;
         let mut window = Window::new(arrival, writer_ilk);
-        window.add(&arrival.text, stored, left_out, arrival.reply.clone());
+        window.add(
+            &arrival.text,
+            stored,
+            left_out,
+            arrival.reply.clone(),
+            &arrival.data,
+        );
         inbound.send(&window, origin).await
     }
 }
@@ -956,10 +995,11 @@ mod tests {
             "hola",
         );
         let mut window = Window::new(&arrival, "ilk:ana".to_string());
-        assert!(window.add("hola", vec![], vec![], None));
-        assert!(window.add("quiero cambiar mi turno", vec![], vec![], None));
+        let none = Map::new();
+        assert!(window.add("hola", vec![], vec![], None, &none));
+        assert!(window.add("quiero cambiar mi turno", vec![], vec![], None, &none));
         assert!(
-            !window.add("hola", vec![], vec![], None),
+            !window.add("hola", vec![], vec![], None, &none),
             "the same text again"
         );
         assert!(window.add(
@@ -970,7 +1010,8 @@ mod tests {
                 kind: "chat".to_string(),
                 address: "chat-1".to_string(),
                 params: Value::Null
-            })
+            }),
+            &none
         ));
         assert_eq!(window.parts, 3);
         assert_eq!(
@@ -978,6 +1019,43 @@ mod tests {
             "hola\nquiero cambiar mi turno\n[The file 'video.mp4' was left out: it is larger than 100 MB.]"
         );
         assert_eq!(window.reply.as_ref().unwrap().address, "chat-1");
+    }
+
+    #[test]
+    fn the_ios_own_data_goes_at_the_top_of_its_context() {
+        let arrival = Arrival::new(
+            Writer::person("ana@acme.example"),
+            Conversation::pair(),
+            "m-1",
+            "hola",
+        );
+        let data = |kind: &str| {
+            let mut data = Map::new();
+            data.insert("notice".to_string(), json!({"kind": kind}));
+            data
+        };
+        let mut window = Window::new(&arrival, "ilk:ana".to_string());
+        assert!(window.add("hola", vec![], vec![], None, &data("copy")));
+        assert!(window.add("otra", vec![], vec![], None, &data("bounce")));
+        assert!(!window.add("hola", vec![], vec![], None, &data("copy")));
+        assert!(window.add("y otra", vec![], vec![], None, &Map::new()));
+        let io = io_context(
+            &window,
+            "email",
+            "laura@acme.example",
+            "pair",
+            "ana@acme.example",
+            "thread:1",
+        );
+        assert_eq!(io["notice"]["kind"], "bounce", "the last data brought");
+        assert_eq!(io["channel"], "email");
+        assert_eq!(io["message"]["parts"], 3);
+
+        window
+            .data
+            .insert("channel".to_string(), json!("someone else's"));
+        let io = io_context(&window, "email", "laura@acme.example", "pair", "a", "t");
+        assert_eq!(io["channel"], "email", "the skeleton's name stays");
     }
 
     #[test]
