@@ -77,6 +77,9 @@ To create and configure a node, follow [docs/ai-nodes-deploy-runbook.md](../../.
   - `ai_model`: the model in effect, `{name, source}`, where `source` is `behavior.model` or
     `hive` (with an `error` when the hive has no model for the node's provider);
   - the state of the agent definition (`definition_state`, `definition`, `active_prompt_chars`);
+    `definition.settings_source` (`document` or `asset`) says where its settings came from, and
+    `definition.person_document_hash` names the person's document they came from
+    ([Its settings](#its-settings));
   - `own_files`, on a node whose config named the person it speaks as when it started
     ([The ED's own files](#the-eds-own-files)): `{"MEMORY.md": {text, bytes, bound, hash},
     "EVENTS.md": {...}}`, read from the node's directory at the GET. They are not config: never in
@@ -195,12 +198,13 @@ A Digital Executive's conscious keeps its ED's two files
   directory and renames it over the old one. No earlier versions are kept. A file's hash is
   `sha256:<hex>` of its bytes.
 - **Dated in the ED's zone** ([digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)
-  §2.1): a change to `EVENTS.md` is dated by the node's clock in the ED's zone, its definition's
-  personality `timezone`, with the zone written beside it: `2026-11-30 12:25
+  §2.1): a change to `EVENTS.md` is dated by the node's clock in the ED's zone, its settings'
+  `timezone` ([Its settings](#its-settings)), with the zone written beside it: `2026-11-30 12:25
   (America/Argentina/Buenos_Aires)`. The definition poll hands the zone to the store once the agent
-  has a definition, after each poll, and the store logs only a change (an INFO line). A personality
-  with no IANA zone, or none, dates in UTC, written `(UTC)`, with a WARN; until the definition
-  loads, the store dates in UTC too.
+  has a definition with settings, after each poll, so a new zone is taken live, with no restart, and
+  the store logs only a change (an INFO line). Settings with no IANA zone, or none, date in UTC,
+  written `(UTC)`, with a WARN; until the agent has settings, the store dates in UTC too, with no
+  WARN.
 - **Who reaches them:** the conscious through its two tools ([Tools](#tools)) and its turn's block
   ([Messages](#messages)); the operator and Archi through `CONFIG_GET` and `CONFIG_SET`
   ([Control plane](#control-plane)).
@@ -307,6 +311,33 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
     the next poll (`poll_interval_secs`, 10 s by default).
   - An agent that starts before its assets arrive answers with the "unconfigured" prompt and picks
     its definition up at a poll after they arrive.
+
+### Its settings
+
+The agent's settings are its zone, country, region and default language
+([digital-executive-v1-cloud-asks](../../../docs/digital-executive-v1-cloud-asks.md) §1.3). They
+come from one source, never mixed field by field:
+
+| The agent | Its settings | `settings_source` |
+| --- | --- | --- |
+| speaks as a person identity confirms ([`config.speaks_as`](#configspeaks_as)), who has a document | the person's document: its `personality`'s `timezone`, `country_code`, `region_code` and `primary_language` | `document` |
+| speaks as no confirmed person, or the person has no document yet | its personality asset's `system_fields`, when the asset has them | `asset` |
+
+- **The document** is read at each poll: its hash's first 16 hex from the person's ILK in the
+  identity SHM (`document_hash`), then `blob/people/person-<uuid>_<hash16>.json` on the node's hive,
+  opened without following a link, at most 64 KiB. It counts only if its SHA-256 starts with the
+  16 hex. A new document (SY.admin's `set_person_document`, Fluxbee Cloud's `set_ed_settings`)
+  recomposes the prompt and hands the new zone to the own files at the next poll, live, with no
+  restart. `definition.person_document_hash` names the document taken.
+- **A document not there yet** (the people folder, `fluxbee-dist-people`, brings it to a worker
+  after the person's new hash), one whose bytes do not hash to its name, or the identity SHM
+  unreadable: the agent keeps its definition, `definition.last_poll_error` says why, the poll logs a
+  WARN, and the next poll tries again. Before its first definition, the agent composes one without
+  the settings (`partial`, the document among `failed_hashes`).
+- **The asset's `system_fields`** are optional; an asset that has them is checked as before.
+- **No settings:** the prompt says none, no zone is handed, and the own files date in UTC.
+- **In the prompt**, the personality block says `Timezone`, `Country`, `Region` and
+  `Default language` from the settings; `Additional languages` only from an asset's.
 
 ## Messages
 

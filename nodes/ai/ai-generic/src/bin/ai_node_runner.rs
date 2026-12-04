@@ -29,7 +29,7 @@ use fluxbee_ai_sdk::{
     ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
     UsageRecorder, MSG_PING, MSG_STATUS,
 };
-use fluxbee_sdk::identity::{find_ilk_by_handler_node_from_hive_config, IdentityIlkOption};
+use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
     bootstrap_managed_control_plane, build_node_status_response_payload,
     persist_effective_config_with_root, ContractError, ControlPlaneErrorInfo,
@@ -58,6 +58,9 @@ use tracing_subscriber::EnvFilter;
 const AI_RUNTIME_KIND: &str = "ai.generic";
 const DEFAULT_AGENT_ASSET_BLOB_ROOT: &str = "/var/lib/fluxbee/blob";
 const AGENT_ASSET_MAX_BYTES: u64 = 256 * 1024;
+/// A person's document is at most this, as SY.identity takes it (docs/digital-executive-v1-stage-2.md
+/// §1.2).
+const PERSON_DOCUMENT_MAX_BYTES: u64 = 64 * 1024;
 const COMPOSED_PROMPT_MAX_BYTES: usize = 64 * 1024;
 /// The most trace entries the model reads, the newest (`render_trace_prompt_block`): a cycle is a
 /// few messages, and one that loops would otherwise fill the prompt (docs/message-trace-v1.md §6).
@@ -726,9 +729,84 @@ struct CognitiveDefinitionHashes {
     skill_hashes: Vec<String>,
     handbook_hashes: Vec<String>,
     personality_hash: Option<String>,
+    /// The document of the person the agent speaks as, its settings' source, as identity names it
+    /// now (`person_document_named`); None for an agent whose settings are its asset's. A new one
+    /// composes the definition again, live.
+    person_document: Option<PersonDocumentRef>,
+}
+
+/// A person's document as identity names it: its file in the people folder,
+/// `person-<uuid>_<hash16>.json`, which SY.identity writes once per version
+/// (docs/digital-executive-v1-stage-2.md §1.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PersonDocumentRef {
+    file: String,
+    /// The first 16 hex of the SHA-256 of the document's bytes, as the identity SHM names it.
+    hash16: String,
+}
+
+/// An agent's settings (docs/digital-executive-v1-cloud-asks.md §1.2): its zone, country, region
+/// and default language, never who it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AgentSettings {
+    timezone: Option<String>,
+    country_code: Option<String>,
+    region_code: Option<String>,
+    primary_language: Option<String>,
+}
+
+/// Where an agent's settings come from, by the kind of agent (docs/digital-executive-v1-cloud-asks.md
+/// §1.3): the document of the person it speaks as, once identity confirms that person and names a
+/// document of it; its personality asset otherwise. Never a field of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SettingsSource {
+    Document,
+    Asset,
+}
+
+/// The settings a definition took, and where from.
+#[derive(Debug, Clone)]
+struct LoadedSettings {
+    source: SettingsSource,
+    settings: AgentSettings,
+}
+
+impl AgentSettings {
+    /// A personality asset's settings, whole as the asset is loaded (`load_personality_asset`).
+    fn of_asset(fields: &PersonalitySystemFields) -> Self {
+        let text = |value: &str| Some(value.trim().to_string()).filter(|value| !value.is_empty());
+        Self {
+            timezone: text(&fields.timezone),
+            country_code: text(&fields.country_code),
+            region_code: fields.region_code.as_deref().and_then(text),
+            primary_language: text(&fields.primary_language),
+        }
+    }
+
+    /// A person's document's settings, its `personality`'s four fields: each one given as text,
+    /// trimmed, and absent otherwise. SY.identity checked the document whole, the zone included.
+    fn of_document(document: &Value) -> Self {
+        let personality = document.get("personality");
+        let text = |name: &str| {
+            personality
+                .and_then(|personality| personality.get(name))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        Self {
+            timezone: text("timezone"),
+            country_code: text("country_code"),
+            region_code: text("region_code"),
+            primary_language: text("primary_language"),
+        }
+    }
 }
 
 impl CognitiveDefinitionHashes {
+    /// Whether the ILK names no asset: the person's document alone makes no definition.
     fn is_empty(&self) -> bool {
         self.role_hash.is_none()
             && self.skill_hashes.is_empty()
@@ -775,9 +853,16 @@ struct CognitiveDefinitionRuntimeState {
     /// or the fixed "unconfigured" prompt while the agent has none.
     #[serde(skip)]
     active_prompt: String,
-    /// Its personality's `timezone`, the ED's zone, which the definition poll hands the node's own
-    /// files (`hand_zone_to_store`, docs/digital-executive-v1-tasks.md §2.1). None without a
-    /// personality.
+    /// Where its settings came from (`SettingsSource`): the document of the person it speaks as, or
+    /// its personality asset; None while it has none (docs/digital-executive-v1-cloud-asks.md §1.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings_source: Option<SettingsSource>,
+    /// The person's document its settings came from: the first 16 hex of its hash, as identity
+    /// names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person_document_hash: Option<String>,
+    /// Its settings' `timezone`, the ED's zone, which the definition poll hands the node's own
+    /// files (`hand_zone_to_store`, docs/digital-executive-v1-tasks.md §2.1). None without settings.
     #[serde(skip)]
     timezone: Option<String>,
 }
@@ -801,6 +886,8 @@ impl CognitiveDefinitionRuntimeState {
             last_poll_error: None,
             last_hashes: CognitiveDefinitionHashes::default(),
             active_prompt: DEFAULT_UNCONFIGURED_AGENT_PROMPT.to_string(),
+            settings_source: None,
+            person_document_hash: None,
             timezone: None,
         }
     }
@@ -2361,6 +2448,8 @@ struct LoadedCognitiveDefinition {
     skills: Vec<LoadedSkillAsset>,
     handbooks: Vec<LoadedHandbookAsset>,
     personality: Option<LoadedPersonalityAsset>,
+    /// Its settings, from the person's document or the personality asset (`SettingsSource`).
+    settings: Option<LoadedSettings>,
 }
 
 #[derive(Debug, Clone)]
@@ -2402,7 +2491,9 @@ struct LoadedPersonalityAsset {
     hash: String,
     name: String,
     description: Option<String>,
-    system_fields: PersonalitySystemFields,
+    /// Its settings, when it has them: an agent that speaks as no person keeps them here, the plain
+    /// ED's asset from its version 4 no longer (docs/digital-executive-v1-cloud-asks.md §1.3).
+    system_fields: Option<PersonalitySystemFields>,
     biographical: PersonalityBiographical,
     narrative: PersonalityNarrative,
     extensions: serde_json::Map<String, serde_json::Value>,
@@ -2527,10 +2618,17 @@ async fn cognitive_definition_poll_loop(
     config: CognitiveDefinitionRuntimeConfig,
     state: Arc<RwLock<CognitiveDefinitionRuntimeState>>,
     own_files: Option<Arc<OwnFiles>>,
+    runtime_load: RuntimeLoad,
 ) {
     loop {
-        if let Err(err) =
-            refresh_cognitive_definition(&node_name, &config_dir, &config, &state).await
+        if let Err(err) = refresh_cognitive_definition(
+            &node_name,
+            &config_dir,
+            &config,
+            &state,
+            runtime_load.speaks_as_person().as_deref(),
+        )
+        .await
         {
             tracing::warn!(
                 node_name = %node_name,
@@ -2543,11 +2641,14 @@ async fn cognitive_definition_poll_loop(
     }
 }
 
-/// Hands the ED's zone, its definition's personality `timezone`, to the node's own files once the
-/// agent has a definition that names a personality, after each poll
-/// (docs/digital-executive-v1-tasks.md §2.1): so the store gets it as the definition loads and again
-/// as it changes, and logs only a change (`OwnFiles::set_zone`). A node with no own files, no ED's
-/// conscious, hands nothing; nor does a definition with no personality yet (FINDINGS A-407).
+/// Hands the ED's zone, its settings' `timezone`, to the node's own files once the agent has a
+/// definition with settings, after each poll (docs/digital-executive-v1-tasks.md §2.1): so the
+/// store gets it as the definition loads and again as it changes, live, and logs only a change
+/// (`OwnFiles::set_zone`). A node with no own files, no ED's conscious, hands nothing; nor does a
+/// definition with no settings yet: a conscious runs before SY.deploy sets its definition (FINDINGS
+/// A-407), and a plain ED's from its version 4 takes its settings from its person's document, which
+/// may arrive after it (docs/digital-executive-v1-cloud-asks.md §1.3). No zone is said missing
+/// until there are settings.
 async fn hand_zone_to_store(
     node_name: &str,
     state: &RwLock<CognitiveDefinitionRuntimeState>,
@@ -2556,46 +2657,87 @@ async fn hand_zone_to_store(
     let Some(files) = files else {
         return;
     };
-    let (resolved, has_personality, timezone) = {
+    let (resolved, has_settings, timezone) = {
         let state = state.read().await;
         (
             state.is_resolved(),
-            state.last_hashes.personality_hash.is_some(),
+            state.settings_source.is_some(),
             state.timezone.clone(),
         )
     };
-    // A conscious runs before SY.deploy sets its definition, so a first poll finds its ILK with no
-    // personality: nothing is handed then, and no zone is said missing until a personality is
-    // named (FINDINGS A-407).
-    if resolved && has_personality {
+    if resolved && has_settings {
         files.set_zone(node_name, timezone.as_deref());
     }
 }
 
+/// Starts the definition's poll. `runtime_load` is the node's handle on its runtime, which says
+/// whom identity confirms the agent speaks as (`RuntimeLoad::speaks_as_person`): the person whose
+/// document gives its settings.
 fn spawn_cognitive_definition_poll(
     node_name: String,
     config_dir: PathBuf,
     config: CognitiveDefinitionRuntimeConfig,
     state: Arc<RwLock<CognitiveDefinitionRuntimeState>>,
     own_files: Option<Arc<OwnFiles>>,
+    runtime_load: RuntimeLoad,
 ) {
     tokio::spawn(cognitive_definition_poll_loop(
-        node_name, config_dir, config, state, own_files,
+        node_name,
+        config_dir,
+        config,
+        state,
+        own_files,
+        runtime_load,
     ));
 }
 
+/// One poll: the agent's own ILK and, while identity confirms the person it speaks as (`person`),
+/// that person's document as identity names it, both from one read of this hive's identity SHM.
 async fn refresh_cognitive_definition(
     node_name: &str,
     config_dir: &Path,
     config: &CognitiveDefinitionRuntimeConfig,
     state: &Arc<RwLock<CognitiveDefinitionRuntimeState>>,
+    person: Option<&str>,
 ) -> Result<(), String> {
-    let lookup = find_ilk_by_handler_node_from_hive_config(config_dir, node_name)
-        .map_err(|err| format!("identity SHM unavailable: {err}"));
+    let (lookup, person_document) = match list_ilks_from_hive_config(config_dir) {
+        Ok(snapshot) => {
+            let handler = node_name.trim();
+            let own = snapshot
+                .ilks
+                .iter()
+                .find(|ilk| !handler.is_empty() && ilk.handler_node.as_deref() == Some(handler))
+                .map(|ilk| (snapshot.seq, ilk.clone()));
+            let document = person.and_then(|person| person_document_named(&snapshot.ilks, person));
+            (Ok(own), document)
+        }
+        Err(err) => (Err(format!("identity SHM unavailable: {err}")), None),
+    };
     let assets = AssetsFolder {
         blob_root: &config.blob_root,
     };
-    apply_identity_lookup(node_name, &assets, lookup, state).await
+    apply_identity_lookup(node_name, &assets, lookup, person_document, state).await
+}
+
+/// The document identity names now for `person`, the person a conscious speaks as, confirmed: its
+/// file in the people folder (docs/digital-executive-v1-cloud-asks.md §1.3). None when this hive's
+/// identity SHM does not hold the person, or holds it with no document yet: the agent's settings are
+/// then its asset's, as without a person.
+fn person_document_named(ilks: &[IdentityIlkOption], person: &str) -> Option<PersonDocumentRef> {
+    let entry = ilks
+        .iter()
+        .find(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person.trim()))?;
+    let hash16 = entry.document_hash.as_deref()?.trim().to_ascii_lowercase();
+    let uuid = entry
+        .ilk_id
+        .trim()
+        .strip_prefix("ilk:")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Some(PersonDocumentRef {
+        file: format!("person-{uuid}_{hash16}.json"),
+        hash16,
+    })
 }
 
 /// One poll's answer about the agent's ILK. Once the agent has a definition, only a definite new
@@ -2607,10 +2749,17 @@ async fn refresh_cognitive_definition(
 /// asset arrives some seconds after the ILK names it) or unreadable. Before the agent's first
 /// definition, a missing ILK or asset is composed as it is (the "unconfigured" prompt, or a
 /// `partial` definition), and an unreadable asset keeps the "unconfigured" prompt.
+///
+/// `person_document` is the document of the person identity confirms the agent speaks as, when it
+/// names one (`person_document_named`): the definition's settings come from it, never from its
+/// asset (docs/digital-executive-v1-cloud-asks.md §1.3). A document not on this hive yet (A-338),
+/// or whose bytes are not the ones its name says, keeps the definition as it is, its settings
+/// included; before the first definition its settings are left out until it is read.
 async fn apply_identity_lookup(
     node_name: &str,
     assets: &dyn AssetSource,
     lookup: Result<Option<(u64, IdentityIlkOption)>, String>,
+    person_document: Option<PersonDocumentRef>,
     state: &Arc<RwLock<CognitiveDefinitionRuntimeState>>,
 ) -> Result<(), String> {
     let resolved = match lookup {
@@ -2631,7 +2780,8 @@ async fn apply_identity_lookup(
         return Ok(());
     }
 
-    let hashes = hashes_from_identity_ilk(&ilk);
+    let mut hashes = hashes_from_identity_ilk(&ilk);
+    hashes.person_document = person_document;
     {
         let mut current = state.write().await;
         if should_reuse_cognitive_state(&current, &ilk.ilk_id, &hashes) {
@@ -2651,6 +2801,11 @@ async fn apply_identity_lookup(
             composed.missing.join(", ")
         );
         return keep_cognitive_definition(state, waiting).await;
+    }
+    if let Some(refused) = composed.document_refused {
+        if state.read().await.is_resolved() {
+            return keep_cognitive_definition(state, refused).await;
+        }
     }
     let next = composed.state;
     tracing::info!(
@@ -2696,20 +2851,27 @@ async fn update_cognitive_unresolved(
     *state.write().await = unresolved;
 }
 
+/// The assets the agent's ILK names; the person's document is the poll's to add
+/// (`apply_identity_lookup`).
 fn hashes_from_identity_ilk(ilk: &IdentityIlkOption) -> CognitiveDefinitionHashes {
     CognitiveDefinitionHashes {
         role_hash: ilk.role_hash.clone(),
         skill_hashes: ilk.skill_hashes.clone(),
         handbook_hashes: ilk.handbook_hashes.clone(),
         personality_hash: ilk.personality_hash.clone(),
+        person_document: None,
     }
 }
 
 /// A definition composed from what its assets are, and the assets it names that are not on disk
-/// (yet), which `apply_identity_lookup` decides on.
+/// (yet), which `apply_identity_lookup` decides on: so is the person's document, which a
+/// definition already resolved never leaves out.
 struct ComposedDefinition {
     state: CognitiveDefinitionRuntimeState,
     missing: Vec<String>,
+    /// Why the person's document on disk was not taken: its bytes are not its name's, or it is no
+    /// document.
+    document_refused: Option<String>,
 }
 
 /// Composes the definition the ILK names. A missing asset is left out (and listed in `missing`), an
@@ -2736,11 +2898,14 @@ fn compose_cognitive_state(
             last_poll_error: None,
             last_hashes: hashes,
             active_prompt: DEFAULT_UNCONFIGURED_AGENT_PROMPT.to_string(),
+            settings_source: None,
+            person_document_hash: None,
             timezone: None,
         };
         return Ok(ComposedDefinition {
             state,
             missing: Vec::new(),
+            document_refused: None,
         });
     }
 
@@ -2780,6 +2945,34 @@ fn compose_cognitive_state(
         )?,
         None => None,
     };
+    // Its settings (docs/digital-executive-v1-cloud-asks.md §1.3): the person's document while
+    // identity confirms the person it speaks as and names one, never a field of its asset; its
+    // personality asset's otherwise. A document not taken leaves them out, as an asset is.
+    let mut document_refused = None;
+    let settings = match hashes.person_document.as_ref() {
+        Some(document) => {
+            let read = load_person_settings(assets, document);
+            if let Err(AssetLoadError::Invalid(reason)) = &read {
+                document_refused = Some(format!(
+                    "the person's document {} was not taken: {reason}",
+                    document.file
+                ));
+            }
+            take_asset(read, &document.hash16, "person_document", &mut outcomes)?.map(|settings| {
+                LoadedSettings {
+                    source: SettingsSource::Document,
+                    settings,
+                }
+            })
+        }
+        None => personality
+            .as_ref()
+            .and_then(|personality| personality.system_fields.as_ref())
+            .map(|fields| LoadedSettings {
+                source: SettingsSource::Asset,
+                settings: AgentSettings::of_asset(fields),
+            }),
+    };
     let AssetOutcomes { failures, missing } = outcomes;
 
     let loaded = LoadedCognitiveDefinition {
@@ -2787,6 +2980,7 @@ fn compose_cognitive_state(
         skills,
         handbooks,
         personality,
+        settings,
     };
     let loaded_count = loaded.role.iter().count()
         + loaded.skills.len()
@@ -2826,14 +3020,25 @@ fn compose_cognitive_state(
         last_recompose_at: Some(chrono::Utc::now().to_rfc3339()),
         last_identity_seq: Some(seq),
         last_poll_error: None,
+        settings_source: loaded.settings.as_ref().map(|settings| settings.source),
+        person_document_hash: loaded
+            .settings
+            .as_ref()
+            .filter(|settings| settings.source == SettingsSource::Document)
+            .and(hashes.person_document.as_ref())
+            .map(|document| document.hash16.clone()),
+        timezone: loaded
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.settings.timezone.clone()),
         last_hashes: hashes,
         active_prompt: prompt,
-        timezone: loaded
-            .personality
-            .as_ref()
-            .map(|personality| personality.system_fields.timezone.clone()),
     };
-    Ok(ComposedDefinition { state, missing })
+    Ok(ComposedDefinition {
+        state,
+        missing,
+        document_refused,
+    })
 }
 
 /// Why an agent asset did not load.
@@ -2889,9 +3094,14 @@ fn take_asset<T>(
 /// stand-in that scripts what each read gives.
 trait AssetSource: Sync {
     fn read(&self, hash: &str) -> Result<Vec<u8>, AssetLoadError>;
+
+    /// A person's document, `file` in the people folder (`PersonDocumentRef`).
+    fn read_person_document(&self, file: &str) -> Result<Vec<u8>, AssetLoadError>;
 }
 
-/// `<blob_root>/agent-assets/<hash>.json`, read by `read_agent_asset`.
+/// `<blob_root>/agent-assets/<hash>.json`, read by `read_agent_asset`; and a person's document,
+/// `<blob_root>/people/person-<uuid>_<hash16>.json`, which the people folder (fluxbee-dist-people)
+/// brings to every hive, read the same way.
 struct AssetsFolder<'a> {
     blob_root: &'a Path,
 }
@@ -2901,6 +3111,14 @@ impl AssetSource for AssetsFolder<'_> {
         read_agent_asset(
             &self.blob_root.join("agent-assets"),
             &format!("{hash}.json"),
+        )
+    }
+
+    fn read_person_document(&self, file: &str) -> Result<Vec<u8>, AssetLoadError> {
+        read_synced_file(
+            &self.blob_root.join("people"),
+            file,
+            PERSON_DOCUMENT_MAX_BYTES,
         )
     }
 }
@@ -2976,21 +3194,23 @@ fn load_personality_asset(
     let invalid = |message: &str| AssetLoadError::Invalid(message.to_string());
     let name =
         required_asset_string(&doc.name, "personality.name").map_err(AssetLoadError::Invalid)?;
-    let system_fields = doc
-        .system_fields
-        .ok_or_else(|| invalid("personality.system_fields is required"))?;
-    if system_fields.timezone.trim().is_empty() {
-        return Err(invalid("personality.system_fields.timezone is required"));
-    }
-    if system_fields.country_code.trim().is_empty() {
-        return Err(invalid(
-            "personality.system_fields.country_code is required",
-        ));
-    }
-    if system_fields.primary_language.trim().is_empty() {
-        return Err(invalid(
-            "personality.system_fields.primary_language is required",
-        ));
+    // Its settings are optional (docs/digital-executive-v1-cloud-asks.md §1.3); given, they are
+    // whole, as before.
+    let system_fields = doc.system_fields;
+    if let Some(system_fields) = &system_fields {
+        if system_fields.timezone.trim().is_empty() {
+            return Err(invalid("personality.system_fields.timezone is required"));
+        }
+        if system_fields.country_code.trim().is_empty() {
+            return Err(invalid(
+                "personality.system_fields.country_code is required",
+            ));
+        }
+        if system_fields.primary_language.trim().is_empty() {
+            return Err(invalid(
+                "personality.system_fields.primary_language is required",
+            ));
+        }
     }
     Ok(LoadedPersonalityAsset {
         hash: hash.to_string(),
@@ -3001,6 +3221,36 @@ fn load_personality_asset(
         narrative: doc.narrative.unwrap_or_default(),
         extensions: doc.extensions.unwrap_or_default(),
     })
+}
+
+/// The settings of the person's document `document` names (docs/digital-executive-v1-cloud-asks.md
+/// §1.3): its file read as an asset is, then taken only when its bytes are the ones its name says
+/// (the SHA-256 of what SY.identity wrote begins with the name's 16 hex) and they are a JSON
+/// object.
+fn load_person_settings(
+    assets: &dyn AssetSource,
+    document: &PersonDocumentRef,
+) -> Result<AgentSettings, AssetLoadError> {
+    let hash16 = document.hash16.as_str();
+    if hash16.len() != 16 || !hash16.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AssetLoadError::Invalid(format!(
+            "identity names the document by {hash16:?}, not 16 hex"
+        )));
+    }
+    let raw = assets.read_person_document(&document.file)?;
+    if !fluxbee_sdk::blob::sha256_hex(&raw).starts_with(hash16) {
+        return Err(AssetLoadError::Invalid(format!(
+            "its bytes do not hash to {hash16}, the hash its name and identity give"
+        )));
+    }
+    let value: Value = serde_json::from_slice(&raw)
+        .map_err(|err| AssetLoadError::Invalid(format!("document JSON invalid: {err}")))?;
+    if !value.is_object() {
+        return Err(AssetLoadError::Invalid(
+            "the document is not a JSON object".to_string(),
+        ));
+    }
+    Ok(AgentSettings::of_document(&value))
 }
 
 fn load_cognitive_asset(
@@ -3027,12 +3277,23 @@ fn load_cognitive_asset(
     Ok(doc)
 }
 
-/// The bytes of `<assets_dir>/<name>`, read without trusting what is under that name: the
-/// Syncthing user writes the assets folder (A-72). The name is opened without following a link and
-/// without blocking (`O_NOFOLLOW | O_NONBLOCK`), what was opened must be a regular file of at most
-/// `AGENT_ASSET_MAX_BYTES`, and no more than that limit plus one byte is ever read. A symlink, a
-/// FIFO or a directory planted under the name is an invalid asset, never followed or waited on.
+/// The bytes of `<assets_dir>/<name>`, an agent asset, at most `AGENT_ASSET_MAX_BYTES`
+/// (`read_synced_file`).
 fn read_agent_asset(assets_dir: &Path, name: &str) -> Result<Vec<u8>, AssetLoadError> {
+    read_synced_file(assets_dir, name, AGENT_ASSET_MAX_BYTES)
+}
+
+/// The bytes of `<assets_dir>/<name>`, read without trusting what is under that name: the
+/// Syncthing user writes the assets folder (A-72), and the people folder. The name is opened
+/// without following a link and without blocking (`O_NOFOLLOW | O_NONBLOCK`), what was opened must
+/// be a regular file of at most `max_bytes`, and no more than that limit plus one byte is ever
+/// read. A symlink, a FIFO or a directory planted under the name is invalid, never followed or
+/// waited on.
+fn read_synced_file(
+    assets_dir: &Path,
+    name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, AssetLoadError> {
     let path = assets_dir.join(name);
     let not_opened = |err: std::io::Error| classify_unopened_asset(&path, err);
     let dir = std::os::fd::OwnedFd::from(fs::File::open(assets_dir).map_err(not_opened)?);
@@ -3048,22 +3309,21 @@ fn read_agent_asset(assets_dir: &Path, name: &str) -> Result<Vec<u8>, AssetLoadE
             path.display()
         )));
     }
-    if meta.len() > AGENT_ASSET_MAX_BYTES {
+    if meta.len() > max_bytes {
         return Err(AssetLoadError::Invalid(format!(
-            "asset too large: {} bytes > {}",
-            meta.len(),
-            AGENT_ASSET_MAX_BYTES
+            "asset too large: {} bytes > {max_bytes}",
+            meta.len()
         )));
     }
     let mut raw = Vec::with_capacity(meta.len() as usize);
-    file.take(AGENT_ASSET_MAX_BYTES + 1)
+    file.take(max_bytes + 1)
         .read_to_end(&mut raw)
         .map_err(|err| {
             AssetLoadError::Unreadable(format!("asset read failed '{}': {err}", path.display()))
         })?;
-    if raw.len() as u64 > AGENT_ASSET_MAX_BYTES {
+    if raw.len() as u64 > max_bytes {
         return Err(AssetLoadError::Invalid(format!(
-            "asset too large: more than {AGENT_ASSET_MAX_BYTES} bytes"
+            "asset too large: more than {max_bytes} bytes"
         )));
     }
     Ok(raw)
@@ -3117,7 +3377,15 @@ fn clean_string_vec(items: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn append_personality_block(out: &mut String, personality: &LoadedPersonalityAsset) {
+/// The personality's block: who the agent is, from its asset, and its settings, from their one
+/// source (`LoadedSettings`, docs/digital-executive-v1-cloud-asks.md §1.3), the language named as
+/// its default. Its other languages are an asset's only: an agent that speaks as no person keeps
+/// them there.
+fn append_personality_block(
+    out: &mut String,
+    personality: &LoadedPersonalityAsset,
+    settings: Option<&LoadedSettings>,
+) {
     out.push_str(&format!("[PERSONALITY: {}]\n", personality.name));
     out.push_str(&format!("Asset hash: {}\n", personality.hash));
     if let Some(description) = &personality.description {
@@ -3125,16 +3393,26 @@ fn append_personality_block(out: &mut String, personality: &LoadedPersonalityAss
         out.push('\n');
     }
 
-    let sys = &personality.system_fields;
-    out.push_str(&format!("Timezone: {}\n", sys.timezone));
-    out.push_str(&format!("Country: {}\n", sys.country_code));
-    if let Some(region) = sys.region_code.as_deref().filter(|s| !s.trim().is_empty()) {
-        out.push_str(&format!("Region: {region}\n"));
+    if let Some(settings) = settings {
+        let fields = &settings.settings;
+        for (label, value) in [
+            ("Timezone", &fields.timezone),
+            ("Country", &fields.country_code),
+            ("Region", &fields.region_code),
+            ("Default language", &fields.primary_language),
+        ] {
+            if let Some(value) = value {
+                out.push_str(&format!("{label}: {value}\n"));
+            }
+        }
     }
-    out.push_str(&format!("Primary language: {}\n", sys.primary_language));
-    if !sys.additional_languages.is_empty() {
-        let langs: Vec<String> = sys
-            .additional_languages
+    let additional_languages = settings
+        .filter(|settings| settings.source == SettingsSource::Asset)
+        .and(personality.system_fields.as_ref())
+        .map(|sys| sys.additional_languages.as_slice())
+        .unwrap_or_default();
+    if !additional_languages.is_empty() {
+        let langs: Vec<String> = additional_languages
             .iter()
             .filter(|lang| !lang.code.trim().is_empty())
             .map(|lang| {
@@ -3275,7 +3553,7 @@ fn compose_cognitive_prompt(loaded: &LoadedCognitiveDefinition) -> (String, bool
     let mut truncated = false;
 
     if let Some(personality) = &loaded.personality {
-        append_personality_block(&mut out, personality);
+        append_personality_block(&mut out, personality, loaded.settings.as_ref());
     }
 
     if let Some(role) = &loaded.role {
@@ -6265,6 +6543,7 @@ async fn run_managed_node(
         cognitive_definition_config,
         cognitive_definition,
         ai_node.own_files.clone(),
+        ai_node.runtime_load.clone(),
     );
     let runtime = node_runtime(dispatcher, ai_node);
     runtime.run_with_config(runtime_config).await?;
@@ -8780,6 +9059,10 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| AssetLoadError::Missing(format!("asset missing {hash}")))
         }
+
+        fn read_person_document(&self, file: &str) -> Result<Vec<u8>, AssetLoadError> {
+            self.read(file)
+        }
     }
 
     fn role(description: &str) -> Value {
@@ -8816,10 +9099,12 @@ mod tests {
         let mut assets = ScriptedAssets::default();
 
         let shm_down = Err("identity SHM unavailable: busy".to_string());
-        assert!(apply_identity_lookup(AGENT_NODE, &assets, shm_down, state)
-            .await
-            .is_err());
-        apply_identity_lookup(AGENT_NODE, &assets, Ok(None), state)
+        assert!(
+            apply_identity_lookup(AGENT_NODE, &assets, shm_down, None, state)
+                .await
+                .is_err()
+        );
+        apply_identity_lookup(AGENT_NODE, &assets, Ok(None), None, state)
             .await
             .expect("no ILK yet");
         assert_eq!(state.read().await.definition_state, "unresolved");
@@ -8827,9 +9112,11 @@ mod tests {
         let unreadable = assets.add(role("Help customers."));
         assets.unreadable.insert(unreadable.clone());
         let lookup = Ok(Some((1, agent_with_role(&unreadable))));
-        assert!(apply_identity_lookup(AGENT_NODE, &assets, lookup, state)
-            .await
-            .is_err());
+        assert!(
+            apply_identity_lookup(AGENT_NODE, &assets, lookup, None, state)
+                .await
+                .is_err()
+        );
         assert_eq!(node.agent_prompt().await, DEFAULT_UNCONFIGURED_AGENT_PROMPT);
 
         let mut ilk = agent_with_role(&"ab".repeat(32));
@@ -8837,7 +9124,7 @@ mod tests {
             "asset_type": "skill", "name": "triage", "instructions": ["Ask first."]
         }));
         ilk.skill_hashes = vec![skill];
-        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((2, ilk))), state)
+        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((2, ilk))), None, state)
             .await
             .expect("composed without the missing role");
         let current = state.read().await.clone();
@@ -8856,12 +9143,12 @@ mod tests {
         let mut assets = ScriptedAssets::default();
         let first = assets.add(role("Help customers."));
         let ilk = agent_with_role(&first);
-        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((1, ilk.clone()))), state)
+        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((1, ilk.clone()))), None, state)
             .await
             .expect("composed");
 
         let shm_down = Err("identity SHM unavailable: busy".to_string());
-        let outcome = apply_identity_lookup(AGENT_NODE, &assets, shm_down, state).await;
+        let outcome = apply_identity_lookup(AGENT_NODE, &assets, shm_down, None, state).await;
         assert_definition_kept(
             state,
             outcome,
@@ -8869,19 +9156,19 @@ mod tests {
             "identity SHM unavailable",
         )
         .await;
-        let outcome = apply_identity_lookup(AGENT_NODE, &assets, Ok(None), state).await;
+        let outcome = apply_identity_lookup(AGENT_NODE, &assets, Ok(None), None, state).await;
         assert_definition_kept(state, outcome, "Help customers.", "agent ILK not found").await;
 
         let sell = assets.add(role("Sell more."));
         let in_flight = assets.files.remove(&sell).expect("the new role");
         let lookup = Ok(Some((2, agent_with_role(&sell))));
-        let outcome = apply_identity_lookup(AGENT_NODE, &assets, lookup, state).await;
+        let outcome = apply_identity_lookup(AGENT_NODE, &assets, lookup, None, state).await;
         assert_definition_kept(state, outcome, "Help customers.", "not on this hive yet").await;
 
         assets.files.insert(sell.clone(), in_flight);
         assets.unreadable.insert(sell.clone());
         let lookup = Ok(Some((3, agent_with_role(&sell))));
-        let outcome = apply_identity_lookup(AGENT_NODE, &assets, lookup, state).await;
+        let outcome = apply_identity_lookup(AGENT_NODE, &assets, lookup, None, state).await;
         assert_definition_kept(state, outcome, "Help customers.", "could not be read").await;
 
         assets.unreadable.clear();
@@ -8889,6 +9176,7 @@ mod tests {
             AGENT_NODE,
             &assets,
             Ok(Some((4, agent_with_role(&sell)))),
+            None,
             state,
         )
         .await
@@ -8918,11 +9206,11 @@ mod tests {
             "asset_type": "skill", "name": "triage", "instructions": ["Ask first."]
         }));
         for (seq, invalid) in [(2, &tampered), (4, &skill_as_role)] {
-            apply_identity_lookup(AGENT_NODE, &assets, resolve(seq - 1), state)
+            apply_identity_lookup(AGENT_NODE, &assets, resolve(seq - 1), None, state)
                 .await
                 .expect("composed");
             let lookup = Ok(Some((seq, agent_with_role(invalid))));
-            apply_identity_lookup(AGENT_NODE, &assets, lookup, state)
+            apply_identity_lookup(AGENT_NODE, &assets, lookup, None, state)
                 .await
                 .expect("an invalid asset is an answer");
             let current = state.read().await.clone();
@@ -8930,21 +9218,21 @@ mod tests {
             assert_eq!(current.active_prompt, DEFAULT_UNCONFIGURED_AGENT_PROMPT);
         }
 
-        apply_identity_lookup(AGENT_NODE, &assets, resolve(5), state)
+        apply_identity_lookup(AGENT_NODE, &assets, resolve(5), None, state)
             .await
             .expect("composed");
         let cleared = sample_agent_ilk();
-        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((6, cleared))), state)
+        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((6, cleared))), None, state)
             .await
             .expect("a cleared definition");
         assert_eq!(state.read().await.definition_state, "empty");
 
-        apply_identity_lookup(AGENT_NODE, &assets, resolve(7), state)
+        apply_identity_lookup(AGENT_NODE, &assets, resolve(7), None, state)
             .await
             .expect("composed");
         let mut person = ilk.clone();
         person.ilk_type = "human".to_string();
-        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((8, person))), state)
+        apply_identity_lookup(AGENT_NODE, &assets, Ok(Some((8, person))), None, state)
             .await
             .expect("no longer an agent");
         let current = state.read().await.clone();
@@ -9196,6 +9484,241 @@ mod tests {
             failure.error
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    const LAURA_UUID: &str = "7a1f0c3e-1111-4c2b-9d3e-0123456789ab";
+
+    /// A person's document as the plain ED's birth writes it, in `zone`.
+    fn laura_document(zone: &str) -> Value {
+        json!({
+            "schema": 1,
+            "display_name": "Laura Gómez",
+            "short_id": "ed4qm7k2xa",
+            "personality": {
+                "asset": "sha256:abc",
+                "timezone": zone,
+                "country_code": "ES",
+                "primary_language": "es"
+            }
+        })
+    }
+
+    /// A person's document's bytes and what identity names of it: its file, by the person's uuid
+    /// and the first 16 hex of the SHA-256 of the bytes SY.identity wrote.
+    fn person_document_of(document: &Value) -> (Vec<u8>, PersonDocumentRef) {
+        let bytes = serde_json::to_vec(document).expect("serialize document");
+        let hash16 = fluxbee_sdk::blob::sha256_hex(&bytes)[..16].to_string();
+        let file = format!("person-{LAURA_UUID}_{hash16}.json");
+        (bytes, PersonDocumentRef { file, hash16 })
+    }
+
+    /// An ED's conscious takes its settings from its person's document, never from its asset
+    /// (docs/digital-executive-v1-cloud-asks.md §1.3), the language named as its default; an agent
+    /// that speaks as no person keeps its asset's, its other languages included; and an asset with
+    /// no settings, the plain ED's from its version 4, loads with none.
+    #[test]
+    fn a_conscious_takes_its_settings_from_its_persons_document() {
+        let root = cognitive_temp_root("person-settings");
+        let personality = |system_fields: Option<Value>| {
+            let mut asset = json!({
+                "asset_type": "personality",
+                "name": "Laura",
+                "description": "An executive."
+            });
+            if let Some(fields) = system_fields {
+                asset["system_fields"] = fields;
+            }
+            asset
+        };
+        let with_settings = write_cognitive_asset(
+            &root,
+            personality(Some(json!({
+                "timezone": "America/Argentina/Buenos_Aires",
+                "country_code": "AR",
+                "primary_language": "es-AR",
+                "additional_languages": [{ "code": "en", "level": "C1" }]
+            }))),
+        );
+        let mut ilk = sample_agent_ilk();
+        ilk.personality_hash = Some(with_settings);
+        let (bytes, document) = person_document_of(&laura_document("Europe/Madrid"));
+        fs::create_dir_all(root.join("people")).expect("people folder");
+        fs::write(root.join("people").join(&document.file), bytes).expect("write document");
+
+        let mut hashes = hashes_from_identity_ilk(&ilk);
+        hashes.person_document = Some(document.clone());
+        let state = compose_from_disk(&root, 1, &ilk, hashes);
+        assert_eq!(state.definition_state, "composed");
+        assert_eq!(state.settings_source, Some(SettingsSource::Document));
+        assert_eq!(
+            state.person_document_hash.as_deref(),
+            Some(document.hash16.as_str())
+        );
+        assert_eq!(state.timezone.as_deref(), Some("Europe/Madrid"));
+        let prompt = state.active_prompt.as_str();
+        for line in [
+            "Timezone: Europe/Madrid\n",
+            "Country: ES\n",
+            "Default language: es\n",
+        ] {
+            assert!(prompt.contains(line), "{line}: {prompt}");
+        }
+        for asset_only in [
+            "Buenos_Aires",
+            "Country: AR",
+            "es-AR",
+            "Additional languages",
+            "Primary language",
+        ] {
+            assert!(!prompt.contains(asset_only), "{asset_only}: {prompt}");
+        }
+
+        let state = compose_from_disk(&root, 2, &ilk, hashes_from_identity_ilk(&ilk));
+        assert_eq!(state.settings_source, Some(SettingsSource::Asset));
+        assert_eq!(state.person_document_hash, None);
+        assert_eq!(
+            state.timezone.as_deref(),
+            Some("America/Argentina/Buenos_Aires")
+        );
+        for line in [
+            "Timezone: America/Argentina/Buenos_Aires\n",
+            "Country: AR\n",
+            "Default language: es-AR\n",
+            "Additional languages: en (C1)\n",
+        ] {
+            assert!(
+                state.active_prompt.contains(line),
+                "{line}: {}",
+                state.active_prompt
+            );
+        }
+
+        ilk.personality_hash = Some(write_cognitive_asset(&root, personality(None)));
+        let state = compose_from_disk(&root, 3, &ilk, hashes_from_identity_ilk(&ilk));
+        assert_eq!(state.definition_state, "composed");
+        assert_eq!(state.settings_source, None);
+        assert_eq!(state.timezone, None);
+        assert!(state.active_prompt.contains("[PERSONALITY: Laura]"));
+        assert!(
+            !state.active_prompt.contains("Timezone:"),
+            "{}",
+            state.active_prompt
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// The person's document is the definition's, live (docs/digital-executive-v1-cloud-asks.md
+    /// §1.3, §1.4): a new one composes it again, the same one does not. One not on this hive yet,
+    /// or whose bytes are not the ones its name says, keeps the definition, its settings included,
+    /// and says why; before the first definition its settings are left out until it is read. With
+    /// no person confirmed, the settings are the asset's.
+    #[tokio::test]
+    async fn a_new_document_recomposes_and_one_not_taken_keeps_the_definition() {
+        let node = test_node();
+        let state = &node.cognitive_definition;
+        let mut assets = ScriptedAssets::default();
+        let mut ilk = sample_agent_ilk();
+        ilk.personality_hash =
+            Some(assets.add(json!({ "asset_type": "personality", "name": "Laura" })));
+        let lookup = |seq: u64| Ok(Some((seq, ilk.clone())));
+        let zone = |state: &CognitiveDefinitionRuntimeState| state.timezone.clone();
+
+        let (madrid_bytes, madrid) = person_document_of(&laura_document("Europe/Madrid"));
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(1), Some(madrid.clone()), state)
+            .await
+            .expect("composed without its settings");
+        let current = state.read().await.clone();
+        assert_eq!(current.definition_state, "partial");
+        assert_eq!(current.settings_source, None);
+        assert!(current
+            .failed_hashes
+            .iter()
+            .any(
+                |failure| failure.asset_type == "person_document" && failure.hash == madrid.hash16
+            ));
+
+        assets.files.insert(madrid.file.clone(), madrid_bytes);
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(2), Some(madrid.clone()), state)
+            .await
+            .expect("composed");
+        let current = state.read().await.clone();
+        assert_eq!(current.definition_state, "composed");
+        assert_eq!(current.settings_source, Some(SettingsSource::Document));
+        assert_eq!(zone(&current).as_deref(), Some("Europe/Madrid"));
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(3), Some(madrid), state)
+            .await
+            .expect("the same");
+        assert_eq!(
+            state.read().await.last_recompose_at,
+            current.last_recompose_at
+        );
+
+        let (lisbon_bytes, lisbon) = person_document_of(&laura_document("Europe/Lisbon"));
+        assets.files.insert(lisbon.file.clone(), lisbon_bytes);
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(4), Some(lisbon.clone()), state)
+            .await
+            .expect("composed again");
+        let current = state.read().await.clone();
+        assert_eq!(zone(&current).as_deref(), Some("Europe/Lisbon"));
+        assert_eq!(
+            current.person_document_hash.as_deref(),
+            Some(lisbon.hash16.as_str())
+        );
+        assert!(current.active_prompt.contains("Timezone: Europe/Lisbon\n"));
+
+        let (paris_bytes, paris) = person_document_of(&laura_document("Europe/Paris"));
+        let outcome =
+            apply_identity_lookup(AGENT_NODE, &assets, lookup(5), Some(paris.clone()), state).await;
+        assert_definition_kept(state, outcome, "Europe/Lisbon", "not on this hive yet").await;
+        let (tokyo_bytes, _) = person_document_of(&laura_document("Asia/Tokyo"));
+        assets.files.insert(paris.file.clone(), tokyo_bytes);
+        let outcome =
+            apply_identity_lookup(AGENT_NODE, &assets, lookup(6), Some(paris.clone()), state).await;
+        assert_definition_kept(state, outcome, "Europe/Lisbon", "do not hash").await;
+        assert_eq!(zone(&*state.read().await).as_deref(), Some("Europe/Lisbon"));
+        assets.files.insert(paris.file.clone(), paris_bytes);
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(7), Some(paris), state)
+            .await
+            .expect("taken");
+        assert_eq!(zone(&*state.read().await).as_deref(), Some("Europe/Paris"));
+
+        apply_identity_lookup(AGENT_NODE, &assets, lookup(8), None, state)
+            .await
+            .expect("no person");
+        let current = state.read().await.clone();
+        assert_eq!(current.settings_source, None);
+        assert_eq!(current.person_document_hash, None);
+        assert_eq!(zone(&current), None);
+    }
+
+    /// The poll finds the person's document in identity's shared memory by the person's ILK, in any
+    /// case, and names its file; a person the memory does not hold, or one with no document yet,
+    /// names none, so the agent's settings are its asset's.
+    #[test]
+    fn identity_names_the_persons_document_by_its_file() {
+        let mut laura = sample_agent_ilk();
+        laura.ilk_id = format!("ilk:{LAURA_UUID}");
+        laura.ilk_type = "human".to_string();
+        laura.is_virtual = true;
+        laura.handler_node = None;
+        laura.document_hash = Some("0123456789ABCDEF".to_string());
+        let ilks = vec![sample_agent_ilk(), laura.clone()];
+        assert_eq!(
+            person_document_named(&ilks, &format!("ILK:{}", LAURA_UUID.to_ascii_uppercase())),
+            Some(PersonDocumentRef {
+                file: format!("person-{LAURA_UUID}_0123456789abcdef.json"),
+                hash16: "0123456789abcdef".to_string(),
+            })
+        );
+        assert_eq!(
+            person_document_named(&ilks, "ilk:9d9d9d9d-9d9d-49d9-89d9-9d9d9d9d9d9d"),
+            None
+        );
+        laura.document_hash = None;
+        assert_eq!(
+            person_document_named(&[laura], &format!("ilk:{LAURA_UUID}")),
+            None
+        );
     }
 
     #[test]
@@ -15005,8 +15528,9 @@ mod tests {
         );
     }
 
-    /// §2.1: the definition poll hands its personality's zone to the node's own files once the
-    /// agent has a definition, and a definition without one hands none, so the store dates in UTC.
+    /// §2.1: the definition poll hands its settings' zone to the node's own files once the agent
+    /// has a definition with settings, and a definition without them hands none, so the store dates
+    /// in UTC (docs/digital-executive-v1-cloud-asks.md §1.3).
     #[tokio::test]
     async fn the_poll_hands_the_definitions_zone_to_the_own_files() {
         let (node, files) = conscious_node("zone");
@@ -15024,13 +15548,13 @@ mod tests {
         assert_eq!(
             files.zone(),
             fluxbee_ai_sdk::EdZone::UTC,
-            "a definition with no personality yet hands nothing (FINDINGS A-407)"
+            "a definition with no settings yet hands nothing (FINDINGS A-407)"
         );
 
-        state.write().await.last_hashes.personality_hash = Some("sha256:personality".to_string());
+        state.write().await.settings_source = Some(SettingsSource::Document);
         hand_zone_to_store(&node.node_name, &state, Some(&files)).await;
         assert_eq!(files.zone().name(), "America/Argentina/Buenos_Aires");
-        // A node with no own files hands nothing, and a definition with no zone dates in UTC.
+        // A node with no own files hands nothing, and settings with no zone date in UTC.
         hand_zone_to_store(&node.node_name, &state, None).await;
         state.write().await.timezone = None;
         hand_zone_to_store(&node.node_name, &state, Some(&files)).await;

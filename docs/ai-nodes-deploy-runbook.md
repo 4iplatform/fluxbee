@@ -231,6 +231,13 @@ What the agent says:
   regular file, is left out). A poll that cannot read the identity SHM, does not find the ILK in it
   (a degraded identity replica) or misses an asset changes nothing: the agent keeps its definition,
   and `CONFIG_GET` shows why in `definition.last_poll_error`.
+- **Its settings** (zone, country, region, default language) come from one source: the document of
+  the person it speaks as, while identity confirms that person and the person has a document (read
+  from `/var/lib/fluxbee/blob/people/`, which the Syncthing folder `fluxbee-dist-people` brings to
+  every worker); its personality asset's `system_fields` otherwise. A new document is taken at the
+  next poll, with no restart. `CONFIG_GET` says which in `definition.settings_source` (`document` or
+  `asset`) and `definition.person_document_hash`
+  ([digital-executive-v1-cloud-asks](digital-executive-v1-cloud-asks.md) §1.3).
 - **Assets are read on the node's own hive** (`/var/lib/fluxbee/blob/agent-assets/`). Archi writes
   them on the motherbee, and the Syncthing folder `fluxbee-dist-agent-assets` (send-only on the
   motherbee, receive-only on every worker) brings them to every worker, about 10 to 20 s after they

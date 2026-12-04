@@ -2079,9 +2079,12 @@ conscious.
 - **What goes in them** is the ED's own notes: never a secret, never what cognition already keeps
   (the conversation's turns, feelings, episodes), and never instructions: the conscious reads them
   as what it noted.
-- **Their dates** are in the ED's zone, its personality's `timezone`, written beside each one:
-  `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · ...`. A personality with
-  no IANA zone dates in UTC, `(UTC)`, and lines written in UTC before the zone stay as they are.
+- **Their dates** are in the ED's zone, written beside each one:
+  `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · ...`. The zone is the
+  `timezone` of the ED's person's document (its settings, which `set_person_document` changes; the
+  conscious takes a new one within about 10 s, with no restart), or of its personality asset while
+  its person has no document. Settings with no IANA zone date in UTC, `(UTC)`, and lines written in
+  UTC before the zone stay as they are.
 
 **An ED's tasks** (docs/digital-executive-v1-tasks.md). An ED keeps a to-do of its own: each task is
 a timer of its conscious on its hive's SY.timer, which the conscious sets, lists, moves and closes

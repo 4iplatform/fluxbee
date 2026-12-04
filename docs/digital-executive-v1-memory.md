@@ -159,11 +159,11 @@ closed (notes §53).
   ```
 
 - **The ED's zone, with the time** ([the tasks design](digital-executive-v1-tasks.md) §2.1): its
-  conscious's personality `timezone`, which its birth takes and the node hands to the store, again
-  when its definition changes. A date alone would read a company's evening as the next day, and the
-  zone written beside it keeps the agent from taking one zone for another. A personality with no
-  IANA zone dates in UTC, written `(UTC)`, with a WARN. Lines dated in UTC before the zone
-  (`2026-12-02 14:15 UTC`) stay as they are.
+  conscious's settings' `timezone`, its person's document's (or its personality asset's), which the
+  node hands to the store, again when the settings change. A date alone would read a company's
+  evening as the next day, and the zone written beside it keeps the agent from taking one zone for
+  another. Settings with no IANA zone date in UTC, written `(UTC)`, with a WARN. Lines dated in UTC
+  before the zone (`2026-12-02 14:15 UTC`) stay as they are.
 - **A deadline** is written as the person said it ("by Friday"), and the line's date anchors it.
 - **Closing an entry** replaces its `[open]` with `[closed: what happened]`.
 - **Nothing leaves on its own:** the ED removes the closed lines it no longer needs. A change refused

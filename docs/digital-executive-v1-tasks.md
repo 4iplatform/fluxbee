@@ -108,9 +108,12 @@ change in nothing.
 
 - **A line:** `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · Juan …`.
 - **A close:** `[closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires): sent]`.
-- **The zone** is the conscious's personality's `timezone`. The node hands it to the store, and
-  hands it again when the definition changes.
-- **A zone that is no IANA name,** or none, dates in UTC and writes `(UTC)`, with a WARN.
+- **The zone** is the conscious's settings' `timezone`: its person's document's, from the plain ED's
+  version 4, or its personality asset's
+  ([digital-executive-v1-cloud-asks](digital-executive-v1-cloud-asks.md) §1.3). The node hands it to
+  the store, and hands it again when the settings change, live.
+- **A zone that is no IANA name,** or none, dates in UTC and writes `(UTC)`, with a WARN; until the
+  conscious has settings, it dates in UTC with no WARN.
 - **Lines written in UTC** (0.1.175) stay as they are.
 
 ### 2.2 The time now, in every turn

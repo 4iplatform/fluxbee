@@ -598,8 +598,9 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
   - **Each write** goes to a new file in the same directory, synced, and renamed over the old one:
     a crash leaves the old file or the new one. No earlier versions are kept.
   - **The ED's zone** (docs/digital-executive-v1-tasks.md §2.1; `src/ed_time.rs`): the node hands
-    the store its personality's `timezone` with `set_zone(node_name, timezone)`, as its definition
-    loads and again as it changes; the same one again changes nothing. `EVENTS.md` is dated in it,
+    the store its settings' `timezone` (its person's document's, or its personality asset's) with
+    `set_zone(node_name, timezone)`, as its definition loads and again as it changes; the same one
+    again changes nothing. `EVENTS.md` is dated in it,
     the zone written beside each date (`events_stamp`: `2026-11-30 12:25
     (America/Argentina/Buenos_Aires)`), and `zone()` gives it to the node for the turn's time and
     the tasks. `EdZone::named` takes an IANA name as the database spells it (`chrono-tz`, compiled

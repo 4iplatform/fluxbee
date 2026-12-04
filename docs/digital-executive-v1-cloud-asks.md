@@ -3,8 +3,8 @@
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
 The settings release (§1, §3) was agreed with the operator the same day and is built part by part.
-**Built:** its parts 1 and 2, SY.identity's settings mode and zone check, and the edit through
-SY.admin, SY.cloud's `set_ed_settings` and Archi (§1.4).
+**Built:** its parts 1 to 3, SY.identity's settings mode and zone check, the edit through SY.admin,
+SY.cloud's `set_ed_settings` and Archi (§1.4), and ai.generic reading its person's document (§1.3).
 
 Fluxbee Cloud asked for two things:
 
@@ -97,8 +97,8 @@ one point of its control plane (§2.6), which goes into
   - The plain ED's next version stops writing the settings into the asset *(proposed: plain-ed 4)*.
   - An agent that speaks as no person, such as one Archi makes, keeps its settings in its asset, as
     today. The source depends on the kind of agent; nothing overrides one datum with another.
-- **The prompt** shows the settings as today, and names the language as the default *(proposed:
-  `Default language: es`)*.
+- **The prompt** shows the settings as today, and names the language as the default:
+  `Default language: es`.
 
 ### 1.4 The edit
 
@@ -149,6 +149,22 @@ another tenant's ED. A memory that cannot be read answers `IDENTITY_UNAVAILABLE`
 tenant is checked in SY.admin and never sent to SY.identity, which stays the same for every
 caller. Archi needed no code: its SCMD passes the body as it is, and its handbook names the
 settings mode. Cloud's contract ([io-cloud-api](io-cloud-api.md) §5.9) has the op's section.
+
+**Built (2026-12-03), part 3: ai.generic.** Its definition poll (every 10 s) takes the person the
+AI runtime confirms the conscious speaks as, reads that person's `document_hash` from identity's
+shared memory, and reads `<blob>/people/person-<uuid>_<hash16>.json` as it reads an agent asset: no
+link followed, at most 64 KiB, and only if its SHA-256 starts with those 16 hex. Its settings are
+that document's `personality` fields; with no person confirmed, or a person with no document yet,
+its personality asset's `system_fields`, now optional (an asset that has them is checked as
+before). One source, never mixed field by field. The document's hash is part of what the poll
+compares, so a new document composes the prompt again and hands the zone over again at the next
+poll, with no restart. A document not there yet, an identity memory that cannot be read, or a file
+whose bytes are not its name's: the definition stays, `definition.last_poll_error` says why, the
+poll logs a WARN, and the next poll tries again; before its first definition, the agent composes
+one without the settings. With no settings, no zone is handed and none is said missing: the store
+dates in UTC. The prompt says `Default language: es` from either source, and `Additional languages`
+only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document` or `asset`) and
+`definition.person_document_hash` ([ai.generic's README](../nodes/ai/ai-generic/README.md#its-settings)).
 
 **Example.** Laura, an ED, moves to Madrid. Cloud sends `set_ed_settings` with Laura's ILK and
 `{"timezone": "Europe/Madrid", "country_code": "ES"}`.
