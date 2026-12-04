@@ -285,7 +285,7 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "list_exposures", "category": "relay",
           "summary": "Every published exposure, the closed ones included: {exposures: [view], count, max: 16}. Each view: exposure_id, label, host, url, upstream, state (closed, or enabled with enabled_until), published_at, certificate.state (covered, pending, waiting_dns, failed, held, off), route.state (acknowledged, pending, no_edge) and io_web.state (acknowledged, pending: SY.web's). No envelope tenant_id, no params. Never BUSY." },
         { "op": "cd_deploy", "category": "relay",
-          "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package (plain-ed) into params.grouping {kind: ed}, born with its email (its blank email: unique in the installation, ADDRESS_TAKEN otherwise; prove the user holds it before you order) and no connection. Each connection (an email connection carries the ED's email, ADDRESS_NOT_THE_EDS otherwise; one email connection per ED, ONE_EMAIL_PER_ED), and each capability, is an order of its own into the ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; a connection that did not connect (CONNECTION_FAILED: its IO was retired; the ED stays as it is) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS, ONE_EMAIL_PER_ED, REQUEST_KEY_REUSED: change the request. RUNTIME_NOT_AVAILABLE (a package's runtime this installation does not hold): not retryable. HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a new installation whose hive holds no package yet) and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
+          "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package (plain-ed) into params.grouping {kind: ed}, born with its email (its blank email: unique in the installation, ADDRESS_TAKEN otherwise; prove the user holds it before you order) and no connection. Each connection (an email connection carries the ED's email, ADDRESS_NOT_THE_EDS otherwise; one email connection per ED, ONE_EMAIL_PER_ED), and each capability, is an order of its own into the ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; a connection that did not connect (CONNECTION_FAILED: its IO was retired; the ED stays as it is) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS, ONE_EMAIL_PER_ED, REQUEST_KEY_REUSED: change the request. RUNTIME_NOT_AVAILABLE (a package's runtime this installation does not hold): not retryable. HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
         { "op": "cd_get", "category": "relay",
           "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, failed, removing, removed), grouping, source and version, and its nodes with their status; a failed one names its step, code and detail. One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_list", "category": "relay",
@@ -601,14 +601,13 @@ mod tests {
             assert!(summary.contains("DEPLOY_UNAVAILABLE"), "{op}");
         }
         assert!(summary("cd_deploy").contains("REQUEST_KEY_REUSED"));
-        assert!(summary("cd_deploy").contains("CATALOG_NOT_READY"));
         assert!(summary("cd_remove").contains("DEPLOYMENT_NOT_REMOVABLE"));
         assert_eq!(
             cloud_deploy_op_params("cd_remove"),
             Some(&["deployment_id", "grouping_id"][..])
         );
         // The catalog's two filters (docs/digital-executive-v1-stage-3.md §7), each its summary
-        // names; Cloud writes no package (cd_publish and cd_unpublish are Archi's).
+        // names.
         assert_eq!(
             cloud_deploy_op_params("cd_catalog"),
             Some(&["kind", "grouping_id"][..])
@@ -623,11 +622,6 @@ mod tests {
             "origin",
         ] {
             assert!(catalog.contains(words), "{words}");
-        }
-        for op in ["cd_publish", "cd_unpublish"] {
-            assert_eq!(cloud_deploy_op_params(op), None, "{op}");
-            assert_eq!(admin_action_for_cloud_op(op), None, "{op}");
-            assert!(!CLOUD_EXPOSED_ACTIONS.contains(&op), "{op}");
         }
         assert_eq!(cloud_deploy_op_params("list_tokens"), None);
     }

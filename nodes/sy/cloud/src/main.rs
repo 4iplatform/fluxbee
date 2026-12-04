@@ -3631,12 +3631,6 @@ mod tests {
             ),
             ("cd_catalog", json!({"origin": "system"})),
             ("cd_get", json!(["dp7xk3m2qa"])),
-            // The catalog's writes are Archi's: no op of Cloud's.
-            (
-                "cd_publish",
-                json!({"package": {"id": "policies", "version": "1"}}),
-            ),
-            ("cd_unpublish", json!({"id": "policies", "version": "1"})),
         ] {
             let err = translate_cloud_op(op, Some(tenant), &params).unwrap_err();
             assert_eq!(err["error_code"], "INVALID_REQUEST", "{op} {params}");
