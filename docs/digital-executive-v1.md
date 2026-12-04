@@ -1607,7 +1607,12 @@ Options (b), a label over several agents, and (c), one node that does everything
      - a connection may be ordered before its credential;
      - one that does not connect stays, with its state;
      - a connection is never edited: its password changes with `put_token` in place, and the rest by
-       removing the connection and adding it again.
+       removing the connection and adding it again;
+     - the key is a matter between the node and the vault (*"después es un tema entre el nodo y el
+       vault"*): SY.deploy launches the node with its key and never follows it, and SY.vault takes
+       an assignment before its value.
+  7. **Layer 1 is published with no synchronization:** whoever writes the document writes its
+     public JSON in the same step, and nothing watches for changes.
 - **Next:**
   1. The operator reviews the *proposed* details of both docs.
   2. The skeleton's stage 2 is built, its §6 included.

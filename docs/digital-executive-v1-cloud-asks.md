@@ -137,6 +137,7 @@ one point of its control plane (§2.6), which goes into
 - A connection may be ordered before its credential.
 - A connection that does not connect stays, with its state.
 - There is no edit of a connection.
+- The key is a matter between the node and the vault (§2.3).
 
 ### 2.1 What the code does today (read 2026-12-03)
 
@@ -155,6 +156,17 @@ one point of its control plane (§2.6), which goes into
 - **The IO skeleton contradicts itself.** At boot, a credential SY.vault does not hold waits for
   SY.vault's notice. `CONFIG_SET` refuses the same config (`missing_secret`).
 - **SY.vault broadcasts each change** (`VAULT_SECRET_CHANGED`) to every node but the DMZ's.
+- **Who reads a key is SY.vault's call:**
+  - its owner;
+  - the nodes it is assigned to;
+  - when it names neither, every node of its tenant: a general key.
+
+  A put that names no nodes keeps the ones the key had.
+- **So today a connection's credential is general for a while.** Cloud stores it before its order,
+  when the IO does not exist yet. Until the order assigns the key, every node of the tenant may read
+  it, and forever if no order comes (A-424).
+- **The skeleton's node reads its credentials again** on SY.vault's notice, after a router
+  reconnect, and every 15 minutes.
 - **Since 0.1.179 Fluxbee ships no connection.** io.imap brings its own (`email-imap`), and
   WhatsApp's will come with its IO.
 
@@ -166,14 +178,29 @@ one point of its control plane (§2.6), which goes into
 - **The tenant's general AI key is not a connection's:** `AI_KEY_MISSING` stays.
 - **Cloud's flow:** one order, then the credentials, until the connection connects.
 
-### 2.3 The key, when it arrives
+### 2.3 The key: between the node and the vault
 
-- **SY.deploy assigns it when SY.vault holds it** *(proposed)*. On a `put` notice of a key that one
-  of the tenant's deployments waits for, it sends that key's `vault_assign`, and its record notes it.
-- **At its own boot** it reads (`vault_list`) the keys its deployments still wait for, since a
-  notice may have passed while it was down.
-- **The IO** is told by SY.vault's notice of the assignment. It reads the credential and starts its
-  channel.
+**Decided (the operator, 2026-12-03):** SY.deploy launches a node with its key and does nothing
+more with it. The key is either the node's own (assigned to it) or the tenant's general one:
+*"después es un tema entre el nodo y el vault"*. SY.deploy never waits for a key, and never follows
+one.
+
+- **An assignment may come before its value** *(proposed, in SY.vault)*:
+  1. SY.deploy's `vault_assign`, at the node's launch as today, reserves the key for the node, with
+     no value yet.
+  2. Cloud's `put_token` gives the key its value and keeps the assignment: a put that names no nodes
+     keeps them, as today.
+  3. SY.vault's notice wakes the node, which also reads again every 15 minutes.
+- **A reserved key** *(proposed)*:
+  - carries its `resource_type`, the one the package's credential names, and a put of another type
+    is refused;
+  - reads as having no value, so the node waits (`missing_secret`,
+    [the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §6);
+  - shows in `list_tokens` as having no value yet, so Cloud sees what is missing;
+  - is deleted as any secret is: by Cloud, or with its tenant.
+- **Never general.** With the order first, a connection's credential is never readable by the
+  tenant's other nodes (A-424). Cloud may still store a credential first: the order then assigns it,
+  as today.
 
 ### 2.4 The connection's state, never a retire
 
@@ -229,8 +256,14 @@ Its status says `waiting_credential` meanwhile. This goes into
   4. The tree shows the change.
   5. A zone that is not IANA is refused, both at the birth and at the edit.
 - **B (§2.2 to §2.5): with io.imap's first release,** since its `email-imap` package is the first
-  connection since 0.1.179. Its gate:
-  1. A connection is ordered before its credential.
+  connection since 0.1.179. It touches:
+  - SY.vault: the reservation;
+  - SY.deploy: no `CREDENTIAL_MISSING`, and the new `check_connection`;
+  - Cloud's contract: `list_tokens`' key with no value, and the connection's states.
+
+  Its gate:
+  1. A connection is ordered before its credential. `list_tokens` shows its key with no value, and
+     the IO says `waiting_credential`.
   2. The credential arrives and the connection connects.
   3. A wrong password, then its fix.
 - **The skeleton's part (§2.6):** with its stage 2, by CI.
@@ -248,5 +281,14 @@ Its status says `waiting_credential` meanwhile. This goes into
   document is a file of at most 64 KiB in the people folder, and the identity SHM carries only its
   hash.
 - **Layer 1 and layer 2:** which data moves where.
+- **Layer 1, published, with no synchronization** (the internet identity's stage; agreed with the
+  operator, 2026-12-03).
+  - Layer 1 lives in the same document, under its `public` key, reserved and empty today.
+  - Whoever writes the document writes its public JSON in the same step. When a new version changes
+    layer 1, identity generates the DID document, and later the card, where the edge serves them.
+    The people folder never reaches the edge.
+  - One writer, one moment: nothing watches for changes, SY.deploy included.
+  - Still open for that stage: which node serves the files behind the edge, and the DID's signatures
+    and keys.
 - **Any other node that reads a credential** a blank names follows B's rule; the skeleton's IOs are
   the first.

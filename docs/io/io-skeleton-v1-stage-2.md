@@ -173,8 +173,10 @@ with its state.
   2. It is written, and becomes the effective one.
   3. The channel stays stopped until SY.vault's notice of the key starts it
      (`refresh_credentials`).
-- **A read SY.vault refuses** because the key is not assigned to the node yet is `missing_secret`
-  too, so the node waits the same way. SY.vault's notice of the assignment starts it.
+- **A key reserved for the node with no value yet**
+  ([Cloud's asks §2.3](../digital-executive-v1-cloud-asks.md)), or one not assigned to it yet, also
+  reads as `missing_secret`. The node waits the same way, until SY.vault's notice of the key's value
+  or of its assignment starts it.
 - **The status says so** *(proposed name)*. `extensions.connection.state` is `waiting_credential`
   whenever the node waits for a credential SY.vault does not hold: at boot, after a `CONFIG_SET`,
   or after its credential was deleted.
