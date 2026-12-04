@@ -23,6 +23,13 @@
 //!   release older than the three kept is refused (`VERSION_TOO_OLD`).
 //! - **A deletion** takes one of Archi's releases, with its withdrawal. A version Fluxbee ships is
 //!   never deleted: it is withdrawn, and it leaves with the .deb that stops shipping it.
+//! - **SY.deploy's copies** (`/var/lib/fluxbee/state/sy-deploy/sources/<id>/<version>.json`,
+//!   SY.deploy's alone to write) are read too (docs/deployment-versions-v1.md §3.5): the canonical
+//!   bytes of each version a deployment runs, runs to, or can go back to. A version a store holds
+//!   with another content than its copy is not offered, so Archi's listing and SY.deploy's catalog
+//!   say the same; a release of an id and version a copy holds with another content is refused
+//!   (`VERSION_IN_USE`), since a change is a new version, and one with the copy's own content is a
+//!   restore, and is taken.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -46,6 +53,9 @@ pub const SYSTEM_PACKAGES_DIR: &str = "/usr/share/fluxbee/solutions";
 /// Archi's releases, under the state dir (`/var/lib/fluxbee/state/packages`).
 pub const OWN_PACKAGES_SUBDIR: &str = "packages";
 
+/// SY.deploy's copies of the versions its deployments run or can go back to, under the state dir.
+pub const DEPLOY_COPIES_SUBDIR: &str = "sy-deploy/sources";
+
 /// The withdrawals' file, at the top of Archi's store: a file there is never a package.
 pub const WITHDRAWALS_FILE: &str = "withdrawn.json";
 
@@ -64,6 +74,7 @@ pub const PACKAGE_SHIPPED: &str = "PACKAGE_SHIPPED";
 pub const PACKAGE_INVALID: &str = "PACKAGE_INVALID";
 pub const PACKAGE_EXISTS: &str = "PACKAGE_EXISTS";
 pub const VERSION_TOO_OLD: &str = "VERSION_TOO_OLD";
+pub const VERSION_IN_USE: &str = "VERSION_IN_USE";
 pub const WITHDRAWALS_UNREADABLE: &str = "WITHDRAWALS_UNREADABLE";
 pub const STORE_UNAVAILABLE: &str = "STORE_UNAVAILABLE";
 
@@ -146,13 +157,15 @@ impl StoredPackage {
     }
 }
 
-/// The two stores and the withdrawals, as read at one moment.
+/// The two stores, the withdrawals and SY.deploy's copies, as read at one moment.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     /// Every package, the shipped ones first, each store's by id and version.
     pub packages: Vec<StoredPackage>,
     /// The versions withdrawn, or why their file does not read.
     pub withdrawals: Result<Vec<Withdrawal>, String>,
+    /// SY.deploy's copies: each version's content hash (`sha256:` and its hex), by id and version.
+    pub copies: BTreeMap<(String, String), String>,
 }
 
 impl Catalog {
@@ -177,12 +190,25 @@ impl Catalog {
             .find(|withdrawal| withdrawal.id == id && withdrawal.version == version)
     }
 
-    /// Whether a package is offered: it passes its check, the withdrawals' file reads, and the
-    /// package is not withdrawn.
+    /// Whether a store holds a version with another content than the copy SY.deploy keeps of it:
+    /// a change is a new version, and this one is not offered.
+    pub fn differs_from_copy(&self, package: &StoredPackage) -> bool {
+        let copy = self
+            .copies
+            .get(&(package.id.clone(), package.version.clone()));
+        match (&package.checked, copy) {
+            (Ok(parsed), Some(hash)) => parsed.hash != *hash,
+            _ => false,
+        }
+    }
+
+    /// Whether a package is offered: it passes its check, the withdrawals' file reads, the package
+    /// is not withdrawn, and no copy SY.deploy keeps of its version holds another content.
     pub fn is_offered(&self, package: &StoredPackage) -> bool {
         package.checked.is_ok()
             && self.withdrawals.is_ok()
             && self.withdrawal(&package.id, &package.version).is_none()
+            && !self.differs_from_copy(package)
     }
 
     /// Every package offered, with its check.
@@ -213,6 +239,8 @@ pub enum StoreError {
     Exists(String),
     /// A release older than the versions Archi's store keeps.
     TooOld(String),
+    /// A release of an id and version a deployment's copy holds with another content.
+    InUse(String),
     /// The withdrawals' file does not read: nothing is written over it.
     WithdrawalsUnreadable(String),
     /// A file could not be written or removed.
@@ -227,6 +255,7 @@ impl StoreError {
             StoreError::Invalid(_) => PACKAGE_INVALID,
             StoreError::Exists(_) => PACKAGE_EXISTS,
             StoreError::TooOld(_) => VERSION_TOO_OLD,
+            StoreError::InUse(_) => VERSION_IN_USE,
             StoreError::WithdrawalsUnreadable(_) => WITHDRAWALS_UNREADABLE,
             StoreError::Unavailable(_) => STORE_UNAVAILABLE,
         }
@@ -239,6 +268,7 @@ impl StoreError {
             | StoreError::Invalid(message)
             | StoreError::Exists(message)
             | StoreError::TooOld(message)
+            | StoreError::InUse(message)
             | StoreError::WithdrawalsUnreadable(message)
             | StoreError::Unavailable(message) => message,
         }
@@ -309,6 +339,8 @@ type Check = (Option<Value>, Result<ParsedPackage, String>);
 pub struct PackageStores {
     system_dir: PathBuf,
     own_dir: PathBuf,
+    /// SY.deploy's copies; none read when there is no such directory.
+    copies_dir: Option<PathBuf>,
     /// Each file's check: a file is checked again only when its bytes change, and a refusal is
     /// logged once.
     checks: Mutex<BTreeMap<CheckKey, Check>>,
@@ -323,21 +355,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl PackageStores {
-    /// The stores where an installation keeps them.
+    /// The stores where an installation keeps them, and SY.deploy's copies.
     pub fn installed() -> Self {
         Self::new(
             PathBuf::from(SYSTEM_PACKAGES_DIR),
             paths::state_dir().join(OWN_PACKAGES_SUBDIR),
         )
+        .with_copies(paths::state_dir().join(DEPLOY_COPIES_SUBDIR))
     }
 
     pub fn new(system_dir: PathBuf, own_dir: PathBuf) -> Self {
         Self {
             system_dir,
             own_dir,
+            copies_dir: None,
             checks: Mutex::new(BTreeMap::new()),
             writing: Mutex::new(()),
         }
+    }
+
+    /// The stores, read with SY.deploy's copies in `dir`.
+    pub fn with_copies(mut self, dir: PathBuf) -> Self {
+        self.copies_dir = Some(dir);
+        self
     }
 
     pub fn system_dir(&self) -> &Path {
@@ -389,7 +429,57 @@ impl PackageStores {
         Catalog {
             packages,
             withdrawals: self.read_withdrawals(),
+            copies: self.read_copies(),
         }
+    }
+
+    /// SY.deploy's copies, each version's content hash by id and version: none before SY.deploy
+    /// keeps one. A copy that cannot be read is left out, with an ERROR.
+    pub fn read_copies(&self) -> BTreeMap<(String, String), String> {
+        let mut copies = BTreeMap::new();
+        let Some(dir) = &self.copies_dir else {
+            return copies;
+        };
+        let Ok(ids) = fs::read_dir(dir) else {
+            return copies;
+        };
+        for entry in ids.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(id) = entry
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|id| visible(id))
+            else {
+                continue;
+            };
+            for (version, path) in versions_in(&entry.path()) {
+                match fs::read(&path) {
+                    Ok(bytes) => {
+                        copies.insert((id.clone(), version), content_hash(&bytes));
+                    }
+                    Err(err) => tracing::error!(
+                        package = %id,
+                        version = %version,
+                        error = %err,
+                        "a copy SY.deploy keeps cannot be read: it is left out of the catalog's check"
+                    ),
+                }
+            }
+        }
+        copies
+    }
+
+    /// The content hash of the copy SY.deploy keeps of a version, when it keeps one.
+    fn copy_hash(&self, id: &str, version: &str) -> Option<String> {
+        let path = self
+            .copies_dir
+            .as_ref()?
+            .join(id)
+            .join(format!("{version}.json"));
+        fs::read(path).ok().map(|bytes| content_hash(&bytes))
     }
 
     /// The withdrawals: none while their file is not there, and why, when it does not read.
@@ -540,6 +630,17 @@ impl PackageStores {
             return Err(StoreError::Exists(format!(
                 "package {id} {version} is released already: a version is released once, and a \
                  new content takes a new version"
+            )));
+        }
+        // A version a deployment runs or can go back to keeps its content: a change is a new
+        // version, and the copy's own content is a restore.
+        if self
+            .copy_hash(id, version)
+            .is_some_and(|copy| copy != parsed.hash)
+        {
+            return Err(StoreError::InUse(format!(
+                "a deployment runs package {id} {version}, or can go back to it, with another \
+                 content: a new content takes a new version"
             )));
         }
         let mut versions: Vec<String> = versions_in(&self.own_dir.join(id))
@@ -755,6 +856,12 @@ fn read_store(
         }
     }
     packages
+}
+
+/// A copy's content hash, as a package's: `sha256:` and the hex of its canonical bytes, which a
+/// copy is.
+fn content_hash(bytes: &[u8]) -> String {
+    format!("sha256:{}", sha256_hex(bytes))
 }
 
 /// A name a store reads: never a hidden one.
@@ -1486,5 +1593,61 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("billing", "1")]
         );
+    }
+
+    /// The catalog's corner (docs/deployment-versions-v1.md §3.5): a version SY.deploy keeps a
+    /// copy of keeps its content. A release of its id and version with another content is
+    /// refused, the copy's own content is a restore and is taken, and a store's file that holds
+    /// another content than the copy (an old corner, or a .deb's) is not offered.
+    #[test]
+    fn a_version_a_copy_holds_keeps_its_content() {
+        let (root, stores) = stores();
+        let copies = root.0.join("state/sy-deploy/sources");
+        let stores = stores.with_copies(copies.clone());
+        let kept = release("billing", "1");
+        let canonical = crate::solution_package::parse_package_value(&kept)
+            .expect("a package")
+            .canonical;
+        put_bytes(&copies, "billing", "1", &canonical);
+        stores.write_release(&kept).expect("released");
+        assert_eq!(
+            offered(&stores.read()),
+            vec![entry(PackageStore::Own, "billing", "1")]
+        );
+
+        // Deleted, then released again with another content: refused, nothing written.
+        stores.delete_own("billing", "1").expect("deleted");
+        let mut changed = kept.clone();
+        changed["title"] = json!("Billing, changed");
+        let refused = stores.write_release(&changed).expect_err("refused");
+        assert_eq!(refused.code(), VERSION_IN_USE, "{refused}");
+        assert!(!stores.place(PackageStore::Own, "billing", "1").exists());
+        assert!(matches!(
+            stores.check_release(&changed),
+            Err(StoreError::InUse(_))
+        ));
+        // Its own content again: a restore.
+        stores.write_release(&kept).expect("restored");
+        assert_eq!(
+            offered(&stores.read()),
+            vec![entry(PackageStore::Own, "billing", "1")]
+        );
+
+        // A file put by hand with another content, and a shipped one: neither is offered.
+        put(stores.own_dir(), "billing", "1", &changed);
+        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        let mut other_ed = shipped("4");
+        other_ed["title"] = json!("Another plain ED");
+        let other = crate::solution_package::parse_package_value(&other_ed)
+            .expect("a package")
+            .canonical;
+        put_bytes(&copies, "plain-ed", "4", &other);
+        let catalog = stores.read();
+        assert!(offered(&catalog).is_empty(), "{:?}", offered(&catalog));
+        assert!(catalog
+            .packages
+            .iter()
+            .all(|package| catalog.differs_from_copy(package)));
+        assert_eq!(catalog.copies.len(), 2);
     }
 }

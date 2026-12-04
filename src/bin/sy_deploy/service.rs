@@ -10,9 +10,10 @@
 //! order is taken, which its deployment runs on whatever the stores do after. A copy stays while a
 //! record not forgotten holds it among its last three versions or runs to it
 //! (docs/deployment-versions-v1.md D7): it goes with the last record that holds it (`cd_forget`),
-//! and at SY.deploy's start when no record holds it. A version the stores hold with another
-//! content than a copy SY.deploy keeps is left out of the catalog, with an ERROR: a change is a new
-//! version.
+//! and at SY.deploy's start when no record holds it. The stores' reader reads the copies too
+//! (§3.5): a version the stores hold with another content than a copy SY.deploy keeps is left out
+//! of the catalog, with an ERROR, as Archi's listing says, and Archi refuses such a release at its
+//! staging (`VERSION_IN_USE`): a change is a new version.
 //!
 //! A deployment's versions (docs/deployment-versions-v1.md §3.1): each run that ends well makes
 //! one, of its package and its blanks' values; `cd_get` shows them, `cd_list` each by its number and
@@ -691,6 +692,8 @@ impl Deployer {
         store
             .ensure_dirs()
             .map_err(|err| format!("SY.deploy's state directory: {err}"))?;
+        // The stores' reader reads SY.deploy's copies too (docs/deployment-versions-v1.md §3.5).
+        let packages = packages.with_copies(store.sources_dir());
         let (records, unreadable) = store.load_deployments();
         for what in unreadable {
             tracing::error!(record = %what, "a deployment's record does not read; it is left alone");
@@ -765,26 +768,23 @@ impl Deployer {
     /// The catalog, read from the package stores now (docs/package-catalog-one-store-v1.md §3.2):
     /// every package that passes its check and is not withdrawn. A withdrawals' file that does not
     /// read offers nothing. A version the stores hold with another content than the copy
-    /// SY.deploy keeps of it is left out: a change is a new version.
+    /// SY.deploy keeps of it is left out, by the stores' reader, which reads the copies too
+    /// (docs/deployment-versions-v1.md §3.5): a change is a new version.
     pub fn catalog(&self) -> Vec<ParsedPackage> {
         let catalog = self.packages.read();
         if let Err(why) = &catalog.withdrawals {
             tracing::error!(error = %why, "the withdrawals' file does not read: SY.deploy offers no package until it reads");
             return Vec::new();
         }
-        let inner = lock(&self.inner);
+        for stored in catalog
+            .packages
+            .iter()
+            .filter(|stored| catalog.differs_from_copy(stored))
+        {
+            tracing::error!(package = %stored.id, version = %stored.version, store = stored.store.as_str(), "the stores hold a version with another content than the copy its deployments run: a change is a new version, and this one is left out of the catalog");
+        }
         catalog
             .offered()
-            .filter(|(stored, parsed)| {
-                let key = (stored.id.clone(), stored.version.clone());
-                match inner.sources.get(&key) {
-                    Some(copy) if copy.hash != parsed.hash => {
-                        tracing::error!(package = %stored.id, version = %stored.version, store = stored.store.as_str(), "the stores hold a version with another content than the copy its deployments run: a change is a new version, and this one is left out of the catalog");
-                        false
-                    }
-                    _ => true,
-                }
-            })
             .map(|(_, parsed)| parsed.clone())
             .collect()
     }

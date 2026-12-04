@@ -499,7 +499,8 @@ impl Store {
         self.root.join("journal")
     }
 
-    fn sources_dir(&self) -> PathBuf {
+    /// The packages' copies (`sources/`), which the stores' reader reads too (§3.5).
+    pub fn sources_dir(&self) -> PathBuf {
         self.root.join("sources")
     }
 

@@ -7,6 +7,11 @@
 //!   them through the core library's one reader (`json_router::package_store`), so what Archi
 //!   lists as offered is what SY.deploy offers, read from the same files: nothing is published.
 //!   SY.deploy copies a version only when an order takes it, for that order's deployment.
+//! - **SY.deploy's copies** are read too (docs/deployment-versions-v1.md §3.5): the versions its
+//!   deployments run or can go back to. A version a store holds with another content than its copy
+//!   is not offered, and the listing says why; a release of an id and version a copy holds with
+//!   another content is refused at its staging (`VERSION_IN_USE`, "a new content takes a new
+//!   version"), and one with the copy's own content is a restore, and is taken.
 //! - **A release** (`release_package`, from the chat): checked whole when it is staged, with the
 //!   library's check, so a refusal comes with its reason before the operator's CONFIRM. CONFIRM
 //!   writes it once, and SY.deploy offers it from that moment. Archi's store keeps three versions
@@ -19,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 use json_router::package_store::{
     Catalog, OfferOutcome, PackageStore, PackageStores, Released, StoreError, StoredPackage,
-    WithdrawOutcome, OWN_PACKAGES_SUBDIR, OWN_VERSIONS_KEPT, SYSTEM_PACKAGES_DIR,
+    WithdrawOutcome, DEPLOY_COPIES_SUBDIR, OWN_PACKAGES_SUBDIR, OWN_VERSIONS_KEPT,
+    SYSTEM_PACKAGES_DIR,
 };
 use serde_json::{json, Value};
 
@@ -64,7 +70,7 @@ fn offered_or_why_not(entry: &Value) -> String {
 /// A package as the listing shows it: what it is, where it lives, and its state. `offered`, as
 /// SY.deploy offers it; `withdrawn`, by the operator (by whom, when); `refused`, as it does not
 /// pass its check (why); `not_offered`, while the withdrawals' file does not read, which offers
-/// nothing.
+/// nothing, or when a deployment runs its version, or can go back to it, with another content.
 fn listing_entry(catalog: &Catalog, package: &StoredPackage) -> Value {
     let mut entry = json!({
         "id": package.id,
@@ -89,6 +95,13 @@ fn listing_entry(catalog: &Catalog, package: &StoredPackage) -> Value {
         entry["state"] = json!("not_offered");
         entry["reason"] =
             json!("the withdrawals' file does not read: nothing is offered until it does");
+    } else if catalog.differs_from_copy(package) {
+        entry["state"] = json!("not_offered");
+        entry["reason"] = json!(format!(
+            "a deployment runs {} {}, or can go back to it, with another content than this file's: \
+             a change is a new version",
+            package.id, package.version
+        ));
     } else if let Some(withdrawal) = catalog.withdrawal(&package.id, &package.version) {
         entry["state"] = json!("withdrawn");
         entry["withdrawn_by"] = json!(withdrawal.by);
@@ -262,12 +275,19 @@ impl PackageCi {
     }
 
     /// The CI of an Archi whose state dir is `state_dir`: the shipped packages where the .deb
-    /// installs them.
+    /// installs them, and SY.deploy's copies under the same state dir.
     pub fn for_state_dir(state_dir: &Path) -> Self {
         Self::new(
             PathBuf::from(SYSTEM_PACKAGES_DIR),
             state_dir.join(OWN_PACKAGES_SUBDIR),
         )
+        .with_copies(state_dir.join(DEPLOY_COPIES_SUBDIR))
+    }
+
+    /// The CI, read with SY.deploy's copies in `dir`.
+    pub fn with_copies(mut self, dir: PathBuf) -> Self {
+        self.stores = self.stores.with_copies(dir);
+        self
     }
 
     /// The CI's listing (the tool's and the SCMD's): both stores, each package with its state.
@@ -917,5 +937,53 @@ mod tests {
         let told = offered["payload"]["message"].as_str().unwrap();
         assert!(told.contains("SY.deploy still leaves it out"), "{told}");
         assert!(told.contains("the file is not JSON"), "{told}");
+    }
+
+    /// The catalog's corner (docs/deployment-versions-v1.md §3.5): a version a deployment runs,
+    /// or can go back to, on SY.deploy's copy keeps its content. Its file with another content is
+    /// not offered, and the listing says why; a release of it with another content is refused at
+    /// its staging, and its own content is a restore, staged.
+    #[test]
+    fn a_version_a_deployment_runs_keeps_its_content_in_the_listing_and_at_the_staging() {
+        let scratch = Scratch::new();
+        let copies = scratch.root.join("state").join(DEPLOY_COPIES_SUBDIR);
+        let copy = |id: &str, version: &str, package: &Value| {
+            let canonical = json_router::solution_package::parse_package_value(package)
+                .expect("a package")
+                .canonical;
+            let path = copies.join(id).join(format!("{version}.json"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, canonical).unwrap();
+        };
+        let ci = scratch.ci().with_copies(copies.clone());
+        let billing = derived("billing", "1");
+        let mut changed = billing.clone();
+        changed["title"] = json!("Billing, changed");
+        copy("billing", "1", &billing);
+        scratch.put(&scratch.own(), "billing", "1", &changed);
+
+        let shown = ci.entry("billing", "1").expect("listed");
+        assert_eq!(shown["state"], "not_offered", "{shown}");
+        assert!(
+            shown["reason"]
+                .as_str()
+                .is_some_and(|why| why.starts_with("a deployment runs billing 1")),
+            "{shown}"
+        );
+
+        copy("agenda", "1", &derived("agenda", "1"));
+        let mut other = derived("agenda", "1");
+        other["title"] = json!("Agenda, changed");
+        let refused = ci.stage_release("s1", other).expect_err("refused");
+        assert!(refused.starts_with("VERSION_IN_USE"), "{refused}");
+        assert!(ci.staged_release("s1").is_none());
+        let restore = ci
+            .stage_release("s1", derived("agenda", "1"))
+            .expect("a restore is staged");
+        assert!(matches!(
+            ci.confirm_release(&restore),
+            ReleaseResult::Released(_)
+        ));
+        assert_eq!(ci.entry("agenda", "1").expect("listed")["state"], "offered");
     }
 }
