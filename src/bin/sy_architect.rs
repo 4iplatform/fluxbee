@@ -12478,7 +12478,8 @@ const COMMAND_LOG_MAX_PAGES: usize = 5;
 
 /// Whether SY.admin's command log keeps a tracked mutation of `action` (FINDINGS A-320): the ones
 /// SY.admin runs as commands (`handle_admin_command`), each with its outcome once it ends: the
-/// deployment writes among them (`cd_deploy`, `cd_remove`, `cd_forget`, which SY.admin runs as
+/// deployment writes among them (`cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`,
+/// `cd_forget`, which SY.admin runs as
 /// commands before it forwards them to SY.deploy; the `cd_*` reads are reads, never recorded). Of
 /// the actions an SCMD records, `update`, `sync_hint` and the OPA and wf-rules writes go another
 /// way in SY.admin and are not in it, so a timed-out one stays open, as before: Archi waits for
@@ -12777,9 +12778,10 @@ fn system_get_may_run(method: &str, action: &str) -> bool {
 /// out and stays as it was: every action that list names, and the changes an SCMD maps outside
 /// it: an ILK's charge to a tenant and its purge, a virtual person's creation, whom an ILK works
 /// for, a person's document, a tenant's creation, its update, its sponsor and its purge, a tap,
-/// the global user policy's clear, a deployment and its removal (SY.deploy's `cd_deploy` and
-/// `cd_remove`, docs/digital-executive-v1-stage-2.md §2), and a removed deployment's forgetting
-/// (`cd_forget`, docs/nodes/sy-deploy.md). Archi's CI's changes are its own SCMDs, recorded by
+/// the global user policy's clear, a deployment, its upgrade, its going back and its removal
+/// (SY.deploy's `cd_deploy`, `cd_upgrade`, `cd_rollback` and `cd_remove`,
+/// docs/digital-executive-v1-stage-2.md §2, docs/deployment-versions-v1.md), and a removed
+/// deployment's forgetting (`cd_forget`, docs/nodes/sy-deploy.md). Archi's CI's changes are its own SCMDs, recorded by
 /// `handle_package_change_scmd`.
 fn is_mutating_admin_action(action: &str) -> bool {
     admin_action_allows_ai_write(action)
@@ -12791,6 +12793,8 @@ fn is_mutating_admin_action(action: &str) -> bool {
                 | "set_ilk_works_for"
                 | "set_person_document"
                 | "cd_deploy"
+                | "cd_upgrade"
+                | "cd_rollback"
                 | "cd_remove"
                 | "cd_forget"
                 | "create_tenant"
@@ -14664,6 +14668,33 @@ fn translate_scmd(
                 action: "cd_forget".to_string(),
                 target_hive: local_hive_id.to_string(),
                 params: json!({ "deployment_id": deployment_id }),
+            })
+        }
+        // An upgrade and a going back (docs/deployment-versions-v1.md §3.2, §3.4): the body is the
+        // order, the deployment the path's, which the body does not name.
+        ("POST", ["cd", "deployments", deployment_id, step @ ("upgrade" | "rollback")]) => {
+            let action = if *step == "upgrade" {
+                "cd_upgrade"
+            } else {
+                "cd_rollback"
+            };
+            let mut params = parsed.body.unwrap_or_else(|| json!({}));
+            let Some(order) = params.as_object() else {
+                return Err(format!("SCMD body for {action} must be a JSON object").into());
+            };
+            if order.contains_key("deployment_id") {
+                return Err(format!(
+                    "SCMD for {action} names its deployment by the path: its body does not name \
+                     deployment_id"
+                )
+                .into());
+            }
+            params["deployment_id"] = Value::String((*deployment_id).to_string());
+            Ok(AdminTranslation {
+                admin_target,
+                action: action.to_string(),
+                target_hive: local_hive_id.to_string(),
+                params,
             })
         }
         // A removal names exactly one of a deployment or a grouping: the path's.
@@ -35944,6 +35975,8 @@ mod tests {
                 format!("/hives/worker1/identity/ilks/{ilk}/document"),
             ),
             ("POST", "/cd/deployments".to_string()),
+            ("POST", "/cd/deployments/dp7xk3m2qa/upgrade".to_string()),
+            ("POST", "/cd/deployments/dp7xk3m2qa/rollback".to_string()),
             ("POST", "/cd/deployments/dp7xk3m2qa/remove".to_string()),
             ("POST", format!("/cd/groupings/{ilk}/remove")),
             ("DELETE", "/cd/deployments/dp7xk3m2qa".to_string()),
@@ -36011,6 +36044,8 @@ mod tests {
             "set_ilk_works_for",
             "set_person_document",
             "cd_deploy",
+            "cd_upgrade",
+            "cd_rollback",
             "cd_remove",
             "cd_forget",
             "create_tenant",
@@ -36054,7 +36089,13 @@ mod tests {
         // A deployment's order is a command SY.admin runs and logs before it forwards it to
         // SY.deploy: a timed-out one is settled by the log. The deployments' reads are reads,
         // never recorded.
-        for action in ["cd_deploy", "cd_remove", "cd_forget"] {
+        for action in [
+            "cd_deploy",
+            "cd_upgrade",
+            "cd_rollback",
+            "cd_remove",
+            "cd_forget",
+        ] {
             assert!(action_in_command_log(action), "{action}");
             assert!(open_operation_is_read(action), "{action}");
         }
@@ -36067,9 +36108,10 @@ mod tests {
     /// The deployments' SCMD (docs/digital-executive-v1-stage-2.md §2, the contract of release
     /// 2D): the `cd_*` actions on SY.admin's paths, sent to the motherbee's SY.admin, which
     /// forwards them to SY.deploy. A deploy's and a removal's body goes as it came, a forgetting
-    /// names its deployment by the path alone; a read's query gives its fields, decoded, and
-    /// nothing else. The three writes are recorded, never the AI's to stage, and never run by
-    /// `fluxbee_system_get`; the four reads are reads.
+    /// names its deployment by the path alone, and an upgrade and a going back take their body
+    /// with the path's deployment (docs/deployment-versions-v1.md D9); a read's query gives its
+    /// fields, decoded, and nothing else. The five writes are recorded, never the AI's to stage,
+    /// and never run by `fluxbee_system_get`; the four reads are reads.
     #[test]
     fn the_deployments_translate_as_sy_admins_cd_routes() {
         let tenant = "tnt:550e8400-e29b-41d4-a716-446655440000";
@@ -36112,6 +36154,19 @@ mod tests {
                 "curl -X GET /cd/deployments".to_string(),
                 "cd_list",
                 json!({}),
+            ),
+            (
+                "POST",
+                r#"curl -X POST /cd/deployments/dp7xk3m2qa/upgrade -d '{"version":"2","blanks":{"erp_key":"acme-erp"},"request_key":"billing-up-2"}'"#.to_string(),
+                "cd_upgrade",
+                json!({ "deployment_id": "dp7xk3m2qa", "version": "2",
+                        "blanks": { "erp_key": "acme-erp" }, "request_key": "billing-up-2" }),
+            ),
+            (
+                "POST",
+                r#"curl -X POST /cd/deployments/dp7xk3m2qa/rollback -d '{"request_key":"billing-back"}'"#.to_string(),
+                "cd_rollback",
+                json!({ "deployment_id": "dp7xk3m2qa", "request_key": "billing-back" }),
             ),
             (
                 "POST",
@@ -36167,6 +36222,10 @@ mod tests {
             r#"curl -X DELETE /cd/deployments/dp7xk3m2qa -d '{"deployment_id":"dp5zzzzzzz"}'"#
                 .to_string(),
             "curl -X DELETE /cd/deployments/dp7xk3m2qa -d '[]'".to_string(),
+            // An upgrade and a going back name their deployment by the path alone.
+            r#"curl -X POST /cd/deployments/dp7xk3m2qa/upgrade -d '{"deployment_id":"dp5zzzzzzz","version":"2"}'"#
+                .to_string(),
+            "curl -X POST /cd/deployments/dp7xk3m2qa/rollback -d '[]'".to_string(),
         ] {
             assert!(translate_scmd("motherbee", parse(&raw)).is_err(), "{raw}");
         }

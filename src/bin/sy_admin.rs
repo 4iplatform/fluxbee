@@ -5497,7 +5497,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "34";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "35";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -6319,6 +6319,20 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         requires_target: false,
         allow_legacy_hive_id: false,
     },
+    // One deployment moved to another version in place, or back to an earlier one
+    // (docs/deployment-versions-v1.md §3.2, §3.4).
+    InternalActionSpec {
+        action: "cd_upgrade",
+        route: InternalActionRoute::DeployCommand,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "cd_rollback",
+        route: InternalActionRoute::DeployCommand,
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
     InternalActionSpec {
         action: "cd_get",
         route: InternalActionRoute::DeployQuery,
@@ -6560,8 +6574,11 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // the read.
         | "list_exposures"
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): Archi's, and Fluxbee
-        // Cloud's through its door, each in `CLOUD_EXPOSED_ACTIONS`.
+        // Cloud's through its door, each in `CLOUD_EXPOSED_ACTIONS`; an upgrade and a going back
+        // too (docs/deployment-versions-v1.md §3.8), Cloud's for its tenant's own deployments.
         | "cd_deploy"
+        | "cd_upgrade"
+        | "cd_rollback"
         | "cd_get"
         | "cd_list"
         | "cd_remove"
@@ -13750,6 +13767,40 @@ async fn handle_cd_paths(
             )
             .await?
         }
+        // An upgrade and a going back (docs/deployment-versions-v1.md §3.2, §3.4): the body is the
+        // order, the deployment the path's, which the body does not name.
+        ("POST", ["deployments", deployment_id, "upgrade"]) => {
+            match in_place_order("cd_upgrade", deployment_id, body_payload()?) {
+                Ok(payload) => {
+                    dispatch_internal_admin_command(
+                        ctx,
+                        client,
+                        "cd_upgrade",
+                        None,
+                        payload,
+                        AdminOrigin::Http,
+                    )
+                    .await?
+                }
+                Err(refused) => return Ok(Some(refused)),
+            }
+        }
+        ("POST", ["deployments", deployment_id, "rollback"]) => {
+            match in_place_order("cd_rollback", deployment_id, body_payload()?) {
+                Ok(payload) => {
+                    dispatch_internal_admin_command(
+                        ctx,
+                        client,
+                        "cd_rollback",
+                        None,
+                        payload,
+                        AdminOrigin::Http,
+                    )
+                    .await?
+                }
+                Err(refused) => return Ok(Some(refused)),
+            }
+        }
         ("POST", ["deployments", deployment_id, "remove"]) => {
             let payload = serde_json::json!({ "deployment_id": decode_percent(deployment_id) });
             dispatch_internal_admin_command(
@@ -13799,6 +13850,29 @@ async fn handle_cd_paths(
         _ => return Ok(None),
     };
     Ok(Some((internal.http_status, internal.envelope.to_string())))
+}
+
+/// An upgrade's or a going back's order over HTTP (docs/deployment-versions-v1.md D9): the body,
+/// a JSON object, with the path's deployment, which the body does not name; else the 400 to answer.
+fn in_place_order(
+    action: &str,
+    deployment_id: &str,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, (u16, String)> {
+    let Some(order) = payload.as_object() else {
+        return Err(admin_invalid_request_response(
+            action,
+            "request body must be a JSON object",
+        ));
+    };
+    if order.contains_key("deployment_id") {
+        return Err(admin_invalid_request_response(
+            action,
+            "the deployment is the path's: the body does not name deployment_id",
+        ));
+    }
+    payload["deployment_id"] = serde_json::Value::String(decode_percent(deployment_id));
+    Ok(payload)
 }
 
 /// The body of an ACME POST: none, or a JSON object (which must be empty: the actions take no
@@ -16411,12 +16485,15 @@ fn normalize_wf_rules_target(target: Option<String>, fallback_hive: &str) -> Str
 }
 
 /// SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2), in the registry's order:
-/// `cd_deploy` and `cd_remove` (writes, `InternalActionRoute::DeployCommand`), `cd_get`, `cd_list`,
-/// `cd_catalog` and `cd_tree` (reads, `InternalActionRoute::DeployQuery`), and its housekeeping,
-/// `cd_forget` (docs/nodes/sy-deploy.md). Its catalog is the package stores, which no order writes
-/// (docs/package-catalog-one-store-v1.md).
-const DEPLOY_ORDERS: [&str; 7] = [
+/// `cd_deploy`, `cd_upgrade`, `cd_rollback` and `cd_remove` (writes,
+/// `InternalActionRoute::DeployCommand`; an upgrade and a going back in place,
+/// docs/deployment-versions-v1.md), `cd_get`, `cd_list`, `cd_catalog` and `cd_tree` (reads,
+/// `InternalActionRoute::DeployQuery`), and its housekeeping, `cd_forget` (docs/nodes/sy-deploy.md).
+/// Its catalog is the package stores, which no order writes (docs/package-catalog-one-store-v1.md).
+const DEPLOY_ORDERS: [&str; 9] = [
     "cd_deploy",
+    "cd_upgrade",
+    "cd_rollback",
     "cd_get",
     "cd_list",
     "cd_remove",
@@ -16446,8 +16523,8 @@ fn deploy_request_timeout() -> Duration {
 
 /// Why an order cannot go to SY.deploy as it is: it is no JSON object, a `cd_remove` names other
 /// than exactly one of a deployment and a grouping (docs/digital-executive-v1-stage-2.md §2), or a
-/// `cd_forget` does not name its `deployment_id`. SY.deploy checks the rest: the source, the
-/// blanks, the ids and the tenant.
+/// `cd_forget`, `cd_upgrade` or `cd_rollback` does not name its `deployment_id`. SY.deploy checks
+/// the rest: the source, the version, the blanks, the ids and the tenant.
 fn deploy_order_request_error(action: &str, payload: &serde_json::Value) -> Option<String> {
     let Some(object) = payload.as_object() else {
         return Some(format!("{action} takes a JSON object"));
@@ -16469,9 +16546,9 @@ fn deploy_order_request_error(action: &str, payload: &serde_json::Value) -> Opti
                     .to_string(),
             ),
         },
-        "cd_forget" if !named("deployment_id") => {
-            Some("cd_forget names the deployment_id, a non-empty string".to_string())
-        }
+        "cd_forget" | "cd_upgrade" | "cd_rollback" if !named("deployment_id") => Some(format!(
+            "{action} names the deployment_id, a non-empty string"
+        )),
         _ => None,
     }
 }
@@ -17623,9 +17700,12 @@ fn admin_action_is_read_only(action: &str) -> bool {
             // It mints a one-time way in to an exposure.
             | "issue_exposure_link"
             | "close_all_exposures"
-            // SY.deploy's writes: a deployment made, or ended (docs/digital-executive-v1-stage-2.md
-            // §2), and a removed deployment forgotten.
+            // SY.deploy's writes: a deployment made, moved to another version or back to an
+            // earlier one, or ended (docs/digital-executive-v1-stage-2.md §2,
+            // docs/deployment-versions-v1.md), and a removed deployment forgotten.
             | "cd_deploy"
+            | "cd_upgrade"
+            | "cd_rollback"
             | "cd_remove"
             | "cd_forget"
     )
@@ -17700,6 +17780,9 @@ fn admin_action_requires_confirmation(action: &str) -> bool {
             // A Digital Executive born (a person, its nodes, its keys assigned), or retired.
             | "cd_deploy"
             | "cd_remove"
+            // A deployment's nodes given another version's config, launched or retired, in place.
+            | "cd_upgrade"
+            | "cd_rollback"
             // A removed deployment's record forgotten: it does not come back.
             | "cd_forget"
     )
@@ -17905,7 +17988,9 @@ fn admin_action_summary(action: &str) -> &'static str {
         "list_exposures" => "List the exposures: each one's id, label, host, url, upstream, state (closed or enabled, with enabled_until), certificate, route and io_web (SY.web's) states.",
         "close_all_exposures" => "The operator's brake: close every enabled exposure at once, as disable_exposure closes one: SY.web drops their enablements and keys in one set, and every link and session of them fails at the next request. The exposures stay published, closed until Fluxbee Cloud enables them again. Only on the operator's word: on loopback, or in a plan Archi stages and the operator confirms.",
         "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
-        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, failed, removing, removed), grouping, source, blanks and nodes with their status; a failed one names its step and code, and a connection that did not connect what its IO said.",
+        "cd_upgrade" => "Upgrade one deployment in place through SY.deploy: to a version of its package offered to it, or to the version it runs with other blanks. The same nodes and ILKs: new configs live or with a restart, a role added launched, one dropped retired. Answers 202 at once; cd_get follows it to active on a new version, or failed with its version kept.",
+        "cd_rollback" => "Take one deployment back in place through SY.deploy, to one of its last three versions (the previous one by default), as a new version with that one's package, on SY.deploy's copy, and its blanks. Answers 202 at once, with a warning when that version is no longer offered; cd_get follows it.",
+        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection that did not connect what its IO said.",
         "cd_list" => "List SY.deploy's deployments, by tenant, grouping kind or grouping.",
         "cd_remove" => "Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed.",
         "cd_catalog" => "List the packages SY.deploy offers, ready to deploy (the ones Fluxbee ships and Archi's releases, less those the operator withdrew): each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id).",
@@ -18170,6 +18255,8 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "list_exposures" => vec!["GET /web/exposures"],
         "close_all_exposures" => vec!["POST /web/exposures/close"],
         "cd_deploy" => vec!["POST /cd/deployments"],
+        "cd_upgrade" => vec!["POST /cd/deployments/{deployment_id}/upgrade"],
+        "cd_rollback" => vec!["POST /cd/deployments/{deployment_id}/rollback"],
         "cd_get" => vec!["GET /cd/deployments/{deployment_id}"],
         "cd_list" => vec!["GET /cd/deployments"],
         "cd_remove" => vec![
@@ -18327,6 +18414,11 @@ fn admin_action_path_params(action: &str) -> Vec<serde_json::Value> {
             "deployment_id",
             "string",
             "A removed deployment, as cd_deploy answered it (cd_list lists it).",
+        )],
+        "cd_upgrade" | "cd_rollback" => vec![admin_action_path_param(
+            "deployment_id",
+            "string",
+            "The deployment, as cd_deploy answered it.",
         )],
         // The name the route stores and the orchestrator reads (A-172's family).
         "get_hive" | "remove_hive" => vec![admin_action_path_param(
@@ -18616,6 +18708,8 @@ fn admin_action_body_required(action: &str) -> bool {
             | "unpublish_exposure"
             | "issue_exposure_link"
             | "cd_deploy"
+            | "cd_upgrade"
+            | "cd_rollback"
     )
 }
 
@@ -18912,6 +19006,23 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
             "tenant_id",
             "string",
             "The tenant, tnt:<uuid>; over HTTP ?tenant_id=.",
+        )],
+        "cd_upgrade" => vec![
+            admin_action_body_field(
+                "version",
+                "string",
+                "The version of its package the deployment goes to: one cd_catalog offers it, or the one it runs, for its blanks alone.",
+            ),
+            admin_action_body_field(
+                "request_key",
+                "string",
+                "The caller's id for this order, at most 64 characters of [A-Za-z0-9._:-], unique in the tenant across its deployments' orders: the same key and content again is the same order (done, under way, or resumed where it failed); another content, REQUEST_KEY_REUSED (409).",
+            ),
+        ],
+        "cd_rollback" => vec![admin_action_body_field(
+            "request_key",
+            "string",
+            "The caller's id for this order, at most 64 characters of [A-Za-z0-9._:-], unique in the tenant across its deployments' orders: the same key and content again is the same order; another content, REQUEST_KEY_REUSED (409).",
         )],
         _ => Vec::new(),
     }
@@ -19623,6 +19734,30 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field("limit", "u32", "Optional: at most this many deployments on the page, from 1 to 200; 100 without it."),
             admin_action_body_field("cursor", "string", "Optional: the next_cursor of the page before, with the same filters. The answer has next_cursor while more follow; a cursor that is no deployment of that list is refused, INVALID_REQUEST."),
         ],
+        "cd_upgrade" => vec![
+            admin_action_body_field(
+                "blanks",
+                "object",
+                "Optional: the blanks that change, each checked by its type (BLANK_INVALID, 400): a blank not sent keeps its value, and one the version adds with no value is refused. None that goes into an executive's person (its names, its email, its zone, country, region and language) changes: identity holds it.",
+            ),
+            admin_action_body_field(
+                "tenant_id",
+                "string",
+                "Optional: the deployment's tenant, tnt:<uuid>; another tenant's deployment is NOT_FOUND.",
+            ),
+        ],
+        "cd_rollback" => vec![
+            admin_action_body_field(
+                "to",
+                "u32",
+                "Optional: the number of the version it goes back to, one of its last three other than the one it runs (cd_get's rollback_to); the previous one without it.",
+            ),
+            admin_action_body_field(
+                "tenant_id",
+                "string",
+                "Optional: the deployment's tenant, tnt:<uuid>; another tenant's deployment is NOT_FOUND.",
+            ),
+        ],
         "cd_remove" => vec![
             admin_action_body_field(
                 "deployment_id",
@@ -19969,6 +20104,18 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         }),
         "cd_remove" => serde_json::json!({ "deployment_id": "dp7xk3m2qa" }),
         "cd_forget" => serde_json::json!({ "deployment_id": "dp7xk3m2qa" }),
+        // A capability's version 2, with the key its new connector reads.
+        "cd_upgrade" => serde_json::json!({
+            "deployment_id": "dp7xk3m2qa",
+            "version": "2",
+            "blanks": { "erp_key": "acme-erp" },
+            "request_key": "billing-up-2"
+        }),
+        "cd_rollback" => serde_json::json!({
+            "deployment_id": "dp7xk3m2qa",
+            "to": 1,
+            "request_key": "billing-back-1"
+        }),
         _ => serde_json::Value::Null,
     }
 }
@@ -20307,6 +20454,12 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         // every quoted GET example is one Archi's translation is held to.
         "cd_list" => "curl -X GET /cd/deployments?grouping_kind=ed",
         "cd_remove" => "curl -X POST /cd/deployments/dp7xk3m2qa/remove",
+        "cd_upgrade" => {
+            r#"curl -X POST /cd/deployments/dp7xk3m2qa/upgrade -d '{"version":"2","blanks":{"erp_key":"acme-erp"},"request_key":"billing-up-2"}'"#
+        }
+        "cd_rollback" => {
+            r#"curl -X POST /cd/deployments/dp7xk3m2qa/rollback -d '{"to":1,"request_key":"billing-back-1"}'"#
+        }
         "cd_catalog" => "curl -X GET /cd/catalog?kind=capability",
         "cd_tree" => "curl -X GET /cd/tree?tenant_id=tnt:11111111-1111-4111-8111-111111111111",
         "cd_forget" => "curl -X DELETE /cd/deployments/dp7xk3m2qa",
@@ -20342,6 +20495,10 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
+/// An upgrade's and a going back's codes (docs/deployment-versions-v1.md D4, D5): cd_deploy's, as
+/// its note says them, kept short for the Cloud catalog's bound (FINDINGS A-198).
+const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+
 const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
@@ -21147,13 +21304,26 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity; one whose check failed, sent again since, retires nothing, its IO the new deployment's. Answers 202 {accepted: true}; cd_get follows it.",
             DEPLOY_ORDER_NOTE,
         ],
+        "cd_upgrade" => vec![
+            "The deployment is the path's (POST /cd/deployments/{deployment_id}/upgrade), never the body's; the body names version, request_key and blanks, the ones that change. The version: one cd_catalog offers the deployment (SOURCE_NOT_FOUND otherwise), or the one it runs, for its blanks alone, on its own copy. A blank not sent keeps its value; one the version adds with no value is refused (BLANK_INVALID), and so is one that goes into an executive's person (its names, email and settings), which identity holds and edits.",
+            "Checked as a new order (credentials, room for the nodes it adds, runtimes, keys, address), then answered before any step: 202 {accepted: true, deployment_id, state: upgrading, current, target}. A version keeps each role's node (INVALID_REQUEST otherwise); an order that changes nothing, or a deployment neither active nor failed by an upgrade or a going back, is INVALID_REQUEST; BUSY while its grouping runs.",
+            "In place: each running node gets its new config by node_control_config_set, restarted where its runtime reads the change only at its start; a changed WF is compiled again; a role the version adds is launched, one it drops retired (its ILK marked, never purged); the person is never written. It ends active on a new version, or failed at its step with its current version kept: the same order again resumes it.",
+            IN_PLACE_ORDER_NOTE,
+        ],
+        "cd_rollback" => vec![
+            "The deployment is the path's (POST /cd/deployments/{deployment_id}/rollback), never the body's; the body names request_key and to, one of its last three versions other than the one it runs (cd_get's rollback_to), the previous one without it (INVALID_REQUEST otherwise).",
+            "A new version with that one's package, on SY.deploy's copy even when withdrawn or no longer in the catalog (the answer's warning says so), and its blanks. The order's checks run again (a key no longer in the vault is CREDENTIAL_MISSING, nothing moved), and it runs in place as cd_upgrade does, a role it brings back on its retired ILK.",
+            IN_PLACE_ORDER_NOTE,
+        ],
         "cd_get" => vec![
             "The deployment's record: grouping, tenant, request_key, source {id, version, hash}, blanks, hive, nodes with their status, vault key names, state and history; a failed one names its step, code and detail (failure.deployment_id when the step was another deployment's of the same ED's birth). NOT_FOUND for one SY.deploy does not hold.",
+            "Its versions (docs/deployment-versions-v1.md §3.1): versions [{n, hash, package, blanks, how (deploy, upgrade or rollback), back_to?, at_ms, by, request_key}], each made by a run that ended well; current, the one it runs (source and blanks are its); target {package, how, back_to?, by, at_ms} while an upgrade or a going back runs, or after it failed; rollback_to, the versions cd_rollback takes. A failure's operation: deploy, upgrade, rollback or remove.",
             "An ED's founding deployment names its email; a connection's names its connection {family, address}. A connection that did not connect: failure.error_code CONNECTION_FAILED, and failure.connection {state: auth_failed, untrusted_certificate or unreachable, detail, fingerprint?, subject?, issuer?}, what its IO's status said.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_list" => vec![
             "Each filter is optional; over HTTP the query's ?tenant_id=&grouping_kind=&grouping_id=.",
+            "Each deployment with its current version and its versions, each by its number, hash, package and how it came (docs/deployment-versions-v1.md §3.1).",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_catalog" => vec![
@@ -32061,7 +32231,8 @@ mod tests {
 
     /// The Cloud-exposed surface: these twenty-one, SY.web's exposure actions once the SDK's catalog
     /// lists them (docs/io-web-v2-stage-2-1.md §8, R4, a later release of the SDK alone), and
-    /// SY.deploy's six orders (docs/digital-executive-v1-stage-2.md §2). Every exposed action is in
+    /// SY.deploy's eight orders (docs/digital-executive-v1-stage-2.md §2, an upgrade and a going
+    /// back among them, docs/deployment-versions-v1.md §3.8). Every exposed action is in
     /// the registry, and `list_cloud_actions` projects exactly the exposed set.
     #[test]
     fn cloud_actions_catalog_is_the_exposed_registry_subset() {
@@ -41690,7 +41861,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "34");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "35");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -52462,7 +52633,8 @@ mod tests {
         }
     }
 
-    /// SY.deploy's six orders are actions of the catalog (docs/digital-executive-v1-stage-2.md §2):
+    /// SY.deploy's eight orders are actions of the catalog (docs/digital-executive-v1-stage-2.md §2,
+    /// docs/deployment-versions-v1.md D9):
     /// their routes, the help the executor and Archi read, a write's confirmation, and who may ask
     /// for them over the mesh: Archi and SY.cloud@motherbee, nobody else, SY.deploy included.
     #[test]
@@ -52475,6 +52647,22 @@ mod tests {
                 "/cd/deployments",
                 vec!["GET", "POST"],
                 json!(["tenant_id", "request_key", "source", "grouping", "blanks"]),
+            ),
+            (
+                "cd_upgrade",
+                true,
+                json!(["POST /cd/deployments/{deployment_id}/upgrade"]),
+                "/cd/deployments/dp7xk3m2qa/upgrade",
+                vec!["POST"],
+                json!(["deployment_id", "version", "request_key"]),
+            ),
+            (
+                "cd_rollback",
+                true,
+                json!(["POST /cd/deployments/{deployment_id}/rollback"]),
+                "/cd/deployments/dp7xk3m2qa/rollback",
+                vec!["POST"],
+                json!(["deployment_id", "request_key"]),
             ),
             (
                 "cd_get",
@@ -52547,8 +52735,14 @@ mod tests {
             let schema = &doc["executor_contract"]["function_schema"];
             assert_eq!(schema["required"], required, "{action}: {schema}");
             assert!(admin_action_example_scmd(action).is_some(), "{action}");
+            // An upgrade's and a going back's codes are cd_deploy's, in a shorter note.
+            let note = if matches!(action, "cd_upgrade" | "cd_rollback") {
+                IN_PLACE_ORDER_NOTE
+            } else {
+                DEPLOY_ORDER_NOTE
+            };
             assert!(
-                admin_action_request_notes(action).contains(&DEPLOY_ORDER_NOTE),
+                admin_action_request_notes(action).contains(&note),
                 "{action}"
             );
             assert!(DEPLOY_ORDERS.contains(&action), "{action}");
@@ -52594,6 +52788,27 @@ mod tests {
             "DEPLOY_UNAVAILABLE",
         ] {
             assert!(DEPLOY_ORDER_NOTE.contains(words), "{words}");
+        }
+        // An upgrade's and a going back's: every code they answer, the 503s retryable.
+        for words in [
+            "SY.deploy@motherbee",
+            "_caller",
+            "NOT_FOUND for another's",
+            "INVALID_REQUEST",
+            "BLANK_INVALID",
+            "SOURCE_NOT_FOUND",
+            "RUNTIME_NOT_AVAILABLE",
+            "REQUEST_KEY_REUSED",
+            "AI_KEY_MISSING",
+            "CREDENTIAL_MISSING",
+            "CREDENTIAL_IN_USE",
+            "ADDRESS_TAKEN",
+            "ADDRESS_NOT_THE_EDS",
+            "HIVE_UNAVAILABLE",
+            "BUSY",
+            "DEPLOY_UNAVAILABLE, each with payload.retryable true",
+        ] {
+            assert!(IN_PLACE_ORDER_NOTE.contains(words), "{words}");
         }
         // SY.deploy's codes, as HTTP statuses; SY.wf-rules' BUSY stays a 409.
         for (code, status) in [
@@ -52817,6 +53032,26 @@ mod tests {
         }
         assert!(deploy_order_request_error("cd_get", &json!("dp7xk3m2qa")).is_some());
         assert_eq!(deploy_order_request_error("cd_catalog", &json!({})), None);
+        // An upgrade and a going back name their deployment.
+        for action in ["cd_upgrade", "cd_rollback"] {
+            assert_eq!(
+                deploy_order_request_error(
+                    action,
+                    &json!({ "deployment_id": "dp7xk3m2qa", "request_key": "k" })
+                ),
+                None,
+                "{action}"
+            );
+            for unnamed in [
+                json!({ "request_key": "k" }),
+                json!({ "deployment_id": "", "request_key": "k" }),
+            ] {
+                assert!(
+                    deploy_order_request_error(action, &unnamed).is_some(),
+                    "{action} {unnamed}"
+                );
+            }
+        }
     }
 
     /// SY.admin forwards each order to SY.deploy@motherbee, a write as a command and a read as a
@@ -52888,6 +53123,68 @@ mod tests {
         assert_eq!(entry["origin"], json!("http"));
         assert_eq!(entry["http_status"], json!(202));
         assert_eq!(entry["params"]["_caller"]["by"], json!("operator"));
+
+        // The operator's upgrade (docs/deployment-versions-v1.md D9): the body is the order, the
+        // deployment the path's; accepted is a 202.
+        let order = admin_action_example_payload("cd_upgrade");
+        let mut sent_body = order.clone();
+        sent_body
+            .as_object_mut()
+            .expect("an object")
+            .remove("deployment_id");
+        let body = sent_body.to_string();
+        let route = handle_cd_paths(
+            "POST",
+            "/cd/deployments/dp7xk3m2qa/upgrade",
+            &no_query,
+            body.as_bytes(),
+            &ctx,
+            &ctx.rpc,
+        );
+        let upgrade = async {
+            let sent = harness.next_outgoing_within(wait).await.expect("the order");
+            assert_eq!(dst_of(&sent), json!(format!("SY.deploy@{PRIMARY_HIVE_ID}")));
+            assert_eq!(sent.meta.msg_type, "command");
+            assert_eq!(sent.meta.action.as_deref(), Some("cd_upgrade"));
+            let mut expected = order.clone();
+            expected["_caller"] = json!({ "by": "operator", "tenant_id": null });
+            assert_eq!(sent.payload, expected);
+            let accepted = json!({
+                "status": "ok",
+                "accepted": true,
+                "deployment_id": "dp7xk3m2qa",
+                "state": "upgrading",
+                "current": 1,
+            });
+            harness
+                .inject(deploy_answer(&sent, accepted))
+                .await
+                .expect("injected");
+        };
+        let (result, ()) = tokio::join!(route, upgrade);
+        let (status, body) = result.expect("answered").expect("routed");
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(envelope_of(&body)["payload"]["state"], json!("upgrading"));
+        // A body that names the deployment, or is no object, is refused, nothing sent.
+        for (path, body) in [
+            (
+                "/cd/deployments/dp7xk3m2qa/rollback",
+                r#"{"deployment_id":"dp5zzzzzzz","request_key":"k"}"#,
+            ),
+            ("/cd/deployments/dp7xk3m2qa/upgrade", "[1]"),
+        ] {
+            let (status, answer) =
+                handle_cd_paths("POST", path, &no_query, body.as_bytes(), &ctx, &ctx.rpc)
+                    .await
+                    .expect("answered")
+                    .expect("routed");
+            assert_eq!(status, 400, "{path} {body}: {answer}");
+            assert_eq!(envelope_of(&answer)["error_code"], json!("INVALID_REQUEST"));
+        }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
 
         // The operator's reads: a query each, the path's id or the query's params; NOT_FOUND 404.
         let mut filters = HashMap::new();

@@ -1842,9 +1842,31 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     *accepted*, with the `deployment_id`, the grouping and the state `deploying`. The same
     `request_key` in the same tenant gives back the same deployment, and resumes a failed one
     where it stopped.
+  - `cd_upgrade` (`POST /cd/deployments/{deployment_id}/upgrade`, the body
+    `{"version": ..., "blanks": {...}, "request_key": ...}`): one deployment, in place, to a
+    version of its package offered to it, or to the version it runs with other blanks (on its own
+    copy, even withdrawn). Send only the blanks that change: one not sent keeps its value, and a
+    blank the version adds must be sent. No blank that goes into an ED's person changes (its names,
+    email, zone, country, region and language: identity holds them, `BLANK_INVALID` otherwise).
+    The same deployment, nodes and ILKs: each node takes its new config (live, or restarted when its
+    runtime reads it only at its start), a role the version adds is launched, one it drops retired
+    (its ILK marked). A version keeps each role's node, its name and runtime (`INVALID_REQUEST`).
+    It answers *accepted* with the state `upgrading`; it ends `active` on a new version, or
+    `failed` at its step with the version it ran still current, and the same order again (same
+    `request_key`) resumes it.
+  - `cd_rollback` (`POST /cd/deployments/{deployment_id}/rollback`, the body
+    `{"to": n, "request_key": ...}`): one deployment back, in place, to one of its last three
+    versions other than the one it runs (`cd_get`'s `rollback_to`), the previous one without `to`.
+    A new version with that one's package (SY.deploy's copy, whatever the catalog says: the
+    answer's `warning` names one withdrawn or gone) and its blanks. Its checks run again: a key it
+    names that is no longer in the vault refuses it (`CREDENTIAL_MISSING`), nothing moved. A role
+    it brings back takes back its retired ILK.
   - `cd_get` (`GET /cd/deployments/{deployment_id}`): one deployment, its state (`deploying`,
-    `active`, `failed`, `removing`, `removed`) and its nodes' status. Follow a deployment with it to
-    `active` or `failed`; a failed one names its step and why.
+    `active`, `upgrading`, `failed`, `removing`, `removed`) and its nodes' status. Follow a
+    deployment with it to `active` or `failed`; a failed one names its operation (`deploy`,
+    `upgrade`, `rollback`, `remove`), its step and why. Its `versions` (each by its number `n`, its
+    `hash`, its package and blanks, and `how`: `deploy`, `upgrade` or `rollback`), `current` (the
+    one it runs), `target` (where a run under way, or one that failed, goes) and `rollback_to`.
   - `cd_list` (`GET /cd/deployments?tenant_id=&grouping_kind=&grouping_id=`), `cd_catalog`
     (`GET /cd/catalog`, the sources ready to deploy, with their blanks) and `cd_tree`
     (`GET /cd/tree?tenant_id=`, a tenant's EDs, their parts and deployments).
@@ -1854,7 +1876,9 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
   - `cd_forget` (`DELETE /cd/deployments/{deployment_id}`): SY.deploy's housekeeping (below). It
     does not undo itself.
 - **Only as the operator's SCMD:** never a plan step, never `fluxbee_system_get` for the
-  writes. The four reads you may run yourself. A `cd_deploy` names no secret: a credential is a
+  writes (`cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`, `cd_forget`). The four reads you
+  may run yourself. Fluxbee Cloud may upgrade and take back its tenant's own deployments; a
+  version's change to many deployments at once is not built yet. A `cd_deploy` names no secret: a credential is a
   vault key name, which must exist first.
 - **No body carries `_caller`:** SY.admin adds who asks, and refuses a body that names it.
 - **An ED is born by `cd_deploy` and ends by `cd_remove`,** each journaled by SY.deploy: do not
@@ -1894,15 +1918,20 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     place's, an origin not its store's (`system` only in Fluxbee's), past 128 KiB, a release of
     an id and version Fluxbee ships, or what its check found;
   - `not_offered`: the withdrawals' file does not read (`withdrawals_error` says why), and
-    SY.deploy offers nothing until it reads. Tell the operator.
+    SY.deploy offers nothing until it reads. Tell the operator. Or a deployment runs that version,
+    or can go back to it, with another content than its file's (the `reason` says so): SY.deploy
+    keeps its own copy of each version its deployments run or can go back to, and a version keeps
+    its content. Give the change a new version.
 
   Archi's status keeps the counts (`packages`).
 - **A release comes only from this chat,** with the operator's CONFIRM. `release_package` with
   the whole package checks it as SY.deploy will read it and stages it; a refusal comes back at
   once with why, and nothing is staged: fix the package and release it again.
   - It refuses a version either store holds (`PACKAGE_EXISTS`), a kind other than the three, an
-    origin other than `custom` or `catalog`, and a version older than the three kept
-    (`VERSION_TOO_OLD`).
+    origin other than `custom` or `catalog`, a version older than the three kept
+    (`VERSION_TOO_OLD`), and an id and version a deployment runs or can go back to with another
+    content (`VERSION_IN_USE`: a deleted version released again; give it a new version). Its own
+    content again is a restore, and is staged.
   - A fourth version: the staged message names the oldest its CONFIRM removes. SY.deploy offers
     that one no more, and the deployments that run it keep running on their copies.
   - CONFIRM writes it once, and SY.deploy offers it from that moment.
@@ -1917,7 +1946,8 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     ships is refused (`PACKAGE_SHIPPED`): withdraw it instead.
 
   The deployments that run a withdrawn or deleted version keep running: each holds its own copy.
-  An order that names one is refused (`SOURCE_NOT_FOUND`).
+  A new deployment or an upgrade that names one is refused (`SOURCE_NOT_FOUND`); a `cd_rollback`
+  to one is taken, with a warning.
 - **A removed deployment's forgetting** (`cd_forget`), the operator's SCMD: its record and journal
   leave SY.deploy, its `request_key` free again. Only a removed one, and only once its whole
   grouping is removed (`DEPLOYMENT_NOT_FORGETTABLE` otherwise): an ED's grouping takes back its

@@ -3576,6 +3576,20 @@ mod tests {
                     "hive": "worker1",
                 }),
             ),
+            // An upgrade and a going back (docs/deployment-versions-v1.md D4, D5).
+            (
+                "cd_upgrade",
+                json!({
+                    "deployment_id": "dp7xk3m2qa",
+                    "version": "2",
+                    "blanks": {"erp_key": "acme-erp"},
+                    "request_key": "cloud-up-2",
+                }),
+            ),
+            (
+                "cd_rollback",
+                json!({"deployment_id": "dp7xk3m2qa", "to": 1, "request_key": "cloud-back-1"}),
+            ),
             ("cd_get", json!({"deployment_id": "dp7xk3m2qa"})),
             ("cd_list", json!({"grouping_kind": "ed"})),
             (
@@ -3631,6 +3645,11 @@ mod tests {
             ),
             ("cd_catalog", json!({"origin": "system"})),
             ("cd_get", json!(["dp7xk3m2qa"])),
+            // A going back names no blanks: its version's are taken.
+            (
+                "cd_rollback",
+                json!({"deployment_id": "dp7xk3m2qa", "request_key": "k", "blanks": {}}),
+            ),
         ] {
             let err = translate_cloud_op(op, Some(tenant), &params).unwrap_err();
             assert_eq!(err["error_code"], "INVALID_REQUEST", "{op} {params}");

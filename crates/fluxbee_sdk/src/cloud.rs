@@ -89,8 +89,11 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     // end, and their reads. Each relays to the SY.admin action of its own name, always for the
     // tenant Cloud claims, which SY.admin carries to SY.deploy as the caller's (`_caller.tenant_id`):
     // SY.deploy answers NOT_FOUND for another tenant's and lists only that one. Each takes the
-    // params `CLOUD_DEPLOY_OP_PARAMS` names.
+    // params `CLOUD_DEPLOY_OP_PARAMS` names. An upgrade and a going back move one deployment of the
+    // tenant in place (docs/deployment-versions-v1.md §3.8).
     ("cd_deploy", "cd_deploy"),
+    ("cd_upgrade", "cd_upgrade"),
+    ("cd_rollback", "cd_rollback"),
     ("cd_get", "cd_get"),
     ("cd_list", "cd_list"),
     ("cd_remove", "cd_remove"),
@@ -114,6 +117,13 @@ pub const CLOUD_DEPLOY_OP_PARAMS: &[(&str, &[&str])] = &[
         "cd_deploy",
         &["request_key", "source", "grouping", "blanks", "hive"],
     ),
+    // One deployment moved to a version in place, or back to one of its last three
+    // (docs/deployment-versions-v1.md D4, D5).
+    (
+        "cd_upgrade",
+        &["deployment_id", "version", "blanks", "request_key"],
+    ),
+    ("cd_rollback", &["deployment_id", "to", "request_key"]),
     ("cd_get", &["deployment_id"]),
     // `limit` and `cursor` page the list, as SY.deploy's `REPLY_TOO_LARGE` asks (FINDINGS A-391).
     (
@@ -167,6 +177,8 @@ pub const CLOUD_EXPOSED_ACTIONS: &[&str] = &[
     "issue_exposure_link",
     "list_exposures",
     "cd_deploy",
+    "cd_upgrade",
+    "cd_rollback",
     "cd_get",
     "cd_list",
     "cd_remove",
@@ -286,8 +298,12 @@ pub fn cloud_action_catalog() -> Value {
           "summary": "Every published exposure, the closed ones included: {exposures: [view], count, max: 16}. Each view: exposure_id, label, host, url, upstream, state (closed, or enabled with enabled_until), published_at, certificate.state (covered, pending, waiting_dns, failed, held, off), route.state (acknowledged, pending, no_edge) and io_web.state (acknowledged, pending: SY.web's). No envelope tenant_id, no params. Never BUSY." },
         { "op": "cd_deploy", "category": "relay",
           "summary": "Deploy a source into a grouping of YOUR tenant (the envelope tenant_id): a new Digital Executive is an executive package (plain-ed) into params.grouping {kind: ed}, born with its email (its blank email: unique in the installation, ADDRESS_TAKEN otherwise; prove the user holds it before you order) and no connection. Each connection (an email connection carries the ED's email, ADDRESS_NOT_THE_EDS otherwise; one email connection per ED, ONE_EMAIL_PER_ED), and each capability, is an order of its own into the ED's grouping {kind: ed, id}. params.request_key (your id for this deployment, at most 64 characters of [A-Za-z0-9._:-]: the same key gives back the same deployment, other content answers REQUEST_KEY_REUSED), params.source {id, version} (without a version, the newest), params.grouping {kind, id} (no id: a new one), params.blanks (exactly the source's, as cd_catalog lists them), params.hive (optional). No secret travels: a credential is the key of one you stored with put_token. Answers at once {accepted: true, deployment_id, grouping, state: deploying}: read cd_get until active or failed. A failed one stays failed with its step and code: cd_deploy again with the same request_key resumes it, cd_remove ends it; a connection that did not connect (CONNECTION_FAILED: its IO was retired; the ED stays as it is) failed for good: read its failure with cd_get and send a new order under a new request_key. SOURCE_NOT_FOUND, BLANK_INVALID, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of your tenant holds, or one key twice), ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS, ONE_EMAIL_PER_ED, REQUEST_KEY_REUSED: change the request. RUNTIME_NOT_AVAILABLE (a package's runtime this installation does not hold): not retryable. HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
+        { "op": "cd_upgrade", "category": "relay",
+          "summary": "Upgrade one deployment of YOUR tenant (the envelope tenant_id) in place: params.deployment_id, params.version (one cd_catalog offers it, or the one it runs, to change its blanks alone), params.blanks (optional: only the ones that change; a blank not sent keeps its value, a blank the version adds must be sent; none that goes into an ED's person, its names, email, zone, country, region and language, which set_ed_settings and identity hold), params.request_key (your id for this order, unique in your tenant across your orders: the same key and content again is the same order). The same deployment, its nodes and their identities: each node takes its new config, a node the version adds is launched, one it drops retired. Answers at once {accepted: true, deployment_id, state: upgrading, current, target}: read cd_get until active on a new version (its versions, current), or failed with the version it ran still current: the same order again resumes it. SOURCE_NOT_FOUND (a version not offered), BLANK_INVALID, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, AI_KEY_MISSING, REQUEST_KEY_REUSED, INVALID_REQUEST (it changes nothing, it would change a node's name or runtime, or the deployment is not active nor failed by an upgrade or a going back): change the request. RUNTIME_NOT_AVAILABLE: not retryable. HIVE_UNAVAILABLE, BUSY (another run of its ED under way) and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
+        { "op": "cd_rollback", "category": "relay",
+          "summary": "Take one deployment of YOUR tenant (the envelope tenant_id) back, in place, to one of its last three versions: params.deployment_id, params.to (optional: a version's number, one of cd_get's rollback_to; the previous one without it), params.request_key (your id for this order, unique in your tenant across your orders). A new version with that one's package and blanks, whatever the catalog says of it: when it is withdrawn or no longer offered, the answer's warning says so. Answers at once {accepted: true, deployment_id, state: upgrading, current, target}: read cd_get until active, or failed with the version it ran still current. CREDENTIAL_MISSING (a key that version names is no longer in your vault: nothing moved), INVALID_REQUEST (no such version among the last three, the one it runs, or one with the content it runs), REQUEST_KEY_REUSED: change the request. HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE (retryable): send it again with the same request_key." },
         { "op": "cd_get", "category": "relay",
-          "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, failed, removing, removed), grouping, source and version, and its nodes with their status; a failed one names its step, code and detail. One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
+          "summary": "One deployment of YOUR tenant (the envelope tenant_id): params.deployment_id. Its state (deploying, active, upgrading, failed, removing, removed), grouping, source and version, and its nodes with their status; its versions (each with its number, hash, package, blanks and how it came: deploy, upgrade or rollback), current (the version it runs), target (the version a run under way, or one that failed, goes to) and rollback_to (the versions cd_rollback takes); a failed one names its operation, step, code and detail. One of another tenant answers NOT_FOUND. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_list", "category": "relay",
           "summary": "YOUR tenant's deployments (the envelope tenant_id), the newest first, optionally of one grouping kind (params.grouping_kind, ed) or one grouping (params.grouping_id). Never another tenant's. Paged: params.limit (1 to 200; 100 without it) and params.cursor (the next_cursor of the page before, with the same filters); while more follow, the answer names next_cursor. A cursor that is no deployment of that list answers INVALID_REQUEST; a page too large for one frame, REPLY_TOO_LARGE: a smaller limit. DEPLOY_UNAVAILABLE (retryable): read it again." },
         { "op": "cd_remove", "category": "relay",
@@ -376,6 +392,8 @@ mod tests {
                 "issue_exposure_link",
                 "list_exposures",
                 "cd_deploy",
+                "cd_upgrade",
+                "cd_rollback",
                 "cd_get",
                 "cd_list",
                 "cd_remove",
@@ -566,6 +584,8 @@ mod tests {
             ops,
             vec![
                 "cd_deploy",
+                "cd_upgrade",
+                "cd_rollback",
                 "cd_get",
                 "cd_list",
                 "cd_remove",
@@ -595,11 +615,22 @@ mod tests {
                 "{op}: SY.admin stamps the caller"
             );
         }
-        for op in ["cd_deploy", "cd_remove"] {
+        for op in ["cd_deploy", "cd_upgrade", "cd_rollback", "cd_remove"] {
             let summary = summary(op);
             assert!(summary.contains("accepted: true") && summary.contains("cd_get"));
             assert!(summary.contains("DEPLOY_UNAVAILABLE"), "{op}");
         }
+        // An upgrade and a going back (docs/deployment-versions-v1.md D4, D5).
+        assert_eq!(
+            cloud_deploy_op_params("cd_upgrade"),
+            Some(&["deployment_id", "version", "blanks", "request_key"][..])
+        );
+        assert_eq!(
+            cloud_deploy_op_params("cd_rollback"),
+            Some(&["deployment_id", "to", "request_key"][..])
+        );
+        assert!(summary("cd_rollback").contains("warning"));
+        assert!(summary("cd_get").contains("rollback_to"));
         assert!(summary("cd_deploy").contains("REQUEST_KEY_REUSED"));
         assert!(summary("cd_remove").contains("DEPLOYMENT_NOT_REMOVABLE"));
         assert_eq!(
