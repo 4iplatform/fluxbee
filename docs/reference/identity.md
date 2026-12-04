@@ -355,7 +355,9 @@ Delete is a reversible mark. Purge is a separate, final step.
 - System ILKs answer `SYSTEM_ILK_PROTECTED`, a retired one included (§2.9).
 
 **`ILK_PURGE`** (`purge_ilk`): only a marked ILK (`ILK_NOT_DELETED` otherwise). It removes the
-ILK, its lookups and every alias that names it (`remove_ilk_physically`). Public pages of the
+ILK, its lookups and every alias that names it (`remove_ilk_physically`), and, from 0.1.184, a
+person's documents from the people folder (§2.10, `ILK_SET_DOCUMENT`'s file; FINDINGS A-425).
+Public pages of the
 ILK's node never refuse it (FINDINGS A-242): they stay up until they expire, and SY.admin's ok
 answer names them (`pages_left_up`; SY.admin reads the ILK's node with `ILK_GET` before the purge
 while some page is up, [SY.admin](../nodes/sy-admin.md#publications-and-the-audit-log)). A system
@@ -515,7 +517,9 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
   (`write_person_document_file`): the record never names a missing file, and a file that cannot be
   written answers `DOCUMENT_WRITE_FAILED` and changes nothing. Each person keeps its newest three
   files, by modification time, the current one always (`prune_person_documents`); nothing else in
-  the folder is touched. Replicas never write files: the orchestrator's Syncthing folder
+  the folder is touched. A purge, the ILK's or its tenant's, removes every file of the people it
+  purged once the database holds it, from 0.1.184 (`remove_people_documents`, FINDINGS A-425): the
+  purge stands if one cannot be removed, which a WARN names for the operator. Replicas never write files: the orchestrator's Syncthing folder
   `fluxbee-dist-people` carries the folder to the workers, and on another hive the SHM may name a
   file that has not arrived yet (A-338).
 - The same document again is no new version; its file is written again only when it is missing.

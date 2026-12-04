@@ -418,7 +418,8 @@ sends no delta.
     the agent assets. The file is written before the record changes, so the record never names a
     missing file: one that cannot be written answers `DOCUMENT_WRITE_FAILED` and changes nothing.
     Each person keeps its newest three files, by modification time, the current one always
-    (`prune_person_documents`); nothing else in the folder is touched. A replica never writes
+    (`prune_person_documents`); nothing else in the folder is touched. A purge removes every file
+    of the people it purged (below). A replica never writes
     there: the orchestrator's Syncthing folder `fluxbee-dist-people` brings it to the workers.
   - **The settings** (`document_with_settings`,
     [digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4): an object of
@@ -471,6 +472,12 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   marked ILK keeps, `ILK_DELETED`; the ED stays marked. A key an active ILK holds otherwise
   answers `ILK_KEY_CONFLICT`, a person's email only within its tenant.
 - `ILK_PURGE` removes a marked ILK and its aliases (`ILK_NOT_DELETED` if it is not marked).
+- A purge, an ILK's or a tenant's (which takes the people marked in it), removes the purged
+  people's documents from the people folder too, on the primary once the database holds it
+  (`run_lifecycle_op`, `remove_people_documents`; FINDINGS A-425, from 0.1.184): their files
+  alone, never what a link names, and Syncthing removes them from the workers. A file that cannot
+  be removed leaves the purge as it is, and a WARN names the folder for the operator. Up to
+  0.1.183 the files stayed on every hive.
 - **A system ILK is never deleted: it is retired** (FINDINGS A-191). Only two paths mark one, both
   with a reason that starts with `retired:` (`RETIRED_REASON_PREFIX`): the seed, for a node the
   release no longer runs on the hive (`retired: node`, above), and `ILK_RETIRE_HIVE {hive_id}` for

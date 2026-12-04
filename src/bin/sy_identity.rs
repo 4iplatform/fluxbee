@@ -4300,6 +4300,45 @@ fn prune_person_documents(
     Ok(removed)
 }
 
+/// Removes every document of the purged `ilk_ids` from the people folder (FINDINGS A-425): a
+/// purge is physical and final, and the folder reaches every worker, which Syncthing empties of
+/// them too. Only their files (`is_person_document_file`) go, the entries themselves and never
+/// what a link names; an id that is not canonical, or one with no file (a node's), removes nothing,
+/// and so does a folder that is not there. Answers the names it removed, sorted.
+fn remove_people_documents(people_dir: &Path, ilk_ids: &[String]) -> io::Result<Vec<String>> {
+    let prefixes: Vec<String> = ilk_ids
+        .iter()
+        .filter_map(|ilk_id| parse_prefixed_uuid(ilk_id, "ilk").ok())
+        .map(|uuid| format!("person-{uuid}_"))
+        .collect();
+    if prefixes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = match fs::read_dir(people_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut removed = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !prefixes
+            .iter()
+            .any(|prefix| is_person_document_file(&name, prefix))
+            || !entry.metadata()?.is_file()
+        {
+            continue;
+        }
+        fs::remove_file(entry.path())?;
+        removed.push(name);
+    }
+    removed.sort();
+    Ok(removed)
+}
+
 struct IdentityRuntime {
     hive_id: String,
     is_primary: bool,
@@ -4436,8 +4475,9 @@ impl IdentityRuntime {
         }
     }
 
-    /// Run one lifecycle op: snapshot -> op -> persist in ONE transaction -> deltas. Any error
-    /// (validation or DB) restores the snapshot, so a half-applied op never survives in memory.
+    /// Run one lifecycle op: snapshot -> op -> persist in ONE transaction -> the purged people's
+    /// documents removed (the primary's, FINDINGS A-425) -> deltas. Any error (validation or DB)
+    /// restores the snapshot, so a half-applied op never survives in memory.
     async fn run_lifecycle_op(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
@@ -4458,6 +4498,22 @@ impl IdentityRuntime {
                     self.store = snapshot;
                     return db_write_error_payload(context, err.as_ref());
                 }
+            }
+            // Only the primary writes the people folder. The purge stands whatever this does: a
+            // file it could not remove is named for the operator.
+            match remove_people_documents(&self.people_dir, &changes.purged_ilks) {
+                Ok(removed) if !removed.is_empty() => tracing::info!(
+                    purged = changes.purged_ilks.len(),
+                    removed = ?removed,
+                    "identity removed the purged people's documents"
+                ),
+                Ok(_) => {}
+                Err(err) => tracing::warn!(
+                    purged = ?changes.purged_ilks,
+                    people_dir = %self.people_dir.display(),
+                    error = %err,
+                    "identity could not remove the purged people's documents: they stay until the operator removes them"
+                ),
             }
         }
         for tenant in changes.tenants {
@@ -18744,6 +18800,189 @@ mod tests {
         assert_eq!(answer["error_code"], json!(DOCUMENT_WRITE_FAILED));
         assert!(deltas.is_empty());
         assert_eq!(runtime.store.ilks[&laura], held);
+        let _ = fs::remove_dir_all(&blob_root);
+    }
+
+    /// `person-<the ilk's uuid>_<n as 16 hex>.json`: a document file's name for the folder tests.
+    fn ed2_file_of(ilk_id: &str, n: u64) -> String {
+        format!("person-{}_{n:016x}.json", ilk_id.trim_start_matches("ilk:"))
+    }
+
+    /// A purge's documents (FINDINGS A-425): every file of the purged people goes, theirs alone:
+    /// another person's, a name that is no document's and a link named as theirs stay. Ids that
+    /// are not canonical, none at all, or a folder that is not there remove nothing.
+    #[test]
+    fn remove_people_documents_takes_the_purged_peoples_files_alone() {
+        let blob_root = ed2_temp_blob_root("remove-documents");
+        let people = blob_root.join(PEOPLE_DIR_NAME);
+        fs::create_dir_all(&people).unwrap();
+        let (laura, pedro, ana) = (
+            format!("ilk:{}", Uuid::new_v4()),
+            format!("ilk:{}", Uuid::new_v4()),
+            format!("ilk:{}", Uuid::new_v4()),
+        );
+        for name in [
+            ed2_file_of(&laura, 1),
+            ed2_file_of(&laura, 2),
+            ed2_file_of(&pedro, 1),
+            ed2_file_of(&ana, 1),
+        ] {
+            fs::write(people.join(name), b"{}").unwrap();
+        }
+        let laura_prefix = format!("person-{}_", laura.trim_start_matches("ilk:"));
+        let not_hex = format!("{laura_prefix}not-hex.json");
+        fs::write(people.join("README"), b"not a person's").unwrap();
+        fs::write(people.join(&not_hex), b"{}").unwrap();
+        let link = ed2_file_of(&laura, 3);
+        std::os::unix::fs::symlink(people.join(ed2_file_of(&ana, 1)), people.join(&link)).unwrap();
+
+        let mut purged = vec![
+            ed2_file_of(&laura, 1),
+            ed2_file_of(&laura, 2),
+            ed2_file_of(&pedro, 1),
+        ];
+        purged.sort();
+        let removed = remove_people_documents(
+            &people,
+            &[laura.clone(), pedro.clone(), "not-an-ilk".to_string()],
+        )
+        .expect("removed");
+        assert_eq!(removed, purged);
+        let mut left = vec![
+            ed2_file_of(&ana, 1),
+            "README".to_string(),
+            not_hex.clone(),
+            link.clone(),
+        ];
+        left.sort();
+        assert_eq!(ed2_files(&people), left);
+
+        // Nothing more to remove, no id, an id that is no ilk's, no folder: nothing removed.
+        assert!(
+            remove_people_documents(&people, std::slice::from_ref(&laura))
+                .expect("again")
+                .is_empty()
+        );
+        assert!(remove_people_documents(&people, &[])
+            .expect("none")
+            .is_empty());
+        assert!(remove_people_documents(&people, &["tnt:x".to_string()])
+            .expect("not an ilk")
+            .is_empty());
+        assert!(
+            remove_people_documents(&blob_root.join("missing"), std::slice::from_ref(&ana))
+                .expect("no folder")
+                .is_empty()
+        );
+        assert_eq!(ed2_files(&people), left);
+        let _ = fs::remove_dir_all(&blob_root);
+    }
+
+    /// A purge takes the person's documents out of the people folder on the primary (FINDINGS
+    /// A-425): an ILK's purge, and a tenant's, which takes the people marked in it. A mark keeps
+    /// them, and a replica never touches the folder.
+    #[tokio::test]
+    async fn a_purge_removes_the_persons_documents_on_the_primary_alone() {
+        let blob_root = ed2_temp_blob_root("purge-documents");
+        for is_primary in [true, false] {
+            let mut runtime = IdentityRuntime::new(
+                &test_hive(Some("SY.frontdesk.gov@motherbee")),
+                PathBuf::from("/tmp"),
+                is_primary,
+                None,
+            );
+            let people = blob_root
+                .join(if is_primary { "primary" } else { "replica" })
+                .join(PEOPLE_DIR_NAME);
+            fs::create_dir_all(&people).unwrap();
+            runtime.people_dir = people.clone();
+            runtime.store = rg_store();
+            let laura = ed_laura(&mut runtime.store);
+            let pedro = ed_create(&mut runtime.store, LC_TENANT, "Pedro", Some("Acme"))
+                .expect("Pedro is born")["ilk_id"]
+                .as_str()
+                .expect("ilk_id")
+                .to_string();
+            let stranger = format!("ilk:{}", Uuid::new_v4());
+            let mut all = vec![
+                ed2_file_of(&laura, 1),
+                ed2_file_of(&laura, 2),
+                ed2_file_of(&pedro, 1),
+                ed2_file_of(&stranger, 1),
+            ];
+            all.sort();
+            for name in &all {
+                fs::write(people.join(name), b"{}").unwrap();
+            }
+            let request = |ilk_id: &str| IlkDeleteRequest {
+                ilk_id: ilk_id.to_string(),
+                tenant_id: None,
+                ilk_type: None,
+                reason: None,
+            };
+            let mut deltas = Vec::new();
+
+            let marked = runtime
+                .run_lifecycle_op(&mut deltas, "mark", |store| {
+                    store.delete_ilk(request(&laura), 1_000)
+                })
+                .await;
+            assert_eq!(marked["status"], json!("ok"), "{marked}");
+            assert_eq!(ed2_files(&people), all, "a mark keeps them");
+
+            let purged = runtime
+                .run_lifecycle_op(&mut deltas, "purge", |store| {
+                    store.purge_ilk(request(&laura))
+                })
+                .await;
+            assert_eq!(purged["status"], json!("ok"), "{purged}");
+            let mut after_laura = vec![ed2_file_of(&pedro, 1), ed2_file_of(&stranger, 1)];
+            after_laura.sort();
+            assert_eq!(
+                ed2_files(&people),
+                if is_primary { after_laura } else { all.clone() },
+                "primary {is_primary}"
+            );
+
+            for (what, done) in [
+                (
+                    "mark Pedro",
+                    runtime
+                        .run_lifecycle_op(&mut deltas, "mark", |store| {
+                            store.delete_ilk(request(&pedro), 2_000)
+                        })
+                        .await,
+                ),
+                (
+                    "mark the tenant",
+                    runtime
+                        .run_lifecycle_op(&mut deltas, "mark", |store| {
+                            store.delete_tenant(lc_tenant(LC_TENANT), 3_000)
+                        })
+                        .await,
+                ),
+                (
+                    "purge the tenant",
+                    runtime
+                        .run_lifecycle_op(&mut deltas, "purge", |store| {
+                            store.purge_tenant(lc_tenant(LC_TENANT))
+                        })
+                        .await,
+                ),
+            ] {
+                assert_eq!(done["status"], json!("ok"), "{what}: {done}");
+            }
+            assert!(!runtime.store.ilks.contains_key(&pedro));
+            assert_eq!(
+                ed2_files(&people),
+                if is_primary {
+                    vec![ed2_file_of(&stranger, 1)]
+                } else {
+                    all.clone()
+                },
+                "primary {is_primary}"
+            );
+        }
         let _ = fs::remove_dir_all(&blob_root);
     }
 
