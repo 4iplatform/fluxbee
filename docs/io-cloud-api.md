@@ -2709,6 +2709,18 @@ post '{"op":"list_cloud_actions"}'
 
 ## 10. Checked live
 
+**0.1.186:** on PROD, 2026-12-04 from 23:22Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
+0.1.186): an ED born from `plain-ed` 4 was `active` in 2.9 s, its `cd_get` and `cd_list` giving
+version 1 (`deploy`) and an empty `rollback_to`. A capability with versions, into an ED:
+`cd_upgrade` to its version 2 was accepted in 0.71 s and `active` 9.1 s later on version 2 (an
+agent's config changed live, an agent launched and one retired); a blank alone made version 3;
+`cd_rollback` to 1 made version 4, `back_to` 1, with version 1's hash. An upgrade to a withdrawn
+version answered `SOURCE_NOT_FOUND` in 0.55 s, nothing moved; a going back to its content was taken
+with a `warning`, and so was one to a version deleted from the catalog. An upgrade that failed at
+an agent's config left the deployment `failed` (operation `upgrade`) on its current version; the
+same order again failed at the same step; `cd_upgrade` to the version it runs ended well in 2.9 s.
+Both orders with another tenant answered `NOT_FOUND`.
+
 **0.1.185:** on PROD, 2026-12-04 from 16:13Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
 0.1.185): `cd_catalog` offered `plain-ed` 4 in 0.63 s, its version's hash the one a running ED's
 deployment names. Once the operator withdrew it, `cd_catalog` left it out and a `cd_deploy` of it
