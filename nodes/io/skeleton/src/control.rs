@@ -25,6 +25,7 @@ use crate::config::{Config, Secret};
 use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
+use crate::outbound::{may_make_it_send, Refusal};
 use crate::settings::Settings;
 
 /// The control verbs an IO node runs.
@@ -258,7 +259,7 @@ pub(crate) fn contract_payload(contract: &Contract) -> Value {
         Reach::CalledIn { family } => json!({"kind": "called_in", "family": family}),
     };
     let mut skeleton_keys = json!({
-        "io.dst_node": "text",
+        "io.dst_node": "node name (<name>@<hive>)",
         "io.person_ilk": "ilk",
         "identity.timeout_ms": "number"
     });
@@ -577,6 +578,14 @@ impl<C: Channel> Control<C> {
                 self.start_with_retries(config);
             }
         }
+    }
+
+    /// Why `msg`'s sender may not make the channel send, by the config in force (stage 2 §5): `None`
+    /// when it may, and while no config is in force, which is answered as `not_configured`.
+    pub fn sender_refusal(&self, msg: &Message) -> Option<Refusal> {
+        let config = self.state().effective_config?;
+        let dst_node = config.pointer("/io/dst_node").and_then(Value::as_str);
+        may_make_it_send(msg, &self.settings.node_name, dst_node).err()
     }
 
     /// The running instance and its address, when the channel runs.
@@ -1018,6 +1027,49 @@ mod tests {
         let status = control.status_payload();
         assert_eq!(status["health_state"], "DEGRADED");
         assert!(control.channel_problem().is_some());
+    }
+
+    /// A message for the channel, as the router stamps it from `sender`.
+    fn for_the_channel(sender: &str) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-sender".to_string(),
+                src_l2_name: Some(sender.to_string()),
+                dst: Destination::Unicast("IO.fake.main@motherbee".to_string()),
+                ttl: 16,
+                trace_id: "trace-send".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                ..Meta::default()
+            },
+            payload: json!({"type": "text", "content": "Hola"}),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_its_dst_node_makes_the_io_send() {
+        let control = control("sender");
+        let ed = for_the_channel("AI.sales@motherbee");
+        assert!(control.sender_refusal(&ed).is_none(), "not configured yet");
+
+        let mut set = config_set(2, "general", "fake-token");
+        set.payload["config"]["io"] = json!({"dst_node": "AI.sales@motherbee"});
+        let applied = control.config_set(&set).await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert!(control.sender_refusal(&ed).is_none());
+        let other = control
+            .sender_refusal(&for_the_channel("AI.other@motherbee"))
+            .expect("another node");
+        assert_eq!(other.reason, "not_allowed");
+        assert!(!other.detail.contains("AI.sales"), "{}", other.detail);
+
+        let applied = control
+            .config_set(&config_set(3, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        let none = control.sender_refusal(&ed).expect("no io.dst_node");
+        assert_eq!(none.reason, "not_allowed");
     }
 
     #[tokio::test]

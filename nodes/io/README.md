@@ -51,6 +51,7 @@ impl Channel for Chat {
             .field("room", Kind::Text)                  // chat.room, required
             .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
             .dials_out()                                // or .called_in() for calls through SY.edge
+            // .whole_messages()                        // its messages arrive whole, as a mail does
     }
     async fn start(config: &Config) -> anyhow::Result<Self> {
         let token = config.secret("auth")?.text("token")?;
@@ -93,9 +94,10 @@ fn main() { io_skeleton::run::<Chat>() }
   brings it again.
 
 **4. What the skeleton does for it** (the spec's §4): its config (`CONFIG_GET`, `CONFIG_SET`), its
-status, its credentials from SY.vault, the writer's ILK, the consolidation of a writer's pieces,
-blobs, the messages out, the notices of what nothing took, and the person of an IO that works for
-a Digital Executive.
+status, its credentials from SY.vault, the writer's ILK, the consolidation of a writer's pieces
+(for a channel whose messages arrive in pieces), blobs, the messages out (only for the node its
+`io.dst_node` names), the notices of what nothing took, and the person of an IO that works for a
+Digital Executive.
 
 **5. Its proof:** unit tests for the channel's own parsing and building; the real proof is the node
 running on the whole system, on 8.x.

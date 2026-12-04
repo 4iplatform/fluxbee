@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built so far: §2. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built so far: §2, and §5's control 1. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -147,9 +147,22 @@ router lets reach the IO can make it send anywhere.
 - Every decided flow fits. An ED's IO sends for its conscious: answers, tasks and capabilities' late
   results all come from it. A company number's IO sends for its WF. A capability never talks to
   people.
-- Another sender gets `NOT_TAKEN` `not_allowed` *(proposed)*, and the IO logs a WARN.
+- Another sender gets `NOT_TAKEN` `not_allowed`, and the IO logs a WARN.
 - An IO without `io.dst_node`, whose arrivals the router resolves (R7), sends for no one. None runs
   today, and every ED's IO has one.
+
+**Control 1 built (2026-12-03),** with the details agreed before the code:
+
+- It is checked before the send queue, so a refused message never takes a place in it or delays the
+  ED's sends, and again when the message is sent, since the config may change while it waits.
+- `not_allowed` is not retryable, and its detail never names the `dst_node`. The WARN carries the
+  sender and the trace, never the text.
+- With no config in force, the answer stays `not_configured`. With one, `not_allowed` comes first,
+  then the other answers as before (`channel_not_running`, `node_busy`, `no_reply_target`).
+- The IO's own notices to a writer are its own, and this control does not apply to them.
+- `io.dst_node` is a node's full name, `<name>@<hive>`: `CONFIG_SET` refuses one without its hive.
+  One without would never match the stamped name, and the IO would send for no one without saying
+  so. SY.deploy already writes it in full (`AI.ed4qm7k2xa@worker1`).
 
 **Control 2, the seal: TO DISCUSS BEFORE BUILDING.** The operator: *"me suena más complicado de lo
 que lo veo, escribilo así pero poné PARA DISCUTIR ANTES DE HACER"*.

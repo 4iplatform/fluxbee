@@ -28,7 +28,7 @@ use crate::contract::Reach;
 use crate::control::{Control, CredentialReader, NoIdentity, VaultReader, CONTROL_VERBS};
 use crate::inbound::{Inbound, InboundHandle, NotTakenAction};
 use crate::listen::Request;
-use crate::outbound::{outbound_of, send_through, Work, SEND_DEADLINE};
+use crate::outbound::{outbound_of, send_through, Refusal, Work, SEND_DEADLINE};
 use crate::settings::Settings;
 
 /// The lane of the control plane, its notices and SY.vault's broadcasts.
@@ -414,8 +414,10 @@ fn connection_state(code: &str) -> bool {
     )
 }
 
-/// The outbound lane: messages for the channel, queued for the send worker. While the channel does
-/// not run, each is answered `NOT_TAKEN` with the reason; with the queue full, `node_busy`.
+/// The outbound lane: messages for the channel, queued for the send worker. One from a node this IO
+/// does not send for is answered `NOT_TAKEN` `not_allowed` here, so it never takes a place in the
+/// queue (stage 2 §5). While the channel does not run, each is answered with the reason; with the
+/// queue full, `node_busy`.
 async fn outbound_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -426,6 +428,10 @@ async fn outbound_loop<C: Channel>(
     while let Some(msg) = lane.recv().await {
         if is_infrastructure_message(&msg) || !may_answer_not_taken(&msg) {
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "a notice or a reply on the outbound lane: not answered");
+            continue;
+        }
+        if let Some(refusal) = control.sender_refusal(&msg) {
+            refuse_sender(&dispatcher, &node, &msg, &refusal).await;
             continue;
         }
         let refused = match not_running_reason(&control) {
@@ -454,7 +460,7 @@ async fn outbound_loop<C: Channel>(
 
 /// The send worker: one message at a time, in the order they came, through the running instance.
 /// A message that is not sent is answered `NOT_TAKEN` with the reason; a writer's notice that is not
-/// sent is logged.
+/// sent is logged. Its sender is checked again, since the config may change while it waits.
 async fn send_worker<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -464,6 +470,12 @@ async fn send_worker<C: Channel>(
     let node = control.settings.node_name.clone();
     let channel = control.contract.channel().to_string();
     while let Some(work) = queue.recv().await {
+        if let Work::Message(msg) = &work {
+            if let Some(refusal) = control.sender_refusal(msg) {
+                refuse_sender(&dispatcher, &node, msg, &refusal).await;
+                continue;
+            }
+        }
         let Some((instance, address)) = control.current_instance() else {
             if let Work::Message(msg) = work {
                 let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
@@ -496,6 +508,19 @@ async fn send_worker<C: Channel>(
             }
         }
     }
+}
+
+/// Answers `msg` `NOT_TAKEN` `not_allowed`: its sender is not the node this IO sends for (stage 2
+/// §5, A-421). A WARN names the sender and the trace, never the text.
+async fn refuse_sender(
+    dispatcher: &RouterDispatcher,
+    node: &str,
+    msg: &Message,
+    refusal: &Refusal,
+) {
+    tracing::warn!(node_name = %node, trace_id = %msg.routing.trace_id, detail = %refusal.detail,
+        "a message for the channel from a node this IO does not send for: refused");
+    refuse(dispatcher, msg, refusal.reason, &refusal.detail).await;
 }
 
 /// Answers `msg`, a message for the channel, `NOT_TAKEN` with `reason`.

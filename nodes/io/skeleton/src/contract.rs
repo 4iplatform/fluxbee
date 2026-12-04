@@ -405,6 +405,16 @@ fn check_vault_ref(
     Ok(())
 }
 
+/// Whether `name` is a node's full name, `<name>@<hive>`, as the router stamps it on what a node
+/// sends: `io.dst_node` is compared with that name (stage 2 §5), so one without its hive would never
+/// match, and the IO would send for no one.
+fn is_full_node_name(name: &str) -> bool {
+    !name.chars().any(char::is_whitespace)
+        && name
+            .split_once('@')
+            .is_some_and(|(node, hive)| !node.is_empty() && !hive.is_empty() && !hive.contains('@'))
+}
+
 /// The skeleton's `io` keys: `dst_node`, `person_ilk` and, for a channel whose messages arrive in
 /// pieces, `consolidate_seconds`. An IO has no frontdesk of its own: the router sends a writer
 /// without an identity there, by its policy (the operator, 2026-12-01).
@@ -416,8 +426,10 @@ fn check_io(io: Option<&Value>, arrives: Arrives) -> Result<(), ConfigError> {
     for (name, value) in io {
         match name.as_str() {
             "dst_node" => {
-                if !Kind::Text.matches(value) {
-                    return Err(ConfigError::invalid("'io.dst_node' must be a node's name"));
+                if !value.as_str().is_some_and(is_full_node_name) {
+                    return Err(ConfigError::invalid(
+                        "'io.dst_node' must be a node's full name, <name>@<hive>",
+                    ));
                 }
             }
             "consolidate_seconds" if arrives == Arrives::InPieces => {
@@ -628,6 +640,29 @@ mod tests {
         config["io"] = json!({"dst_node": "AI.sales@motherbee"});
         mail.check_config(&config)
             .expect("a whole channel's config");
+    }
+
+    #[test]
+    fn the_destination_is_a_nodes_full_name() {
+        for name in ["AI.sales@motherbee", "AI.ed4qm7k2xa@worker1"] {
+            let mut config = good();
+            config["io"] = json!({"dst_node": name});
+            chat().check_config(&config).expect(name);
+        }
+        for name in [
+            json!("AI.sales"),
+            json!("AI.sales@"),
+            json!("@motherbee"),
+            json!("AI.sales@mother@bee"),
+            json!(" AI.sales@motherbee"),
+            json!(""),
+            json!(7),
+        ] {
+            let mut config = good();
+            config["io"] = json!({"dst_node": name});
+            let err = chat().check_config(&config).unwrap_err();
+            assert!(err.message.contains("<name>@<hive>"), "{name}: {err}");
+        }
     }
 
     #[test]

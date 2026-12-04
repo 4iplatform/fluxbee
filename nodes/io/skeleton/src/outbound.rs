@@ -56,6 +56,28 @@ fn refusal(reason: &'static str, detail: impl Into<String>) -> Refusal {
     }
 }
 
+/// Whether `msg`'s sender may make the IO `node` send (stage 2 §5, A-421): only the node its config
+/// names as `io.dst_node`, compared with the name the router stamps on the message, which no node
+/// writes. An IO without one sends for no node. The detail never names the `dst_node`.
+pub(crate) fn may_make_it_send(
+    msg: &Message,
+    node: &str,
+    dst_node: Option<&str>,
+) -> Result<(), Refusal> {
+    let sender = msg.routing.src_l2_name.as_deref().unwrap_or_default();
+    match dst_node {
+        Some(dst_node) if sender == dst_node => Ok(()),
+        Some(_) => Err(refusal(
+            "not_allowed",
+            format!("{sender} does not make {node} send: it sends only for its io.dst_node"),
+        )),
+        None => Err(refusal(
+            "not_allowed",
+            format!("{node} has no io.dst_node: it sends for no node"),
+        )),
+    }
+}
+
 /// The reply a message's context gives, when it names this node: the node's channel and address.
 /// An answer carries back the context of the message it answers, so its reply is this node's.
 pub(crate) fn own_reply(msg: &Message, channel: &str, address: &str) -> Result<Reply, Refusal> {

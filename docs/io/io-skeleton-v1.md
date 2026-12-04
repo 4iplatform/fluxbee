@@ -210,7 +210,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
   | Key | What it is |
   | --- | --- |
-  | `io.dst_node` | where arrivals go; without it the router resolves |
+  | `io.dst_node` | where arrivals go, and the only node this IO sends for ([stage 2](io-skeleton-v1-stage-2.md) §5): a node's full name, `<name>@<hive>`. Without it the router resolves arrivals, and the IO sends for no node |
   | `io.person_ilk` | an IO that works for an ED (row 10) |
   | `io.consolidate_seconds` | the window that joins a writer's pieces, 60 to 180 s (60 by default); only for a channel whose messages arrive in pieces, unknown for one whose messages arrive whole |
   | `identity.timeout_ms` | how long to wait for identity |
@@ -301,6 +301,15 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
 ### Row 8: a message to it, sent out
 
+- **Who may make it send** ([stage 2](io-skeleton-v1-stage-2.md) §5, A-421): only the node its
+  config names as `io.dst_node`, compared with the name the router stamps on the message
+  (`routing.src_l2_name`), which no node writes.
+  - Another sender gets `NOT_TAKEN` `not_allowed`, not retryable, and the IO logs a WARN with the
+    sender and the trace, never the text. The answer never names the `dst_node`.
+  - It is checked before the send queue, so a refused message never takes a place in it, and again
+    when the message is sent, since the config may change while it waits.
+  - An IO without `io.dst_node` sends for no node. With no config in force, the answer stays
+    `not_configured`.
 - **Becoming an `Outbound`:** a message for the IO that is not a notice or a reply becomes one.
   - Its `reply` is the message's `meta.context.io.reply_target`, taken only when that context names
     this node's channel and address, as an answer carries it back.
