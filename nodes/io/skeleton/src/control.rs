@@ -846,7 +846,10 @@ mod tests {
     use super::*;
     use crate::contract::Kind;
     use crate::listen::Listen;
-    use crate::message::{Arrival, NotTaken, Outbound, Sent};
+    use crate::message::{Arrival, Conversation, NotTaken, Opening, Outbound, Reply, Sent};
+    use crate::open::open_through;
+    use crate::outbound::own_reply;
+    use fluxbee_sdk::identity::IdentityIchOption;
 
     struct NoInbound;
 
@@ -894,6 +897,16 @@ mod tests {
         }
         async fn send(&self, _out: Outbound) -> Sent {
             Sent::Done(None)
+        }
+        async fn open(&self, address: &str) -> Result<Opening, String> {
+            Ok(Opening {
+                conversation: Conversation::Pair,
+                reply: Reply {
+                    kind: "fake_post".to_string(),
+                    address: address.to_string(),
+                    params: json!({}),
+                },
+            })
         }
     }
 
@@ -1113,6 +1126,65 @@ mod tests {
             },
             payload: json!({"type": "text", "content": "Hola"}),
         }
+    }
+
+    /// A `CONVERSATION_OPEN` from `sender` for `person`.
+    fn open_from(sender: &str, person: &str) -> Message {
+        let mut msg = for_the_channel(sender);
+        msg.meta.msg_type = SYSTEM_KIND.to_string();
+        msg.meta.msg = Some("CONVERSATION_OPEN".to_string());
+        msg.payload = json!({"person_ilk": person});
+        msg
+    }
+
+    /// Identity's entries: Ana's address in the fake channel, in the node's tenant.
+    fn ana_in_fake() -> Result<Vec<IdentityIchOption>, String> {
+        let entry = json!({
+            "ich_id": "ich:1", "channel_type": "fake", "address": "ana@acme.example",
+            "scope": "tnt:1", "is_primary": true, "owner_l2_name": null, "enabled": true,
+            "ilks": [{"ilk_id": "ilk:ana", "tenant_id": "tnt:1", "display_name": null,
+                      "handler_node": null, "registration_status": "complete", "ilk_type": "human"}]
+        });
+        Ok(vec![
+            serde_json::from_value(entry).map_err(|error| error.to_string())?
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_conversation_opened_for_its_dst_node_is_answered_through() {
+        let control = control("open");
+        let mut set = config_set(2, "general", "fake-token");
+        set.payload["config"]["io"] = json!({"dst_node": "AI.sales@motherbee"});
+        let applied = control.config_set(&set).await;
+        assert_eq!(applied["ok"], true, "{applied}");
+
+        let request = control
+            .open_request(&open_from("AI.sales@motherbee", "ilk:ana"), ana_in_fake)
+            .expect("an open");
+        assert_eq!(request.address, "ana@acme.example");
+        let (instance, own) = control.current_instance().expect("the channel runs");
+        let payload =
+            open_through(&*instance, &own, "fake", &request, Duration::from_secs(5)).await;
+        assert_eq!(payload["ok"], true, "{payload}");
+        assert!(payload["thread_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+
+        // A message carrying that context goes out through the conversation opened (row 8).
+        let mut first = for_the_channel("AI.sales@motherbee");
+        first.meta.context = Some(payload["context"].clone());
+        let reply = own_reply(&first, "fake", &own).expect("its reply");
+        assert_eq!(reply.address, "ana@acme.example");
+
+        let other = control
+            .open_request(&open_from("AI.other@motherbee", "ilk:ana"), ana_in_fake)
+            .unwrap_err();
+        assert_eq!(other.code, "not_allowed");
+        let nobody = control
+            .open_request(&open_from("AI.sales@motherbee", "ilk:bob"), ana_in_fake)
+            .unwrap_err();
+        assert_eq!(nobody.code, "no_address");
+        control.stop();
     }
 
     #[tokio::test]

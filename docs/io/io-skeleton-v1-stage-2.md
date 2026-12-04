@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built so far: §2, §3, §5's control 1 and §6. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built: §2 to §6, §5's control 1 of them (the seal waits). It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -123,7 +123,7 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
    its thread, so when Ana answers, Laura's turn has what she wrote. SY.timer's floor is 60 s by
    design: *"por los 60 sec no veo problema"*.
 
-**The skeleton's part: opening a conversation** *(proposed in its details)*.
+**The skeleton's part: opening a conversation.**
 
 - **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK.
 - **The address:** looked up in identity's shared memory, as writers are, the other way around. The
@@ -135,14 +135,30 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 - **The answer,** `CONVERSATION_OPEN_RESPONSE`: the conversation's `thread_id` and the
   `meta.context.io` an answer carries (`channel`, `entrypoint`, `conversation`, `reply_target`).
   The message then goes by row 8, unchanged.
-- **Refused,** to the sender and in the IO's log *(proposed reasons)*: `not_allowed` (another
-  sender), `no_address` (no such person here, or no address on the channel), `not_opened` (the
-  channel could not).
+- **Refused,** to the sender and in the IO's log: `not_allowed` (another sender), `no_address` (no
+  such person here, or no address on the channel), `not_opened` (the channel could not).
 - **Each channel's rules** stay with its IO: WhatsApp past 24 hours wants a template; a new mail's
   details.
 - **The ED's side,** a task for a person (the tool, its card, the resolution above), is the ED's own
   design, after this stage. A WF that writes first names the IO and the person's ILK (decided
   2026-10-27); it opens the same way, when a WF-driven IO exists.
+
+**Built (2026-12-03),** with the details agreed before the code:
+
+- `CONVERSATION_OPEN` is a `system` message, as the requests between nodes are (`ILK_PROVISION`,
+  `TIMER_*`), with `{"person_ilk": "ilk:<uuid>"}`. The router does not guard it, since it is no
+  protected action: the IO checks who asks, by §5's rule.
+- Of a person's addresses, the primary goes first, then the lowest `ich_id`, so the same entries
+  always give the same address.
+- `open(address)` has a default that answers not opened, so a channel that does not write first
+  (io.api) writes nothing. It runs through the send queue, never at once with a `send`, within the
+  60 s of a send.
+- The answer's `thread_id` comes from the same `compute_thread_id` an arrival's does, with the
+  person as the other party, so the person's answers fall in that thread.
+- Refusals carry `{ok: false, error: {code, message}}`. With the three above come those the request
+  needs: `invalid_request` (no `person_ilk`), `identity_unavailable` (its shared memory not read),
+  `node_busy` (the send queue full), and why the channel does not run (`not_configured`,
+  `channel_not_running`).
 
 ## 5. Who may make an IO send (A-421)
 

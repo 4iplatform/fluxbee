@@ -90,6 +90,8 @@ fn main() { io_skeleton::run::<Chat>() }
 - `listen` returns only to be started again: the skeleton starts it again with a backoff.
 - `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
   is the skeleton's text for the writer, shown as the channel allows.
+- `open(address)`, for a channel that can write first: the conversation with that address and how to
+  write in it, sending nothing (docs/io/io-skeleton-v1-stage-2.md §4). By default it is not opened.
 - An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery
   brings it again.
 - An arrival's own data (`.data(name, value)`) goes at the top of `meta.context.io`, for a reader

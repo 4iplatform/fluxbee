@@ -304,6 +304,71 @@ impl Window {
     }
 }
 
+/// A conversation's kind, id and thread id, for the IO at `address` and the other party `other`: the
+/// writer, or the person a conversation is opened with to write first. Both use it, so the person's
+/// answers fall in the thread an open made (stage 2 §4).
+pub(crate) fn conversation_ids(
+    conversation: &Conversation,
+    channel: &str,
+    address: &str,
+    other: &str,
+) -> anyhow::Result<(&'static str, String, String)> {
+    let (kind, conversation_id, thread_input) = match conversation {
+        Conversation::Thread { id, thread } => (
+            "thread",
+            id.clone(),
+            ThreadIdInput::NativeThread {
+                channel_type: channel,
+                entrypoint_id: Some(address),
+                conversation_id: id,
+                native_thread_id: thread,
+            },
+        ),
+        Conversation::Channel { id } => (
+            "channel",
+            id.clone(),
+            ThreadIdInput::PersistentChannel {
+                channel_type: channel,
+                entrypoint_id: Some(address),
+                conversation_id: id,
+            },
+        ),
+        Conversation::Pair => (
+            "pair",
+            other.to_string(),
+            ThreadIdInput::DirectPair {
+                channel_type: channel,
+                entrypoint_id: Some(address),
+                party_a: address,
+                party_b: other.trim(),
+            },
+        ),
+    };
+    Ok((kind, conversation_id, compute_thread_id(thread_input)?))
+}
+
+/// The names of `meta.context.io` that place a message in its conversation, which an answer carries
+/// back: the channel, the IO's own address, the conversation, and how to answer in it.
+pub(crate) fn conversation_context(
+    channel: &str,
+    address: &str,
+    kind: &str,
+    conversation_id: &str,
+    thread_id: &str,
+    reply: Option<&Reply>,
+) -> Value {
+    let mut io = json!({
+        "channel": channel,
+        "entrypoint": {"kind": "address", "id": address},
+        "conversation": {"kind": kind, "id": conversation_id, "thread_id": thread_id},
+    });
+    if let Some(reply) = reply {
+        io["reply_target"] =
+            json!({"kind": reply.kind, "address": reply.address, "params": reply.params});
+    }
+    io
+}
+
 /// A window's `meta.context.io`: the skeleton's names, and the IO's own data at the top beside them,
 /// the last an arrival brought (stage 2 §3). An arrival whose data uses a skeleton's name is not
 /// taken, so it never reaches here; were it to, the skeleton's would stay.
@@ -315,22 +380,21 @@ fn io_context(
     conversation_id: &str,
     thread_id: &str,
 ) -> Value {
-    let mut io = json!({
-        "channel": channel,
-        "entrypoint": {"kind": "address", "id": address},
-        "sender": {"kind": if window.writer.agent { "agent" } else { "user" }, "id": window.writer.address.trim()},
-        "conversation": {"kind": kind, "id": conversation_id, "thread_id": thread_id},
-        "message": {"id": window.first_id, "parts": window.parts},
-    });
+    let mut io = conversation_context(
+        channel,
+        address,
+        kind,
+        conversation_id,
+        thread_id,
+        window.reply.as_ref(),
+    );
+    io["sender"] = json!({"kind": if window.writer.agent { "agent" } else { "user" }, "id": window.writer.address.trim()});
+    io["message"] = json!({"id": window.first_id, "parts": window.parts});
     if let Some(name) = window.writer.name.as_deref() {
         io["sender"]["name"] = json!(name);
     }
     if let Some(at) = window.first_at.as_deref() {
         io["message"]["timestamp"] = json!(at);
-    }
-    if let Some(reply) = window.reply.as_ref() {
-        io["reply_target"] =
-            json!({"kind": reply.kind, "address": reply.address, "params": reply.params});
     }
     if let Some(names) = io.as_object_mut() {
         for (name, value) in &window.data {
@@ -591,38 +655,12 @@ impl Inbound {
     fn message(&self, window: &Window, origin: &Origin) -> anyhow::Result<Message> {
         let channel = self.channel.as_str();
         let address = origin.address.as_str();
-        let (kind, conversation_id, thread_input) = match &window.conversation {
-            Conversation::Thread { id, thread } => (
-                "thread",
-                id.clone(),
-                ThreadIdInput::NativeThread {
-                    channel_type: channel,
-                    entrypoint_id: Some(address),
-                    conversation_id: id,
-                    native_thread_id: thread,
-                },
-            ),
-            Conversation::Channel { id } => (
-                "channel",
-                id.clone(),
-                ThreadIdInput::PersistentChannel {
-                    channel_type: channel,
-                    entrypoint_id: Some(address),
-                    conversation_id: id,
-                },
-            ),
-            Conversation::Pair => (
-                "pair",
-                window.writer.address.clone(),
-                ThreadIdInput::DirectPair {
-                    channel_type: channel,
-                    entrypoint_id: Some(address),
-                    party_a: address,
-                    party_b: window.writer.address.trim(),
-                },
-            ),
-        };
-        let thread_id = compute_thread_id(thread_input)?;
+        let (kind, conversation_id, thread_id) = conversation_ids(
+            &window.conversation,
+            channel,
+            address,
+            &window.writer.address,
+        )?;
         let io = io_context(window, channel, address, kind, &conversation_id, &thread_id);
         let payload = self
             .blobs

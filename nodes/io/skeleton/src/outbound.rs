@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::channel::Channel;
 use crate::message::{File, Outbound, Reply, Sent};
+use crate::open::OpenRequest;
 
 /// The longest a channel's `send` may take.
 pub(crate) const SEND_DEADLINE: Duration = Duration::from_secs(60);
@@ -27,6 +28,8 @@ pub(crate) enum Work {
     Message(Message),
     /// The skeleton's notice to a writer.
     Notice(Outbound),
+    /// A conversation to open, to write first (stage 2 §4).
+    Open(OpenRequest),
 }
 
 /// The fixed text of a writer's notice for `reason`. In English in v1, and in the first person: the

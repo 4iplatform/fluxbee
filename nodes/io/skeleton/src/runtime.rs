@@ -9,6 +9,7 @@ use fluxbee_sdk::control_rules::{
     control_request, is_infrastructure_message, is_vault_secret_changed, ControlRequest, MSG_PING,
     MSG_PONG, MSG_STATUS, MSG_STATUS_RESPONSE,
 };
+use fluxbee_sdk::identity::list_ich_options_from_hive_id;
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
     is_system_kind, Destination, Message, Meta, Routing, MSG_CONFIG_GET, MSG_CONFIG_SET,
@@ -28,6 +29,9 @@ use crate::contract::Reach;
 use crate::control::{Control, CredentialReader, NoIdentity, VaultReader, CONTROL_VERBS};
 use crate::inbound::{Inbound, InboundHandle, NotTakenAction};
 use crate::listen::Request;
+use crate::open::{
+    open_through, refused, refused_payload, MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE,
+};
 use crate::outbound::{outbound_of, send_through, Refusal, Work, SEND_DEADLINE};
 use crate::settings::Settings;
 
@@ -252,6 +256,10 @@ async fn control_loop<C: Channel>(
     work: mpsc::Sender<Work>,
 ) {
     let node = control.settings.node_name.clone();
+    let hive = node
+        .split_once('@')
+        .map(|(_, hive)| hive.to_string())
+        .unwrap_or_default();
     while let Some(msg) = lane.recv().await {
         if is_system_kind(&msg.meta.msg_type) && msg.meta.msg.as_deref() == Some(MSG_NOT_TAKEN) {
             match inbound.0.not_taken(&msg) {
@@ -275,6 +283,28 @@ async fn control_loop<C: Channel>(
         if is_infrastructure_message(&msg) {
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, src = ?msg.routing.src_l2_name,
                 "a notice or a reply: not answered");
+            continue;
+        }
+        if is_system_kind(&msg.meta.msg_type)
+            && msg.meta.msg.as_deref() == Some(MSG_CONVERSATION_OPEN)
+        {
+            let options =
+                || list_ich_options_from_hive_id(&hive).map_err(|error| error.to_string());
+            let refusal = match control.open_request(&msg, options) {
+                Ok(request) => match work.try_send(Work::Open(request)) {
+                    Ok(()) => None,
+                    Err(_) => Some(refused(
+                        "node_busy",
+                        format!("{node} holds {OUTBOUND_QUEUE} messages to send; ask again later"),
+                    )),
+                },
+                Err(refusal) => Some(refusal),
+            };
+            if let Some(refusal) = refusal {
+                tracing::warn!(node_name = %node, src = ?msg.routing.src_l2_name, code = %refusal.code,
+                    detail = %refusal.message, "CONVERSATION_OPEN refused");
+                answer_open(&dispatcher, &msg, refused_payload(&refusal)).await;
+            }
             continue;
         }
         if is_vault_secret_changed(&msg) {
@@ -388,9 +418,9 @@ async fn credentials_loop<C: Channel>(
     }
 }
 
-/// Why a message for the channel is not taken now: while the channel does not run, its reason (the
-/// rule of docs/io/io-skeleton-v1.md §4, row 8).
-fn not_running_reason<C: Channel>(control: &Control<C>) -> Option<(String, String)> {
+/// Why a message for the channel is not taken now, or a conversation not opened: while the channel
+/// does not run, its reason (the rule of docs/io/io-skeleton-v1.md §4, row 8).
+pub(crate) fn not_running_reason<C: Channel>(control: &Control<C>) -> Option<(String, String)> {
     control
         .channel_problem()
         .filter(|problem| problem.code != "listen_failed" && !connection_state(&problem.code))
@@ -470,23 +500,39 @@ async fn send_worker<C: Channel>(
     let node = control.settings.node_name.clone();
     let channel = control.contract.channel().to_string();
     while let Some(work) = queue.recv().await {
-        if let Work::Message(msg) = &work {
-            if let Some(refusal) = control.sender_refusal(msg) {
-                refuse_sender(&dispatcher, &node, msg, &refusal).await;
-                continue;
+        match &work {
+            Work::Message(msg) => {
+                if let Some(refusal) = control.sender_refusal(msg) {
+                    refuse_sender(&dispatcher, &node, msg, &refusal).await;
+                    continue;
+                }
             }
+            Work::Open(request) => {
+                if let Some(refusal) = control.sender_refusal(&request.msg) {
+                    tracing::warn!(node_name = %node, detail = %refusal.detail, "CONVERSATION_OPEN refused");
+                    let payload = refused_payload(&refused(refusal.reason, refusal.detail));
+                    answer_open(&dispatcher, &request.msg, payload).await;
+                    continue;
+                }
+            }
+            Work::Notice(_) => {}
         }
         let Some((instance, address)) = control.current_instance() else {
-            if let Work::Message(msg) = work {
-                let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
-                    (
-                        "channel_not_running".to_string(),
-                        "the channel stopped".to_string(),
-                    )
-                });
-                refuse(&dispatcher, &msg, &reason, &detail).await;
-            } else {
-                tracing::warn!(node_name = %node, "a writer's notice came while the channel does not run: dropped");
+            let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
+                (
+                    "channel_not_running".to_string(),
+                    "the channel stopped".to_string(),
+                )
+            });
+            match work {
+                Work::Message(msg) => refuse(&dispatcher, &msg, &reason, &detail).await,
+                Work::Open(request) => {
+                    let payload = refused_payload(&refused(&reason, detail));
+                    answer_open(&dispatcher, &request.msg, payload).await;
+                }
+                Work::Notice(_) => {
+                    tracing::warn!(node_name = %node, "a writer's notice came while the channel does not run: dropped")
+                }
             }
             continue;
         };
@@ -506,6 +552,16 @@ async fn send_worker<C: Channel>(
                     tracing::warn!(node_name = %node, error = %why, "a writer's notice was not sent");
                 }
             }
+            Work::Open(request) => {
+                let payload =
+                    open_through(&*instance, &address, &channel, &request, SEND_DEADLINE).await;
+                if payload["ok"] == true {
+                    tracing::info!(node_name = %node, "a conversation was opened to write first");
+                } else {
+                    tracing::warn!(node_name = %node, error = %payload["error"], "CONVERSATION_OPEN refused");
+                }
+                answer_open(&dispatcher, &request.msg, payload).await;
+            }
         }
     }
 }
@@ -521,6 +577,15 @@ async fn refuse_sender(
     tracing::warn!(node_name = %node, trace_id = %msg.routing.trace_id, detail = %refusal.detail,
         "a message for the channel from a node this IO does not send for: refused");
     refuse(dispatcher, msg, refusal.reason, &refusal.detail).await;
+}
+
+/// Answers a `CONVERSATION_OPEN` with `payload` (stage 2 §4).
+async fn answer_open(dispatcher: &RouterDispatcher, msg: &Message, payload: Value) {
+    let sender = dispatcher.sender_snapshot();
+    let answer = system_reply(&sender, msg, MSG_CONVERSATION_OPEN_RESPONSE, payload);
+    if let Err(error) = sender.send(answer).await {
+        tracing::warn!(error = %error, "a CONVERSATION_OPEN_RESPONSE was not sent");
+    }
 }
 
 /// Answers `msg`, a message for the channel, `NOT_TAKEN` with `reason`.

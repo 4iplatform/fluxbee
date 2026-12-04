@@ -94,6 +94,14 @@ pub struct Reply {
     pub params: Value,
 }
 
+/// A conversation a channel opened so its IO can write first (stage 2 §4): the conversation, as the
+/// person's answers will arrive in it, and how to write in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub conversation: Conversation,
+    pub reply: Reply,
+}
+
 /// A file that came in, or goes out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {

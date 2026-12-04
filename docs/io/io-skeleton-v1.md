@@ -77,6 +77,9 @@ pub trait Channel: Sized + Send + Sync + 'static {
     async fn listen(&self, io: Listen) -> anyhow::Result<()>;
     /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
+    /// Opens a conversation with a person's address, so the node the config names can write first
+    /// (stage 2 §4). Nothing is sent. Called once at a time, with `send`. By default: not opened.
+    async fn open(&self, address: &str) -> Result<Opening, String> { /* not opened */ }
 }
 ```
 
@@ -157,8 +160,11 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - whether it is an answer or a notice (§4, row 9).
 - **`Sent`:** `Done` (with the channel's id when there is one), `Retry` (with the wait the channel
   asked for), or `Failed` (with the reason).
+- **`Opening`**, a conversation the channel opened to write first: its `conversation`, as the
+  person's answers will arrive in it, and its `reply` ([stage 2](io-skeleton-v1-stage-2.md) §4).
 - **`Listen`:**
-  - `arrived(arrival)` answers `Taken` once the router took the message, or why not;
+  - `arrived(arrival)` answers `Ok` once the skeleton took it (in its window, or, for whole
+    messages, sent), or why not;
   - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
   - `connection(state)` reports the connection of a channel that dials out.
 - **`Config`:** typed fields (`text`, `number`, `flag`...) and credentials (`secret(name)`). A
@@ -337,6 +343,18 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for
     (between 1 and 30 s), or 5 s per attempt.
   - With the send queue full (1,024 messages), the sender gets `NOT_TAKEN` `node_busy`, retryable.
+- **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
+  `CONVERSATION_OPEN` with a person's ILK (`person_ilk`), a `system` message.
+  - The person's address is read from identity's shared memory: of the channel's type, in the IO's
+    tenant, enabled, with that ILK; the primary first, then the lowest `ich_id`.
+  - The channel's `open` makes the conversation, through the send queue, within 60 s, and sends
+    nothing to the person.
+  - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, context: {io: {channel, entrypoint,
+    conversation, reply_target}}}`. The message then goes as any answer does, and the person's
+    answers fall in the same thread.
+  - Refused, with `{ok: false, error: {code, message}}` and a WARN: `not_allowed`, `no_address`,
+    `not_opened`, `invalid_request`, `identity_unavailable`, `node_busy`, or why the channel does not
+    run (`not_configured`, `channel_not_running`).
 - **Failing:** a `Failed` send, or one past its 60 s, is told to the message's sender as `NOT_TAKEN`
   `not_sent`, on its trace. In v1 an AI node only logs it (the operator, 2026-12-01).
 - **No timeout notice:** a writer is never told anything because an answer takes long. A task may

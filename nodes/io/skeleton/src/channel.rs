@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::config::Config;
 use crate::contract::Contract;
 use crate::listen::Listen;
-use crate::message::{Outbound, Sent};
+use crate::message::{Opening, Outbound, Sent};
 
 /// A channel: everything an IO node writes. The skeleton does the rest.
 #[async_trait]
@@ -34,4 +34,14 @@ pub trait Channel: Sized + Send + Sync + 'static {
 
     /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
+
+    /// Opens a conversation with `address`, a person's address in the channel, so the node the
+    /// config names (`io.dst_node`) can write first (stage 2 §4): the conversation, as the person's
+    /// answers will arrive in it, and how to write in it. Nothing is sent to the person. The
+    /// skeleton calls it once at a time, with `send`. A channel that does not write first keeps this
+    /// answer.
+    async fn open(&self, address: &str) -> Result<Opening, String> {
+        let _ = address;
+        Err("this channel does not open conversations".to_string())
+    }
 }

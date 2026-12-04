@@ -13,6 +13,7 @@ mod control;
 mod inbound;
 pub mod listen;
 pub mod message;
+mod open;
 mod outbound;
 mod runtime;
 pub mod settings;
@@ -21,7 +22,9 @@ pub use channel::Channel;
 pub use config::{Config, Secret};
 pub use contract::{Arrives, ConfigError, Contract, Credential, Field, Kind, Reach};
 pub use listen::{Connection, Listen, Request};
-pub use message::{Arrival, Conversation, File, NotTaken, Notice, Outbound, Reply, Sent, Writer};
+pub use message::{
+    Arrival, Conversation, File, NotTaken, Notice, Opening, Outbound, Reply, Sent, Writer,
+};
 pub use runtime::run;
 
 pub use anyhow;
