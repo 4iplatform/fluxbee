@@ -5173,3 +5173,265 @@ async fn an_upgrade_is_refused_before_anything_when_its_checks_fail() {
     assert!(record.target.is_none());
     let _ = std::fs::remove_dir_all(store.root());
 }
+
+// --- one deployment's going back (docs/deployment-versions-v1.md §3.4, D5) ---
+
+fn rollback(key: &str, id: &str, to: Option<u32>) -> Value {
+    let mut order = json!({
+        "deployment_id": id,
+        "request_key": key,
+        "_caller": cloud(TENANT),
+    });
+    if let Some(to) = to {
+        order["to"] = json!(to);
+    }
+    order
+}
+
+/// A going back (§3.4, D5): billing 1, upgraded to 2, goes back to 1 by default, as version 3 with
+/// 1's content, in place: its agent given 1's config again and restarted, its CRM's connector back
+/// on its retired ILK, restored, its ERP's retired, its door compiled again. Version 1 withdrawn is
+/// gone back to on SY.deploy's copy, and the answer warns of it.
+#[tokio::test]
+async fn a_rollback_goes_back_in_place_to_an_earlier_version_as_a_new_one() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (ed, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-back").await;
+    let short_id = ed["grouping"]["short_id"].as_str().expect("short id");
+    let first = deployer.record(&id).expect("record");
+    release(&store, billing_2_value());
+    add_secret(&fake, "acme-erp", "api_key");
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-2", &id, "2", json!({"erp_key": "acme-erp"})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    let second = deployer.record(&id).expect("record");
+    assert_eq!(second.current, Some(2), "{second:#?}");
+    let erp = second.node("erp").expect("erp").clone();
+    assert!(matches!(
+        deployer.packages.withdraw("billing", "1", "operator", 1),
+        Ok(WithdrawOutcome::Withdrawn(_))
+    ));
+
+    fake.clear_calls();
+    let order = rollback("back-1", &id, None);
+    let taken = deployer
+        .handle("command", "cd_rollback", order.clone())
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    assert_eq!(taken["state"], json!("upgrading"), "{taken}");
+    assert_eq!(taken["target"]["back_to"], json!(1), "{taken}");
+    assert!(
+        taken["warning"]
+            .as_str()
+            .is_some_and(|warning| warning.starts_with("billing version 1 is withdrawn")),
+        "{taken}"
+    );
+    drain(&deployer, &mut rx).await;
+
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_writes(
+        &fake,
+        &[
+            "node_control_config_set AI.billing.",
+            "restart_node AI.billing.",
+            "restore_ilk",
+            "run_node IO.crm.",
+            "set_ilk_works_for",
+            "wf_rules_compile_apply billing.",
+            "kill_node IO.erp.",
+        ],
+    );
+    // Version 3: 1's package and blanks, a new number with 1's hash.
+    assert_eq!((record.current, record.versions.len()), (Some(3), 3));
+    let third = record.current_version().expect("version 3");
+    let one = &record.versions[0];
+    assert_eq!(
+        (
+            third.how.as_str(),
+            third.back_to,
+            third.request_key.as_str()
+        ),
+        ("rollback", Some(1), "back-1")
+    );
+    assert_eq!(
+        (&third.hash, &third.package, &third.blanks),
+        (&one.hash, &one.package, &one.blanks)
+    );
+    assert_eq!(
+        (&record.source, &record.blanks),
+        (&first.source, &first.blanks)
+    );
+    // The same nodes on the same ILKs: the CRM's back, the ERP's retired.
+    for role in ["billing", "crm", "door"] {
+        let (now, then) = (
+            record.node(role).expect(role),
+            first.node(role).expect(role),
+        );
+        assert_eq!(
+            (&now.node_name, &now.ilk_id, now.retired),
+            (&then.node_name, &then.ilk_id, false)
+        );
+    }
+    assert_eq!(
+        record
+            .node("crm")
+            .and_then(|node| node.revived_from.as_deref()),
+        Some(id.as_str())
+    );
+    let retired = record.node("erp").expect("erp");
+    assert!(
+        retired.retired && retired.ilk_id == erp.ilk_id,
+        "{record:#?}"
+    );
+    {
+        let state = fake.state.lock().expect("fake");
+        let agent = &state.nodes[&format!("AI.billing.{short_id}@worker1")];
+        let crm = record.node("crm").expect("crm");
+        assert_eq!(agent.config["crm"], json!(crm.node_name));
+        assert!(agent.config.get("erp").is_none(), "{:?}", agent.config);
+        assert_eq!(agent.started_with, agent.config, "restarted on 1's config");
+        assert!(state.ilks.contains_key(&crm.ilk_id) && !state.marked.contains_key(&crm.ilk_id));
+        assert!(state.nodes.contains_key(&crm.node_name));
+        assert!(!state.nodes.contains_key(&erp.node_name));
+        assert!(state.marked.contains_key(&erp.ilk_id));
+        let door = &state.workflows[&("worker1".to_string(), format!("billing.{short_id}"))];
+        assert_eq!(
+            door["description"],
+            billing_value()["nodes"][2]["definition"]["description"]
+        );
+    }
+    let history: Vec<&str> = record
+        .history
+        .iter()
+        .map(|entry| entry.what.as_str())
+        .collect();
+    assert!(
+        history.ends_with(&["rollback_accepted", "node_retired", "rolled_back"]),
+        "{history:?}"
+    );
+    // cd_get: version 3 current, and 2 and 1 to go back to.
+    let got = deployer
+        .handle(
+            "query",
+            "cd_get",
+            json!({"deployment_id": id, "_caller": cloud(TENANT)}),
+        )
+        .await;
+    let view = &got["deployment"];
+    assert_eq!(view["current"], json!(3), "{got}");
+    assert_eq!(view["rollback_to"], json!([2, 1]), "{got}");
+
+    // The same order again: done. Back to 1 again changes nothing: 3 runs 1's content.
+    let again = deployer.handle("command", "cd_rollback", order).await;
+    assert_eq!(again["accepted"], json!(false), "{again}");
+    let nothing = deployer
+        .handle("command", "cd_rollback", rollback("back-1b", &id, Some(1)))
+        .await;
+    assert_eq!(code(&nothing), "INVALID_REQUEST", "{nothing}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// cd_rollback's refusals, before anything (D5): a deployment with one version, the version it
+/// runs, a version that is not among its last three or not there, another tenant's deployment, a
+/// run under way, and a key the version names that is no longer there (§4: going back after a key
+/// was deleted); nothing moves.
+#[tokio::test]
+async fn a_rollback_is_refused_before_anything_when_its_checks_fail() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (_, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-noback").await;
+    fake.clear_calls();
+    let alone = deployer
+        .handle("command", "cd_rollback", rollback("nb-1", &id, None))
+        .await;
+    assert_eq!(code(&alone), "INVALID_REQUEST", "{alone}");
+
+    // Versions 1 and 2, its CRM's key alone changed.
+    add_secret(&fake, "acme-crm-2", "api_key");
+    let key_2 = |key: &str| upgrade(key, &id, "1", json!({"crm_key": "acme-crm-2"}));
+    let key_1 = |key: &str| upgrade(key, &id, "1", json!({"crm_key": "acme-crm"}));
+    let taken = deployer
+        .handle("command", "cd_upgrade", key_2("nb-up-1"))
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    fake.clear_calls();
+    let mut stringly = rollback("nb-2", &id, None);
+    stringly["to"] = json!("1");
+    let mut other = rollback("nb-3", &id, Some(1));
+    other["_caller"] = cloud(OTHER_TENANT);
+    for (order, expected) in [
+        (rollback("nb-4", &id, Some(2)), "INVALID_REQUEST"),
+        (rollback("nb-5", &id, Some(7)), "INVALID_REQUEST"),
+        (stringly, "INVALID_REQUEST"),
+        (other, "NOT_FOUND"),
+    ] {
+        let answer = deployer
+            .handle("command", "cd_rollback", order.clone())
+            .await;
+        assert_eq!(code(&answer), expected, "{order}: {answer}");
+    }
+    // Version 1's key deleted since: going back to it is refused.
+    let kept = fake
+        .state
+        .lock()
+        .expect("fake")
+        .secrets
+        .remove("acme-crm")
+        .expect("acme-crm");
+    let gone = deployer
+        .handle("command", "cd_rollback", rollback("nb-6", &id, None))
+        .await;
+    assert_eq!(code(&gone), "CREDENTIAL_MISSING", "{gone}");
+    fake.state
+        .lock()
+        .expect("fake")
+        .secrets
+        .insert("acme-crm".to_string(), kept);
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.current),
+        (DeploymentState::Active, Some(2))
+    );
+    assert!(record.target.is_none());
+
+    // While a run is under way, it waits.
+    let taken = deployer
+        .handle("command", "cd_upgrade", key_1("nb-up-2"))
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    let busy = deployer
+        .handle("command", "cd_rollback", rollback("nb-7", &id, None))
+        .await;
+    assert_eq!(code(&busy), "BUSY", "{busy}");
+    drain(&deployer, &mut rx).await;
+    // Versions 1, 2, 3 and 4: 1 is no longer among its last three.
+    let taken = deployer
+        .handle("command", "cd_upgrade", key_2("nb-up-3"))
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.current, Some(4), "{record:#?}");
+    let old = deployer
+        .handle("command", "cd_rollback", rollback("nb-8", &id, Some(1)))
+        .await;
+    assert_eq!(code(&old), "INVALID_REQUEST", "{old}");
+    assert!(
+        old["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with(": 3, 2")),
+        "{old}"
+    );
+    let _ = std::fs::remove_dir_all(store.root());
+}

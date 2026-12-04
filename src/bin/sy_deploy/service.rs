@@ -1,5 +1,5 @@
 //! SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2, §3, §5.1, §9; stage 3 §4): the
-//! eight `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
+//! nine `cd_*` actions SY.admin forwards, each checked and answered at once. A write that is taken
 //! is recorded and journaled first, answered *accepted*, and run in the background by the runner
 //! (`runner.rs`), one deployment at a time, with a lock per grouping.
 //!
@@ -20,7 +20,11 @@
 //! version it runs with other blanks (its own copy), in place (§3.2, D4): the same deployment, its
 //! ED and its nodes' names and ILKs; a blank not sent keeps its value, and none that goes into an
 //! executive's person changes, since identity holds it. Its checks are a new order's, and a failed
-//! run is resumed by the same order again.
+//! run is resumed by the same order again. `cd_rollback` takes one deployment back to one of its
+//! last three versions, the previous one by default, as a new version with that one's content: its
+//! package on SY.deploy's copy, whatever the catalog says of it (the answer warns when it is
+//! withdrawn or gone), and its blanks (§3.4, D5). It runs in place as an upgrade does, and its
+//! checks run again.
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): an
 //! executive's order makes the ED alone, its person born with the email of the blank its person
@@ -63,8 +67,8 @@ use crate::desired::{desired_state, record_parts, DesiredState};
 use crate::ids;
 use crate::steps::MOTHERBEE;
 use crate::store::{
-    DeploymentRecord, DeploymentState, Failure, GroupingRef, RecordConnection, RecordNode, Removal,
-    RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_UPGRADE,
+    DeploymentRecord, DeploymentState, DeploymentVersion, Failure, GroupingRef, RecordConnection,
+    RecordNode, Removal, RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE,
 };
 use crate::tree::assemble_tree;
 use crate::world::{
@@ -104,7 +108,13 @@ pub use crate::store::CONNECTION_FAILED;
 pub const DEPLOYMENT_NOT_FORGETTABLE: &str = "DEPLOYMENT_NOT_FORGETTABLE";
 
 /// The actions, by kind: SY.admin sends a write as a `command`, a read as a `query`.
-pub const COMMANDS: &[&str] = &["cd_deploy", "cd_upgrade", "cd_remove", "cd_forget"];
+pub const COMMANDS: &[&str] = &[
+    "cd_deploy",
+    "cd_upgrade",
+    "cd_rollback",
+    "cd_remove",
+    "cd_forget",
+];
 pub const QUERIES: &[&str] = &["cd_get", "cd_list", "cd_catalog", "cd_tree"];
 
 /// A listing's page: 100 deployments without a limit, 200 at most.
@@ -437,6 +447,35 @@ fn person_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> 
         )),
         None => Ok(()),
     }
+}
+
+/// The version a going back takes (§3.4, D5): one of the deployment's last three, other than the
+/// one it runs; the previous one by default.
+fn version_back(record: &DeploymentRecord, to: Option<u32>) -> Result<DeploymentVersion, Value> {
+    let earlier: Vec<&DeploymentVersion> = record.earlier_versions().collect();
+    let Some(previous) = earlier.first() else {
+        return Err(error_answer(
+            INVALID_REQUEST,
+            "the deployment has no version to go back to: it has run one version only",
+        ));
+    };
+    let Some(n) = to else {
+        return Ok((*previous).clone());
+    };
+    earlier
+        .iter()
+        .find(|version| version.n == n)
+        .map(|version| (*version).clone())
+        .ok_or_else(|| {
+            let numbers: Vec<String> = earlier.iter().map(|version| version.n.to_string()).collect();
+            error_answer(
+                INVALID_REQUEST,
+                format!(
+                    "the deployment goes back to one of its last three versions, other than the one it runs: {}",
+                    numbers.join(", ")
+                ),
+            )
+        })
 }
 
 /// An upgrade's or a going back's order, as its run's target records it.
@@ -870,6 +909,7 @@ impl Deployer {
         let answer = match (kind, action) {
             ("command", "cd_deploy") => self.cd_deploy(payload).await,
             ("command", "cd_upgrade") => self.cd_upgrade(payload).await,
+            ("command", "cd_rollback") => self.cd_rollback(payload).await,
             ("command", "cd_remove") => self.cd_remove(payload),
             ("command", "cd_forget") => self.cd_forget(payload),
             ("query", "cd_get") => self.cd_get(payload).await,
@@ -2100,6 +2140,87 @@ impl Deployer {
         };
         self.start_in_place(record, Part { parsed, blanks }, order)
             .await
+    }
+
+    /// cd_rollback (§3.4, D5): the deployment goes back to one of its last three versions, the
+    /// previous one unless `to` names another, as a new version with that one's content: its
+    /// package, on SY.deploy's copy, and its blanks. It runs in place as an upgrade does, and the
+    /// order's checks run again: a key no longer there refuses it. It does not depend on the
+    /// catalog: a version withdrawn or no longer there is gone back to all the same, and the answer
+    /// warns of it.
+    async fn cd_rollback(&self, payload: Value) -> Answer {
+        let (caller, fields) = split_order(payload)?;
+        only_fields(
+            &fields,
+            &["deployment_id", "to", "request_key", "tenant_id"],
+            "cd_rollback",
+        )?;
+        let tenant = scoped_tenant(&caller, text_field(&fields, "tenant_id")?)?;
+        let deployment_id = deployment_id_field(&fields)?;
+        let request_key = request_key_field(&fields)?;
+        let to = match fields.get("to") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        error_answer(
+                            INVALID_REQUEST,
+                            "to is the number of the version the deployment goes back to",
+                        )
+                    })?,
+            ),
+        };
+        let request_hash = order_hash(&json!({
+            "operation": HOW_ROLLBACK,
+            "deployment_id": deployment_id,
+            "to": to,
+        }));
+        let record = self.in_scope_record(&deployment_id, tenant.as_deref())?;
+        if let Some(answer) = self.replay_in_place(&record, &request_key, &request_hash, &caller)? {
+            return Ok(answer);
+        }
+        self.may_run_in_place(&record)?;
+        let version = version_back(&record, to)?;
+        let parsed = self
+            .copy_of(&version.package)
+            .map_err(|err| error_answer(SOURCE_NOT_FOUND, err))?;
+        let warning = self.no_longer_offered(&version.package);
+        let order = InPlaceOrder {
+            how: HOW_ROLLBACK,
+            back_to: Some(version.n),
+            request_key,
+            request_hash,
+            by: caller.by,
+        };
+        let part = Part {
+            parsed,
+            blanks: version.blanks,
+        };
+        let mut answer = self.start_in_place(record, part, order).await?;
+        if let Some(warning) = warning {
+            answer["warning"] = json!(warning);
+        }
+        Ok(answer)
+    }
+
+    /// A going back's warning (D5): the version it takes is withdrawn, or no longer in the
+    /// catalog. The deployment goes back to it on SY.deploy's copy all the same.
+    fn no_longer_offered(&self, package: &SourceRef) -> Option<String> {
+        let catalog = self.packages.read();
+        let why = if catalog.withdrawal(&package.id, &package.version).is_some() {
+            "is withdrawn"
+        } else if !catalog.holds(&package.id, &package.version) {
+            "is no longer in the catalog"
+        } else {
+            return None;
+        };
+        Some(format!(
+            "{} version {} {why}: the deployment goes back to it on SY.deploy's copy, and no new deployment or upgrade takes it",
+            package.id, package.version
+        ))
     }
 
     /// A deployment as an order names it: of the tenant Cloud claims, when it claims one.
