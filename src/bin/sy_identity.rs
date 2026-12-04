@@ -229,17 +229,16 @@ const WORK_ROLE_CAPABILITY: &str = "capability";
 const DOCUMENT_WRITE_FAILED: &str = "DOCUMENT_WRITE_FAILED";
 /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): its schema, its size once
 /// serialized canonically, and the top-level keys it may hold. Layer 2 (`display_name` through
-/// `channels`), the profile's room (`position`, `reports_to`, `responsibilities`) and layer 1's
-/// (`public`).
+/// `personality`), the profile's room (`position`, `reports_to`, `responsibilities`) and layer 1's
+/// (`public`). A person's channels are identity's, never its document's.
 const PERSON_DOCUMENT_SCHEMA: u64 = 1;
 const PERSON_DOCUMENT_MAX_BYTES: usize = 64 * 1024;
-const PERSON_DOCUMENT_KEYS: [&str; 10] = [
+const PERSON_DOCUMENT_KEYS: [&str; 9] = [
     "schema",
     "display_name",
     "company_name",
     "short_id",
     "personality",
-    "channels",
     "position",
     "reports_to",
     "responsibilities",
@@ -17749,15 +17748,13 @@ mod tests {
         })
     }
 
-    /// Laura's layer 2, as SY.deploy writes it at her birth (§5.2 step 2).
+    /// Laura's layer 2: her names and her personality's settings.
     fn ed2_laura_document() -> Value {
         json!({
             "schema": 1,
             "display_name": "Laura Gómez",
             "company_name": "Acme",
             "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR"},
-            "channels": [{"type": "whatsapp", "io_node": "IO.wapp.ed4qm7k2xa@worker1",
-                          "address": "1234567890"}],
         })
     }
 
@@ -18233,15 +18230,14 @@ mod tests {
         let (canonical, bytes) = check_person_document(&ed2_laura_document()).expect("valid");
         assert_eq!(
             String::from_utf8(bytes.clone()).unwrap(),
-            "{\"channels\":[{\"address\":\"1234567890\",\"io_node\":\"IO.wapp.ed4qm7k2xa@worker1\",\
-             \"type\":\"whatsapp\"}],\"company_name\":\"Acme\",\"display_name\":\"Laura Gómez\",\
+            "{\"company_name\":\"Acme\",\"display_name\":\"Laura Gómez\",\
              \"personality\":{\"country_code\":\"AR\",\"timezone\":\"America/Argentina/Buenos_Aires\"},\
              \"schema\":1}"
         );
         assert_eq!(canonical, ed2_laura_document());
         assert_eq!(
             sha256_hex_of(&bytes),
-            "6c54242967a8a947a071be4950046210f5af94c87369cf0edcc70fbca12451df"
+            "a639fac4b01806adaac2c7cdeef8d670d37a47c9ab7912cadbeaea164a16831e"
         );
         // Every key of the list is taken.
         let mut every = Map::new();

@@ -37,10 +37,9 @@ pub struct SourceRef {
 }
 
 /// A node a deployment made, with its ILK (§3.2). Its runtime version is its package's, `current`
-/// unless the package names one, never pinned here (FINDINGS A-417): a record written before
-/// 0.1.183 carries a `runtime_version` nothing reads. A WF node's ILK is the orchestrator's: empty
-/// until SY.deploy reads it from the node's status, after its `wf_rules_compile_apply`; its
-/// runtime is `wf.<workflow>`, which SY.wf-rules versions.
+/// unless the package names one, never pinned here (FINDINGS A-417). A WF node's ILK is the
+/// orchestrator's: empty until SY.deploy reads it from the node's status, after its
+/// `wf_rules_compile_apply`; its runtime is `wf.<workflow>`, which SY.wf-rules versions.
 ///
 /// A node whose name a deployment of the same grouping that holds nothing left (a removed one,
 /// FINDINGS A-373, or one that failed at its connection, A-393) takes back that node's ILK,
@@ -223,9 +222,9 @@ impl DeploymentRecord {
             && self.failure.as_ref().is_some_and(Failure::at_connection)
     }
 
-    /// Whether it holds what its blanks gave it (a WhatsApp number, a connection's address, its
-    /// ED's email, a credential key), its package in its grouping and its nodes' names: every
-    /// deployment that is not removed, but one that failed at its connection.
+    /// Whether it holds what its blanks gave it (a connection's address, its ED's email, a
+    /// credential key), its package in its grouping and its nodes' names: every deployment that is
+    /// not removed, but one that failed at its connection.
     pub fn holds(&self) -> bool {
         self.state != DeploymentState::Removed && !self.failed_at_connection()
     }
@@ -516,55 +515,6 @@ pub mod tests {
         assert_eq!(lines, [json!({"n": 0}), json!({"n": 1}), json!({"n": 2})]);
         assert!(store.read_journal("../etc").is_empty());
         assert!(store.append_journal("../x", &json!({})).is_err());
-        let _ = fs::remove_dir_all(store.root());
-    }
-
-    /// A record written while an ED's birth carried its connections (0.1.167 to 0.1.178): its
-    /// founding deployment named them (`connections`), each connection its birth (`birth`), and a
-    /// failure the deployment whose step it was (`failure.deployment_id`). It still reads, without
-    /// them: an ED is born alone now, and each connection is a deployment of its own.
-    #[test]
-    fn a_record_of_a_birth_with_its_connections_still_reads() {
-        let store = temp_store();
-        let record = crate::desired::tests::mailbox_record();
-        let mut written = serde_json::to_value(&record).expect("a record's JSON");
-        written["birth"] = json!("dp7xk3m2qa");
-        written["connections"] = json!(["dp5ccccccc"]);
-        written["state"] = json!("failed");
-        written["failure"] = json!({
-            "operation": "deploy", "step": "check_connection:mailbox",
-            "error_code": CONNECTION_FAILED, "error_detail": "the connection answered auth_failed",
-            "at_ms": 2, "deployment_id": "dp7xk3m2qa", "connection": {"state": "auth_failed"}
-        });
-        fs::write(
-            store
-                .deployments_dir()
-                .join(format!("{}.json", record.deployment_id)),
-            serde_json::to_vec(&written).expect("bytes"),
-        )
-        .expect("written");
-        let (records, unreadable) = store.load_deployments();
-        assert!(unreadable.is_empty(), "{unreadable:?}");
-        let [read] = &records[..] else {
-            panic!("one record: {records:?}")
-        };
-        assert_eq!(read.connection, record.connection);
-        assert!(read.failed_at_connection() && !read.holds());
-        let failure = read.failure.as_ref().expect("its failure");
-        assert_eq!(failure.connection, Some(json!({"state": "auth_failed"})));
-        // Written again, it holds none of what it no longer means.
-        store.save_deployment(read).expect("saved");
-        let again: Value = serde_json::from_slice(
-            &fs::read(
-                store
-                    .deployments_dir()
-                    .join(format!("{}.json", record.deployment_id)),
-            )
-            .expect("read"),
-        )
-        .expect("JSON");
-        assert!(again.get("birth").is_none() && again.get("connections").is_none());
-        assert!(again["failure"].get("deployment_id").is_none(), "{again}");
         let _ = fs::remove_dir_all(store.root());
     }
 

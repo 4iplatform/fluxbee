@@ -3559,13 +3559,18 @@ mod tests {
             "display_name": "Laura",
             "company_name": "Client Co",
             "email": "laura@client.example",
+            "personality": {
+                "timezone": "America/Argentina/Buenos_Aires",
+                "country_code": "AR",
+                "primary_language": "es",
+            },
         });
         for (op, params) in [
             (
                 "cd_deploy",
                 json!({
                     "request_key": "cloud-ed-7f3a",
-                    "source": {"id": "plain-ed", "version": "3"},
+                    "source": {"id": "plain-ed", "version": "4"},
                     "grouping": {"kind": "ed"},
                     "blanks": blanks,
                     "hive": "worker1",

@@ -8,7 +8,7 @@
 //! - its `kind`: `executive` (the base of an ED: it founds the ED and its conscious),
 //!   `capability` (agents behind an ED, IOs to external systems, a WF at its door),
 //!   `infrastructure` (general for all of a tenant's EDs) or `connection` (one IO, an ED's
-//!   channel: its mailbox, its WhatsApp number; docs/digital-executive-v1-stage-4.md §2);
+//!   channel: its mailbox; docs/digital-executive-v1-stage-4.md §2);
 //! - its offer: `origin` (`system`, `catalog`, `custom`) and `offered_to` (`{"tenants": "all"}` or
 //!   `{"tenants": ["tnt:..."]}`, a custom package's one tenant; for a capability, `"eds": "all"` or
 //!   the short ids of the EDs it is offered to);
@@ -16,7 +16,7 @@
 //! - `founds` (an executive only): the person it founds, its names and its email from the blanks
 //!   (an ED is born with its email and no connector, docs/digital-executive-v1.md §61), and its
 //!   document;
-//! - a connection's `family` (`email`, `whatsapp`, ...), its `address` (the blank that holds it),
+//! - a connection's `family` (`email`, ...), its `address` (the blank that holds it),
 //!   its `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its
 //!   IO's status says its connection's state, which SY.deploy waits for);
 //! - `nodes`: each with its role, its kind (`AI`, `IO` or `WF`), its middle name part, its
@@ -124,14 +124,14 @@ const AI_PROVIDERS: &[&str] = &["anthropic", "openai"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageKind {
     /// The base of an ED: it founds the ED, with its email, and its conscious, in a new ED
-    /// grouping (plain-ed 1, whose copy SY.deploy still keeps, founds its own channel too).
+    /// grouping.
     Executive,
     /// An extension of an ED: agents behind it, IOs to external systems, a WF at its door; into an
     /// ED's grouping, or into its tenant's grouping for every ED of the tenant.
     Capability,
     /// General for all of a tenant's EDs, into the tenant's grouping.
     Infrastructure,
-    /// One IO, an ED's channel to people (its mailbox, its WhatsApp number), one instance per
+    /// One IO, an ED's channel to people (its mailbox), one instance per
     /// credential: into an ED's grouping, always after its birth.
     Connection,
 }
@@ -153,12 +153,10 @@ impl PackageKind {
         }
     }
 
-    /// A kind by its name. `ed`, stage 2's name of an executive, is read only where `alias`
-    /// allows it: the copies kept before stage 3, and a filter of the catalog.
-    pub fn parse(name: &str, alias: bool) -> Option<PackageKind> {
+    /// A kind by its name.
+    pub fn parse(name: &str) -> Option<PackageKind> {
         match name {
             "executive" => Some(PackageKind::Executive),
-            "ed" if alias => Some(PackageKind::Executive),
             "capability" => Some(PackageKind::Capability),
             "infrastructure" => Some(PackageKind::Infrastructure),
             "connection" => Some(PackageKind::Connection),
@@ -169,9 +167,7 @@ impl PackageKind {
     /// The work roles of its nodes, each with the node kind that plays it.
     fn roles(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            PackageKind::Executive => {
-                &[(WORK_ROLE_CONSCIOUS, NODE_AI), (WORK_ROLE_CHANNEL, NODE_IO)]
-            }
+            PackageKind::Executive => &[(WORK_ROLE_CONSCIOUS, NODE_AI)],
             PackageKind::Capability => &[
                 (WORK_ROLE_AGENT, NODE_AI),
                 (WORK_ROLE_CONNECTOR, NODE_IO),
@@ -329,9 +325,6 @@ pub enum BlankType {
     /// A personality: timezone (a zone as the IANA database names it), country_code and
     /// primary_language, and optionally region_code, description, biographical and narrative.
     Personality,
-    /// A WhatsApp number: phone_number_id (digits), waba_id, and credential_key, a key of the
-    /// blank's `resource_type` in the tenant.
-    WhatsappChannel,
     /// A key of the blank's `resource_type` in the tenant.
     VaultKey,
     /// An ILK of the deployment's tenant.
@@ -355,7 +348,6 @@ impl BlankType {
         match self {
             BlankType::Name => "name",
             BlankType::Personality => "personality",
-            BlankType::WhatsappChannel => "whatsapp_channel",
             BlankType::VaultKey => "vault_key",
             BlankType::TenantIlk => "tenant_ilk",
             BlankType::Value => "value",
@@ -428,12 +420,12 @@ pub struct CredentialSpec {
 /// What a connection package adds (stage 4 §2.1): its family, the blank that holds its address,
 /// its credential, and whether its IO's status says its connection's state
 /// (`extensions.connection`), which SY.deploy waits for before the IO works for the ED. An IO that
-/// keeps no connection of its own (io.wapp: Meta calls its webhook) reports none.
+/// keeps no connection of its own (one its provider calls by a webhook) reports none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnectionSpec {
     pub family: String,
     /// The `$blank` path of the address: a blank's name, or a field of it
-    /// (`whatsapp.phone_number_id`).
+    /// (`mailbox.address`).
     pub address: String,
     pub credential: CredentialSpec,
     pub reports_connection: bool,
@@ -448,16 +440,15 @@ pub struct FoundsSpec {
 
 /// The person an executive founds: its names and its email, each a template. Its email is exactly
 /// `{"$blank": "<name>"}` of a blank of type email that is not optional
-/// (docs/digital-executive-v1.md §61); a publish names it, and only the copies SY.deploy kept of
-/// plain-ed 1 and 2, whose EDs were born before, have none.
+/// (docs/digital-executive-v1.md §61): one that names none (`null` here) is refused with that form.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PersonSpec {
     pub display_name: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub company_name: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<Value>,
+    #[serde(default)]
+    pub email: Value,
 }
 
 /// An agent's definition: its assets, each a template.
@@ -531,9 +522,7 @@ pub struct Package {
     pub id: String,
     pub version: String,
     pub kind: PackageKind,
-    /// Its offer. `None` only for a copy SY.deploy kept before stage 3 (kind `ed`), which serves
-    /// the deployments that run it and is offered once a publish of the same content gives it one.
-    pub offer: Option<Offer>,
+    pub offer: Offer,
     pub title: String,
     pub description: String,
     pub blanks: Vec<BlankSpec>,
@@ -589,23 +578,12 @@ impl Package {
     }
 }
 
-/// How a package is read: as a publish (its kind's own name, its offer), or as a copy SY.deploy
-/// kept (stage 2's `ed`, and no offer, read too).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reading {
-    Publish,
-    KeptCopy,
-}
-
 /// A package as read, with its hash.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedPackage {
     pub package: Package,
     /// `sha256:` and the SHA-256 of its canonical bytes: what a deployment pins.
     pub hash: String,
-    /// The same of what it deploys: its canonical bytes without its offer, its kind by its own
-    /// name. A copy kept before stage 3 and the publish of its content share it.
-    pub content_hash: String,
     /// The canonical bytes, what SY.deploy keeps as the package's copy.
     pub canonical: Vec<u8>,
 }
@@ -667,11 +645,6 @@ pub fn canonical_bytes(value: &Value) -> Vec<u8> {
     canonical_agent_asset_bytes(value).unwrap_or_else(|_| value.to_string().into_bytes())
 }
 
-/// `sha256:` and the SHA-256 of a value's canonical bytes.
-pub fn value_hash(value: &Value) -> String {
-    format!("sha256:{}", sha256_hex(&canonical_bytes(value)))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPackage {
@@ -725,14 +698,14 @@ struct RawNode {
 
 /// Reads a package and checks it: its sections, its fields, its kind's roles, its door, its offer
 /// and the names its templates use. Any error names what is wrong, never a value.
-pub fn parse_package(raw: &str, reading: Reading) -> Result<ParsedPackage, String> {
+pub fn parse_package(raw: &str) -> Result<ParsedPackage, String> {
     let value: Value =
         serde_json::from_str(raw).map_err(|err| format!("the package is not JSON: {err}"))?;
-    parse_package_value(&value, reading)
+    parse_package_value(&value)
 }
 
 /// The same, of a package already read as JSON (a publish's).
-pub fn parse_package_value(value: &Value, reading: Reading) -> Result<ParsedPackage, String> {
+pub fn parse_package_value(value: &Value) -> Result<ParsedPackage, String> {
     let Some(sections) = value.as_object() else {
         return Err("a package is a JSON object".to_string());
     };
@@ -748,35 +721,24 @@ pub fn parse_package_value(value: &Value, reading: Reading) -> Result<ParsedPack
     }
     let raw: RawPackage = serde_json::from_value(value.clone())
         .map_err(|err| format!("the package does not read: {err}"))?;
-    let package = read_package(raw, reading)?;
-    check_package(&package, reading)?;
+    let package = read_package(raw)?;
+    check_package(&package)?;
     let canonical = canonical_bytes(value);
     let hash = format!("sha256:{}", sha256_hex(&canonical));
-    let mut content = sections.clone();
-    content.remove("origin");
-    content.remove("offered_to");
-    content.insert("kind".to_string(), json!(package.kind.as_str()));
-    let content_hash = value_hash(&Value::Object(content));
     Ok(ParsedPackage {
         package,
         hash,
-        content_hash,
         canonical,
     })
 }
 
-fn read_package(raw: RawPackage, reading: Reading) -> Result<Package, String> {
-    let alias = reading == Reading::KeptCopy;
-    let kind = PackageKind::parse(&raw.kind, alias)
-        .ok_or("a package's kind is one of executive, capability and infrastructure")?;
+fn read_package(raw: RawPackage) -> Result<Package, String> {
+    let kind = PackageKind::parse(&raw.kind)
+        .ok_or("a package's kind is one of executive, capability, infrastructure and connection")?;
     let offer = match (&raw.origin, &raw.offered_to) {
-        (Some(origin), Some(offered_to)) => Some(Offer::parse(kind, origin, offered_to)?),
-        (None, None) if alias => None,
+        (Some(origin), Some(offered_to)) => Offer::parse(kind, origin, offered_to)?,
         _ => return Err("a package names its origin and its offered_to".to_string()),
     };
-    if raw.kind == "ed" && offer.is_some() {
-        return Err("a package with an offer names its kind executive, not ed".to_string());
-    }
     let connection = read_connection(
         kind,
         raw.family,
@@ -829,7 +791,7 @@ fn read_connection(
     }
     let family = family
         .filter(|family| is_token(family))
-        .ok_or("a connection names its family: 1 to 64 of [a-z0-9._-], as email or whatsapp")?;
+        .ok_or("a connection names its family: 1 to 64 of [a-z0-9._-], as email")?;
     let address = match address.as_ref().and_then(Value::as_object) {
         Some(object) if object.len() == 1 => object
             .get("$blank")
@@ -942,7 +904,7 @@ fn read_node(raw: RawNode) -> Result<NodeSpec, String> {
     Ok(node)
 }
 
-fn check_package(package: &Package, reading: Reading) -> Result<(), String> {
+fn check_package(package: &Package) -> Result<(), String> {
     if package.schema != PACKAGE_SCHEMA {
         return Err(format!("a package's schema is {PACKAGE_SCHEMA}"));
     }
@@ -960,13 +922,11 @@ fn check_package(package: &Package, reading: Reading) -> Result<(), String> {
     if let Some(connection) = &package.connection {
         check_connection(package, connection)?;
     }
-    if let Some(offer) = &package.offer {
-        if package.for_every_ed() && offer.eds != Audience::All {
-            return Err(
-                "a capability for every ED of its tenant is offered to all of them: its offered_to names no eds"
-                    .to_string(),
-            );
-        }
+    if package.for_every_ed() && package.offer.eds != Audience::All {
+        return Err(
+            "a capability for every ED of its tenant is offered to all of them: its offered_to names no eds"
+                .to_string(),
+        );
     }
     let refs = known_refs(package);
     let check = |template: &Value, what: &str| {
@@ -978,15 +938,8 @@ fn check_package(package: &Package, reading: Reading) -> Result<(), String> {
             if let Some(company) = &founds.person.company_name {
                 check(company, "the person's company_name")?;
             }
-            match &founds.person.email {
-                Some(email) => {
-                    check_person_email(package, email)?;
-                    check(email, "the person's email")?;
-                }
-                // A copy SY.deploy kept of plain-ed 1 or 2 founds its ED with no email of its own.
-                None if reading == Reading::KeptCopy => {}
-                None => return Err(PERSON_EMAIL_FORM.to_string()),
-            }
+            check_person_email(package, &founds.person.email)?;
+            check(&founds.person.email, "the person's email")?;
             if !founds.document.is_object() {
                 return Err("the person's document is an object".to_string());
             }
@@ -1052,8 +1005,8 @@ fn check_package(package: &Package, reading: Reading) -> Result<(), String> {
 
 /// What a vault entry gives (FINDINGS A-400..A-402): one node the key of one blank, since
 /// SY.vault keeps one list of the nodes that read a key and a deployment's `vault_assign`
-/// replaces it. The key is exactly `{"$blank": ...}` naming a `vault_key` blank, or a
-/// `whatsapp_channel`'s `credential_key`: never a literal or a `$ref`, since a package deploys
+/// replaces it. The key is exactly `{"$blank": ...}` naming a `vault_key` blank: never a literal
+/// or a `$ref`, since a package deploys
 /// more than once and each order names its own key. The entry is of its blank's `resource_type`,
 /// the one SY.deploy checks the key by (`CREDENTIAL_MISSING`), and never an AI provider's: an
 /// agent reads its tenant's general key, which the assignment would make one node's. And a blank
@@ -1063,23 +1016,14 @@ fn check_vault_entry<'a>(
     vault: &'a VaultSpec,
     given: &mut BTreeSet<&'a str>,
 ) -> Result<(), String> {
-    let form = || {
-        "a vault entry's key is a blank's: {\"$blank\": \"<a vault_key blank>\"} or \
-         {\"$blank\": \"<a whatsapp_channel blank>.credential_key\"}"
-            .to_string()
-    };
+    let form =
+        || "a vault entry's key is a blank's: {\"$blank\": \"<a vault_key blank>\"}".to_string();
     let Ok(Some(Placeholder::Blank { path, .. })) = placeholder(&vault.key, TemplateKind::Plain)
     else {
         return Err(form());
     };
     let blank = package.blank(path).ok_or_else(form)?;
-    let field = &path[blank.name.len()..];
-    let fits = match blank.blank_type {
-        BlankType::VaultKey => field.is_empty(),
-        BlankType::WhatsappChannel => field == ".credential_key",
-        _ => false,
-    };
-    if !fits {
+    if blank.blank_type != BlankType::VaultKey || path != blank.name {
         return Err(form());
     }
     if blank.resource_type.as_deref() != Some(vault.resource_type.as_str()) {
@@ -1265,10 +1209,7 @@ fn check_blank_specs(blanks: &[BlankSpec]) -> Result<BTreeMap<&str, &BlankSpec>,
                 ));
             }
         }
-        let needs_resource = matches!(
-            blank.blank_type,
-            BlankType::WhatsappChannel | BlankType::VaultKey
-        );
+        let needs_resource = blank.blank_type == BlankType::VaultKey;
         match (&blank.resource_type, needs_resource) {
             (None, true) => {
                 return Err(format!(
@@ -1686,8 +1627,8 @@ fn blank_error(blank: &str, reason: impl Into<String>) -> BlankError {
 
 /// The checks of the blanks' values: every blank the package declares is filled, but an optional
 /// one, and nothing more, each checked by its type. The checks that need the tenant's keys or the
-/// other deployments are the caller's (`key_requirements`, `whatsapp_numbers`,
-/// `connection_address`, `person_email`).
+/// other deployments are the caller's (`key_requirements`, `connection_address`,
+/// `person_email`).
 pub fn check_blanks(package: &Package, blanks: &Value) -> Result<(), BlankError> {
     let Some(values) = blanks.as_object() else {
         return Err(blank_error(
@@ -1781,11 +1722,6 @@ const PERSONALITY_FIELDS: &[&str] = &[
     "narrative",
 ];
 
-const WHATSAPP_FIELDS: &[&str] = &["phone_number_id", "waba_id", "credential_key"];
-
-/// A WhatsApp phone number id's most digits.
-const PHONE_NUMBER_ID_MAX: usize = 32;
-
 fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
     let name = blank.name.as_str();
     match blank.blank_type {
@@ -1822,27 +1758,6 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
                 }
             }
             Ok(())
-        }
-        BlankType::WhatsappChannel => {
-            let Some(object) = value.as_object() else {
-                return Err(blank_error(name, "is an object"));
-            };
-            only_fields(name, object, WHATSAPP_FIELDS)?;
-            let phone = object
-                .get("phone_number_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if phone.is_empty()
-                || phone.len() > PHONE_NUMBER_ID_MAX
-                || !phone.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Err(blank_error(
-                    name,
-                    format!("'s phone_number_id is 1 to {PHONE_NUMBER_ID_MAX} digits"),
-                ));
-            }
-            check_text(name, "waba_id", object.get("waba_id"), 64)?;
-            check_vault_key(name, "credential_key", object.get("credential_key"))
         }
         BlankType::VaultKey => check_vault_key(name, "", Some(value)),
         BlankType::TenantIlk => {
@@ -1995,9 +1910,6 @@ pub fn key_requirements(package: &Package, blanks: &Value) -> Vec<KeyRequirement
             continue;
         };
         let key = match blank.blank_type {
-            BlankType::WhatsappChannel => {
-                blank_value(blanks, &format!("{}.credential_key", blank.name))
-            }
             BlankType::VaultKey => blank_value(blanks, &blank.name),
             _ => None,
         };
@@ -2013,23 +1925,11 @@ pub fn key_requirements(package: &Package, blanks: &Value) -> Vec<KeyRequirement
     out
 }
 
-/// The WhatsApp numbers the blanks hold, which no other deployment may hold (`NUMBER_TAKEN`).
-pub fn whatsapp_numbers(package: &Package, blanks: &Value) -> Vec<String> {
-    package
-        .blanks
-        .iter()
-        .filter(|blank| blank.blank_type == BlankType::WhatsappChannel)
-        .filter_map(|blank| blank_value(blanks, &format!("{}.phone_number_id", blank.name)))
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
-
 /// The email an executive's person is born with (`founds.person.email`), as its blanks hold it,
-/// trimmed; `None` for a package that founds no person with an email (a kept copy of plain-ed 1 or
-/// 2), or blanks that do not hold it. Letter case is the caller's to ignore, as for an address.
+/// trimmed; `None` for a package that founds no person, or blanks that do not hold it. Letter
+/// case is the caller's to ignore, as for an address.
 pub fn person_email(package: &Package, blanks: &Value) -> Option<String> {
-    let template = package.founds.as_ref()?.person.email.as_ref()?;
+    let template = &package.founds.as_ref()?.person.email;
     let path = template.get("$blank")?.as_str()?;
     let text = blank_value(blanks, path)?.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_string())
@@ -2171,50 +2071,19 @@ pub mod tests {
     /// (docs/digital-executive-v1.md §61).
     pub const PLAIN_ED_4: &str = include_str!("../packaging/solutions/plain-ed/4.json");
 
-    /// The plain ED's versions before it: 1 with its own WhatsApp channel, 2 with none, both with
-    /// no email; SY.deploy reads the copies it kept of them. And two connections (stage 4 §6).
-    pub const PLAIN_ED: &str = include_str!("fixtures/packages/plain-ed-1.json");
-    pub const PLAIN_ED_2: &str = include_str!("fixtures/packages/plain-ed-2.json");
+    /// An email connection (stage 4 §6), the fixture of the generic connection's checks.
     pub const EMAIL_IMAP: &str = include_str!("fixtures/packages/email-imap-1.json");
-    pub const WHATSAPP: &str = include_str!("fixtures/packages/whatsapp-1.json");
 
     pub fn plain_ed_4() -> ParsedPackage {
         shipped(PLAIN_ED_4)
     }
 
-    /// plain-ed 1 as SY.deploy reads the copy it kept: its own WhatsApp channel, no email.
-    pub fn plain_ed_1() -> ParsedPackage {
-        parse_package(PLAIN_ED, Reading::KeptCopy).expect("plain-ed 1's copy reads")
-    }
-
-    /// plain-ed 1 with its person's email, as a publish names it now: an executive with its own
-    /// IO, for the checks of an executive's nodes and templates.
-    fn plain_ed_1_with_email() -> Value {
-        let mut value = json_of(PLAIN_ED);
-        value["blanks"]
-            .as_array_mut()
-            .expect("blanks")
-            .push(json!({"name": "email", "type": "email", "description": "The ED's email."}));
-        value["founds"]["person"]["email"] = json!({"$blank": "email"});
-        value
-    }
-
     fn shipped(raw: &str) -> ParsedPackage {
-        parse_package(raw, Reading::Publish).expect("a shipped package parses")
+        parse_package(raw).expect("a shipped package parses")
     }
 
     fn json_of(raw: &str) -> Value {
         serde_json::from_str(raw).expect("json")
-    }
-
-    /// The plain ED's copy as SY.deploy kept it before stage 3: kind `ed`, no offer.
-    pub fn plain_ed_kept_before_stage_3() -> Value {
-        let mut value: Value = serde_json::from_str(PLAIN_ED).expect("json");
-        value["kind"] = json!("ed");
-        let fields = value.as_object_mut().expect("object");
-        fields.remove("origin");
-        fields.remove("offered_to");
-        value
     }
 
     /// The billing capability, as JSON.
@@ -2267,7 +2136,7 @@ pub mod tests {
           "role": "crm",
           "kind": "IO",
           "middle": "crm",
-          "runtime": "io.api",
+          "runtime": "io.crm",
           "work_role": "connector",
           "config": {
             "auth": {
@@ -2379,18 +2248,17 @@ pub mod tests {
         serde_json::from_str(BILLING).expect("the billing fixture is JSON")
     }
 
-    fn refused(value: &Value, reading: Reading) -> String {
-        parse_package_value(value, reading).expect_err("refused")
+    fn refused(value: &Value) -> String {
+        parse_package_value(value).expect_err("refused")
     }
 
     #[test]
     fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
-        // FINDINGS A-400..A-402. A vault_key blank's, and a whatsapp_channel's credential_key.
-        assert!(parse_package_value(&billing(), Reading::Publish).is_ok());
-        for raw in [PLAIN_ED_4, WHATSAPP, EMAIL_IMAP] {
+        // FINDINGS A-400..A-402. A vault_key blank's, whole.
+        assert!(parse_package_value(&billing()).is_ok());
+        for raw in [PLAIN_ED_4, EMAIL_IMAP] {
             shipped(raw);
         }
-        assert!(parse_package_value(&plain_ed_1_with_email(), Reading::Publish).is_ok());
         let change = |edit: &dyn Fn(&mut Value)| {
             let mut value = billing();
             edit(&mut value);
@@ -2452,17 +2320,9 @@ pub mod tests {
             ),
         ];
         for (value, expected) in cases {
-            let err = refused(&value, Reading::Publish);
+            let err = refused(&value);
             assert!(err.contains(expected), "{expected:?} not in {err:?}");
         }
-        // A whatsapp_channel blank's key is its credential_key, nothing else of it.
-        let mut value = json_of(WHATSAPP);
-        value["vault"][0]["key"] = json!({"$blank": "whatsapp.phone_number_id"});
-        assert!(refused(&value, Reading::Publish).contains("is a blank's"));
-        // A copy SY.deploy kept is read by the same rule.
-        let mut value = plain_ed_kept_before_stage_3();
-        value["vault"][0]["key"] = json!("acme-wapp");
-        assert!(refused(&value, Reading::KeptCopy).contains("is a blank's"));
     }
 
     #[test]
@@ -2474,11 +2334,11 @@ pub mod tests {
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
-            Some(Offer {
+            Offer {
                 origin: Origin::System,
                 tenants: Audience::All,
                 eds: Audience::All,
-            })
+            }
         );
         assert_eq!(package.deploys_into(), GROUPING_ED);
         assert!(
@@ -2490,10 +2350,7 @@ pub mod tests {
         // The same bytes always give the same hash; a change gives another.
         assert_eq!(plain_ed_4().hash, parsed.hash);
         let changed = PLAIN_ED_4.replace("\"version\": \"4\"", "\"version\": \"5\"");
-        assert_ne!(
-            parse_package(&changed, Reading::Publish).expect("v5").hash,
-            parsed.hash
-        );
+        assert_ne!(parse_package(&changed).expect("v5").hash, parsed.hash);
     }
 
     #[test]
@@ -2514,7 +2371,7 @@ pub mod tests {
             ]
         );
         let founds = package.founds.as_ref().expect("founds");
-        assert_eq!(founds.person.email, Some(json!({"$blank": "email"})));
+        assert_eq!(founds.person.email, json!({"$blank": "email"}));
         assert!(
             founds.document.get("channels").is_none(),
             "{}",
@@ -2555,8 +2412,7 @@ pub mod tests {
             Some("Laura@Acme.example".to_string())
         );
         assert_eq!(person_email(&package, &json!({})), None);
-        assert_eq!(person_email(&plain_ed_1().package, &blanks), None);
-        let capability = parse_package_value(&billing(), Reading::Publish).expect("billing");
+        let capability = parse_package_value(&billing()).expect("billing");
         assert_eq!(person_email(&capability.package, &blanks), None);
         // Its blank is filled, an email address.
         let filled = json!({
@@ -2592,22 +2448,13 @@ pub mod tests {
     }
 
     #[test]
-    fn an_executive_names_its_person_s_email_a_blank_of_type_email_and_a_kept_copy_may_not() {
-        // plain-ed 1 and 2 found their person with no email: refused as a publish, read as the
-        // copies SY.deploy kept.
-        for raw in [PLAIN_ED, PLAIN_ED_2] {
-            let err = refused(&json_of(raw), Reading::Publish);
-            assert!(err.contains("names its email"), "{err}");
-            let kept = parse_package(raw, Reading::KeptCopy).expect("its copy reads");
-            assert_eq!(kept.package.founds.expect("founds").person.email, None);
-        }
+    fn an_executive_names_its_person_s_email_a_blank_of_type_email() {
         let mut no_email = json_of(PLAIN_ED_4);
         no_email["founds"]["person"]
             .as_object_mut()
             .expect("person")
             .remove("email");
-        assert!(refused(&no_email, Reading::Publish).contains("names its email"));
-        assert!(parse_package_value(&no_email, Reading::KeptCopy).is_ok());
+        assert!(refused(&no_email).contains("names its email"));
         let change = |edit: &dyn Fn(&mut Value)| {
             let mut value = json_of(PLAIN_ED_4);
             edit(&mut value);
@@ -2632,43 +2479,32 @@ pub mod tests {
             change(&|v| v["founds"]["person"]["email"] = json!({"address": {"$blank": "email"}})),
         ];
         for value in cases {
-            let err = refused(&value, Reading::Publish);
+            let err = refused(&value);
             assert!(
                 err.contains("names its email") || err.contains("optional"),
                 "{err}: {}",
                 value["founds"]["person"]
             );
-            // A kept copy that names an email names it the same way.
-            assert!(parse_package_value(&value, Reading::KeptCopy).is_err());
         }
     }
 
     #[test]
-    fn ed_is_read_only_in_a_copy_kept_before_stage_3_which_has_the_same_content() {
-        let kept = plain_ed_kept_before_stage_3();
-        let copy = parse_package_value(&kept, Reading::KeptCopy).expect("the kept copy reads");
-        assert_eq!(copy.package.kind, PackageKind::Executive);
-        assert_eq!(copy.package.offer, None);
-        // What it deploys is the shipped package's; its bytes, and the hash its deployments pin,
-        // are its own.
-        assert_eq!(copy.content_hash, plain_ed_1().content_hash);
-        assert_ne!(copy.hash, plain_ed_1().hash);
-        assert_eq!(copy.hash, value_hash(&kept));
-        // A publish names its kind's own name and its offer.
-        assert!(refused(&kept, Reading::Publish).contains("kind"));
-        let mut no_offer: Value = serde_json::from_str(PLAIN_ED).expect("json");
-        no_offer.as_object_mut().expect("o").remove("offered_to");
-        assert!(refused(&no_offer, Reading::Publish).contains("offered_to"));
-        let mut ed_with_offer: Value = serde_json::from_str(PLAIN_ED).expect("json");
-        ed_with_offer["kind"] = json!("ed");
-        assert!(refused(&ed_with_offer, Reading::KeptCopy).contains("executive"));
+    fn a_package_names_one_of_the_four_kinds_and_its_offer() {
+        let mut unknown = json_of(PLAIN_ED_4);
+        unknown["kind"] = json!("service");
+        assert!(refused(&unknown).contains("kind"));
+        for section in ["origin", "offered_to"] {
+            let mut no_offer = json_of(PLAIN_ED_4);
+            no_offer.as_object_mut().expect("o").remove(section);
+            assert!(refused(&no_offer).contains("offered_to"), "{section}");
+        }
     }
 
     /// FINDINGS A-417: an AI's or an IO's runtime version is `current` unless its package names
     /// one, its author's call; a WF names none.
     #[test]
     fn a_node_runs_current_unless_its_package_names_a_version() {
-        let parsed = parse_package_value(&billing(), Reading::Publish).expect("billing reads");
+        let parsed = parse_package_value(&billing()).expect("billing reads");
         for node in &parsed.package.nodes {
             let expected = if node.is_wf() {
                 ""
@@ -2680,20 +2516,20 @@ pub mod tests {
 
         let mut named = billing();
         named["nodes"][1]["runtime_version"] = json!("0.1.170");
-        let parsed = parse_package_value(&named, Reading::Publish).expect("a version reads");
+        let parsed = parse_package_value(&named).expect("a version reads");
         assert_eq!(parsed.package.nodes[1].runtime_version, "0.1.170");
 
         let mut bad = billing();
         bad["nodes"][1]["runtime_version"] = json!("Latest!");
-        assert!(refused(&bad, Reading::Publish).contains("names its runtime version"));
+        assert!(refused(&bad).contains("names its runtime version"));
         let mut wf = billing();
         wf["nodes"][2]["runtime_version"] = json!("current");
-        assert!(refused(&wf, Reading::Publish).contains("a WF has no runtime nor runtime version"));
+        assert!(refused(&wf).contains("a WF has no runtime nor runtime version"));
     }
 
     #[test]
     fn a_capability_has_one_door_a_wf_and_agents_and_connectors() {
-        let parsed = parse_package_value(&billing(), Reading::Publish).expect("billing reads");
+        let parsed = parse_package_value(&billing()).expect("billing reads");
         let package = &parsed.package;
         assert_eq!(package.kind, PackageKind::Capability);
         assert_eq!(package.deploys_into(), GROUPING_ED);
@@ -2827,7 +2663,7 @@ pub mod tests {
             ),
         ];
         for (value, expected) in cases {
-            let err = refused(&value, Reading::Publish);
+            let err = refused(&value);
             assert!(err.contains(expected), "{expected:?} not in {err:?}");
         }
     }
@@ -2836,55 +2672,74 @@ pub mod tests {
     fn a_capability_of_every_ed_starts_from_the_consciouses_and_names_no_ed() {
         let mut value = billing();
         value["nodes"][2]["definition"]["start_from"] = json!([consciouses_marker()]);
-        let parsed = parse_package_value(&value, Reading::Publish).expect("every ED's");
+        let parsed = parse_package_value(&value).expect("every ED's");
         assert!(parsed.package.for_every_ed());
         assert_eq!(parsed.package.deploys_into(), GROUPING_TENANT);
         // It names no ED: neither its ILK nor its conscious.
         let mut named = value.clone();
         named["nodes"][0]["config"]["speaks_for"] = json!({"$ref": "grouping.ilk_id"});
-        assert!(refused(&named, Reading::Publish).contains("grouping.ilk_id"));
+        assert!(refused(&named).contains("grouping.ilk_id"));
         let mut named = value.clone();
         named["nodes"][0]["config"]["conscious"] = json!({"$ref": "grouping.conscious"});
-        assert!(refused(&named, Reading::Publish).contains("grouping.conscious"));
+        assert!(refused(&named).contains("grouping.conscious"));
         // It is offered to every ED of its tenant.
         let mut narrowed = value;
         narrowed["offered_to"]["eds"] = json!(["ed4qm7k2xa"]);
-        assert!(refused(&narrowed, Reading::Publish).contains("all of them"));
+        assert!(refused(&narrowed).contains("all of them"));
     }
 
     #[test]
     fn an_executive_and_an_infrastructure_hold_their_own_roles() {
-        let plain = plain_ed_1_with_email();
+        let plain = json_of(PLAIN_ED_4);
         let mut no_founds = plain.clone();
         no_founds.as_object_mut().expect("o").remove("founds");
-        assert!(refused(&no_founds, Reading::Publish).contains("founds"));
+        assert!(refused(&no_founds).contains("founds"));
+        // One conscious, and no other role: an ED's channel is a connection's (stage 4 §2).
         let mut two = plain.clone();
-        two["nodes"][1]["work_role"] = json!("conscious");
-        assert!(!refused(&two, Reading::Publish).is_empty());
-        let mut agent = plain.clone();
-        agent["nodes"][1]["work_role"] = json!("connector");
-        assert!(refused(&agent, Reading::Publish).contains("work_role"));
+        let mut second = plain["nodes"][0].clone();
+        second["role"] = json!("second");
+        two["nodes"].as_array_mut().expect("nodes").push(second);
+        assert!(!refused(&two).is_empty());
+        for (kind, work_role) in [("IO", "channel"), ("AI", "agent"), ("IO", "connector")] {
+            let mut other = plain.clone();
+            let mut node = plain["nodes"][0].clone();
+            node["role"] = json!("other");
+            node["middle"] = json!("other");
+            node["kind"] = json!(kind);
+            node["work_role"] = json!(work_role);
+            if kind == "IO" {
+                let fields = node.as_object_mut().expect("o");
+                fields.remove("provider");
+                fields.remove("definition");
+                node["runtime"] = json!("io.imap");
+                node["config"] = json!({});
+            }
+            other["nodes"].as_array_mut().expect("nodes").push(node);
+            let why = refused(&other);
+            assert!(why.contains("work_role"), "{kind} {work_role}: {why}");
+        }
+        // It founds the conscious, so it cannot name it as an ED's.
         let mut conscious_ref = plain.clone();
-        conscious_ref["nodes"][1]["config"]["io"]["dst_node"] =
+        conscious_ref["nodes"][0]["config"]["behavior"]["conscious"] =
             json!({"$ref": "grouping.conscious"});
-        assert!(refused(&conscious_ref, Reading::Publish).contains("grouping.conscious"));
+        assert!(refused(&conscious_ref).contains("grouping.conscious"));
         let mut eds = plain;
         eds["offered_to"]["eds"] = json!("all");
-        assert!(refused(&eds, Reading::Publish).contains("only a capability"));
+        assert!(refused(&eds).contains("only a capability"));
 
         let mut infra = billing();
         infra["kind"] = json!("infrastructure");
         infra["offered_to"] = json!({"tenants": "all"});
         infra["nodes"].as_array_mut().expect("nodes").pop();
-        let parsed = parse_package_value(&infra, Reading::Publish).expect("infrastructure");
+        let parsed = parse_package_value(&infra).expect("infrastructure");
         assert_eq!(parsed.package.deploys_into(), GROUPING_TENANT);
         let mut with_wf = billing();
         with_wf["kind"] = json!("infrastructure");
         with_wf["offered_to"] = json!({"tenants": "all"});
-        assert!(refused(&with_wf, Reading::Publish).contains("work_role"));
+        assert!(refused(&with_wf).contains("work_role"));
         let mut named_ed = infra;
         named_ed["nodes"][0]["config"]["ed"] = json!({"$ref": "grouping.ilk_id"});
-        assert!(refused(&named_ed, Reading::Publish).contains("grouping.ilk_id"));
+        assert!(refused(&named_ed).contains("grouping.ilk_id"));
     }
 
     #[test]
@@ -2894,11 +2749,7 @@ pub mod tests {
         let mut custom = billing();
         custom["origin"] = json!("custom");
         custom["offered_to"] = json!({"tenants": [tenant], "eds": ["ed4qm7k2xa"]});
-        let offer = parse_package_value(&custom, Reading::Publish)
-            .expect("custom")
-            .package
-            .offer
-            .expect("an offer");
+        let offer = parse_package_value(&custom).expect("custom").package.offer;
         assert_eq!(offer.origin, Origin::Custom);
         assert!(offer.tenants.admits(tenant) && !offer.tenants.admits(other));
         assert!(offer.eds.admits("ed4qm7k2xa") && !offer.eds.admits("ed5aaaaaaa"));
@@ -2910,7 +2761,7 @@ pub mod tests {
             let mut value = billing();
             value["origin"] = origin;
             value["offered_to"] = offered_to;
-            refused(&value, Reading::Publish)
+            refused(&value)
         };
         assert!(refused_offer(json!("custom"), json!({"tenants": "all"})).contains("one tenant"));
         assert!(
@@ -2934,39 +2785,39 @@ pub mod tests {
     fn a_section_it_cannot_build_refuses_the_package() {
         let mut value = json_of(PLAIN_ED_4);
         value["workflows"] = json!([]);
-        let err = refused(&value, Reading::Publish);
+        let err = refused(&value);
         assert!(
             err.contains("cannot build") && err.contains("workflows"),
             "{err}"
         );
         let mut value = json_of(PLAIN_ED_4);
         value["extras"] = json!({});
-        assert!(parse_package_value(&value, Reading::Publish).is_err());
+        assert!(parse_package_value(&value).is_err());
     }
 
     #[test]
     fn a_template_naming_what_is_not_declared_refuses_the_package() {
-        let plain = plain_ed_1_with_email();
+        let plain = json_of(PLAIN_ED_4);
         let mut value = plain.clone();
-        value["nodes"][1]["config"]["io"]["dst_node"] = json!({"$ref": "nodes.brain.node_name"});
-        assert!(refused(&value, Reading::Publish).contains("nodes.brain.node_name"));
+        value["nodes"][0]["config"]["behavior"]["peer"] = json!({"$ref": "nodes.brain.node_name"});
+        assert!(refused(&value).contains("nodes.brain.node_name"));
         let mut value = plain.clone();
         value["nodes"][0]["config"]["speaks_as"] = json!({"$blank": "boss"});
-        assert!(refused(&value, Reading::Publish).contains("boss"));
+        assert!(refused(&value).contains("boss"));
         let mut value = plain.clone();
         value["nodes"][0]["config"]["x"] = json!({"$schema": "y"});
-        assert!(refused(&value, Reading::Publish).contains("placeholders"));
-        let mut value = plain.clone();
-        value["nodes"][0]["kind"] = json!("XX");
-        assert!(parse_package_value(&value, Reading::Publish).is_err());
+        assert!(refused(&value).contains("placeholders"));
         let mut value = plain;
+        value["nodes"][0]["kind"] = json!("XX");
+        assert!(parse_package_value(&value).is_err());
+        let mut value = billing();
         value["vault"][0]["to"] = json!("nobody");
-        assert!(parse_package_value(&value, Reading::Publish).is_err());
+        assert!(parse_package_value(&value).is_err());
     }
 
     #[test]
     fn a_wf_definition_takes_its_blanks_and_sy_deploy_s_refs_and_keeps_its_own() {
-        let parsed = parse_package_value(&billing(), Reading::Publish).expect("billing");
+        let parsed = parse_package_value(&billing()).expect("billing");
         let door = parsed.package.door().expect("door").clone();
         let refs = BTreeMap::from([
             (
@@ -3038,12 +2889,12 @@ pub mod tests {
 
     #[test]
     fn the_blanks_are_exactly_the_package_s_each_checked_by_its_type() {
-        let package = plain_ed_1().package;
+        let package = plain_ed_4().package;
         let blanks = json!({
             "display_name": "Laura Gómez",
             "company_name": "Acme",
-            "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"},
-            "whatsapp": {"phone_number_id": "1234567890", "waba_id": "998877", "credential_key": "acme-laura-wapp"}
+            "email": "laura@acme.example",
+            "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
         });
         assert_eq!(check_blanks(&package, &blanks), Ok(()));
         let refused = |change: &dyn Fn(&mut Value), blank: &str| {
@@ -3063,25 +2914,10 @@ pub mod tests {
             "display_name",
         );
         refused(&|b| b["personality"]["mood"] = json!("x"), "personality");
-        refused(
-            &|b| b["whatsapp"]["phone_number_id"] = json!("+54 9 11"),
-            "whatsapp",
-        );
-        refused(
-            &|b| b["whatsapp"]["credential_key"] = json!("Bad Key"),
-            "whatsapp",
-        );
-        assert_eq!(
-            key_requirements(&package, &blanks),
-            [KeyRequirement {
-                key: "acme-laura-wapp".to_string(),
-                resource_type: "whatsapp".to_string()
-            }]
-        );
-        assert_eq!(whatsapp_numbers(&package, &blanks), ["1234567890"]);
-        let billing = parse_package_value(&billing(), Reading::Publish)
-            .expect("billing")
-            .package;
+        refused(&|b| b["email"] = json!("laura at acme"), "email");
+        // An executive names no key: the tenant holds none for it.
+        assert_eq!(key_requirements(&package, &blanks), []);
+        let billing = parse_package_value(&billing()).expect("billing").package;
         assert_eq!(
             check_blanks(&billing, &json!({"crm_key": "Not A Key"}))
                 .expect_err("refused")
@@ -3166,8 +3002,8 @@ pub mod tests {
                     path.display()
                 );
                 let raw = std::fs::read_to_string(&path).expect("readable");
-                let parsed = parse_package(&raw, Reading::Publish)
-                    .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+                let parsed =
+                    parse_package(&raw).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
                 let package = &parsed.package;
                 assert_eq!(
                     (package.id.as_str(), package.version.as_str()),
@@ -3175,12 +3011,7 @@ pub mod tests {
                     "{}",
                     path.display()
                 );
-                assert_eq!(
-                    package.offer.as_ref().map(|offer| offer.origin),
-                    Some(Origin::System),
-                    "{}",
-                    path.display()
-                );
+                assert_eq!(package.offer.origin, Origin::System, "{}", path.display());
                 let value: Value = serde_json::from_str(&raw).expect("json");
                 assert!(
                     serde_json::to_vec(&value).expect("bytes").len() <= PACKAGE_MAX_BYTES,
@@ -3262,54 +3093,11 @@ pub mod tests {
         assert_eq!(blanks[0]["optional"], json!(false));
         assert!(blanks[0].get("options").is_none());
 
-        let whatsapp = shipped(WHATSAPP).package;
-        let connection = whatsapp.connection.as_ref().expect("a connection");
-        assert_eq!(
-            (connection.family.as_str(), connection.address.as_str()),
-            ("whatsapp", "whatsapp.phone_number_id")
-        );
-        assert!(!connection.reports_connection);
-        assert_eq!(connection.credential.kind, CredentialKind::Token);
-        let fields: Vec<&str> = connection
-            .credential
-            .fields
-            .iter()
-            .map(|field| field.name.as_str())
-            .collect();
-        assert_eq!(fields, ["access_token", "app_secret", "verify_token"]);
-        // io.wapp's node and config as plain-ed 1 had them, its destination the ED's conscious.
-        let plain = plain_ed_1().package;
-        let node = whatsapp.connection_node().expect("its IO");
-        assert_eq!(
-            (
-                node.role.as_str(),
-                node.middle.as_deref(),
-                node.runtime.as_str()
-            ),
-            ("channel", Some("wapp"), "io.wapp")
-        );
-        let mut expected = plain.nodes[1].config.clone();
-        expected["io"]["dst_node"] = json!({"$ref": "grouping.conscious"});
-        assert_eq!(node.config, expected);
-        assert_eq!(
-            whatsapp_numbers(
-                &whatsapp,
-                &json!({"whatsapp": {"phone_number_id": "5550001", "waba_id": "1", "credential_key": "k"}})
-            ),
-            ["5550001"]
-        );
-        assert_eq!(
-            connection_address(
-                &whatsapp,
-                &json!({"whatsapp": {"phone_number_id": "5550001"}})
-            ),
-            Some("5550001".to_string())
-        );
         assert_eq!(
             connection_address(&email, &json!({"address": " Laura@Acme.example "})),
             Some("Laura@Acme.example".to_string())
         );
-        assert_eq!(connection_address(&plain, &json!({})), None);
+        assert_eq!(connection_address(&plain_ed_4().package, &json!({})), None);
     }
 
     #[test]
@@ -3428,14 +3216,14 @@ pub mod tests {
             ),
         ];
         for (value, expected) in cases {
-            let err = refused(&value, Reading::Publish);
+            let err = refused(&value);
             assert!(err.contains(expected), "{expected:?} not in {err:?}");
         }
         // An oauth credential, once whole, reads: its provider and scopes, no fields.
         let mut google = json_of(EMAIL_IMAP);
         google["id"] = json!("email-google");
         google["credential"] = oauth;
-        let parsed = parse_package_value(&google, Reading::Publish).expect("an oauth connection");
+        let parsed = parse_package_value(&google).expect("an oauth connection");
         let credential = &parsed.package.connection.expect("connection").credential;
         assert_eq!(
             (credential.kind, credential.provider.as_deref()),
@@ -3444,13 +3232,13 @@ pub mod tests {
         // A connection's parts on another kind are refused.
         let mut executive = json_of(PLAIN_ED_4);
         executive["family"] = json!("email");
-        assert!(refused(&executive, Reading::Publish).contains("only a connection"));
+        assert!(refused(&executive).contains("only a connection"));
         let mut capability = billing();
         capability["reports_connection"] = json!(true);
-        assert!(refused(&capability, Reading::Publish).contains("only a connection"));
+        assert!(refused(&capability).contains("only a connection"));
         // The kind is read by its name, and listed among the four.
         assert_eq!(
-            PackageKind::parse("connection", false),
+            PackageKind::parse("connection"),
             Some(PackageKind::Connection)
         );
         assert_eq!(PackageKind::ALL.len(), 4);
@@ -3592,7 +3380,7 @@ pub mod tests {
                 "no optional",
             ),
         ] {
-            let err = refused(&value, Reading::Publish);
+            let err = refused(&value);
             assert!(err.contains(expected), "{expected:?} not in {err:?}");
         }
     }
@@ -3607,7 +3395,7 @@ pub mod tests {
         capability["nodes"][1]["config"]["since"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
         capability["nodes"][2]["definition"]["description"] =
             json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
-        let parsed = parse_package_value(&capability, Reading::Publish).expect("billing");
+        let parsed = parse_package_value(&capability).expect("billing");
         let door = parsed.package.door().expect("door").clone();
         let refs = BTreeMap::from([(
             REF_DEPLOYMENT_CREATED_AT.to_string(),
@@ -3626,13 +3414,13 @@ pub mod tests {
         );
         let mut executive = json_of(PLAIN_ED_4);
         executive["founds"]["document"]["born_at"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
-        assert!(parse_package_value(&executive, Reading::Publish).is_ok());
+        assert!(parse_package_value(&executive).is_ok());
         // Another name in the deployment's namespace is none of a package's.
         executive["founds"]["document"]["born_at"] = json!({"$ref": "deployment.id"});
-        assert!(refused(&executive, Reading::Publish).contains("deployment.id"));
+        assert!(refused(&executive).contains("deployment.id"));
         // The ED's conscious is known to a connection, as to a capability of one ED.
         let mut connection = json_of(EMAIL_IMAP);
         connection["nodes"][0]["config"]["io"]["dst_node"] = json!({"$ref": "grouping.conscious"});
-        assert!(parse_package_value(&connection, Reading::Publish).is_ok());
+        assert!(parse_package_value(&connection).is_ok());
     }
 }

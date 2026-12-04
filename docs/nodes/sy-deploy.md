@@ -6,8 +6,8 @@ publishes to it (`cd_publish`), the packages Fluxbee ships (the plain Digital Ex
 `plain-ed`) and the ones Archi makes. A package is of one of four kinds: an `executive`, whose
 deployment is an ED's birth, the ED born with its email and no connector; a `capability`, agents
 behind an ED with a WF at its door; an `infrastructure`, general for a tenant's EDs; a
-`connection`, one IO that is an ED's channel (its mailbox, its WhatsApp number), always a later
-order into the ED's grouping. It keeps no ED data: what an ED is lives in identity (each part's
+`connection`, one IO that is an ED's channel (its mailbox), always a later order into the ED's
+grouping. It keeps no ED data: what an ED is lives in identity (each part's
 `works_for`, the ED's channels, the person's document); SY.deploy's records are its deployments.
 
 Design: [digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md) §2 to §5 and §9,
@@ -83,8 +83,7 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   the deployment that holds it.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
-  `NUMBER_TAKEN`, `HIVE_UNAVAILABLE`
-  (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`, `CATALOG_NOT_READY` (retryable);
+  `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`, `CATALOG_NOT_READY` (retryable);
   an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`, `ADDRESS_NOT_THE_EDS` and
   `CONNECTION_FAILED` (below); and a publish's `PACKAGE_INVALID`, `PACKAGE_CHANGED`,
   `PACKAGE_TOO_LARGE`. A refusal names what is wrong, never a value.
@@ -96,16 +95,14 @@ One format for every solution (stage 3 §2), read and checked by the core librar
 through. Its sections:
 
 - `schema` (1), `id` and `version` (each 1 to 64 of `[a-z0-9._-]`), `title`, `description`;
-- `kind`: `executive`, `capability`, `infrastructure` or `connection` (`ed`, stage 2's name of an
-  executive, is read only in a copy SY.deploy kept before stage 3, below);
+- `kind`: `executive`, `capability`, `infrastructure` or `connection`;
 - `origin`: `system` (ships with Fluxbee), `catalog` (Archi's, for every tenant) or `custom`
   (Archi's, for one tenant); `offered_to`: `{"tenants": "all"}` or `{"tenants": ["tnt:..."]}` (a
   custom package names exactly one tenant), and for a capability `"eds": "all"` (the default) or
   `"eds": ["<short_id>", ...]`;
 - `blanks`, each with a name, a type that carries its check, its `description` (Cloud's help) and
   `optional` (false by default): `name` (with `max_bytes`, 128 without it), `personality`,
-  `whatsapp_channel` and `vault_key` (each with its `resource_type`), `tenant_ilk`, `value`, and
-  since stage 4 `email` (one `@`, a local part of at most 64 bytes, a domain with a dot, at most 254
+  `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email` (one `@`, a local part of at most 64 bytes, a domain with a dot, at most 254
   bytes, no white space or bracket), `host` (an IP address, or a host name of letters, digits and
   hyphens in labels), `port` (a JSON number from 1 to 65535), `choice` (one of its `options`,
   which only a choice names) and `fingerprint` (64 lowercase hex). An optional blank may be left
@@ -114,10 +111,9 @@ through. Its sections:
 - `founds` (an executive only, and every executive): the person it founds, its names and its
   `email`, and its document. The person's `email` is exactly `{"$blank": "<blank>"}` of a blank of
   type `email` that is not optional (docs/digital-executive-v1.md §61): an ED is born with its
-  email. A publish names it; the copies SY.deploy kept of plain-ed 1 and 2, whose person has none,
-  still read, and found no new ED ([below](#the-catalog-archis-publishes));
+  email;
 - a connection's own sections (a connection only, and every connection, stage 4 §2.1):
-  - `family`: a token, `email` or `whatsapp` (more with more IOs);
+  - `family`: a token, `email` (more with more IOs);
   - `address`: exactly `{"$blank": "<blank>[.<field>]"}`, the blank that holds the connection's
     address, a blank that is not optional; for the family email a blank of type `email`, whole;
   - `credential`: `{kind: password | token | oauth, resource_type, fields?, provider?, scopes?}`,
@@ -126,9 +122,9 @@ through. Its sections:
     `provider` and optionally its `scopes`, and no fields. A `vault` entry gives the connection's
     IO the key of its credential blank (a blank of that `resource_type`);
   - `reports_connection`: whether its IO's status says its connection's state
-    (`extensions.connection`), which SY.deploy waits for
-    (below): `true` for io.imap; `false` for io.wapp, which keeps no connection of its own (Meta
-    calls its webhook);
+    (`extensions.connection`), which SY.deploy waits for (below): `true` for io.imap; `false` for
+    an IO that keeps no connection of its own (one its provider calls by a webhook), whose run is
+    not waited for;
 - `nodes`, each with its `role` (its name in the package), its `kind` (`AI`, `IO` or `WF`), its
   `middle` name part, its `work_role`, and:
   - an `AI` or an `IO`: its `runtime` and its `config`; an agent (`AI`) also its `provider` and,
@@ -138,15 +134,14 @@ through. Its sections:
     `wf.engine`);
 - `vault`: which blank's key goes to which node (an `AI` or an `IO`), each entry
   `{"key": {"$blank": ...}, "resource_type", "to": "<role>"}` (FINDINGS A-400..A-402):
-  - its key is exactly a blank's: `{"$blank": "<a vault_key blank>"}`, or
-    `{"$blank": "<a whatsapp_channel blank>.credential_key"}`; never a literal or a `$ref`, since
-    a package deploys more than once and each order names its own key;
+  - its key is exactly a blank's: `{"$blank": "<a vault_key blank>"}`; never a literal or a `$ref`,
+    since a package deploys more than once and each order names its own key;
   - its `resource_type` is its blank's, the one SY.deploy checks the key by
     (`CREDENTIAL_MISSING`), and never an AI provider's (`anthropic`, `openai`): every agent reads
     its tenant's general key of its provider, which the assignment would make one node's;
   - a blank goes to one entry: SY.vault keeps one list of the nodes that read a key.
 
-  Anything else refuses the package (`PACKAGE_INVALID`), a copy SY.deploy kept too.
+  Anything else refuses the package (`PACKAGE_INVALID`).
 
 What its kind allows:
 
@@ -207,21 +202,9 @@ the operator's HTTP, never Cloud).
   converge and are removed with it as before. A publish of it again offers it again.
 - **Ready:** SY.deploy takes deployments while it holds a published version: until then
   `cd_deploy` answers `CATALOG_NOT_READY`, retryable.
-- **A copy kept before stage 3** (8.x's `sources/plain-ed/1.json`, kind `ed`, no offer): it reads
-  and serves the deployments that run it. A publish of the same content (kind `executive`, and its
-  offer added) was `kept: "already"`, with the copy's hash, and gave it its offer; since plain-ed 3
-  (0.1.179) no publish of plain-ed 1 is taken: its person names no email (below).
-- **The versions that founded an ED with no email** (plain-ed 1 and 2, before 0.1.179;
-  docs/digital-executive-v1.md §61): their copies read as copies SY.deploy kept, serve the EDs
-  that run them (an ED of plain-ed 2 keeps the email its record holds, its birth's mailbox's), and
-  are removed with them as any other. A publish of them is refused (`PACKAGE_INVALID`). A
-  publication they had before still lists them, but an order of one is refused before anything
-  (`INVALID_REQUEST`), naming the newest version the tenant is offered whose person names its
-  email: `plain-ed 2 founds an ED with no email: deploy a version whose person names its email, as
-  plain-ed 4`.
 - **What `cd_catalog` lists:** the published versions the caller's tenant is offered (`system` and
   `catalog` packages to the tenants their `offered_to` names, every one for `all`; a `custom` one to
-  its tenant), by `kind` (`ed` read as `executive`); with a `grouping_id` (an ED's ILK or short id),
+  its tenant), by `kind`; with a `grouping_id` (an ED's ILK or short id),
   the capabilities of one ED whose `eds` does not offer that ED are left out. Each package with its
   newest version's `kind`, `origin`, `offered_to`, `deploys_into` (`ed` or `tenant`), `blanks`
   (each `{name, type, description, optional, max_bytes?, resource_type?, options?}`), and each
@@ -297,24 +280,12 @@ is a connection added later into its grouping, an email connection with the ED's
   narrative.
 - **Its vault:** none.
 
-**Versions 1 to 3** are no longer shipped. Version 3 is version 4 with the settings in its
-personality asset too, and an optional `additional_languages`. Versions 1 and 2's person names no
-email, so they found no new ED ([above](#the-catalog-archis-publishes)). The EDs born on them run on
-the copies SY.deploy kept. Version 2 is version 3 with no `email` blank (its EDs were born with their birth's email
-connection's address). Version 1 is version 2 plus its blank `whatsapp` (`phone_number_id`,
-digits; `waba_id`; `credential_key`, a key of `resource_type` `whatsapp` in the tenant), its
-document's `channels` `[{type: "whatsapp", address: <phone_number_id>, io_node}]`, its own channel
-(`channel`: `IO`, middle part `wapp`, `io.wapp`, `work_role` `channel`, config `{"wapp": {"auth":
-{"type": "vault_ref", "resource_type": "whatsapp", "key": <credential_key>}}, "io":
-{"phone_number_id", "waba_id", "dst_node": <the conscious>, "person_ilk": <the ED>}}`), and its
-vault (the credential key, to the channel).
-
 ### The connections
 
-Since 0.1.179 Fluxbee ships no connection: the channel IOs were set aside
-(docs/io/io-skeleton-v1.md), and each new channel IO brings its own connection package. SY.deploy's
-tests add connections to an ED with copies of the two it shipped before (`src/fixtures/packages/`),
-which show a connection's shape:
+Fluxbee ships no connection: the channel IOs were set aside (docs/io/io-skeleton-v1.md), and each
+new channel IO brings its own connection package. SY.deploy's tests add a connection to an ED with
+a copy of the one it shipped before (`src/fixtures/packages/email-imap-1.json`), kept until io.imap
+brings its own package; it shows a connection's shape:
 
 **The mailbox (`email-imap` version 1).** A `connection` of the family `email`: one `io.imap` per
 mailbox.
@@ -335,16 +306,6 @@ mailbox.
   then takes its defaults).
 - **Its vault:** the credential key, to the IO.
 
-**WhatsApp (`whatsapp` version 1).** A `connection` of the family `whatsapp`: io.wapp's node and
-config as plain-ed 1 has them, its `dst_node` the ED's conscious (`grouping.conscious`).
-
-- **Its credential:** `{kind: token, resource_type: whatsapp, fields: [access_token, app_secret,
-  verify_token]}`. **Its address:** `whatsapp.phone_number_id`. `reports_connection`: `false`:
-  io.wapp keeps no connection of its own (Meta calls its webhook), so its run is not waited for.
-- **Its sheet:** `whatsapp` (`whatsapp_channel`, `resource_type` `whatsapp`).
-- **Its IO** (`channel`): `IO`, middle part `wapp`, `io.wapp`, `work_role` `channel`; its vault,
-  the credential key, to the IO.
-
 ## A deployment: the checks, then the steps
 
 `cd_deploy` checks, in this order, with no AI and before it records anything:
@@ -359,9 +320,7 @@ config as plain-ed 1 has them, its `dst_node` the ED's conscious (`grouping.cons
 4. the package: published, offered to the tenant, at the version named or the newest
    (`SOURCE_NOT_FOUND`);
 5. the grouping, of the kind the package deploys into (`grouping.kind`, else `INVALID_REQUEST`):
-   - an executive: a new ED grouping, named by no id. A version whose person names no email (a
-     copy kept of plain-ed 1 or 2) is refused (`INVALID_REQUEST`, naming the newest version the
-     tenant is offered whose person names its email). An order carries no connection: a
+   - an executive: a new ED grouping, named by no id. An order carries no connection: a
      `connections` field is refused as any field an order does not take (`INVALID_REQUEST`), and
      every connection is a later order into the ED's grouping (docs/digital-executive-v1.md §61);
    - a capability of one ED, or a connection: the ED's (`grouping.id`, its ILK or its short id),
@@ -375,10 +334,8 @@ config as plain-ed 1 has them, its `dst_node` the ED's conscious (`grouping.cons
      deployment that holds what its blanks gave it (not removed, and not failed at its
      connection), is `INVALID_REQUEST`;
 6. the blanks: exactly the package's, each by its type, an optional one left out
-   (`BLANK_INVALID`, naming the blank); a WhatsApp number no other deployment that holds one (not
-   removed, and not failed at its connection) holds (`NUMBER_TAKEN`); each credential key the
-   blanks give a node (every vault entry's key: a `vault_key` blank, a `whatsapp_channel`'s
-   `credential_key`) the node's alone (`CREDENTIAL_IN_USE`, FINDINGS A-395,
+   (`BLANK_INVALID`, naming the blank); each credential key the blanks give a node (every vault
+   entry's key, a `vault_key` blank's) the node's alone (`CREDENTIAL_IN_USE`, FINDINGS A-395,
    [below](#one-key-one-node));
 7. the hive: the grouping's, or for a new one the one named or the live worker with the most room:
    connected in the hive registry, its router's link state fresh, and room for the order's nodes
@@ -412,24 +369,8 @@ config as plain-ed 1 has them, its `dst_node` the ED's conscious (`grouping.cons
     one's node (FINDINGS A-373, A-393, [below](#a-removed-deployments-nodes-taken-back)).
 
 Then it writes the record (`deploying`) and the journal's first line (the ids), answers
-*accepted*, and the runner takes the steps. For a deployment of the plain ED's version 1 recorded
-before stage 4 (no email, its own WhatsApp channel), from nothing:
-
-| # | Step | SY.admin action and arguments |
-| --- | --- | --- |
-| 1 | `create_virtual_person` | `create_virtual_person` (motherbee) `{tenant_id, display_name, company_name, ilk_id}` |
-| 2 | `set_person_document` | `set_person_document` (motherbee) `{ilk_id, document}` |
-| 3 | `write_assets:conscious` | none: the role, the handbook and the personality, written into `<blob>/agent-assets/<hash>.json` as Archi writes them |
-| 4 | `run_node:conscious` | `run_node` (the hive) `{node_name: AI.<short_id>@<hive>, runtime: ai.generic, runtime_version, tenant_id, ilk_id, config}` |
-| 5 | `set_ilk_works_for:conscious` | `set_ilk_works_for` (motherbee) `{ilk_id, works_for: <the ED>, work_role: conscious}` |
-| 6 | `set_ilk_definition:conscious` | `set_ilk_definition` (motherbee) `{ilk_id, definition: {role_hash, skill_hashes: [], handbook_hashes, personality_hash}}` |
-| 7 | `run_node:channel` | `run_node` (the hive) `{node_name: IO.wapp.<short_id>@<hive>, runtime: io.wapp, ...}` |
-| 8 | `set_ilk_works_for:channel` | `set_ilk_works_for` (motherbee) `{ilk_id, works_for: <the ED>, work_role: channel}` |
-| 9 | `vault_assign:channel` | `vault_assign` (motherbee) `{key, tenant_id, assigned_ilks: [<the IO's ILK>]}` |
-| 10 | `check_person:channel` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED ([the person's check](#the-persons-check)) |
-| 11 | `record_active` | none: the record goes `active` |
-
-Each call waits 40 s (`kill_node` 190 s, `wf_rules_compile_apply` and `wf_rules_delete` 90 s),
+*accepted*, and the runner takes the steps: an ED's birth's, a connection's and a capability's
+below. Each call waits 40 s (`kill_node` 190 s, `wf_rules_compile_apply` and `wf_rules_delete` 90 s),
 longer than SY.admin's own wait on the orchestrator, on SY.identity and on SY.wf-rules (75 s), so
 SY.deploy never gives up while SY.admin's call still runs.
 
@@ -455,7 +396,7 @@ One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, foundi
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
 | 1 | `create_virtual_person` | `create_virtual_person` (motherbee) `{tenant_id, display_name, company_name, ilk_id, email: laura@acme.example}` |
-| 2 | `set_person_document` | `{ilk_id, document}`, a document with no channels |
+| 2 | `set_person_document` | `{ilk_id, document}` |
 | 3 | `write_assets:conscious` | none: the conscious's assets |
 | 4 | `run_node:conscious` | `run_node` `{node_name: AI.ed4qm7k2xa@worker1, ...}` |
 | 5 | `set_ilk_works_for:conscious` | `{ilk_id, works_for: <the ED>, work_role: conscious}` |
@@ -493,15 +434,14 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 | --- | --- | --- |
 | 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, runtime: io.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `io.take_since` its record's `deployment.created_at` |
 | 2 | `vault_assign:mailbox` | `vault_assign` (motherbee) `{key: imap-laura, tenant_id, assigned_ilks: [<the IO's ILK>]}` |
-| 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` answers (below); only for an IO that reports its connection (not io.wapp's) |
+| 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` answers (below); only for an IO that reports its connection |
 | 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
 | 5 | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED ([below](#the-persons-check)) |
 | 6 | `record_active` | none |
 
 Within 10 s of step 4 the IO confirms its person (step 5 waits for its status to say so), registers
 its address on the ED (taking over the email channel identity made at the ED's birth) and starts
-taking mail since `io.take_since`. WhatsApp's goes the same way, with no check (io.wapp reports no
-connection).
+taking mail since `io.take_since`.
 
 **The check** (step 3) reads the IO's status until its connection's state answers, within 90 s:
 
@@ -527,12 +467,11 @@ takes back its removed IO's ILK ([below](#a-removed-deployments-nodes-taken-back
 #### The person's check
 
 Before the record goes active (FINDINGS A-382), each IO that carries a person, an `IO` in the work
-role `channel` that works for its ED (a connection's, plain-ed 1's own channel), has its status
+role `channel` that works for its ED (a connection's), has its status
 read (`get_node_status`) every 2 s until its
 `node_status.extensions.person_ilk` (io-common's `{ilk, confirmed, reason?}`) says `confirmed` for
 the ED, within 30 s (`check_person:<role>`). The IO checks its person every 10 s against its hive's
-identity SHM, and until it does its messages name no `dst_ilk`: io.wapp forwards them so, and
-io.imap takes nothing.
+identity SHM, and registers its address on the ED once it is confirmed.
 
 - An IO whose status said so when the try began is not read again; no other node (a conscious,
   an agent, a connector, a door) is read for a person.
@@ -574,8 +513,8 @@ deployment given the same key would take it from the first, whose IO could no lo
 password or token. `cd_deploy` refuses, before anything is recorded or sent
 (`CREDENTIAL_IN_USE`, a `409` through SY.admin):
 
-- a key a vault entry gives a node (always a blank's: a `vault_key` blank, a `whatsapp_channel`'s
-  `credential_key`) that another deployment of the tenant holds: one whose record's `vault` names
+- a key a vault entry gives a node (always a `vault_key` blank's) that another deployment of the
+  tenant holds: one whose record's `vault` names
   it and that holds what its blanks gave it (not removed, and not failed at its connection);
 - a key two blanks of the order name (two blanks of its package).
 
@@ -718,8 +657,7 @@ still fails after the last try, leaves the deployment `failed` with
 
 - **A grouping** (`grouping_id`): its deployments that are not removed, the newest first (an ED's
   capabilities and connections before its executive, which founded it first); each one's nodes in
-  the package's reverse order (a capability's door first, so nothing more comes in; plain-ed 1's
-  IO before its conscious); a `WF` by `wf_rules_delete` `{workflow_name, force: true, retire:
+  the package's reverse order (a capability's door first, so nothing more comes in); a `WF` by `wf_rules_delete` `{workflow_name, force: true, retire:
   true}` on its hive (its running instances go with it; SY.wf-rules removes its node with the
   orchestrator's retire, its ILK marked `node_retired`, never purged; `WORKFLOW_NOT_FOUND` is
   done), any other node by `kill_node` `{node_name, retire_instance: true}`; then, for an ED,
@@ -791,7 +729,6 @@ keeps the system packages the .deb installs.
   for test), a digit from 2 to 7, and 7 of `[a-z2-7]`: `ed4qm7k2xa`, `tn5aaaaaaa`. A deployment's
   id: `dp` and the same form.
 - Node names: `<KIND>.<middle.>?<short_id>@<hive>`: `AI.ed4qm7k2xa@worker1`,
-  `IO.wapp.ed4qm7k2xa@worker1` (io.wapp's fan-out pattern `IO.wapp.*@<hive>`),
   `IO.imap.ed4qm7k2xa@worker1`, `AI.billing.ed4qm7k2xa@worker1`. No two nodes of one package have
   one name. A WF's workflow is `<middle>.<short_id>`, unique per grouping (`billing.ed4qm7k2xa`,
   or `billing.tn5aaaaaaa` for every ED of a tenant), its node `WF.<workflow>@<hive>`.

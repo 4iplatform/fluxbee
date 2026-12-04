@@ -10499,8 +10499,8 @@ async fn externalize_channel(
             .collect::<Vec<String>>()
     });
 
-    // FANOUT variant (IO.wapp, docs/io-wapp-design.md §5): a provider whose single mandatory webhook
-    // must reach a FAMILY of nodes (glob), each verifying + self-selecting. No single channel owner
+    // FANOUT variant: a provider whose single mandatory webhook must reach a FAMILY of nodes
+    // (glob), each verifying + self-selecting. No single channel owner
     // exists, so the owner-only gate (I8) cannot authorize it — RESTRICTED to the trusted operator
     // path (caller == None), and created ONCE per provider app. The `ich` is an operator-chosen
     // opaque URL key (no identity ICH resolve: there is no owning channel to look up).
@@ -15610,8 +15610,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // SY.deploy's (docs/digital-executive-v1-stage-2.md §2, §5.1): a blank its source
         // refuses; a source or a version it does not hold; a request_key the tenant gave before
         // with other content, no usable key of an agent's provider or no credential of the
-        // channel's in the tenant's vault, a phone number another deployment holds, the founding
-        // deployment's removal while its grouping has others; a hive it cannot reach now, and
+        // channel's in the tenant's vault, the founding deployment's removal while its grouping
+        // has others; a hive it cannot reach now, and
         // SY.deploy not answering (both retryable). Its BUSY is a 503 too
         // (`deploy_error_http_status`).
         "BLANK_INVALID" => 400,
@@ -15622,7 +15622,6 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // A credential key another deployment of the tenant holds, or two blanks of the order
         // name: a key is one node's (FINDINGS A-395).
         | "CREDENTIAL_IN_USE"
-        | "NUMBER_TAKEN"
         | "DEPLOYMENT_NOT_REMOVABLE"
         // A connection's (docs/digital-executive-v1-stage-4.md §2.3, §2.4): a second email
         // connection of one ED, and an email connection of an ED that carries another email than
@@ -17595,7 +17594,7 @@ fn build_admin_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
 /// the types the product's own nodes read, each with what reads it and the value it expects.
 static VAULT_RESOURCE_TYPES_NOTE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), whatsapp (io.wapp reads it by its key and requires this type, value {{access_token, app_secret, verify_token}}), imap (one of the SDK's types: io.imap reads it by its key and requires it, value {{password}}, the mailbox's password for IMAP and SMTP, an ED's email connection's credential, docs/io/io-imap.md) and linkedhelper_adapter (io.linkedhelper reads it by its key, value a string or {{adapter_secret}}). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
+        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), and imap (one of the SDK's types, value {{password}}: the mailbox's password for IMAP and SMTP, an ED's email connection's credential, which Fluxbee Cloud writes under the key the connection's order names). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
         fluxbee_sdk::ResourceType::known_wire_values().join(", ")
     )
 });
@@ -20535,7 +20534,7 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), NUMBER_TAKEN, DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY, CATALOG_NOT_READY (a cd_deploy while SY.deploy holds no package yet, docs/digital-executive-v1-stage-3.md §3) and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What both writes of SY.deploy's catalog say of their path, their callers and their codes
 /// (docs/digital-executive-v1-stage-3.md §3).
@@ -21330,7 +21329,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 4), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added. An executive whose person names no email (plain-ed 1 or 2, kept for the EDs born on them) is refused, INVALID_REQUEST.",
+            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 4), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
             "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). One whose check failed (CONNECTION_FAILED) holds nothing: its order again answers its failure, and sent again under a new request_key (a new password through put_token on the same key, or the certificate's fingerprint in tls_fingerprint) it is taken at once and revives the failed deployment's IO on the same ILK; the failed one stays failed beside it.",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed, and not failed at its connection), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (connections[0].blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
             "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it; cd_remove ends what was made.",
@@ -21351,8 +21350,8 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             DEPLOY_ORDER_NOTE,
         ],
         "cd_catalog" => vec![
-            "Each package Archi published (cd_publish) and SY.deploy offers: its id, kind (executive, the base of a new ED; capability, an extension of one ED, deployed into its grouping; infrastructure, for all of a tenant's EDs, into the tenant's grouping; connection, one IO that is an ED's channel, its mailbox or its WhatsApp number, deployed at the ED's birth or later), origin (system and catalog, offered to every tenant; custom, to its own tenant alone), title, description, versions and blanks, the fields cd_deploy's blanks take, each {name, type, description, optional, max_bytes?, resource_type?, options?}. A withdrawn version (cd_unpublish) is left out.",
-            "A connection's sheet (docs/digital-executive-v1-stage-4.md §2.1, §5), beside its blanks and in each version: family (email, whatsapp), address (the blank, or the blank's field, that holds its address), credential {kind: password, token or oauth, resource_type, fields: [{name, description}] or provider and scopes}, what Cloud asks for and writes to the tenant's vault under the key a vault_key blank names, and reports_connection (whether its IO's status says its connection's state, which SY.deploy waits for). The blank types: name, personality, whatsapp_channel, vault_key, tenant_ilk, value, email, host, port (a number), choice (one of its options) and fingerprint (64 lowercase hex).",
+            "Each package Archi published (cd_publish) and SY.deploy offers: its id, kind (executive, the base of a new ED; capability, an extension of one ED, deployed into its grouping; infrastructure, for all of a tenant's EDs, into the tenant's grouping; connection, one IO that is an ED's channel, its mailbox, deployed into the ED's grouping after its birth), origin (system and catalog, offered to every tenant; custom, to its own tenant alone), title, description, versions and blanks, the fields cd_deploy's blanks take, each {name, type, description, optional, max_bytes?, resource_type?, options?}. A withdrawn version (cd_unpublish) is left out.",
+            "A connection's sheet (docs/digital-executive-v1-stage-4.md §2.1, §5), beside its blanks and in each version: family (email), address (the blank, or the blank's field, that holds its address), credential {kind: password, token or oauth, resource_type, fields: [{name, description}] or provider and scopes}, what Cloud asks for and writes to the tenant's vault under the key a vault_key blank names, and reports_connection (whether its IO's status says its connection's state, which SY.deploy waits for). The blank types: name, personality, vault_key, tenant_ilk, value, email, host, port (a number), choice (one of its options) and fingerprint (64 lowercase hex).",
             "Each filter is optional; over HTTP the query's ?kind=&grouping_id=. Fluxbee Cloud's lists only what the tenant it claims is offered.",
             DEPLOY_ORDER_NOTE,
         ],
@@ -41794,12 +41793,7 @@ mod tests {
         for known in fluxbee_sdk::ResourceType::known_wire_values() {
             assert!(notes.contains(known), "{known}");
         }
-        for (product, value) in [
-            ("tls", "{cert, key}"),
-            ("whatsapp", "{access_token, app_secret, verify_token}"),
-            ("imap", "{password}"),
-            ("linkedhelper_adapter", "{adapter_secret}"),
-        ] {
+        for (product, value) in [("tls", "{cert, key}"), ("imap", "{password}")] {
             assert!(notes.contains(product), "{product}");
             assert!(notes.contains(value), "{value}");
         }
@@ -52146,7 +52140,6 @@ mod tests {
             "display_name": "Laura Gómez",
             "company_name": "Acme",
             "short_id": "ed4qm7k2xa",
-            "channels": [{ "type": "whatsapp", "address": "1234567890", "io_node": "IO.wapp.ed4qm7k2xa@worker1" }],
         });
         let hash = "ab".repeat(32);
         let written = json!({
@@ -52812,7 +52805,6 @@ mod tests {
             ("CREDENTIAL_MISSING", 409),
             // A key another deployment holds, or two blanks of the order name (FINDINGS A-395).
             ("CREDENTIAL_IN_USE", 409),
-            ("NUMBER_TAKEN", 409),
             ("DEPLOYMENT_NOT_REMOVABLE", 409),
             // A package's runtime this installation does not hold (FINDINGS A-414).
             ("RUNTIME_NOT_AVAILABLE", 404),

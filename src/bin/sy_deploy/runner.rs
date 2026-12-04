@@ -996,11 +996,11 @@ impl Deployer {
 
     // --- a removal (§9) ---------------------------------------------------------------------------
 
-    /// Retires each deployment's nodes, newest deployment first and each one's nodes in the
-    /// source's reverse order (for the plain ED the IO first, so nothing more comes in, then the
-    /// conscious), but a node a later deployment of the grouping, not removed with it, took back
-    /// (FINDINGS A-393), which is left to it; marks the person when the whole grouping goes; then
-    /// the records go `removed`.
+    /// Retires each deployment's nodes, newest deployment first (an ED's connections before its
+    /// founding deployment, so nothing more comes in before its conscious goes) and each one's
+    /// nodes in the source's reverse order, but a node a later deployment of the grouping, not
+    /// removed with it, took back (FINDINGS A-393), which is left to it; marks the person when the
+    /// whole grouping goes; then the records go `removed`.
     async fn run_remove(&self, deployment_ids: &[String], person: Option<&str>, tenant_id: &str) {
         let tries = self.tries();
         // The person's mark goes in the founding deployment's journal: the oldest, the list's last.

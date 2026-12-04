@@ -45,8 +45,7 @@ pub const PACKAGE_MAX_BYTES: usize = MAX_FRAME_SIZE - PUBLISH_ENVELOPE_RESERVE_B
 /// The most bytes Archi reads of a package's file.
 const PACKAGE_FILE_MAX_BYTES: u64 = 1024 * 1024;
 
-/// The kinds a release takes (contracts §1). `ed`, a read alias for the copies already on disk,
-/// is never released.
+/// The kinds a release takes (contracts §1).
 pub const RELEASE_KINDS: &[&str] = &["executive", "capability", "infrastructure"];
 
 /// The origins a release takes: `system` packages ship in the .deb, never from Archi.
@@ -1163,14 +1162,8 @@ mod tests {
         scratch.put(
             &system,
             "plain-ed",
-            "1",
-            &package("plain-ed", "1", "executive", "system"),
-        );
-        scratch.put(
-            &system,
-            "plain-ed",
-            "2",
-            &package("plain-ed", "2", "ed", "system"),
+            "4",
+            &package("plain-ed", "4", "executive", "system"),
         );
         scratch.put(
             &system,
@@ -1185,7 +1178,7 @@ mod tests {
             &package("other", "1", "capability", "system"),
         );
         fs::write(system.join("plain-ed").join("README.md"), "not a package").unwrap();
-        fs::write(system.join("plain-ed").join(".3.json.tmp"), "{").unwrap();
+        fs::write(system.join("plain-ed").join(".5.json.tmp"), "{").unwrap();
         fs::create_dir_all(system.join(".hidden")).unwrap();
         fs::write(system.join(".hidden").join("1.json"), "{}").unwrap();
         let own = scratch.own();
@@ -1217,8 +1210,8 @@ mod tests {
                 .find(|entry| entry["id"] == id && entry["version"] == version)
                 .unwrap_or_else(|| panic!("{id} {version} in {listing}"))
         };
-        assert_eq!(listing["count"], 8, "{listing}");
-        let plain = named("plain-ed", "1");
+        assert_eq!(listing["count"], 7, "{listing}");
+        let plain = named("plain-ed", "4");
         assert_eq!(plain["store"], "system");
         assert_eq!(plain["kind"], "executive");
         assert_eq!(plain["origin"], "system");
@@ -1226,11 +1219,9 @@ mod tests {
         assert_eq!(plain["offered_to"], json!({"tenants": "all"}));
         assert_eq!(
             plain["path"],
-            system.join("plain-ed/1.json").display().to_string()
+            system.join("plain-ed/4.json").display().to_string()
         );
         assert!(plain.get("error").is_none(), "{plain}");
-        // The read alias of the copies on disk is listed as written.
-        assert_eq!(named("plain-ed", "2")["kind"], "ed");
         let billing = named("billing", "1");
         assert_eq!(billing["store"], "own");
         assert_eq!(billing["origin"], "custom");
@@ -1309,8 +1300,8 @@ mod tests {
         scratch.put(
             &system,
             "plain-ed",
-            "1",
-            &package("plain-ed", "1", "executive", "system"),
+            "4",
+            &package("plain-ed", "4", "executive", "system"),
         );
         scratch.put(
             &own,
@@ -1456,8 +1447,8 @@ mod tests {
         scratch.put(
             &system,
             "plain-ed",
-            "1",
-            &package("plain-ed", "1", "executive", "system"),
+            "4",
+            &package("plain-ed", "4", "executive", "system"),
         );
         let before = tree_bytes(&system);
         let ci = scratch.ci();
@@ -1473,7 +1464,7 @@ mod tests {
                 "[a-z0-9._-]",
             ),
             (
-                package("billing", "1", "ed", "custom"),
+                package("billing", "1", "connection", "custom"),
                 "a package's kind is one of",
             ),
             (
@@ -1481,8 +1472,8 @@ mod tests {
                 "system packages ship in the .deb",
             ),
             (
-                package("plain-ed", "1", "executive", "catalog"),
-                "Fluxbee ships package plain-ed 1",
+                package("plain-ed", "4", "executive", "catalog"),
+                "Fluxbee ships package plain-ed 4",
             ),
             (huge, PACKAGE_TOO_LARGE),
         ] {

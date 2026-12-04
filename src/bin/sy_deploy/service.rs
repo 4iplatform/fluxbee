@@ -36,9 +36,8 @@ use json_router::agent_assets::sha256_hex;
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
     compare_versions, connection_address, key_requirements, parse_package, parse_package_value,
-    person_email, versions_kept, whatsapp_numbers, without_nulls, Offer, PackageKind,
-    ParsedPackage, Reading, FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES,
-    RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
+    person_email, versions_kept, without_nulls, Offer, PackageKind, ParsedPackage, FAMILY_EMAIL,
+    GROUPING_ED, GROUPING_TENANT, PACKAGE_MAX_BYTES, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
@@ -64,7 +63,6 @@ pub const CREDENTIAL_MISSING: &str = "CREDENTIAL_MISSING";
 /// A credential key the blanks give a node that another deployment of the tenant holds, or that
 /// two blanks of the order name (FINDINGS A-395): a key is one node's.
 pub const CREDENTIAL_IN_USE: &str = "CREDENTIAL_IN_USE";
-pub const NUMBER_TAKEN: &str = "NUMBER_TAKEN";
 pub const HIVE_UNAVAILABLE: &str = "HIVE_UNAVAILABLE";
 /// A package's node runs a runtime the hive's manifest has no current version of (FINDINGS
 /// A-414): one the package no longer brings, or never published. Waiting does not bring it, so it
@@ -226,8 +224,8 @@ impl Publication {
     }
 }
 
-/// A version SY.deploy keeps: its package, and its publication; a copy never published (one kept
-/// before stage 3) has none, and serves only the deployments that run it.
+/// A version SY.deploy keeps: its package, and its publication; a copy whose publication is
+/// missing or does not read has none, and serves only the deployments that run it.
 #[derive(Debug, Clone)]
 pub struct CatalogEntry {
     pub parsed: ParsedPackage,
@@ -245,7 +243,7 @@ impl CatalogEntry {
 }
 
 /// A grouping a deployment goes into that is there already, and its hive; an ED's with the email
-/// that identifies it, when it was born with one.
+/// that identifies it.
 struct Existing {
     grouping: GroupingRef,
     hive: String,
@@ -261,8 +259,7 @@ struct Part {
 impl Part {
     /// The credential keys its deployment gives its nodes (FINDINGS A-395): each vault entry's,
     /// a `$blank` by the package's check (FINDINGS A-401), with that blank's path
-    /// (`credential_key`, `whatsapp.credential_key`) and the key, as its record keeps it; a blank
-    /// once.
+    /// (`credential_key`) and the key, as its record keeps it; a blank once.
     fn credential_blanks(&self) -> Vec<(String, String)> {
         let mut named: Vec<(String, String)> = Vec::new();
         for entry in &self.parsed.package.vault {
@@ -555,7 +552,7 @@ impl Deployer {
         for (id, version, bytes) in copies {
             match std::str::from_utf8(&bytes)
                 .map_err(|err| err.to_string())
-                .and_then(|raw| parse_package(raw, Reading::KeptCopy))
+                .and_then(parse_package)
             {
                 Ok(parsed) if parsed.package.id == id && parsed.package.version == version => {
                     known.insert((id, version), parsed);
@@ -931,25 +928,6 @@ impl Deployer {
                     ),
                 ));
             }
-            // An ED is born with its email (docs/digital-executive-v1.md §61): a version whose
-            // person names none (a copy kept of plain-ed 1 or 2) founds no ED any more.
-            if package
-                .founds
-                .as_ref()
-                .is_some_and(|founds| founds.person.email.is_none())
-            {
-                let newest = self
-                    .newest_founding_with_email(&tenant_id, &package.id)
-                    .map(|version| format!(", as {} {version}", package.id))
-                    .unwrap_or_default();
-                return Err(error_answer(
-                    INVALID_REQUEST,
-                    format!(
-                        "{} {} founds an ED with no email: deploy a version whose person names its email{newest}",
-                        package.id, package.version
-                    ),
-                ));
-            }
             None
         } else {
             let existing = if into == GROUPING_ED {
@@ -1026,23 +1004,6 @@ impl Deployer {
         let package = &part.parsed.package;
         check_blanks(package, &part.blanks)
             .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
-        let mut numbers = BTreeSet::new();
-        for number in whatsapp_numbers(package, &part.blanks) {
-            let held = {
-                let inner = lock(&self.inner);
-                inner
-                    .records
-                    .values()
-                    .filter(|record| record.holds())
-                    .any(|record| record_numbers(record, &inner.catalog).contains(&number))
-            };
-            if held || !numbers.insert(number) {
-                return Err(error_answer(
-                    NUMBER_TAKEN,
-                    "another deployment holds that WhatsApp number",
-                ));
-            }
-        }
         // The credential keys: each one the blanks give a node, that node's alone (FINDINGS
         // A-395).
         self.check_credentials(&tenant_id, &part)?;
@@ -1091,8 +1052,7 @@ impl Deployer {
         self.check_keys(&tenant_id, &part).await?;
 
         // The address: the email an ED is born with, or a connection's; free in identity and in
-        // SY.deploy's deployments; an email connection of an ED born with its email carries that
-        // email.
+        // SY.deploy's deployments; an email connection carries its ED's email.
         let ed = grouping.as_ref().map(|grouping| grouping.id.clone());
         let address = self.check_address(&part, ed.as_deref(), ed_email.as_deref())?;
 
@@ -1216,33 +1176,10 @@ impl Deployer {
         })
     }
 
-    /// The newest version of `id` offered to the tenant whose person names its email: the one an
-    /// order of a version that founds an ED with no email is pointed to.
-    fn newest_founding_with_email(&self, tenant_id: &str, id: &str) -> Option<String> {
-        let inner = lock(&self.inner);
-        inner
-            .catalog
-            .iter()
-            .filter(|((of, _), entry)| {
-                of == id
-                    && entry
-                        .offered()
-                        .is_some_and(|offer| offer.tenants.admits(tenant_id))
-                    && entry
-                        .parsed
-                        .package
-                        .founds
-                        .as_ref()
-                        .is_some_and(|founds| founds.person.email.is_some())
-            })
-            .map(|((_, version), _)| version.clone())
-            .max_by(|a, b| compare_versions(a, b))
-    }
-
     /// The address an order holds, before anything (stage 4 §2.4, docs/digital-executive-v1.md
     /// §61): an executive's, the email its ED is born with (the blank of type email its person
-    /// names); a connection's, its address, and an email connection of an ED born with its email
-    /// carries that email (`ADDRESS_NOT_THE_EDS`). One rule for both: no other deployment that
+    /// names); a connection's, its address, and an email connection of an ED carries the email the
+    /// ED was born with (`ADDRESS_NOT_THE_EDS`). One rule for both: no other deployment that
     /// holds one has the address in its family, nor another ED as its email; and an email is held
     /// by no other ILK in identity's SHM, as any channel's of type email in any scope (an ED's
     /// address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED a
@@ -2332,7 +2269,7 @@ impl Deployer {
         };
         let kind = text_field(&fields, "kind")?
             .map(|kind| {
-                PackageKind::parse(&kind, true).ok_or_else(|| {
+                PackageKind::parse(&kind).ok_or_else(|| {
                     error_answer(
                         INVALID_REQUEST,
                         "kind is one of executive, capability, infrastructure and connection",
@@ -2442,10 +2379,6 @@ impl Deployer {
         }
     }
 
-    /// Takes a released package: checks it, keeps its copy (written once), and offers it. The same
-    /// version again is `already`; the same version with another content, `PACKAGE_CHANGED`. A
-    /// copy kept before stage 3 (kind `ed`, no offer) takes the offer of the publish of its
-    /// content, its bytes and the hash its deployments pin unchanged.
     /// Whether a new `version` of the package `id` would be among the versions SY.deploy keeps: the
     /// `SOURCE_VERSIONS_KEPT` newest, and those a deployment that holds something runs.
     fn would_keep(&self, id: &str, version: &str) -> bool {
@@ -2466,6 +2399,8 @@ impl Deployer {
         versions_kept(&versions, &used, SOURCE_VERSIONS_KEPT).contains(version)
     }
 
+    /// Takes a released package: checks it, keeps its copy (written once), and offers it. The same
+    /// version again is `already`; the same version with another content, `PACKAGE_CHANGED`.
     fn cd_publish(&self, payload: Value) -> Answer {
         let (caller, fields) = split_order(payload)?;
         only_fields(&fields, &["package"], "cd_publish")?;
@@ -2488,8 +2423,8 @@ impl Deployer {
                 format!("the package is {size} bytes: a package is at most {PACKAGE_MAX_BYTES}"),
             ));
         }
-        let parsed = parse_package_value(package, Reading::Publish)
-            .map_err(|why| error_answer(PACKAGE_INVALID, why))?;
+        let parsed =
+            parse_package_value(package).map_err(|why| error_answer(PACKAGE_INVALID, why))?;
         let id = parsed.package.id.clone();
         let version = parsed.package.version.clone();
         let changed = || {
@@ -2514,11 +2449,6 @@ impl Deployer {
         }
         let (kept, hash) = match existing {
             Some(copy) if copy.hash == parsed.hash => ("already", copy.hash),
-            Some(copy)
-                if copy.package.offer.is_none() && copy.content_hash == parsed.content_hash =>
-            {
-                ("already", copy.hash)
-            }
             Some(_) => return Err(changed()),
             None => match self
                 .store
@@ -2529,14 +2459,9 @@ impl Deployer {
                 Err(_) => return Err(changed()),
             },
         };
-        let offer = parsed
-            .package
-            .offer
-            .clone()
-            .ok_or_else(|| error_answer(PACKAGE_INVALID, "a package names its offer"))?;
         let publication = Publication {
             published: true,
-            offer,
+            offer: parsed.package.offer.clone(),
             by: caller.by.clone(),
             at_ms: self.world.now_ms(),
         };
@@ -2710,26 +2635,6 @@ fn shown_nodes(
         .map(|node| node.node_name.clone())
         .filter(|name| !taken.contains_key(name))
         .collect()
-}
-
-/// The WhatsApp numbers a deployment holds: its blanks' of its package's number type, or, for a
-/// package the catalog no longer holds, any `phone_number_id` among its blanks.
-fn record_numbers(
-    record: &DeploymentRecord,
-    catalog: &BTreeMap<(String, String), CatalogEntry>,
-) -> Vec<String> {
-    match catalog.get(&(record.source.id.clone(), record.source.version.clone())) {
-        Some(entry) => whatsapp_numbers(&entry.parsed.package, &record.blanks),
-        None => record
-            .blanks
-            .as_object()
-            .into_iter()
-            .flat_map(|blanks| blanks.values())
-            .filter_map(|blank| blank.get("phone_number_id"))
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect(),
-    }
 }
 
 fn key_read_refusal(outcome: &AdminOutcome) -> Value {

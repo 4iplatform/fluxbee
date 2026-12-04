@@ -270,8 +270,9 @@ pub mod fake {
 
     impl Fake {
         /// The motherbee with one live worker, `worker1`, the tenant `pruebas` with an anthropic
-        /// key, a WhatsApp credential, a mailbox's password and a CRM's key, and the runtimes
-        /// current; an io.imap that connects at once.
+        /// key, a mailbox's password and a CRM's key, and the runtimes current (the billing
+        /// capability's connectors, `io.crm` and `io.erp`, a test's own); an io.imap that
+        /// connects at once.
         pub fn installation() -> Fake {
             let fake = Fake::default();
             {
@@ -292,10 +293,10 @@ pub mod fake {
                     .insert("ai.generic".to_string(), "0.1.159".to_string());
                 state
                     .runtimes
-                    .insert("io.wapp".to_string(), "0.1.159".to_string());
+                    .insert("io.crm".to_string(), "0.1.159".to_string());
                 state
                     .runtimes
-                    .insert("io.api".to_string(), "0.1.159".to_string());
+                    .insert("io.erp".to_string(), "0.1.159".to_string());
                 state
                     .runtimes
                     .insert("io.imap".to_string(), "0.1.167".to_string());
@@ -314,10 +315,6 @@ pub mod fake {
                         None,
                         Vec::new(),
                     ),
-                );
-                state.secrets.insert(
-                    "acme-laura-wapp".to_string(),
-                    (TENANT.to_string(), "whatsapp".to_string(), None, Vec::new()),
                 );
                 state.secrets.insert(
                     "acme-crm".to_string(),

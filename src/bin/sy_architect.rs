@@ -11896,7 +11896,7 @@ fn handle_meta_scmd(raw: &str) -> Option<Value> {
                 "SCMD: curl -X GET /cd/deployments?tenant_id=tnt:550e8400-e29b-41d4-a716-446655440000",
                 "SCMD: curl -X GET /cd/tree?tenant_id=tnt:550e8400-e29b-41d4-a716-446655440000",
                 "SCMD: curl -X GET /architect/packages",
-                "SCMD: curl -X GET /architect/packages/plain-ed/1"
+                "SCMD: curl -X GET /architect/packages/plain-ed/4"
             ],
             "mutation_examples": [
                 "SCMD: curl -X POST /hives -d '{\"hive_id\":\"worker-220\",\"address\":\"192.168.8.220\",\"ssh_user\":\"administrator\"}'",
@@ -36066,11 +36066,12 @@ mod tests {
         let order = json!({
             "tenant_id": tenant,
             "request_key": "cloud-ed-7f3a",
-            "source": { "id": "plain-ed", "version": "1" },
+            "source": { "id": "plain-ed", "version": "4" },
             "grouping": { "kind": "ed" },
             "blanks": { "display_name": "Laura", "company_name": "Acme",
-                        "whatsapp": { "phone_number_id": "1234567890", "waba_id": "2",
-                                      "credential_key": "acme-laura-wapp" } },
+                        "email": "laura@acme.example",
+                        "personality": { "timezone": "America/Argentina/Buenos_Aires",
+                                         "country_code": "AR", "primary_language": "es" } },
             "hive": "worker1"
         });
         for (method, raw, action, params) in [
@@ -36171,9 +36172,9 @@ mod tests {
                 json!({ "id": "billing", "version": "1" }),
             ),
             (
-                "curl -X POST /cd/packages/plain-ed/1.0.2/unpublish -d '{}'".to_string(),
+                "curl -X POST /cd/packages/plain-ed/4.0.2/unpublish -d '{}'".to_string(),
                 "cd_unpublish",
-                json!({ "id": "plain-ed", "version": "1.0.2" }),
+                json!({ "id": "plain-ed", "version": "4.0.2" }),
             ),
         ] {
             let translated =

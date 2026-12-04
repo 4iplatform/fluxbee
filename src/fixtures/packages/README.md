@@ -1,12 +1,9 @@
 # Package fixtures
 
-Packages the tests read, which Fluxbee no longer ships:
+Packages the tests read, which Fluxbee does not ship:
 
-- `plain-ed-1.json`, `plain-ed-2.json`: the plain ED's versions before an ED was born with its email
-  and no connector (docs/digital-executive-v1.md §61). EDs born on them keep running, so SY.deploy
-  still reads their kept copies.
-- `email-imap-1.json`, `whatsapp-1.json`: connection packages of the channel IOs set aside on
-  2026-12-01. SY.deploy's tests add connections to an ED with them; the new channel IOs bring their
-  own packages.
+- `email-imap-1.json`: the email connection of the channel IO set aside on 2026-12-01. SY.deploy's
+  tests add a connection to an ED with it, and the package checks read it as a connection. It goes
+  when io.imap brings its own package.
 
 The packages Fluxbee ships are in `packaging/solutions/`.

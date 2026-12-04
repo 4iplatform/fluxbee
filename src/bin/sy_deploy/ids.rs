@@ -76,7 +76,7 @@ pub fn is_deployment_id(id: &str) -> bool {
 pub use json_router::solution_package::{is_ilk_id, is_tenant_id};
 
 /// A node's name (design §5.5): `<KIND>.<middle.>?<short_id>@<hive>`, as `AI.ed4qm7k2xa@worker1`,
-/// `IO.wapp.ed4qm7k2xa@worker1` and `WF.billing.ed4qm7k2xa@worker1`.
+/// `IO.imap.ed4qm7k2xa@worker1` and `WF.billing.ed4qm7k2xa@worker1`.
 pub fn node_name(kind: &str, middle: Option<&str>, short_id: &str, hive: &str) -> String {
     match middle {
         Some(middle) => format!("{kind}.{middle}.{short_id}@{hive}"),
@@ -161,8 +161,8 @@ mod tests {
             "AI.ed4qm7k2xa@worker1"
         );
         assert_eq!(
-            node_name("IO", Some("wapp"), "ed4qm7k2xa", "worker1"),
-            "IO.wapp.ed4qm7k2xa@worker1"
+            node_name("IO", Some("imap"), "ed4qm7k2xa", "worker1"),
+            "IO.imap.ed4qm7k2xa@worker1"
         );
         let door = node_name("WF", Some("billing"), "ed4qm7k2xa", "worker1");
         assert_eq!(door, "WF.billing.ed4qm7k2xa@worker1");

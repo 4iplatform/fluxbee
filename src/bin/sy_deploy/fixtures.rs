@@ -1,43 +1,23 @@
-//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 3, born with
-//! its email and no connector), its versions before it, which founded an ED with no email
-//! (version 1 with its own WhatsApp channel, version 2 with none: SY.deploy reads the copies it
-//! kept of them), plain-ed 1's copy as SY.deploy kept it before stage 3, two connections
-//! (email-imap, whatsapp), and a capability with a WF at its door, an agent and a connector (of
-//! one ED, and of every ED of its tenant).
+//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 4, born with
+//! its email and no connector), an email connection (email-imap, a fixture until io.imap brings
+//! its own package), and a capability with a WF at its door, an agent and a connector (of one ED,
+//! and of every ED of its tenant).
 
 use serde_json::{json, Value};
 
-use json_router::solution_package::{parse_package_value, ParsedPackage, Reading};
+use json_router::solution_package::{parse_package_value, ParsedPackage};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
 pub const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
-/// The plain ED's versions 1 and 2, and two connections (stage 4 §6), which the .deb no longer
-/// ships.
-pub const PLAIN_ED: &str = include_str!("../../fixtures/packages/plain-ed-1.json");
-pub const PLAIN_ED_2: &str = include_str!("../../fixtures/packages/plain-ed-2.json");
+/// An email connection (stage 4 §6), which the .deb does not ship.
 pub const EMAIL_IMAP: &str = include_str!("../../fixtures/packages/email-imap-1.json");
-pub const WHATSAPP: &str = include_str!("../../fixtures/packages/whatsapp-1.json");
 
 pub fn plain_ed_4_value() -> Value {
     serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON")
 }
 
 pub fn plain_ed_4() -> ParsedPackage {
-    parse_package_value(&plain_ed_4_value(), Reading::Publish).expect("plain-ed 4 parses")
-}
-
-pub fn plain_ed_value() -> Value {
-    serde_json::from_str(PLAIN_ED).expect("plain-ed 1 is JSON")
-}
-
-/// plain-ed 1, as SY.deploy reads the copy it kept: its person has no email, so it is no
-/// publish any more.
-pub fn plain_ed() -> ParsedPackage {
-    parse_package_value(&plain_ed_value(), Reading::KeptCopy).expect("plain-ed 1's copy reads")
-}
-
-pub fn plain_ed_2_value() -> Value {
-    serde_json::from_str(PLAIN_ED_2).expect("plain-ed 2 is JSON")
+    parse_package_value(&plain_ed_4_value()).expect("plain-ed 4 parses")
 }
 
 pub fn email_imap_value() -> Value {
@@ -45,11 +25,7 @@ pub fn email_imap_value() -> Value {
 }
 
 pub fn email_imap() -> ParsedPackage {
-    parse_package_value(&email_imap_value(), Reading::Publish).expect("email-imap parses")
-}
-
-pub fn whatsapp_value() -> Value {
-    serde_json::from_str(WHATSAPP).expect("whatsapp is JSON")
+    parse_package_value(&email_imap_value()).expect("email-imap parses")
 }
 
 /// A second email connection, of another package and IO name part (`IO.mail.`): an ED holds one
@@ -87,47 +63,6 @@ pub fn mailbox_blanks(address: &str) -> Value {
         "smtp_port": 465,
         "tls_fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
         "credential_key": "acme-laura-imap"
-    })
-}
-
-/// whatsapp's blanks: plain-ed 1's number.
-pub fn whatsapp_blanks(phone_number_id: &str) -> Value {
-    json!({
-        "whatsapp": {
-            "phone_number_id": phone_number_id,
-            "waba_id": "998877",
-            "credential_key": "acme-laura-wapp"
-        }
-    })
-}
-
-/// The plain ED's copy as SY.deploy kept it before stage 3, on 8.x's disk: kind `ed`, no offer.
-pub fn plain_ed_kept_before_stage_3() -> Value {
-    let mut value = plain_ed_value();
-    value["kind"] = json!("ed");
-    let fields = value.as_object_mut().expect("an object");
-    fields.remove("origin");
-    fields.remove("offered_to");
-    value
-}
-
-pub fn plain_blanks() -> Value {
-    json!({
-        "display_name": "Laura Gómez",
-        "company_name": "Acme",
-        "personality": {
-            "timezone": "America/Argentina/Buenos_Aires",
-            "country_code": "AR",
-            "primary_language": "es",
-            "description": "Warm and direct.",
-            "biographical": {"born": "Rosario"},
-            "narrative": {"voice": "calm"}
-        },
-        "whatsapp": {
-            "phone_number_id": "1234567890",
-            "waba_id": "998877",
-            "credential_key": "acme-laura-wapp"
-        }
     })
 }
 
@@ -181,7 +116,7 @@ const BILLING: &str = r#"{
       "role": "crm",
       "kind": "IO",
       "middle": "crm",
-      "runtime": "io.api",
+      "runtime": "io.crm",
       "work_role": "connector",
       "config": {
         "auth": {
@@ -304,7 +239,7 @@ pub fn billing_value() -> Value {
 }
 
 pub fn billing() -> ParsedPackage {
-    parse_package_value(&billing_value(), Reading::Publish).expect("billing parses")
+    parse_package_value(&billing_value()).expect("billing parses")
 }
 
 pub fn billing_blanks() -> Value {
@@ -320,5 +255,5 @@ pub fn every_ed_value() -> Value {
 }
 
 pub fn every_ed() -> ParsedPackage {
-    parse_package_value(&every_ed_value(), Reading::Publish).expect("billing-all parses")
+    parse_package_value(&every_ed_value()).expect("billing-all parses")
 }

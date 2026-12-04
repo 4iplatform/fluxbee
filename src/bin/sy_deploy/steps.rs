@@ -2,10 +2,10 @@
 //! what runs, the SY.admin actions still missing, in order, with their exact arguments. One builder
 //! for every source: a new kind of part is one more section here.
 //!
-//! The plain ED's ten steps, from nothing: the ED and its document first; then each node, in the
-//! package's order (the conscious before its IO), its assets, its launch (which makes its ILK), its
-//! relation and its definition; then the keys; then the record. What runs already is not sent
-//! again: a retry converges, it does not replay (§5.2).
+//! The plain ED's seven steps, from nothing: the ED and its document first; then its conscious, its
+//! assets, its launch (which makes its ILK), its relation and its definition; then the record. A
+//! part's nodes go in the package's order, each with its relation, then the keys. What runs already
+//! is not sent again: a retry converges, it does not replay (§5.2).
 //!
 //! A WF node (stage 3 §4) is deployed by `wf_rules_compile_apply`, its definition with the blanks
 //! in place, which SY.wf-rules makes its node from; its ILK is the orchestrator's, so the plan stops
@@ -304,12 +304,10 @@ fn push_person(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observe
                 "tenant_id": desired.tenant_id,
                 "display_name": person.display_name,
                 "ilk_id": person.ilk_id,
+                "email": person.email,
             });
             if let Some(company) = &person.company_name {
                 params["company_name"] = json!(company);
-            }
-            if let Some(email) = &person.email {
-                params["email"] = json!(email);
             }
             steps.push(step(
                 StepKind::CreatePerson,
@@ -576,12 +574,13 @@ mod tests {
     use super::*;
     use crate::desired::desired_state;
     use crate::desired::tests::{
-        billing_record, plain_record, AGENT, CHANNEL, CONNECTOR, CONSCIOUS, PERSON,
+        billing_record, founding_record, mailbox_record, AGENT, CONNECTOR, CONSCIOUS, MAILBOX,
+        PERSON,
     };
-    use crate::fixtures::{billing, plain_ed};
+    use crate::fixtures::{billing, email_imap, plain_ed_4};
 
     fn desired() -> DesiredState {
-        desired_state(&plain_ed(), &plain_record()).expect("desired")
+        desired_state(&plain_ed_4(), &founding_record()).expect("desired")
     }
 
     fn labels(steps: &[Step]) -> Vec<String> {
@@ -626,41 +625,26 @@ mod tests {
                 document_hash: Some("0123456789abcdef".to_string()),
                 ..IlkView::default()
             }),
-            nodes: BTreeMap::from([
-                (
-                    "conscious".to_string(),
-                    NodeObserved {
-                        presence: NodePresence::Present("RUNNING".to_string()),
-                        ilk: Some(node_ilk(&desired.nodes[0], true)),
-                        status_ilk: None,
-                        person_confirmed: false,
-                    },
-                ),
-                (
-                    "channel".to_string(),
-                    NodeObserved {
-                        presence: NodePresence::Present("RUNNING".to_string()),
-                        ilk: Some(node_ilk(&desired.nodes[1], false)),
-                        status_ilk: None,
-                        // The IO's status says identity confirms the ED it carries.
-                        person_confirmed: true,
-                    },
-                ),
-            ]),
+            nodes: BTreeMap::from([(
+                "conscious".to_string(),
+                NodeObserved {
+                    presence: NodePresence::Present("RUNNING".to_string()),
+                    ilk: Some(node_ilk(&desired.nodes[0], true)),
+                    status_ilk: None,
+                    person_confirmed: false,
+                },
+            )]),
             assets_present: definition
                 .assets()
                 .iter()
                 .map(|asset| asset.hash.clone())
                 .collect(),
-            vault_assigned: BTreeMap::from([(
-                "acme-laura-wapp".to_string(),
-                vec![CHANNEL.to_string()],
-            )]),
+            vault_assigned: BTreeMap::new(),
         }
     }
 
     #[test]
-    fn from_nothing_the_plain_ed_takes_its_eleven_steps_in_order() {
+    fn from_nothing_the_plain_ed_takes_its_seven_steps_in_order() {
         let desired = desired();
         let steps = build_steps(&desired, &Observed::default());
         assert_eq!(
@@ -672,14 +656,11 @@ mod tests {
                 "run_node:conscious",
                 "set_ilk_works_for:conscious",
                 "set_ilk_definition:conscious",
-                "run_node:channel",
-                "set_ilk_works_for:channel",
-                "vault_assign:channel",
-                "check_person:channel",
                 "record_active",
             ]
         );
         let call = |n: usize| steps[n].call.clone().expect("an admin call");
+        // The ED is born with its email (docs/digital-executive-v1.md §61).
         let create = call(0);
         assert_eq!(create.target, "motherbee");
         assert_eq!(
@@ -689,10 +670,13 @@ mod tests {
                 "display_name": "Laura Gómez",
                 "company_name": "Acme",
                 "ilk_id": PERSON,
+                "email": "laura@lab.test",
             })
         );
-        assert_eq!(call(1).params["ilk_id"], json!(PERSON));
-        assert_eq!(call(1).params["document"]["short_id"], json!("ed4qm7k2xa"));
+        let document = call(1);
+        assert_eq!(document.params["ilk_id"], json!(PERSON));
+        assert_eq!(document.params["document"]["short_id"], json!("ed4qm7k2xa"));
+        assert!(document.params["document"].get("channels").is_none());
         let StepKind::WriteAssets { hashes, .. } = &steps[2].kind else {
             panic!("assets")
         };
@@ -717,29 +701,9 @@ mod tests {
             json!({"ilk_id": CONSCIOUS, "works_for": PERSON, "work_role": "conscious"})
         );
         assert_eq!(call(5).params["definition"]["skill_hashes"], json!([]));
-        assert_eq!(
-            call(6).params["config"]["io"]["dst_node"],
-            json!("AI.ed4qm7k2xa@worker1")
-        );
-        assert_eq!(
-            call(7).params,
-            json!({"ilk_id": CHANNEL, "works_for": PERSON, "work_role": "channel"})
-        );
-        assert_eq!(
-            call(8).params,
-            json!({"key": "acme-laura-wapp", "tenant_id": desired.tenant_id, "assigned_ilks": [CHANNEL]})
-        );
-        // The channel, an IO that carries the ED, read until identity confirms it; the conscious
-        // carries none.
-        assert_eq!(
-            steps[9].kind,
-            StepKind::CheckPerson {
-                role: "channel".to_string()
-            }
-        );
-        assert!(steps[9].call.is_none() && steps[10].call.is_none());
-        assert!(desired.nodes[1].carries_person() && !desired.nodes[0].carries_person());
-        assert_eq!(desired.nodes[1].person(), Some(PERSON));
+        assert!(steps[6].call.is_none());
+        // The conscious carries no person: only a channel IO does.
+        assert!(!desired.nodes[0].carries_person());
     }
 
     #[test]
@@ -748,35 +712,22 @@ mod tests {
         let done = all_done(&desired);
         assert_eq!(labels(&build_steps(&desired, &done)), ["record_active"]);
 
-        // The person and its document there, the conscious launched but not related, nothing else.
+        // The person and its document there, the conscious launched but not related.
         let mut partial = done.clone();
-        partial
+        let ilk = partial
             .nodes
             .get_mut("conscious")
             .expect("conscious")
             .ilk
             .as_mut()
-            .expect("ilk")
-            .works_for = None;
-        partial
-            .nodes
-            .get_mut("conscious")
-            .expect("conscious")
-            .ilk
-            .as_mut()
-            .expect("ilk")
-            .role_hash = None;
-        partial.nodes.remove("channel");
-        partial.vault_assigned.clear();
+            .expect("ilk");
+        ilk.works_for = None;
+        ilk.role_hash = None;
         assert_eq!(
             labels(&build_steps(&desired, &partial)),
             [
                 "set_ilk_works_for:conscious",
                 "set_ilk_definition:conscious",
-                "run_node:channel",
-                "set_ilk_works_for:channel",
-                "vault_assign:channel",
-                "check_person:channel",
                 "record_active",
             ]
         );
@@ -786,8 +737,11 @@ mod tests {
         // launched; a missing asset is written alone.
         let mut drift = done.clone();
         drift.person.as_mut().expect("person").document_hash = Some("0000000000000000".to_string());
-        drift.nodes.get_mut("channel").expect("channel").presence =
-            NodePresence::Present("STOPPED".to_string());
+        drift
+            .nodes
+            .get_mut("conscious")
+            .expect("conscious")
+            .presence = NodePresence::Present("STOPPED".to_string());
         let personality = desired.nodes[0]
             .definition
             .as_ref()
@@ -801,16 +755,9 @@ mod tests {
             labels(&steps),
             [
                 "write_assets:conscious",
-                "start_node:channel",
+                "start_node:conscious",
                 "record_active"
             ]
-        );
-        // A person with no document, a birth cut before it, is given it.
-        let mut cut = done.clone();
-        cut.person.as_mut().expect("person").document_hash = None;
-        assert_eq!(
-            labels(&build_steps(&desired, &cut)),
-            ["set_person_document", "record_active"]
         );
         assert_eq!(
             steps[0].kind,
@@ -819,20 +766,27 @@ mod tests {
                 hashes: vec![personality]
             }
         );
+        // A person with no document, a birth cut before it, is given it.
+        let mut cut = done.clone();
+        cut.person.as_mut().expect("person").document_hash = None;
+        assert_eq!(
+            labels(&build_steps(&desired, &cut)),
+            ["set_person_document", "record_active"]
+        );
 
-        // A relation to another person, or in another role, is set again; the IO, which identity
-        // does not confirm as the ED's channel meanwhile, is read until it does.
+        // A relation in another role is set again.
         let mut other = done;
-        let channel = other.nodes.get_mut("channel").expect("channel");
-        channel.ilk.as_mut().expect("ilk").work_role = Some("agent".to_string());
-        channel.person_confirmed = false;
+        other
+            .nodes
+            .get_mut("conscious")
+            .expect("conscious")
+            .ilk
+            .as_mut()
+            .expect("ilk")
+            .work_role = Some("agent".to_string());
         assert_eq!(
             labels(&build_steps(&desired, &other)),
-            [
-                "set_ilk_works_for:channel",
-                "check_person:channel",
-                "record_active"
-            ]
+            ["set_ilk_works_for:conscious", "record_active"]
         );
     }
 
@@ -962,40 +916,6 @@ mod tests {
             labels(&steps).last().map(String::as_str),
             Some("await_ilk:door")
         );
-    }
-
-    use crate::desired::tests::{founding_record, mailbox_record, MAILBOX};
-    use crate::fixtures::{email_imap, plain_ed_4};
-
-    #[test]
-    fn an_ed_is_born_with_its_email_its_document_and_its_conscious_and_no_channel() {
-        let founding = desired_state(&plain_ed_4(), &founding_record()).expect("founding");
-        let steps = build_steps(&founding, &Observed::default());
-        assert_eq!(
-            labels(&steps),
-            [
-                "create_virtual_person",
-                "set_person_document",
-                "write_assets:conscious",
-                "run_node:conscious",
-                "set_ilk_works_for:conscious",
-                "set_ilk_definition:conscious",
-                "record_active",
-            ]
-        );
-        let create = steps[0].call.clone().expect("an admin call");
-        assert_eq!(
-            create.params,
-            json!({
-                "tenant_id": founding.tenant_id,
-                "display_name": "Laura Gómez",
-                "company_name": "Acme",
-                "ilk_id": PERSON,
-                "email": "laura@lab.test",
-            })
-        );
-        let document = &steps[1].call.as_ref().expect("an admin call").params["document"];
-        assert!(document.get("channels").is_none(), "{document}");
     }
 
     #[test]

@@ -124,18 +124,19 @@ pub fn assemble_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desired::tests::{plain_record, CHANNEL, CONSCIOUS, PERSON};
+    use crate::desired::tests::{founding_record, mailbox_record, CONSCIOUS, MAILBOX, PERSON};
     use crate::world::fake::{OTHER_TENANT, TENANT};
 
     #[test]
     fn the_tree_holds_the_tenant_s_eds_their_parts_and_deployments_with_no_secret() {
-        let mut record = plain_record();
-        record.vault = vec![crate::store::RecordVault {
-            key: "acme-laura-wapp".to_string(),
-            resource_type: "whatsapp".to_string(),
-            assigned_to: "IO.wapp.ed4qm7k2xa@worker1".to_string(),
+        let founding = founding_record();
+        let mut mailbox = mailbox_record();
+        mailbox.vault = vec![crate::store::RecordVault {
+            key: "acme-laura-imap".to_string(),
+            resource_type: "imap".to_string(),
+            assigned_to: "IO.imap.ed4qm7k2xa@worker1".to_string(),
         }];
-        let mut other_tenant = plain_record();
+        let mut other_tenant = founding_record();
         other_tenant.deployment_id = "dp2zzzzzzz".to_string();
         other_tenant.tenant_id = OTHER_TENANT.to_string();
         let ilks = vec![
@@ -158,10 +159,10 @@ mod tests {
                 ..IlkView::default()
             },
             IlkView {
-                ilk_id: CHANNEL.to_string(),
+                ilk_id: MAILBOX.to_string(),
                 ilk_type: "agent".to_string(),
                 tenant_id: TENANT.to_string(),
-                handler_node: Some("IO.wapp.ed4qm7k2xa@worker1".to_string()),
+                handler_node: Some("IO.imap.ed4qm7k2xa@worker1".to_string()),
                 works_for: Some(PERSON.to_string()),
                 work_role: Some("channel".to_string()),
                 ..IlkView::default()
@@ -181,10 +182,15 @@ mod tests {
                 ..IlkView::default()
             },
         ];
-        let tree = assemble_tree(TENANT, &ilks, &[record, other_tenant], |ilk_id, hash16| {
-            assert_eq!((ilk_id, hash16), (PERSON, "0123456789abcdef"));
-            DocumentRead::Found(json!({"schema": 1, "display_name": "Laura Gómez"}))
-        });
+        let tree = assemble_tree(
+            TENANT,
+            &ilks,
+            &[founding, mailbox, other_tenant],
+            |ilk_id, hash16| {
+                assert_eq!((ilk_id, hash16), (PERSON, "0123456789abcdef"));
+                DocumentRead::Found(json!({"schema": 1, "display_name": "Laura Gómez"}))
+            },
+        );
         assert_eq!(tree["tenant_id"], json!(TENANT));
         assert_eq!(tree["infra"], json!([]));
         let eds = tree["eds"].as_array().expect("eds");
@@ -209,21 +215,21 @@ mod tests {
             parts,
             [
                 ("conscious", "AI.ed4qm7k2xa@worker1"),
-                ("channel", "IO.wapp.ed4qm7k2xa@worker1")
+                ("channel", "IO.imap.ed4qm7k2xa@worker1")
             ]
         );
         let deployments = ed["deployments"].as_array().expect("deployments");
-        assert_eq!(deployments.len(), 1);
-        assert_eq!(deployments[0]["deployment_id"], json!("dp7xk3m2qa"));
+        let ids: Vec<&Value> = deployments.iter().map(|d| &d["deployment_id"]).collect();
+        assert_eq!(ids, [&json!("dp7xk3m2qa"), &json!("dp5ccccccc")]);
         assert_eq!(
-            deployments[0]["credentials"][0]["key"],
-            json!("acme-laura-wapp")
+            deployments[1]["credentials"][0]["key"],
+            json!("acme-laura-imap")
         );
         // Key names only: no blank, no config, nothing that could hold a secret.
-        assert!(deployments[0].get("blanks").is_none());
+        assert!(deployments.iter().all(|d| d.get("blanks").is_none()));
         let text = tree.to_string();
         assert!(
-            !text.contains("998877") && !text.contains("access_token"),
+            !text.contains("mail.lab.test") && !text.contains("2e83aa0c"),
             "{text}"
         );
     }

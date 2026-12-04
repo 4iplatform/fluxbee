@@ -78,10 +78,8 @@ const READ_BLOB_PIECE_BYTES: usize = 64 * 1024;
 const READ_BLOB_BUDGET_BYTES: usize = 192 * 1024;
 /// How long `read_blob` waits for a blob still on its way from another hive.
 const READ_BLOB_WAIT: Duration = Duration::from_secs(20);
-/// The files one reply carries at most: what an IO node sends out in one message
-/// (nodes/io/common text_v1_blob.rs, `DEFAULT_MAX_ATTACHMENTS`); io.slack refuses a reply with
-/// more, its text included. Its other two limits, 20 MiB a file and 40 MiB in all, are out of the
-/// generators' reach: a file holds what the model wrote in one call.
+/// The files one reply carries at most: its channel's IO sends them in one message. A file holds
+/// what the model wrote in one call.
 const REPLY_FILES_MAX: usize = 8;
 /// The longest name, in bytes, of a file a tool makes: the AI SDK's `AiUserArtifact` refuses a
 /// longer one. The SDK keeps its limit private, so the cards say this one, and a test holds it to
