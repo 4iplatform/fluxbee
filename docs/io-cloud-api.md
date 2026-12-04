@@ -1170,7 +1170,7 @@ its newest enablement.
 | op | what it does |
 |---|---|
 | `disable_exposure` | closes it: every link and session of it stops working, and from 0.1.151 what is open is cut at once (a page's live stream, a request still waiting, a WebSocket). It stays published, and can be enabled again |
-| `unpublish_exposure` | removes it: closed, and its host answers 404. The label can be published again, as a new exposure with a new id |
+| `unpublish_exposure` | removes it: closed, and its host answers 404. The label can be published again, as a new exposure with a new id. From 0.1.184 its two session keys leave the hive's vault with it; the answer is the same |
 
 - Both take effect at SY.web as soon as it answers: `io_web` `acknowledged` in the answer. With
   `pending`, the hive tells it again every minute, and the enablement's own end closes it in any
@@ -1719,7 +1719,16 @@ removed already answers `accepted: false` and `state: "removed"`.
 What stays: the identities, marked, with their history; the ED's document; the ED's email, held by
 its marked identity until the operator purges it (`register_human` with it answers `ILK_DELETED`,
 and a new ED with it fails at `create_virtual_person`); the credentials, for you to delete
-(`delete_token`); published pages until they expire.
+(`delete_token`); published pages until they expire; the deployments' records, `removed`, until
+the operator forgets them.
+
+**A removed deployment forgotten** (from 0.1.184): Archi and the operator, never Cloud, may forget
+a `removed` deployment once its whole ED is removed (SY.deploy's `cd_forget`). Its record goes:
+`cd_get` answers `NOT_FOUND`, it leaves `cd_list` and `cd_tree`, and its `request_key` is free
+again, so an old order sent again under it would make a new deployment: never send one again.
+Read a `NOT_FOUND` for a deployment you kept as `removed` as forgotten, and drop it. They may also
+delete a package version no deployment holds (`cd_delete_source`): it leaves `cd_catalog`, and an
+order of it answers `SOURCE_NOT_FOUND`.
 
 #### `cd_catalog` / `cd_tree`
 
@@ -2043,6 +2052,14 @@ post '{"op":"list_cloud_actions"}'
   3 are gone: an order of them answers `SOURCE_NOT_FOUND`.
 - **Gone with the WhatsApp connection** (withdrawn in 0.1.179): the blank type `whatsapp_channel`
   and the code `NUMBER_TAKEN`.
+- **A removed deployment can be forgotten** (§5.9, `cd_remove`): Archi and the operator, never
+  Cloud, may forget one once its whole ED is removed. `cd_get` then answers `NOT_FOUND`, it leaves
+  `cd_list` and `cd_tree`, and its `request_key` is free again: never send an old order again. A
+  package version no deployment holds may be deleted, and leaves `cd_catalog`.
+- **An exposure's unpublish deletes its keys** (FINDINGS A-426): its two session keys leave the
+  hive's vault with it. Up to 0.1.183 they stayed. The answer is the same.
+- **A person's purge removes their document** (the operator's; FINDINGS A-425): an ED purged, or
+  its tenant, takes its document off every hive. Up to 0.1.183 it stayed.
 
 ### 0.1.183
 
