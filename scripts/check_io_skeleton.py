@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Guard for FINDINGS A-149: every channel IO node is built on the IO skeleton
-(docs/io/io-skeleton-v1.md §1, R1 and R2; §8).
+"""Guard for FINDINGS A-149 and the IO spec's R8: every channel IO node is built on the IO skeleton,
+and is named by what it does, then by its provider or technology (docs/io/io-skeleton-v1.md §1: R1,
+R2, R4 and R8; §8).
 
-In nodes/io, a directory named io-* is a channel IO node and any other is a library (the skeleton):
+In nodes/io, a directory named io-* is a channel IO node and any other is a library (the skeleton, a
+family, provider or technology crate):
 
 - a channel IO node depends on io-skeleton, and on neither fluxbee-sdk nor sy-common (the SY
   services' library, nodes/sy/common), and its src/main.rs calls io_skeleton::run;
-- io-skeleton and every library depend on no sy-common;
-- the workspace's members are the directories that hold a Cargo.toml.
+- its directory is io-<function>-<provider or technology>, its crate is named the same, and its
+  contract's channel, the literal in Contract::new("<channel>", ...) in its src, is its function;
+- io-skeleton and every library depend on no sy-common; a library's directory is one word, and its
+  crate io-<directory>;
+- the workspace's members are the directories that hold a Cargo.toml;
+- in packaging/base-nodes.json, a channel IO runtime is io.<function>.<provider or technology>, built
+  from that node in nodes/io.
+
+A word is lowercase letters and digits, a letter first.
 
 The system services that were IO nodes (IO.cloud, IO.web, IO.blob) are SY services in nodes/sy
 since the SY move (docs/io-to-sy-v1.md): nothing here is an exception.
@@ -15,6 +24,8 @@ since the SY move (docs/io-to-sy-v1.md): nothing here is an exception.
 `--self-test` runs the guard on a small tree, sound and then broken one rule at a time, and fails
 unless the sound tree passes and every broken one fails.
 """
+import json
+import re
 import shutil
 import sys
 import tempfile
@@ -23,9 +34,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IO_DIR = ROOT / "nodes" / "io"
+BASE_NODES = ROOT / "packaging" / "base-nodes.json"
 SKELETON_CRATE = "io-skeleton"
 SY_LIBRARY = "sy-common"
 FORBIDDEN_FOR_NODES = {"fluxbee-sdk", SY_LIBRARY}
+WORD = "[a-z][a-z0-9]*"
+NODE_DIR = re.compile(f"io-({WORD})-({WORD})")
+LIBRARY_DIR = re.compile(WORD)
+IO_RUNTIME = re.compile(rf"io\.({WORD})\.({WORD})")
+CONTRACT_CHANNEL = re.compile(r'Contract::new\(\s*"([^"]*)"')
+R8 = "docs/io/io-skeleton-v1.md R8"
 
 
 def dependencies(manifest: dict) -> set[str]:
@@ -45,7 +63,98 @@ def dependencies(manifest: dict) -> set[str]:
     return found
 
 
-def check(io_dir: Path) -> list[str]:
+def contract_channels(node_dir: Path) -> set[str]:
+    """The channels a node's contract names: the first argument of each Contract::new in its src."""
+    found = set()
+    for source in sorted((node_dir / "src").rglob("*.rs")):
+        found.update(CONTRACT_CHANNEL.findall(source.read_text()))
+    return found
+
+
+def check_node(io_dir: Path, name: str, manifest: dict, problems: list[str]) -> None:
+    deps = dependencies(manifest)
+    if SKELETON_CRATE not in deps:
+        problems.append(f"nodes/io/{name}: a channel IO node depends on {SKELETON_CRATE}")
+    for forbidden in sorted(deps & FORBIDDEN_FOR_NODES):
+        problems.append(
+            f"nodes/io/{name}: a channel IO node does not depend on {forbidden}: "
+            f"what it needs comes through {SKELETON_CRATE}"
+        )
+    main = io_dir / name / "src" / "main.rs"
+    if not main.is_file() or "io_skeleton::run::<" not in main.read_text():
+        problems.append(f"nodes/io/{name}: its src/main.rs calls io_skeleton::run::<..>()")
+
+    named = NODE_DIR.fullmatch(name)
+    if not named:
+        problems.append(
+            f"nodes/io/{name}: a channel IO node's directory is io-<function>-<provider or "
+            f"technology>, two words of lowercase letters and digits ({R8})"
+        )
+    package = manifest.get("package", {}).get("name", name)
+    if package != name:
+        problems.append(f"nodes/io/{name}: its crate is named as its directory, not '{package}' ({R8})")
+    if named:
+        function = named.group(1)
+        channels = contract_channels(io_dir / name)
+        if not channels:
+            problems.append(
+                f'nodes/io/{name}: no Contract::new("<channel>", ...) in its src: its contract names '
+                f'its function, "{function}", as a literal ({R8})'
+            )
+        for channel in sorted(channels - {function}):
+            problems.append(
+                f'nodes/io/{name}: its contract\'s channel is "{channel}", not its function '
+                f'"{function}" ({R8})'
+            )
+
+
+def check_library(name: str, manifest: dict, problems: list[str]) -> None:
+    if SY_LIBRARY in dependencies(manifest):
+        problems.append(f"nodes/io/{name}: a library here depends on no {SY_LIBRARY}")
+    if not LIBRARY_DIR.fullmatch(name):
+        problems.append(
+            f"nodes/io/{name}: a library's directory is one word, the function, provider or "
+            f"technology it serves ({R8})"
+        )
+    package = manifest.get("package", {}).get("name", name)
+    if package != f"io-{name}":
+        problems.append(f"nodes/io/{name}: a library's crate is io-{name}, not '{package}' (R4)")
+
+
+def check_base_nodes(base_nodes: Path, nodes: set[str], problems: list[str]) -> None:
+    if not base_nodes.is_file():
+        problems.append(f"{base_nodes} is missing")
+        return
+    for entry in json.loads(base_nodes.read_text()).get("runtimes", []):
+        runtime = entry.get("runtime", "")
+        crate = entry.get("crate", "")
+        workspace = entry.get("workspace", "")
+        if not runtime.startswith("io.") and workspace != "nodes/io":
+            continue
+        named = IO_RUNTIME.fullmatch(runtime)
+        if not named:
+            problems.append(
+                f"base-nodes.json: the channel IO runtime '{runtime}' is io.<function>.<provider or "
+                f"technology> ({R8})"
+            )
+        elif crate != f"io-{named.group(1)}-{named.group(2)}":
+            problems.append(
+                f"base-nodes.json: the runtime '{runtime}' is built from the crate "
+                f"io-{named.group(1)}-{named.group(2)}, not '{crate}' ({R8})"
+            )
+        if workspace != "nodes/io":
+            problems.append(
+                f"base-nodes.json: the channel IO runtime '{runtime}' is built from nodes/io, "
+                f"not '{workspace}'"
+            )
+        elif crate not in nodes:
+            problems.append(
+                f"base-nodes.json: the runtime '{runtime}' names the crate '{crate}', which "
+                f"nodes/io does not hold"
+            )
+
+
+def check(io_dir: Path, base_nodes: Path) -> list[str]:
     problems = []
     workspace_file = io_dir / "Cargo.toml"
     if not workspace_file.is_file():
@@ -58,23 +167,15 @@ def check(io_dir: Path) -> list[str]:
     for gone in sorted(members - crates):
         problems.append(f"the workspace names nodes/io/{gone}, which holds no crate")
 
+    nodes = set()
     for name in sorted(crates):
         manifest = tomllib.loads((io_dir / name / "Cargo.toml").read_text())
-        package = manifest.get("package", {}).get("name", name)
-        deps = dependencies(manifest)
         if name.startswith("io-"):
-            if SKELETON_CRATE not in deps:
-                problems.append(f"nodes/io/{name}: a channel IO node depends on {SKELETON_CRATE}")
-            for forbidden in sorted(deps & FORBIDDEN_FOR_NODES):
-                problems.append(
-                    f"nodes/io/{name}: a channel IO node does not depend on {forbidden}: "
-                    f"what it needs comes through {SKELETON_CRATE}"
-                )
-            main = io_dir / name / "src" / "main.rs"
-            if not main.is_file() or "io_skeleton::run::<" not in main.read_text():
-                problems.append(f"nodes/io/{name}: its src/main.rs calls io_skeleton::run::<..>()")
-        elif SY_LIBRARY in deps:
-            problems.append(f"nodes/io/{name}: a library here depends on no {SY_LIBRARY}")
+            nodes.add(name)
+            check_node(io_dir, name, manifest, problems)
+        else:
+            check_library(name, manifest, problems)
+    check_base_nodes(base_nodes, nodes, problems)
     return problems
 
 
@@ -83,37 +184,92 @@ def write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def node_manifest(name: str, extra: str = "") -> str:
+    return f'[package]\nname = "{name}"\n[dependencies]\nio-skeleton = {{ path = "../skeleton" }}\n{extra}'
+
+
+def node_main(channel: str = '"chat"', main: str = "io_skeleton::run::<Chat>()") -> str:
+    return (
+        f'fn contract() -> Contract {{ Contract::new({channel}, "chat") }}\n'
+        f"fn main() {{ {main} }}\n"
+    )
+
+
+def base_nodes(*entries: tuple[str, str, str]) -> str:
+    runtimes = [{"runtime": r, "crate": c, "workspace": w} for r, c, w in entries]
+    return json.dumps({"schema_version": 1, "runtimes": runtimes})
+
+
+def members(*names: str) -> str:
+    return "[workspace]\nmembers = [" + ", ".join(f'"{n}"' for n in names) + "]\n"
+
+
+SHIPPED = [("ai.generic", "ai-generic", "nodes/ai"), ("io.chat.acme", "io-chat-acme", "nodes/io")]
+
+
 def sound_tree(root: Path) -> None:
-    write(root / "Cargo.toml", '[workspace]\nmembers = ["skeleton", "io-chat"]\n')
-    write(root / "skeleton/Cargo.toml", '[package]\nname = "io-skeleton"\n[dependencies]\nfluxbee-sdk.workspace = true\n')
-    write(root / "io-chat/Cargo.toml", '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n')
-    write(root / "io-chat/src/main.rs", "fn main() { io_skeleton::run::<Chat>() }\n")
+    io = root / "io"
+    write(io / "Cargo.toml", members("skeleton", "io-chat-acme"))
+    write(io / "skeleton/Cargo.toml", '[package]\nname = "io-skeleton"\n[dependencies]\nfluxbee-sdk.workspace = true\n')
+    write(io / "io-chat-acme/Cargo.toml", node_manifest("io-chat-acme"))
+    write(io / "io-chat-acme/src/main.rs", node_main())
+    write(root / "base-nodes.json", base_nodes(*SHIPPED))
 
 
+def another_crate(root: Path, directory: str, manifest: str, main: str | None = None) -> None:
+    """A crate more in the sound tree, named in the workspace's members."""
+    write(root / "io" / directory / "Cargo.toml", manifest)
+    if main is not None:
+        write(root / "io" / directory / "src/main.rs", main)
+    write(root / "io/Cargo.toml", members("skeleton", "io-chat-acme", directory))
+
+
+NODE = "io/io-chat-acme"
 BROKEN = {
     "a node without the skeleton": lambda r: write(
-        r / "io-chat/Cargo.toml", '[package]\nname = "io-chat"\n[dependencies]\nanyhow = "1"\n'),
+        r / NODE / "Cargo.toml", '[package]\nname = "io-chat-acme"\n[dependencies]\nanyhow = "1"\n'),
     "a node with sy-common": lambda r: write(
-        r / "io-chat/Cargo.toml",
-        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\nsy-common = { path = "../../sy/common" }\n'),
+        r / NODE / "Cargo.toml", node_manifest("io-chat-acme", 'sy-common = { path = "../../sy/common" }\n')),
     "a node with fluxbee-sdk in its dev-dependencies": lambda r: write(
-        r / "io-chat/Cargo.toml",
-        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n[dev-dependencies]\nfluxbee-sdk = { path = "x" }\n'),
+        r / NODE / "Cargo.toml", node_manifest("io-chat-acme", '[dev-dependencies]\nfluxbee-sdk = { path = "x" }\n')),
     "a node with sy-common renamed": lambda r: write(
-        r / "io-chat/Cargo.toml",
-        '[package]\nname = "io-chat"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\ntools = { package = "sy-common", path = "../../sy/common" }\n'),
+        r / NODE / "Cargo.toml",
+        node_manifest("io-chat-acme", 'tools = { package = "sy-common", path = "../../sy/common" }\n')),
     "a node whose main does not run the skeleton": lambda r: write(
-        r / "io-chat/src/main.rs", "fn main() { my_own_loop() }\n"),
+        r / NODE / "src/main.rs", node_main(main="my_own_loop()")),
     "the skeleton with sy-common": lambda r: write(
-        r / "skeleton/Cargo.toml",
+        r / "io/skeleton/Cargo.toml",
         '[package]\nname = "io-skeleton"\n[dependencies]\nsy-common = { path = "../../sy/common" }\n'),
-    "a family library with sy-common": lambda r: (
-        write(r / "mail/Cargo.toml", '[package]\nname = "io-mail"\n[dependencies]\nsy-common = { path = "../../sy/common" }\n'),
-        write(r / "Cargo.toml", '[workspace]\nmembers = ["skeleton", "io-chat", "mail"]\n'),
+    "a family library with sy-common": lambda r: another_crate(
+        r, "chat", '[package]\nname = "io-chat"\n[dependencies]\nsy-common = { path = "../../sy/common" }\n'),
+    "a crate the workspace does not name": lambda r: (
+        write(r / "io/io-chat-other/Cargo.toml", node_manifest("io-chat-other")),
+        write(r / "io/io-chat-other/src/main.rs", node_main()),
     ),
-    "a crate the workspace does not name": lambda r: write(
-        r / "io-other/Cargo.toml", '[package]\nname = "io-other"\n[dependencies]\nio-skeleton = { path = "../skeleton" }\n'),
+    "a node named by one word": lambda r: another_crate(r, "io-chat", node_manifest("io-chat"), node_main()),
+    "a node whose crate is not named as its directory": lambda r: write(
+        r / NODE / "Cargo.toml", node_manifest("io-acme")),
+    "a node whose contract's channel is not its function": lambda r: write(
+        r / NODE / "src/main.rs", node_main(channel='"talk"')),
+    "a node whose contract names its channel by no literal": lambda r: write(
+        r / NODE / "src/main.rs", node_main(channel="CHANNEL")),
+    "a library named by two words": lambda r: another_crate(
+        r, "chat-common", '[package]\nname = "io-chat-common"\n'),
+    "a library whose crate is not io-<directory>": lambda r: another_crate(
+        r, "chat", '[package]\nname = "chat-common"\n'),
+    "a channel IO runtime named by one word": lambda r: write(
+        r / "base-nodes.json", base_nodes(("io.chat", "io-chat-acme", "nodes/io"))),
+    "a runtime built from another node's crate": lambda r: write(
+        r / "base-nodes.json", base_nodes(("io.chat.other", "io-chat-acme", "nodes/io"))),
+    "a channel IO runtime built outside nodes/io": lambda r: write(
+        r / "base-nodes.json", base_nodes(("io.chat.acme", "io-chat-acme", "nodes/sy"))),
+    "a runtime whose crate nodes/io does not hold": lambda r: write(
+        r / "base-nodes.json", base_nodes(*SHIPPED, ("io.chat.zed", "io-chat-zed", "nodes/io"))),
 }
+
+
+def check_tree(root: Path) -> list[str]:
+    return check(root / "io", root / "base-nodes.json")
 
 
 def self_test() -> int:
@@ -121,13 +277,13 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp) / "sound"
         sound_tree(base)
-        if check(base):
-            failures.append(f"the sound tree fails: {check(base)}")
+        if check_tree(base):
+            failures.append(f"the sound tree fails: {check_tree(base)}")
         for label, breaks in BROKEN.items():
-            broken = Path(tmp) / label.replace(" ", "-")
+            broken = Path(tmp) / re.sub(r"[^a-z0-9]+", "-", label)
             shutil.copytree(base, broken)
             breaks(broken)
-            if not check(broken):
+            if not check_tree(broken):
                 failures.append(f"not caught: {label}")
     for failure in failures:
         print(f"io-skeleton guard self-test: {failure}")
@@ -140,14 +296,15 @@ def self_test() -> int:
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
-    problems = check(IO_DIR)
+    problems = check(IO_DIR, BASE_NODES)
     for problem in problems:
         print(f"io-skeleton guard: {problem}")
     if problems:
-        print("io-skeleton guard: FAILED. Every channel IO node is built on the IO skeleton "
-              "(docs/io/io-skeleton-v1.md).")
+        print("io-skeleton guard: FAILED. Every channel IO node is built on the IO skeleton, and named "
+              "by what it does, then by its provider or technology (docs/io/io-skeleton-v1.md R1, R8).")
         return 1
-    print("io-skeleton guard: OK (every channel IO node in nodes/io is built on the IO skeleton)")
+    print("io-skeleton guard: OK (every channel IO node in nodes/io is built on the IO skeleton and "
+          "named by R8)")
     return 0
 
 

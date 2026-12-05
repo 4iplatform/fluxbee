@@ -24,8 +24,8 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
 - **R4. The code's layout** (the operator, 2026-11-28, carried here):
   - a node depends on libraries only, never on another node;
   - a library never depends on a node, and holds nothing only one node uses;
-  - a family or provider crate (mail, a provider's API) is born when a second node needs it, or once
-    the second is decided; until then its code lives in its node;
+  - a family, provider or technology crate (the mail, a provider's API, a protocol) is born when a
+    second node needs it, or once the second is decided; until then its code lives in its node;
   - libraries' directories have no `io-` prefix (`skeleton`, `email`), nodes' have it (`io-<name>`);
     every crate is named `io-<name>`, and R8 says each `<name>`;
   - a node's config contract lives in the node;
@@ -55,7 +55,7 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   | its connection package | `<function>-<provider or technology>` | `email-imap` |
   | its directory and crate | `nodes/io/io-<function>-<provider or technology>` | `nodes/io/io-email-imap`, `io-email-imap` |
   | a function's family crate (R4) | `nodes/io/<function>` | `nodes/io/email`, `io-email` |
-  | a provider's crate (R4) | `nodes/io/<provider>` | `nodes/io/google`, `io-google` |
+  | a provider's or a technology's crate (R4) | `nodes/io/<provider or technology>` | `nodes/io/google`, `io-google` |
 
   - Each part is one word of lowercase letters and digits.
   - The contract's channel is the address's type in identity, the message family
@@ -64,7 +64,11 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   - A node's name keeps one middle word, since a package's middle name part has no dot: the provider
     or technology. An ED with two connections of one function, an IMAP and a Gmail one, gets two
     names.
+  - A crate that the nodes of one provider or one technology share stays apart from them, and from
+    the other libraries (the operator: *"pueden aparecer commons para la tecnología de conexión
+    externa compartida y quedan aislados"*).
   - A function or a provider not named yet is named in its node's talk.
+  - The guard holds it (§8).
 
 ## 2. The layers
 
@@ -572,13 +576,20 @@ identity lookups through a trait the test answers.
    node, and [README](README.md) opens with the rule.
 2. **The compiler:** a node names only `io-skeleton` and its family or provider crates (§2).
 3. **A guard in CI,** `scripts/check_io_skeleton.py`, run with the posture guards on every push. It
-   reads `nodes/io`'s manifests, where a directory named `io-*` is a node:
+   reads `nodes/io`'s manifests, where a directory named `io-*` is a node, and
+   `packaging/base-nodes.json`:
    - **every node** depends on `io-skeleton`, on neither `sy-common` nor `fluxbee-sdk` (in any
      dependency table, renamed or not), and calls `io_skeleton::run::<..>()` in its `main`;
-   - **`io-skeleton` and every library** depend on no `sy-common`;
+   - **every node is named by R8:** its directory is `io-<function>-<provider or technology>`, its
+     crate is named the same, and its contract's channel, the literal in `Contract::new("<channel>",
+     …)`, is its function;
+   - **`io-skeleton` and every library** depend on no `sy-common`; a library's directory is one word,
+     and its crate `io-<directory>`;
+   - **a channel IO runtime** in `base-nodes.json` is `io.<function>.<provider or technology>`, built
+     from that node in `nodes/io`;
    - **the workspace's members** are the directories that hold a crate.
 
-   Its `--self-test` breaks a small tree one rule at a time, eight ways, and fails unless each is
+   Its `--self-test` breaks a small tree one rule at a time, eighteen ways, and fails unless each is
    caught.
 
 ## 9. Stages

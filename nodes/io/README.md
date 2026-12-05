@@ -10,7 +10,7 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 | --- | --- | --- |
 | `skeleton` | `io-skeleton` | the main every channel IO node runs |
 | `io-<function>-<provider>` | `io-<function>-<provider>` | a channel IO node, as `io-email-imap` |
-| `<function>` or `<provider>` | `io-<function>`, `io-<provider>` | a family or provider crate, once two nodes share a function or a provider |
+| `<function>`, `<provider>` or `<technology>` | `io-<directory>` | a family, provider or technology crate, once two nodes share it |
 
 **Names** (the spec's R8): an IO is named by what it does, then by its provider or technology. One
 function over several providers is several nodes, never one node with modes.
@@ -128,7 +128,14 @@ running on the whole system, on 8.x.
 
 ## The guard
 
-`scripts/check_io_skeleton.py` runs with the posture guards on every push. It fails when a channel IO
-node does not depend on `io-skeleton`, depends on `sy-common` or `fluxbee-sdk`, or does not run
-`io_skeleton::run`; when `io-skeleton` or a library depends on `sy-common`; or when the workspace's
-members and the directories differ.
+`scripts/check_io_skeleton.py` runs with the posture guards on every push. It fails when:
+
+- a channel IO node does not depend on `io-skeleton`, depends on `sy-common` or `fluxbee-sdk`, or
+  does not run `io_skeleton::run`;
+- a node's directory is not `io-<function>-<provider or technology>`, its crate is named otherwise,
+  or its contract's channel (`Contract::new("<channel>", …)`, a literal) is not its function;
+- `io-skeleton` or a library depends on `sy-common`, a library's directory is not one word, or its
+  crate is not `io-<directory>`;
+- a channel IO runtime in `packaging/base-nodes.json` is not `io.<function>.<provider or
+  technology>` built from that node;
+- the workspace's members and the directories differ.
