@@ -195,7 +195,8 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   person's answers will arrive in it, and its `reply` ([stage 2](io-skeleton-v1-stage-2.md) §4).
 - **`Listen`:**
   - `arrived(arrival)` answers `Ok` once the skeleton took it (in its window, or, for whole
-    messages, sent), or why not;
+    messages, sent), or why not: a `NotTaken`, with its reason and whether it is lasting, the
+    arrival's own, so that as it is it will never be taken (rows 6 and 7);
   - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
   - `connection(state)` reports the connection of a channel that dials out.
 - **`Config`:** typed fields (`text`, `number`, `flag`...) and credentials (`secret(name)`). A
@@ -208,6 +209,10 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   address.
 - Its config lives under its own key (`chat.*`). `io.*` and `identity.*` are the skeleton's.
 - `listen` never ends the process; it returns to be started again.
+- A channel that dials out logs in inside `listen`, where it reports its connection. When its login
+  is refused it reports `auth_failed` and returns, and `listen` waits for a new instance (row 5).
+- An arrival not taken stays with the channel, which brings it again, unless the refusal is
+  lasting: then the channel goes on without it (rows 6 and 7).
 
 ## 4. What the skeleton does, row by row
 
@@ -276,10 +281,20 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `last_sent_ms_ago` and `last_failed_ms_ago`, and `last_failure`: its `reason`, the channel's
     words on one line of 300 characters at most, and its message's `trace_id`. A send is an answer
     or a writer's notice. A refusal before the channel is called, and an open, are not sends.
+  - `extensions.arrivals`, how the channel's arrivals go (FINDINGS A-442), in the sends' shape:
+    `state` (`ok` or `refusing`), `taken` and `refused` since the node started, `taken_in_a_row`
+    and `refused_in_a_row`, `last_taken_ms_ago` and `last_refused_ms_ago`, and `last_refusal`: its
+    `reason`, on one line of 300 characters at most, and the arrival's `id` in the channel, never
+    its text. What `arrived` answers is counted: `Ok` as taken, a lasting refusal as refused (rows
+    6 and 7). One not taken for the moment is not counted, since the channel brings it again.
 - **Health** (the operator, 2026-12-01):
   - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, for a channel that dials out
-    `connected`, and its sends not failing.
+    `connected`, its sends not failing, and its arrivals not refused.
   - Otherwise `DEGRADED`, with `last_error` saying why. A channel that does not run says that first.
+  - **A refused login** (the operator, 2026-12-05; row 5): `last_error` is `auth_failed`, and its
+    message is the channel's detail followed by *"not tried again until its credential is saved
+    again or a new one comes"*. It stays so while `listen` waits, never covered by
+    `listen_failed`, and `extensions.connection` keeps saying `auth_failed`.
   - **Sends failing** (the operator, 2026-12-05): three sends in a row that fail (row 8) mark the
     node `DEGRADED`, with `last_error` `sends_failing`. Its message says how many failed, how long
     ago the last one, and why, since Fluxbee Cloud reads `health_state` and `last_error` and not the
@@ -289,6 +304,11 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     - It lives in memory: a node that starts again starts clear.
     - Nothing in between: one failure or two marks nothing, and a send that goes out between
       failures starts the run again.
+  - **Arrivals refused** (the operator, 2026-12-05, FINDINGS A-442), the sends' rule: three
+    arrivals in a row refused for good mark the node `DEGRADED`, with `last_error`
+    `arrivals_refused`, since nothing then reaches its destination. Its message says how many, how
+    long ago the last one, and why. Three in a row taken, or a new instance, clear it. A refusal
+    between arrivals taken is counted and marks nothing. It lives in memory.
   - A channel called in has no connection of its own, so it is `HEALTHY` without one.
 
 ### Row 5: its credentials
@@ -308,8 +328,21 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - Later, a vault that does not answer keeps the value in use.
   - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
     `missing_secret`.
-  - The same value changes nothing. A new value starts a new instance with it; when it does not
-    start, the channel is cut (`channel_start_failed`) and its start tried again.
+  - The same value changes nothing, except while a login is refused (below). A new value starts a
+    new instance with it; when it does not start, the channel is cut (`channel_start_failed`) and
+    its start tried again.
+- **A refused login** (the operator, 2026-12-05, FINDINGS A-441): a channel whose login the server
+  refuses reports `auth_failed` and returns from `listen`, and the skeleton does not start `listen`
+  again until a new instance.
+  - A new instance comes with a new value of the credential, with the same one saved again
+    (SY.vault's notice of its key, which here starts one even with the same value: saving it again
+    is how to say "try again"), or with a new config. The 15-minute check and a router reconnect
+    start none.
+  - Why: a server locks out an account, or the address it is called from, after repeated refused
+    logins (cPanel's cPHulk does), and a lock on the hive's address takes down every node of that
+    server in the hive. A login tried again every minute would bring it.
+  - `unreachable` and `untrusted_certificate` are tried again as before, from 5 to 60 s: they lock
+    out no one, and an outage or a renewed certificate heals them alone.
 
 ### Rows 6 and 7: the writer, and what comes in made a message
 
@@ -342,12 +375,28 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **Files** go to blobs through the SDK:
   - up to 100 MB each, the SDK's limit;
   - a larger file is left out, and a line in the text names it;
-  - a blob that cannot be written makes the arrival not taken (`blob_failed`).
+  - a blob that cannot be written makes the arrival not taken (`blob_failed`), and so does a text
+    too long for the message, written as a blob, when that write fails.
 - **`arrived`:**
   - an arrival the IO built wrong is not taken (`invalid_arrival: <the problem>`), with an ERROR: no
     id, no writer, an address past 255 bytes, its data under a skeleton's name or past 8 KiB;
   - with the router's link down, the arrival is not taken (`router_down`);
   - `Ok` means the arrival waits in its window; for whole messages, that its message went.
+- **Lasting or for the moment** (the operator, 2026-12-05, FINDINGS A-442): a `NotTaken` says
+  which, since a channel that delivers in order and tries again itself (a mailbox) cannot tell from
+  the reason's text, and reading it there would be a patch made to measure.
+  - **Lasting, the arrival's own:** as it is, it will never be taken, so the channel goes on
+    without it. What it does with it is its own, and it leaves it where a person can see it. These
+    are `invalid_arrival`, `identity_refused: ILK_DELETED` (its writer is a deleted person), and
+    `not_built` (no message can be made of it).
+  - **For the moment, tried again:** `router_down`, `identity_unavailable`, `person_unconfirmed`,
+    `blob_failed` and `stopped`, and every other refusal of identity (`TENANT_DELETED`, a scope's),
+    since those refuse every arrival alike.
+  - Only what is surely the arrival's is lasting. A reason the skeleton does not know to be the
+    arrival's is for the moment, so a refusal of the node never makes a channel drop its arrivals
+    one by one.
+  - Each lasting refusal is logged with the arrival's id and counted in the status
+    (`extensions.arrivals`, row 4).
 - **The message:**
   - `text/v1`;
   - `meta.src_ilk` is the writer's ILK;
@@ -479,7 +528,7 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
 - **Its tasks:**
   - the control loop;
   - `listen`'s supervisor (backoff from 5 to 60 s, and at least 5 s between two starts; it waits while
-    the node is not `CONFIGURED`);
+    the node is not `CONFIGURED`, and after a refused login until a new instance, row 5);
   - the send worker;
   - the credential watcher;
   - the person check;
@@ -503,6 +552,10 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   cannot deliver it again (a webhook) loses it.
 - **Duplicates are kept in memory.** After a restart, a channel's redelivery of a message already
   taken passes again.
+- **An arrival refused for good never reaches its destination.** The channel leaves it where a
+  person can see it; the log names each one, and the status counts them and names the last.
+- **A refused login waits for a person:** a server-side fix with the same credential (its password
+  set back) needs that credential saved again, which starts a new instance.
 
 ## 6. Every leg
 
@@ -547,7 +600,12 @@ identity lookups through a trait the test answers.
   - a provision on a miss;
   - a duplicate is dropped;
   - a file becomes a blob;
-  - with the router down, the arrival is not taken and is not marked.
+  - with the router down, the arrival is not taken and is not marked;
+  - a refusal says whether it is lasting: an arrival built wrong, a writer identity refuses as
+    deleted, and a message that cannot be built are; a write of a blob, and any other refusal of
+    identity, are not;
+  - three arrivals in a row refused for good make the node `DEGRADED` (`arrivals_refused`); three
+    taken, or a new instance, clear it.
 - **Sending:**
   - an answer reaches `send` with its `reply`;
   - another node's `reply_target` gives `NOT_TAKEN` `no_reply_target`;
@@ -566,6 +624,9 @@ identity lookups through a trait the test answers.
   - status is answered while a send is slow.
 - **Credentials and the ED:**
   - a changed credential starts a new instance;
+  - a refused login is not started again: the status stays `auth_failed`, saying what tries it
+    again; its credential's notice starts a new instance even with the same value, and the
+    15-minute check does not;
   - the person: nothing is taken until confirmed, set and cleared by `CONFIG_SET`, its address
     registered once.
 - **Shutdown:** `SIGTERM` finishes the send in flight and closes the sender.

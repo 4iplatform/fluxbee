@@ -98,6 +98,10 @@ fn main() { io_skeleton::run::<Chat>() }
 - The channel's config lives under its own key (`chat.*`). `io.*` and `identity.*` are the
   skeleton's: `io.dst_node`, `io.person_ilk`, `io.consolidate_seconds`, `identity.timeout_ms`.
 - `listen` returns only to be started again: the skeleton starts it again with a backoff.
+- A channel that dials out logs in inside `listen`. When the server refuses its login it reports
+  `Connection::AuthFailed` and returns: the skeleton starts `listen` again only with a new instance
+  (a new credential, the same one saved again, or a new config), so the server never locks the
+  account out for logins tried again and again. Its status says so.
 - `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
   is the skeleton's text for the writer, shown as the channel allows.
   - `Retry` only when nothing went out: the skeleton calls `send` again with the same message.
@@ -109,7 +113,10 @@ fn main() { io_skeleton::run::<Chat>() }
 - `open(address)`, for a channel that can write first: the conversation with that address and how to
   write in it, sending nothing (docs/io/io-skeleton-v1-stage-2.md §4). By default it is not opened.
 - An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery
-  brings it again.
+  brings it again, unless the refusal is lasting (`not_taken.lasting`): as it is it will never be
+  taken, and the channel goes on without it, leaving it where a person can see it. The skeleton
+  logs it and counts it in the status (`extensions.arrivals`): three in a row mark the node
+  `DEGRADED` (`arrivals_refused`).
 - An arrival's own data (`.data(name, value)`) goes at the top of `meta.context.io`, for a reader
   with a contract for its name (today `notice`, the AI): never one of the skeleton's names, at most
   8 KiB. What the ED must see goes in the text.
