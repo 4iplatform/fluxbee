@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fluxbee_sdk::control_rules::{MSG_PING, MSG_STATUS};
@@ -26,6 +26,7 @@ use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
 use crate::outbound::{may_make_it_send, Refusal};
+use crate::sends::{Sends, IN_A_ROW};
 use crate::settings::Settings;
 
 /// The control verbs an IO node runs.
@@ -291,6 +292,8 @@ pub(crate) struct Control<C> {
     sink: Arc<dyn ArrivalSink>,
     /// One change at a time: a `CONFIG_SET`, or a credentials' refresh.
     apply: tokio::sync::Mutex<()>,
+    /// How the channel's sends go (FINDINGS A-440).
+    sends: Mutex<Sends>,
 }
 
 impl<C: Channel> Control<C> {
@@ -329,6 +332,7 @@ impl<C: Channel> Control<C> {
             secrets: Mutex::new(BTreeMap::new()),
             sink,
             apply: tokio::sync::Mutex::new(()),
+            sends: Mutex::new(Sends::default()),
         }
     }
 
@@ -410,6 +414,8 @@ impl<C: Channel> Control<C> {
     /// Runs `instance`, started with `config`: its `listen`, started again after it returns, with a
     /// backoff, and its arrivals handed to the inbound.
     fn run_instance(&self, instance: C, config: &Value) -> Running<C> {
+        // A new instance is how a fix comes (a new credential or config): the sends' mark clears.
+        lock(&self.sends).new_instance();
         let origin = Origin::of(instance.address(), config, self.contract.arrives());
         let instance = Arc::new(instance);
         let (listen, mut ends) = listen_pair(LISTEN_QUEUE);
@@ -644,18 +650,42 @@ impl<C: Channel> Control<C> {
         None
     }
 
-    /// `NODE_STATUS_GET`'s answer: the SDK's payload for the config's state, `DEGRADED` with the reason
-    /// while the channel does not run, and the connection of a channel that dials out.
+    /// A send went out (an answer, or a writer's notice).
+    pub fn send_went(&self) {
+        if lock(&self.sends).went(Instant::now()) {
+            tracing::info!(node_name = %self.settings.node_name, in_a_row = IN_A_ROW,
+                "sends go out again: the node is no longer degraded by its sends");
+        }
+    }
+
+    /// A send failed: the channel's `Failed`, its tries spent, or past its time. `trace_id` is its
+    /// message's.
+    pub fn send_failed(&self, reason: &str, trace_id: &str) {
+        if lock(&self.sends).failed(Instant::now(), reason, Some(trace_id)) {
+            tracing::warn!(node_name = %self.settings.node_name, in_a_row = IN_A_ROW,
+                "sends in a row failed: the node reads DEGRADED (sends_failing) until as many go out \
+                 in a row or a new instance starts");
+        }
+    }
+
+    /// `NODE_STATUS_GET`'s answer: the SDK's payload for the config's state; `DEGRADED` with the
+    /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440); the
+    /// connection of a channel that dials out; and how its sends go.
     pub fn status_payload(&self) -> Value {
         let state = self.state();
         let mut payload =
             build_node_status_response_payload(state.current_state, state.last_error.as_ref());
+        let now = Instant::now();
         if state.current_state == ManagedNodeLifecycleState::Configured {
-            if let Some(problem) = self.channel_problem() {
+            let problem = self
+                .channel_problem()
+                .or_else(|| lock(&self.sends).problem(now));
+            if let Some(problem) = problem {
                 payload["health_state"] = json!("DEGRADED");
                 payload["last_error"] = json!(problem);
             }
         }
+        payload["extensions"]["sends"] = lock(&self.sends).status(now);
         if self.contract.reports_connection() {
             let slot = lock(&self.slot);
             if let Some(running) = slot.running.as_ref() {
@@ -1298,5 +1328,50 @@ mod tests {
             status["extensions"].get("consolidate_seconds").is_none(),
             "{status}"
         );
+    }
+
+    #[tokio::test]
+    async fn sends_that_fail_in_a_row_degrade_the_node_until_sends_go_or_a_new_instance() {
+        let control = control("sends");
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        tokio::task::yield_now().await;
+        assert_eq!(control.status_payload()["health_state"], "HEALTHY");
+
+        for _ in 0..IN_A_ROW {
+            control.send_failed("smtp 535 authentication failed", "trace-9");
+        }
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED", "{status}");
+        assert_eq!(status["last_error"]["code"], "sends_failing", "{status}");
+        assert_eq!(status["extensions"]["sends"]["state"], "failing");
+        assert_eq!(
+            status["extensions"]["sends"]["last_failure"]["trace_id"],
+            "trace-9"
+        );
+
+        for _ in 0..IN_A_ROW {
+            control.send_went();
+        }
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "HEALTHY", "{status}");
+        assert_eq!(status["extensions"]["sends"]["state"], "ok");
+
+        for _ in 0..IN_A_ROW {
+            control.send_failed("smtp 535 authentication failed", "trace-10");
+        }
+        assert_eq!(control.status_payload()["health_state"], "DEGRADED");
+        let changed = control
+            .config_set(&config_set(3, "sales", "fake-token"))
+            .await;
+        assert_eq!(changed["ok"], true, "{changed}");
+        tokio::task::yield_now().await;
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "HEALTHY", "{status}");
+        assert_eq!(status["extensions"]["sends"]["state"], "ok");
+        assert_eq!(status["extensions"]["sends"]["sent"], 3);
+        assert_eq!(status["extensions"]["sends"]["failed"], 6);
     }
 }

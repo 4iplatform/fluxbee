@@ -271,7 +271,8 @@ async fn control_loop<C: Channel>(
                     });
                 }
                 Some(NotTakenAction::Notice(notice)) => {
-                    if work.try_send(Work::Notice(notice)).is_err() {
+                    let trace_id = msg.routing.trace_id.clone();
+                    if work.try_send(Work::Notice(notice, trace_id)).is_err() {
                         tracing::warn!(node_name = %node, "a writer's notice found the send queue full");
                     }
                 }
@@ -515,7 +516,7 @@ async fn send_worker<C: Channel>(
                     continue;
                 }
             }
-            Work::Notice(_) => {}
+            Work::Notice(..) => {}
         }
         let Some((instance, address)) = control.current_instance() else {
             let (reason, detail) = not_running_reason(&control).unwrap_or_else(|| {
@@ -530,7 +531,7 @@ async fn send_worker<C: Channel>(
                     let payload = refused_payload(&refused(&reason, detail));
                     answer_open(&dispatcher, &request.msg, payload).await;
                 }
-                Work::Notice(_) => {
+                Work::Notice(..) => {
                     tracing::warn!(node_name = %node, "a writer's notice came while the channel does not run: dropped")
                 }
             }
@@ -540,16 +541,27 @@ async fn send_worker<C: Channel>(
             Work::Message(msg) => match outbound_of(&msg, &channel, &address, &blobs).await {
                 Err(refusal) => refuse(&dispatcher, &msg, refusal.reason, &refusal.detail).await,
                 Ok(out) => match send_through(&*instance, &out, SEND_DEADLINE).await {
-                    Ok(id) => tracing::debug!(node_name = %node, id = ?id, "a message went out"),
+                    Ok(id) => {
+                        control.send_went();
+                        tracing::debug!(node_name = %node, id = ?id, "a message went out");
+                    }
                     Err(why) => {
-                        tracing::warn!(node_name = %node, error = %why, "a message was not sent");
+                        let trace_id = msg.routing.trace_id.as_str();
+                        control.send_failed(&why, trace_id);
+                        tracing::warn!(node_name = %node, trace_id = %trace_id, error = %why,
+                            "a message was not sent");
                         refuse(&dispatcher, &msg, "not_sent", &why).await;
                     }
                 },
             },
-            Work::Notice(out) => {
-                if let Err(why) = send_through(&*instance, &out, SEND_DEADLINE).await {
-                    tracing::warn!(node_name = %node, error = %why, "a writer's notice was not sent");
+            Work::Notice(out, trace_id) => {
+                match send_through(&*instance, &out, SEND_DEADLINE).await {
+                    Ok(_) => control.send_went(),
+                    Err(why) => {
+                        control.send_failed(&why, &trace_id);
+                        tracing::warn!(node_name = %node, trace_id = %trace_id, error = %why,
+                            "a writer's notice was not sent");
+                    }
                 }
             }
             Work::Open(request) => {

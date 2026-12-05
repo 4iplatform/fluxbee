@@ -26,8 +26,8 @@ const RETRY_WAIT_STEP: Duration = Duration::from_secs(5);
 pub(crate) enum Work {
     /// A message for the channel, from a node of Fluxbee.
     Message(Message),
-    /// The skeleton's notice to a writer.
-    Notice(Outbound),
+    /// The skeleton's notice to a writer, with the trace of the message nothing took.
+    Notice(Outbound, String),
     /// A conversation to open, to write first (stage 2 §4).
     Open(OpenRequest),
 }

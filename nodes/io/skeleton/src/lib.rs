@@ -16,6 +16,7 @@ pub mod message;
 mod open;
 mod outbound;
 mod runtime;
+mod sends;
 pub mod settings;
 
 pub use channel::Channel;
