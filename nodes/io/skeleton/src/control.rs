@@ -759,6 +759,12 @@ impl<C: Channel> Control<C> {
         payload
     }
 
+    /// The name of the person the IO works for, once confirmed, for every `Outbound` (FINDINGS
+    /// A-444).
+    pub fn person_name(&self) -> Option<String> {
+        self.sink.person_name()
+    }
+
     /// `PING`'s answer.
     pub fn ping_payload(&self) -> Value {
         json!({
@@ -941,6 +947,9 @@ mod tests {
             None
         }
         fn person_status(&self) -> Option<Value> {
+            None
+        }
+        fn person_name(&self) -> Option<String> {
             None
         }
     }

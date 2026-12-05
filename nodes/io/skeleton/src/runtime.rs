@@ -542,21 +542,25 @@ async fn send_worker<C: Channel>(
         match work {
             Work::Message(msg) => match outbound_of(&msg, &channel, &address, &blobs).await {
                 Err(refusal) => refuse(&dispatcher, &msg, refusal.reason, &refusal.detail).await,
-                Ok(out) => match send_through(&*instance, &out, SEND_DEADLINE).await {
-                    Ok(id) => {
-                        control.send_went();
-                        tracing::debug!(node_name = %node, id = ?id, "a message went out");
+                Ok(mut out) => {
+                    out.person_name = control.person_name();
+                    match send_through(&*instance, &out, SEND_DEADLINE).await {
+                        Ok(id) => {
+                            control.send_went();
+                            tracing::debug!(node_name = %node, id = ?id, "a message went out");
+                        }
+                        Err(why) => {
+                            let trace_id = msg.routing.trace_id.as_str();
+                            control.send_failed(&why, trace_id);
+                            tracing::warn!(node_name = %node, trace_id = %trace_id, error = %why,
+                                "a message was not sent");
+                            refuse(&dispatcher, &msg, "not_sent", &why).await;
+                        }
                     }
-                    Err(why) => {
-                        let trace_id = msg.routing.trace_id.as_str();
-                        control.send_failed(&why, trace_id);
-                        tracing::warn!(node_name = %node, trace_id = %trace_id, error = %why,
-                            "a message was not sent");
-                        refuse(&dispatcher, &msg, "not_sent", &why).await;
-                    }
-                },
+                }
             },
-            Work::Notice(out, trace_id) => {
+            Work::Notice(mut out, trace_id) => {
+                out.person_name = control.person_name();
                 match send_through(&*instance, &out, SEND_DEADLINE).await {
                     Ok(_) => control.send_went(),
                     Err(why) => {

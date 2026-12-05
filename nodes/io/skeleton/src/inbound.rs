@@ -129,6 +129,9 @@ pub(crate) trait ArrivalSink: Send + Sync {
 
     /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason}`, for an IO with a person.
     fn person_status(&self) -> Option<Value>;
+
+    /// The person's name as identity has it, once confirmed, for every `Outbound` (FINDINGS A-444).
+    fn person_name(&self) -> Option<String>;
 }
 
 /// The person an IO works for, as identity confirms it or not.
@@ -137,17 +140,19 @@ pub(crate) struct PersonView {
     pub ilk: String,
     pub confirmed: bool,
     pub reason: Option<String>,
+    /// Its name as identity has it, once confirmed (FINDINGS A-444).
+    pub name: Option<String>,
 }
 
 /// Whether identity confirms `person_ilk` as the IO's person: the IO's own ILK (`own`) works for it
 /// as a channel, and the person (`person`) is of the IO's `tenant` (docs/digital-executive-v1-stage-4.md
-/// §1.2).
+/// §1.2). Confirmed, it gives the person's name as identity has it, when it has one (FINDINGS A-444).
 pub(crate) fn person_rule(
     own: Option<&IdentityIlkOption>,
     person: Option<&IdentityIlkOption>,
     person_ilk: &str,
     tenant: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let own = own.ok_or("identity holds no record of this IO's own ILK")?;
     if own.works_for.as_deref() != Some(person_ilk) {
         return Err(format!("this IO's ILK does not work for {person_ilk}"));
@@ -159,7 +164,12 @@ pub(crate) fn person_rule(
     if person.tenant_id != tenant {
         return Err("the person is not of this IO's tenant".to_string());
     }
-    Ok(())
+    Ok(person
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string))
 }
 
 /// How the person's address registration went.
@@ -484,6 +494,7 @@ impl SentMemory {
             reply,
             thread_id: entry.thread_id,
             notice: Some(Notice { reason }),
+            person_name: None,
         }))
     }
 
@@ -799,6 +810,7 @@ impl Inbound {
                     ilk: person.clone(),
                     confirmed,
                     reason: verdict.as_ref().err().cloned(),
+                    name: verdict.as_ref().ok().cloned().flatten(),
                 });
                 if changed {
                     tracing::info!(node_name = %self.node, person = %person, confirmed,
@@ -922,6 +934,7 @@ impl ArrivalSink for InboundHandle {
             ilk: person.clone(),
             confirmed: false,
             reason: Some("not checked against identity yet".to_string()),
+            name: None,
         });
         let inbound = Arc::clone(&self.0);
         Some(tokio::spawn(
@@ -937,6 +950,13 @@ impl ArrivalSink for InboundHandle {
             }
             status
         })
+    }
+
+    fn person_name(&self) -> Option<String> {
+        lock(&self.0.person)
+            .as_ref()
+            .filter(|view| view.confirmed)
+            .and_then(|view| view.name.clone())
     }
 
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
@@ -1312,6 +1332,26 @@ mod tests {
         assert!(person_rule(Some(&own), None, "ilk:ed", "tnt:1").is_err());
         let elsewhere = ilk("ilk:ed", "tnt:2", None, None);
         assert!(person_rule(Some(&own), Some(&elsewhere), "ilk:ed", "tnt:1").is_err());
+    }
+
+    #[test]
+    fn a_confirmed_person_gives_its_name_as_identity_has_it() {
+        let own = ilk("ilk:io", "tnt:1", Some("ilk:ed"), Some("channel"));
+        let mut person = ilk("ilk:ed", "tnt:1", None, None);
+        assert_eq!(
+            person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1"),
+            Ok(None)
+        );
+        person.display_name = Some(" Laura Gómez ".to_string());
+        assert_eq!(
+            person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1"),
+            Ok(Some("Laura Gómez".to_string()))
+        );
+        person.display_name = Some("  ".to_string());
+        assert_eq!(
+            person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1"),
+            Ok(None)
+        );
     }
 
     #[test]

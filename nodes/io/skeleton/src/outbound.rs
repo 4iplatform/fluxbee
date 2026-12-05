@@ -174,6 +174,7 @@ pub(crate) async fn outbound_of(
         reply,
         thread_id: msg.meta.thread_id.clone(),
         notice: None,
+        person_name: None,
     })
 }
 
@@ -269,6 +270,7 @@ mod tests {
             },
             thread_id: None,
             notice: None,
+            person_name: None,
         }
     }
 

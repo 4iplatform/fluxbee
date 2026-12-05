@@ -229,6 +229,10 @@ pub struct Outbound {
     pub thread_id: Option<String>,
     /// `Some` when it is the skeleton's notice rather than an answer.
     pub notice: Option<Notice>,
+    /// The name of the person the IO works for, as identity has it, once confirmed (row 10;
+    /// FINDINGS A-444): for a channel that shows a name with each message, as a mail's `From`.
+    /// The skeleton sets it at the send.
+    pub person_name: Option<String>,
 }
 
 /// How a send went.
