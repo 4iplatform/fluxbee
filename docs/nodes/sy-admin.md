@@ -408,8 +408,9 @@ Other checks:
 
 Fluxbee Cloud reaches SY.admin through its door, `SY.cloud@motherbee` (Cloud → SY.edge →
 SY.cloud → SY.admin), named once in the SDK as `CLOUD_DOOR_NODE`. `CLOUD_EXPOSED_ACTIONS` is the
-one list that both `list_cloud_actions` advertises and the A-62 table admits from SY.cloud
-(`authorize_mesh_caller`): `create_tenant`, `vault_put`,
+one list the A-62 table admits from SY.cloud (`authorize_mesh_caller`), the actions of the SDK's
+`CLOUD_OP_ACTIONS` that SY.cloud relays; Cloud's `list_cloud_actions` is SY.cloud's own, from the
+SDK's catalog, and never reaches SY.admin (FINDINGS A-433): `create_tenant`, `vault_put`,
 `run_node`, `get_ilk`, `delete_ilk`, `restore_ilk`, `delete_tenant`, `restore_tenant`,
 `vault_list`, `vault_delete`, `update_tenant`, `set_ilk_tenant`, `vault_assign`, `get_tenant`,
 `list_tenants`, `list_tenant_nodes`, `get_node_status`, `start_node`, `kill_node`,
@@ -2450,7 +2451,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 35, 140 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 36, 139 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2459,7 +2460,6 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `hive_status` | `GET /hive/status` | Read the local hive status summary. |
 | `list_hives` | `GET /hives` | List all known hives. |
 | `list_admin_actions` | `GET /admin/actions` | List the admin action catalog: in full over HTTP, compact (each action's name, description and read_only) over the mesh. |
-| `list_cloud_actions` | — (no HTTP route) | List the provisioning actions Fluxbee Cloud may invoke through its door, SY.cloud — the exposed subset, each with its name, description, read_only and request contract (no HTTP route nor executor schema: Cloud uses neither, and the reply stays within a mesh frame). |
 | `get_admin_action_help` | `GET /admin/actions/{action}` | Return help metadata for one admin action. |
 | `publish_runtime_package` | `POST /admin/runtime-packages/publish` | Publish one runtime package into dist/manifest on motherbee. |
 | `publish_artifact` | — (mesh only) | Publish an existing BlobRef through SY.edge. Mesh-only: the router-stamped AI.*, IO.* or WF.* caller, on a worker or the motherbee, becomes the publication owner. |

@@ -528,7 +528,9 @@ What the design left to the build, and how it went:
   take the deployment from the path, and refuse a body that names one.
 - **The Cloud catalog's bound:** the two orders took `list_cloud_actions` past the 100 KiB its test
   holds it to, so their texts are short and point to `cd_deploy`'s notes for the codes; it has
-  698 bytes of room left (FINDINGS A-433).
+  698 bytes of room left (FINDINGS A-433). That catalog was SY.admin's copy, which nothing read:
+  Cloud's door answers `list_cloud_actions` from the SDK's catalog. It went in 0.1.187, with its
+  bound (SY.admin's registry 36, 139 actions).
 - **SY.admin's registry** goes to 35, with 140 actions.
 
 Found while building, pending, each in FINDINGS: a connection's upgrade does not check its

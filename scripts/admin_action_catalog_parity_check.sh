@@ -130,7 +130,6 @@ v1_http_only = {
 # Registry actions with no HTTP route on purpose: they arrive over the mesh only.
 mesh_only = {
     "publish_artifact",  # the producer (an AI.*, IO.* or WF.* node) asks the admin over the mesh
-    "list_cloud_actions",  # SY.cloud asks which actions it may relay
     # The exposures' changes: Fluxbee Cloud's alone, through SY.cloud's relay
     # (docs/io-web-v2-stage-2-1.md §5.1); their read, list_exposures, and the operator's brake,
     # close_all_exposures, have routes.

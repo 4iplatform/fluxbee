@@ -168,11 +168,11 @@ const ADMIN_EXECUTOR_PILOT_ACTIONS: &[&str] = &[
 
 /// Fluxbee Cloud's door, SY.cloud (`CLOUD_DOOR_NODE`, `SY.cloud@motherbee`), by its exact name
 /// (docs/io-to-sy-v1.md §2, decision 5), and the admin actions it may relay on behalf of Cloud,
-/// `CLOUD_EXPOSED_ACTIONS`. SINGLE SOURCE, read by BOTH the `list_cloud_actions` capability query
-/// (so Cloud discovers its surface without a duplicated hardcoded list) AND the Cloud relay authz
-/// gate (so "what is advertised" == "what is permitted"; they cannot drift). Tier-1 provisioning
-/// set (docs/history/io-cloud-spec-v1.md §3.2): create the tenant, store provider tokens in vault
-/// and spawn the IO node. A subset of ADMIN_EXECUTOR_PILOT_ACTIONS.
+/// `CLOUD_EXPOSED_ACTIONS`: what the Cloud relay authz gate admits. Cloud discovers its surface
+/// from SY.cloud itself, whose `list_cloud_actions` answers from the SDK's `cloud_action_catalog()`
+/// and never asks SY.admin (FINDINGS A-433). Tier-1 provisioning set
+/// (docs/history/io-cloud-spec-v1.md §3.2): create the tenant, store provider tokens in vault and
+/// spawn the IO node. A subset of ADMIN_EXECUTOR_PILOT_ACTIONS.
 // Single source of truth in fluxbee_sdk::cloud (shared with SY.cloud, a crate of its own in
 // nodes/sy/cloud); a test there pins it to the CLOUD_OP_ACTIONS map so the relay gate and Cloud's
 // op translation can never drift (FIX-12).
@@ -5497,7 +5497,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "35";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "36";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -5517,12 +5517,6 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
     InternalActionSpec {
         action: "list_admin_actions",
         route: InternalActionRoute::Query("list_admin_actions"),
-        requires_target: false,
-        allow_legacy_hive_id: false,
-    },
-    InternalActionSpec {
-        action: "list_cloud_actions",
-        route: InternalActionRoute::Query("list_cloud_actions"),
         requires_target: false,
         allow_legacy_hive_id: false,
     },
@@ -6452,7 +6446,6 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         "hive_status"
         | "list_hives"
         | "list_admin_actions"
-        | "list_cloud_actions"
         | "get_admin_action_help"
         | "list_versions"
         | "get_versions"
@@ -16863,9 +16856,6 @@ async fn handle_admin_query(
     if action == "list_admin_actions" {
         return Ok(build_admin_actions_catalog_response(AdminCatalogView::Full));
     }
-    if action == "list_cloud_actions" {
-        return Ok(build_cloud_actions_catalog_response());
-    }
     if matches!(action, "list_ilks" | "list_tenants") {
         return handle_identity_query(ctx, client, action, serde_json::json!({}), hive).await;
     }
@@ -16994,9 +16984,6 @@ async fn handle_admin_query_with_payload(
     payload: serde_json::Value,
     hive: Option<String>,
 ) -> Result<(u16, String), AdminError> {
-    if action == "list_cloud_actions" {
-        return Ok(build_cloud_actions_catalog_response());
-    }
     // The identity listings take their filters (include_deleted, pending_signup) straight to
     // SY.identity, as the HTTP route does.
     if matches!(action, "list_ilks" | "list_tenants") {
@@ -17116,47 +17103,6 @@ fn admin_catalog_view_refusal(code: &str, detail: &str) -> serde_json::Value {
         "error_code": code,
         "error_detail": detail,
     })
-}
-
-/// Capability query for Fluxbee Cloud and its door, SY.cloud: the SAME registry projection as
-/// `build_admin_actions_catalog_response`, but filtered to `CLOUD_EXPOSED_ACTIONS` — so Cloud
-/// discovers exactly the provisioning surface it may invoke (create tenant, put token, spawn node)
-/// from ONE source, never a duplicated hardcoded list. The relay authz gate reads the same
-/// `CLOUD_EXPOSED_ACTIONS`, so advertised == enforced.
-/// One action of the Cloud catalog: what Fluxbee Cloud's door relays, without the HTTP routes and
-/// the executor's schema, which Cloud never uses. With them the catalog outgrew a mesh reply's 100
-/// KiB (FINDINGS A-198) once the exposures joined it (docs/io-web-v2-stage-2-1.md §5.3).
-fn build_cloud_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
-    serde_json::json!({
-        "name": spec.action,
-        "action": spec.action,
-        "read_only": admin_action_is_read_only(spec.action),
-        "description": admin_action_summary(spec.action),
-        "request_contract": admin_action_request_contract(spec.action),
-    })
-}
-
-fn build_cloud_actions_catalog_response() -> (u16, String) {
-    let exposed: std::collections::HashSet<&str> = CLOUD_EXPOSED_ACTIONS.iter().copied().collect();
-    let actions: Vec<serde_json::Value> = INTERNAL_ACTION_REGISTRY
-        .iter()
-        .filter(|spec| exposed.contains(spec.action))
-        .map(build_cloud_action_doc)
-        .collect();
-    (
-        200,
-        serde_json::json!({
-            "status": "ok",
-            "action": "list_cloud_actions",
-            "payload": {
-                "registry_version": INTERNAL_ACTION_REGISTRY_VERSION,
-                "actions": actions,
-            },
-            "error_code": serde_json::Value::Null,
-            "error_detail": serde_json::Value::Null,
-        })
-        .to_string(),
-    )
 }
 
 fn build_admin_action_help_response(action_name: &str) -> (u16, String) {
@@ -17791,9 +17737,6 @@ fn admin_action_requires_confirmation(action: &str) -> bool {
 fn admin_action_summary(action: &str) -> &'static str {
     match action {
         "list_admin_actions" => "List the admin action catalog: in full over HTTP, compact (each action's name, description and read_only) over the mesh.",
-        "list_cloud_actions" => {
-            "List the provisioning actions Fluxbee Cloud may invoke through its door, SY.cloud — the exposed subset."
-        }
         "get_admin_action_help" => "Return help metadata for one admin action.",
         "publish_runtime_package" => "Publish one runtime package into dist/manifest on motherbee.",
         "publish_cloud_endpoint" => "Open Fluxbee Cloud's public door, SY.cloud's channel, on an edge and return its bearer token ONCE (admin mints it, the vault stores it, the edge only ever gets a reference). The token cannot be read back afterwards: if it is lost, publish again to rotate. cloud_origins names the origins of the Fluxbee Cloud page that may frame the hive's exposures (absent keeps them, [] clears them); changing them is a run too, which rotates the token.",
@@ -20493,12 +20436,12 @@ const INVALID_HIVE_ID_NOTE: &str = "A hive_id that is not a hive id (1 to 64 let
 /// (docs/digital-executive-v1-stage-1.md §2.2, `refuse_cloud_action_on_a_virtual_ilk`).
 const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual person (a Digital Executive, create_virtual_person) answers ILK_VIRTUAL, or IDENTITY_UNAVAILABLE (retryable) while SY.admin cannot read whether the ILK is one (identity's shared memory, or SY.identity's record for a restore); the operator and Archi keep it in this stage.";
 
-/// What every one of SY.deploy's orders says of its path, its callers and its codes
-/// (docs/digital-executive-v1-stage-2.md §2).
 /// An upgrade's and a going back's codes (docs/deployment-versions-v1.md D4, D5): cd_deploy's, as
-/// its note says them, kept short for the Cloud catalog's bound (FINDINGS A-198).
+/// its note says them.
 const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
+/// What every one of SY.deploy's orders says of its path, its callers and its codes
+/// (docs/digital-executive-v1-stage-2.md §2).
 const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
@@ -30510,7 +30453,7 @@ mod tests {
     }
 
     /// SY.cloud@motherbee, Fluxbee Cloud's door by its exact name, relays the Cloud-exposed actions
-    /// (the one list `list_cloud_actions` advertises), and nothing else: no `IO.*` rule is its, so
+    /// (the one list, `CLOUD_EXPOSED_ACTIONS`), and nothing else: no `IO.*` rule is its, so
     /// neither its own channels nor pages (docs/io-to-sy-v1.md §2, decision 5). An SY.cloud on
     /// another hive gets nothing; the old IO.cloud@motherbee is an IO node like any other, with no
     /// Cloud surface.
@@ -32233,9 +32176,9 @@ mod tests {
     /// lists them (docs/io-web-v2-stage-2-1.md §8, R4, a later release of the SDK alone), and
     /// SY.deploy's eight orders (docs/digital-executive-v1-stage-2.md §2, an upgrade and a going
     /// back among them, docs/deployment-versions-v1.md §3.8). Every exposed action is in
-    /// the registry, and `list_cloud_actions` projects exactly the exposed set.
+    /// the registry.
     #[test]
-    fn cloud_actions_catalog_is_the_exposed_registry_subset() {
+    fn the_cloud_exposed_actions_are_a_registry_subset() {
         let expected_surface: std::collections::HashSet<&str> = [
             "create_tenant",
             "vault_put",
@@ -32281,7 +32224,7 @@ mod tests {
         );
 
         // Every Cloud-exposed action must exist in the registry, else a typo would silently
-        // drop it from Cloud's discoverable surface (and later from the authz gate).
+        // drop it from the authz gate.
         let registry: std::collections::HashSet<&str> =
             INTERNAL_ACTION_REGISTRY.iter().map(|s| s.action).collect();
         for action in CLOUD_EXPOSED_ACTIONS {
@@ -32290,18 +32233,6 @@ mod tests {
                 "CLOUD_EXPOSED_ACTIONS lists '{action}' not in INTERNAL_ACTION_REGISTRY"
             );
         }
-        // The capability projection returns exactly the exposed set.
-        let (status, body) = build_cloud_actions_catalog_response();
-        assert_eq!(status, 200);
-        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["action"], "list_cloud_actions");
-        let got: std::collections::HashSet<&str> = v["payload"]["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["action"].as_str().unwrap())
-            .collect();
-        assert_eq!(got, configured_surface);
     }
 
     /// FINDINGS A-197: over the mesh the action catalog is the compact one, each action's name,
@@ -33535,31 +33466,6 @@ mod tests {
         assert_eq!(detail["outcome"]["log_path"], json!(EXECUTOR_LOG_PATH));
         let message = detail["message"].as_str().expect("message");
         assert!(message.contains("executor_execute_plan ran"), "{message}");
-    }
-
-    /// FINDINGS A-198: the provisioning catalog SY.cloud reads over the mesh stays within 100 KiB,
-    /// so its growth fails here and not on a hive.
-    #[test]
-    fn the_cloud_catalog_s_mesh_reply_stays_within_100_kib() {
-        let (status, body) = build_cloud_actions_catalog_response();
-        assert_eq!(status, 200);
-        let envelope: Value = serde_json::from_str(&body).expect("envelope");
-        let request = mesh_admin_request("list_cloud_actions", "SY.cloud@motherbee");
-        let reply = admin_command_response_message(
-            &Uuid::new_v4().to_string(),
-            &request,
-            "list_cloud_actions",
-            "ok",
-            internal_response_payload_value(&envelope),
-            None,
-            None,
-            Some(Uuid::new_v4().to_string()),
-        );
-        let frame = serde_json::to_vec(&reply).expect("frame").len();
-        assert!(
-            frame <= 100 * 1024,
-            "the cloud catalog's reply is {frame} bytes, past 100 KiB"
-        );
     }
 
     /// FINDINGS A-198: SY.admin asks SY.identity in pages and assembles them: every ILK without a
