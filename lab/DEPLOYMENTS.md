@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.188** | 2026-12-05 | `45c6c73d` | motherbee + spokes (core): A-420, the operator's patch: SY.vault's boot re-announcement restarts SY.identity and SY.storage only when the vault answers another postgres secret than the one their pool runs with (the mechanism to review at its root, A-437); A-438, a primary SY.identity that cannot open its database, or load its store, does not start, and systemd tries again every 5 s | ✅ live, gate0288 21 PASS, 0 FAIL, no model call | snapshot `pre-identity-0-1-188` (`apt install fluxbee=0.1.187` alone; nothing recorded changed) |
 | **0.1.187** | 2026-12-04 | `42cbb22b` | motherbee + spokes (core): A-434 + A-435, the operator's call: `rollback_to`, and a going back's `to`, leave out the versions with the content a deployment runs, and `cd_rollback`'s refusal names the way out of a failed upgrade (`cd_upgrade` to the version it runs); A-433, SY.admin's `list_cloud_actions`, which nothing read, removed (registry 36, 139 actions; Cloud's door answers it from the SDK's catalog, as before) | ✅ live, gate0287 32 PASS, 1 FAIL (a copy left until SY.deploy's start: A-436), 2 model calls | snapshot `pre-rollback-0-1-187` (`apt install fluxbee=0.1.186` alone reads the same records) |
 | **0.1.186** | 2026-12-04 | `63c413a3` | motherbee + spokes (core): deployment versions, Release 1 (docs/deployment-versions-v1.md): a deployment's versions by hash, its package and its blanks' values, one per run that ends well; `cd_upgrade` in place and `cd_rollback` to one of its last three versions as a new version, each node's config set live or with a restart (an IO never restarted), the nodes a version drops retired and taken back on their own ILKs; SY.deploy's copies held by the first order, the target and the last three versions; Archi's release refused for a version a deployment holds with another content (`VERSION_IN_USE`); SY.admin's two orders (registry 35, 140 actions) and Cloud's door (40); 8.x's deployments removed and forgotten before the deploy, the standing ED born again | ✅ live, gate0286 61 PASS, 1 FAIL (the gate tool's read, redone), 4 model turns; found A-435 | snapshot `pre-versions-0-1-186` (`apt install fluxbee=0.1.185` alone reads the records, but not one `upgrading`, and a retired node as live) |
 | **0.1.185** | 2026-12-04 | `fb20e847` | motherbee + spokes (core): the package catalog from one store (FINDINGS A-427): one reader in the core library of the .deb's packages and Archi's releases, for Archi's listing and SY.deploy's catalog alike; SY.deploy's catalog read from the files, each order pinning its version's copy; Archi's release checked at staging, three versions kept, the operator's withdraw, offer and delete as Archi's own recorded SCMDs; SY.admin's `cd_publish`, `cd_unpublish` and `cd_delete_source` out (registry 34); `CATALOG_NOT_READY` gone | ✅ live, gate0285 29 PASS, 0 FAIL, no model call; A-427 closed; P5's `published/` removed by hand | snapshot `pre-onestore-0-1-185` |
@@ -196,6 +197,61 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.188 — A-420 (SY.vault's boot re-announcement) and A-438 (a primary SY.identity without its database)
+
+- **Date:** 2026-12-05 (03:20Z) · **Previous version:** 0.1.187 · **Commit:** `45c6c73d`.
+- **Scope:** motherbee and the three spokes (core): SY.identity, SY.storage, the SDK's vault client, and
+  the docs. Branches `coa/a420-vault-bootstrap` (`ad4cd2dc`, `9b002aa9`) and `coa/a438-identity-no-db`
+  (`ea1663f9`, `45c6c73d`), CI green on each.
+- **Why:** the operator's calls of 2026-12-04. A-420 as a patch: *"es un parche que va a mejorar el
+  problema pero no resolverlo"*, with the mechanism to review at its root, every party involved (A-437,
+  docs/audits/2026-12-04-vault-change-notice-inventory.md). A-438: *"si no tiene conexión a dB no
+  arranca"*; the databases are still created by the nodes, and the installer takes no new duty (A-439,
+  parked).
+- **What changed:**
+  - **SY.identity and SY.storage (A-420):** while their pool runs with a postgres secret, a `bootstrap`
+    notice from SY.vault makes them ask the vault once, in a task of their own, and restart only when it
+    answers another secret or none (`SecretInUse`, the secret's SHA-256, never the value;
+    `is_vault_bootstrap`; `VaultClient::still_resolves_to`), as SY.edge does with its TLS key (PB-9). A
+    change, or any notice while they run without a database, restarts them as before.
+  - **SY.identity (A-438):** a primary that cannot open its database, or load its store, logs why,
+    writes it in its config state and exits; systemd starts it again every 5 s until the database
+    answers. It never serves its near-empty store to its SHM, to the replicas' full sync or to reads.
+  - **Docs:** SY.vault's, SY.identity's and SY.storage's pages; the change notice's inventory (A-437).
+- **Build:** on fb-build 02:52:34–03:19:22Z (26.8 min); published in 17 s.
+- **The deploy:** the mark at 03:20:05Z; `ops deploy 0.1.188 --snapshot pre-identity-0-1-188 --drop
+  pre-rollback-0-1-187` in 254 s: snapshots 29.5 s, the motherbee's apt 121.0 s, its admin on the
+  version 39.0 s, the spokes answering 8.0 s, the installation update call 26.0 s, the hives on the
+  target 14.9 s (worker1 last, 39.8 s after the call), health 7.2 s, clean.
+- **Checked on 8.x (the gate, gate0288, 03:24:46–03:28:34Z; `scratchpad/gate-tools/r188_gate.py`,
+  git-ignored; 21 PASS, 0 FAIL; no model call; each step alone):**
+  - **The smoke:** a throwaway node RUNNING in 10.4 s on 0.1.188 (`run_node` 3.1 s), stopped; a
+    stopped one reads STOPPED.
+  - **A-420, the deploy:** since the mark, SY.identity and SY.storage started once each (0.1.187:
+    twice), none exited for SY.vault's re-announcement, and each confirmed the secret in use
+    (SY.identity 4.2 s after the notice, SY.storage 0.12 s). The orchestrator's storage readiness
+    probe retried once (0.1.187: 19 times). SY.cloud logged no failed registration, and Cloud's door
+    answered `list_cloud_actions` after the deploy (40 ops, 1.26 s).
+  - **A-420, SY.vault restarted alone:** its re-announcement complete 4.7 s after the restart;
+    SY.identity and SY.storage kept their process (MainPID) and each confirmed the secret again.
+  - **A-438:** the motherbee's `fluxbee_identity` closed to new connections (`ALLOW_CONNECTIONS
+    false`) and SY.identity restarted. It refused to start 5 times in 33 s (`not starting (FINDINGS
+    A-438)`, every 5 to 6 s); the motherbee's identity SHM untouched; worker1's replica took no
+    snapshot. Reopened (in the step's `finally`), SY.identity loaded its store 6.3 s later and
+    worker1 synced again 10.7 s later: 5 tenants, 3 channels, 27 ILKs against 26 before, the one more
+    the smoke node's, registered at 03:24:37Z. The gate's own count check matched nothing (its pattern
+    missed the metrics' format) and passed empty; the counts were compared by hand from the logs, and
+    the pattern fixed. Identity on the motherbee did not answer for about 40 s.
+  - **The standing ED** active (version 1), its conscious RUNNING.
+  - **Clean:** the smoke node purged.
+- **The timeline (`ops timeline`, the mark to the deploy's end):** no ERROR; 67 WARN (0.1.187: 107),
+  the deploy's usual: the RPC clients and the WAN link reconnecting through the restarts, worker1's
+  identity delta stream and its publish reconnecting while the motherbee's SY.identity restarted,
+  SY.storage waiting 6 s for SY.vault at its start, EGRESS_MOTHERBEE_BYPASS (4), hive.yaml's notes.
+- **Rollback:** snapshot `pre-identity-0-1-188`. Nothing recorded changed: `apt install
+  fluxbee=0.1.187` alone brings back the restarts at SY.vault's boot and the primary that starts
+  without its database.
 
 ## 0.1.187 — A-434 + A-435 (going back) and A-433 (SY.admin's Cloud catalog)
 
