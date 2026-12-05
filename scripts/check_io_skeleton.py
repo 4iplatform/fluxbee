@@ -14,7 +14,10 @@ family, provider or technology crate):
   crate io-<directory>;
 - the workspace's members are the directories that hold a Cargo.toml;
 - in packaging/base-nodes.json, a channel IO runtime is io.<function>.<provider or technology>, built
-  from that node in nodes/io.
+  from that node in nodes/io;
+- in packaging/solutions, every IO a package launches runs io.<function>.<provider or technology>
+  and is named IO.<provider or technology>.<short id> (its middle name part), and a connection
+  package is <function>-<provider or technology>, of the family <function>.
 
 A word is lowercase letters and digits, a letter first.
 
@@ -35,6 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IO_DIR = ROOT / "nodes" / "io"
 BASE_NODES = ROOT / "packaging" / "base-nodes.json"
+SOLUTIONS = ROOT / "packaging" / "solutions"
 SKELETON_CRATE = "io-skeleton"
 SY_LIBRARY = "sy-common"
 FORBIDDEN_FOR_NODES = {"fluxbee-sdk", SY_LIBRARY}
@@ -154,7 +158,50 @@ def check_base_nodes(base_nodes: Path, nodes: set[str], problems: list[str]) -> 
             )
 
 
-def check(io_dir: Path, base_nodes: Path) -> list[str]:
+def check_packages(solutions: Path, problems: list[str]) -> None:
+    if not solutions.is_dir():
+        problems.append(f"{solutions} is missing")
+        return
+    for path in sorted(solutions.glob("*/*.json")):
+        where = f"solutions/{path.parent.name}/{path.name}"
+        try:
+            package = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            problems.append(f"{where} does not read as JSON")
+            continue
+        for node in package.get("nodes", []):
+            if node.get("kind") != "IO":
+                continue
+            role = node.get("role", "?")
+            runtime = node.get("runtime", "")
+            named = IO_RUNTIME.fullmatch(runtime)
+            if not named:
+                problems.append(
+                    f"{where}: the IO '{role}' runs '{runtime}', not io.<function>.<provider or "
+                    f"technology> ({R8})"
+                )
+                continue
+            function, provider = named.groups()
+            if node.get("middle") != provider:
+                problems.append(
+                    f"{where}: the IO '{role}' runs {runtime}, so its middle name part is "
+                    f"'{provider}', not '{node.get('middle')}' ({R8})"
+                )
+            if package.get("kind") != "connection":
+                continue
+            if package.get("id") != f"{function}-{provider}":
+                problems.append(
+                    f"{where}: a connection whose IO runs {runtime} is the package "
+                    f"{function}-{provider}, not '{package.get('id')}' ({R8})"
+                )
+            if package.get("family") != function:
+                problems.append(
+                    f"{where}: a connection whose IO runs {runtime} is of the family "
+                    f"'{function}', not '{package.get('family')}' ({R8})"
+                )
+
+
+def check(io_dir: Path, base_nodes: Path, solutions: Path) -> list[str]:
     problems = []
     workspace_file = io_dir / "Cargo.toml"
     if not workspace_file.is_file():
@@ -176,6 +223,7 @@ def check(io_dir: Path, base_nodes: Path) -> list[str]:
         else:
             check_library(name, manifest, problems)
     check_base_nodes(base_nodes, nodes, problems)
+    check_packages(solutions, problems)
     return problems
 
 
@@ -204,6 +252,20 @@ def members(*names: str) -> str:
     return "[workspace]\nmembers = [" + ", ".join(f'"{n}"' for n in names) + "]\n"
 
 
+def package(package_id: str, kind: str, family: str | None, *ios: tuple[str, str, str]) -> str:
+    nodes = [{"role": "brain", "kind": "AI", "runtime": "ai.generic"}]
+    nodes += [{"role": role, "kind": "IO", "middle": middle, "runtime": runtime} for role, middle, runtime in ios]
+    body = {"id": package_id, "version": "1", "kind": kind, "nodes": nodes}
+    if family is not None:
+        body["family"] = family
+    return json.dumps(body)
+
+
+def connection(package_id: str = "chat-acme", family: str = "chat", middle: str = "acme",
+               runtime: str = "io.chat.acme") -> str:
+    return package(package_id, "connection", family, ("room", middle, runtime))
+
+
 SHIPPED = [("ai.generic", "ai-generic", "nodes/ai"), ("io.chat.acme", "io-chat-acme", "nodes/io")]
 
 
@@ -214,6 +276,8 @@ def sound_tree(root: Path) -> None:
     write(io / "io-chat-acme/Cargo.toml", node_manifest("io-chat-acme"))
     write(io / "io-chat-acme/src/main.rs", node_main())
     write(root / "base-nodes.json", base_nodes(*SHIPPED))
+    write(root / "solutions/plain/1.json", package("plain", "executive", None))
+    write(root / "solutions/chat-acme/1.json", connection())
 
 
 def another_crate(root: Path, directory: str, manifest: str, main: str | None = None) -> None:
@@ -265,11 +329,19 @@ BROKEN = {
         r / "base-nodes.json", base_nodes(("io.chat.acme", "io-chat-acme", "nodes/sy"))),
     "a runtime whose crate nodes/io does not hold": lambda r: write(
         r / "base-nodes.json", base_nodes(*SHIPPED, ("io.chat.zed", "io-chat-zed", "nodes/io"))),
+    "a connection package not named <function>-<provider>": lambda r: write(
+        r / "solutions/chat-acme/1.json", connection(package_id="chat-other")),
+    "a connection package of another family": lambda r: write(
+        r / "solutions/chat-acme/1.json", connection(family="talk")),
+    "a package whose IO runs a runtime named by one word": lambda r: write(
+        r / "solutions/plain/1.json", package("plain", "executive", None, ("room", "acme", "io.chat"))),
+    "a package whose IO's middle name part is not its provider": lambda r: write(
+        r / "solutions/chat-acme/1.json", connection(middle="chat")),
 }
 
 
 def check_tree(root: Path) -> list[str]:
-    return check(root / "io", root / "base-nodes.json")
+    return check(root / "io", root / "base-nodes.json", root / "solutions")
 
 
 def self_test() -> int:
@@ -296,7 +368,7 @@ def self_test() -> int:
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
-    problems = check(IO_DIR, BASE_NODES)
+    problems = check(IO_DIR, BASE_NODES, SOLUTIONS)
     for problem in problems:
         print(f"io-skeleton guard: {problem}")
     if problems:

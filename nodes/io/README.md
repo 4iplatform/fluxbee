@@ -138,4 +138,7 @@ running on the whole system, on 8.x.
   crate is not `io-<directory>`;
 - a channel IO runtime in `packaging/base-nodes.json` is not `io.<function>.<provider or
   technology>` built from that node;
+- in `packaging/solutions`, an IO a package launches does not run `io.<function>.<provider or
+  technology>` with that provider or technology as its middle name part, or a connection package is
+  not `<function>-<provider or technology>` of the family `<function>`;
 - the workspace's members and the directories differ.

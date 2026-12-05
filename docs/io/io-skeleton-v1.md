@@ -576,8 +576,8 @@ identity lookups through a trait the test answers.
    node, and [README](README.md) opens with the rule.
 2. **The compiler:** a node names only `io-skeleton` and its family or provider crates (§2).
 3. **A guard in CI,** `scripts/check_io_skeleton.py`, run with the posture guards on every push. It
-   reads `nodes/io`'s manifests, where a directory named `io-*` is a node, and
-   `packaging/base-nodes.json`:
+   reads `nodes/io`'s manifests, where a directory named `io-*` is a node, `packaging/base-nodes.json`
+   and the packages in `packaging/solutions`:
    - **every node** depends on `io-skeleton`, on neither `sy-common` nor `fluxbee-sdk` (in any
      dependency table, renamed or not), and calls `io_skeleton::run::<..>()` in its `main`;
    - **every node is named by R8:** its directory is `io-<function>-<provider or technology>`, its
@@ -587,10 +587,13 @@ identity lookups through a trait the test answers.
      and its crate `io-<directory>`;
    - **a channel IO runtime** in `base-nodes.json` is `io.<function>.<provider or technology>`, built
      from that node in `nodes/io`;
+   - **every IO a package launches** runs `io.<function>.<provider or technology>`, and its middle
+     name part is the provider or technology; **a connection package** is
+     `<function>-<provider or technology>`, of the family `<function>`;
    - **the workspace's members** are the directories that hold a crate.
 
-   Its `--self-test` breaks a small tree one rule at a time, eighteen ways, and fails unless each is
-   caught.
+   Its `--self-test` breaks a small tree one rule at a time, twenty-two ways, and fails unless each
+   is caught.
 
 ## 9. Stages
 
