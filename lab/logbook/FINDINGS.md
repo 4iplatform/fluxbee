@@ -547,7 +547,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
   built on it, which `scripts/check_io_skeleton.py` holds in CI. The nodes that answered each their
   own way are set aside in `TOMIGRATE/`, not built nor shipped, and are written again from zero on
   it.
-- A-114 🟡 No IO node writes first to a person; io.api delivers no answer at all. Its shape decided 2026-12-03: the ED writes first with a task that opens the conversation through its IO ([io-skeleton-v1-stage-2](../../docs/io/io-skeleton-v1-stage-2.md) §4). The skeleton's part, `CONVERSATION_OPEN`, built 2026-12-03 (stage 2, part 5); the ED's side, a task for a person, is its own design next.
+- A-114 🟡 No IO node writes first to a person; io.api delivers no answer at all. Its shape decided 2026-12-03: the ED writes first with a task that opens the conversation through its IO ([io-skeleton-v1-stage-2](../../docs/io/io-skeleton-v1-stage-2.md) §4). The skeleton's part, `CONVERSATION_OPEN`, built 2026-12-03 (stage 2, part 5); the ED's side, a task for a person, is its own design next. For a mail (io.email.imap's B5.3, decided 2026-12-05): the ED's text starts with a line `Subject: …`, which the IO takes as the new mail's subject; the task's card is to say so.
 - A-256 ✅ io.cloud accepted `io.inbound_family` and ignored it (low; with A-149); closed by deletion
   in 0.1.182: SY.cloud's contract has one field, `io.edge_node`, and drops anything else sent.
 - **io.slack:**
