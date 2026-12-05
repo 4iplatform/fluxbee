@@ -8,8 +8,7 @@
 //!   the timer alone. The four functions reach only timers with the mark
 //!   (`crate::tasks_tools`).
 //! - **The ED writes three things,** `due`, `what` and `for`; the software writes the rest: the id,
-//!   when it was set and in which zone, `from` and the conversation (`TaskOrigin`), never the
-//!   model's.
+//!   when it was set and in which zone, and the conversation (`TaskOrigin`), never the model's.
 //! - **It always reads the same** (`Task::render`), listed or due.
 //! - **When it is due,** SY.timer's `TIMER_FIRED` brings it back (`task_fire_of`): the runtime runs
 //!   it as a turn of a confirmed ED's conscious, the node shows it to the model
@@ -75,10 +74,7 @@ pub const TASK_SAME_PERSON_SHOWN: usize = 5;
 /// goes on without them.
 pub const TASK_READ_WITHIN: Duration = Duration::from_secs(2);
 
-/// The most characters of a conversation's subject a task's `from` keeps.
-const TASK_SUBJECT_MAX_CHARS: usize = 120;
-
-/// What a template writes for a `for` or a `from` there is none of.
+/// What a template writes for a `for` there is none of.
 const NONE: &str = "none";
 
 /// The characters of a task's id after its `t`: base32's, lowercase.
@@ -151,8 +147,8 @@ pub fn is_task_mark(metadata: &Value) -> bool {
 }
 
 /// What a task's timer holds as its payload (§3.1): what the ED wrote, `what` and `for`, and what
-/// the software wrote, when it was set, the zone, `from` and the conversation. Its due time is the
-/// timer's own.
+/// the software wrote, when it was set, the zone and the conversation. Its due time is the timer's
+/// own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TaskPayload {
     pub what: String,
@@ -161,8 +157,6 @@ pub struct TaskPayload {
     pub set_at_utc_ms: i64,
     /// The ED's zone when it was set (`EdZone::name`).
     pub zone: String,
-    /// The channel and the subject of the conversation it was set in, or `none` (`TaskOrigin`).
-    pub from: String,
     /// The conversation it was set in, its answer's when it is due; None for a task of the ED's
     /// own.
     pub conversation: Option<CapabilityConversation>,
@@ -170,9 +164,10 @@ pub struct TaskPayload {
 
 impl TaskPayload {
     /// The payload as SY.timer holds it, read field by field, so a task always reads: a field that
-    /// is missing or of another shape reads as absent. A conversation is one only with a thread and
-    /// an IO node (`IO.<name>@<hive>`), as a capability's result's is: the answer goes to that node,
-    /// never to another kind of node.
+    /// is missing or of another shape reads as absent, and one it no longer has (a task's `from`,
+    /// before FINDINGS A-422) is passed over. A conversation is one only with a thread and an IO
+    /// node (`IO.<name>@<hive>`), as a capability's result's is: the answer goes to that node, never
+    /// to another kind of node.
     pub fn read(value: &Value) -> Self {
         let text = |key: &str| {
             value
@@ -197,7 +192,6 @@ impl TaskPayload {
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
             zone: text("zone").unwrap_or_default(),
-            from: text("from").unwrap_or_else(|| NONE.to_string()),
             conversation,
         }
     }
@@ -230,16 +224,6 @@ pub fn one_line(text: &str) -> String {
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// `text` cut at `max` characters, with `…` when cut.
-fn cut(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut cut = text.chars().take(max).collect::<String>();
-    cut.push('…');
-    cut
 }
 
 impl Task {
@@ -283,71 +267,45 @@ impl Task {
     /// ```text
     /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
     /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
-    /// For: Pedro (pedro@client.example) · from: email, "Cotización"
+    /// For: Pedro (pedro@client.example)
     /// ```
     pub fn render(&self, zone: EdZone) -> String {
-        let or_none = |text: Option<&str>| {
-            text.map(one_line)
-                .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| NONE.to_string())
-        };
+        let for_whom = self
+            .payload
+            .for_whom
+            .as_deref()
+            .map(one_line)
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| NONE.to_string());
         format!(
-            "Task {} · due {} ({}) · set {}\nWhat: {}\nFor: {} · from: {}",
+            "Task {} · due {} ({}) · set {}\nWhat: {}\nFor: {}",
             self.id,
             zone.day_date_time(instant(self.due_utc_ms)),
             zone.name(),
             zone.day_date_time(instant(self.payload.set_at_utc_ms)),
             one_line(&self.payload.what),
-            or_none(self.payload.for_whom.as_deref()),
-            or_none(Some(&self.payload.from)),
+            for_whom,
         )
     }
 }
 
-/// Where a task is set (§3.2): the conversation of the turn, never the model's, and `from`, that
-/// conversation's channel and subject (`email, "Cotización"`), or `none`; and, on the turn a task is
-/// due in, that task (`due`), which `task_move` sets again, its timer having fired (§3.3).
+/// Where a task is set (§3.2): the conversation of the turn, never the model's, with the three its
+/// IO takes the answer by (FINDINGS A-422); and, on the turn a task is due in, that task (`due`),
+/// which `task_move` sets again, its timer having fired (§3.3). A subject links nothing: the task
+/// does not write where it was set (docs/io/io-skeleton-v1-stage-2.md §1).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TaskOrigin {
     pub conversation: Option<CapabilityConversation>,
-    pub from: String,
     /// The task this turn is due for, on its own turn (`of_task`); None on any other turn.
     pub due: Option<Task>,
 }
 
 impl TaskOrigin {
-    /// The origin of a task set in the turn `msg`: its conversation (`CapabilityConversation::
-    /// of_turn`), and `from`, the turn's channel (`meta.context.io.channel`, else the
-    /// conversation's IO node) with the conversation's subject (`meta.context.io.conversation.
-    /// subject`) when it has one, or `none` with neither.
+    /// The origin of a task set in the turn `msg`: its conversation
+    /// (`CapabilityConversation::of_turn`).
     pub fn of_turn(msg: &Message) -> Self {
-        let conversation = CapabilityConversation::of_turn(msg);
-        let io = msg
-            .meta
-            .context
-            .as_ref()
-            .and_then(|context| context.get("io"));
-        let field = |pointer: &str| {
-            io.and_then(|io| io.pointer(pointer))
-                .and_then(Value::as_str)
-                .map(one_line)
-                .filter(|value| !value.is_empty())
-        };
-        let channel = field("/channel").or_else(|| {
-            conversation
-                .as_ref()
-                .map(|conversation| one_line(&conversation.io_node))
-        });
-        let from = match (channel, field("/conversation/subject")) {
-            (Some(channel), Some(subject)) => {
-                format!("{channel}, \"{}\"", cut(&subject, TASK_SUBJECT_MAX_CHARS))
-            }
-            (Some(channel), None) => channel,
-            (None, _) => NONE.to_string(),
-        };
         Self {
-            conversation,
-            from,
+            conversation: CapabilityConversation::of_turn(msg),
             due: None,
         }
     }
@@ -358,7 +316,6 @@ impl TaskOrigin {
     pub fn of_task(task: &Task) -> Self {
         Self {
             conversation: task.payload.conversation.clone(),
-            from: task.payload.from.clone(),
             due: Some(task.clone()),
         }
     }
@@ -382,7 +339,7 @@ pub struct PendingTasks {
 /// Your pending tasks (7, the soonest first):
 /// Task t7k2qm · due Tue 2026-12-01 10:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 17:56
 /// What: remind Ana to review Acme's contract
-/// For: Ana (ana@lab.test) · from: email, "Contrato Acme"
+/// For: Ana (ana@lab.test)
 /// …
 /// and 2 more: task_list shows them
 /// ```
@@ -455,7 +412,7 @@ fn lateness(late_ms: i64) -> String {
 /// A task of yours is due now:
 /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
-/// For: Pedro (pedro@client.example) · from: email, "Cotización"
+/// For: Pedro (pedro@client.example)
 /// Your answer goes to that conversation. Do the task now, or move it (task_move).
 /// ```
 pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> String {
@@ -518,6 +475,8 @@ mod tests {
             thread_id: "thread:sha256:cotizacion".to_string(),
             person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
             io_node: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            channel: Some("email".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
             reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
         }
     }
@@ -532,7 +491,6 @@ mod tests {
                 for_whom: Some("Pedro (pedro@client.example)".to_string()),
                 set_at_utc_ms: ms(2026, 11, 30, 15, 25),
                 zone: BUENOS_AIRES.to_string(),
-                from: "email, \"Cotización\"".to_string(),
                 conversation: Some(conversation()),
             },
         }
@@ -643,18 +601,18 @@ mod tests {
             "Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
              2026-11-30 12:25\n\
              What: send Pedro the updated quote for 40 licenses, after Juan's OK\n\
-             For: Pedro (pedro@client.example) · from: email, \"Cotización\""
+             For: Pedro (pedro@client.example)"
         );
-        // For no one, from no conversation, on lines that stay three.
+        // For no one, in no conversation, on lines that stay three.
         let mut own = pedros_quote();
         own.payload.what = "check the stock\nof the 40 licenses\t\u{7}now".to_string();
         own.payload.for_whom = None;
-        own.payload.from = "none".to_string();
+        own.payload.conversation = None;
         assert_eq!(
             own.render(EdZone::UTC),
             "Task t7k2qm · due Fri 2026-12-04 12:00 (UTC) · set Mon 2026-11-30 15:25\n\
              What: check the stock of the 40 licenses now\n\
-             For: none · from: none"
+             For: none"
         );
     }
 
@@ -670,16 +628,32 @@ mod tests {
                 "for": "Pedro (pedro@client.example)",
                 "set_at_utc_ms": ms(2026, 11, 30, 15, 25),
                 "zone": BUENOS_AIRES,
-                "from": "email, \"Cotización\"",
                 "conversation": {
                     "thread_id": "thread:sha256:cotizacion",
                     "person_ilk": "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab",
                     "io_node": "IO.imap.ed4qm7k2xa@worker1",
+                    "channel": "email",
+                    "entrypoint": {"kind": "address", "id": "laura@acme.example"},
                     "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
                 }
             })
         );
         assert_eq!(TaskPayload::read(&value), payload);
+        // A task set before FINDINGS A-422 reads too: its `from` passed over, its conversation
+        // without the IO's channel and address.
+        let mut before = value.clone();
+        before["from"] = json!("email, \"Cotización\"");
+        for field in ["channel", "entrypoint"] {
+            before["conversation"]
+                .as_object_mut()
+                .expect("a conversation")
+                .remove(field);
+        }
+        let read = TaskPayload::read(&before);
+        assert_eq!(read.what, payload.what);
+        let kept = read.conversation.expect("its conversation");
+        assert_eq!((kept.channel, kept.entrypoint), (None, None));
+        assert_eq!(kept.reply_target, conversation().reply_target);
 
         // Whatever is missing or of another shape reads as absent; a conversation that names no IO
         // node, or no thread, is none.
@@ -691,7 +665,6 @@ mod tests {
                 for_whom: None,
                 set_at_utc_ms: 0,
                 zone: String::new(),
-                from: "none".to_string(),
                 conversation: None,
             }
         );
@@ -725,61 +698,34 @@ mod tests {
         }
     }
 
-    /// §3.2: where a task is set is the turn's, never the model's: its conversation, its channel
-    /// and its subject.
+    /// §3.2: where a task is set is the turn's, never the model's: its conversation, with the three
+    /// its IO takes the answer by (FINDINGS A-422), as the IO wrote them; its subject links nothing.
     #[test]
     fn a_tasks_origin_is_the_turns() {
         let mail = turn_with(Some(json!({"io": {
             "channel": "email",
+            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
             "conversation": {"thread_id": "thread:sha256:cotizacion", "subject": "Cotización\n 40"},
             "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
         }})));
         let origin = TaskOrigin::of_turn(&mail);
-        assert_eq!(origin.from, "email, \"Cotización 40\"");
-        assert_eq!(origin.conversation, CapabilityConversation::of_turn(&mail));
-        assert_eq!(
-            origin
-                .conversation
-                .as_ref()
-                .map(|c| c.reply_target.is_some()),
-            Some(true)
-        );
-
-        let chat = turn_with(Some(json!({"io": {"channel": "whatsapp"}})));
-        assert_eq!(TaskOrigin::of_turn(&chat).from, "whatsapp");
-        // No channel: the conversation's IO node says where.
-        let bare = turn_with(None);
-        assert_eq!(
-            TaskOrigin::of_turn(&bare).from,
-            "IO.imap.ed4qm7k2xa@worker1"
-        );
-        // No conversation and no channel: none.
+        assert_eq!(origin.conversation, Some(conversation()));
+        assert_eq!(origin.due, None);
+        // No conversation: none.
         let mut threadless = turn_with(None);
         threadless.meta.thread_id = None;
         assert_eq!(
             TaskOrigin::of_turn(&threadless),
             TaskOrigin {
                 conversation: None,
-                from: "none".to_string(),
                 due: None,
             }
         );
-        // A long subject is cut.
-        let long = turn_with(Some(json!({"io": {
-            "channel": "email",
-            "conversation": {"subject": "x".repeat(500)}
-        }})));
-        assert_eq!(
-            TaskOrigin::of_turn(&long).from,
-            format!("email, \"{}…\"", "x".repeat(120))
-        );
-        assert_eq!(TaskOrigin::of_turn(&mail).due, None);
         // On a task's own turn, the task's, and the task.
         assert_eq!(
             TaskOrigin::of_task(&pedros_quote()),
             TaskOrigin {
                 conversation: Some(conversation()),
-                from: "email, \"Cotización\"".to_string(),
                 due: Some(pedros_quote()),
             }
         );

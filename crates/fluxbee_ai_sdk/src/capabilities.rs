@@ -143,15 +143,25 @@ pub(crate) fn identity_of_node(node_name: &str) -> IdentityRead {
     })
 }
 
-/// The conversation a request carries (stage 3 §6.1): the person's thread, the person's ILK, the
-/// IO node it came through and that IO's `reply_target`. A door keeps it, and a result that comes
-/// later carries it back; the conscious's answer to that result goes where it says.
+/// The conversation a request or a task carries (stage 3 §6.1): the person's thread, the person's
+/// ILK, the IO node it came through, and the three that IO takes an answer by (FINDINGS A-422): its
+/// channel, its own address the person wrote to (`entrypoint`) and its `reply_target`. The IO wrote
+/// the three; they are carried as it wrote them, never made here and never the model's. A door
+/// keeps it, and a result that comes later carries it back; the conscious's answer to that result,
+/// or to a task's fire, goes where it says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityConversation {
     pub thread_id: String,
     #[serde(default)]
     pub person_ilk: Option<String>,
     pub io_node: String,
+    /// The IO's channel, `meta.context.io.channel`: `email`, `whatsapp`.
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// The IO's own address the conversation is at, `meta.context.io.entrypoint`:
+    /// `{"kind": "address", "id": "laura@acme.example"}`.
+    #[serde(default)]
+    pub entrypoint: Option<Value>,
     #[serde(default)]
     pub reply_target: Option<Value>,
 }
@@ -167,23 +177,34 @@ impl CapabilityConversation {
     /// The conversation of the turn `msg`, never the model's: on a capability's result (one the
     /// runtime let through, `screen_capability_result`), the conversation it carries; on any other
     /// message, the message's own: its thread (`meta.thread_id`), its sender (`meta.src_ilk`), the
-    /// node it came through (`routing.src_l2_name`, as the router stamped it) and
-    /// `meta.context.io.reply_target`. None without a thread or a node.
+    /// node it came through (`routing.src_l2_name`, as the router stamped it) and, from
+    /// `meta.context.io`, its `channel`, `entrypoint` and `reply_target`, as the IO wrote them.
+    /// None without a thread or a node.
     pub fn of_turn(msg: &Message) -> Option<Self> {
         if let Some(result) = capability_result_of(msg) {
             return Some(result.conversation);
         }
+        let io = msg
+            .meta
+            .context
+            .as_ref()
+            .and_then(|context| context.get("io"));
+        let field = |key: &str| {
+            io.and_then(|io| io.get(key))
+                .filter(|value| !value.is_null())
+                .cloned()
+        };
         Some(Self {
             thread_id: trimmed(msg.meta.thread_id.as_deref())?,
             person_ilk: trimmed(msg.meta.src_ilk.as_deref()),
             io_node: trimmed(msg.routing.src_l2_name.as_deref())?,
-            reply_target: msg
-                .meta
-                .context
-                .as_ref()
-                .and_then(|context| context.pointer("/io/reply_target"))
-                .filter(|target| !target.is_null())
-                .cloned(),
+            channel: io
+                .and_then(|io| io.get("channel"))
+                .and_then(Value::as_str)
+                .filter(|channel| !channel.trim().is_empty())
+                .map(str::to_string),
+            entrypoint: field("entrypoint"),
+            reply_target: field("reply_target"),
         })
     }
 }
@@ -330,9 +351,11 @@ pub(crate) fn result_conversation(msg: &Message) -> Option<CapabilityConversatio
     capability_result_of(msg).map(|result| result.conversation)
 }
 
-/// Sends `reply`, the answer to a capability's result, into `conversation` (stage 3 §6.1): to its
-/// IO node, for its person (`dst_ilk`), in its thread, with its `reply_target` as the IO reads it
-/// (`meta.context.io.reply_target`), and without the result. Its `src_ilk` stays for the runtime to
+/// Sends `reply`, the answer to a capability's result or to a task's fire, into `conversation`
+/// (stage 3 §6.1): to its IO node, for its person (`dst_ilk`), in its thread, and without the
+/// result. Its `meta.context.io` is what the IO takes an answer by (FINDINGS A-422): the
+/// conversation's `channel` and `entrypoint`, which name the IO's own conversation, and its
+/// `reply_target`; with no `reply_target`, no `io` at all. Its `src_ilk` stays for the runtime to
 /// stamp: the ED while identity confirms it.
 pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &CapabilityConversation) {
     reply.routing.dst = Destination::Unicast(conversation.io_node.clone());
@@ -345,7 +368,15 @@ pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &Capabi
     context.remove(CAPABILITY_RESULT_KEY);
     match &conversation.reply_target {
         Some(target) => {
-            context.insert("io".to_string(), json!({ "reply_target": target }));
+            let mut io = Map::new();
+            if let Some(channel) = &conversation.channel {
+                io.insert("channel".to_string(), json!(channel));
+            }
+            if let Some(entrypoint) = &conversation.entrypoint {
+                io.insert("entrypoint".to_string(), entrypoint.clone());
+            }
+            io.insert("reply_target".to_string(), target.clone());
+            context.insert("io".to_string(), Value::Object(io));
         }
         None => {
             context.remove("io");
@@ -1123,6 +1154,8 @@ mod tests {
                 context: Some(json!({
                     "io": {
                         "channel": "whatsapp",
+                        "entrypoint": {"kind": "address", "id": "5491199990000"},
+                        "conversation": {"kind": "pair", "id": "5491100000000"},
                         "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
                     }
                 })),
@@ -1137,6 +1170,8 @@ mod tests {
             thread_id: "thread-ana".to_string(),
             person_ilk: Some("ilk:00000000-0000-4000-8000-0000000000aa".to_string()),
             io_node: "IO.wapp.ed4qm7k2xa@worker1".to_string(),
+            channel: Some("whatsapp".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "5491199990000"})),
             reply_target: Some(json!({"kind": "wapp_post", "address": "5491100000000"})),
         }
     }
@@ -1178,7 +1213,7 @@ mod tests {
             CapabilityConversation::of_turn(&person_message()),
             Some(conversation())
         );
-        // Without a reply target or a person: null on the wire, as the contract says.
+        // Without the IO's context or a person: null on the wire, as the contract says.
         let mut bare = person_message();
         bare.meta.context = None;
         bare.meta.src_ilk = None;
@@ -1186,8 +1221,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&bare).unwrap(),
             json!({"thread_id": "thread-ana", "person_ilk": null,
-                   "io_node": "IO.wapp.ed4qm7k2xa@worker1", "reply_target": null})
+                   "io_node": "IO.wapp.ed4qm7k2xa@worker1", "channel": null,
+                   "entrypoint": null, "reply_target": null})
         );
+        // One kept before the IO's channel and address were (FINDINGS A-422) reads without them.
+        let kept: CapabilityConversation = serde_json::from_value(json!({
+            "thread_id": "thread-ana", "io_node": "IO.wapp.ed4qm7k2xa@worker1",
+            "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
+        }))
+        .expect("a conversation");
+        assert_eq!((kept.channel, kept.entrypoint), (None, None));
         // No thread, or no node it came through: none.
         let mut threadless = person_message();
         threadless.meta.thread_id = Some(" ".to_string());
@@ -1304,6 +1347,20 @@ mod tests {
         );
         assert_eq!(reply.meta.thread_id.as_deref(), Some("thread-ana"));
         assert_eq!(reply.meta.src_ilk, None, "the runtime stamps the ED");
+        // The three the IO takes an answer by (FINDINGS A-422), as the IO wrote them.
+        assert_eq!(
+            reply.meta.context,
+            Some(json!({"io": {
+                "channel": "whatsapp",
+                "entrypoint": {"kind": "address", "id": "5491199990000"},
+                "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
+            }}))
+        );
+        // A conversation kept before them carries its reply_target alone.
+        let mut reply = crate::message::build_reply_message_runtime_src(&msg, json!({}));
+        let mut kept = conversation();
+        (kept.channel, kept.entrypoint) = (None, None);
+        address_to_conversation(&mut reply, &kept);
         assert_eq!(
             reply.meta.context,
             Some(json!({"io": {"reply_target": {"kind": "wapp_post",

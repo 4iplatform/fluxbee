@@ -3184,6 +3184,8 @@ mod tests {
                     "thread_id": "thread-of-ana",
                     "person_ilk": PERSON,
                     "io_node": io_node,
+                    "channel": "whatsapp",
+                    "entrypoint": {"kind": "address", "id": "5491199990000"},
                     "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
                 }
             }
@@ -3224,9 +3226,14 @@ mod tests {
             assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
             assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-ana"));
             let context = answer.meta.context.as_ref().expect("a context");
+            // The three the IO takes an answer by (FINDINGS A-422), as the request carried them.
             assert_eq!(
-                context["io"]["reply_target"],
-                json!({"kind": "wapp_post", "address": "5491100000000"})
+                context["io"],
+                json!({
+                    "channel": "whatsapp",
+                    "entrypoint": {"kind": "address", "id": "5491199990000"},
+                    "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
+                })
             );
             assert!(context.get("capability_result").is_none());
         };
@@ -4319,12 +4326,14 @@ mod tests {
 
     const TASK_IO: &str = "IO.imap.ed4qm7k2xa@worker1";
 
-    /// A task's conversation, with `reply_target`.
+    /// A task's conversation, at the IO's address, with `reply_target`.
     fn task_conversation(reply_target: Option<Value>) -> Value {
         json!({
             "thread_id": "thread-of-pedro",
             "person_ilk": PERSON,
             "io_node": TASK_IO,
+            "channel": "email",
+            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
             "reply_target": reply_target
         })
     }
@@ -4363,7 +4372,6 @@ mod tests {
                     "for": "Pedro (pedro@client.example)",
                     "set_at_utc_ms": 1_796_052_300_000_i64,
                     "zone": "America/Argentina/Buenos_Aires",
-                    "from": "email, \"Quote\"",
                     "conversation": conversation
                 },
                 "metadata": {"kind": "task", "schema": 1}
@@ -4422,9 +4430,14 @@ mod tests {
         assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
         assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON));
         assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-pedro"));
+        // The three the IO takes an answer by (FINDINGS A-422), as the task kept them.
         assert_eq!(
-            answer.meta.context.as_ref().expect("a context")["io"]["reply_target"],
-            mail_reply_target()
+            answer.meta.context.as_ref().expect("a context")["io"],
+            json!({
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "reply_target": mail_reply_target()
+            })
         );
         assert_eq!(answer.payload["content"], json!("fire-1"));
         assert_eq!(runtime.note_of("fire-1").to.as_deref(), Some(TASK_IO));

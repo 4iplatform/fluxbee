@@ -12175,6 +12175,8 @@ mod tests {
             "thread_id": "thread:ana",
             "person_ilk": person,
             "io_node": "IO.wapp.ed4qm7k2xa@worker1",
+            "channel": "whatsapp",
+            "entrypoint": {"kind": "address", "id": "5491199990000"},
             "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
         });
         let mut msg = sample_user_request_with_context(
@@ -15391,7 +15393,7 @@ mod tests {
             "fire_count": 0,
             "payload": {
                 "what": what, "for": null, "set_at_utc_ms": 1_796_052_300_000_i64,
-                "zone": "America/Argentina/Buenos_Aires", "from": "none", "conversation": null
+                "zone": "America/Argentina/Buenos_Aires", "conversation": null
             },
             "metadata": {"kind": "task", "schema": 1}
         })
@@ -15451,7 +15453,7 @@ mod tests {
              2026-11-30 12:25"
         );
         assert_eq!(lines[3], "What: the first");
-        assert_eq!(lines[4], "For: none · from: none");
+        assert_eq!(lines[4], "For: none");
         assert_eq!(lines[6], "What: the second");
         assert_eq!(lines[9], "What: the third");
         assert!(
@@ -15590,7 +15592,6 @@ mod tests {
                     "for": "Pedro (pedro@client.example)",
                     "set_at_utc_ms": 1_796_052_300_000_i64,
                     "zone": "America/Argentina/Buenos_Aires",
-                    "from": "email, \"Quote\"",
                     "conversation": conversation
                 },
                 "metadata": {"kind": "task", "schema": 1}
@@ -15619,6 +15620,8 @@ mod tests {
             "thread_id": "thread:sha256:quote",
             "person_ilk": "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab",
             "io_node": "IO.imap.laura@motherbee",
+            "channel": "email",
+            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
             "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}}
         }));
         let answer = node
@@ -15638,7 +15641,7 @@ mod tests {
             content.contains(
                 "\nTask t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set \
                  Mon 2026-11-30 12:25\nWhat: send Pedro the updated quote for 40 licenses\nFor: \
-                 Pedro (pedro@client.example) · from: email, \"Quote\"\n"
+                 Pedro (pedro@client.example)\n"
             ),
             "{content}"
         );

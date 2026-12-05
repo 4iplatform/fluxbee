@@ -2,7 +2,7 @@
 
 **Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
 point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built: §2 to §6, §5's control 1 of them (the seal waits). It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
+Built: §2 to §7; §5's seal was dropped (2026-12-05). It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
 notices, its timing) and writing first (FINDINGS A-114) for later.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
@@ -190,16 +190,22 @@ router lets reach the IO can make it send anywhere.
   One without would never match the stamped name, and the IO would send for no one without saying
   so. SY.deploy already writes it in full (`AI.ed4qm7k2xa@worker1`).
 
-**Control 2, the seal: TO DISCUSS BEFORE BUILDING.** The operator: *"me suena más complicado de lo
-que lo veo, escribilo así pero poné PARA DISCUTIR ANTES DE HACER"*.
+**Control 2, the seal: dropped (the operator, 2026-12-05).** The IO would have signed each
+`reply_target` it makes with a key of its own (an HMAC) and sent only to signed ones. It guards only
+against our own code making a destination, and it costs a key per IO, a recreated IO's earlier
+conversations, and a part more to keep. The operator: *"el costo beneficio es importante SIEMPRE en
+la vida"*. A circle of trust kept in SY.vault was weighed too and closes no more: it trusts every
+member the same, and the relations it would hold already live in identity and in the IO's config,
+which SY.admin alone writes.
 
-- The IO seals each `reply_target` it makes, with a key of its own kept on its disk, and sends only
-  to sealed ones. Nobody can invent a destination, not even its `dst_node`. To write to someone new,
-  a conversation is opened (§4), which only the `dst_node` may ask for.
-- It would cover an IO without `io.dst_node`, and a WF-driven IO whose WF builds a destination from
-  data: control 1 does not stop the IO's own `dst_node`.
-- Its cost, as first seen: the seal (an HMAC) and a key per node. A purged node takes its old
-  conversations with it: a task due later gets `not_sent`, logged.
+**The rule in its place: a destination is made by its IO alone, and everyone else carries it
+untouched.**
+
+- The IO makes the three it takes an answer by (`channel`, `entrypoint`, `reply_target`) at each
+  arrival and at each conversation it opens (§4).
+- The AI SDK copies them from the turn, never from the model (§7). A capability's door gives them
+  back as received. The model never writes an address.
+- Writing first names a person's ILK, and the IO looks the address up in identity (§4).
 
 ## 6. A credential not there yet (Cloud's B)
 
@@ -249,13 +255,12 @@ with its state.
 ## 7. Found on the way, and the AI SDK's part
 
 - **A-422: the AI's later answers would be refused.** A task's answer and the answer to a
-  capability's late result go by `address_to_conversation`, which writes `meta.context.io` as
-  `{reply_target}` alone. Row 8 also wants the channel and the address, so the skeleton answers
+  capability's late result go by `address_to_conversation`, which wrote `meta.context.io` as
+  `{reply_target}` alone. Row 8 also wants the channel and the address, so the skeleton answered
   `NOT_TAKEN` `no_reply_target`. An answer in the same turn passes, since it carries back the whole
-  context. *Proposed fix:* the conversation a task or a request keeps holds `channel` and
-  `entrypoint` with its `reply_target`, from the turn and never from the model, and
-  `address_to_conversation` writes the three back. `CONVERSATION_OPEN`'s answer gives the same
-  three.
+  context. The fix: the conversation a task or a request keeps holds `channel` and `entrypoint` with
+  its `reply_target`, from the turn and never from the model, and `address_to_conversation` writes
+  the three back. `CONVERSATION_OPEN`'s answer gives the same three.
 - **Tasks stop writing `from`** (decided, §1):
   - the payload's field, the template's `· from: …` and `TASK_SUBJECT_MAX_CHARS`;
   - `task_add`'s writing of it, and their tests;
@@ -263,6 +268,15 @@ with its state.
 
   The conversation stays. A pending task's old `from` is ignored, since a payload is read field by
   field.
+
+**Built (2026-12-05),** both, in the AI SDK (`CapabilityConversation`'s `channel` and `entrypoint`,
+`TaskPayload`, `TaskOrigin`), with ai.generic's tests:
+
+- The two fields are copied from the turn's `meta.context.io` exactly as the IO wrote them: the
+  channel as a string, the address as its object.
+- A conversation kept before them (a pending task, a door's open request) reads with neither, and
+  its answer carries its `reply_target` alone, as before: the skeleton does not take it.
+- A door needs no change: wf-generic gives the conversation back as received.
 
 ## 8. How it ships *(proposed)*
 
@@ -276,7 +290,6 @@ with its state.
 
 ## 9. Later
 
-- Control 2, the seal: to discuss before building (§5).
 - The ED's side of writing first: a task for a person (§4).
 - Groups in a channel: the ED decides; with the IO that brings them.
 - A WF that writes first, with the first WF-driven IO.

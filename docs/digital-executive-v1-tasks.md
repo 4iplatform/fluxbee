@@ -154,9 +154,13 @@ One SY.timer one-shot per task:
 
   ```json
   {"what": "...", "for": "...", "set_at_utc_ms": 0, "zone": "America/Argentina/Buenos_Aires",
-   "from": "email, \"Cotización\"",
-   "conversation": {"thread_id": "...", "person_ilk": "...", "io_node": "...", "reply_target": {}}}
+   "conversation": {"thread_id": "...", "person_ilk": "...", "io_node": "...", "channel": "email",
+                    "entrypoint": {"kind": "address", "id": "..."}, "reply_target": {}}}
   ```
+
+  A payload is read field by field: a task set before 2026-12-05 still carries a `from`, passed
+  over, and a conversation without `channel` and `entrypoint`, whose answer the IO skeleton does not
+  take (FINDINGS A-422).
 
 - **`missed_policy`: `fire`.** A task due while SY.timer was down fires when SY.timer starts again.
 - **Its due time is the timer's own** (`fire_at_utc_ms`), shown in the zone. So `task_move` changes
@@ -183,19 +187,24 @@ One SY.timer one-shot per task:
 
 - the id;
 - when it was set, and the zone;
-- `from`: the channel and the subject of the conversation it was set in, or `none`: the turn's
-  `meta.context.io.channel` (else the conversation's IO node) with its conversation's subject,
-  `email, "Cotización"`;
-- the conversation (§1), never from the model. On a task's own turn, the task's. A conversation that
-  names no IO node, or no thread, reads as none when the task is read, as a capability's result's
-  does: a task set in a WF's turn answers no one.
+- the conversation (§1), never from the model, with the three its IO takes the answer by: the
+  turn's `meta.context.io` `channel`, `entrypoint` and `reply_target`, as the IO wrote them
+  (FINDINGS A-422). On a task's own turn, the task's. A conversation that names no IO node, or no
+  thread, reads as none when the task is read, as a capability's result's does: a task set in a WF's
+  turn answers no one.
+
+**A subject links nothing** (the operator, 2026-12-03, [the IO skeleton's stage 2
+§1](io/io-skeleton-v1-stage-2.md)): the task does not write where it was set. *"un humano te manda
+CUALQUIER subject, rara vez conecta con lo real del email… que la tarea la largue el agente con su
+descripción propia, cosa de él, su tarea"*. Until 2026-12-05 a `from` line wrote the channel and the
+subject.
 
 **It always reads the same,** listed or due:
 
 ```text
 Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
-For: Pedro (pedro@client.example) · from: email, "Cotización"
+For: Pedro (pedro@client.example)
 ```
 
 ### 3.3 The four functions
@@ -251,7 +260,7 @@ timers marked as tasks.
 A task of yours is due now:
 Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
-For: Pedro (pedro@client.example) · from: email, "Cotización"
+For: Pedro (pedro@client.example)
 Your answer goes to that conversation. Do the task now, or move it (task_move).
 ```
 
@@ -261,8 +270,9 @@ Your answer goes to that conversation. Do the task now, or move it (task_move).
   written here is sent.
 
 **Its answer** goes into the task's conversation, as a capability's result's does
-(`address_to_conversation`): to the IO node, for the person, in the thread, with its
-`reply_target`.
+(`address_to_conversation`): to the IO node, for the person, in the thread, with the conversation's
+`channel`, `entrypoint` and `reply_target` as `meta.context.io`, the three the IO takes an answer by
+(FINDINGS A-422).
 
 - **With no conversation,** it is dropped with an INFO line, as a notice's is: the task was the ED's
   own.
@@ -314,7 +324,7 @@ Now: Monday 2026-11-30 17:55 (America/Argentina/Buenos_Aires).
 Your pending tasks (2, the soonest first):
 Task t7k2qm · due Tue 2026-12-01 10:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 17:56
 What: remind Ana to review Acme's contract
-For: Ana (ana@lab.test) · from: email, "Contrato Acme"
+For: Ana (ana@lab.test)
 Task …
 ```
 

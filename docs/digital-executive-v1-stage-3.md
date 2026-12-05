@@ -156,8 +156,10 @@ external system; `capability` (5), a capability's entry WF.
 Decided (the operator, 2026-11-28): a request that takes long reaches the person.
 
 - **The request carries its conversation:** `ask_capability` adds, from the conscious's turn and
-  never from the model, the person's thread, the person's ILK, the IO node it came through and its
-  `reply_target`. The WF keeps it in its instance.
+  never from the model, the person's thread, the person's ILK, the IO node it came through and the
+  three that IO takes an answer by: its `channel`, its own address the person wrote to
+  (`entrypoint`) and its `reply_target`, as the IO wrote them (the first two since 2026-12-05,
+  FINDINGS A-422). The WF keeps it in its instance and gives it back as received.
 - **The door answers at once that it is under way:** `reply` with `status: pending` and the
   request's reference. The tool's result says so, and the conscious tells the person it will let
   them know.

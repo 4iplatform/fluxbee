@@ -548,16 +548,17 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
     "error", error_code, message}`; no answer is `capability_unavailable` (not `retryable` on a
     timeout, since the request may still run).
   - **The conversation is never the model's** (`CapabilityConversation::of_turn`): the turn's
-    thread, its `src_ilk` as the person, the node it came through (`routing.src_l2_name`) and
-    `meta.context.io.reply_target`; on a result's turn, the result's own.
+    thread, its `src_ilk` as the person, the node it came through (`routing.src_l2_name`) and, from
+    `meta.context.io`, the three that IO takes an answer by, `channel`, `entrypoint` and
+    `reply_target`, as the IO wrote them (FINDINGS A-422); on a result's turn, the result's own.
 - **A result that comes later** is a `user` message from a door with
   `meta.context.capability_result` `{request_id, capability, status, result?, error_code?,
   message?, conversation}`. The runtime screens it as it takes it (`screen_capability_result`):
   - from one of the ED's capabilities, while identity confirms the ED, it runs as a turn in the
     person's conversation (its thread is the conversation's, its `capability` the sender's name),
     and the answer, a busy or error one too, goes to the conversation's `io_node` with `dst_ilk` the
-    person, its `reply_target` as `meta.context.io.reply_target`, the thread, and the ED as
-    `src_ilk`, never back to the door (`address_to_conversation`);
+    person, its `channel`, `entrypoint` and `reply_target` as `meta.context.io`, the thread, and the
+    ED as `src_ilk`, never back to the door (`address_to_conversation`);
   - from any other sender, or with no ED confirmed, the field is taken out and the message runs as
     any other;
   - from one of them with a conversation that names no thread or no IO node, or when identity
@@ -625,21 +626,22 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
 
 - **A task** (`Task`): its id (`TaskId`, `t` and five of a-z and 2-7, drawn at random), its due time
   (its timer's `fire_at_utc_ms`) and its payload (`TaskPayload`: `what`, `for`, `set_at_utc_ms`,
-  `zone`, `from`, `conversation`). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
+  `zone`, `conversation`). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
   `{"kind": "task", "schema": 1}` (`task_mark`, `is_task_mark`), its missed policy `fire`. Bounds:
   `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS` and `TASK_OUTCOME_MAX_CHARS` (200),
   `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days), `TASK_PENDING_MAX` (10,000, SY.timer's per
   owner), `TASK_LIST_SHOWN` (50).
 - **Its template** (`Task::render(zone)`), listed or due: `Task t7k2qm · due Fri 2026-12-04 09:00
-  (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: … · from: …`, each
-  value on one line, `none` for a `for` or a `from` there is none of.
+  (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: …`, each value on
+  one line, `none` for a `for` there is none of.
 - **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation
-  (`CapabilityConversation::of_turn`) and `from`, its channel (`meta.context.io.channel`, else the
-  conversation's IO node) with the conversation's subject (`email, "Cotización"`), or `none`. On a
-  task's own turn, `TaskOrigin::of_task(task)`, which carries the task too (`due`). A conversation
-  its answer goes into names a thread and an IO node; any other reads as none (`TaskPayload::read`).
-  `Task::answer_can_go` says whether the answer can reach a person: such a conversation, with a
-  `reply_target`.
+  (`CapabilityConversation::of_turn`), with the three its IO takes the answer by, `channel`,
+  `entrypoint` and `reply_target`, as the IO wrote them (FINDINGS A-422). A subject links nothing:
+  the task does not write where it was set. On a task's own turn, `TaskOrigin::of_task(task)`,
+  which carries the task too (`due`). A conversation its answer goes into names a thread and an IO
+  node; any other reads as none (`TaskPayload::read`, which passes over a field the payload no
+  longer has, as an older task's `from`). `Task::answer_can_go` says whether the answer can reach a
+  person: such a conversation, with a `reply_target`.
 - **The tools** (`TaskToolsProvider::new(timers, ed, zone, origin)`, their cards in [the tool
   catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, for?}`, `task_list {}`,
   `task_close {task, outcome}` and `task_move {task, due}`. The node keeps one

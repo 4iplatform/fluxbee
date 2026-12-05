@@ -922,17 +922,11 @@ impl AgentTool for TaskAddTool {
             Ok(due) => due,
             Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
         };
-        let from = one_line(&access.origin.from);
         let payload = TaskPayload {
             what,
             for_whom,
             set_at_utc_ms: now.timestamp_millis(),
             zone: access.zone.name().to_string(),
-            from: if from.is_empty() {
-                "none".to_string()
-            } else {
-                from
-            },
             conversation: access.origin.conversation.clone(),
         };
         match access.timers.add(due, payload).await {
@@ -1520,7 +1514,7 @@ mod tests {
             status: TimerStatus::Pending,
             payload: json!({
                 "what": what, "for": null, "set_at_utc_ms": 1_796_052_300_000_i64,
-                "zone": BUENOS_AIRES, "from": "none", "conversation": null
+                "zone": BUENOS_AIRES, "conversation": null
             }),
             metadata: task_mark(),
             ..TimerInfo::default()
@@ -1549,6 +1543,8 @@ mod tests {
             thread_id: "thread:sha256:cotizacion".to_string(),
             person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
             io_node: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            channel: Some("email".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
             reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
         }
     }
@@ -1556,7 +1552,6 @@ mod tests {
     fn mail_origin() -> TaskOrigin {
         TaskOrigin {
             conversation: Some(conversation()),
-            from: "email, \"Cotización\"".to_string(),
             due: None,
         }
     }
@@ -1739,10 +1734,16 @@ mod tests {
         );
         assert_eq!(payload["for"], json!("Pedro (pedro@client.example)"));
         assert_eq!(payload["zone"], json!(BUENOS_AIRES));
-        assert_eq!(payload["from"], json!("email, \"Cotización\""));
+        assert_eq!(payload.get("from"), None, "a subject links nothing");
+        // The turn's conversation, with the three its IO takes the answer by (FINDINGS A-422).
         assert_eq!(
             payload["conversation"],
             serde_json::to_value(conversation()).unwrap()
+        );
+        assert_eq!(payload["conversation"]["channel"], json!("email"));
+        assert_eq!(
+            payload["conversation"]["entrypoint"],
+            json!({"kind": "address", "id": "laura@acme.example"})
         );
         let set_at = payload["set_at_utc_ms"].as_i64().expect("set_at");
         assert!(set_at >= before && set_at <= Utc::now().timestamp_millis());
@@ -1760,12 +1761,11 @@ mod tests {
         );
         assert!(template.ends_with(
             "\nWhat: send Pedro the updated quote for 40 licenses, after Juan's OK\n\
-             For: Pedro (pedro@client.example) · from: email, \"Cotización\""
+             For: Pedro (pedro@client.example)"
         ));
     }
 
-    /// A task of the ED's own: set where there is no conversation, `for` left out, its `from`
-    /// none.
+    /// A task of the ED's own: set where there is no conversation, `for` left out.
     #[tokio::test]
     async fn a_task_of_the_eds_own_has_no_conversation() {
         let sy_timer = SyTimer::new();
@@ -1774,7 +1774,6 @@ mod tests {
             EdZone::UTC,
             TaskOrigin {
                 conversation: None,
-                from: String::new(),
                 due: None,
             },
         );
@@ -1788,12 +1787,11 @@ mod tests {
         assert_eq!(payload["for"], Value::Null);
         assert_eq!(payload["conversation"], Value::Null);
         assert_eq!(payload["zone"], json!("UTC"));
-        assert_eq!(payload["from"], json!("none"), "an empty origin is none");
         assert_eq!(answer.get("same_person"), None, "it names no person");
         assert!(answer["task"]
             .as_str()
             .unwrap()
-            .ends_with("\nWhat: check the stock\nFor: none · from: none"));
+            .ends_with("\nWhat: check the stock\nFor: none"));
     }
 
     /// §3.3, §4: a due time that is no date and time on the ED's clock, one the clock skips, one

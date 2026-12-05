@@ -6,6 +6,9 @@ How to write one: [nodes/io/README.md](../../nodes/io/README.md).
 
 - [io-skeleton-v1.md](io-skeleton-v1.md): the spec of an IO node: what it writes, what the IO skeleton
   does for it, and how the IO crates are laid out.
+- [io-skeleton-v1-stage-2.md](io-skeleton-v1-stage-2.md): the skeleton's close before the first
+  channel IO: whole messages, an IO's own data, writing first, who may make an IO send, a credential
+  not there yet, and the AI SDK's part.
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
 
 The motherbee's web node, Fluxbee Cloud's door and the public blobs' curator are SY services, not
