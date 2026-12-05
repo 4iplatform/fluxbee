@@ -4358,8 +4358,8 @@ struct IdentityRuntime {
     /// folder to the workers.
     people_dir: PathBuf,
     /// The postgres secret the primary's pool runs with, and the vault client to ask about it
-    /// again when SY.vault re-announces it at its boot (FINDINGS A-420). `None` on a replica and
-    /// on a primary without a database: any notice for its secret restarts it.
+    /// again when SY.vault re-announces it at its boot (FINDINGS A-420). `None` on a replica, which
+    /// ignores the notice; a primary runs only with its database (FINDINGS A-438).
     postgres_in_use: Option<(VaultClient, fluxbee_sdk::SecretInUse)>,
 }
 
@@ -5897,10 +5897,10 @@ async fn main() -> Result<(), IdentityError> {
 
     // Option-C fix (race ARCHI-BUG-12): connect persistently to the router
     // FIRST so we are announced BEFORE asking vault anything. The vault
-    // lookup below reuses the same dispatcher. If vault hasn't booted yet,
-    // the lookup returns Missing, but our persistent registration means
-    // vault's bootstrap VAULT_SECRET_CHANGED broadcast (emitted when it
-    // arrives) lands in our system receiver and triggers the exit(0) rescue.
+    // lookup below reuses the same dispatcher and waits for a vault that
+    // has not booted yet (`resolve_resource_awaiting_vault`, 60 s). A
+    // primary that still has no database then does not start, and systemd
+    // starts it again (FINDINGS A-438); a replica needs none.
     let profile = build_identity_rpc_profile()
         .map_err(|err| format!("sy.identity rpc profile invalid: {err}"))?;
     let dispatcher =
@@ -5941,13 +5941,26 @@ async fn main() -> Result<(), IdentityError> {
         db_config.is_some(),
         db_init_error,
     )?;
+    // FINDINGS A-438: a primary that cannot open its database does not start. Run without it, its
+    // store held only the root tenant and the system ILKs, and it handed that to its own SHM, to
+    // every replica that synced and to every read, as if the installation were empty. It exits
+    // with the reason, also in its config state file (written just above), and systemd starts it
+    // again every 5 s until the database answers. A replica runs without a database by design.
     if is_primary && !control_state.db_ready {
-        tracing::warn!(
+        tracing::error!(
             node_name = %node_name,
             db_secret_source = %control_state.secret_source.as_str(),
             error = ?control_state.last_error,
-            "sy.identity started without active DB backend; CONFIG_SET + restart required"
+            "sy.identity primary cannot open its database; not starting (FINDINGS A-438)"
         );
+        return Err(format!(
+            "identity primary without its database: {}",
+            control_state
+                .last_error
+                .as_deref()
+                .unwrap_or("no postgres secret in SY.vault")
+        )
+        .into());
     }
     let mut runtime = IdentityRuntime::new(&hive, state_dir.clone(), is_primary, db_config);
     if is_primary {
@@ -5981,14 +5994,17 @@ async fn main() -> Result<(), IdentityError> {
                         "failed to load identity store from primary db: {err}"
                     ));
                     persist_identity_config_state(&node_name, is_primary, &control_state)?;
-                    tracing::warn!(error = %err, "failed to load identity store from primary db; continuing with in-memory bootstrap");
+                    // FINDINGS A-438: an empty store never stands for the installation's.
+                    tracing::error!(error = %err, "failed to load identity store from primary db; not starting (FINDINGS A-438)");
+                    return Err(
+                        format!("failed to load identity store from primary db: {err}").into(),
+                    );
                 }
             }
         }
     }
-    // The secret the pool runs with, for SY.vault's boot re-announcement (FINDINGS A-420): only a
-    // primary whose database is ready has one. Without it, any notice for its secret restarts it,
-    // the rescue a degraded start waits for.
+    // The secret the pool runs with, for SY.vault's boot re-announcement (FINDINGS A-420). A
+    // primary runs only with its database (FINDINGS A-438), so here it always has one.
     if is_primary && control_state.db_ready {
         runtime.postgres_in_use = secret_in_use.map(|in_use| (vault_client.clone(), in_use));
     }
@@ -11156,7 +11172,7 @@ async fn initialize_identity_database_backend(
         return (
             None,
             Some(
-                "postgres secret not resolvable from SY.vault at boot. Load it with vault_put (resource_type=postgres, value={\"postgres_url\":\"postgresql://user:pass@host:port\"}, no dbname). SY.vault will broadcast VAULT_SECRET_CHANGED and sy-identity will exit(0) to reconnect via systemd-managed restart automatically."
+                "postgres secret not resolvable from SY.vault at boot. Load it with vault_put (resource_type=postgres, value={\"postgres_url\":\"postgresql://user:pass@host:port\"}, no dbname). Until then the primary does not start, and systemd starts it again every 5 s (FINDINGS A-438)."
                     .to_string(),
             ),
         );

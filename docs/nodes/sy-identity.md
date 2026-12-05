@@ -55,9 +55,12 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
    string or `{"postgres_url": ...}` without a database name; SY.identity creates the database
    `fluxbee_identity` if it is missing (`IDENTITY_DB_NAME`, `ensure_database_exists`) and applies
    its schema under a PostgreSQL advisory lock (`ensure_primary_schema`, migrations v1 to v8 in
-   `identity_schema_migrations`). Without the secret, or if the database cannot be set up, it
-   starts without a database (`sy.identity started without active DB backend`): reads work from
-   memory and writes answer `DB_NOT_READY`.
+   `identity_schema_migrations`). Without the secret, or if the database cannot be set up or its
+   store cannot be loaded, the primary does not start: it logs why (`sy.identity primary cannot
+   open its database`), writes it in its config state, and exits, and systemd starts it again
+   every 5 s until the database answers (FINDINGS A-438, from 0.1.188). Before, it ran with an
+   almost empty store, the root tenant and the system ILKs, and handed it to its SHM, to every
+   replica that synced and to every read.
 5. **Replica only:** loads its HMAC key (below) and pulls a full copy from the primary
    (`fetch_full_sync_from_primary`). If that fails it logs `identity full sync bootstrap FAILED;
    replica is DEGRADED` and starts with what it has.
@@ -319,7 +322,7 @@ request gets `UNAUTHORIZED_REGISTRAR`.
   included. A record under that source reads as a seeded system ILK (`is_well_known_system_ilk`),
   which a delete, a restore, a purge and its tenant's purge refuse.
 - A replica answers every primary-only message with `NOT_PRIMARY`; it does not forward it
-  (`action_requires_primary`). A primary without a database answers `DB_NOT_READY`.
+  (`action_requires_primary`). A primary does not run without its database (FINDINGS A-438).
 - Because `SY.admin@` counts only from the same hive, a worker's replica refuses SY.admin's
   queries. So SY.admin sends every identity action to the primary, whatever hive its path names
   (`identity_command_hive`).
@@ -541,7 +544,7 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   the new value (`handle_vault_secret_changed`). Any other origin is refused and logged. A replica
   ignores it. SY.vault's boot re-announcement (`meta.action = "bootstrap"`) restarts it only when
   the vault now answers another secret than the one the pool runs with, asked once in a task of
-  its own; a primary without a database restarts on it (FINDINGS A-420, from 0.1.188).
+  its own (FINDINGS A-420, from 0.1.188).
 - **Postgres down later:** a write fails with `DB_WRITE_FAILED` (or a `DUPLICATE_*` code for a
   constraint) and the in-memory store is rolled back; reads keep working.
 - **Replica cut off:** the sync tasks retry every second; a replica without a baseline does not
