@@ -9,8 +9,17 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 | Directory | Crate | What it is |
 | --- | --- | --- |
 | `skeleton` | `io-skeleton` | the main every channel IO node runs |
-| `io-<name>` | `io-<name>` | a channel IO node |
-| `<name>` | `io-<name>` | a family or provider crate, once two nodes share a kind of channel or a provider |
+| `io-<function>-<provider>` | `io-<function>-<provider>` | a channel IO node, as `io-email-imap` |
+| `<function>` or `<provider>` | `io-<function>`, `io-<provider>` | a family or provider crate, once two nodes share a function or a provider |
+
+**Names** (the spec's R8): an IO is named by what it does, then by its provider or technology. One
+function over several providers is several nodes, never one node with modes.
+
+- the runtime: `io.<function>.<provider or technology>`, as `io.email.imap` and `io.email.gmail`;
+- the contract's channel: the function, `email`, the same in every node of it;
+- its connection package: `<function>-<provider or technology>`, as `email-imap`;
+- a node's name, as its package makes it: `IO.<provider or technology>.<short id>@<hive>`;
+- each part one word of lowercase letters and digits.
 
 The channel IO nodes written before the skeleton are set aside in `TOMIGRATE/` and are no reference.
 Fluxbee's own services (SY.cloud, SY.web, SY.blob) are SY nodes in `nodes/sy/`, with their library
@@ -18,12 +27,13 @@ Fluxbee's own services (SY.cloud, SY.web, SY.blob) are SY nodes in `nodes/sy/`, 
 
 ## Writing a channel IO node
 
-**1. Its crate,** `nodes/io/io-<name>`, named in the workspace's members. It depends on
-`io-skeleton` and its family or provider crates, never on `sy-common` or `fluxbee-sdk`:
+**1. Its crate,** `nodes/io/io-<function>-<provider or technology>`, named in the workspace's
+members. It depends on `io-skeleton` and its family or provider crates, never on `sy-common` or
+`fluxbee-sdk`:
 
 ```toml
 [package]
-name = "io-chat"
+name = "io-chat-acme"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -47,7 +57,7 @@ struct Chat { client: ChatClient, room: String }
 #[async_trait]
 impl Channel for Chat {
     fn contract() -> Contract {
-        Contract::new("chat", "chat")                   // the channel's name; its config's key
+        Contract::new("chat", "chat")                   // the channel, its function; its config's key
             .field("room", Kind::Text)                  // chat.room, required
             .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
             .dials_out()                                // or .called_in() for calls through SY.edge
@@ -113,7 +123,8 @@ Digital Executive.
 **5. Its proof:** unit tests for the channel's own parsing and building; the real proof is the node
 running on the whole system, on 8.x.
 
-**6. Shipping it:** its runtime enters `packaging/base-nodes.json` once it runs on the skeleton.
+**6. Shipping it:** its runtime, `io.<function>.<provider or technology>`, enters
+`packaging/base-nodes.json` once it runs on the skeleton.
 
 ## The guard
 

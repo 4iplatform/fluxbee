@@ -107,7 +107,8 @@ Runtime/package names are **lowercase** and do **not** include `@hive`.
 Examples:
 - `ai.generic`
 - `wf.engine`
-- a channel IO's runtime is `io.<channel>`, `io.imap` for the mailbox; none is installed today (§4.3)
+- a channel IO's runtime is `io.<function>.<provider or technology>`: `io.email.imap` for a mailbox on
+  IMAP, `io.email.gmail` for Google's mail; none is installed today (§4.3)
 
 Rules:
 - Do not create new mixed-case runtime names.
@@ -1210,7 +1211,7 @@ A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (
 ### 4.3 IO nodes
 
 > **Not installed today.** Since 0.1.179 no channel IO runtime is installed: they are written again
-> one by one on the IO skeleton, the mailbox (`io.imap`) first. Until one ships, never `run_node`
+> one by one on the IO skeleton, the mailbox on IMAP (`io.email.imap`) first. Until one ships, never `run_node`
 > one or stage it in a plan: tell the operator that channel is not available yet. Where the
 > workflow sections above name `io.slack`, `io.wapp` or `io.api`, they say how those IOs were.
 

@@ -280,7 +280,7 @@ development: APIs and docs still change. This section describes version 0.1.184.
 ### Next
 
 - The channel IO nodes, written again on the IO skeleton
-  ([docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox (`io.imap`) first: none
+  ([docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox on IMAP (`io.email.imap`) first: none
   ships today.
 
 ### Known limits
@@ -508,7 +508,7 @@ A channel's IO node, launched for the same tenant, carries its messages: its `io
 names the agent, and when it is unset the router resolves arrivals by the user policy. Each IO
 lists its settings in its `CONFIG_GET` contract (`control/config-get`, as above). The channel IOs
 are being written again on the IO skeleton ([nodes/io/README.md](nodes/io/README.md),
-[docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox (`io.imap`) first: none ships
+[docs/io/io-skeleton-v1.md](docs/io/io-skeleton-v1.md)), the mailbox on IMAP (`io.email.imap`) first: none ships
 today. What the agent spends shows up under its tenant:
 
 ```bash

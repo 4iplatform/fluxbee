@@ -26,8 +26,8 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   - a library never depends on a node, and holds nothing only one node uses;
   - a family or provider crate (mail, a provider's API) is born when a second node needs it, or once
     the second is decided; until then its code lives in its node;
-  - libraries' directories have no `io-` prefix (`skeleton`, `mail`), nodes' have it (`io-<name>`);
-    every crate is named `io-<name>`;
+  - libraries' directories have no `io-` prefix (`skeleton`, `email`), nodes' have it (`io-<name>`);
+    every crate is named `io-<name>`, and R8 says each `<name>`;
   - a node's config contract lives in the node;
   - each node builds alone, so every crate names its own dependencies and features.
 - **R5. The skeleton is never adapted** to a flow built on an old node (2026-12-01, FINDINGS A-411).
@@ -38,6 +38,33 @@ system's contracts only. Nothing of the old channel IO nodes is used or cited: t
   without an identity to the frontdesk, by its policy (`frontdesk_route` in `policy/system.rego`),
   when the message's destination is resolved. With a fixed destination, that destination attends to
   writers it does not know.
+- **R8. An IO is named by what it does, then by its provider or technology** (the operator,
+  2026-12-05): *"que los nodos nombren la funcionalidad y proveedor o tecnología en el nombre"*.
+  Simpler nodes, and names that read clearly on the web and for the user. One function over several
+  providers or technologies is several nodes, never one node with modes. The mail:
+  - `io.email.imap`: any server that takes IMAP and SMTP with a password, cPanel and plainer ones,
+    and Google or iCloud with an app password;
+  - `io.email.gmail`: Google's mail by OAuth, through the Gmail API;
+  - `io.email.outlook`: Microsoft 365's mail, by OAuth.
+
+  | Name | Its form | The mail on IMAP |
+  | --- | --- | --- |
+  | the runtime | `io.<function>.<provider or technology>` | `io.email.imap` |
+  | the contract's channel | `<function>`, the same in every node of the function | `email` |
+  | a node's name, as its package makes it | `IO.<provider or technology>.<short id>@<hive>` | `IO.imap.ed4qm7k2xa@worker1` |
+  | its connection package | `<function>-<provider or technology>` | `email-imap` |
+  | its directory and crate | `nodes/io/io-<function>-<provider or technology>` | `nodes/io/io-email-imap`, `io-email-imap` |
+  | a function's family crate (R4) | `nodes/io/<function>` | `nodes/io/email`, `io-email` |
+  | a provider's crate (R4) | `nodes/io/<provider>` | `nodes/io/google`, `io-google` |
+
+  - Each part is one word of lowercase letters and digits.
+  - The contract's channel is the address's type in identity, the message family
+    (`io.<channel>.inbound.v1`) and `meta.context.io.channel`. One function, one channel: a person's
+    address is one, whichever node brought it.
+  - A node's name keeps one middle word, since a package's middle name part has no dot: the provider
+    or technology. An ED with two connections of one function, an IMAP and a Gmail one, gets two
+    names.
+  - A function or a provider not named yet is named in its node's talk.
 
 ## 2. The layers
 
@@ -567,7 +594,8 @@ identity lookups through a trait the test answers.
 2. **Stage 2, closing it** ([io-skeleton-v1-stage-2](io-skeleton-v1-stage-2.md), designed
    2026-12-03): how a channel's messages arrive, the IO's own data, opening a conversation, and who
    may make an IO send. CI proves the skeleton's part.
-3. **Then the first channel IO,** io.imap (the operator's choice, 2026-12-03), with its own design
+3. **Then the first channel IO,** io.email.imap (the operator's choice, 2026-12-03, as io.imap;
+   named by R8 on 2026-12-05), with its own design
    first, written from zero on the skeleton and gated on 8.x.
 
 ## 10. Later

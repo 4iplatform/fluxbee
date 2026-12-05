@@ -5,6 +5,11 @@
 4C in 0.1.167, 4D in 0.1.168, each release's gate passed (lab/DEPLOYMENTS.md). Next: 4E, Google, once
 Cloud's credentials are in the vault.
 
+**Since then:** on 2026-12-01 4C's mail family crate and `io.imap` were set aside in `TOMIGRATE/`
+with every channel IO; the mail is written again on the IO skeleton as `io.email.imap`, from its own
+talk. By the IO spec's R8 (2026-12-05) Google's node is `io.email.gmail` and its package
+`email-gmail` ([notes](digital-executive-v1.md) §63).
+
 **What it builds:**
 
 - **The ED's addresses in identity:** unique in the installation; the email that identifies the ED,

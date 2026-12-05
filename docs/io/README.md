@@ -2,7 +2,9 @@
 
 **The rule:** every channel IO node is built on the IO skeleton
 ([io-skeleton-v1.md](io-skeleton-v1.md)), and the guard `scripts/check_io_skeleton.py` holds it in CI.
-How to write one: [nodes/io/README.md](../../nodes/io/README.md).
+How to write one: [nodes/io/README.md](../../nodes/io/README.md). Its name says what it does, then
+its provider or technology: `io.email.imap`, `io.email.gmail` ([io-skeleton-v1.md](io-skeleton-v1.md)
+R8).
 
 - [io-skeleton-v1.md](io-skeleton-v1.md): the spec of an IO node: what it writes, what the IO skeleton
   does for it, and how the IO crates are laid out.

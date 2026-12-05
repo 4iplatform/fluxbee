@@ -1623,3 +1623,19 @@ Options (b), a label over several agents, and (c), one node that does everything
   2. The skeleton's stage 2 is built, its §6 included.
   3. The ED's settings go out in a release of their own.
   4. Then io.imap's talk.
+
+## 63. Notes, 2026-12-05: the mail nodes' names
+
+- **An IO is named by what it does, then by its provider or technology** (the operator): *"que los
+  nodos nombren la funcionalidad y proveedor o tecnología en el nombre"*, written as the IO spec's
+  R8 ([io-skeleton-v1](io/io-skeleton-v1.md) §1). §44's two mail nodes stand, under new names:
+  - `io.email.imap`: any server with IMAP and SMTP by password, cPanel and plainer ones, and Google
+    or iCloud with an app password;
+  - `io.email.gmail`: Google by OAuth, the Gmail API (§44's `io.google.email`);
+  - `io.email.outlook`, later: Microsoft 365 by OAuth.
+- **Why Google keeps a node of its own** (read in Google's help on 2026-12-05): no Google account
+  opens IMAP or SMTP with its password since early 2025, only with an app password (2-Step
+  Verification on) or OAuth. OAuth on IMAP and SMTP takes `https://mail.google.com/`, a restricted
+  scope that a public app such as Cloud's must have verified and assessed every year: §44's reason
+  for the Gmail API.
+- **Next:** io.email.imap's talk, B1 to B8.

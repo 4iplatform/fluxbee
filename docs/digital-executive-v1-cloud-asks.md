@@ -211,7 +211,7 @@ only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document
   it, and forever if no order comes (A-424).
 - **The skeleton's node reads its credentials again** on SY.vault's notice, after a router
   reconnect, and every 15 minutes.
-- **Since 0.1.179 Fluxbee ships no connection.** io.imap brings its own (`email-imap`), and
+- **Since 0.1.179 Fluxbee ships no connection.** io.email.imap (named io.imap until 2026-12-05) brings its own (`email-imap`), and
   WhatsApp's will come with its IO.
 
 ### 2.2 The order
@@ -269,9 +269,9 @@ one.
 - **A password** changes in place: `put_token` on the same key.
 - **The rest** (a host, a port, a pinned certificate) changes rarely: the connection is removed and
   added again.
-- **The mail that arrives in that gap** is io.imap's to solve: it continues from the last mail it
+- **The mail that arrives in that gap** is io.email.imap's to solve: it continues from the last mail it
   took. So is the mail a connection that waited days takes when it first connects (today, since its
-  order: `take_since`). Both go to io.imap's talk.
+  order: `take_since`). Both go to io.email.imap's talk.
 
 ### 2.6 The skeleton's part
 
@@ -281,7 +281,7 @@ Its status says `waiting_credential` meanwhile. This goes into
 
 ## 3. How it ships *(proposed)*
 
-- **The ED's settings (§1): a release of their own, before io.imap.** It touches:
+- **The ED's settings (§1): a release of their own, before io.email.imap.** It touches:
   - SY.identity: the `settings` mode and the IANA check;
   - SY.admin and SY.cloud: the op;
   - SY.deploy: the document at the birth only, and the blank's IANA check;
@@ -303,7 +303,7 @@ Its status says `waiting_credential` meanwhile. This goes into
 
   Its gate on 8.x:
   1. A plain-ed 4 ED is born in the lab's test tenant. Its definition composes whole, and its zone
-     comes from its document. It stays until io.imap's gate, which gives it its email connection,
+     comes from its document. It stays until io.email.imap's gate, which gives it its email connection,
      and is removed after it (`cd_remove` with its `grouping_id`).
   2. The standing test ED's zone is changed through Cloud's door. Its conscious takes the zone
      within about 10 s, with no restart.
@@ -314,7 +314,7 @@ Its status says `waiting_credential` meanwhile. This goes into
      at the edit (`INVALID_REQUEST`). Cloud's door refuses the document mode and another tenant's
      ED.
   6. The test ED's zone goes back.
-- **B (§2.2 to §2.5): with io.imap's first release,** since its `email-imap` package is the first
+- **B (§2.2 to §2.5): with io.email.imap's first release,** since its `email-imap` package is the first
   connection since 0.1.179. It touches:
   - SY.vault: the reservation;
   - SY.deploy: no `CREDENTIAL_MISSING`, and the new `check_connection`;
