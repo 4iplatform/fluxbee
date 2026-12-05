@@ -242,17 +242,33 @@ pub enum Sent {
     Failed(String),
 }
 
-/// Why an arrival was not taken. The channel keeps it, so its next delivery brings it again.
+/// Why an arrival was not taken, and whether that lasts (docs/io/io-skeleton-v1.md §4, rows 6 and 7;
+/// FINDINGS A-442). For the moment, the channel keeps it, so its next delivery brings it again.
+/// Lasting, the arrival's own: as it is it will never be taken, so the channel goes on without it,
+/// leaving it where a person can see it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("not taken: {reason}")]
 pub struct NotTaken {
     pub reason: String,
+    /// The arrival's own: it will never be taken as it is.
+    pub lasting: bool,
 }
 
 impl NotTaken {
+    /// Not taken for the moment: tried again, it may be taken.
     pub fn new(reason: &str) -> Self {
         Self {
             reason: reason.to_string(),
+            lasting: false,
+        }
+    }
+
+    /// Not taken for good: the arrival as it is will never be taken. Only for what is surely the
+    /// arrival's, never the node's.
+    pub fn lasting(reason: &str) -> Self {
+        Self {
+            reason: reason.to_string(),
+            lasting: true,
         }
     }
 }

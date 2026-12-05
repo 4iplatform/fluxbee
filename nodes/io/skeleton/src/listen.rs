@@ -1,12 +1,14 @@
 //! What a channel's `listen` uses: hand an arrival over, take a call from SY.edge, report its
 //! connection (docs/io/io-skeleton-v1.md §3). The skeleton holds the other ends.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 use crate::message::{Arrival, NotTaken};
+use crate::tally::{Tally, IN_A_ROW};
 
 /// The connection of a channel that dials out, as its status reports it (`extensions.connection`,
 /// the fields SY.deploy reads).
@@ -121,6 +123,8 @@ pub struct Listen {
     arrivals: mpsc::Sender<Handoff>,
     requests: Arc<Mutex<mpsc::Receiver<Request>>>,
     connection: Arc<watch::Sender<Connection>>,
+    /// What `arrived` answered, for the status (FINDINGS A-442).
+    tally: Arc<std::sync::Mutex<Tally>>,
 }
 
 /// The skeleton's ends of a `Listen`.
@@ -130,8 +134,12 @@ pub(crate) struct ListenEnds {
     pub connection: watch::Receiver<Connection>,
 }
 
-/// A `Listen` and the skeleton's ends, each queue holding `capacity` items.
-pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
+/// A `Listen` and the skeleton's ends, each queue holding `capacity` items; what `arrived` answers
+/// is counted in `tally`.
+pub(crate) fn listen_pair(
+    capacity: usize,
+    tally: Arc<std::sync::Mutex<Tally>>,
+) -> (Listen, ListenEnds) {
     let (arrivals_tx, arrivals_rx) = mpsc::channel(capacity);
     let (requests_tx, requests_rx) = mpsc::channel(capacity);
     let (connection_tx, connection_rx) = watch::channel(Connection::Connecting);
@@ -140,6 +148,7 @@ pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
             arrivals: arrivals_tx,
             requests: Arc::new(Mutex::new(requests_rx)),
             connection: Arc::new(connection_tx),
+            tally,
         },
         ListenEnds {
             arrivals: arrivals_rx,
@@ -152,12 +161,20 @@ pub(crate) fn listen_pair(capacity: usize) -> (Listen, ListenEnds) {
 impl Listen {
     /// Hands an arrival to the skeleton. `Ok` once the skeleton took it: for a channel whose messages
     /// arrive in pieces, once it waits in its window; for one whose messages arrive whole, once its
-    /// message went. `NotTaken` says why not, and the channel keeps the arrival so its next delivery
-    /// brings it again.
+    /// message went. `NotTaken` says why not, and whether that lasts: for the moment, the channel
+    /// keeps the arrival so its next delivery brings it again; lasting, it goes on without it. The
+    /// answer is counted for the status (`extensions.arrivals`).
     pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
+        let id = arrival.id.trim().to_string();
+        let taken = self.hand_over(arrival).await;
+        self.count(&id, &taken);
+        taken
+    }
+
+    async fn hand_over(&self, arrival: Arrival) -> Result<(), NotTaken> {
         if let Some(problem) = arrival.problem() {
             tracing::error!(id = %arrival.id, problem = %problem, "the IO built an arrival wrong: not taken");
-            return Err(NotTaken::new(&format!("invalid_arrival: {problem}")));
+            return Err(NotTaken::lasting(&format!("invalid_arrival: {problem}")));
         }
         let (answer, answered) = oneshot::channel();
         self.arrivals
@@ -167,6 +184,36 @@ impl Listen {
         answered
             .await
             .unwrap_or_else(|_| Err(NotTaken::new("stopped")))
+    }
+
+    /// Counts what `arrived` answered: `Ok` as taken, a lasting refusal as refused (A-442). One not
+    /// taken for the moment is not counted: the channel brings it again.
+    fn count(&self, id: &str, taken: &Result<(), NotTaken>) {
+        let now = Instant::now();
+        let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+        match taken {
+            Ok(()) => {
+                if tally.ok(now) {
+                    tracing::info!(
+                        in_a_row = IN_A_ROW,
+                        "arrivals are taken again: the node is no longer degraded by its arrivals"
+                    );
+                }
+            }
+            Err(refusal) if refusal.lasting => {
+                tracing::warn!(id = %id, reason = %refusal.reason,
+                    "an arrival was refused for good: the channel goes on without it");
+                let tag = Some(id).filter(|id| !id.is_empty());
+                if tally.not_ok(now, &refusal.reason, tag) {
+                    tracing::warn!(
+                        in_a_row = IN_A_ROW,
+                        "arrivals in a row were refused for good: the node reads DEGRADED \
+                         (arrivals_refused) until as many are taken or a new instance starts"
+                    );
+                }
+            }
+            Err(_) => {}
+        }
     }
 
     /// The next call from SY.edge, for a channel that is called in. `None` once the skeleton stops
@@ -185,14 +232,68 @@ impl Listen {
 mod tests {
     use super::*;
     use crate::message::{Conversation, Writer};
+    use crate::tally::ARRIVALS;
 
     fn arrival(id: &str) -> Arrival {
         Arrival::new(Writer::person("u-1"), Conversation::pair(), id, "hi")
     }
 
+    fn tally() -> Arc<std::sync::Mutex<Tally>> {
+        Arc::new(std::sync::Mutex::new(Tally::new(&ARRIVALS)))
+    }
+
+    fn pair(capacity: usize) -> (Listen, ListenEnds) {
+        listen_pair(capacity, tally())
+    }
+
+    #[tokio::test]
+    async fn arrived_counts_what_was_taken_and_what_was_refused_for_good() {
+        let (listen, mut ends) = pair(8);
+        let core = tokio::spawn(async move {
+            while let Some(handoff) = ends.arrivals.recv().await {
+                let answer = match handoff.arrival.id.as_str() {
+                    "gone" => Err(NotTaken::lasting("identity_refused: ILK_DELETED")),
+                    "later" => Err(NotTaken::new("router_down")),
+                    _ => Ok(()),
+                };
+                handoff.answer.send(answer).expect("answer");
+            }
+        });
+        assert_eq!(listen.arrived(arrival("m-1")).await, Ok(()));
+        let refused = listen.arrived(arrival("gone")).await.unwrap_err();
+        assert!(refused.lasting);
+        let later = listen.arrived(arrival("later")).await.unwrap_err();
+        assert!(!later.lasting, "the moment's is tried again");
+        let wrong = listen.arrived(arrival(" ")).await.unwrap_err();
+        assert!(wrong.lasting, "an arrival built wrong is lasting");
+        assert!(wrong.reason.starts_with("invalid_arrival"), "{wrong}");
+
+        let status = listen.tally.lock().unwrap().status(Instant::now());
+        assert_eq!(status["taken"], 1);
+        assert_eq!(status["refused"], 2, "the moment's is not counted");
+        assert_eq!(status["refused_in_a_row"], 2);
+        assert_eq!(
+            status["last_refusal"]["reason"],
+            "invalid_arrival: the arrival has no id"
+        );
+        assert!(
+            status["last_refusal"]["id"].is_null(),
+            "an arrival with no id names none"
+        );
+
+        listen.arrived(arrival("gone")).await.unwrap_err();
+        assert_eq!(
+            listen.tally.lock().unwrap().status(Instant::now())["state"],
+            "refusing",
+            "three in a row refused for good"
+        );
+        drop(listen);
+        core.await.expect("core");
+    }
+
     #[tokio::test]
     async fn an_arrival_gets_the_skeletons_answer() {
-        let (listen, mut ends) = listen_pair(4);
+        let (listen, mut ends) = pair(4);
         let core = tokio::spawn(async move {
             let first = ends.arrivals.recv().await.expect("first");
             assert_eq!(first.arrival.id, "m-1");
@@ -213,7 +314,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_arrival_unfit_or_unanswered_is_not_taken() {
-        let (listen, ends) = listen_pair(4);
+        let (listen, ends) = pair(4);
         let unfit = listen.arrived(arrival(" ")).await.unwrap_err();
         assert!(unfit.reason.starts_with("invalid_arrival"), "{unfit}");
         drop(ends);
@@ -225,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_is_answered_once() {
-        let (listen, ends) = listen_pair(4);
+        let (listen, ends) = pair(4);
         let (answer, answered) = oneshot::channel();
         ends.requests
             .send(Request::new(
@@ -250,7 +351,7 @@ mod tests {
 
     #[test]
     fn the_connection_reports_the_fields_sy_deploy_reads() {
-        let (listen, ends) = listen_pair(1);
+        let (listen, ends) = pair(1);
         assert_eq!(ends.connection.borrow().state(), "connecting");
         listen.connection(Connection::UntrustedCertificate {
             detail: "self-signed".to_string(),

@@ -14,12 +14,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
+use fluxbee_sdk::blob::{BlobConfig, BlobError, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
 use fluxbee_sdk::identity::{
     find_ilk_by_id_from_hive_id, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE,
     MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
 };
 use fluxbee_sdk::message_trace::TraceNote;
+use fluxbee_sdk::payload::PayloadError;
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
 use fluxbee_sdk::{
     compute_thread_id, resolve_ilk_from_hive_id, stable_ich_id, IdentityIlkOption,
@@ -507,6 +508,28 @@ fn window_key(writer: &Writer, conversation: &Conversation) -> String {
     format!("{}\u{1f}{place}", writer.address.trim())
 }
 
+/// Identity's refusal of a writer's provision (A-442): lasting only when it is surely the arrival's,
+/// a writer that is a deleted person (`ILK_DELETED`). Every other refusal (`TENANT_DELETED`, a
+/// scope's) refuses every arrival alike, so it is the node's, for the moment.
+fn identity_refusal(code: &str) -> NotTaken {
+    let reason = format!("identity_refused: {code}");
+    if code == "ILK_DELETED" {
+        NotTaken::lasting(&reason)
+    } else {
+        NotTaken::new(&reason)
+    }
+}
+
+/// Whether a message was not built because a blob could not be written (a text too long for the
+/// message, written as one): for the moment, as a file's blob. A text past the blobs' own limit is
+/// the arrival's.
+fn blob_write_failed(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<PayloadError>(),
+        Some(PayloadError::Blob(blob)) if !matches!(blob, BlobError::TooLarge { .. })
+    )
+}
+
 /// The id a message is remembered by: its conversation and its id in the channel.
 fn seen_key(arrival: &Arrival) -> String {
     let place = match &arrival.conversation {
@@ -621,7 +644,7 @@ impl Inbound {
         let Some(ilk) = answer.payload.get("ilk_id").and_then(Value::as_str) else {
             let code = answer.payload["error_code"].as_str().unwrap_or("no ilk_id");
             tracing::warn!(node_name = %self.node, code = %code, "identity refused a provision");
-            return Err(NotTaken::new(&format!("identity_refused: {code}")));
+            return Err(identity_refusal(code));
         };
         lock(&self.provisioned).insert(cache_key, (ilk.to_string(), Instant::now()));
         Ok(ilk.to_string())
@@ -841,9 +864,14 @@ impl Inbound {
     /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`.
     async fn send(&self, window: &Window, origin: &Origin) -> Result<(), NotTaken> {
         let message = self.message(window, origin).map_err(|error| {
+            if blob_write_failed(&error) {
+                tracing::warn!(node_name = %self.node, error = %format!("{error:#}"),
+                    parts = window.parts, "a long text was not written as a blob");
+                return NotTaken::new("blob_failed");
+            }
             tracing::error!(node_name = %self.node, error = %format!("{error:#}"),
                 parts = window.parts, "a message was not built");
-            NotTaken::new("not_built")
+            NotTaken::lasting("not_built")
         })?;
         let sender = self.dispatcher.sender_snapshot();
         if !sender.is_connected()
@@ -1023,6 +1051,26 @@ impl InboundHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_surely_the_arrivals_is_lasting() {
+        assert!(identity_refusal("ILK_DELETED").lasting);
+        for code in ["TENANT_DELETED", "INVALID_REQUEST", "no ilk_id"] {
+            let refusal = identity_refusal(code);
+            assert!(!refusal.lasting, "{code} is the node's");
+            assert_eq!(refusal.reason, format!("identity_refused: {code}"));
+        }
+        let write = anyhow::Error::from(PayloadError::Blob(BlobError::Io("disk full".into())));
+        assert!(blob_write_failed(&write), "a failed write is the moment's");
+        let too_large =
+            anyhow::Error::from(PayloadError::Blob(BlobError::TooLarge { size: 2, max: 1 }));
+        assert!(
+            !blob_write_failed(&too_large),
+            "a text past the limit is the arrival's"
+        );
+        let contract = anyhow::Error::from(PayloadError::InvalidContract("empty".into()));
+        assert!(!blob_write_failed(&contract));
+    }
 
     #[test]
     fn a_window_joins_a_writers_pieces_and_drops_a_repeat() {

@@ -390,7 +390,8 @@ const CREDENTIALS_CHECK: Duration = Duration::from_secs(15 * 60);
 const LINK_LOOK: Duration = Duration::from_secs(2);
 
 /// The credentials' refresh: on SY.vault's notice for a credential of the node, after a router
-/// reconnect (a notice may have been missed), and every 15 minutes.
+/// reconnect (a notice may have been missed), and every 15 minutes. Only the notice says the
+/// credential was saved, which tries a refused login again (A-441).
 async fn credentials_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -402,9 +403,9 @@ async fn credentials_loop<C: Channel>(
     let mut look = tokio::time::interval(LINK_LOOK);
     let mut was_connected = dispatcher.sender_snapshot().is_connected();
     loop {
-        tokio::select! {
-            _ = refresh.notified() => {}
-            _ = check.tick() => {}
+        let saved = tokio::select! {
+            _ = refresh.notified() => true,
+            _ = check.tick() => false,
             _ = look.tick() => {
                 let connected = dispatcher.sender_snapshot().is_connected();
                 let reconnected = connected && !was_connected;
@@ -413,9 +414,10 @@ async fn credentials_loop<C: Channel>(
                     continue;
                 }
                 tracing::info!(node_name = %control.settings.node_name, "the router link is back: the credentials are read again");
+                false
             }
-        }
-        control.refresh_credentials().await;
+        };
+        control.refresh_credentials(saved).await;
     }
 }
 

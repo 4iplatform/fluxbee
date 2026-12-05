@@ -16,8 +16,8 @@ pub mod message;
 mod open;
 mod outbound;
 mod runtime;
-mod sends;
 pub mod settings;
+mod tally;
 
 pub use channel::Channel;
 pub use config::{Config, Secret};

@@ -26,8 +26,8 @@ use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
 use crate::outbound::{may_make_it_send, Refusal};
-use crate::sends::{Sends, IN_A_ROW};
 use crate::settings::Settings;
+use crate::tally::{Tally, ARRIVALS, IN_A_ROW, SENDS};
 
 /// The control verbs an IO node runs.
 pub(crate) const CONTROL_VERBS: [&str; 5] = [
@@ -131,7 +131,14 @@ impl CredentialReader for NoIdentity {
 pub(crate) struct ListenHealth {
     pub running: bool,
     pub last_error: Option<String>,
+    /// The server refused the channel's login: `listen` is not started again until a new instance
+    /// (row 5, FINDINGS A-441).
+    pub refused_login: bool,
 }
+
+/// The status's word for a refused login, after the channel's detail: what tries it again.
+pub(crate) const REFUSED_LOGIN_WAITS: &str =
+    "not tried again until its credential is saved again or a new one comes";
 
 /// A started channel: its instance, the tasks that run its `listen`, and the skeleton's ends.
 pub(crate) struct Running<C> {
@@ -293,7 +300,9 @@ pub(crate) struct Control<C> {
     /// One change at a time: a `CONFIG_SET`, or a credentials' refresh.
     apply: tokio::sync::Mutex<()>,
     /// How the channel's sends go (FINDINGS A-440).
-    sends: Mutex<Sends>,
+    sends: Mutex<Tally>,
+    /// How the channel's arrivals go (FINDINGS A-442), counted by its `Listen`.
+    arrivals: Arc<Mutex<Tally>>,
 }
 
 impl<C: Channel> Control<C> {
@@ -332,7 +341,8 @@ impl<C: Channel> Control<C> {
             secrets: Mutex::new(BTreeMap::new()),
             sink,
             apply: tokio::sync::Mutex::new(()),
-            sends: Mutex::new(Sends::default()),
+            sends: Mutex::new(Tally::new(&SENDS)),
+            arrivals: Arc::new(Mutex::new(Tally::new(&ARRIVALS))),
         }
     }
 
@@ -412,18 +422,20 @@ impl<C: Channel> Control<C> {
     }
 
     /// Runs `instance`, started with `config`: its `listen`, started again after it returns, with a
-    /// backoff, and its arrivals handed to the inbound.
+    /// backoff, unless the server refused its login; and its arrivals handed to the inbound.
     fn run_instance(&self, instance: C, config: &Value) -> Running<C> {
-        // A new instance is how a fix comes (a new credential or config): the sends' mark clears.
+        // A new instance is how a fix comes (a new credential or config): the marks clear.
         lock(&self.sends).new_instance();
+        lock(&self.arrivals).new_instance();
         let origin = Origin::of(instance.address(), config, self.contract.arrives());
         let instance = Arc::new(instance);
-        let (listen, mut ends) = listen_pair(LISTEN_QUEUE);
+        let (listen, mut ends) = listen_pair(LISTEN_QUEUE, Arc::clone(&self.arrivals));
         let health = Arc::new(Mutex::new(ListenHealth::default()));
         let node = self.settings.node_name.clone();
         let supervisor = {
             let instance = Arc::clone(&instance);
             let health = Arc::clone(&health);
+            let connection = ends.connection.clone();
             tokio::spawn(async move {
                 let mut backoff = BACKOFF_MIN;
                 loop {
@@ -434,10 +446,19 @@ impl<C: Channel> Control<C> {
                         Ok(()) => "listen returned".to_string(),
                         Err(error) => format!("{error:#}"),
                     };
+                    let refused_login = matches!(*connection.borrow(), Connection::AuthFailed(_));
                     {
                         let mut health = lock(&health);
                         health.running = false;
                         health.last_error = Some(error.clone());
+                        health.refused_login = refused_login;
+                    }
+                    if refused_login {
+                        // A server locks out a login tried again and again (A-441): a new instance
+                        // (a new credential, the same one saved again, a new config) tries it.
+                        tracing::warn!(node_name = %node, error = %error,
+                            "the server refused the channel's login: listen is not started again until its credential is saved again or a new one comes");
+                        return;
                     }
                     if started.elapsed() > BACKOFF_MAX {
                         backoff = BACKOFF_MIN;
@@ -544,14 +565,16 @@ impl<C: Channel> Control<C> {
         })
     }
 
-    /// Reads the credentials again (on SY.vault's notice, after a router reconnect, and every 15
-    /// minutes):
+    /// Reads the credentials again (on SY.vault's notice, `saved`; after a router reconnect, and
+    /// every 15 minutes):
     /// - SY.vault does not answer: the running instance keeps what it has;
     /// - a credential is gone (or not of its type): the channel is cut, `missing_secret`;
-    /// - the same values: nothing, unless the channel does not run, which then starts;
+    /// - the same values: nothing, unless the channel does not run, which then starts, or its login
+    ///   was refused and the credential was saved again (`saved`), which starts a new instance:
+    ///   saving it again is how to say "try again" (the operator, 2026-12-05, FINDINGS A-441);
     /// - new values: a new instance with them, in place of the running one. When it does not start,
     ///   the channel is cut and its start tried again (the operator, 2026-12-01).
-    pub async fn refresh_credentials(self: &Arc<Self>) {
+    pub async fn refresh_credentials(self: &Arc<Self>, saved: bool) {
         let _one_at_a_time = self.apply.lock().await;
         let state = self.state();
         if state.current_state != ManagedNodeLifecycleState::Configured {
@@ -577,7 +600,11 @@ impl<C: Channel> Control<C> {
         };
         let running = lock(&self.slot).running.is_some();
         if running && *lock(&self.secrets) == secrets {
-            return;
+            if !(saved && self.login_refused()) {
+                return;
+            }
+            tracing::info!(node_name = %node,
+                "its credential was saved again while its login was refused: a new instance tries it");
         }
         match self.start_with(&config, secrets.clone()).await {
             Ok(instance) => {
@@ -609,6 +636,14 @@ impl<C: Channel> Control<C> {
             .map(|running| (Arc::clone(&running.instance), running.instance.address()))
     }
 
+    /// Whether the running instance waits after the server refused its login (A-441).
+    fn login_refused(&self) -> bool {
+        lock(&self.slot)
+            .running
+            .as_ref()
+            .is_some_and(|running| lock(&running.health).refused_login)
+    }
+
     /// Stops the channel: its `listen` and its tries.
     pub fn stop(&self) {
         let mut slot = lock(&self.slot);
@@ -631,6 +666,17 @@ impl<C: Channel> Control<C> {
             return Some(slot.stopped.clone());
         };
         let health = lock(&running.health);
+        if health.refused_login {
+            // It stays so while `listen` waits, never covered by `listen_failed` (A-441).
+            let connection = running.connection.borrow().to_status();
+            let detail = connection["detail"]
+                .as_str()
+                .unwrap_or("the server refused the login");
+            return Some(problem(
+                "auth_failed",
+                format!("{detail}: {REFUSED_LOGIN_WAITS}"),
+            ));
+        }
         if !health.running {
             return Some(problem(
                 "listen_failed",
@@ -652,7 +698,7 @@ impl<C: Channel> Control<C> {
 
     /// A send went out (an answer, or a writer's notice).
     pub fn send_went(&self) {
-        if lock(&self.sends).went(Instant::now()) {
+        if lock(&self.sends).ok(Instant::now()) {
             tracing::info!(node_name = %self.settings.node_name, in_a_row = IN_A_ROW,
                 "sends go out again: the node is no longer degraded by its sends");
         }
@@ -661,7 +707,7 @@ impl<C: Channel> Control<C> {
     /// A send failed: the channel's `Failed`, its tries spent, or past its time. `trace_id` is its
     /// message's.
     pub fn send_failed(&self, reason: &str, trace_id: &str) {
-        if lock(&self.sends).failed(Instant::now(), reason, Some(trace_id)) {
+        if lock(&self.sends).not_ok(Instant::now(), reason, Some(trace_id)) {
             tracing::warn!(node_name = %self.settings.node_name, in_a_row = IN_A_ROW,
                 "sends in a row failed: the node reads DEGRADED (sends_failing) until as many go out \
                  in a row or a new instance starts");
@@ -669,8 +715,9 @@ impl<C: Channel> Control<C> {
     }
 
     /// `NODE_STATUS_GET`'s answer: the SDK's payload for the config's state; `DEGRADED` with the
-    /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440); the
-    /// connection of a channel that dials out; and how its sends go.
+    /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440) or
+    /// its arrivals are refused (A-442); the connection of a channel that dials out; and how its
+    /// sends and its arrivals go.
     pub fn status_payload(&self) -> Value {
         let state = self.state();
         let mut payload =
@@ -679,13 +726,15 @@ impl<C: Channel> Control<C> {
         if state.current_state == ManagedNodeLifecycleState::Configured {
             let problem = self
                 .channel_problem()
-                .or_else(|| lock(&self.sends).problem(now));
+                .or_else(|| lock(&self.sends).problem(now))
+                .or_else(|| lock(&self.arrivals).problem(now));
             if let Some(problem) = problem {
                 payload["health_state"] = json!("DEGRADED");
                 payload["last_error"] = json!(problem);
             }
         }
         payload["extensions"]["sends"] = lock(&self.sends).status(now);
+        payload["extensions"]["arrivals"] = lock(&self.arrivals).status(now);
         if self.contract.reports_connection() {
             let slot = lock(&self.slot);
             if let Some(running) = slot.running.as_ref() {
@@ -897,10 +946,29 @@ mod tests {
     }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
 
-    /// A channel whose `start` fails for a room named "broken" or a token "bad".
+    /// A channel whose `start` fails for a room named "broken" or a token "bad", and whose server
+    /// refuses the login for a token "refused".
     struct Fake {
         room: String,
         token: String,
+    }
+
+    /// How many times `listen` started, by room.
+    static LISTENS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    fn listens(room: &str) -> usize {
+        lock(&LISTENS).get(room).copied().unwrap_or(0)
+    }
+
+    /// Waits up to 2 s for `check`.
+    async fn until(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never happened: {what}");
     }
 
     #[async_trait]
@@ -921,6 +989,13 @@ mod tests {
             self.room.clone()
         }
         async fn listen(&self, io: Listen) -> anyhow::Result<()> {
+            *lock(&LISTENS).entry(self.room.clone()).or_default() += 1;
+            if self.token == "refused" {
+                io.connection(Connection::AuthFailed(
+                    "[AUTHENTICATIONFAILED] Authentication failed".to_string(),
+                ));
+                anyhow::bail!("the server refused the login");
+            }
             io.connection(Connection::Connected);
             std::future::pending::<()>().await;
             Ok(())
@@ -1031,7 +1106,7 @@ mod tests {
         // SY.vault's notice of the key starts it.
         vault.set("later-token", Some(json!({"token": "t-2"})));
         assert!(control.concerns(&json!({"key": "later-token"})));
-        control.refresh_credentials().await;
+        control.refresh_credentials(true).await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
         let state = control.status_payload()["extensions"]["connection"]["state"].clone();
         assert!(state == "connecting" || state == "connected", "{state}");
@@ -1049,17 +1124,17 @@ mod tests {
         assert_eq!(token_running(&control).as_deref(), Some("t-1"));
 
         // The same value: nothing moves.
-        control.refresh_credentials().await;
+        control.refresh_credentials(false).await;
         assert_eq!(token_running(&control).as_deref(), Some("t-1"));
 
         // A new value: a new instance with it.
         vault.set("fake-token", Some(json!({"token": "t-2"})));
-        control.refresh_credentials().await;
+        control.refresh_credentials(true).await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
 
         // Deleted: the channel is cut, missing_secret, and waits for it.
         vault.set("fake-token", None);
-        control.refresh_credentials().await;
+        control.refresh_credentials(true).await;
         assert!(token_running(&control).is_none());
         assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
         let status = control.status_payload();
@@ -1071,12 +1146,12 @@ mod tests {
 
         // Back: the channel starts again.
         vault.set("fake-token", Some(json!({"token": "t-3"})));
-        control.refresh_credentials().await;
+        control.refresh_credentials(true).await;
         assert_eq!(token_running(&control).as_deref(), Some("t-3"));
 
         // A new value the channel does not start with: cut, and tried again (B).
         vault.set("fake-token", Some(json!({"token": "bad"})));
-        control.refresh_credentials().await;
+        control.refresh_credentials(true).await;
         assert!(token_running(&control).is_none());
         assert_eq!(
             control.channel_problem().unwrap().code,
@@ -1328,6 +1403,105 @@ mod tests {
             status["extensions"].get("consolidate_seconds").is_none(),
             "{status}"
         );
+    }
+
+    fn supervisor_ended(control: &Control<Fake>) -> bool {
+        lock(&control.slot)
+            .running
+            .as_ref()
+            .is_some_and(|running| running.tasks[0].is_finished())
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_waits_for_its_credential_saved_again_or_a_new_one() {
+        let (control, vault) = control_and_vault("refused-login");
+        let control = Arc::new(control);
+        vault.set("fake-token", Some(json!({"token": "refused"})));
+        let applied = control
+            .config_set(&config_set(2, "refused-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("listen waits after the refused login", || {
+            control.login_refused() && supervisor_ended(&control)
+        })
+        .await;
+        assert_eq!(listens("refused-room"), 1);
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(status["last_error"]["code"], "auth_failed", "{status}");
+        assert_eq!(
+            status["last_error"]["message"],
+            format!("[AUTHENTICATIONFAILED] Authentication failed: {REFUSED_LOGIN_WAITS}")
+        );
+        assert_eq!(status["extensions"]["connection"]["state"], "auth_failed");
+
+        // The 15-minute check, or a router reconnect, with the same value: it keeps waiting.
+        control.refresh_credentials(false).await;
+        assert_eq!(listens("refused-room"), 1);
+        assert!(control.login_refused() && supervisor_ended(&control));
+
+        // Saved again (SY.vault's notice), the same value: a new instance tries it once more.
+        control.refresh_credentials(true).await;
+        until("tried once more, and waiting again", || {
+            listens("refused-room") == 2 && control.login_refused() && supervisor_ended(&control)
+        })
+        .await;
+
+        // A new value: a new instance, which logs in.
+        vault.set("fake-token", Some(json!({"token": "t-2"})));
+        control.refresh_credentials(true).await;
+        assert_eq!(token_running(&control).as_deref(), Some("t-2"));
+        until("healthy with the new value", || {
+            control.status_payload()["health_state"] == "HEALTHY"
+        })
+        .await;
+        assert_eq!(listens("refused-room"), 3);
+        assert!(!control.login_refused());
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn arrivals_refused_for_good_in_a_row_degrade_the_node_until_a_new_instance() {
+        let control = Arc::new(control("arrivals"));
+        let applied = control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("healthy", || {
+            control.status_payload()["health_state"] == "HEALTHY"
+        })
+        .await;
+        let now = Instant::now();
+        for n in 1..=IN_A_ROW {
+            let id = format!("<a{n}@x>");
+            lock(&control.arrivals).not_ok(now, "identity_refused: ILK_DELETED", Some(&id));
+        }
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(status["last_error"]["code"], "arrivals_refused", "{status}");
+        assert_eq!(
+            status["last_error"]["message"],
+            "3 arrivals in a row were refused; the last 0 s ago: identity_refused: ILK_DELETED"
+        );
+        assert_eq!(status["extensions"]["arrivals"]["state"], "refusing");
+        assert_eq!(
+            status["extensions"]["arrivals"]["last_refusal"]["id"],
+            "<a3@x>"
+        );
+
+        // A new instance (a new config) clears the mark; the counts stay.
+        let applied = control
+            .config_set(&config_set(3, "sales", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("healthy again", || {
+            control.status_payload()["health_state"] == "HEALTHY"
+        })
+        .await;
+        let arrivals = control.status_payload()["extensions"]["arrivals"].clone();
+        assert_eq!(arrivals["state"], "ok");
+        assert_eq!(arrivals["refused"], 3);
+        control.stop();
     }
 
     #[tokio::test]
