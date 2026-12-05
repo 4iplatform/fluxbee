@@ -1,9 +1,10 @@
 # The IO skeleton v1, stage 2: closing it before the first channel IO
 
-**Status: design, 2026-12-03, consolidated from the talk of the same day and decided by the operator
-point by point.** What is marked *proposed* is a detail for the operator's review before any code.
-Built: §2 to §7; §5's seal was dropped (2026-12-05). It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details (its
-notices, its timing) and writing first (FINDINGS A-114) for later.
+**Status: closed, 2026-12-05.** Designed on 2026-12-03 from the talk of the same day, decided by the
+operator point by point, and built: §2 to §7. On 2026-12-05 the operator dropped §5's seal and
+decided §8's shipping. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details
+(its notices, its timing) and writing first (FINDINGS A-114) for later. What is left for later is in
+§9.
 
 **The order (the operator, 2026-12-03):** zigzag between IO and ED, the ED first. The skeleton closes
 before the first channel IO, io.imap, and the two never mix: *"primero cerrá el skeleton, después
@@ -278,7 +279,9 @@ with its state.
   its answer carries its `reply_target` alone, as before: the skeleton does not take it.
 - A door needs no change: wf-generic gives the conversation back as received.
 
-## 8. How it ships *(proposed)*
+## 8. How it ships
+
+**Decided (the operator, 2026-12-05).**
 
 - **The skeleton (§2 to §6):** CI, as stage 1. The crate ships in no binary until its first channel
   IO.
