@@ -661,8 +661,11 @@ pub const MSG_VAULT_SECRET_CHANGED: &str = "VAULT_SECRET_CHANGED";
 ///
 /// These are a re-announcement, not a change — they exist to rescue consumers that raced ahead
 /// of the vault at boot. Any consumer whose reaction is DESTRUCTIVE must check this: `SY.edge`
-/// reacts to a TLS change by exiting for a systemd restart, so before this was honoured every
-/// `sy-vault` bounce recycled a perfectly healthy public HTTPS listener (PB-9).
+/// once exited on a TLS change, so every `sy-vault` bounce recycled a healthy public HTTPS
+/// listener (PB-9); it now reloads in place and confirms a re-announcement by re-reading.
+/// `SY.identity` and `SY.storage`, which take a new postgres secret only by restarting, ask the
+/// vault once and restart only when it answers another secret (`crate::vault::SecretInUse`,
+/// FINDINGS A-420). The mechanism itself is to be reviewed (FINDINGS A-437).
 pub const VAULT_BOOTSTRAP_ACTION: &str = "bootstrap";
 pub const MSG_CONFIG_GET: &str = "CONFIG_GET";
 pub const MSG_CONFIG_SET: &str = "CONFIG_SET";

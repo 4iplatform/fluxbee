@@ -2,12 +2,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use std::sync::Arc;
 
 use crate::protocol::{
     Destination, Message, Meta, Routing, WebExposureKeySlot, MSG_TTL_EXCEEDED, MSG_UNREACHABLE,
-    PRIMARY_HIVE_ID, SYSTEM_KIND, WEB_EXPOSURE_ID_PREFIX,
+    PRIMARY_HIVE_ID, SYSTEM_KIND, VAULT_BOOTSTRAP_ACTION, WEB_EXPOSURE_ID_PREFIX,
 };
 use crate::rpc::{PendingMatcher, RouteMatch, RouterDispatcher, RpcError, RpcRequestLabels};
 use crate::NodeError;
@@ -568,6 +569,37 @@ pub const VAULT_BOOT_WAIT: Duration = Duration::from_secs(60);
 /// Gap between reachability attempts while inside [`VAULT_BOOT_WAIT`].
 pub const VAULT_BOOT_RETRY_INTERVAL: Duration = Duration::from_millis(750);
 
+/// The secret a node runs with, kept for SY.vault's boot re-announcement (FINDINGS A-420): the
+/// SHA-256 of the value [`VaultClient::resolve_resource`] answered, never the value.
+///
+/// SY.identity and SY.storage take a new postgres secret only by restarting, and at its own boot
+/// SY.vault re-announces every secret it holds, changed or not ([`is_vault_bootstrap`]). With
+/// this, that re-announcement restarts them only when the vault now answers another value
+/// ([`VaultClient::still_resolves_to`]); a change restarts them as before. A patch: the
+/// mechanism itself is to be reviewed (FINDINGS A-437).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretInUse([u8; 32]);
+
+impl SecretInUse {
+    /// The secret in `value`, as the vault answered it.
+    pub fn of(value: &Value) -> Self {
+        Self(Sha256::digest(value.to_string().as_bytes()).into())
+    }
+}
+
+/// Never the digest: it stands for a secret.
+impl std::fmt::Debug for SecretInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretInUse(..)")
+    }
+}
+
+/// Whether a `VAULT_SECRET_CHANGED` is SY.vault's boot re-announcement of a secret it already
+/// held (`meta.action` [`VAULT_BOOTSTRAP_ACTION`]), not a change.
+pub fn is_vault_bootstrap(meta: &Meta) -> bool {
+    meta.action.as_deref() == Some(VAULT_BOOTSTRAP_ACTION)
+}
+
 /// The charset SY.vault accepts for a secret key: `[a-z0-9:_-]`, first char `[a-z0-9]`, 1..=256
 /// bytes.
 ///
@@ -993,6 +1025,21 @@ impl VaultClient {
             .await
     }
 
+    /// Whether `resource` still resolves, for this node, to the secret it runs with: one
+    /// [`Self::resolve_resource`], without waiting for the vault, since the vault that just
+    /// re-announced it is up (FINDINGS A-420). `Ok(false)` when the vault answers another value
+    /// or none; the caller restarts on that and on an error alike, as for a change.
+    pub async fn still_resolves_to(
+        &self,
+        resource: ResourceType,
+        my_tenant: &str,
+        in_use: &SecretInUse,
+        timeout: Duration,
+    ) -> Result<bool, VaultError> {
+        let value = self.resolve_resource(resource, my_tenant, timeout).await?;
+        Ok(value.is_some_and(|value| SecretInUse::of(&value) == *in_use))
+    }
+
     async fn list_then_get_first(
         &self,
         resource_type: &str,
@@ -1061,6 +1108,34 @@ fn map_rpc_error(err: RpcError) -> VaultError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FINDINGS A-420: the digest tells one secret from another, and never shows itself.
+    #[test]
+    fn a_secret_in_use_tells_values_apart_and_never_prints_itself() {
+        let one = json!({"postgres_url": "postgresql://fluxbee@db-one:5432"});
+        assert_eq!(SecretInUse::of(&one), SecretInUse::of(&one.clone()));
+        assert_ne!(
+            SecretInUse::of(&one),
+            SecretInUse::of(&json!({"postgres_url": "postgresql://fluxbee@db-two:5432"}))
+        );
+        assert_ne!(
+            SecretInUse::of(&one),
+            SecretInUse::of(&json!("postgresql://fluxbee@db-one:5432"))
+        );
+        assert_eq!(format!("{:?}", SecretInUse::of(&one)), "SecretInUse(..)");
+    }
+
+    /// FINDINGS A-420: only SY.vault's boot mark makes a notice a re-announcement; a change has no
+    /// action, or another one.
+    #[test]
+    fn only_the_vault_s_boot_mark_is_a_re_announcement() {
+        let mut meta = Meta::default();
+        assert!(!is_vault_bootstrap(&meta));
+        meta.action = Some("put".to_string());
+        assert!(!is_vault_bootstrap(&meta));
+        meta.action = Some(VAULT_BOOTSTRAP_ACTION.to_string());
+        assert!(is_vault_bootstrap(&meta));
+    }
 
     #[test]
     fn cloud_reserved_vault_keys_are_blocked_but_provider_tokens_pass() {

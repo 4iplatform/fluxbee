@@ -355,7 +355,7 @@ async fn main() -> Result<(), StorageError> {
         VaultCallerOwned::new(self_ilk_id.clone(), node_name.clone()),
     );
 
-    let (database_url, db_secret_source, vault_lookup_error) =
+    let (database_url, db_secret_source, vault_lookup_error, secret_in_use) =
         resolve_database_url(&vault_client, &node_name, my_tenant).await;
     if let Some(err) = vault_lookup_error.as_deref() {
         tracing::warn!(
@@ -372,6 +372,12 @@ async fn main() -> Result<(), StorageError> {
     )?;
 
     let storage = initialize_storage_backend(database_url.as_deref(), &node_name).await;
+    // The secret the pool runs with, for SY.vault's boot re-announcement (FINDINGS A-420): only a
+    // storage with a database has one. Without it, any notice for its secret restarts it, the
+    // rescue a degraded start waits for.
+    let postgres_in_use = secret_in_use
+        .filter(|_| storage.is_some())
+        .map(|in_use| (vault_client.clone(), in_use));
     if let Some(storage) = storage.as_ref() {
         let replayed = storage
             .replay_pending_messages(INBOX_REPLAY_BATCH_SIZE, INBOX_REPLAY_MAX_ROUNDS, 0)
@@ -476,6 +482,7 @@ async fn main() -> Result<(), StorageError> {
                     &msg,
                     &mut control_state,
                     &node_name,
+                    postgres_in_use.as_ref(),
                 ).await {
                     tracing::warn!(error = %err, action = ?msg.meta.msg, "failed to process sy.storage system message");
                 }
@@ -1896,7 +1903,12 @@ async fn resolve_database_url(
     vault: &VaultClient,
     node_name: &str,
     my_tenant: &str,
-) -> (Option<String>, StorageDbSecretSource, Option<String>) {
+) -> (
+    Option<String>,
+    StorageDbSecretSource,
+    Option<String>,
+    Option<fluxbee_sdk::SecretInUse>,
+) {
     let result = vault
         .resolve_resource_awaiting_vault(
             fluxbee_sdk::ResourceType::Postgres,
@@ -1909,18 +1921,25 @@ async fn resolve_database_url(
     let _ = node_name; // silence unused when feature flags trim logging
     match result {
         Ok(Some(value)) => match extract_postgres_url_from_vault_value(&value) {
-            Some(url) => (Some(url), StorageDbSecretSource::LocalFile, None),
+            Some(url) => (
+                Some(url),
+                StorageDbSecretSource::LocalFile,
+                None,
+                Some(fluxbee_sdk::SecretInUse::of(&value)),
+            ),
             None => (
                 None,
                 StorageDbSecretSource::Missing,
                 Some("vault postgres secret did not carry a usable URL value".to_string()),
+                None,
             ),
         },
-        Ok(None) => (None, StorageDbSecretSource::Missing, None),
+        Ok(None) => (None, StorageDbSecretSource::Missing, None, None),
         Err(err) => (
             None,
             StorageDbSecretSource::Missing,
             Some(format!("vault resource lookup for postgres failed: {err}")),
+            None,
         ),
     }
 }
@@ -2152,10 +2171,18 @@ fn build_storage_rpc_profile() -> Result<OperationalRouteProfile, fluxbee_sdk::R
 /// one line; hot-swap would require an Arc<RwLock<Option<...>>> migration
 /// across all of them. For rotations, a restart only pauses the streams'
 /// deliveries, which wait on disk for the next ack.
+///
+/// SY.vault's boot re-announcement (FINDINGS A-420) restarts storage only
+/// when the vault now answers another secret than the one the pool runs with
+/// (`postgres_in_use`): the vault is asked in a task of its own, so this loop
+/// never waits on it, as SY.edge does with its TLS key (PB-9). Without a
+/// secret in use, the re-announcement restarts it, as a change always does.
+/// A patch, not the fix: the mechanism is to be reviewed (FINDINGS A-437).
 fn handle_vault_secret_changed(
     msg: &Message,
     control_state: &StorageControlState,
     node_name: &str,
+    postgres_in_use: Option<&(VaultClient, fluxbee_sdk::SecretInUse)>,
 ) {
     tracing::info!(
         node_name = %node_name,
@@ -2211,6 +2238,22 @@ fn handle_vault_secret_changed(
         );
         return;
     }
+    if fluxbee_sdk::is_vault_bootstrap(&msg.meta) {
+        if let Some((vault, in_use)) = postgres_in_use {
+            tracing::info!(
+                node_name = %node_name,
+                version = payload.version,
+                key = %payload.key,
+                "SY.vault re-announced a postgres secret at its boot; asking it whether it still answers the one the pool runs with"
+            );
+            tokio::spawn(confirm_postgres_secret_or_restart(
+                vault.clone(),
+                in_use.clone(),
+                control_state.self_tenant_id.clone(),
+            ));
+            return;
+        }
+    }
     tracing::warn!(
         node_name = %node_name,
         op = %payload.op.as_str(),
@@ -2225,11 +2268,48 @@ fn handle_vault_secret_changed(
     std::process::exit(0);
 }
 
+/// SY.vault's boot re-announcement of the postgres secret the pool runs with (FINDINGS A-420):
+/// nothing moves while the vault still answers it. Another secret, none, or no answer exits for a
+/// systemd restart, as a change does.
+async fn confirm_postgres_secret_or_restart(
+    vault: VaultClient,
+    in_use: fluxbee_sdk::SecretInUse,
+    my_tenant: String,
+) {
+    match vault
+        .still_resolves_to(
+            fluxbee_sdk::ResourceType::Postgres,
+            &my_tenant,
+            &in_use,
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        Ok(true) => tracing::info!(
+            "the vault still answers the postgres secret the pool runs with; nothing restarts"
+        ),
+        Ok(false) => {
+            tracing::warn!(
+                "the vault now answers another postgres secret, or none; exiting for systemd-managed restart to reconnect the postgres pool"
+            );
+            std::process::exit(0);
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "the vault did not confirm the postgres secret the pool runs with; exiting for systemd-managed restart, as for a change"
+            );
+            std::process::exit(0);
+        }
+    }
+}
+
 async fn process_router_message(
     sender: &NodeSender,
     msg: &Message,
     control_state: &mut StorageControlState,
     node_name: &str,
+    postgres_in_use: Option<&(VaultClient, fluxbee_sdk::SecretInUse)>,
 ) -> Result<(), StorageError> {
     tracing::info!(
         node_name = %node_name,
@@ -2253,7 +2333,7 @@ async fn process_router_message(
     };
     match command {
         MSG_VAULT_SECRET_CHANGED => {
-            handle_vault_secret_changed(msg, control_state, node_name);
+            handle_vault_secret_changed(msg, control_state, node_name, postgres_in_use);
         }
         "CONFIG_GET" => {
             let payload = build_storage_config_get_payload(node_name, control_state, None);
@@ -2426,7 +2506,7 @@ fn build_storage_config_get_payload(
             "Model D': credentials live entirely in SY.vault. Operator loads them with vault_put + resource_type=postgres; storage resolves from the pool at boot.".to_string(),
         ),
         Value::String(
-            "VAULT_SECRET_CHANGED broadcasts trigger an exit(0) for systemd-managed restart so the pool reconnects with the new secret. CONFIG_SET on SY.storage takes no secret-bearing fields.".to_string(),
+            "VAULT_SECRET_CHANGED broadcasts trigger an exit(0) for systemd-managed restart so the pool reconnects with the new secret; SY.vault's boot re-announcement does only when the vault answers another secret than the one the pool runs with (FINDINGS A-420). CONFIG_SET on SY.storage takes no secret-bearing fields.".to_string(),
         ),
     ];
     if let Some(note) = note.filter(|value| !value.trim().is_empty()) {
@@ -2584,7 +2664,7 @@ fn apply_storage_config_set(
         }],
         "notes": [
             "sy.storage has no secret-bearing CONFIG_SET fields in Model D'.",
-            "Load postgres credentials via vault_put with resource_type=postgres; storage will pick them up at boot. VAULT_SECRET_CHANGED broadcasts trigger exit(0) + systemd restart so the pool reconnects."
+            "Load postgres credentials via vault_put with resource_type=postgres; storage will pick them up at boot. VAULT_SECRET_CHANGED broadcasts trigger exit(0) + systemd restart so the pool reconnects; SY.vault's boot re-announcement does only when the vault answers another secret than the one the pool runs with (FINDINGS A-420)."
         ],
         "error": Value::Null
     }))

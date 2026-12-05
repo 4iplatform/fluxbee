@@ -300,11 +300,13 @@ async fn main() -> Result<(), VaultError> {
     // wake them up.
     //
     // The OUTCOME is idempotent for consumers already configured — they end up on the same
-    // value — but the mechanism is not free: their handler exits(0) unconditionally once origin
-    // and interest match, so systemd restarts them. Measured on a cold boot: SY.storage and
-    // SY.identity each resolve via their own retry, then restart ~7 s later when this broadcast
-    // lands. Harmless (Restart=always, back in ~5 s) and still REQUIRED for a real rotation,
-    // where the pool must be rebuilt. Do not read this comment as "nothing happens".
+    // value — but the mechanism is not free. SY.identity and SY.storage take a new postgres secret
+    // only by restarting; until FINDINGS A-420 they restarted on this broadcast whether it changed
+    // anything or not, about 5 s after their own start in every release. Now, while their pool
+    // runs with a secret, they ask the vault once and restart only when it answers another; without
+    // one they restart, the rescue this broadcast exists for. A patch, not the fix: the mechanism
+    // (a one-shot broadcast to everyone, restarts to take a secret, versions a rollback re-mints)
+    // is to be reviewed (FINDINGS A-437). Do not read this comment as "nothing happens".
     {
         let sender = dispatcher.sender_snapshot();
         if let Err(err) = emit_bootstrap_secret_broadcasts(&sender, &store, &hive_id).await {
@@ -615,7 +617,7 @@ fn edge_owner<'a>(owner: Option<&str>, edges: &'a [EdgeNode]) -> Option<&'a str>
 /// `owner_ilk` included), not the payload's `ilk`: the edge told is the edge that reads it.
 /// `src_ilk` is the ILK the mutation request was addressed to (none at boot). `bootstrap` marks the
 /// boot re-announcement (`VAULT_BOOTSTRAP_ACTION`), so destructive consumers can tell it apart
-/// from a real change (SY.edge restarts on a TLS change — see PB-9). Each notice gets a new
+/// from a real change (SY.edge, PB-9; SY.identity and SY.storage, FINDINGS A-420). Each notice gets a new
 /// trace_id: it is an event, not a reply. The payload carries no back-pointer to the mutation's
 /// trace_id because consumers react to the resource change, not to the RPC that caused it; the
 /// originating trace_id is in vault's audit log under the same `at_ms`.

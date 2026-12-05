@@ -81,9 +81,13 @@ Details that follow from the code:
 - Consumers do not depend only on the broadcast. `VaultClient::resolve_resource_awaiting_vault`
   retries transport failures (no route, timeout) every 750 ms for up to the caller's budget;
   `VAULT_BOOT_WAIT` is 60 s.
-- On a cold boot SY.storage and SY.identity restart once more when the announcement lands: their
-  handler exits on a matching event (comment in `main`, and `handle_vault_secret_changed` in
-  `src/bin/sy_storage.rs`). This is expected.
+- SY.storage and SY.identity take a new postgres secret only by restarting. Until 0.1.188 they
+  restarted once more whenever the announcement landed, about 5 s after their own start in every
+  release (FINDINGS A-420). Now, while their pool runs with a secret, they ask the vault once
+  (`VaultClient::still_resolves_to`) and restart only when it answers another; without one, they
+  restart, the rescue the announcement exists for (`handle_vault_secret_changed` in
+  `src/bin/sy_storage.rs` and `src/bin/sy_identity.rs`). A patch, not the fix: the mechanism is to
+  be reviewed (FINDINGS A-437).
 
 ## Data model
 

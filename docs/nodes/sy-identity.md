@@ -539,7 +539,9 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
 - **Postgres secret changes:** on the primary, a `VAULT_SECRET_CHANGED` for `postgres` that
   comes from `SY.vault@<own hive>` makes the process exit with status 0; systemd restarts it with
   the new value (`handle_vault_secret_changed`). Any other origin is refused and logged. A replica
-  ignores it.
+  ignores it. SY.vault's boot re-announcement (`meta.action = "bootstrap"`) restarts it only when
+  the vault now answers another secret than the one the pool runs with, asked once in a task of
+  its own; a primary without a database restarts on it (FINDINGS A-420, from 0.1.188).
 - **Postgres down later:** a write fails with `DB_WRITE_FAILED` (or a `DUPLICATE_*` code for a
   constraint) and the in-memory store is rolled back; reads keep working.
 - **Replica cut off:** the sync tasks retry every second; a replica without a baseline does not

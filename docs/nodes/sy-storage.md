@@ -45,7 +45,7 @@ Source: `src/bin/sy_storage.rs`. Data model and table details: [docs/reference/s
 | `STORAGE_METRICS_GET` → `STORAGE_METRICS_RESPONSE` | any node | inbox metrics: pending, pending with error, oldest pending age, processed, max attempts |
 | `USAGE_QUERY` → `USAGE_QUERY_RESPONSE` | `SY.admin@motherbee` only (`answer_usage_query`) | LLM usage records |
 | `CONFIG_GET`, `CONFIG_SET`, `PING`, `STATUS`, `NODE_STATUS_GET` | `CONFIG_*` only from `SY.admin@motherbee` (router system policy) | control; `CONFIG_SET` refuses `config.database.postgres_url` (Model D') |
-| `VAULT_SECRET_CHANGED` | `SY.vault@motherbee` | for a `postgres` change: exit with status 0, systemd restarts it with the new value |
+| `VAULT_SECRET_CHANGED` | `SY.vault@motherbee` | for a `postgres` change: exit with status 0, systemd restarts it with the new value. SY.vault's boot re-announcement restarts it only when the vault now answers another secret than the one the pool runs with; without a database it restarts (FINDINGS A-420, from 0.1.188) |
 
 Checks on stream records (`stream_rows`): a record's producer must be on the stream's hive; a
 subject must have a handler (cognition's of 0.1.102 and before have none); a usage record must pass

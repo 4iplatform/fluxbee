@@ -4357,6 +4357,10 @@ struct IdentityRuntime {
     /// each person's document (ILK_SET_DOCUMENT). A replica never writes there: Syncthing brings the
     /// folder to the workers.
     people_dir: PathBuf,
+    /// The postgres secret the primary's pool runs with, and the vault client to ask about it
+    /// again when SY.vault re-announces it at its boot (FINDINGS A-420). `None` on a replica and
+    /// on a primary without a database: any notice for its secret restarts it.
+    postgres_in_use: Option<(VaultClient, fluxbee_sdk::SecretInUse)>,
 }
 
 impl IdentityRuntime {
@@ -4472,6 +4476,7 @@ impl IdentityRuntime {
             allowed_exacts,
             cloud_relay: fluxbee_sdk::cloud::CLOUD_DOOR_NODE.to_string(),
             people_dir: configured_blob_root(hive).join(PEOPLE_DIR_NAME),
+            postgres_in_use: None,
         }
     }
 
@@ -4722,6 +4727,7 @@ impl IdentityRuntime {
                 node_name,
                 src_l2_name,
                 &self.hive_id,
+                self.postgres_in_use.as_ref(),
             );
             return Ok(Vec::new());
         }
@@ -5907,7 +5913,7 @@ async fn main() -> Result<(), IdentityError> {
         VaultCallerOwned::new(self_ilk_id.clone(), node_name.clone()),
     );
 
-    let (database_url, db_secret_source, vault_lookup_error) = if is_primary {
+    let (database_url, db_secret_source, vault_lookup_error, secret_in_use) = if is_primary {
         resolve_database_url(
             &vault_client,
             &node_name,
@@ -5915,7 +5921,7 @@ async fn main() -> Result<(), IdentityError> {
         )
         .await
     } else {
-        (None, IdentityDbSecretSource::Missing, None)
+        (None, IdentityDbSecretSource::Missing, None, None)
     };
     let (db_config, db_init_error) = if is_primary {
         let (cfg, init_err) = initialize_identity_database_backend(database_url.as_deref()).await;
@@ -5979,6 +5985,12 @@ async fn main() -> Result<(), IdentityError> {
                 }
             }
         }
+    }
+    // The secret the pool runs with, for SY.vault's boot re-announcement (FINDINGS A-420): only a
+    // primary whose database is ready has one. Without it, any notice for its secret restarts it,
+    // the rescue a degraded start waits for.
+    if is_primary && control_state.db_ready {
+        runtime.postgres_in_use = secret_in_use.map(|in_use| (vault_client.clone(), in_use));
     }
     let sync_port = identity_sync_port(&hive);
     let sync_upstream = identity_sync_upstream(&hive);
@@ -6137,7 +6149,9 @@ async fn main() -> Result<(), IdentityError> {
     // Vault changes arrive event-driven via VAULT_SECRET_CHANGED
     // broadcasts; the consumer handler (`handle_vault_secret_changed`)
     // triggers exit(0) so systemd restarts identity and the Postgres
-    // pool reconnects with the new secret.
+    // pool reconnects with the new secret. SY.vault's boot re-announcement
+    // does only when the vault answers another secret than the one the pool
+    // runs with (FINDINGS A-420).
 
     let mut heartbeat = time::interval(Duration::from_secs(5));
     let mut alias_gc_tick = time::interval(Duration::from_secs(ALIAS_GC_INTERVAL_SECS));
@@ -10701,7 +10715,7 @@ fn build_identity_config_get_payload(
             "Model D': credentials live entirely in SY.vault. Operator loads them with vault_put + resource_type=postgres; identity resolves from the pool at boot.".to_string(),
         ),
         Value::String(
-            "VAULT_SECRET_CHANGED broadcasts trigger exit(0) for systemd-managed restart so the pool reconnects with the new secret. CONFIG_SET on SY.identity takes no secret-bearing fields.".to_string(),
+            "VAULT_SECRET_CHANGED broadcasts trigger exit(0) for systemd-managed restart so the pool reconnects with the new secret; SY.vault's boot re-announcement does only when the vault answers another secret than the one the pool runs with (FINDINGS A-420). CONFIG_SET on SY.identity takes no secret-bearing fields.".to_string(),
         ),
     ];
     let error = if !is_primary {
@@ -10923,12 +10937,19 @@ fn identity_config_error_response(
 /// router connection hasn't been built yet at boot. Returns
 /// `Ok((None, Missing))` if vault has no postgres secret reachable from
 /// our (ilk, tenant) match rules. Returns `Ok((None, last_error))` with
-/// the error text if vault is unreachable or denies.
+/// the error text if vault is unreachable or denies. With a URL, also the
+/// secret it came from (`SecretInUse`), for SY.vault's boot re-announcement
+/// (FINDINGS A-420).
 async fn resolve_database_url(
     vault: &VaultClient,
     node_name: &str,
     my_tenant: &str,
-) -> (Option<String>, IdentityDbSecretSource, Option<String>) {
+) -> (
+    Option<String>,
+    IdentityDbSecretSource,
+    Option<String>,
+    Option<fluxbee_sdk::SecretInUse>,
+) {
     // Option-C fix (race ARCHI-BUG-12): vault lookup uses the caller's
     // PERSISTENT router connection. The caller must already be announced
     // before calling this, so that if vault boots after us its bootstrap
@@ -10949,20 +10970,27 @@ async fn resolve_database_url(
         .map_err(|err| err.to_string());
     match result {
         Ok(Some(value)) => match extract_postgres_url_from_vault_value(&value) {
-            Some(url) => (Some(url), IdentityDbSecretSource::LocalFile, None),
+            Some(url) => (
+                Some(url),
+                IdentityDbSecretSource::LocalFile,
+                None,
+                Some(fluxbee_sdk::SecretInUse::of(&value)),
+            ),
             None => (
                 None,
                 IdentityDbSecretSource::Missing,
                 Some("vault postgres secret did not carry a usable URL value".to_string()),
+                None,
             ),
         },
-        Ok(None) => (None, IdentityDbSecretSource::Missing, None),
+        Ok(None) => (None, IdentityDbSecretSource::Missing, None, None),
         Err(err) => (
             None,
             IdentityDbSecretSource::Missing,
             Some(format!(
                 "vault resource lookup for postgres failed after boot retries: {err}"
             )),
+            None,
         ),
     }
 }
@@ -10986,12 +11014,20 @@ fn extract_postgres_url_from_vault_value(value: &Value) -> Option<String> {
 /// reaction is `exit(0)` so systemd reboots the node and identity
 /// re-resolves vault with the secret cleanly. See `handle_vault_secret_changed`
 /// in `sy_storage.rs` for the rationale (Model D' VA-J'-13).
+///
+/// SY.vault's boot re-announcement (FINDINGS A-420) restarts identity only
+/// when the vault now answers another secret than the one the pool runs with
+/// (`postgres_in_use`): the vault is asked in a task of its own, so this loop
+/// never waits on it, as SY.edge does with its TLS key (PB-9). Without a
+/// secret in use, the re-announcement restarts it, as a change always does.
+/// A patch, not the fix: the mechanism is to be reviewed (FINDINGS A-437).
 fn handle_vault_secret_changed(
     msg: &Message,
     is_primary: bool,
     node_name: &str,
     src_l2_name: Option<&str>,
     hive_id: &str,
+    postgres_in_use: Option<&(VaultClient, fluxbee_sdk::SecretInUse)>,
 ) {
     tracing::info!(
         node_name = %node_name,
@@ -11052,6 +11088,21 @@ fn handle_vault_secret_changed(
         );
         return;
     }
+    if fluxbee_sdk::is_vault_bootstrap(&msg.meta) {
+        if let Some((vault, in_use)) = postgres_in_use {
+            tracing::info!(
+                node_name = %node_name,
+                version = payload.version,
+                key = %payload.key,
+                "SY.vault re-announced a postgres secret at its boot; asking it whether it still answers the one the pool runs with"
+            );
+            tokio::spawn(confirm_postgres_secret_or_restart(
+                vault.clone(),
+                in_use.clone(),
+            ));
+            return;
+        }
+    }
     tracing::warn!(
         node_name = %node_name,
         op = %payload.op.as_str(),
@@ -11061,6 +11112,38 @@ fn handle_vault_secret_changed(
         "VAULT_SECRET_CHANGED matches our interest; exiting for systemd-managed restart to reconnect the postgres pool"
     );
     std::process::exit(0);
+}
+
+/// SY.vault's boot re-announcement of the postgres secret the pool runs with (FINDINGS A-420):
+/// nothing moves while the vault still answers it. Another secret, none, or no answer exits for a
+/// systemd restart, as a change does.
+async fn confirm_postgres_secret_or_restart(vault: VaultClient, in_use: fluxbee_sdk::SecretInUse) {
+    match vault
+        .still_resolves_to(
+            fluxbee_sdk::ResourceType::Postgres,
+            fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+            &in_use,
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        Ok(true) => tracing::info!(
+            "the vault still answers the postgres secret the pool runs with; nothing restarts"
+        ),
+        Ok(false) => {
+            tracing::warn!(
+                "the vault now answers another postgres secret, or none; exiting for systemd-managed restart to reconnect the postgres pool"
+            );
+            std::process::exit(0);
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "the vault did not confirm the postgres secret the pool runs with; exiting for systemd-managed restart, as for a change"
+            );
+            std::process::exit(0);
+        }
+    }
 }
 
 async fn initialize_identity_database_backend(
