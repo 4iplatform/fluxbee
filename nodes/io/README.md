@@ -104,6 +104,9 @@ fn main() { io_skeleton::run::<Chat>() }
   account out for logins tried again and again. Its status says so.
 - `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
   is the skeleton's text for the writer, shown as the channel allows.
+  - `out.person_name` is the name of the person the IO works for, as identity has it, for a
+    channel that shows a name with each message, as a mail's `From`: `None` when the IO has no
+    person, it is not confirmed, or it has no name. Never keep that name in the channel's config.
   - `Retry` only when nothing went out: the skeleton calls `send` again with the same message.
   - `Failed`'s reason reaches the status Fluxbee Cloud reads (`last_error`, `extensions.sends`): say
     what failed in the channel's terms (`535 authentication failed`), never the message's text.

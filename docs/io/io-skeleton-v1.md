@@ -188,7 +188,9 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - its text and its files, with the blobs already read;
   - its conversation and thread id;
   - its `reply`;
-  - whether it is an answer or a notice (§4, row 9).
+  - whether it is an answer or a notice (§4, row 9);
+  - the name of the person its IO works for, as identity has it, when it has one (§4, row 10):
+    for a channel that shows a name with each message, as a mail's `From`.
 - **`Sent`:** `Done` (with the channel's id when there is one), `Retry` (with the wait the channel
   asked for), or `Failed` (with the reason).
 - **`Opening`**, a conversation the channel opened to write first: its `conversation`, as the
@@ -491,6 +493,10 @@ With `io.person_ilk` (the operator, 2026-12-01):
 - **Until then nothing is taken:** an arrival is not taken (`person_unconfirmed`), and the channel
   brings it again. A person set or cleared by `CONFIG_SET` applies at once, with the new instance.
 - **Every message** carries the person as `dst_ilk`.
+- **Its name,** identity's `display_name` read at each check, goes in every `Outbound` once the
+  person is confirmed, for a channel that shows a name with each message, as a mail's `From`
+  (FINDINGS A-444). A channel never keeps it in its config, a second place for the ED's data. Not
+  confirmed, or with no name: none.
 - **Once confirmed,** the node's address is registered on the person: `ILK_ADD_CHANNEL` to
   SY.identity, in the installation's scope, then `ICH_SET_ENABLED` when the answer says it is not
   enabled.
