@@ -292,10 +292,17 @@ escrito en piedra"*. A connection is edited by a version, as SY.deploy already a
   - This follows from that rule of the skeleton, not from a principle: if the rule changes, so does
     this.
 - **Removing and adding again** stays Cloud's simple way, no longer the only one.
-- **The mail that arrives while a connection is removed and added again** is io.email.imap's to
-  solve: it continues from the last mail it took. So is the mail a connection that waited days
-  takes when it first connects (today, since its order: `take_since`). Both go to io.email.imap's
-  talk.
+- **The mail a connection takes** (io.email.imap's talk, B3; decided by the operator,
+  2026-12-05): from its own creation (`take_since`, the deployment's `created_at`).
+  - A connection that waited days for its credential takes the mail since its order. The ED sees
+    each mail's date.
+  - The mail that arrived while a connection was removed is not taken by the one added again. With
+    the edit, removing is how Cloud turns an ED's mail off, and taking the gap would hand the ED a
+    pause's whole mail, each one a model turn. (This replaces "it continues from the last mail it
+    took", written when removing was the only way to change a host.)
+  - **To move a mailbox to another server with its history,** the connection is removed and added
+    again. An edit that moves it would take that history again since `take_since`, as the marks of
+    what it took stay behind on the old server.
 
 ### 2.6 The skeleton's part
 
