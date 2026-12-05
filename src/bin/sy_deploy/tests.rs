@@ -5490,7 +5490,8 @@ async fn a_rollback_is_refused_before_anything_when_its_checks_fail() {
         .await;
     assert_eq!(code(&busy), "BUSY", "{busy}");
     drain(&deployer, &mut rx).await;
-    // Versions 1, 2, 3 and 4: 1 is no longer among its last three.
+    // Versions 1, 2, 3 and 4: 1 is no longer among its last three, and 2 holds the content 4 runs
+    // (A-435): 3 alone.
     let taken = deployer
         .handle("command", "cd_upgrade", key_2("nb-up-3"))
         .await;
@@ -5505,7 +5506,7 @@ async fn a_rollback_is_refused_before_anything_when_its_checks_fail() {
     assert!(
         old["message"]
             .as_str()
-            .is_some_and(|message| message.ends_with(": 3, 2")),
+            .is_some_and(|message| message.ends_with(": 3")),
         "{old}"
     );
     let _ = std::fs::remove_dir_all(store.root());
