@@ -2721,6 +2721,14 @@ post '{"op":"list_cloud_actions"}'
 
 ## 10. Checked live
 
+**0.1.187:** on PROD, 2026-12-05 from 00:47Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
+0.1.187): a capability's upgrade failed at an agent's config, and `cd_rollback` answered
+`INVALID_REQUEST` in 0.53 s naming the way out; `cd_upgrade` to the version it runs made version 2
+with version 1's content, and `rollback_to` was empty after it (0.1.186 listed version 1); a blank
+alone made version 3, and a going back without `to` made version 4 with version 2's content, after
+which `rollback_to` was [3]. A going back to a version with the content it runs answered
+`INVALID_REQUEST` in 0.55 s, nothing moved. `list_cloud_actions` answered its 40 ops in 0.77 s.
+
 **0.1.186:** on PROD, 2026-12-04 from 23:22Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
 0.1.186): an ED born from `plain-ed` 4 was `active` in 2.9 s, its `cd_get` and `cd_list` giving
 version 1 (`deploy`) and an empty `rollback_to`. A capability with versions, into an ED:

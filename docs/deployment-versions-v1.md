@@ -542,7 +542,7 @@ does (A-434, the operator's call). Found in Release 1's gate (gate0286): after t
 `rollback_to` offers the version whose content the deployment runs, which a going back refuses
 (A-435, one call with A-434).
 
-The operator's call on A-434 and A-435 (2026-12-04), for 0.1.187: the way out of a failed upgrade
+The operator's call on A-434 and A-435 (2026-12-04), live in 0.1.187 (gate0287): the way out of a failed upgrade
 stays `cd_upgrade` to the version it runs, no blank changed, so each run that ends well makes a
 version; `cd_rollback`'s refusal names it when a failed deployment has no version to go back to;
 and `rollback_to`, as a going back's `to`, leaves out the versions with the content the deployment
