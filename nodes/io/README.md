@@ -90,6 +90,12 @@ fn main() { io_skeleton::run::<Chat>() }
 - `listen` returns only to be started again: the skeleton starts it again with a backoff.
 - `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
   is the skeleton's text for the writer, shown as the channel allows.
+  - `Retry` only when nothing went out: the skeleton calls `send` again with the same message.
+  - `Failed`'s reason reaches the status Fluxbee Cloud reads (`last_error`, `extensions.sends`): say
+    what failed in the channel's terms (`535 authentication failed`), never the message's text.
+  - The skeleton counts the sends. Three in a row that fail mark the node `DEGRADED`
+    (`sends_failing`) until three in a row go out or a new instance starts: a node never counts its
+    own failures nor marks itself.
 - `open(address)`, for a channel that can write first: the conversation with that address and how to
   write in it, sending nothing (docs/io/io-skeleton-v1-stage-2.md §4). By default it is not opened.
 - An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery

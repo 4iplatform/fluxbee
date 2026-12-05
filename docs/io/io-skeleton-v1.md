@@ -240,11 +240,24 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     ([stage 2](io-skeleton-v1-stage-2.md) §6).
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
     waits on.
-  - `extensions.sends`: the last send that failed, and when.
+  - `extensions.sends`, how the channel's sends go (FINDINGS A-440): `state` (`ok` or `failing`),
+    `sent` and `failed` since the node started, `sent_in_a_row` and `failed_in_a_row`,
+    `last_sent_ms_ago` and `last_failed_ms_ago`, and `last_failure`: its `reason`, the channel's
+    words on one line of 300 characters at most, and its message's `trace_id`. A send is an answer
+    or a writer's notice. A refusal before the channel is called, and an open, are not sends.
 - **Health** (the operator, 2026-12-01):
-  - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, and, for a channel that dials
-    out, `connected`.
-  - Otherwise `DEGRADED`, with `last_error` saying why.
+  - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, for a channel that dials out
+    `connected`, and its sends not failing.
+  - Otherwise `DEGRADED`, with `last_error` saying why. A channel that does not run says that first.
+  - **Sends failing** (the operator, 2026-12-05): three sends in a row that fail (row 8) mark the
+    node `DEGRADED`, with `last_error` `sends_failing`. Its message says how many failed, how long
+    ago the last one, and why, since Fluxbee Cloud reads `health_state` and `last_error` and not the
+    extensions. Three in a row that go out, or a new instance of the channel (a new credential or
+    config), clear it.
+    - The node keeps sending while marked: the mark is for whoever reads the status, never a stop.
+    - It lives in memory: a node that starts again starts clear.
+    - Nothing in between: one failure or two marks nothing, and a send that goes out between
+      failures starts the run again.
   - A channel called in has no connection of its own, so it is `HEALTHY` without one.
 
 ### Row 5: its credentials
@@ -355,8 +368,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - Refused, with `{ok: false, error: {code, message}}` and a WARN: `not_allowed`, `no_address`,
     `not_opened`, `invalid_request`, `identity_unavailable`, `node_busy`, or why the channel does not
     run (`not_configured`, `channel_not_running`).
-- **Failing:** a `Failed` send, or one past its 60 s, is told to the message's sender as `NOT_TAKEN`
-  `not_sent`, on its trace. In v1 an AI node only logs it (the operator, 2026-12-01).
+- **Failing:** a `Failed` send, one whose five tries ran out, or one past its 60 s, is told to the
+  message's sender as `NOT_TAKEN` `not_sent`, on its trace. In v1 an AI node only logs it (the
+  operator, 2026-12-01). The IO logs a WARN with the trace, and counts it in `extensions.sends`:
+  three in a row mark the node `DEGRADED` (row 4).
 - **No timeout notice:** a writer is never told anything because an answer takes long. A task may
   have no time limit, and the agent waits in standby when there was no error (the operator,
   2026-12-01).
@@ -506,7 +521,9 @@ identity lookups through a trait the test answers.
   - an answer reaches `send` with its `reply`;
   - another node's `reply_target` gives `NOT_TAKEN` `no_reply_target`;
   - `Retry` is tried again;
-  - `Failed` and a send past 60 s become `NOT_TAKEN` `not_sent`.
+  - `Failed` and a send past 60 s become `NOT_TAKEN` `not_sent`;
+  - three sends in a row that fail make the node `DEGRADED` (`sends_failing`); three that go out, or
+    a new instance, clear it; one that goes out between failures starts the run again.
 - **Not taken:**
   - `NOT_TAKEN` and `UNREACHABLE` on a sent trace become a notice;
   - `node_busy` is sent again;
