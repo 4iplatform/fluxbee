@@ -738,7 +738,8 @@ run is queued.
 ### Going back
 
 `cd_rollback` takes one deployment back to one of its last three versions, other than the one it
-runs, the previous one by default; `cd_get`'s `rollback_to` lists them, newest first. The
+runs and those with its content (a going back to them would change nothing), the previous one by
+default; `cd_get`'s `rollback_to` lists them, newest first. The
 operator's `POST /cd/deployments/{deployment_id}/rollback`, or Cloud's door:
 
 ```json
@@ -753,7 +754,11 @@ operator's `POST /cd/deployments/{deployment_id}/rollback`, or Cloud's door:
 - **Its checks are an upgrade's:** a key its blanks name that is no longer in the tenant's vault
   refuses it (`CREDENTIAL_MISSING`), with nothing moved. A deployment that ran one version, or a
   `to` not among the three, is `INVALID_REQUEST` (naming the ones it takes), and so is a going back
-  to the content it runs.
+  to the content it runs. A failed deployment with no version to go back to is told its way out.
+- **The way out of a failed upgrade** is `cd_upgrade` to the version it runs, no blank changed: a
+  failed deployment takes it (the "changes nothing" refusal is an active one's), and it makes the
+  next version with that content. Its earlier versions with that content leave `rollback_to`
+  (FINDINGS A-434, A-435).
 
 ### The run in place
 

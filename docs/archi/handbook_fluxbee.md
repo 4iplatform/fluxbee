@@ -1853,10 +1853,12 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     (its ILK marked). A version keeps each role's node, its name and runtime (`INVALID_REQUEST`).
     It answers *accepted* with the state `upgrading`; it ends `active` on a new version, or
     `failed` at its step with the version it ran still current, and the same order again (same
-    `request_key`) resumes it.
+    `request_key`) resumes it. To leave a failed upgrade on the content it ran, upgrade to the
+    version it runs with no blank changed: the next version, with that content.
   - `cd_rollback` (`POST /cd/deployments/{deployment_id}/rollback`, the body
     `{"to": n, "request_key": ...}`): one deployment back, in place, to one of its last three
-    versions other than the one it runs (`cd_get`'s `rollback_to`), the previous one without `to`.
+    versions with a content other than the one it runs (`cd_get`'s `rollback_to`), the previous one
+    without `to`.
     A new version with that one's package (SY.deploy's copy, whatever the catalog says: the
     answer's `warning` names one withdrawn or gone) and its blanks. Its checks run again: a key it
     names that is no longer in the vault refuses it (`CREDENTIAL_MISSING`), nothing moved. A role

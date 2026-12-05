@@ -451,13 +451,24 @@ fn person_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> 
 }
 
 /// The version a going back takes (§3.4, D5): one of the deployment's last three, other than the
-/// one it runs; the previous one by default.
+/// one it runs and those with its content; the previous one by default. A failed run with none is
+/// left by an upgrade to the version it runs (FINDINGS A-434), and its refusal says so.
 fn version_back(record: &DeploymentRecord, to: Option<u32>) -> Result<DeploymentVersion, Value> {
     let earlier: Vec<&DeploymentVersion> = record.earlier_versions().collect();
     let Some(previous) = earlier.first() else {
+        let why = if record.versions.len() > 1 {
+            "its last three versions hold no content but the one it runs"
+        } else {
+            "it has run one version only"
+        };
+        let way_out = if record.state == DeploymentState::Failed {
+            "; a failed run is left by cd_upgrade to the version it runs, no blank changed"
+        } else {
+            ""
+        };
         return Err(error_answer(
             INVALID_REQUEST,
-            "the deployment has no version to go back to: it has run one version only",
+            format!("the deployment has no version to go back to: {why}{way_out}"),
         ));
     };
     let Some(n) = to else {
@@ -472,7 +483,7 @@ fn version_back(record: &DeploymentRecord, to: Option<u32>) -> Result<Deployment
             error_answer(
                 INVALID_REQUEST,
                 format!(
-                    "the deployment goes back to one of its last three versions, other than the one it runs: {}",
+                    "the deployment goes back to one of its last three versions with a content other than the one it runs: {}",
                     numbers.join(", ")
                 ),
             )
@@ -2908,7 +2919,8 @@ impl Deployer {
             Self::with_statuses(&mut view, &statuses, &shown);
         }
         view["progress"] = self.progress(&record.deployment_id);
-        // The versions a going back takes (D5): its last three, but its current one.
+        // The versions a going back takes (D5): its last three, but its current one and those
+        // with its content.
         view["rollback_to"] = json!(record
             .earlier_versions()
             .map(|version| version.n)

@@ -19750,7 +19750,7 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "to",
                 "u32",
-                "Optional: the number of the version it goes back to, one of its last three other than the one it runs (cd_get's rollback_to); the previous one without it.",
+                "Optional: the number of the version it goes back to, one of its last three with a content other than the one it runs (cd_get's rollback_to); the previous one without it.",
             ),
             admin_action_body_field(
                 "tenant_id",
@@ -21307,11 +21307,11 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         "cd_upgrade" => vec![
             "The deployment is the path's (POST /cd/deployments/{deployment_id}/upgrade), never the body's; the body names version, request_key and blanks, the ones that change. The version: one cd_catalog offers the deployment (SOURCE_NOT_FOUND otherwise), or the one it runs, for its blanks alone, on its own copy. A blank not sent keeps its value; one the version adds with no value is refused (BLANK_INVALID), and so is one that goes into an executive's person (its names, email and settings), which identity holds and edits.",
             "Checked as a new order (credentials, room for the nodes it adds, runtimes, keys, address), then answered before any step: 202 {accepted: true, deployment_id, state: upgrading, current, target}. A version keeps each role's node (INVALID_REQUEST otherwise); an order that changes nothing, or a deployment neither active nor failed by an upgrade or a going back, is INVALID_REQUEST; BUSY while its grouping runs.",
-            "In place: each running node gets its new config by node_control_config_set, restarted where its runtime reads the change only at its start; a changed WF is compiled again; a role the version adds is launched, one it drops retired (its ILK marked, never purged); the person is never written. It ends active on a new version, or failed at its step with its current version kept: the same order again resumes it.",
+            "In place: each running node gets its new config by node_control_config_set, restarted where its runtime reads the change only at its start; a changed WF is compiled again; a role the version adds is launched, one it drops retired (its ILK marked, never purged); the person is never written. It ends active on a new version, or failed at its step with its current version kept: the same order again resumes it, and an upgrade to the version it runs, no blank changed, leaves it on that content.",
             IN_PLACE_ORDER_NOTE,
         ],
         "cd_rollback" => vec![
-            "The deployment is the path's (POST /cd/deployments/{deployment_id}/rollback), never the body's; the body names request_key and to, one of its last three versions other than the one it runs (cd_get's rollback_to), the previous one without it (INVALID_REQUEST otherwise).",
+            "The deployment is the path's (POST /cd/deployments/{deployment_id}/rollback), never the body's; the body names request_key and to, one of its last three versions with a content other than the one it runs (cd_get's rollback_to), the previous one without it (INVALID_REQUEST otherwise).",
             "A new version with that one's package, on SY.deploy's copy even when withdrawn or no longer in the catalog (the answer's warning says so), and its blanks. The order's checks run again (a key no longer in the vault is CREDENTIAL_MISSING, nothing moved), and it runs in place as cd_upgrade does, a role it brings back on its retired ILK.",
             IN_PLACE_ORDER_NOTE,
         ],

@@ -159,6 +159,8 @@ la transición; después veremos si es más fácil redeployar todo"*.
   - what was done stays (§3.7);
   - the operator or Cloud chooses what follows: the same upgrade again, which converges, or going
     back (§3.4);
+  - an upgrade to the version it runs, no blank changed, leaves it on the content it ran: the
+    next version, with that content (FINDINGS A-434, the operator, 2026-12-04);
   - nothing goes back by itself.
 
 ### 3.3 A group update: `cd_update`
@@ -192,6 +194,9 @@ ese update sería general... entonces para que eso ocurra esos deploys tienen qu
   history reads 1 (A), 2 (B), 3 (A). The number is the order; the hash is the content.
 - **To any of the deployment's last three versions,** the previous one by default. The record keeps
   every version as history. Three avoids looping between two bad ones.
+- **Never to the content it runs:** a version with the current one's hash is no going back's, since
+  it would change nothing. After a going back, the version it took (3 (A) leaves 2 (B) alone); after
+  the way out of a failed upgrade (§3.2), the version it ran (FINDINGS A-435).
 - **SY.deploy keeps a copy while a record holds it among its last three versions.** Today it keeps
   one while a record names it.
 - **It does not depend on the CI.**
@@ -352,8 +357,8 @@ IO, no sé por qué no dejarlo."*
   - `CREDENTIAL_MISSING`, `AI_KEY_MISSING` or `RUNTIME_NOT_AVAILABLE`;
   - `CONFIG_REFUSED`, which is new (§3.6, D10).
 - **D5, `cd_rollback {deployment_id, to?, request_key}`:**
-  - `to` is one of the deployment's last three versions, other than the current one; the previous
-    one by default;
+  - `to` is one of the deployment's last three versions, other than the current one and those with
+    its content (§3.4); the previous one by default;
   - the answer's `warning` names a version that is withdrawn or no longer in the CI.
 - **D6, `cd_update {package, from: [versions], to, tenants?, pilot?}`:**
   - It answers with the update's id and its list: each deployment, its tenant and its version, and
@@ -534,3 +539,9 @@ upgrade's new nodes (A-432); the Cloud catalog's room (A-433); and after a faile
 does (A-434, the operator's call). Found in Release 1's gate (gate0286): after that way out,
 `rollback_to` offers the version whose content the deployment runs, which a going back refuses
 (A-435, one call with A-434).
+
+The operator's call on A-434 and A-435 (2026-12-04), for 0.1.187: the way out of a failed upgrade
+stays `cd_upgrade` to the version it runs, no blank changed, so each run that ends well makes a
+version; `cd_rollback`'s refusal names it when a failed deployment has no version to go back to;
+and `rollback_to`, as a going back's `to`, leaves out the versions with the content the deployment
+runs (§3.2, §3.4, D5).

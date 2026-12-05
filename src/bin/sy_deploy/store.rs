@@ -336,15 +336,22 @@ impl DeploymentRecord {
         self.versions.iter().find(|version| version.n == n)
     }
 
-    /// The versions it can go back to (§3.4, D5): its last three, but its current one, newest
-    /// first.
+    /// The versions it can go back to (§3.4, D5): its last three, but its current one and those
+    /// with its current one's content, newest first. A going back to the content it runs would
+    /// change nothing: after a going back, the version it took (1 (A), 2 (B), 3 (A)), and after the
+    /// way out of a failed upgrade, an upgrade to the version it runs, the version it ran
+    /// (FINDINGS A-434, A-435).
     pub fn earlier_versions(&self) -> impl Iterator<Item = &DeploymentVersion> {
-        let current = self.current;
+        let current = self
+            .current_version()
+            .map(|version| (version.n, version.hash.as_str()));
         self.versions
             .iter()
             .rev()
             .take(KEPT_VERSIONS)
-            .filter(move |version| Some(version.n) != current)
+            .filter(move |version| {
+                current.is_none_or(|(n, hash)| version.n != n && version.hash != hash)
+            })
     }
 
     /// The package and the blanks a run goes to: its target's, else its first order's.
@@ -792,13 +799,35 @@ pub mod tests {
             (third.hash.as_str(), third.back_to),
             (first.hash.as_str(), Some(1))
         );
+        let earlier = |record: &DeploymentRecord| -> Vec<u32> {
+            record.earlier_versions().map(|version| version.n).collect()
+        };
+        // 1 holds the content 3 runs: going back to it would change nothing (A-435).
+        assert_eq!(earlier(&record), [2]);
+
+        // The way out of a failed upgrade, an upgrade to the version it runs: version 4, with
+        // 3's content, and still 2 alone to go back to (A-434, A-435).
+        record.target = Some(RunTarget {
+            package: first.package.clone(),
+            blanks: first.blanks.clone(),
+            how: HOW_UPGRADE.to_string(),
+            back_to: None,
+            update_id: None,
+            by: "operator".to_string(),
+            at_ms: 60,
+            request_key: "out-1".to_string(),
+            request_hash: "h".to_string(),
+            assets: BTreeMap::new(),
+            vault: Vec::new(),
+        });
+        assert_eq!(record.version_made(70), 4);
         assert_eq!(
             record
-                .earlier_versions()
-                .map(|version| version.n)
-                .collect::<Vec<_>>(),
-            [2, 1]
+                .current_version()
+                .map(|version| version.hash.as_str()),
+            Some(first.hash.as_str())
         );
+        assert_eq!(earlier(&record), [2]);
     }
 
     /// The copies a record holds (D7): its current one, its run's target's, and those of its last

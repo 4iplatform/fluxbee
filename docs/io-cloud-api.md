@@ -1700,7 +1700,8 @@ connection), and `cd_remove` ends what it made.
   version, hash}, blanks, how, back_to?, at_ms, by, request_key}`; `current`, the number of the
   version it runs (`source` and `blanks` are that one's); `target` `{package, how, back_to?, by,
   at_ms}` while an upgrade or a going back runs, or after it failed; and `rollback_to`, the
-  versions `cd_rollback` takes, newest first. Each node also says what it was last given
+  versions `cd_rollback` takes, newest first (from 0.1.187, none with the content it runs). Each
+  node also says what it was last given
   (`config`), and a node a version dropped shows `retired: true` and no status.
 
 `cd_list` answers `{"status": "ok", "count", "deployments": [...]}`, the newest first, removed ones
@@ -1781,7 +1782,8 @@ identities, never a new deployment.
   `BUSY` while another run of its ED is under way.
 
 **`cd_rollback`**, one deployment of your tenant back to one of its last three versions, other
-than the one it runs:
+than the one it runs and, from 0.1.187, those with its content (going back to one would change
+nothing):
 
 | field | | |
 |---|---|---|
@@ -1802,8 +1804,9 @@ than the one it runs:
 `failed`. A failed one keeps the version it ran as `current`, its nodes as the run left them, and
 its `failure` names `operation` `upgrade` or `rollback`, the step and the code. Then: the same
 order again, with its `request_key`, resumes it where it stopped; or another upgrade, or a going
-back. Nothing goes back by itself. The same order again after it ended well answers `accepted:
-false`.
+back. To leave it on the content it ran, `cd_upgrade` to the version it runs, no blank changed: the
+next version, with that content (a deployment that ran one version has none to go back to).
+Nothing goes back by itself. The same order again after it ended well answers `accepted: false`.
 
 #### `cd_catalog` / `cd_tree`
 
@@ -2122,6 +2125,15 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.187
+
+- **`rollback_to` leaves out the versions with the content a deployment runs** (§5.9): after a
+  going back, the version it took; after the way out of a failed upgrade (`cd_upgrade` to the
+  version it runs, no blank changed), the version it ran. A going back to one of them answered
+  `INVALID_REQUEST` before, and still does; there is no need to filter `rollback_to` by hash.
+- **`cd_rollback`'s refusal names the way out** when a failed deployment has no version to go back
+  to.
 
 ### 0.1.186
 

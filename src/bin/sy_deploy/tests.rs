@@ -4984,6 +4984,81 @@ async fn a_failed_upgrade_keeps_its_version_and_the_same_order_again_converges()
     let _ = std::fs::remove_dir_all(store.root());
 }
 
+/// The way out of a failed upgrade (FINDINGS A-434, A-435): a deployment of one version has none
+/// to go back to, and its refusal names the way out, an upgrade to the version it runs with no
+/// blank changed. That makes version 2 with version 1's content, and leaves none to go back to:
+/// going back to version 1 would change nothing.
+#[tokio::test]
+async fn the_way_out_of_a_failed_upgrade_is_an_upgrade_to_the_version_it_runs() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (_, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-out").await;
+    let mut verbose = billing_value();
+    verbose["version"] = json!("2");
+    verbose["nodes"][0]["config"]["behavior"]["verbosity"] = json!("high");
+    release(&store, verbose);
+    fake.state.lock().expect("fake").unknown_config_field = Some("verbosity".to_string());
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("out-up", &id, "2", json!({})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Failed, "{record:#?}");
+
+    // No version to go back to, and the refusal names the way out.
+    let back = deployer
+        .handle("command", "cd_rollback", rollback("out-back", &id, None))
+        .await;
+    assert_eq!(code(&back), "INVALID_REQUEST", "{back}");
+    let message = back["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("one version only")
+            && message.contains("cd_upgrade to the version it runs"),
+        "{back}"
+    );
+
+    // The way out: version 2, with version 1's content.
+    fake.clear_calls();
+    let out = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("out-1", &id, "1", json!({})),
+        )
+        .await;
+    assert_eq!(out["accepted"], json!(true), "{out}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!((record.current, record.versions.len()), (Some(2), 2));
+    assert_eq!(record.versions[1].hash, record.versions[0].hash);
+    assert!(record.failure.is_none() && record.target.is_none());
+
+    // None to go back to: version 1 holds the content version 2 runs.
+    let got = deployer
+        .handle("query", "cd_get", json!({"deployment_id": id}))
+        .await;
+    assert_eq!(got["deployment"]["rollback_to"], json!([]), "{got}");
+    let twin = deployer
+        .handle("command", "cd_rollback", rollback("out-twin", &id, Some(1)))
+        .await;
+    assert_eq!(code(&twin), "INVALID_REQUEST", "{twin}");
+    let message = twin["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("no content but the one it runs") && !message.contains("cd_upgrade"),
+        "{twin}"
+    );
+    let record = deployer.record(&id).expect("record");
+    assert_eq!((record.current, record.versions.len()), (Some(2), 2));
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
 /// An executive's upgrade (§3.2, D4): its conscious takes its new behavior live, its personality's
 /// new narrative goes into its definition, and its person and its document are never written; a
 /// blank that goes into its person is refused, since identity holds it.
@@ -5317,7 +5392,7 @@ async fn a_rollback_goes_back_in_place_to_an_earlier_version_as_a_new_one() {
         history.ends_with(&["rollback_accepted", "node_retired", "rolled_back"]),
         "{history:?}"
     );
-    // cd_get: version 3 current, and 2 and 1 to go back to.
+    // cd_get: version 3 current, and 2 alone to go back to: 1 holds the content 3 runs (A-435).
     let got = deployer
         .handle(
             "query",
@@ -5327,9 +5402,9 @@ async fn a_rollback_goes_back_in_place_to_an_earlier_version_as_a_new_one() {
         .await;
     let view = &got["deployment"];
     assert_eq!(view["current"], json!(3), "{got}");
-    assert_eq!(view["rollback_to"], json!([2, 1]), "{got}");
+    assert_eq!(view["rollback_to"], json!([2]), "{got}");
 
-    // The same order again: done. Back to 1 again changes nothing: 3 runs 1's content.
+    // The same order again: done. Back to 1 again is refused: 3 runs 1's content.
     let again = deployer.handle("command", "cd_rollback", order).await;
     assert_eq!(again["accepted"], json!(false), "{again}");
     let nothing = deployer
