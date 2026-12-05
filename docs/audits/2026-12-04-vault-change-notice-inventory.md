@@ -92,8 +92,8 @@ The units have `Restart=always` and `RestartSec=5` (packaging/build-deb.sh:213).
   identity's second restart; in 0.1.182's, its first attempt timed out.
 - **The identity replicas on the spokes** (src/bin/sy_identity.rs, the replica sync): they
   reconnect every second and take the primary's snapshot whole. In 0.1.183, worker1's delta stream
-  was refused for about 8 s. A primary that runs without its database serves its near-empty store
-  to them (A-438).
+  was refused for about 8 s. Until 0.1.188, a primary that ran without its database served its
+  near-empty store to them (A-438); from 0.1.188 it does not start without it.
 - **Node spawns and identity writes:** a spawn calls `ILK_REGISTER` (src/bin/sy_orchestrator.rs:
   28630-28637). Identity writes get `DB_NOT_READY` while it has no database.
 - **The router's streams to SY.storage:** records wait for it, up to 120 s (src/router/stream.rs:34).
@@ -164,11 +164,16 @@ The units have `Restart=always` and `RestartSec=5` (packaging/build-deb.sh:213).
 6. **Origin checks:** should the five handlers without one get it (SY.admin, SY.architect,
    SY.cognition, SY.frontdesk.gov, the IO skeleton)?
 7. **The edge's channel secrets:** should a rotated token the edge already holds be re-read?
+8. **A database created on any start:** SY.identity and SY.storage create their database whenever
+   it is missing. A postgres secret rotated to another server makes identity start with an empty
+   store (A-439, parked by the operator: no new duty for the installer).
 
 ## 6. Related findings
 
 - **A-420:** the double restart, patched.
-- **A-438:** a primary without its database serves an empty store to the replicas.
+- **A-438:** a primary without its database served an empty store to the replicas; from 0.1.188
+  it does not start.
+- **A-439:** the databases created on any start (parked).
 - **A-17:** a replica without a primary.
 - **A-78:** the broadcast kept out of the DMZ.
 - **A-200:** one read for the re-announcement.
