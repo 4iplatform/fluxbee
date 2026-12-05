@@ -180,7 +180,8 @@ only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document
 **Decided (the operator, 2026-12-03):** B.
 - A connection may be ordered before its credential.
 - A connection that does not connect stays, with its state.
-- There is no edit of a connection.
+- A connection is edited by a version, its address excepted (§2.5). B said it was not; the
+  operator, 2026-12-05: *"esto de no editar una conexión tampoco puede quedar escrito en piedra"*.
 - The key is a matter between the node and the vault (§2.3).
 
 ### 2.1 What the code does today (read 2026-12-03)
@@ -216,8 +217,12 @@ only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document
 
 ### 2.2 The order
 
-- **Taken without its credential:** a credential a blank names no longer answers
-  `CREDENTIAL_MISSING`.
+- **Taken without its credential:** a credential the connection's IO reads no longer answers
+  `CREDENTIAL_MISSING`, at the order, an upgrade or a going back. SY.deploy assigns it as today,
+  which reserves it (§2.3).
+- **Only a connection's** (decided, 2026-12-05): its IO, built on the skeleton, waits for its key
+  (`waiting_credential`). A node of another package does not wait, so a key of its (an AI's or a
+  WF's) still answers `CREDENTIAL_MISSING`.
 - **`CREDENTIAL_IN_USE` stays:** a key goes to one node.
 - **The tenant's general AI key is not a connection's:** `AI_KEY_MISSING` stays.
 - **Cloud's flow:** one order, then the credentials, until the connection connects.
@@ -229,18 +234,18 @@ more with it. The key is either the node's own (assigned to it) or the tenant's 
 *"después es un tema entre el nodo y el vault"*. SY.deploy never waits for a key, and never follows
 one.
 
-- **An assignment may come before its value** *(proposed, in SY.vault)*:
+- **An assignment may come before its value** (in SY.vault; decided, the operator, 2026-12-05):
   1. SY.deploy's `vault_assign`, at the node's launch as today, reserves the key for the node, with
      no value yet.
   2. Cloud's `put_token` gives the key its value and keeps the assignment: a put that names no nodes
      keeps them, as today.
   3. SY.vault's notice wakes the node, which also reads again every 15 minutes.
-- **A reserved key** *(proposed)*:
+- **A reserved key** (decided, 2026-12-05):
   - carries its `resource_type`, the one the package's credential names, and a put of another type
     is refused;
   - reads as having no value, so the node waits (`missing_secret`,
     [the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §6);
-  - shows in `list_tokens` as having no value yet, so Cloud sees what is missing;
+  - shows in `list_tokens` with `has_value: false`, so Cloud sees what is missing;
   - is deleted as any secret is: by Cloud, or with its tenant.
 - **Never general.** With the order first, a connection's credential is never readable by the
   tenant's other nodes (A-424). Cloud may still store a credential first: the order then assigns it,
@@ -248,10 +253,12 @@ one.
 
 ### 2.4 The connection's state, never a retire
 
-- **The IO reports `extensions.connection.state`:** `waiting_credential` *(new, proposed name)*,
+- **The IO reports `extensions.connection.state`:** `waiting_credential` (built in [the skeleton's stage 2](io/io-skeleton-v1-stage-2.md) §6),
   `connecting`, `connected`, `auth_failed`, `untrusted_certificate` or `unreachable`.
 - **`check_connection` waits for the first state that is not `connecting`,** up to 90 s, and writes
-  it into the record. The deployment goes `active` whatever the state said *(proposed)*.
+  it into the record. The deployment goes `active` whatever the state said (decided, 2026-12-05).
+- **It runs at every run that gives the connection's IO a new config:** the birth, an upgrade, a
+  going back (§2.5; decided, 2026-12-05, A-429).
 - **No state retires the IO.** `CONNECTION_FAILED` and its "never resumes" go away.
 - **How each state heals:**
   - `waiting_credential`: Cloud's `put_token`.
@@ -259,19 +266,36 @@ one.
     itself.
   - `unreachable`: the IO keeps trying, so a passing outage heals alone. Today an outage during the
     check at the creation retires the connection.
-  - `untrusted_certificate`, or a wrong host or port: `cd_remove`, and the connection added again
-    with the right data. Its IO comes back with the same identity in 4 to 10 s (0.1.170).
+  - `untrusted_certificate`, or a wrong host or port: an upgrade with the right blanks (§2.5). Or
+    `cd_remove` and the connection added again: its IO comes back with the same identity in 4 to
+    10 s (0.1.170).
 - **Cloud follows the state** in each node's status (`cd_get`, `cd_tree`), which always shows what
   is missing.
 
-### 2.5 No edit of a connection
+### 2.5 The edit of a connection
+
+**Decided (the operator, 2026-12-05):** *"esto de no editar una conexión tampoco puede quedar
+escrito en piedra"*. A connection is edited by a version, as SY.deploy already allows.
 
 - **A password** changes in place: `put_token` on the same key.
-- **The rest** (a host, a port, a pinned certificate) changes rarely: the connection is removed and
-  added again.
-- **The mail that arrives in that gap** is io.email.imap's to solve: it continues from the last mail it
-  took. So is the mail a connection that waited days takes when it first connects (today, since its
-  order: `take_since`). Both go to io.email.imap's talk.
+- **The rest of its blanks** (its hosts, ports, security, user, pinned certificate, the key's name)
+  change with `cd_upgrade`, to the version it runs or another. Its IO takes the new config live.
+- **Every run that gives the connection's IO a new config checks the connection** (the birth, an
+  upgrade, a going back), and records its state as the birth does, never failing the run (§2.4).
+  Today only the birth checks it (A-429).
+- **Its address is kept:** a version that changes it answers `BLANK_INVALID`, as one that changes
+  an executive's person does.
+  - The skeleton registers its address on the ED once
+    ([the IO spec, row 10](io/io-skeleton-v1.md)), and identity has no request that removes a
+    channel, so the old address would stay on the ED.
+  - A new address is a new connection: `cd_remove`, and the connection added again.
+  - This follows from that rule of the skeleton, not from a principle: if the rule changes, so does
+    this.
+- **Removing and adding again** stays Cloud's simple way, no longer the only one.
+- **The mail that arrives while a connection is removed and added again** is io.email.imap's to
+  solve: it continues from the last mail it took. So is the mail a connection that waited days
+  takes when it first connects (today, since its order: `take_since`). Both go to io.email.imap's
+  talk.
 
 ### 2.6 The skeleton's part
 
@@ -317,21 +341,24 @@ Its status says `waiting_credential` meanwhile. This goes into
 - **B (§2.2 to §2.5): with io.email.imap's first release,** since its `email-imap` package is the first
   connection since 0.1.179. It touches:
   - SY.vault: the reservation;
-  - SY.deploy: no `CREDENTIAL_MISSING`, and the new `check_connection`;
-  - Cloud's contract: `list_tokens`' key with no value, and the connection's states.
+  - SY.deploy: no `CREDENTIAL_MISSING` for a connection's credential, the new `check_connection`
+    at every run that gives a connection's IO a new config, and a connection's address kept;
+  - Cloud's contract: `list_tokens`' `has_value`, the connection's states, and its edit.
 
   Its gate:
   1. A connection is ordered before its credential. `list_tokens` shows its key with no value, and
      the IO says `waiting_credential`.
   2. The credential arrives and the connection connects.
   3. A wrong password, then its fix.
+  4. An upgrade to a port where nothing answers ends `active` and records `unreachable`; one back
+     records `connected`. One that changes the address is refused (`BLANK_INVALID`).
 - **The skeleton's part (§2.6):** with its stage 2, by CI.
 - **Cloud's contract** ([docs/io-cloud-api.md](io-cloud-api.md)) changes with each release, and
   Cloud's team gets it with that release:
   - the new op;
   - the blank without `additional_languages`;
   - `BLANK_INVALID` for a zone;
-  - B's states.
+  - B's states, and the edit of a connection (`BLANK_INVALID` for its address).
 
 ## 4. Later
 
