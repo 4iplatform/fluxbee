@@ -1,7 +1,8 @@
 # io.email.imap v1: an ED's mailbox over IMAP and SMTP
 
-**Status: decided, 2026-12-05; not built.** The operator decided it point by point in the node's
-talk, B1 to B8 ([the logbook](../../lab/logbook/2026-12-05.md)), on two premises:
+**Status: decided, 2026-12-05; being built:** the library `io-email` is built (§2), and the rest
+follows (§15). The operator decided it point by point in the node's talk, B1 to B8
+([the logbook](../../lab/logbook/2026-12-05.md)), on two premises:
 
 - a gap of the skeleton is redefined in the skeleton, never patched in the node: *"si surge algo
   que deba revisar el skeleton, no lo hagas a medida para resolver el problema, redefinimos el
@@ -35,8 +36,10 @@ and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not said again he
 - **The skeleton** is not changed by the node. Its gaps found in the talk were redefined in it
   generically, each on its own branch: A-441, A-442 and A-444 (§15).
 - **The libraries** (B1.2, compiled with Rust 1.92, CI's toolchain):
-  - in `io-email`: mail-parser 0.11.9 (1.0.4 asks for Rust 1.98), mail-builder 2.0.1 and
-    pulldown-cmark 0.13 (§9); sha2, chrono and uuid, already in the IO workspace;
+  - in `io-email`: mail-parser 0.11.9 (1.0.4 asks for Rust 1.98), with `full_encoding`, so it
+    reads the charsets past the single-byte ones too (Japanese, Chinese, Korean, by encoding_rs);
+    mail-builder 2.0.1 and pulldown-cmark 0.13 (§9); sha2, chrono and uuid, already in the IO
+    workspace;
   - in `io-email-imap`: async-imap 0.12.0 (tokio, IDLE), lettre 0.11.25 (tokio, rustls with ring),
     tokio-rustls 0.26 (rustls 0.23 with ring, the root workspace's TLS, no OpenSSL),
     rustls-native-certs 0.8 and x509-parser 0.18 (§12; both already in the root workspace).
@@ -148,6 +151,11 @@ decided:
     `References` or `In-Reply-To`, since the ED's memory holds those turns;
   - otherwise whole, the only history the ED has of the thread: a person adding the ED to a thread
     (*"te sumo a Laura, ¿lo podés ver?"*);
+  - the cut: the attribution and its `>` lines go, and what the person wrote above or below them
+    stays. An answer written between the quote's lines keeps it all, since the quote is what each
+    answer answers. Outlook's history, which carries no `>`, goes from its marker or block down;
+  - an attribution carries a digit, a date or an hour, so a sentence of the person's own
+    (*"On the other hand, my boss wrote:"*) is not taken for one;
   - a cut that fails leaves it all.
 - **The signature stays:** it is short, and it may carry what the ED needs, a phone or a title.
 - **The files:**
@@ -155,9 +163,14 @@ decided:
   - inline images up to 32 KiB (logos, a signature's icons) skipped, larger ones (a pasted
     screenshot) taken;
   - an attached mail as an `.eml`;
+  - a report's machine parts (its status, the mail or the headers it returns) are no files;
   - past 100 MB, the skeleton's rule: left out and named in the text.
 - **The reply:** kind `mail_reply`, to `Reply-To`'s address, else `From`'s, with the params
-  `{message_id, references, to, cc, subject}`.
+  `{message_id, references, to, cc, subject}`:
+  - `references`, the thread's ids before the mail: `In-Reply-To`'s when it has no `References`
+    (RFC 5322 §3.6.4), and past 20 the first and the last 19;
+  - `to` and `cc`, its people but the ED, each once, at most 51: enough to tell an answer that it
+    is past 50, with no list of 500 kept.
 - **The IO's own data** in `meta.context.io`: `notice` alone (§8). Stage 4 §3.4's `subject`,
   `people`, `sender.ed` and `entrypoint.mailbox` go: nothing reads them.
 
@@ -171,6 +184,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   - Its data: `{failed_recipients, action, status}` from the report. The list is cut so the notice
     fits the skeleton's 8 KiB: the AI names 10 and counts the rest, and the report's own text names
     them all.
+  - Its recipients are those whose `Action` is failed or delayed (not there yet). A report that
+    reached them all is no bounce.
   - It goes in the thread of the mail it returns (its root from the headers the report returns),
     else in its own.
 - **machine**, by any of these marks, every one the mail has going in `marks`:
@@ -187,6 +202,9 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   an alias).
   - `local+tag@domain` counts as the ED's address: Google and cPanel deliver it to the same
     mailbox.
+  - A mail from the ED's own address is `from_self` wherever the ED is, `To` too: answering it
+    would answer the ED itself, with nobody to write to. Gmail leaves in INBOX the mails a mailbox
+    sends itself.
   - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
     to answer ventas@, ventas@ is an ED's address.
 - **loop_bound:** after 5 answers to one address in one thread within 10 minutes, that address's
@@ -208,9 +226,12 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
 - **The recipients,** as Gmail's and Outlook's reply-all:
   - `To`: the reply's address and the original `To`; `Cc`: the original `Cc`;
   - never the ED's own address nor its `+` forms, no repeats, never a `Bcc`;
-  - past 50 people in `To` and `Cc` together, the writer alone.
-- **The subject:** `Re: ` and the original subject without the `Re:` it carried. A `Subject:` line
-  at the text's start is taken out, and the subject stays: Gmail splits a conversation whose
+  - past 50 people in `To` and `Cc` together, the writer alone;
+  - the writer with its name as the mail answered gives it, when the quote found that mail;
+  - the skeleton's notice to the writer alone, as an automatic answer goes (RFC 3834).
+- **The subject:** `Re: ` and the original subject without the `Re:` it carried, nor its forms in
+  the quoted history's languages: *"AW: Re[2]: Informe"* answers as *"Re: Informe"*. A `Subject:`
+  line at the text's start is taken out, and the subject stays: Gmail splits a conversation whose
   subject changes (§11).
 - **The thread:** `In-Reply-To`, the Message-ID answered; `References`, the mail's own and that id,
   and past 20 ids, the first and the last 19.
@@ -225,6 +246,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
     `<table>`, a `<div>`); its text part is that HTML as text, by §7's conversion;
   - otherwise the text is markdown (CommonMark, with tables and strikethrough), made HTML by
     pulldown-cmark with any HTML in it untouched, and the text part is the ED's text as written;
+  - a line break stays one in the HTML, as a person reads a mail: CommonMark would join
+    *"Saludos,\nLaura"* into one line;
   - HTML is made text by mail-parser's own `html_to_text`;
   - the IO knows nothing of templates, used or not (*"que quede para que él ponga todo el html si
     fuera necesario, no restringir"*).
@@ -233,6 +256,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   - inside the mail (RFC 2392), when an `<img>`'s `src` names one of the message's files, as
     `cid:logo.png` or the bare `logo.png` a web page would use: that file goes inside the mail as
     the image, not attached;
+  - a file whose name a Content-ID cannot carry as it is (spaces, accents: `gráfico 1.png`) goes as
+    `image<N>`, its `src` pointing at it;
   - a file no image names goes attached;
   - a `cid:` that names no file stays as written, with a WARN;
   - nothing else in the HTML is touched.
