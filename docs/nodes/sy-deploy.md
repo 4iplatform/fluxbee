@@ -86,15 +86,14 @@ they come, and each read in a task of its own. The answers are SY.wf-rules' enve
   runs read it ([below](#a-retry-converges-it-does-not-replay)), shows `{"lifecycle_state":
   "NOT_FOUND"}`: SY.deploy's word, which no orchestrator answers. A read that failed, or did not
   come within the answer's time, shows `lifecycle_state` null and its error. A removed
-  deployment's nodes show none, nor does a node a later deployment took back from one that holds
-  nothing (a connection that did not connect, sent again, FINDINGS A-393): its status shows under
-  the deployment that holds it.
+  deployment's nodes show none.
 - **The codes:** `NOT_FOUND`, `REQUEST_KEY_REUSED`, `SOURCE_NOT_FOUND`, `INVALID_REQUEST`,
   `BLANK_INVALID`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE` (below),
   `HIVE_UNAVAILABLE` (retryable), `BUSY` (retryable), `DEPLOYMENT_NOT_REMOVABLE`,
-  `RUNTIME_NOT_AVAILABLE`; an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`,
-  `ADDRESS_NOT_THE_EDS` and `CONNECTION_FAILED` (below); and the housekeeping's
-  `DEPLOYMENT_NOT_FORGETTABLE` (below). A refusal names what is wrong, never a value.
+  `RUNTIME_NOT_AVAILABLE`; an address's and a connection's `ADDRESS_TAKEN`, `ONE_EMAIL_PER_ED`
+  and `ADDRESS_NOT_THE_EDS`, and a connection's credential's `RESOURCE_TYPE_MISMATCH` (below); and
+  the housekeeping's `DEPLOYMENT_NOT_FORGETTABLE` (below). A refusal names what is wrong, never a
+  value.
 
 ## The package
 
@@ -130,7 +129,7 @@ through. Its sections:
     `provider` and optionally its `scopes`, and no fields. A `vault` entry gives the connection's
     IO the key of its credential blank (a blank of that `resource_type`);
   - `reports_connection`: whether its IO's status says its connection's state
-    (`extensions.connection`), which SY.deploy waits for (below): `true` for io.imap; `false` for
+    (`extensions.connection`), which SY.deploy waits for (below): `true` for io.email.imap; `false` for
     an IO that keeps no connection of its own (one its provider calls by a webhook), whose run is
     not waited for;
 - `nodes`, each with its `role` (its name in the package), its `kind` (`AI`, `IO` or `WF`), its
@@ -145,8 +144,10 @@ through. Its sections:
   - its key is exactly a blank's: `{"$blank": "<a vault_key blank>"}`; never a literal or a `$ref`,
     since a package deploys more than once and each order names its own key;
   - its `resource_type` is its blank's, the one SY.deploy checks the key by
-    (`CREDENTIAL_MISSING`), and never an AI provider's (`anthropic`, `openai`): every agent reads
-    its tenant's general key of its provider, which the assignment would make one node's;
+    (`CREDENTIAL_MISSING`; a connection's own credential's, `RESOURCE_TYPE_MISMATCH`,
+    [below](#a-connections-own-credential)), and never an AI provider's (`anthropic`, `openai`):
+    every agent reads its tenant's general key of its provider, which the assignment would make
+    one node's;
   - a blank goes to one entry: SY.vault keeps one list of the nodes that read a key.
 
   Anything else refuses the package: it is left out of the catalog, and Archi's listing says why.
@@ -181,7 +182,7 @@ key) and `{"$ref": "<name>"}` for what SY.deploy makes concrete:
   connection: the node name of the ED's conscious, from the ED's founding deployment);
 - the deployment's: `deployment.created_at`, for any package, the RFC 3339 instant in UTC, to the
   second, at which SY.deploy made the deployment's record (`2026-11-28T14:02:11Z`): email-imap's
-  `io.take_since`, where the mailbox's history ends for the ED;
+  `email.take_since`, where the mailbox's history ends for the ED;
 - each node's: `nodes.<role>.node_name`, and `nodes.<role>.ilk_id` of an `AI` or an `IO` (a WF's
   ILK is the orchestrator's, known only once it runs);
 - each agent's assets: `assets.<role>.role|personality`.
@@ -306,28 +307,27 @@ is a connection added later into its grouping, an email connection with the ED's
 
 ### The connections
 
-Fluxbee ships no connection: the channel IOs were set aside (docs/io/io-skeleton-v1.md), and each
-new channel IO brings its own connection package. SY.deploy's tests add a connection to an ED with
-a copy of the one it shipped before (`src/fixtures/packages/email-imap-1.json`), kept until io.imap
-brings its own package; it shows a connection's shape:
+Each channel IO on the IO skeleton brings its own connection package, which the .deb ships with it
+(docs/io/io-skeleton-v1.md). One ships now:
 
-**The mailbox (`email-imap` version 1).** A `connection` of the family `email`: one `io.imap` per
-mailbox.
+**The mailbox (`email-imap` version 2, docs/io/io-email-imap-v1.md §3).** A `connection` of the
+family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
 
 - **Its credential:** `{kind: password, resource_type: imap, fields: [{name: password}]}`: Cloud
-  writes `{password}` to the tenant's vault, under the key the blank `credential_key` names.
+  writes `{password}` to the tenant's vault, under the key the blank `credential_key` names, before
+  its order or after it ([below](#a-connections-own-credential)).
 - **Its address:** the blank `address`, the ED's email. `reports_connection`: `true`.
 - **Its sheet:** `address` (`email`), `imap_host` (`host`), `imap_port` (`port`, optional),
   `imap_security` (`choice` of `tls` and `starttls`, optional), `smtp_host`, `smtp_port` and
   `smtp_security` (the same), `username` (a `name` of at most 254 bytes, optional),
   `tls_fingerprint` (`fingerprint`, optional), `credential_key` (`vault_key` of `resource_type`
   `imap`).
-- **Its IO** (`mailbox`): `IO`, middle part `imap`, `io.imap`, `work_role` `channel`, config
-  `{"io": {"address", "dst_node": <the conscious>, "person_ilk": <the ED>, "take_since":
-  <deployment.created_at>}, "imap": {"host", "port"?, "security"?, "username"?, "auth":
-  {"type": "vault_ref", "resource_type": "imap", "key": <credential_key>}}, "smtp": {"host",
-  "port"?, "security"?}, "tls_fingerprint"?}`, an optional blank left out dropping its key (io.imap
-  then takes its defaults).
+- **Its IO** (`mailbox`): `IO`, middle part `imap`, `io.email.imap`, `work_role` `channel`, config
+  `{"io": {"dst_node": <the conscious>, "person_ilk": <the ED>}, "email": {"address",
+  "imap_host", "imap_port"?, "imap_security"?, "smtp_host", "smtp_port"?, "smtp_security"?,
+  "username"?, "tls_fingerprint"?, "take_since": <deployment.created_at>, "password": {"type":
+  "vault_ref", "resource_type": "imap", "key": <credential_key>}}}`, an optional blank left out
+  dropping its key (the IO then takes its defaults).
 - **Its vault:** the credential key, to the IO.
 
 ## A deployment: the checks, then the steps
@@ -338,8 +338,8 @@ mailbox.
 2. the request key: 1 to 64 of `[A-Za-z0-9._:-]`, new in the tenant, or the same order as before
    (its tenant, package, grouping, blanks and hive, a null read as absent at every depth): the
    same deployment comes back; a `failed` one resumes where it stopped (a removal that failed
-   answers `INVALID_REQUEST`: remove it again; one that failed at its connection answers
-   `CONNECTION_FAILED`, below); another order under the key is `REQUEST_KEY_REUSED`;
+   answers `INVALID_REQUEST`: remove it again); another order under the key is
+   `REQUEST_KEY_REUSED`;
 3. the package: in the catalog, offered to the tenant, at the version named or the newest
    (`SOURCE_NOT_FOUND`);
 4. the grouping, of the kind the package deploys into (`grouping.kind`, else `INVALID_REQUEST`):
@@ -349,13 +349,11 @@ mailbox.
    - a capability of one ED, or a connection: the ED's (`grouping.id`, its ILK or its short id),
      founded by an active deployment of the tenant (`NOT_FOUND`; `INVALID_REQUEST` while it is not
      active), offered to that ED by its `eds` (`SOURCE_NOT_FOUND`), on the ED's hive; an email
-     connection into an ED that holds one (not removed, and not failed at its connection) is
-     `ONE_EMAIL_PER_ED`;
+     connection into an ED that holds one (not removed) is `ONE_EMAIL_PER_ED`;
    - an infrastructure or a capability of every ED: the tenant's (an id, when given, its tenant's
      id or its short id), or a new one;
    - a grouping with a run under way is `BUSY`; one that runs the package already, in a
-     deployment that holds what its blanks gave it (not removed, and not failed at its
-     connection), is `INVALID_REQUEST`;
+     deployment that holds what its blanks gave it (not removed), is `INVALID_REQUEST`;
 5. the blanks: exactly the package's, each by its type, an optional one left out
    (`BLANK_INVALID`, naming the blank); each credential key the blanks give a node (every vault
    entry's key, a `vault_key` blank's) the node's alone (`CREDENTIAL_IN_USE`, FINDINGS A-395,
@@ -367,8 +365,11 @@ mailbox.
    names, a `current` one unless it names one (`RUNTIME_NOT_AVAILABLE`), never pinned: a release
    removes the old version of a runtime the .deb brings (FINDINGS A-417);
 7. the keys, through SY.admin's `vault_list` (metadata only): for each agent, a general key (no
-   owner, no assignment) of its provider in the tenant (`AI_KEY_MISSING`); each credential the
-   blanks name, a connection's among them, of its type, in the tenant (`CREDENTIAL_MISSING`);
+   owner, no assignment) of its provider in the tenant, with a value (`AI_KEY_MISSING`); each
+   credential the blanks name, of its type, in the tenant, with a value (`CREDENTIAL_MISSING`: a
+   key reserved for its node holds none until a put gives it one). A connection's own credential
+   is not required, since its IO waits for it, but a key of its name of another type refuses the
+   order (`RESOURCE_TYPE_MISMATCH`, [below](#a-connections-own-credential));
 8. the address (stage 4 §2.4, docs/digital-executive-v1.md §61), letter case not counting: an
    executive's, the email its ED is born with (the blank of type email its person names); a
    connection's, its address. One rule for both:
@@ -385,11 +386,10 @@ mailbox.
 9. the ids: a new grouping's short id (and an ED's ILK), the deployment's id, one ILK id for each
     `AI` and `IO`, none held by an SHM entry or a record, nor the node names; in a grouping that
     is there already the names are fixed: one that is taken refuses the order
-    (`INVALID_REQUEST`), by a node of a deployment that holds its names (not removed, and not
-    failed at its connection: any other failed one holds them until it is removed) or by an ILK
-    the identity SHM holds active; one that only deployments of the grouping that hold nothing
-    left (removed ones, and ones that failed at their connection) takes back the ILK of the newest
-    one's node (FINDINGS A-373, A-393, [below](#a-removed-deployments-nodes-taken-back)).
+    (`INVALID_REQUEST`), by a node of a deployment that holds its names (not removed: a failed one
+    holds them until it is removed) or by an ILK the identity SHM holds active; one that only
+    removed deployments of the grouping left takes back the ILK of the newest one's node
+    (FINDINGS A-373, [below](#a-removed-deployments-nodes-taken-back)).
 
 Then it writes the record (`deploying`) and the journal's first line (the ids), answers
 *accepted*, and the runner takes the steps: an ED's birth's, a connection's and a capability's
@@ -443,7 +443,7 @@ ED's email in its `address`, into `ed4qm7k2xa`:
 {
   "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
   "request_key": "ed-laura-1-mail",
-  "source": {"id": "email-imap", "version": "1"},
+  "source": {"id": "email-imap", "version": "2"},
   "grouping": {"kind": "ed", "id": "ed4qm7k2xa"},
   "blanks": {"address": "laura@acme.example", "imap_host": "mail.acme.example", "imap_port": 993,
              "smtp_host": "mail.acme.example", "smtp_port": 465, "credential_key": "imap-laura"}
@@ -455,33 +455,39 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 
 | # | Step | SY.admin action and arguments |
 | --- | --- | --- |
-| 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, runtime: io.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `io.take_since` its record's `deployment.created_at` |
-| 2 | `vault_assign:mailbox` | `vault_assign` (motherbee) `{key: imap-laura, tenant_id, assigned_ilks: [<the IO's ILK>]}` |
-| 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` answers (below); only for an IO that reports its connection |
+| 1 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, runtime: io.email.imap, runtime_version, tenant_id, ilk_id, config}`, the config with `io.person_ilk` the ED, `io.dst_node` `AI.ed4qm7k2xa@worker1` and `email.take_since` its record's `deployment.created_at` |
+| 2 | `vault_assign:mailbox` | `vault_assign` (motherbee) `{key: imap-laura, tenant_id, assigned_ilks: [<the IO's ILK>], resource_type: imap}`: SY.vault reserves the key for the IO when the tenant holds none yet ([below](#a-connections-own-credential)) |
+| 3 | `check_connection:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.connection.state` says a state that is not `connecting`, which is recorded (below); only for an IO that reports its connection |
 | 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the IO's>, works_for: <the ED>, work_role: channel}` |
-| 5 | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED ([below](#the-persons-check)) |
+| 5 | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED, or its connection says `waiting_credential` ([below](#the-persons-check)) |
 | 6 | `record_active` | none |
 
 Within 10 s of step 4 the IO confirms its person (step 5 waits for its status to say so), registers
 its address on the ED (taking over the email channel identity made at the ED's birth) and starts
-taking mail since `io.take_since`.
+taking mail since `email.take_since`; one that waits for its credential does so once its key has
+a value.
 
-**The check** (step 3) reads the IO's status until its connection's state answers, within 90 s:
+**The check** (step 3, docs/io/io-email-imap-v1.md §4) reads the IO's status until its connection
+says a state that is not `connecting`, within 90 s, and writes what it read into the connection's
+record: `connection_check` `{at_ms, state, detail?, fingerprint?, subject?, issuer?}`, which
+`cd_get` shows. Whatever the state says, the run goes on and the deployment goes `active`; no state
+retires the IO. Each state heals by itself or by an order:
 
-- `connected`: the run goes on.
-- `auth_failed`, `untrusted_certificate` or `unreachable`, or nothing but `connecting` (or no
-  status) within the 90 s, which is `unreachable`: the connection did not connect. Its IO is
-  retired as a removal retires it (`kill_node` with `retire_instance`, its ILK marked by SY.deploy
-  when the retire did not mark it), and the deployment fails with `CONNECTION_FAILED`, at
-  `check_connection:mailbox`, and what the IO said: `failure.connection` `{state, detail?,
-  fingerprint?, subject?, issuer?}`. The ED is as it was.
+| State | What the IO says | How it heals |
+| --- | --- | --- |
+| `connected` | IMAP and SMTP both took the login | |
+| `waiting_credential` | its credential's key holds no value yet | Cloud's `put_token` on that key: the IO connects |
+| `auth_failed` | IMAP or SMTP refused the login | another `put_token` on the same key: the IO connects by itself (A-441) |
+| `untrusted_certificate` | a certificate no public authority signed for the host, and not the one pinned: its `fingerprint`, `subject` and `issuer` | `cd_upgrade` with its fingerprint in `tls_fingerprint`, once the user accepts it |
+| `unreachable` | the server does not answer | itself: the IO keeps trying; a wrong host or port, `cd_upgrade` |
+
+- Past the 90 s the check records what the IO last said (`connecting`, with its detail), or
+  `unknown` when its status said nothing of its connection: SY.deploy's word, which no IO says.
 - An IO its hive holds no instance of (absent, as a try reads it,
-  [below](#a-retry-converges-it-does-not-replay)) is no connection that failed: the step is tried
-  again at once (`NODE_ABSENT`), the next try launching the IO, and nothing is retired.
-- It stands until it passes or the IO works for the ED: a retry or a restart after that never
-  checks again, and an IO launched again goes on to its relation. An IO that takes back a retired
-  ILK works for the ED from its restore on, so for it only the pass counts.
-- Its pass is written into the connection's record (`connection_checked_at_ms`).
+  [below](#a-retry-converges-it-does-not-replay)) is read again on the next try, which launches
+  it (`NODE_ABSENT`).
+- It runs once a run: a retry or a restart after it never checks again within the run. An
+  upgrade's or a going back's start clears it, and its run checks again (FINDINGS A-429).
 
 An ED holds one email connection (`ONE_EMAIL_PER_ED`), and an email connection carries the ED's
 email (`ADDRESS_NOT_THE_EDS`). The same package added again, its mail server changed for one,
@@ -503,30 +509,43 @@ identity SHM, and registers its address on the ED once it is confirmed.
   running and working for the ED, and the same order resumes it.
 - An IO read absent is not waited for: the step is tried again at once (`NODE_ABSENT`), and the
   next try launches it.
+- An IO whose status says it waits for its credential (`waiting_credential`) is not waited for: its
+  channel does not run until its key has a value, and it confirms its person then, taking nothing
+  in before. The step is done, its answer naming that state.
 
-A connection that did not connect (`failure.error_code` `CONNECTION_FAILED`):
+A connection whose IO waits for its password, as `cd_get` shows it:
 
 ```json
-{
-  "operation": "deploy", "step": "check_connection:mailbox", "error_code": "CONNECTION_FAILED",
-  "error_detail": "the connection answered untrusted_certificate (IMAP: the certificate is signed by no public authority): its IO was retired, and the ED is as it was",
-  "connection": {"state": "untrusted_certificate", "detail": "IMAP: the certificate is signed by no public authority",
-                 "fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
-                 "subject": "CN=mail.acme.example", "issuer": "CN=Acme Mail CA"},
-  "at_ms": 1795874531000
-}
+"connection": {"family": "email", "address": "laura@acme.example"},
+"connection_check": {"state": "waiting_credential", "detail": "the secret 'imap-laura' has no value yet",
+                     "at_ms": 1795874531000}
 ```
 
-It holds nothing (FINDINGS A-393): no address, no number, no credential key, no node name, and its
-grouping does not run its package. It never resumes: the same order again answers
-`CONNECTION_FAILED` with its `failure`. Sent again under a new request key (a new password written
-to the same key with `put_token`, or the certificate's fingerprint in `tls_fingerprint` once the
-user accepts it, stage 4 §2.6), it is taken at once and runs as the same package added again: its
-IO takes back the failed deployment's IO's ILK (`restore_ilk`, then `run_node` on it), an email
-connection still carries the ED's email (`ADDRESS_NOT_THE_EDS`), and its connection is checked
-again. The failed record stays `failed` beside the new one, and `cd_list` and `cd_tree` show both,
-the IO's status under the new one. Removed later, it retires nothing: its IO is the new
-deployment's ([its removal](#the-end-cd_remove)).
+#### A connection's own credential
+
+A connection's credential may come after its order (docs/io/io-email-imap-v1.md §4, FINDINGS
+A-424): its IO, on the IO skeleton, waits for its key's value. So an order does not require it (no
+`CREDENTIAL_MISSING` for it), a new one, an upgrade or a going back alike:
+
+- **Its key not there yet:** the run's `vault_assign` names the credential's `resource_type`, and
+  SY.vault reserves the key for the IO, with no value (version 0, `has_value: false` in
+  `vault_list` and Cloud's `list_tokens`). The IO's status says `waiting_credential`, the check
+  records it, and the person's check passes it. Cloud's `put_token` on the key gives it its value,
+  and the IO connects.
+- **Its key there,** with a value or reserved with none: taken as it is.
+- **A key of its name of another `resource_type`:** refused before anything
+  (`RESOURCE_TYPE_MISMATCH`, a `409` through SY.admin), naming the blank by its place in the order,
+  never the key:
+
+```json
+{"status": "error", "error_code": "RESOURCE_TYPE_MISMATCH",
+ "message": "the blank 'credential_key' names a key of resource_type api_key, and the connection's credential is of imap",
+ "blank": "blanks.credential_key"}
+```
+
+A connection's own credential is the vault entry that gives the connection's IO the key of its
+credential's `resource_type`. Every other node's key (a capability's connector's, an agent's
+general key) is required as before, with a value.
 
 ### One key, one node
 
@@ -537,14 +556,14 @@ password or token. `cd_deploy` refuses, before anything is recorded or sent
 (`CREDENTIAL_IN_USE`, a `409` through SY.admin):
 
 - a key a vault entry gives a node (always a `vault_key` blank's) that another deployment of the
-  tenant holds: one whose record's `vault` names
-  it and that holds what its blanks gave it (not removed, and not failed at its connection);
+  tenant holds: one whose record's `vault` names it and that holds what its blanks gave it (not
+  removed);
 - a key two blanks of the order name (two blanks of its package).
 
-Not refused: the order's own replay (the same `request_key`); a key of a removed deployment, or
-of one that failed at its connection (a connection added again after its removal, and one that
-did not connect sent again, take their key back). The tenant's general AI key is never given:
-no vault entry is of an AI provider's `resource_type` (the package's check, FINDINGS A-402). The answer names the blank by its place in the order (`blank`) and the deployment that
+Not refused: the order's own replay (the same `request_key`); a key of a removed deployment (a
+connection added again after its removal takes its key back). The tenant's general AI key is
+never given: no vault entry is of an AI provider's `resource_type` (the package's check, FINDINGS
+A-402). The answer names the blank by its place in the order (`blank`) and the deployment that
 holds the key (`held_by`) or the order's other blank (`same_key_as`), never the key:
 
 ```json
@@ -553,9 +572,9 @@ holds the key (`held_by`) or the order's other blank (`same_key_as`), never the 
  "blank": "blanks.credential_key", "held_by": "dp5ccccccc"}
 ```
 
-It guards the key's assignment, not its value: Cloud writes a credential with `put_token` before
-its order, so by the refusal a key another connection holds has its value replaced already. Each
-connection's credential goes under a key of its own.
+It guards the key's assignment, not its value: a credential Cloud writes with `put_token` before
+its order, under a key another connection holds, has that key's value replaced already by the
+refusal. Each connection's credential goes under a key of its own.
 
 ### A capability's steps
 
@@ -592,11 +611,9 @@ them ([below](#a-removed-deployments-nodes-taken-back)).
 
 A deployment into a grouping that is there already (a capability or a connection into an ED's; an
 infrastructure or a capability of every ED into the tenant's, while it lives) whose node names
-only deployments of the grouping that hold nothing left (removed ones, FINDINGS A-373; a
-connection's that did not connect, its IO retired at its check, A-393) takes back their nodes'
-ILKs: each node of the new record takes the ILK of the newest such deployment's node of its name,
-retired by its removal or its failed check and still holding the name, and `revived_from` names
-that deployment. Identity refuses
+only removed deployments of the grouping left (FINDINGS A-373) takes back their nodes' ILKs: each
+node of the new record takes the ILK of the newest such deployment's node of its name, retired by
+its removal and still holding the name, and `revived_from` names that deployment. Identity refuses
 a node of a name a marked ILK holds (`ILK_DELETED`), so the ILK is restored before the node is
 launched on it:
 
@@ -612,8 +629,7 @@ launched on it:
   step), a connection's check, its relation, its definition, the person's check, the record. The
   try that restores the ILK made its plan before it saw the ILK again, so it sends the relation and
   the definition as for a new node, the same values; a later try, which sees the ILK restored with
-  what it kept, sends only what differs. A connection's check runs either way: its IO works for the
-  ED from its restore on, so the check stands until its pass is recorded.
+  what it kept, sends only what differs. A connection's check runs once, as in any run.
 - **Its answers:** `ILK_NOT_DELETED` (an earlier try restored it) is done. `ILK_NOT_FOUND` is an ILK
   the operator purged: the record's node takes a new one, as a deployment from nothing mints it (a
   WF's left to the orchestrator), `revived_from` goes, the journal says `minted` `{role, ilk_id,
@@ -622,12 +638,11 @@ launched on it:
   neither, and its row has no `get_ilk`. Whatever marked it (the retire's `node_retired`, or
   SY.deploy's own `delete_ilk` after a retire whose mark failed), the restore takes it back.
 - **What still refuses** (`INVALID_REQUEST`): a name a deployment that holds its names holds (not
-  removed, and not failed at its connection), and a name, or a taken-back ILK, the identity SHM
-  holds active (restored by hand: its node might run; or a failed connection's IO whose retire did
-  not end, which `cd_remove` of that deployment ends).
+  removed), and a name, or a taken-back ILK, the identity SHM holds active (restored by hand: its
+  node might run).
 - **Convergence:** each try reads first: an ILK the SHM holds active is not restored again, and a
   node that runs is not launched again; a restart between the restore and the launch launches it
-  once. The removed or failed record stays as it was; the new record is a new deployment.
+  once. The removed record stays as it was; the new record is a new deployment.
 
 The ED's mailbox added again on another mail server, into `ed4qm7k2xa`:
 
@@ -635,7 +650,7 @@ The ED's mailbox added again on another mail server, into `ed4qm7k2xa`:
 | --- | --- | --- |
 | 1 | `restore_ilk:mailbox` | `restore_ilk` (motherbee) `{ilk_id: <the removed IO's ILK>, tenant_id}` |
 | 2 | `run_node:mailbox` | `run_node` (the hive) `{node_name: IO.imap.ed4qm7k2xa@worker1, ..., ilk_id: <the same ILK>, config}`, the config with the new blanks |
-| 3 | `check_connection:mailbox` | `get_node_status`, until its connection answers |
+| 3 | `check_connection:mailbox` | `get_node_status`, until its connection says a state that is not `connecting`, recorded |
 | 4 | `set_ilk_works_for:mailbox` | `{ilk_id: <the same ILK>, works_for: <the ED>, work_role: channel}`, the relation it kept |
 | 5 | `check_person:mailbox` | `get_node_status`, until its status says identity confirms the ED |
 | 6 | `record_active` | none |
@@ -728,8 +743,14 @@ it runs with other blanks. Through Cloud's door for a deployment of its tenant, 
   again), with no run in its grouping (`BUSY`); the version; the part and the blanks; an order
   that changes nothing (`INVALID_REQUEST`); a new order's credentials (`CREDENTIAL_IN_USE`), names
   and ILKs for the roles it adds and room for them on its hive (`HIVE_UNAVAILABLE`), runtimes
-  (`RUNTIME_NOT_AVAILABLE`), keys (`AI_KEY_MISSING`, `CREDENTIAL_MISSING`) and address (a
+  (`RUNTIME_NOT_AVAILABLE`), keys (`AI_KEY_MISSING`, `CREDENTIAL_MISSING`; a connection's own
+  credential is waited for, `RESOURCE_TYPE_MISMATCH` for a key of another type) and address (a
   connection's, as a new one's; an ED's email stays its own).
+- **A connection keeps its address** (docs/io/io-email-imap-v1.md §4): a version that changes it
+  is `BLANK_INVALID`, naming the blank, letter case not counting. The IO registers its address on
+  the ED once, and identity removes no channel, so a new address is a new connection: this one
+  removed and another added. Its connection is checked again by the run, its record's
+  `connection_check` cleared when the order is taken (FINDINGS A-429).
 
 Then its target is recorded, with the copy of its version pinned, the deployment goes
 `upgrading`, the order is answered *accepted* (202) with its `current` and its `target`, and its
@@ -752,7 +773,8 @@ operator's `POST /cd/deployments/{deployment_id}/rollback`, or Cloud's door:
   back to all the same, and the answer says so (`"warning": "billing version 1 is withdrawn: the
   deployment goes back to it on SY.deploy's copy, and no new deployment or upgrade takes it"`).
 - **Its checks are an upgrade's:** a key its blanks name that is no longer in the tenant's vault
-  refuses it (`CREDENTIAL_MISSING`), with nothing moved. A deployment that ran one version, or a
+  refuses it (`CREDENTIAL_MISSING`; a connection's own credential is waited for, its key reserved
+  again), with nothing moved. A deployment that ran one version, or a
   `to` not among the three, is `INVALID_REQUEST` (naming the ones it takes), and so is a going back
   to the content it runs. A failed deployment with no version to go back to is told its way out.
 - **The way out of a failed upgrade** is `cd_upgrade` to the version it runs, no blank changed: a
@@ -822,10 +844,6 @@ version 3, with version 1's hash.
   while the grouping has others, its connections among them (`DEPLOYMENT_NOT_REMOVABLE`);
   alone in its grouping, it ends the grouping as above. A connection's removal retires its IO: the
   ED keeps its email in identity, and its founding deployment stays active.
-- **A node a later deployment took back** (a connection that did not connect, sent again since,
-  FINDINGS A-393): the later deployment of the grouping that holds its name now, not removed with
-  it, keeps it. The removal neither retires nor marks it, and journals it `left` `{role,
-  node_name, ilk_id, to}`; its record goes `removed` all the same.
 - **A node's mark:** the orchestrator removes a node's map entry before it marks its ILK, so a
   retire whose answer says the mark failed or is unknown (`ilk_retired` not `true`) is followed by
   SY.deploy's own `delete_ilk` on the ILK it recorded. A node already gone (`NODE_NOT_FOUND`), and a
@@ -864,16 +882,17 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
   `source` `{id, version, hash}` and `blanks` (its current version's, its first order's until
   that run ends well), `founding`, a founding deployment's `email` (its ED's, its executive's blank
   of type email, lowercased), a connection's `connection` `{family, address}` and
-  `connection_checked_at_ms` (when its check passed), `hive`, `nodes` (`role`, `node_name`,
-  `ilk_id`, `runtime`, `work_role`; a WF's ILK empty until learned, its runtime `wf.<workflow>`;
-  `revived_from`, the deployment that holds nothing, removed or failed at its connection, whose
-  node's ILK it took back, or the deployment itself for a role a version brings back; `config`,
+  `connection_check` (what its run's check read, `{at_ms, state, detail?, fingerprint?, subject?,
+  issuer?}`, cleared at an upgrade's or a going back's start), `hive`, `nodes` (`role`,
+  `node_name`, `ilk_id`, `runtime`, `work_role`; a WF's ILK empty until learned, its runtime
+  `wf.<workflow>`; `revived_from`, the removed deployment whose node's ILK it took back, or the
+  deployment itself for a role a version brings back; `config`,
   what the node was last given; `retired`, a node a version dropped), `assets` (each agent's
   hashes), `vault` (`key`, `resource_type`, `assigned_to`, the keys it gives its nodes, which no
   other deployment of the tenant that holds one may name, [above](#one-key-one-node)), `versions`,
   `current` and `target` ([its versions](#its-versions-cd_upgrade-and-cd_rollback)), `state`,
   `failure` (`operation`: `deploy`, `upgrade`, `rollback` or `remove`; `step`, `error_code`,
-  `error_detail`, `at_ms`, and `connection` for a `CONNECTION_FAILED`), `removal`,
+  `error_detail`, `at_ms`), `removal`,
   `requested_by`, the times and the `history` (`at_ms`, `what`, `by`; `ilk_minted` when an ILK to
   take back was purged; `upgrade_accepted`, `rollback_accepted`, `upgraded`, `rolled_back` and
   `node_retired` for a run in place). A record written before versions (0.1.185 and before) does
@@ -883,11 +902,10 @@ Under `/var/lib/fluxbee/state/sy-deploy/` (`store.rs`), with no secret in any fi
   an upgrade's or a going back's with its `operation`, its target and its nodes);
   each run (`run`, with its plan; `continues: true` on a read again or a plan made again within a
   try); each step's `start` (its action, target and arguments) and its end (`done`, `retry` or
-  `failed`, with `duration_ms`; a connection that did not connect with its `connection`; a
+  `failed`, with `duration_ms`; a connection's check with what it read, `connection`; a
   restore that found the ILK purged with `ilk_purged`); a WF's ILK `learned` (at its read, or at
-  its removal when its record had none); a purged ILK's new one `minted`; a node a removal
-  leaves to the deployment that took it back, `left` (with that deployment, `to`); each state
-  (`active` with the version its run made).
+  its removal when its record had none); a purged ILK's new one `minted`; each state (`active`
+  with the version its run made).
   `cd_get`'s `progress` is the last try's steps from it, the gate's timings.
 - `sources/<id>/<version>.json`: the copy of each version an order pinned, its canonical bytes,
   written once when the order is taken. A copy stays while a record not forgotten holds it (D7):
@@ -952,16 +970,15 @@ deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_wo
   converge`). A package that does not pass its check is one WARN per content, with why.
 - A package upgrade stops it with SY.admin (`deb-prerm`), so a deployment under way resumes when it
   starts again.
-- A connection that did not connect is logged (`a connection did not connect`, its deployment and
-  state) before its deployment fails.
+- A connection's check is logged with what it read (`a connection's check is recorded`, its
+  deployment and state).
 - An upgrade or a going back taken logs its operation, package and version (`an order in place is
   taken`); a node its version drops, its retire (`a node its version drops is retired`); a run that
   ends well, its version (`a deployment is active`).
 - A deployment that takes back the ILK of one that holds nothing logs each node (`a deployment
   takes back the retired ILK a node of one that holds nothing left`, its node, ILK and that
   deployment); one whose ILK was purged logs it (`a retired ILK to revive was purged`) and takes a
-  new one. A removal that leaves a node to the deployment that took it back logs it (`a removal
-  leaves a node to the deployment that took it back`, its node and that deployment).
+  new one.
 - Left for later: a group update of the deployments of one package version, in waves after a
   pilot, and its undoing (docs/deployment-versions-v1.md §3.3, Release 2); a node's config checked
   against its runtime's config types (§3.6, Release 3); and (stage 3 §10) relations for the agents and

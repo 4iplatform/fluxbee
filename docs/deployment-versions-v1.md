@@ -79,10 +79,11 @@ versión nueva, esto para el CD"*.
   deployment `failed`, with the step and its error, and nothing is undone by itself.
   - The one exception is a connection that did not connect: its IO is retired (:13-16).
   - The operator's call of 2026-12-03 removes it ([cloud-asks](digital-executive-v1-cloud-asks.md)
-    §2.4: no state retires the IO). That call is not built yet.
+    §2.4: no state retires the IO), built for 0.1.189 ([io.email.imap v1](io/io-email-imap-v1.md)
+    §4).
 - **Retired ILKs:** a removal retires each node's ILK (`kill_node` with `retire_instance`) and never
-  purges it. A later node of the same name takes it back (`restore_ilk`, A-373, A-393;
-  `runner.rs:7-10`, :19-24).
+  purges it. A later node of the same name takes it back (`restore_ilk`, A-373; A-393's take-back
+  of a failed connection's IO went in 0.1.189; `runner.rs:7-10`, :19-24).
 - **What SY.deploy may ask of SY.admin** ([sy-admin.md](nodes/sy-admin.md):297):
   - a node's whole life, `set_node_config` and `node_control_config_set` included;
   - `restart_node`, and `kill_node` plain or retiring, never purging;

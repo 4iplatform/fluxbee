@@ -8,7 +8,10 @@ Cloud's credentials are in the vault.
 **Since then:** on 2026-12-01 4C's mail family crate and `io.imap` were set aside in `TOMIGRATE/`
 with every channel IO; the mail is written again on the IO skeleton as `io.email.imap`, from its own
 talk. By the IO spec's R8 (2026-12-05) Google's node is `io.email.gmail` and its package
-`email-gmail` ([notes](digital-executive-v1.md) §63).
+`email-gmail` ([notes](digital-executive-v1.md) §63). From 0.1.189 a connection's check records
+its IO's state and fails nothing: `CONNECTION_FAILED` and its retire (§2.3, §2.4) are gone, and a
+connection's own credential may come after its order ([io.email.imap v1](io/io-email-imap-v1.md)
+§4).
 
 **What it builds:**
 

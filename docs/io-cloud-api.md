@@ -1320,7 +1320,7 @@ package or per IO node. A connection's, abridged:
 {"id": "email-imap", "kind": "connection", "origin": "system", "offered_to": {"tenants": "all"},
  "deploys_into": "ed", "founds": false,
  "title": "Email on a mail server (IMAP and SMTP)", "description": "…",
- "newest": "1",
+ "newest": "2",
  "blanks": [
    {"name": "address", "type": "email", "optional": false, "description": "…"},
    {"name": "imap_security", "type": "choice", "options": ["tls", "starttls"], "optional": true,
@@ -1331,8 +1331,8 @@ package or per IO node. A connection's, abridged:
  "credential": {"kind": "password", "resource_type": "imap",
                 "fields": [{"name": "password", "description": "The mailbox's password, for IMAP and SMTP."}]},
  "reports_connection": true,
- "versions": [{"version": "1", "hash": "sha256:…", "blanks": […],
-               "parts": [{"role": "mailbox", "kind": "IO", "middle": "imap", "runtime": "io.imap",
+ "versions": [{"version": "2", "hash": "sha256:…", "blanks": […],
+               "parts": [{"role": "mailbox", "kind": "IO", "middle": "imap", "runtime": "io.email.imap",
                           "work_role": "channel"}],
                "deployments": 3,
                "family": "email", "address": "address", "credential": {…}, "reports_connection": true}]}
@@ -1353,16 +1353,16 @@ package or per IO node. A connection's, abridged:
 | `family`, `address`, `credential`, `reports_connection` | a connection's sheet (below): the newest version's at the top, and each version's in it |
 
 **What ships today**, `system` and offered to every tenant. No capability and no infrastructure
-ships; capabilities Archi releases (`catalog` or `custom`) are listed beside it.
+ships; capabilities Archi releases (`catalog` or `custom`) are listed beside them.
 
 | package | kind | versions | what |
 |---|---|---|---|
 | `plain-ed` | `executive` | `4` | the ED: its names, its email and its personality (below). Versions `1` to `3` are gone from 0.1.184: an order of them answers `SOURCE_NOT_FOUND` |
+| `email-imap` | `connection` | `2` | from 0.1.189: the ED's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
 
-**No connection ships from 0.1.180:** the channel IO nodes are being written again, and each comes
-back with its connection package and its sheet (the email's of 0.1.168–0.1.179, `email-imap`, and
-the others were withdrawn with their IOs). Until then an ED is born and lives with no channel. What
-follows about connections is how they work once one ships.
+**The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
+connection package: the email's first. The others of 0.1.168–0.1.179 (io.wapp, io.slack, io.api)
+are still being written again.
 
 `plain-ed` 4's blanks:
 
@@ -1395,7 +1395,7 @@ The first one wrong answers `BLANK_INVALID`, its `error_detail` naming it and wh
 | `host` | string | a host name (labels of letters, digits and hyphens, joined by dots, at most 253 bytes) or an IP address |
 | `port` | number | a whole number from 1 to 65535, a JSON number (`"993"` is refused) |
 | `choice` | string | one of `options` |
-| `fingerprint` | string | 64 lowercase hex characters: the SHA-256 of a certificate's DER, as a failed connection names it |
+| `fingerprint` | string | 64 lowercase hex characters: the SHA-256 of a certificate's DER, as a connection's check names it |
 | `vault_key` | string | the name of a credential of your tenant of the blank's `resource_type`, as `put_token` takes a key |
 
 The format has two more types, which no shipped package uses: `tenant_ilk` (an `ilk:<uuid>`) and
@@ -1408,7 +1408,7 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
 | `family` | its channel, `email` for a mailbox. An ED holds one `email` connection |
 | `address` | the blank, or the blank's field, that holds the connection's address: `address`, the ED's email, in `email-imap`. No other deployment may hold the same address |
 | `credential` | what Cloud asks the user for, and how it stores it: `kind` (`password`, `token` or `oauth`), `resource_type` (the one `put_token` takes) and, for a password or a token, the value's `fields`, each `{name, description}`; for `oauth`, its `provider` and its `scopes` (none ships yet) |
-| `reports_connection` | `true`: the IO says whether it connected, and the deployment waits for it (`email-imap`). `false`: nothing is checked at deploy, for a channel whose IO opens no connection of its own |
+| `reports_connection` | `true`: the IO says its connection's state, and the deployment records the first one past `connecting` (`connection_check`, `email-imap`). `false`: nothing is checked at deploy, for a channel whose IO opens no connection of its own |
 
 **The two forms, from the sheet:**
 
@@ -1417,7 +1417,7 @@ The format has two more types, which no shipped package uses: `tenant_ilk` (an `
 2. **The credential's form:** a secret field per entry of `credential.fields`. Store them with
    `put_token`: the value is one JSON object, each field by its name (`{"password": "…"}`), the
    `resource_type` is `credential.resource_type`, and the key is yours to name, one per connection
-   (`imap:tnt:…:laura`, §5.3).
+   (`imap:tnt:…:laura`, §5.3). From 0.1.189 it may come after the order (below).
 3. **The key's name** goes in the blank of type `vault_key` of that `resource_type`.
 
 A connection without TLS is never made.
@@ -1436,7 +1436,7 @@ A connection without TLS is never made.
    blanks, its email among them. No connection goes in this order.
 4. **`cd_get`** of the answered `deployment_id`, every few seconds, until `state` is `active` or
    `failed`. On PROD a birth takes about 5 s.
-5. **Its connections**, each an order of its own, once one ships (below, in "An ED's connections").
+5. **Its connections**, each an order of its own (below, in "An ED's connections").
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
@@ -1473,77 +1473,62 @@ The ED is then `active`, with no channel: nobody can write to it until a connect
 
 #### A certificate the hive does not trust
 
-An email connection's IO checks the server's certificate as a browser does: it must chain to a
-public authority and name the host. A server with a certificate of its own (self-signed, signed by
-a private authority, or for another name) fails the connection's deployment at
-`check_connection:mailbox`, and `cd_get` says why. The ED stays as it was. The connection's
-`failure`:
+An email connection's IO checks the server's certificate as a browser does, before the password
+goes: it must chain to a public authority and name the host. A server with a certificate of its own
+(self-signed, or signed by a private authority) is not trusted: from 0.1.189 the connection's check
+records it, the deployment goes `active`, and the IO sends nothing to that server until the user
+accepts its certificate. `cd_get` of the connection's deployment:
 
 ```json
-"failure": {"operation": "deploy", "step": "check_connection:mailbox", "error_code": "CONNECTION_FAILED",
-  "error_detail": "the connection answered untrusted_certificate (IMAP: the server's certificate was refused: invalid peer certificate: UnknownIssuer): its IO was retired, and the ED is as it was",
-  "connection": {"state": "untrusted_certificate",
-                 "detail": "IMAP: the server's certificate was refused: invalid peer certificate: UnknownIssuer",
-                 "fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
-                 "subject": "CN=mail.acme.example", "issuer": "CN=Acme Mail CA"},
-  "at_ms": 1795874531000}
+"connection_check": {"state": "untrusted_certificate",
+  "detail": "IMAP mail.acme.example:993: no public authority signed its certificate",
+  "fingerprint": "2e83aa0ce66dc5107f1c26fdb0bfda4413b238ea42a252d8c797c2f60efe4af0",
+  "subject": "CN=mail.acme.example", "issuer": "CN=Acme Mail CA", "at_ms": 1795874531000}
 ```
 
-`failure.connection` is what the IO said: its `state`; its `detail`, which names the server
-(`IMAP:` or `SMTP:`) and what went wrong; and, for a certificate, its `fingerprint`, `subject` and
-`issuer`.
-
-| `connection.state` | what | what to do |
-|---|---|---|
-| `auth_failed` | the server refused the login | ask for the password again, `put_token` it on the same key, and send the order again under a new `request_key` |
-| `untrusted_certificate` | the certificate is not trusted; `detail` says why (an unknown authority, another name, out of date) | the pin, below |
-| `unreachable` | the server's name does not resolve, it refuses or does not answer, it answered something the IO cannot use, or the IO said nothing but `connecting` within the 90 s | check the host, the port and the security, and send the order again under a new `request_key` |
+Its `detail` names the server (`IMAP` or `SMTP`, its host and port) and why: no public authority,
+out of date, or the names it carries. A certificate a public authority signed for another name
+heals better by its host than by a pin, which would break at its next renewal: its `detail` names
+the host to set (`its certificate is for mail.hosting.example, not mail.acme.example: set the host
+to mail.hosting.example`), for a `cd_upgrade` with it.
 
 **The pin:**
 
 1. Show the user the `fingerprint`, with the `subject`, the `issuer` and why it was refused
    (`detail`), and ask whether it is their server's certificate (best compared with the fingerprint
    their mail provider gives).
-2. If they confirm, send the same order again with `"tls_fingerprint": "<the fingerprint>"` among
-   the email connection's blanks, under a **new** `request_key`.
-3. Follow it with `cd_get`, as before.
+2. If they confirm, `cd_upgrade` the connection's deployment to the version it runs, with
+   `"tls_fingerprint": "<the fingerprint>"` in its `blanks`, under a new `request_key` (below). Its
+   IO takes the pin live, and the run checks its connection again.
+3. Follow it with `cd_get` until `active`, and read `connection_check` again.
 
-**Why a new key:** a deployment that failed at its connection never resumes. The same key with the
-same content answers `CONNECTION_FAILED` again; with the fingerprint added it is another order
-(`REQUEST_KEY_REUSED`). The answer to an order sent again carries its `failure`, as `cd_get` shows
-it, with `deployment_id` and `grouping` (from 0.1.179, FINDINGS A-390; up to 0.1.178 it carried the
-failure as text only, and the fingerprint had to be read from `cd_get`).
+**The pin takes exactly that certificate,** as it is, with no name or date checked, for IMAP and
+SMTP alike; the check is never turned off:
 
-**The ED stays as it was.** After a wrong password, an untrusted certificate or a server out of
-reach, the connection's IO is retired, and the failed deployment holds nothing (not a key, not a
-number): the new order may name the same key at once, and takes back the IO's identity. The failed
-one stays in `cd_list` as `failed` beside the new one; nothing needs removing.
+- a certificate a public authority signs for the host is taken too, pinned or not, so a server
+  that moves to a public certificate goes on working;
+- a server whose IMAP and SMTP present two different certificates of their own cannot be pinned for
+  both: the second answers `untrusted_certificate` with its own fingerprint;
+- when the server's own certificate changes, the connection stops: its live state turns
+  `untrusted_certificate` with the new fingerprint. Pin the new one the same way.
 
-**The pin takes exactly that certificate and no other,** for IMAP and SMTP alike, whatever its
-name or dates; the check is never turned off:
-
-- a server whose IMAP and SMTP present two different certificates cannot be pinned: the second
-  answers `untrusted_certificate` with its own fingerprint;
-- when the server's certificate changes, the connection stops: its state turns
-  `untrusted_certificate` ("not the one the connection pins") with the new fingerprint. Remove the
-  connection and add it again with the new pin (below);
-- a certificate a public authority signs needs no pin, and a pin on one breaks the connection at
-  the certificate's next renewal.
+Before 0.1.189 an untrusted certificate failed the deployment (`CONNECTION_FAILED`, its IO retired)
+and the pin went in a new order; from 0.1.189 nothing fails, and the pin is an upgrade.
 
 #### An ED's connections
 
-**Adding one** (the email's, as it shipped up to 0.1.179): `put_token` of its credential,
-`{"password": …}` with `resource_type: "imap"`; then `cd_deploy` of the connection's package into
-the ED's grouping, `{"kind": "ed", "id": "<its grouping.id>"}` (its short id works too), with a
-`request_key` of its own. Its address is the ED's email (`ADDRESS_NOT_THE_EDS` otherwise); its IO
-comes first and its connection is checked (`run_node:mailbox`, `vault_assign:mailbox`,
-`check_connection:mailbox`, for up to 90 s), then it works for the ED and takes its email as its
-own address:
+**Adding one** (the email's, `email-imap` 2, from 0.1.189): `cd_deploy` of the connection's package
+into the ED's grouping, `{"kind": "ed", "id": "<its grouping.id>"}` (its short id works too), with
+a `request_key` of its own and, in the blank `credential_key`, the key of its credential:
+`{"password": …}` with `resource_type: "imap"`, which you `put_token` before the order or after it
+(below). Its address is the ED's email (`ADDRESS_NOT_THE_EDS` otherwise). Its IO comes first, then
+its key and its check (`run_node:mailbox`, `vault_assign:mailbox`, `check_connection:mailbox`, for
+up to 90 s); then it works for the ED and takes its email as its own address:
 
 ```json
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…",
  "params": {"request_key": "cloud-ed-laura-mail-1",
-            "source": {"id": "email-imap", "version": "1"},
+            "source": {"id": "email-imap", "version": "2"},
             "grouping": {"kind": "ed", "id": "ilk:…"},
             "blanks": {"address": "laura@acme.example", "imap_host": "imap.acme.example",
                        "smtp_host": "smtp.acme.example",
@@ -1566,8 +1551,38 @@ The answer is one deployment's, its `grouping` naming the ED's conscious (`consc
   blank, never the key. It guards who reads the key, not its value: a
   `put_token` on a key another connection uses replaces that connection's secret at once, before
   any order. So store each connection's credential under a key of its own. The key of a removed
-  deployment, or of one that did not connect, is free again: adding a connection again, or
-  sending again one that did not connect, may name its key.
+  deployment is free again: adding a connection again may name its key.
+
+**Its password, before the order or after it** (from 0.1.189):
+
+- **Before:** `put_token` it, then the order: the IO logs in at its start.
+- **After:** the order names a key your tenant does not hold yet. The hive reserves it for the
+  connection's IO, with no value (`list_tokens`: `has_value: false`, `version: 0`, its
+  `assigned_ilks` the IO, §5.3), the IO waits for it (`waiting_credential`), and the deployment
+  goes `active`. Your `put_token` of that key, `resource_type: "imap"`, gives it its value and keeps
+  the IO, which is told and logs in by itself.
+- **A key of that name you hold with another `resource_type`** answers `RESOURCE_TYPE_MISMATCH`,
+  its `error_detail` naming the blank, never the key; nothing is done. Any other node's credential,
+  a capability's, is still required with a value (`CREDENTIAL_MISSING`).
+
+**Its check** (from 0.1.189): `check_connection:mailbox` reads the IO's status until it says a
+state that is not `connecting`, within 90 s, and records it as the deployment's `connection_check`
+`{state, detail?, fingerprint?, subject?, issuer?, at_ms}` (`cd_get`). The deployment goes
+`active` whatever the state, and no state retires the IO: each heals by itself or by an order.
+
+| `connection_check.state` | what | how it heals |
+|---|---|---|
+| `connected` | IMAP and SMTP both took the login | |
+| `waiting_credential` | the credential's key holds no value yet | `put_token` on that key: the IO logs in |
+| `auth_failed` | IMAP or SMTP refused the login | ask the user for the password again and `put_token` it on the same key: the IO logs in again by itself. It never tries a refused password again, so it feeds no server's lockout |
+| `untrusted_certificate` | the certificate is not trusted; `detail` says why | the pin or the host, by `cd_upgrade` (above) |
+| `unreachable` | the server's name does not resolve, or it refuses, does not answer or answers something the IO cannot use | itself: the IO tries again, from 5 s to a minute apart; a wrong host, port or security, by `cd_upgrade` |
+| `connecting` | the IO was still connecting when the 90 s ended | read its live state (below) |
+| `unknown` | the IO's status said nothing of its connection within the 90 s (the hive's word: no IO says it) | read its live state (below) |
+
+`connection_check` is what the run read, once; the connection's live state is its IO's status
+(below). An upgrade and a going back check it again. Before 0.1.189 every state but `connected`
+failed the deployment (`CONNECTION_FAILED`) and retired its IO; that is gone.
 
 **Listing them:**
 
@@ -1585,25 +1600,34 @@ An ED's connections are its deployments that carry `connection` and are not `rem
 (`deployment.nodes[0].status`), in `cd_list`, and in `cd_tree`'s `parts`:
 
 ```json
-"status": {"lifecycle_state": "RUNNING", "health_state": "HEALTHY", "runtime_version": "0.1.171",
+"status": {"lifecycle_state": "RUNNING", "health_state": "HEALTHY", "runtime_version": "0.1.189",
   "launched_by": "SY.deploy@motherbee",
   "extensions": {
     "connection": {"state": "connected"},
     "person_ilk": {"ilk": "ilk:…", "confirmed": true},
-    "mailbox": {"idle": true, "keywords": true, "last_check_at_ms": 1795874531000},
-    "own_address": {"address": "laura@acme.example", "person_ilk": "ilk:…", "state": "registered"}}}
+    "sends": {"state": "ok", "sent": 12, "failed": 0, "sent_in_a_row": 12, "failed_in_a_row": 0,
+              "last_sent_ms_ago": 52000, "last_failed_ms_ago": null, "last_failure": null},
+    "arrivals": {"state": "ok", "taken": 9, "refused": 0, "taken_in_a_row": 9, "refused_in_a_row": 0,
+                 "last_taken_ms_ago": 81000, "last_refused_ms_ago": null, "last_refusal": null}}}
 ```
 
-- `extensions.connection` (`email-imap`): `connecting`, `connected`, or a failure as in the table
-  above, with its `detail`, and a certificate's `fingerprint`, `subject` and `issuer`. After the
-  birth a failure is the server's or the password's: the IO keeps trying, a minute apart at most,
-  and Cloud shows it to the user (`auth_failed`: a new password, below).
+- `extensions.connection`: its live state, as in the table above (`connecting` while it
+  connects), with its `detail`, and a certificate's `fingerprint`, `subject` and `issuer`.
 - `extensions.person_ilk`: whether identity confirms the ED the IO works for; it takes no mail
-  until it does.
-- `extensions.mailbox` and `extensions.own_address` (`email-imap`): the inbox (IDLE, keywords, its
-  last look for new mail) and the ED's email held by the IO.
-- `health_state` says the node runs with its config, not that its server answers: read
-  `connection.state`.
+  until it does. An IO that waits for its credential says nothing of it until it runs.
+- `extensions.sends` (from 0.1.189): how its sends go, the ED's answers and its notices: `state`
+  `ok` or `failing`; `sent` and `failed` since it started, and in a row; how long ago the last of
+  each; and `last_failure` `{reason, trace_id}`, the server's words on one line.
+- `extensions.arrivals` (from 0.1.189): how the mails it takes go, in the same shape: `state` `ok`
+  or `refusing`; `taken` and `refused`; and `last_refusal` `{reason, id}`, never the mail's text.
+- `health_state`: `HEALTHY` while it runs with its config, connected, its sends not failing and its
+  arrivals not refused; otherwise `DEGRADED`, and `last_error` `{code, message}` says why: its
+  connection's state (`connecting`, `unreachable`, `untrusted_certificate`) with its detail;
+  `missing_secret` while it waits for its credential; `auth_failed` (the server's detail, and that
+  it is "not tried again until its credential is saved again or a new one comes"); `sends_failing`
+  (three sends in a row failed: how many, how long ago, why); or `arrivals_refused` (three mails in
+  a row refused for good). Three in a row that go well, or a new credential or config, clear a
+  mark; the IO keeps working while marked.
 - A status not read in time is `{"lifecycle_state": null, "error": "not read within the answer's
   time"}`; an IO its hive does not hold is `{"lifecycle_state": "NOT_FOUND"}`.
 
@@ -1615,30 +1639,25 @@ credential stays, yours to delete once no connection names it.
 
 **Adding it again** (from 0.1.170): the same package into the same ED, under a new `request_key`.
 The hive takes back the removed IO's identity (`restore_ilk:mailbox`, then `run_node:mailbox` on
-it) and runs its steps again, its check included: 4 to 10 s on PROD. An email connection added
-again carries the ED's email (`ADDRESS_NOT_THE_EDS` otherwise).
-
-**A connection added later that did not connect** (`CONNECTION_FAILED`, "its IO was retired, and
-the ED is as it was") holds nothing: send it again under a new `request_key` (from 0.1.172), with
-the pin or after a new password. The hive takes back its retired IO's identity
-(`restore_ilk:mailbox`, then `run_node:mailbox` on it) and runs its steps again. The failed
-deployment stays `failed` beside the new one in `cd_list` and `cd_tree`; removing it later retires
-nothing the new one runs. Up to 0.1.171 the new order answered `INVALID_REQUEST` until the failed
-one was removed.
+it) and runs its steps again, its check included. An email connection added again carries the ED's
+email (`ADDRESS_NOT_THE_EDS` otherwise).
 
 #### A new password, another server
 
-- **A new password** (the user changed it at their provider): `put_token` on the same key, in the
-  same tenant, `resource_type: "imap"`, the value `{"password": "…"}`, with neither `owner_node`
-  nor `nodes`, so the key stays the IO's. The IO reads it again as soon as the vault tells it, and
-  within 60 s in any case, and logs in with it: nothing to deploy. Its `connection.state` reads
-  `connected` again, or `auth_failed` if the server refuses the new one.
+- **A new password** (the user changed it at their provider, or the server refused it): `put_token`
+  on the same key, in the same tenant, `resource_type: "imap"`, the value `{"password": "…"}`, with
+  neither `owner_node` nor `nodes`, so the key stays the IO's. The IO reads it again as soon as the
+  vault tells it (and every 15 minutes in any case), and logs in with it: nothing to deploy. Its
+  `connection.state` reads `connected` again, or `auth_failed` if the server refuses the new one.
 - **Other settings** (the server, a port, the security, the user, the pin): from 0.1.186,
   `cd_upgrade` of the connection's deployment to the version it runs, with the blanks that change,
   under a new `request_key` (below). Its IO keeps its identity and takes its new config live, with
-  no restart; the run does not check its connection again, so read its `connection.state` in
-  `cd_get` after it. For email the address stays the ED's email. Up to 0.1.185 no op edited a
-  deployment: the connection was removed and added again.
+  no restart. From 0.1.189 the run checks its connection again and records it in
+  `connection_check` (up to 0.1.188 it did not).
+- **The address never changes:** from 0.1.189 a version that changes it answers `BLANK_INVALID`
+  (letter case does not count). The IO registers its address on the ED once, so a new address is a
+  new connection: remove this one, and add another. For email the address is the ED's email
+  anyway. Up to 0.1.185 no op edited a deployment: the connection was removed and added again.
 
 #### `cd_deploy`
 
@@ -1652,7 +1671,8 @@ one was removed.
 
 The hive checks everything before any step, in this order: your tenant (active), the request key,
 the catalog, the package, the grouping, the blanks, a worker with room, the
-keys in your tenant (the AI key and each credential the blanks name), the ED's email or the
+keys in your tenant (the AI key and each credential the blanks name, each with a value; a
+connection's own credential may come later, above), the ED's email or the
 connection's address, and the nodes' names. Then it records the deployment and answers at once, `accepted: true`. Read
 `cd_get` until `active` or `failed`.
 
@@ -1670,8 +1690,7 @@ birth fails at `create_virtual_person` (below).
 |---|---|
 | `deploying` | the same accepted answer |
 | `active`, `removing`, `removed` | its answer again, with `accepted: false` |
-| `failed` at any step but its connection | it resumes where it stopped: `accepted: true` |
-| `failed` at its connection | `CONNECTION_FAILED`, for good: a new order, under a new key |
+| `failed` | it resumes where it stopped: `accepted: true` |
 | `failed` at its removal | `INVALID_REQUEST`: `cd_remove` again |
 
 With other content the key answers `REQUEST_KEY_REUSED`.
@@ -1679,14 +1698,14 @@ With other content the key answers `REQUEST_KEY_REUSED`.
 **A deployment's states:** `deploying`, then `active` or `failed`; `active`, or `failed` by an
 upgrade or a going back, then `upgrading`, then `active` on its next version or `failed` (from
 0.1.186); `active` or `failed`, then `removing`, then `removed`. A failed one stays `failed` with
-its `failure`: `{operation, step, error_code, error_detail, at_ms, connection?}`, where `operation`
-is `deploy`, `upgrade`, `rollback` or `remove`, and `connection` is what the IO said. Nothing is undone by itself, but the IO of a connection that did not connect.
-Two ways out: `cd_deploy` again with the same `request_key` resumes it (not one that failed at its
-connection), and `cd_remove` ends what it made.
+its `failure`: `{operation, step, error_code, error_detail, at_ms}`, where `operation` is `deploy`,
+`upgrade`, `rollback` or `remove` (up to 0.1.188 also `connection`, what the IO of a connection
+that did not connect said). Nothing is undone by itself. Two ways out: `cd_deploy` again with the
+same `request_key` resumes it, and `cd_remove` ends what it made. A connection's state never fails
+it (from 0.1.189): read its `connection_check`.
 
 | `failure.error_code` | step | what happened | what to do |
 |---|---|---|---|
-| `CONNECTION_FAILED` | `check_connection:<role>` | the IO did not connect, and was retired; the ED is as it was (above) | a new order, under a new key |
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
 | `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | identity holds the email: a person's vouched email, or a removed ED's or person's (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |
@@ -1699,7 +1718,9 @@ connection), and `cd_remove` ends what it made.
   `source` `{id, version, hash}`, `hive`, `state`, `created_at_ms`, `updated_at_ms`;
 - `founding` (`true` for the executive's), and the founding deployment's `email`; a connection's
   `connection` `{family, address}` (up to 0.1.179 a birth's deployments also named each other:
-  `connections` and `birth`);
+  `connections` and `birth`), and from 0.1.189 its `connection_check` `{state, detail?,
+  fingerprint?, subject?, issuer?, at_ms}`, what its run's check read (above), none while an
+  upgrade or a going back runs until its check;
 - `blanks`, as sent (key names, no secret);
 - `nodes`, each `{role, node_name, ilk_id, runtime, work_role}` and its `status` (above), not read
   for a removed one: its `status.runtime_version` is the version it runs (up to 0.1.182 each node
@@ -1787,9 +1808,13 @@ identities, never a new deployment.
   `INVALID_REQUEST`. Each node takes its new config live, or with a restart where its runtime reads
   the change only at its start; a node the version adds is launched, one it drops retired (its
   identity kept, marked).
+- **A connection keeps its address** (from 0.1.189): a version that changes it answers
+  `BLANK_INVALID` (letter case does not count); a new address is a new connection. Its run checks
+  the connection again, and `connection_check` says what it read.
 - **Checked before anything moves,** as a new order is: `NOT_FOUND`, `SOURCE_NOT_FOUND` (a version
-  not offered), `BLANK_INVALID`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE`, `AI_KEY_MISSING`,
-  `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `ADDRESS_NOT_THE_EDS`, `REQUEST_KEY_REUSED`;
+  not offered), `BLANK_INVALID`, `CREDENTIAL_MISSING`, `CREDENTIAL_IN_USE`, `RESOURCE_TYPE_MISMATCH`,
+  `AI_KEY_MISSING`, `RUNTIME_NOT_AVAILABLE`, `ADDRESS_TAKEN`, `ADDRESS_NOT_THE_EDS`,
+  `REQUEST_KEY_REUSED`;
   `INVALID_REQUEST` for an order that changes nothing, or a deployment that is neither `active`
   nor `failed` by an upgrade or a going back (a failed birth resumes with its own `cd_deploy`);
   `BUSY` while another run of its ED is under way.
@@ -1809,7 +1834,8 @@ nothing):
 - **Whatever the catalog says:** a version withdrawn, or no longer offered, is gone back to all
   the same, and the answer carries a `warning` that says so.
 - **Checked as an upgrade is:** a credential its blanks name that is no longer in your vault
-  answers `CREDENTIAL_MISSING`, and nothing moves. A deployment that ran one version, a `to` that
+  answers `CREDENTIAL_MISSING`, and nothing moves (a connection's own credential is waited for, its
+  key reserved again, from 0.1.189). A deployment that ran one version, a `to` that
   is not among the three, and a going back to the content it runs answer `INVALID_REQUEST`.
 
 **Both** answer at once, `{status, accepted: true, deployment_id, grouping, source, state:
@@ -1909,18 +1935,18 @@ as it was, in one step: two edits never lose each other.
 
 | `error_code` | op | when | what to do |
 |---|---|---|---|
-| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` in any order (from 0.1.180 an ED is born with no connection); an ED whose founding deployment is not `active`; a package the ED runs already (a connection that did not connect does not count, from 0.1.172); another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
+| `INVALID_REQUEST` | any | a missing or malformed field, or a param the op does not take; a `cd_remove` with both ids or neither; your tenant not `active` (a pending or suspended one); a grouping of another kind than the package's; `connections` in any order (from 0.1.180 an ED is born with no connection); an ED whose founding deployment is not `active`; a package the ED runs already; another hive than the ED's; a node name the ED's grouping holds | fix the request; `error_detail` says what |
 | `NOT_FOUND` | any | no such deployment, ED or grouping in your tenant (another tenant's included), or a tenant the hive does not know | |
-| `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection | fix the blank |
+| `BLANK_INVALID` | deploy | a blank missing, one the package does not have, or one its type refuses; `error_detail` names it, and its connection. From 0.1.189 also an upgrade or a going back that changes a connection's address | fix the blank; a new address is a new connection |
 | `SOURCE_NOT_FOUND` | deploy | no such package or version offered to your tenant (a connection's included), or a capability not offered to that ED | read `cd_catalog` |
 | `REQUEST_KEY_REUSED` | deploy | the `request_key` was given before with other content | a new key, or the same content |
 | `ONE_EMAIL_PER_ED` | deploy | an email connection into an ED that holds one | one email per ED |
 | `ADDRESS_TAKEN` | deploy | the connection's address is held: by another deployment, or in identity as another ED's address, a Fluxbee Cloud login or a person's email channel (`error_detail` says which) | another address |
 | `ADDRESS_NOT_THE_EDS` | deploy | an email connection into an ED, with another address than the ED's email | the ED's email |
-| `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count | `put_token` a general one |
-| `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` | `put_token` it first |
+| `AI_KEY_MISSING` | deploy | no general credential of the conscious's provider in your tenant (`anthropic` for `plain-ed`): one with an owner or with nodes does not count, nor, from 0.1.189, one with no value | `put_token` a general one |
+| `CREDENTIAL_MISSING` | deploy | a key the blanks name is not in your tenant with the blank's `resource_type` and, from 0.1.189, a value. Never for a connection's own credential, which may come after its order | `put_token` it first |
+| `RESOURCE_TYPE_MISMATCH` | deploy | from 0.1.189: a connection's credential key you hold with another `resource_type` than the connection's credential; `error_detail` names the blank, never the key. Nothing was done | another key, or the key with that type |
 | `RUNTIME_NOT_AVAILABLE` | deploy | from 0.1.181 (FINDINGS A-414): a node of the package runs a runtime this installation has no current version of (one the package no longer brings). Nothing was done; up to 0.1.180 it answered `HIVE_UNAVAILABLE`, retryable | do not retry: the package cannot be deployed here; tell the operator |
-| `CONNECTION_FAILED` | deploy | the same order again of a deployment whose connection did not connect | read its `failure` with `cd_get`, and a new order under a new key (above) |
 | `CREDENTIAL_IN_USE` | deploy | from 0.1.172: a credential key the blanks name is held by another deployment of your tenant, or two blanks of the order name one key; `error_detail` names the blank and the holder, never the key. Nothing was done | a key of its own for each connection |
 | `HIVE_UNAVAILABLE` | deploy | no live worker with room, the one named is not live, or a runtime cannot be resolved now: nothing was done | send it again later with the same `request_key` |
 | `BUSY` | deploy, remove | another run of the same ED is under way, or the hive could not read its identity registry or your credentials just then: nothing was done | send it again shortly |
@@ -1939,14 +1965,13 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   login, stores what it gives with `put_token`, and the order names that key, as for a password.
 - **Infrastructure packages:** none ships, and `cd_tree`'s `infra` stays empty until one, or a
   capability for every ED, is deployed.
-- **No edit but an ED's settings:** from 0.1.184 `set_ed_settings` changes an ED's zone, country,
-  region and default language. The rest of a deployment's blanks change by removing it and adding
-  it again, and a connection does not move to another ED (remove it, and add another).
+- **No edit of who an ED is:** its names and email stay; its settings change with
+  `set_ed_settings` (from 0.1.184), and the rest of a deployment's blanks with `cd_upgrade` (from
+  0.1.186). A connection keeps its address and its ED: remove it, and add another.
 - **One email per ED,** the one it was born with.
-- **No channel IO runs from 0.1.179:** the channel IO nodes are being written again, on one
-  skeleton, and the package no longer brings io.imap, io.wapp, io.slack or io.api. From 0.1.180
-  an ED is born with no connection, so EDs are born again; the catalog offers no connection
-  package until the new IOs ship, each with its own. `provision_node` with one of those runtimes
+- **The other channel IOs:** from 0.1.189 the email's ships again (io.email.imap, `email-imap` 2);
+  io.wapp, io.slack and io.api are still being written again on the IO skeleton, each to come with
+  its own connection package. `provision_node` with one of their old runtimes (io.imap among them)
   answers `RUNTIME_NOT_AVAILABLE` from 0.1.180 (FINDINGS A-413; `RUNTIME_NOT_PRESENT` in 0.1.179):
   do not retry it, the runtime is not there. Every Fluxbee release says when a channel IO ships.
 
@@ -1979,10 +2004,9 @@ completing inside**. Treat it as **unknown**, not failed:
   `enable_exposure` whose first try was a renewal: the second ends the enablement the first one
   renewed, with its sessions.
 - `cd_deploy`: safe to send again with the same `request_key`, which gives back the same deployment
-  and resumes a failed one, but for one that failed at its connection (`CONNECTION_FAILED`, which a
-  new order under a new key follows, §5.9). The reads (`cd_get`, `cd_list`, `cd_catalog`,
-  `cd_tree`) are safe. Before a `cd_remove` again, read `cd_get`: a removal that went through reads
-  `removing` or `removed`.
+  and resumes a failed one (from 0.1.189 every failed one: no connection fails for good, §5.9).
+  The reads (`cd_get`, `cd_list`, `cd_catalog`, `cd_tree`) are safe. Before a `cd_remove` again,
+  read `cd_get`: a removal that went through reads `removing` or `removed`.
 
 **SY.cloud serves one request at a time.** Concurrent calls queue, and a queued one can spend the
 edge's 30 s and get a 504. Serialize your calls.
@@ -2138,6 +2162,35 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.189
+
+- **The email connection ships again** (docs/io/io-email-imap-v1.md; §5.9): `email-imap` version 2,
+  one `io.email.imap` per mailbox, IMAP in and SMTP out: a cPanel mailbox, or Gmail with an app
+  password. Its blanks are version 1's; draw its form from `cd_catalog`, as before.
+- **Its password may come after the order** (§5.3, §5.9): a key your tenant does not hold yet is
+  reserved for the connection's IO with no value (`list_tokens`: `has_value: false`, `version: 0`),
+  the IO waits (`waiting_credential`), and your `put_token` gives it its value. `has_value` is in
+  every listing, read and assign. A `put_token` of another type on a reserved key, and an order
+  whose credential key you hold with another type, answer `RESOURCE_TYPE_MISMATCH` (409).
+- **No connection fails its deployment:** `check_connection` records the first state its IO says
+  past `connecting` in `connection_check` (`cd_get`), and the deployment goes `active` whatever it
+  says. Each state heals by itself or by an order: a `put_token`, or a `cd_upgrade` with the pin or
+  the right host. **Gone: `CONNECTION_FAILED`**, with `failure.connection`, the failed connection
+  that never resumed and the order sent again under a new key: drop their handling. A refusal
+  SY.cloud relays carries `error_code` and `error_detail` alone (the `deployment_id`, `grouping`
+  and `failure` it copied for that code, FINDINGS A-390, are gone).
+- **A refused login waits** (FINDINGS A-441): `auth_failed` is not tried again until a new
+  credential comes, so a wrong password feeds no server's lockout; a `put_token` on the same key,
+  and the IO logs in by itself.
+- **A connection's upgrade or going back checks it again,** and keeps its address: a version that
+  changes it answers `BLANK_INVALID`.
+- **The pin** (`tls_fingerprint`) takes that certificate as it is; a certificate a public
+  authority signs for the host is taken too, pinned or not.
+- **New in a connection's status:** `extensions.sends` and `extensions.arrivals`, and the marks
+  `sends_failing` and `arrivals_refused` in `last_error` (§5.9).
+- **A credential counts with a value:** `CREDENTIAL_MISSING` and `AI_KEY_MISSING` take no key that
+  has none.
 
 ### 0.1.187
 

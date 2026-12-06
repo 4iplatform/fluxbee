@@ -737,14 +737,16 @@ which Archi answers ([sy-architect](sy-architect.md)). `cd_publish`, `cd_unpubli
   `200`. SY.deploy's codes: `INVALID_REQUEST` and `BLANK_INVALID` `400`; `NOT_FOUND` and
   `SOURCE_NOT_FOUND` `404`; `REQUEST_KEY_REUSED`, `AI_KEY_MISSING`, `CREDENTIAL_MISSING`,
   `CREDENTIAL_IN_USE` (a credential key another deployment of the tenant holds, or two blanks of
-  the order name: a key is one node's, FINDINGS A-395) and
-  `DEPLOYMENT_NOT_REMOVABLE` `409`; an ED's email's and a connection's
+  the order name: a key is one node's, FINDINGS A-395), `RESOURCE_TYPE_MISMATCH` (from 0.1.189: a
+  connection's credential key the tenant holds of another `resource_type`, `payload.blank` naming
+  the blank) and `DEPLOYMENT_NOT_REMOVABLE` `409`; an ED's email's and a connection's
   ([notes](../digital-executive-v1.md) §61, [stage 4](../digital-executive-v1-stage-4.md) §2.4)
   `ADDRESS_TAKEN` (another ED's address, a Cloud login or a person's email in identity, or another
-  deployment's), `ONE_EMAIL_PER_ED` and `ADDRESS_NOT_THE_EDS` `409`, and `CONNECTION_FAILED` (the
-  same order again of a deployment whose connection did not connect; its
-  `payload.failure.connection` says what the IO said, as `cd_get`'s `failure` does) `422`. An ED is
-  born with its email and no connection: `cd_deploy` takes no `connections`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
+  deployment's), `ONE_EMAIL_PER_ED` and `ADDRESS_NOT_THE_EDS` `409`. Up to 0.1.188 a connection that
+  did not connect failed its deployment, and its order sent again answered `CONNECTION_FAILED`
+  `422`; from 0.1.189 no connection fails (its run records what its check read,
+  [sy-deploy.md](sy-deploy.md)). An ED is born with its email and no connection: `cd_deploy` takes
+  no `connections`; `HIVE_UNAVAILABLE` and `BUSY` `503`, with
   `payload.retryable: true` (`deploy_error_http_status`, `DEPLOY_RETRYABLE_CODES`): SY.deploy's
   `BUSY` is a `503`, where SY.wf-rules' is a `409`. SY.deploy not answering within 10 s, or not
   reachable, is `503 DEPLOY_UNAVAILABLE` with `payload.retryable: true` (`deploy_order_answer`): a
