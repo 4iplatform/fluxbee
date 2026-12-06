@@ -189,8 +189,7 @@ pub mod fake {
         /// key -> (tenant, resource_type, owner ILK, assigned ILKs)
         pub secrets: BTreeMap<String, (String, String, Option<String>, Vec<String>)>,
         /// The keys reserved for their nodes that hold no value yet (SY.vault's `has_value`
-        /// false): a `vault_assign` with a `resource_type` makes one, a test's put gives it its
-        /// value (`Fake::put_value`).
+        /// false): a `vault_assign` with a `resource_type` makes one.
         pub reserved: BTreeSet<String>,
         /// SY.wf-rules' workflows, by hive and name: their definition.
         pub workflows: BTreeMap<(String, String), Value>,
@@ -368,11 +367,6 @@ pub mod fake {
 
         pub fn clear_calls(&self) {
             self.state.lock().expect("fake").calls.clear();
-        }
-
-        /// A put that gives a reserved key its value, as Cloud's `put_token` does.
-        pub fn put_value(&self, key: &str) {
-            self.state.lock().expect("fake").reserved.remove(key);
         }
 
         /// The operator's purge of a marked ILK: identity holds it no more.
