@@ -1,8 +1,9 @@
 # io.email.imap v1: an ED's mailbox over IMAP and SMTP
 
-**Status: decided, 2026-12-05; being built:** the library `io-email` is built (§2), and the rest
-follows (§15). The operator decided it point by point in the node's talk, B1 to B8
-([the logbook](../../lab/logbook/2026-12-05.md)), on two premises:
+**Status: decided, 2026-12-05; being built:** the library `io-email` and the node `io-email-imap`
+are built (§2), and the rest follows (§15). The operator decided it point by point in the node's
+talk, B1 to B8 ([the logbook](../../lab/logbook/2026-12-05.md)), and each part's choices as it was
+built ([2026-12-06](../../lab/logbook/2026-12-06.md)), on two premises:
 
 - a gap of the skeleton is redefined in the skeleton, never patched in the node: *"si surge algo
   que deba revisar el skeleton, no lo hagas a medida para resolver el problema, redefinimos el
@@ -42,7 +43,9 @@ and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not said again he
     workspace;
   - in `io-email-imap`: async-imap 0.12.0 (tokio, IDLE), lettre 0.11.25 (tokio, rustls with ring),
     tokio-rustls 0.26 (rustls 0.23 with ring, the root workspace's TLS, no OpenSSL),
-    rustls-native-certs 0.8 and x509-parser 0.18 (§12; both already in the root workspace).
+    rustls-native-certs 0.8 and x509-parser 0.18 (§12; both already in the root workspace);
+  - rustls held at the root workspace's 0.23.37 in the IO workspace's lock too: 0.23.48 deprecates
+    ring's provider (FINDINGS A-446).
 
 ## 3. The package: `email-imap` 2 (B2.1)
 
@@ -111,15 +114,35 @@ decided:
   start. Either refusing it is `auth_failed`, which waits for a new credential (A-441). The
   certificate is checked first (§12).
 - **One SMTP connection per send:** TLS, the login, the mail, closed.
+- **A login refused is not tried again in the instance,** IMAP's or SMTP's, at the start or at a
+  send: the sends that follow fail at once, with no connection, so a changed password adds no
+  failed login with each answer (cPanel's cPHulk locks out on them). A new credential starts a new
+  instance.
+- **A send that finds the login refused or the certificate not trusted ends the reading,** once it
+  reported the state through the kept `Listen`, so the state is what the node does: `auth_failed`
+  waits (A-441), and `untrusted_certificate` starts again with the skeleton's backoff, which checks
+  IMAP and SMTP again. SMTP's check at the start is once per instance, and again after a send found
+  either.
+- **A drop once connected changes no state:** the skeleton starts the reading again, and its login
+  says how it is. Gmail closes its connections now and then.
+- **SMTP:** `EHLO` with the machine's host name (lettre's); a server with no `PLAIN` or `LOGIN` is
+  `auth_failed`, a person's to fix; one on STARTTLS that offers none fails, never plain.
+- **The times:** a step (a connection, a handshake, a command) 15 s; a mail read whole, attachments
+  and all, 300 s.
 
 ## 6. Reading (B3)
 
 - **INBOX only:** the mails without the keyword `$FluxbeeDone` since `take_since`, oldest first,
   read with `BODY.PEEK`, so reading marks nothing `\Seen`. A server that takes no keywords: the
   unseen ones, with `\Seen` as the mark. Gmail takes keywords (§17).
+  - IMAP's `SINCE` reads days, so the search goes from the day before `take_since`, and the
+    server's INTERNALDATE keeps those at or after it.
+  - Oldest first is the order the mailbox took them (their UIDs), and only the UIDs the search found
+    are taken: a FETCH the server sends unasked (another client's flags) is no mail.
 - **The mark** goes after the skeleton's `Ok`.
   - An arrival refused for good (A-442) is marked too, and stays in the inbox for a person.
-  - One refused for the moment ends the round, which is tried again in 60 s.
+  - One refused for the moment ends the round, which is tried again in 60 s: a plain wait, with no
+    IDLE, so new mail does not try it sooner.
   - A restart between the `Ok` and the mark may bring a mail twice.
 - **`take_since`** is always written in version 2, with no 7-day fallback.
   - A connection added again does not take what arrived while it was removed: removing is how Cloud
@@ -127,6 +150,9 @@ decided:
   - To move a mailbox with its history to another server: remove and add.
 - **New mail:** IDLE, renewed every 10 minutes. A server with no IDLE: a round every 60 s, fixed,
   with no config field.
+  - The renewal keeps its own clock: async-imap's starts again with each of the server's
+    keepalives, and Dovecot sends one every 2 minutes.
+  - Each renewal reads a round too, in case a notice was missed.
 
 ## 7. A mail made an arrival (B4.1)
 
@@ -274,13 +300,18 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   - in the folder the server marks `\Sent` (SPECIAL-USE);
   - not on Gmail, whose SMTP keeps the copy (told by `X-GM-EXT-1`; checked, §17);
   - without the mark, in `Sent`, else `INBOX.Sent` (cPanel's);
-  - without either, no copy, and a WARN once per instance.
+  - without either, no copy, and a WARN once per instance;
+  - marked `\Seen`, by the quote's session when there is one; once the instance knows the mailbox
+    is Gmail's or has no Sent, a send logs in for no copy.
 
 ## 10. A send the server refuses (B5.2)
 
 - **For the moment, `Retry`** (the skeleton tries 5 times): no connection, a TLS that does not
-  complete, no answer in time, a 4xx at any step. A recipient's 4xx retries the whole mail, since
-  nothing goes before `DATA`.
+  complete, no answer in time before the mail's body, a 4xx at any step. A recipient's 4xx retries
+  the whole mail, since nothing goes before `DATA`.
+- **The time:** a send has 50 s, within the skeleton's 60 s a try, the quote's 10 s in it. Once the
+  mail's body went, no answer in time is `Failed`, since the mail may have gone and a retry could
+  send it twice; a 4xx then is `Retry`, since the server says it did not take it.
 - **For good, `Failed`:** a 5xx at the login, at `MAIL FROM` or at `DATA` (Gmail's daily quota,
   say). The skeleton's WARN, `not_sent` to the ED's node and A-440's count follow.
 - **A recipient refused** (a 5xx at `RCPT TO`):
@@ -288,7 +319,11 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   - each refused recipient is a `bounce` notice in the thread, in the shape ai.generic reads
     (`{recipient, at: "send", reply}`, A-380), its writer the ED's own address, with no reply;
   - the notices go after the send, in a task of the node's own, through the `Listen` the channel
-    keeps.
+    keeps;
+  - its text names the mail's subject, the recipient and the server's answer, in English as the
+    product's texts are; its id is the mail's Message-ID with `#refused:` and the recipient;
+  - one the skeleton cannot take then is lost, with a WARN: the send is settled;
+  - an address SMTP cannot carry counts as refused.
 - **Every recipient refused:** nothing goes, `Failed`, and a notice for each.
 - **lettre's `send`** goes on past a refused recipient without saying which
   (`allow_partial_recipients`), so the node runs `MAIL`, `RCPT` and `DATA` itself with lettre's
@@ -326,6 +361,9 @@ signed.
   and the host's name. Gmail and cPanel's AutoSSL pass with nothing to set.
 - **Checked before the login,** on IMAP and SMTP, at the start (both) and at each send: the password
   never reaches a server that is not trusted.
+- **How:** the TLS handshake takes any chain, its signatures verified, so the chain is the one whose
+  key the server holds; the node gives its verdict on it before it sends anything. One code for
+  IMAP and SMTP (lettre's `certificate_chain`).
 - **Not trusted:** `untrusted_certificate`, with:
   - the fingerprint, the SHA-256 of the DER in 64 lowercase hex, the blank's format, so Cloud passes
     it back as it came;
@@ -401,8 +439,8 @@ Cloud's contract or in Archi's handbook. FINDINGS A-443 keeps what was weighed, 
 
   | Branch | What |
   | --- | --- |
-  | `coa/io-email` | the library (the mail of §7 to §11) and its tests |
-  | `coa/io-email-imap` | the node, and its runtime in `base-nodes.json` |
+  | `coa/io-email` | the library (the mail of §7 to §11) and its tests: built, `ca9373f2` |
+  | `coa/io-email-imap` | the node, and its runtime in `base-nodes.json`: built, `91c4c387` and `912196ae` |
   | `coa/vault-reserve` | SY.vault's reservation (§4) |
   | `coa/deploy-connections` | SY.deploy (§4), the package (§3) and its tests, the fixture gone |
 
