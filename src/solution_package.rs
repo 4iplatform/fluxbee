@@ -3373,12 +3373,11 @@ pub mod tests {
         assert_eq!(
             config,
             json!({
-                "io": {"address": "laura@acme.example", "dst_node": "AI.ed4qm7k2xa@worker1",
-                       "person_ilk": "ilk:550e8400-e29b-41d4-a716-446655440001",
-                       "take_since": "2026-11-28T14:02:11Z"},
-                "imap": {"host": "mail.acme.example",
-                         "auth": {"type": "vault_ref", "resource_type": "imap", "key": "acme-laura-imap"}},
-                "smtp": {"host": "mail.acme.example"}
+                "io": {"dst_node": "AI.ed4qm7k2xa@worker1",
+                       "person_ilk": "ilk:550e8400-e29b-41d4-a716-446655440001"},
+                "email": {"address": "laura@acme.example", "imap_host": "mail.acme.example",
+                          "smtp_host": "mail.acme.example", "take_since": "2026-11-28T14:02:11Z",
+                          "password": {"type": "vault_ref", "resource_type": "imap", "key": "acme-laura-imap"}}
             })
         );
     }

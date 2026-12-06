@@ -3180,7 +3180,10 @@ async fn a_mailbox_removed_and_added_again_takes_back_its_retired_ilk_and_is_che
         .find(|call| call.action == "run_node")
         .expect("the launch");
     assert_eq!(run.params["ilk_id"], json!(old.ilk_id));
-    assert_eq!(run.params["config"]["imap"]["host"], json!("imap.lab.test"));
+    assert_eq!(
+        run.params["config"]["email"]["imap_host"],
+        json!("imap.lab.test")
+    );
     assert_eq!(run.params["config"]["io"]["person_ilk"], json!(person));
     let restored = calls
         .iter()
