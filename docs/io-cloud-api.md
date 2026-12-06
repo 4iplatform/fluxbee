@@ -619,6 +619,13 @@ while the hive cannot tell (its identity registry still loading), they keep what
 - **A new value keeps who uses it**: refreshing an existing credential without `owner_node` or
   `nodes` leaves its owner and nodes as they are (it never becomes general by accident). Naming
   either replaces both.
+- **A key reserved for its connection** (from 0.1.189; `list_tokens`: `has_value: false`,
+  `version: 0`):
+  - A connection's order reserves its credential's key for the connection's IO, with no value, so
+    the order may come first.
+  - Your `put_token` of the key's `resource_type` gives it its value (version 1) and keeps the IO.
+    The IO is told and connects by itself.
+  - A `put_token` of another type answers `RESOURCE_TYPE_MISMATCH`.
 - **Metadata is a fixed schema.** Only `description` and `tags` are yours; the vault sets
   `tenant_id`, `resource_type`, `created_by` (the hive-side writer, never your user), `created_at`
   and `updated_at`. Other fields are dropped; a wrong type fails the write with `INVALID_VALUE`. Your
@@ -635,6 +642,7 @@ while the hive cannot tell (its identity registry still loading), they keep what
 | `error_code` | when |
 |---|---|
 | `KEY_TAKEN` | the key belongs to another tenant. It never moves |
+| `RESOURCE_TYPE_MISMATCH` (409, from 0.1.189) | the key is reserved for a connection of another `resource_type`: put it with the key's own |
 | `INVALID_REQUEST` | key charset/length, value over 1 MiB, missing field, `owner_node` not `IO.*` or not registered, a node in `nodes` that does not exist, is charged to another tenant or is a person, a reserved infrastructure key (`edge_channel_secret:*`, `edge_tls*`, `ssh:*`, `edge_fanout_verify:*`, `acme_account*`, `web_exposure_key:*`) |
 | `INVALID_VALUE` | metadata of the wrong type |
 | `STORAGE_ERROR`, `ENCRYPTION_ERROR`, `MASTER_KEY_NOT_AVAILABLE` | the vault |
@@ -660,7 +668,7 @@ credential written while you page moves to the front, so the pages are no snapsh
 
 ```json
 {"status":"ok","op":"list_tokens","result":{"status":"ok","count":1,"secrets":[{
-  "key":"gmail:tnt:94cd37b8-…:sales","version":1,"access_count":0,"last_accessed_at":null,
+  "key":"gmail:tnt:94cd37b8-…:sales","version":1,"has_value":true,"access_count":0,"last_accessed_at":null,
   "metadata":{"tenant_id":"tnt:94cd37b8-…","resource_type":"gmail","created_by":"ilk:…",
               "created_at":"2026-10-13T17:57:39Z","updated_at":"2026-10-13T17:57:39Z",
               "description":"Sales Gmail","tags":["source:cloud"]}}]}}
@@ -672,6 +680,8 @@ credential written while you page moves to the front, so the pages are no snapsh
 - `metadata.ilk` appears only for a credential with an owner (`owner_node`): its identity.
 - `metadata.assigned_ilks` lists the identities of the nodes it is assigned to. A credential with
   neither `ilk` nor `assigned_ilks` is general.
+- `has_value` (from 0.1.189): `false`, with `version: 0`, for a key reserved for its connection by
+  the connection's order, still with no value. The connection waits (`waiting_credential`) for your `put_token`.
 - A tenant with no credentials, or one that does not exist: `count:0`.
 
 #### `assign_token`
@@ -694,6 +704,9 @@ does not change.
 - A node that is deleted stays listed in `assigned_ilks` (it reads nothing, and the credential does
   not become general because of it). To clean it, send `assign_token` with the nodes that exist, as
   `list_ilks` shows them: an id that no longer exists answers `INVALID_REQUEST`.
+- It never reserves a key. On a key reserved for its connection (`has_value: false`, from
+  0.1.189), `[]` leaves
+  it with no node and no value, and a `put_token` after that makes it general.
 
 | `error_code` | when |
 |---|---|

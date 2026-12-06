@@ -15732,6 +15732,9 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // A name another tenant holds: a vault key (one namespace for the hive), a tenant name or
         // domain.
         | "KEY_TAKEN"
+        // A vault key of another resource type than the request names: a put on a key reserved
+        // for its node, or a vault_assign that reserves (FINDINGS A-424).
+        | "RESOURCE_TYPE_MISMATCH"
         | "TENANT_NAME_TAKEN"
         | "TENANT_DOMAIN_TAKEN"
         // create_virtual_person with an ilk_id another ILK holds, or a person of other names, another
@@ -19019,6 +19022,11 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
                 "string[]",
                 "ILK ids of nodes the secret is assigned to; each must be charged to the key's tenant. Both lists together replace the assignment; none leaves the secret unassigned (its tenant's general secret if it has no owner).",
             ),
+            admin_action_body_field(
+                "resource_type",
+                "string",
+                "Optional. Reserves a key that does not exist yet for the nodes named: of this resource type (normalized as a put's), with no value until a put gives it one (has_value false). A key that exists must be of this type (RESOURCE_TYPE_MISMATCH, 409). Without it, a key that does not exist answers KEY_NOT_FOUND.",
+            ),
         ],
         "publish_artifact" => vec![
             admin_action_body_field(
@@ -20470,6 +20478,9 @@ const REMOVE_HIVE_BOX_NOT_REACHED_NOTE: &str = "When payload.remote_cleanup is n
 const RUNTIME_REMOVAL_IN_USE_NOTE: &str = "409 RUNTIME_IN_USE while a node of any hive pinned to the version may run on it: its unit runs (RUNNING, or STARTING: the router does not see it yet) or its hive's systemd did not answer whether it runs (UNKNOWN: listed until systemd answers that it does not). The detail names each node (the first 20) with its hive and lifecycle, and payload.usage_global_visible.running_nodes lists them all. Stop each node that runs on the version, or move it to another, then ask again. Since 0.1.139 a node pinned to the version whose unit does not run (failed, or between two restarts of a crash loop) and that the orchestrator relaunches on it within a minute (relaunch_on_boot) is listed too, as RELAUNCH_DUE (FINDINGS A-300): stop it (kill_node, which clears relaunch_on_boot) or move it first. The node's own hive lists it, so a hive whose core is older than 0.1.139 (one the installation's update has not reached yet) lists none: until every hive runs 0.1.139, a version a crashed node there is pinned to can still be removed under it. A node stopped through kill_node is not listed, nor one that follows current.";
 const RUNTIME_REMOVAL_UNKNOWN_NOTE: &str = "409 RUNTIME_USAGE_UNKNOWN when the version's use could not be read on every hive that may run it (FINDINGS A-281, since 0.1.133): nothing was removed, payload.unanswered_hives names each hive not read, {hive, reason, detail}, and payload.retryable says whether asking again, nothing changed first, may pass: false while a hive not read is a join that ended (failed or interrupted), and when the motherbee could not read its own nodes or its registry (USAGE_READ_FAILED); true otherwise. Either the read failed on the motherbee, and no hive's nodes were counted: its orchestrator did not answer it (TIMEOUT: no answer within SY.admin's 30 s, that orchestrator stuck or restarting, or its read waiting behind other reads of a runtime's use, which it runs 4 at a time; TRANSPORT_ERROR), refused it (its code), could not make it (USAGE_READ_FAILED: its registry or its own nodes unread, a node's config.json that cannot be read while the node may run among them, which fails every read until it is fixed: stop the node the detail names (kill_node) or fix its config, or make the folder or the registry it names readable) or gave no usage of every hive (NO_USAGE). Or the motherbee's orchestrator, which asks every worker at once, could not count a worker, or a hive whose join is not done (its status and join_phase named: finish its join with add_hive again, or remove it with remove_hive; one that ended is read only then): it gave no answer within 10 s (TIMEOUT: its orchestrator stuck or restarting while the LSA shows it); the request never reached it (UNREACHABLE: down, or stale in the LSA); it answered an error (only a worker before 0.1.133 does: RUNTIME_NOT_FOUND while its copy of the manifest does not list the runtime yet, RUNTIME_MANIFEST_MISSING without one; a 0.1.133 worker answers its nodes whatever its copy lists); or it could not read its own nodes (USAGE_UNREADABLE: its nodes' folder, or the config.json of a node whose unit runs, gives systemd no answer or, since 0.1.139, is on its way up or down in systemd, as a crash loop's unit is between two restarts (FINDINGS A-310), which the detail names: stop that node or fix its config). An ingress or an egress, by the role its registry entry records in any state of its join, receives no runtime and is never one of them. Ask again once each hive answers; a hive gone for good is removed with remove_hive first, and is then no longer asked.";
 
+/// What `vault_assign` and `vault_put` say of a key reserved for its node (FINDINGS A-424).
+const RESERVED_KEY_NOTE: &str = "A key may be reserved for its node before its value (FINDINGS A-424): vault_assign with a resource_type on a key that does not exist yet makes it, for the nodes named, of that type, with no value (version 0, has_value false). It is never general. Its node reads it as no value and waits (an IO on the skeleton: waiting_credential); SY.deploy reserves a connection's credential this way. A vault_put of its type gives it its first value (version 1) and keeps its nodes, telling them; one of another type answers RESOURCE_TYPE_MISMATCH (409). It is deleted like any secret.";
+
 /// What `vault_get` and `vault_assign` say of the secrets only an edge reads (FINDINGS A-316).
 const NODE_ONLY_SECRETS_NOTE: &str = "A secret only its node reads is never read back nor assigned through the admin API: vault_get and vault_assign of an endpoint's bearer (edge_channel_secret:<ich>, the Cloud's door among them), the edge's TLS key (edge_tls*), a fanout's verify token (edge_fanout_verify:<ich>) or SY.web's key of an exposure (web_exposure_key:<uuid>:<slot>) answer 403 RESERVED_KEY before anything reaches SY.vault (FINDINGS A-316, since 0.1.139; the exposures' keys since the web's stage 2.1, docs/io-web-v2-stage-2-1.md §5.6). Their metadata stays readable (vault_get_metadata). A lost bearer is replaced by publishing the endpoint again, never read; SY.web's key by enabling the exposure again.";
 
@@ -20922,6 +20933,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "vault_list" => vec![
             "Lists metadata summaries only; it never returns secret values.",
+            "Each summary's has_value says whether the key holds a value: false for a key reserved for its node (version 0) until a put gives it its first.",
             "Non-admin callers only see secrets they are authorized to read.",
             "Supports optional filter.prefix, filter.tenant_id, filter.resource_type, filter.ilk, filter.tags, and filter.limit (Model D').",
             "Pages (FINDINGS A-198): filter.limit secrets (200 without it, at most 1000: never every secret at once), the most recently written first, from cursor on, with next_cursor while secrets follow (pass it back as cursor, ?cursor= in HTTP; an empty one is none) and total, how many the filter matches. A filter of null is no filter. A secret written while you page moves to the front, so a listing is no snapshot. A cursor SY.vault did not give answers INVALID_CURSOR (400). Over the mesh an answer larger than one frame (128 KiB) comes back as REPLY_TOO_LARGE with how many fit (error_detail.suggested_limit): ask again with that filter.limit and follow next_cursor.",
@@ -20932,6 +20944,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Model D' metadata contract: metadata.resource_type is REQUIRED (canonical lowercase snake_case). metadata.tenant_id is optional (defaults to the hive's root tenant — infrastructure-wide secret; values must be in canonical tnt:<uuid> form). metadata.owner_node is optional (friendly L2 name like 'SY.architect' — admin resolves the ILK); omit owner_node entirely for a pool secret. metadata.owner_ilk is REJECTED — never include it.",
             "Keys share one namespace for the whole hive: a put of a key another tenant holds answers KEY_TAKEN, and never moves the key to the new tenant.",
             "Same-value PUT is idempotent: the vault returns changed=false and does not increment version.",
+            RESERVED_KEY_NOTE,
         ],
         "vault_get_metadata" => vec![
             "Reads metadata only; it never returns the secret value.",
@@ -20942,6 +20955,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Use only when the operator explicitly needs the plaintext value; prefer vault_get_metadata for inspection.",
             "Executor previews/history must redact the returned value.",
             NODE_ONLY_SECRETS_NOTE,
+            "A key reserved for its node answers ok with has_value false and no value.",
         ],
         "vault_assign" => vec![
             "Replaces the nodes the secret is assigned to; the value, its version and its owner stay.",
@@ -20949,6 +20963,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "Each node must be charged to the key's tenant; a person is never assigned (a person owns secrets, nodes use them).",
             "A secret with no owner and no assigned node is its tenant's general secret: every node of the tenant uses it.",
             "Every node that had it or has it now is told (VAULT_SECRET_CHANGED, op assign).",
+            RESERVED_KEY_NOTE,
         ],
         "vault_delete" => vec![
             "Deletes one secret. Admin/Architect only.",
@@ -20957,6 +20972,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "vault_rotate" => vec![
             "Rotates one secret value and preserves the immediately previous version for rollback.",
+            "A key reserved for its node holds no value to rotate: INVALID_REQUEST; a vault_put gives it its first.",
             "value is secret-sensitive and must be redacted in previews/history.",
             "Pass tenant_id = the key's metadata.tenant_id; omitted means the root tenant, and a key of another tenant answers KEY_NOT_FOUND.",
         ],
@@ -26822,9 +26838,11 @@ fn normalize_vault_put_payload(
     Ok(payload)
 }
 
-/// `vault_assign`: `{key, tenant_id?, assigned_nodes?, assigned_ilks?}` to the VAULT_ASSIGN request
-/// `{key, tenant_id, assigned_ilks}`. The tenant defaults to the root one, as for a delete; an empty
-/// list leaves the secret with no assigned node.
+/// `vault_assign`: `{key, tenant_id?, assigned_nodes?, assigned_ilks?, resource_type?}` to the
+/// VAULT_ASSIGN request `{key, tenant_id, assigned_ilks, resource_type?}`. The tenant defaults to the
+/// root one, as for a delete; an empty list leaves the secret with no assigned node. A resource type,
+/// normalized as a put's, reserves a key that does not exist yet for the nodes named (FINDINGS
+/// A-424).
 fn normalize_vault_assign_payload(
     ctx: &AdminContext,
     target_hive: &str,
@@ -26848,6 +26866,11 @@ fn normalize_vault_assign_payload(
         .to_string();
     let nodes = string_list(object.remove("assigned_nodes"), "assigned_nodes")?;
     let ilks = string_list(object.remove("assigned_ilks"), "assigned_ilks")?;
+    let resource_type = match object.remove("resource_type") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(raw)) => Some(fluxbee_sdk::normalize_resource_type(&raw)?),
+        Some(_) => return Err("vault_assign's resource_type must be a string".to_string()),
+    };
     if let Some(extra) = object
         .keys()
         .find(|field| !["key", "tenant_id"].contains(&field.as_str()))
@@ -26855,7 +26878,12 @@ fn normalize_vault_assign_payload(
         return Err(format!("vault_assign does not take '{extra}'"));
     }
     let assigned = resolve_assigned_ilks(ctx, target_hive, &tenant_id, &nodes, &ilks)?;
-    Ok(serde_json::json!({"key": key, "tenant_id": tenant_id, "assigned_ilks": assigned}))
+    let mut request =
+        serde_json::json!({"key": key, "tenant_id": tenant_id, "assigned_ilks": assigned});
+    if let Some(resource_type) = resource_type {
+        request["resource_type"] = serde_json::json!(resource_type);
+    }
+    Ok(request)
 }
 
 /// A list of strings from an optional JSON value: absent or null is empty.
@@ -30723,6 +30751,10 @@ mod tests {
         let mut extra = assign(t, "slack:t:bot");
         extra["metadata"] = serde_json::json!({"ilk": "ilk:victim"});
         assert!(enforce_cloud_relay_content(relay, "vault_assign", &extra).is_err());
+        // Reserving a key is SY.deploy's (FINDINGS A-424): Cloud's assignment names no type.
+        let mut reserve = assign(t, "slack:t:bot");
+        reserve["resource_type"] = serde_json::json!("slack");
+        assert!(enforce_cloud_relay_content(relay, "vault_assign", &reserve).is_err());
     }
 
     #[test]
@@ -45827,6 +45859,7 @@ mod tests {
                     "resource_type": "anthropic",
                 },
                 "version": 1,
+                "has_value": true,
                 "access_count": 0,
             }],
         });

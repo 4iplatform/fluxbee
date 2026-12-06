@@ -8733,6 +8733,7 @@ mod tests {
                     "key": "anthropic/sales",
                     "metadata": {"tenant_id": TENANT, "resource_type": "anthropic"},
                     "version": 1,
+                    "has_value": true,
                     "access_count": 0
                 }]}),
             ))

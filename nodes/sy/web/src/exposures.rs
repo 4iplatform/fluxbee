@@ -1488,6 +1488,7 @@ pub(crate) mod testing {
                 tags: Vec::new(),
             }),
             version: Some(version),
+            has_value: Some(true),
             error_code: None,
             message: None,
         }

@@ -52,6 +52,9 @@ const DEFAULT_DB_PATH: &str = "/var/lib/fluxbee/vault.db";
 const DEFAULT_MASTER_KEY_PATH: &str = "/etc/fluxbee/vault.master.key";
 const DEFAULT_LOCK_PATH: &str = "/var/run/fluxbee/sy-vault.lock";
 const MAX_SECRET_VALUE_BYTES: usize = 1024 * 1024;
+/// The version of a key reserved for its node, with no value yet (`handle_assign` with a resource
+/// type): a put gives it its first value, version 1.
+const RESERVED_VERSION: i64 = 0;
 
 #[derive(Debug, thiserror::Error)]
 enum VaultError {
@@ -85,6 +88,11 @@ enum VaultError {
     /// name is taken; the put never takes it over.
     #[error("key is taken by another tenant")]
     KeyTaken,
+    /// The key is of another resource type than the request names: a put on a key reserved for
+    /// its node, or an assignment that reserves (FINDINGS A-424). The node reads its key by its
+    /// type, so a value of another would never reach it.
+    #[error("{0}")]
+    ResourceTypeMismatch(String),
     /// The secret's tenant is not active (docs/ilk-tenant-model-v1.md §2.2): the one thing the vault
     /// checks about a tenant. Answered as UNAUTHORIZED, with the reason, so every consumer stops
     /// using the secret as it does for a refusal.
@@ -124,6 +132,7 @@ impl VaultError {
             | VaultError::CallerMismatch(_) => "UNAUTHORIZED",
             VaultError::KeyNotFound | VaultError::KeyNotFoundInTenant => "KEY_NOT_FOUND",
             VaultError::KeyTaken => "KEY_TAKEN",
+            VaultError::ResourceTypeMismatch(_) => "RESOURCE_TYPE_MISMATCH",
             VaultError::NoPreviousVersion => "NO_PREVIOUS_VERSION",
             VaultError::Sqlite(_) | VaultError::Storage(_) => "STORAGE_ERROR",
             VaultError::Encryption => "ENCRYPTION_ERROR",
@@ -186,6 +195,13 @@ struct SecretRecord {
     previous_version: Option<i64>,
     access_count: i64,
     last_accessed_at: Option<String>,
+}
+
+impl SecretRecord {
+    /// A key reserved for its node: no value until a put gives it one.
+    fn reserved(&self) -> bool {
+        self.version == RESERVED_VERSION
+    }
 }
 
 struct VaultRotateResult {
@@ -928,7 +944,9 @@ fn handle_rotate(
     let request: VaultRotateRequest = serde_json::from_value(msg.payload.clone())?;
     validate_key(&request.key)?;
     let tenant = validate_request_tenant(&request.tenant_id)?;
-    let pre_metadata = store.get_record(&request.key)?.map(|r| r.metadata);
+    let record = store.get_record(&request.key)?;
+    let reserved = record.as_ref().is_some_and(SecretRecord::reserved);
+    let pre_metadata = record.map(|r| r.metadata);
     ensure_in_tenant(pre_metadata.as_ref(), tenant)?;
     if !caller.is_well_known_admin(well_known) {
         let Some(existing_metadata) = pre_metadata.as_ref() else {
@@ -939,6 +957,13 @@ fn handle_rotate(
             (Some(owner), Some(self_ilk)) if owner == self_ilk => {}
             _ => return Err(VaultError::Unauthorized),
         }
+    }
+    // A rotation keeps the value before for a rollback; a reserved key has none.
+    if reserved {
+        return Err(VaultError::InvalidRequest(format!(
+            "the key '{}' is reserved and holds no value yet: a put gives it its first",
+            request.key
+        )));
     }
     let value_bytes = serde_json::to_vec(&request.value)?;
     if value_bytes.len() > MAX_SECRET_VALUE_BYTES {
@@ -1104,13 +1129,17 @@ fn handle_assign(
     let request: fluxbee_sdk::VaultAssignRequest = serde_json::from_value(msg.payload.clone())?;
     validate_key(&request.key)?;
     let tenant = validate_request_tenant(&request.tenant_id)?;
-    let previous = store
-        .get_record(&request.key)?
-        .map(|record| record.metadata);
-    ensure_in_tenant(previous.as_ref(), tenant)?;
-    let Some(previous) = previous else {
-        return Err(VaultError::KeyNotFound);
+    let resource_type = match request.resource_type.as_deref().map(str::trim) {
+        None => None,
+        Some("") => {
+            return Err(VaultError::InvalidRequest(
+                "resource_type must not be empty".to_string(),
+            ))
+        }
+        Some(resource_type) => Some(resource_type),
     };
+    let record = store.get_record(&request.key)?;
+    ensure_in_tenant(record.as_ref().map(|record| &record.metadata), tenant)?;
     let mut assigned: Vec<String> = request
         .assigned_ilks
         .iter()
@@ -1119,6 +1148,37 @@ fn handle_assign(
         .collect();
     assigned.sort_unstable();
     assigned.dedup();
+    let Some(record) = record else {
+        // Not there yet: reserved for its nodes when the request names its type.
+        let Some(resource_type) = resource_type else {
+            return Err(VaultError::KeyNotFound);
+        };
+        return reserve_key(
+            store,
+            &request.key,
+            tenant,
+            resource_type,
+            assigned,
+            caller,
+            hive_id,
+        );
+    };
+    if let Some(resource_type) = resource_type {
+        let found = record
+            .metadata
+            .resource_type
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        if found != resource_type {
+            return Err(VaultError::ResourceTypeMismatch(format!(
+                "the key '{}' is of resource_type {found}, not {resource_type}",
+                request.key
+            )));
+        }
+    }
+    let has_value = !record.reserved();
+    let previous = record.metadata;
     let mut metadata = previous.clone();
     metadata.assigned_ilks = assigned;
     validate_metadata(&metadata)?;
@@ -1143,10 +1203,90 @@ fn handle_assign(
             "assigned_ilks": metadata.assigned_ilks,
             "general": is_general_secret(&metadata),
             "changed": changed,
+            "has_value": has_value,
         }),
         broadcast,
         owner,
     })
+}
+
+/// A key reserved for the nodes a VAULT_ASSIGN names (FINDINGS A-424): in the request's tenant, of
+/// the type it names, with no value until a put gives it one. Never general: it needs a node, and
+/// each node it names is told, as by any assignment.
+fn reserve_key(
+    store: &mut VaultStore,
+    key: &str,
+    tenant: &str,
+    resource_type: &str,
+    assigned: Vec<String>,
+    caller: &Caller,
+    hive_id: &str,
+) -> VaultResult<HandlerOutcome> {
+    if assigned.is_empty() {
+        return Err(VaultError::InvalidRequest(
+            "a key is reserved for the nodes it is assigned to: name one in assigned_ilks"
+                .to_string(),
+        ));
+    }
+    let metadata = VaultMetadata {
+        tenant_id: tenant.to_string(),
+        owner_ilk: String::new(),
+        resource_type: Some(resource_type.to_string()),
+        ilk: None,
+        assigned_ilks: assigned,
+        description: None,
+        created_by: None,
+        created_at: None,
+        updated_at: None,
+        tags: Vec::new(),
+    };
+    validate_metadata(&metadata)?;
+    store.reserve(key, metadata.clone(), caller)?;
+    let broadcast = build_secret_changed_payload(
+        VaultSecretOp::Assign,
+        key,
+        &metadata,
+        None,
+        RESERVED_VERSION,
+        hive_id,
+    );
+    Ok(HandlerOutcome {
+        response: json!({
+            "status": "ok",
+            "key": key,
+            "assigned_ilks": metadata.assigned_ilks,
+            "general": false,
+            "changed": true,
+            "has_value": false,
+        }),
+        broadcast,
+        owner: None,
+    })
+}
+
+/// A reserved key's first value is of the type it was reserved for (FINDINGS A-424): its node reads
+/// it by that type.
+fn ensure_reserved_type(
+    key: &str,
+    reserved: &VaultMetadata,
+    given: &VaultMetadata,
+) -> VaultResult<()> {
+    let reserved = reserved
+        .resource_type
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    let given = given
+        .resource_type
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default();
+    if reserved == given {
+        return Ok(());
+    }
+    Err(VaultError::ResourceTypeMismatch(format!(
+        "the key '{key}' is reserved for resource_type {reserved}: a put of {given} is refused"
+    )))
 }
 
 /// Build the broadcast payload from the secret's metadata. Returns `None`
@@ -1235,15 +1375,18 @@ fn handle_get(
         authorize_read(caller, &record.metadata, well_known_system)?;
         tenant_active(&record.metadata.tenant_id)?;
     }
+    // A key reserved for its node reads as no value: the node waits for the put that gives it one.
+    let has_value = !record.reserved();
     let mut payload = json!({
         "status": "ok",
         "key": record.key,
         "metadata": record.metadata,
         "version": record.version,
+        "has_value": has_value,
         "last_accessed_at": record.last_accessed_at,
         "access_count": record.access_count,
     });
-    if include_value {
+    if include_value && has_value {
         let value = store.decrypt_value(&record.current_nonce, &record.current_ciphertext)?;
         payload["value"] = value;
         store.mark_accessed(&key)?;
@@ -1256,7 +1399,11 @@ fn handle_get(
         },
         Some(&key),
         caller,
-        "success",
+        if include_value && !has_value {
+            "no_value"
+        } else {
+            "success"
+        },
         None,
     )?;
     Ok(payload)
@@ -1354,16 +1501,33 @@ impl VaultStore {
             if existing.metadata.tenant_id.trim() != metadata.tenant_id.trim() {
                 return Err(VaultError::KeyTaken);
             }
-            let current_value =
-                self.decrypt_value(&existing.current_nonce, &existing.current_ciphertext)?;
-            if current_value == value {
-                self.audit(MSG_VAULT_PUT, Some(key), caller, "noop", None)?;
-                return Ok((existing.version, false));
+            if existing.reserved() {
+                // Its first value: of the type it was reserved for.
+                ensure_reserved_type(key, &existing.metadata, &metadata)?;
+            } else {
+                let current_value =
+                    self.decrypt_value(&existing.current_nonce, &existing.current_ciphertext)?;
+                if current_value == value {
+                    self.audit(MSG_VAULT_PUT, Some(key), caller, "noop", None)?;
+                    return Ok((existing.version, false));
+                }
             }
             metadata.created_at = existing.metadata.created_at.clone().or(Some(now.clone()));
             let (nonce, ciphertext) = self.encrypt_value(&value)?;
             let metadata_json = serde_json::to_string(&metadata)?;
             let version = existing.version.saturating_add(1);
+            // The value before becomes the one a rollback goes back to; a reserved key had none.
+            let previous = (!existing.reserved()).then_some((
+                existing.current_nonce,
+                existing.current_ciphertext,
+                existing.version,
+            ));
+            let (previous_nonce, previous_ciphertext, previous_version) = match previous {
+                Some((nonce, ciphertext, version)) => {
+                    (Some(nonce), Some(ciphertext), Some(version))
+                }
+                None => (None, None, None),
+            };
             let tx = self.conn.transaction()?;
             tx.execute(
                 r#"
@@ -1384,9 +1548,9 @@ impl VaultStore {
                     version,
                     nonce,
                     ciphertext,
-                    existing.current_nonce,
-                    existing.current_ciphertext,
-                    existing.version,
+                    previous_nonce,
+                    previous_ciphertext,
+                    previous_version,
                     now
                 ],
             )?;
@@ -1450,6 +1614,42 @@ impl VaultStore {
             )
             .optional()
             .map_err(VaultError::from)
+    }
+
+    /// Reserve `key` for the nodes its metadata names (`handle_assign` with a resource type): of
+    /// its resource type, with no value (version 0 and no ciphertext) until a put gives it its
+    /// first.
+    fn reserve(
+        &mut self,
+        key: &str,
+        mut metadata: VaultMetadata,
+        caller: &Caller,
+    ) -> VaultResult<()> {
+        let now = Utc::now().to_rfc3339();
+        metadata.created_by = caller.ilk_id.clone();
+        metadata.created_at = Some(now.clone());
+        metadata.updated_at = Some(now.clone());
+        let metadata_json = serde_json::to_string(&metadata)?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            r#"
+            INSERT INTO secrets (
+                key, metadata_json, version, current_nonce, current_ciphertext,
+                created_at, updated_at, access_count
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0)
+            "#,
+            params![
+                key,
+                metadata_json,
+                RESERVED_VERSION,
+                Vec::<u8>::new(),
+                Vec::<u8>::new(),
+                now
+            ],
+        )?;
+        audit_with_tx(&tx, MSG_VAULT_ASSIGN, Some(key), caller, "reserved", None)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The first secrets `filter` matches, up to its limit (200 without one): the tests' listing.
@@ -1589,12 +1789,14 @@ impl VaultStore {
                 created_at: row.get(6)?,
                 key: key.clone(),
             };
+            let version: i64 = row.get(2)?;
             summaries.push((
                 place,
                 VaultSecretSummary {
                     key,
                     metadata,
-                    version: row.get(2)?,
+                    version,
+                    has_value: version != RESERVED_VERSION,
                     access_count: row.get(3)?,
                     last_accessed_at: row.get(4)?,
                 },
@@ -2970,6 +3172,119 @@ mod tests {
         .map(|_| ())
         .expect_err("not an ILK");
         assert_eq!(err.code(), "INVALID_REQUEST");
+        cleanup(dir);
+    }
+
+    /// A key reserved for its node before its value (FINDINGS A-424): a VAULT_ASSIGN that names a
+    /// resource type makes it, never general; its node reads it as no value; a put of another type
+    /// is refused, and one of its type gives it its first value and keeps its node.
+    #[test]
+    fn a_key_reserved_for_its_node_waits_for_its_value() {
+        let (mut store, dir) = open_test_store([8u8; 32]);
+        let admin = admin_caller();
+        let admins: HashSet<String> = HashSet::from(["ilk:admin".to_string()]);
+        let a = "tnt:client-a";
+        let key = "imap:client-a:laura";
+        let assign = |nodes: &[&str], resource_type: Option<&str>| {
+            let mut payload = json!({"key": key, "tenant_id": a, "assigned_ilks": nodes});
+            if let Some(resource_type) = resource_type {
+                payload["resource_type"] = json!(resource_type);
+            }
+            vault_request(MSG_VAULT_ASSIGN, payload)
+        };
+        let active = |_: &str| -> VaultResult<()> { Ok(()) };
+        // Without a type, a key that is not there is still not found; with one, it needs a node.
+        let err = handle_assign(
+            &mut store,
+            &assign(&["ilk:io"], None),
+            &admin,
+            &admins,
+            "motherbee",
+        )
+        .map(|_| ())
+        .expect_err("no type");
+        assert_eq!(err.code(), "KEY_NOT_FOUND");
+        let err = handle_assign(
+            &mut store,
+            &assign(&[], Some("imap")),
+            &admin,
+            &admins,
+            "motherbee",
+        )
+        .map(|_| ())
+        .expect_err("no node");
+        assert_eq!(err.code(), "INVALID_REQUEST");
+        // Reserved: its node is told, it reads as no value, and the listing says so.
+        let out = handle_assign(
+            &mut store,
+            &assign(&["ilk:io"], Some("imap")),
+            &admin,
+            &admins,
+            "motherbee",
+        )
+        .expect("reserve");
+        assert_eq!(out.response["has_value"], false);
+        assert_eq!(out.response["general"], false);
+        let event = out.broadcast.expect("an event");
+        assert_eq!(event.op, VaultSecretOp::Assign);
+        assert_eq!(event.assigned_ilks, vec!["ilk:io"]);
+        assert!(!event.general);
+        let io = caller(Some("ilk:io"), Some(a), None);
+        let get = vault_request(MSG_VAULT_GET, json!({ "key": key }));
+        let got = handle_get(&mut store, &get, &io, &HashSet::new(), true, &active).expect("read");
+        assert_eq!(got["has_value"], false);
+        assert!(got.get("value").is_none());
+        // Never general: another node of its tenant reads nothing.
+        let other = caller(Some("ilk:other"), Some(a), Some("agent"));
+        let err = handle_get(&mut store, &get, &other, &HashSet::new(), true, &active)
+            .expect_err("not its key");
+        assert_eq!(err.code(), "UNAUTHORIZED");
+        let listed = store.list(VaultFilter::default(), &admin).expect("list");
+        assert_eq!((listed[0].version, listed[0].has_value), (0, false));
+        // No value to rotate.
+        let rotate = vault_request(
+            MSG_VAULT_ROTATE,
+            json!({"key": key, "tenant_id": a, "value": {"password": "x"}}),
+        );
+        let err = handle_rotate(&mut store, &rotate, &admin, &admins, "motherbee")
+            .map(|_| ())
+            .expect_err("nothing to rotate");
+        assert_eq!(err.code(), "INVALID_REQUEST");
+        // An assignment that names another type, and a put of another type, are refused.
+        let err = handle_assign(
+            &mut store,
+            &assign(&["ilk:io"], Some("smtp")),
+            &admin,
+            &admins,
+            "motherbee",
+        )
+        .map(|_| ())
+        .expect_err("another type");
+        assert_eq!(err.code(), "RESOURCE_TYPE_MISMATCH");
+        let put = |resource_type: &str| {
+            vault_request(
+                MSG_VAULT_PUT,
+                json!({"key": key, "value": {"password": "s3cret"},
+                       "metadata": {"tenant_id": a, "resource_type": resource_type}}),
+            )
+        };
+        let err = handle_put(&mut store, &put("smtp"), &admin, &admins, "motherbee")
+            .map(|_| ())
+            .expect_err("another type");
+        assert_eq!(err.code(), "RESOURCE_TYPE_MISMATCH");
+        // Of its type: its first value, with nothing to roll back to; its node kept, and told.
+        let out = handle_put(&mut store, &put("imap"), &admin, &admins, "motherbee").expect("put");
+        assert_eq!(out.response["version"], 1);
+        assert_eq!(
+            out.broadcast.expect("an event").assigned_ilks,
+            vec!["ilk:io"]
+        );
+        let got = handle_get(&mut store, &get, &io, &HashSet::new(), true, &active).expect("read");
+        assert_eq!(got["has_value"], true);
+        assert_eq!(got["value"]["password"], "s3cret");
+        let record = store.get_record(key).unwrap().unwrap();
+        assert_eq!(record.metadata.assigned_ilks, vec!["ilk:io"]);
+        assert!(record.previous_version.is_none());
         cleanup(dir);
     }
 

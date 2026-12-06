@@ -331,6 +331,12 @@ pub struct VaultMetadata {
 
 /// `VAULT_ASSIGN`: replace the nodes a secret is assigned to (empty: none), in the tenant the
 /// request names; the value and the owner stay.
+///
+/// With a `resource_type`, the request also reserves: a key that does not exist yet is made for
+/// the nodes it names, of that type and with no value, until a put gives it one (a connection's
+/// credential, assigned before Cloud gives it: docs/digital-executive-v1-cloud-asks.md §2.3). A key
+/// that exists must be of that type (`RESOURCE_TYPE_MISMATCH`). Without one, a key that does not
+/// exist answers `KEY_NOT_FOUND`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VaultAssignRequest {
@@ -338,6 +344,8 @@ pub struct VaultAssignRequest {
     pub tenant_id: String,
     #[serde(default)]
     pub assigned_ilks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +388,10 @@ pub struct VaultValueResponse {
     pub metadata: Option<VaultMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,
+    /// Whether the key holds a value: `false` for a key reserved for its node, which reads as no
+    /// value (`value` absent) until a put gives it its first. Absent from an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_value: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -423,7 +435,11 @@ pub struct VaultListRequest {
 pub struct VaultSecretSummary {
     pub key: String,
     pub metadata: VaultMetadata,
+    /// 0 while the key is reserved, with no value; a put starts it at 1.
     pub version: i64,
+    /// Whether the key holds a value: `false` for a key reserved for its node until a put gives it
+    /// one (`VaultAssignRequest::resource_type`).
+    pub has_value: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_accessed_at: Option<String>,
     pub access_count: i64,

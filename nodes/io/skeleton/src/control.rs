@@ -91,7 +91,13 @@ impl CredentialReader for VaultReader {
                 }
                 match answer.value {
                     Some(Value::Object(value)) => Ok(Secret::new(value)),
-                    _ => Err(problem(
+                    // A key reserved for this node: its value comes by a put, and SY.vault's
+                    // notice of it.
+                    None => Err(problem(
+                        "missing_secret",
+                        format!("the secret '{key}' has no value yet"),
+                    )),
+                    Some(_) => Err(problem(
                         "missing_secret",
                         format!("the secret '{key}' holds no object"),
                     )),

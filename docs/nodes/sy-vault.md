@@ -103,8 +103,21 @@ Details that follow from the code:
   - owned: `ilk` is set (a node, or a person whose secret it is);
   - assigned: `assigned_ilks` lists nodes that use it besides the owner;
   - general: no owner and no assigned node (`is_general_secret`). Every node of its tenant reads it.
+- **A key reserved for its node** (FINDINGS A-424; docs/digital-executive-v1-cloud-asks.md §2.3):
+  - A `VAULT_ASSIGN` that names a `resource_type` makes a key that does not exist yet. It is made
+    in the request's tenant, for the nodes it names, of that type, with no value: version 0 and no
+    ciphertext (`RESERVED_VERSION`, `VaultStore::reserve`, `reserve_key`).
+  - It needs a node, so it is never general. SY.deploy reserves a connection's credential this
+    way, so the order may come before Cloud gives it.
+  - Its node reads it as no value (`has_value: false`), and an IO on the skeleton waits
+    (`waiting_credential`).
+  - A put of its type gives it its first value, version 1, with nothing to roll back to. The put
+    keeps its nodes and tells them, so the node connects by itself.
+  - A put of another type answers `RESOURCE_TYPE_MISMATCH`. Once it has a value, a put behaves as
+    for any key.
+  - It is never rotated (it has no value), and it is deleted like any secret.
 - **Versions.** The current value and one previous value. Rotate and put move current to
-  previous; rollback swaps them.
+  previous; rollback swaps them. A reserved key's first put leaves no previous value.
 - **Encryption.** AES-256-GCM with the master key, a fresh random 12-byte nonce per write
   (`encrypt_value`).
 
@@ -183,8 +196,9 @@ lists with `limit: 1` (newest `updated_at` first) and then gets that key.
 
 Operators and Fluxbee Cloud write through SY.admin, which adds its own gates in
 `src/bin/sy_admin.rs`: the SY.cloud relay may only put, list, assign and delete inside the
-tenant it claims, never the root tenant, never a reserved key, and never set `metadata.ilk`,
-`owner_ilk` or `owner_l2` (`enforce_cloud_relay_content`); no admin-API caller, the operator
+tenant it claims, never the root tenant, never a reserved key, never set `metadata.ilk`,
+`owner_ilk` or `owner_l2`, and never reserve a key: its assign names no `resource_type`
+(`enforce_cloud_relay_content`); no admin-API caller, the operator
 included, touches an `acme_account*` key (see [Reserved keys](#reserved-keys)). When a node is
 purged, its hive's `SY.orchestrator` asks SY.admin for `teardown_node`, which lists the secrets
 dedicated to the node's ILK and deletes each in its own tenant once it has checked the ILK is the
@@ -198,14 +212,14 @@ except `NODE_STATUS_GET`.
 
 | Request → response | Payload | Result |
 | --- | --- | --- |
-| `VAULT_PUT` → `VAULT_PUT_RESPONSE` | `{key, value, metadata}` | `{status, key, version, changed}`. Same value as stored: `changed: false`, no broadcast. Updating a key keeps its owner and assigned nodes unless the put names an owner or assigned nodes. |
-| `VAULT_GET` → `VAULT_GET_RESPONSE` | `{key}` | `{status, key, value, metadata, version, last_accessed_at, access_count}` |
+| `VAULT_PUT` → `VAULT_PUT_RESPONSE` | `{key, value, metadata}` | `{status, key, version, changed}`. Same value as stored: `changed: false`, no broadcast. Updating a key keeps its owner and assigned nodes unless the put names an owner or assigned nodes. A reserved key takes its first value (version 1) of its type only, else `RESOURCE_TYPE_MISMATCH`. |
+| `VAULT_GET` → `VAULT_GET_RESPONSE` | `{key}` | `{status, key, value, metadata, version, has_value, last_accessed_at, access_count}`. A reserved key: `has_value: false` and no `value`, under the same read rules, and no access counted. |
 | `VAULT_GET_METADATA` → `VAULT_GET_METADATA_RESPONSE` | `{key}` | as `VAULT_GET` without `value` |
 | `VAULT_LIST` → `VAULT_LIST_RESPONSE` | `{filter?, cursor?}`: `filter.prefix`, `tenant_id`, `resource_type`, `ilk` (`""` = general only), `assigned_ilk`, `tags`, `limit` (default 200, 1..1000); `cursor`, the `next_cursor` of the page before | `{status, count, secrets[], total, next_cursor?}`, newest `updated_at` first: at most `limit` secrets and at most 96 KiB of them ([Pages](#pages)) |
 | `VAULT_DELETE` → `VAULT_DELETE_RESPONSE` | `{key, tenant_id}` | `{status, key, deleted: true}` |
-| `VAULT_ROTATE` → `VAULT_ROTATE_RESPONSE` | `{key, tenant_id, value}` | `{status, key, rotated_at, current_version, previous_version}` |
+| `VAULT_ROTATE` → `VAULT_ROTATE_RESPONSE` | `{key, tenant_id, value}` | `{status, key, rotated_at, current_version, previous_version}`. A reserved key: `INVALID_REQUEST` (a put gives it its first value). |
 | `VAULT_ROLLBACK` → `VAULT_ROLLBACK_RESPONSE` | `{key, tenant_id}` | `{status, key, current_version, previous_version}`; `NO_PREVIOUS_VERSION` if there is none |
-| `VAULT_ASSIGN` → `VAULT_ASSIGN_RESPONSE` | `{key, tenant_id, assigned_ilks}` | `{status, key, assigned_ilks, general, changed}`; value and version unchanged |
+| `VAULT_ASSIGN` → `VAULT_ASSIGN_RESPONSE` | `{key, tenant_id, assigned_ilks, resource_type?}` | `{status, key, assigned_ilks, general, changed, has_value}`; value and version unchanged. With `resource_type`: a key that does not exist is reserved (`INVALID_REQUEST` with no node), and one that exists must be of that type (`RESOURCE_TYPE_MISMATCH`). Without it, a key that does not exist answers `KEY_NOT_FOUND`. |
 
 ### KEY_TAKEN and KEY_NOT_FOUND
 
@@ -232,6 +246,7 @@ except `NODE_STATUS_GET`.
   list it again. A cursor this vault did not write answers `INVALID_CURSOR`
   (`VaultError::InvalidCursor`), never an empty page.
 - `total` is how many secrets the filter matches in all; `count`, how many this page holds.
+- Each secret's `has_value` says whether it holds a value: `false` for a reserved key (version 0).
 - SY.admin's `vault_list` asks page after page up to its caller's limit, and SY.admin's own reads
   (the provider keys a reader may read, the secrets that block a tenant's purge) follow every page
   ([SY.admin](sy-admin.md#pages)). A caller that reads `VAULT_LIST` itself, without pages, gets the
@@ -240,7 +255,8 @@ except `NODE_STATUS_GET`.
 ### Error codes
 
 `VaultError::code`: `INVALID_REQUEST`, `INVALID_CURSOR`, `UNAUTHORIZED`, `KEY_NOT_FOUND`,
-`KEY_TAKEN`, `NO_PREVIOUS_VERSION`, `IDENTITY_UNAVAILABLE` (the only one worth retrying),
+`KEY_TAKEN`, `RESOURCE_TYPE_MISMATCH` (a reserved key's put, or a reserving assign, of another
+type), `NO_PREVIOUS_VERSION`, `IDENTITY_UNAVAILABLE` (the only one worth retrying),
 `STORAGE_ERROR`, `ENCRYPTION_ERROR`, `MASTER_KEY_NOT_AVAILABLE`, `IO_ERROR`, `INVALID_VALUE`,
 `NODE_ERROR`. An error answer is `{status: "error", error_code, message}`.
 
@@ -345,8 +361,10 @@ directory names (`/var/lib/fluxbee/hives`, to name the edges) and `JSR_LOG_LEVEL
 
 - `/var/lib/fluxbee/vault.db` (0600): table `secrets` (key, metadata JSON, version, current and
   previous nonce and ciphertext, previous version, created/updated/last-accessed times, access
-  count), table `audit_log` (timestamp, operation, key, caller name, caller ILK, caller tenant,
-  result `success|noop|denied|error`, error code), table `schema_version`.
+  count; a reserved key's row has version 0 and an empty nonce and ciphertext), table
+  `audit_log` (timestamp, operation, key, caller name, caller ILK, caller tenant, result
+  `success|noop|denied|error`, `reserved` for a reservation and `no_value` for a reserved key's
+  read, error code), table `schema_version`.
 - `/etc/fluxbee/vault.master.key` (32 bytes, 0600). If the file is missing at start, a new
   random key is written, and every secret stored under the old key then fails to decrypt
   (`ENCRYPTION_ERROR`). `fluxbee-factory-reset` keeps the master key and the infrastructure keys
@@ -386,12 +404,12 @@ Served by SY.admin on the motherbee (`127.0.0.1:8080`, route table in `src/bin/s
 | `GET /hives/{hive}/vault/secrets/{key}/metadata` | `vault_get_metadata` |
 | `GET /hives/{hive}/vault/secrets/{key}` | `vault_get` |
 | `DELETE /hives/{hive}/vault/secrets/{key}?tenant_id=` | `vault_delete` |
-| `PUT /hives/{hive}/vault/secrets/{key}/assigned` body `{tenant_id?, assigned_nodes?, assigned_ilks?}` | `vault_assign` |
+| `PUT /hives/{hive}/vault/secrets/{key}/assigned` body `{tenant_id?, assigned_nodes?, assigned_ilks?, resource_type?}` | `vault_assign` |
 | `POST /hives/{hive}/vault/secrets/{key}/rotate?tenant_id=` body `{value}` | `vault_rotate` |
 | `POST /hives/{hive}/vault/secrets/{key}/rollback?tenant_id=` | `vault_rollback` |
 
 The put metadata accepts `owner_node` (resolved to `ilk`) and `assigned_nodes` (resolved to
-`assigned_ilks`).
+`assigned_ilks`). The assign's `resource_type` is normalized as a put's.
 
 The metadata route answers for every key, owned, assigned and other tenants' secrets included
 (the list rule above); the value route still follows the read rules.

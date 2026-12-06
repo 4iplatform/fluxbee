@@ -4811,6 +4811,7 @@ mod tests {
                         "resource_type": "openai",
                     },
                     "version": 1,
+                    "has_value": true,
                     "access_count": 0,
                 }],
             });
