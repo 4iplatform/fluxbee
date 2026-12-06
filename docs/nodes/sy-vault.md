@@ -184,7 +184,11 @@ never carries the value.
 
 Consumers use `VaultClient::resolve_resource(resource_type, my_tenant)`: an owned secret first,
 then one assigned to it, then its own tenant's general secret, never another tenant's. Each step
-lists with `limit: 1` (newest `updated_at` first) and then gets that key.
+lists up to 10 (newest `updated_at` first) and gets the first that holds a value. A key reserved
+for the node with no value yet is passed over with a WARN, so the node uses its tenant's general
+key meanwhile instead of failing. It comes back to its own key once a put gives it its value: the
+put's notice names the node (`matches_interest`), and ai.generic resolves its key at each model
+call.
 
 ## Who may write
 

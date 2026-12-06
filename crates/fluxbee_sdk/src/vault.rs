@@ -578,6 +578,10 @@ pub enum VaultError {
     EmptyValue { key: String },
 }
 
+/// How many secrets one step of [`VaultClient::resolve_resource`] lists, newest first: the first
+/// that holds a value is the one used, past the keys reserved with none yet.
+const RESOLVE_LIST_LIMIT: u32 = 10;
+
 /// How long a boot-time consumer waits for the vault to become REACHABLE before starting
 /// degraded. Generous on purpose: the cost of waiting is a slower boot, while the cost of
 /// giving up too early is a node that stays broken until someone notices and restarts it.
@@ -1056,6 +1060,11 @@ impl VaultClient {
         Ok(value.is_some_and(|value| SecretInUse::of(&value) == *in_use))
     }
 
+    /// The value of the newest secret the filter matches that holds one. A key reserved for this
+    /// node with no value yet (`has_value: false`, FINDINGS A-424) is passed over with a WARN, so
+    /// the node goes on to its next source, its tenant's general key, rather than failing; and it
+    /// comes back to its own key once a put gives it its value, since the put's notice names it
+    /// (`VaultSecretChangedPayload::matches_interest`).
     async fn list_then_get_first(
         &self,
         resource_type: &str,
@@ -1071,14 +1080,22 @@ impl VaultClient {
             ilk: ilk_filter,
             assigned_ilk: assigned_filter,
             tags: Vec::new(),
-            limit: Some(1),
+            limit: Some(RESOLVE_LIST_LIMIT),
         };
         let list = self.list(Some(filter), timeout).await?;
-        let Some(summary) = list.secrets.into_iter().next() else {
-            return Ok(None);
-        };
-        let response = self.get(&summary.key, timeout).await?;
-        Ok(response.value)
+        for summary in list.secrets {
+            if !summary.has_value {
+                tracing::warn!(
+                    key = %summary.key,
+                    resource_type,
+                    "the secret this node would read has no value yet (reserved for it): going on to the next source"
+                );
+                continue;
+            }
+            let response = self.get(&summary.key, timeout).await?;
+            return Ok(response.value);
+        }
+        Ok(None)
     }
 }
 
@@ -1416,6 +1433,81 @@ mod tests {
         let response_b = b.await.expect("task b").expect("get b");
         assert_eq!(response_a.value, Some(json!("secret_a")));
         assert_eq!(response_b.value, Some(json!("secret_b")));
+    }
+
+    /// A key reserved for this node with no value yet is passed over (FINDINGS A-424): the node
+    /// goes on to its tenant's general key, and never reads the reserved one.
+    #[tokio::test]
+    async fn a_reserved_key_is_passed_over_for_the_next_source() {
+        let (dispatcher, mut harness) =
+            crate::rpc::RouterDispatcherTestHarness::new("SY.test@motherbee", vault_test_profile());
+        let client = VaultClient::new(dispatcher.clone(), "motherbee".to_string(), caller());
+        let resolving = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .resolve_resource(ResourceType::Openai, "tnt:a", Duration::from_secs(2))
+                    .await
+            }
+        });
+        let answer = |request: &Message, msg: &str, payload: Value| Message {
+            routing: Routing {
+                src: "vault-uuid".to_string(),
+                src_l2_name: Some("SY.vault@motherbee".to_string()),
+                dst: Destination::Unicast("SY.test@motherbee".to_string()),
+                ttl: 16,
+                trace_id: request.routing.trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: SYSTEM_KIND.to_string(),
+                msg: Some(msg.to_string()),
+                ..Meta::default()
+            },
+            payload,
+        };
+        let summary = |key: &str, has_value: bool| {
+            json!({"key": key, "version": if has_value { 1 } else { 0 }, "has_value": has_value,
+                   "access_count": 0,
+                   "metadata": {"tenant_id": "tnt:a", "resource_type": "openai"}})
+        };
+        // Owned: none. Assigned: one reserved, with no value. General: one with a value.
+        for secrets in [
+            json!([]),
+            json!([summary("openai:a:reserved", false)]),
+            json!([summary("openai:a:general", true)]),
+        ] {
+            let list = harness
+                .next_outgoing_within(Duration::from_secs(2))
+                .await
+                .expect("a listing");
+            assert_eq!(list.meta.msg.as_deref(), Some(MSG_VAULT_LIST));
+            let count = secrets.as_array().map(Vec::len).unwrap_or_default();
+            harness
+                .inject(answer(
+                    &list,
+                    MSG_VAULT_LIST_RESPONSE,
+                    json!({"status": "ok", "count": count, "secrets": secrets}),
+                ))
+                .await
+                .expect("inject the listing");
+        }
+        let get = harness
+            .next_outgoing_within(Duration::from_secs(2))
+            .await
+            .expect("a read");
+        assert_eq!(get.meta.msg.as_deref(), Some(MSG_VAULT_GET));
+        assert_eq!(get.payload["key"], json!("openai:a:general"));
+        harness
+            .inject(answer(
+                &get,
+                MSG_VAULT_GET_RESPONSE,
+                json!({"status": "ok", "key": "openai:a:general", "has_value": true,
+                       "value": {"api_key": "general"}}),
+            ))
+            .await
+            .expect("inject the read");
+        let value = resolving.await.expect("the task").expect("resolved");
+        assert_eq!(value, Some(json!({"api_key": "general"})));
     }
 
     #[tokio::test]

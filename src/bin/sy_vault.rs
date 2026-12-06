@@ -1709,8 +1709,8 @@ impl VaultStore {
         #[cfg(test)]
         SECRETS_TABLE_READS.with(|reads| reads.set(reads.get() + 1));
         // Order most-recently-WRITTEN first so the consumer-resolution path (VaultClient
-        // ::resolve_resource -> list_then_get_first, which takes the FIRST match) selects
-        // the freshest secret when several share the same (resource_type, tenant, ilk) — the
+        // ::resolve_resource -> list_then_get_first, which takes the FIRST match holding a value)
+        // selects the freshest secret when several share the same (resource_type, tenant, ilk) — the
         // VA-J'-2e "most-recent-pool-wins" contract (resolve_resource's doc-comment promises
         // "most recent"). The prior `ORDER BY key` returned the alphabetically-first key.
         // We sort by `updated_at` (not `created_at`): `created_at` is frozen at INSERT and is
