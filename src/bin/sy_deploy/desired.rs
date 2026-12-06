@@ -57,7 +57,8 @@ pub struct DesiredPerson {
 }
 
 /// A connection's channel (stage 4 §2): its family and address, and its IO, whose connection
-/// SY.deploy checks (when its status reports one) before the IO works for the ED.
+/// SY.deploy checks (when its status reports one) before the IO works for the ED, recording what
+/// it reads (docs/io/io-email-imap-v1.md §4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesiredConnection {
     pub family: String,
@@ -65,7 +66,7 @@ pub struct DesiredConnection {
     pub reports_connection: bool,
     /// The role of its IO.
     pub role: String,
-    /// Whether its check passed already (the record's `connection_checked_at_ms`).
+    /// Whether its run checked it already (the record's `connection_check`).
     pub checked: bool,
 }
 
@@ -88,9 +89,8 @@ pub struct DesiredNode {
     /// Whom it works for, and as what (`set_ilk_works_for`); `None` for a node that carries no
     /// relation (an infrastructure's, an agent's or a connector's of every ED).
     pub relation: Option<Relation>,
-    /// Whether it takes back the retired ILK a node of its name left, of a deployment that holds
-    /// nothing (removed, FINDINGS A-373; failed at its connection, A-393): its ILK is restored
-    /// before its launch.
+    /// Whether it takes back the retired ILK a node of its name left, of a removed deployment
+    /// (FINDINGS A-373): its ILK is restored before its launch.
     pub revived: bool,
 }
 
@@ -191,6 +191,9 @@ pub struct DesiredVault {
     pub node_role: String,
     pub node_name: String,
     pub ilk_id: String,
+    /// A connection's own credential (`Package::is_connection_credential`): its assignment names
+    /// its resource type, so SY.vault reserves the key for the IO when the tenant holds none yet.
+    pub reserve: bool,
 }
 
 /// An asset in the form Archi writes it: through its type's builder, then checked and hashed.
@@ -333,7 +336,7 @@ pub fn desired_state(
                 .ok_or("the connection's address blank has no value")?,
             reports_connection: spec.reports_connection,
             role: node.role.clone(),
-            checked: record.connection_checked_at_ms.is_some(),
+            checked: record.connection_check.is_some(),
         }),
         _ => None,
     };
@@ -396,6 +399,7 @@ pub fn desired_state(
             node_role: node.role.clone(),
             node_name: node.node_name.clone(),
             ilk_id: node.ilk_id.clone(),
+            reserve: package.is_connection_credential(entry),
         });
     }
     let dropped = record
@@ -471,7 +475,7 @@ pub mod tests {
             founding: true,
             email: Some("laura@lab.test".to_string()),
             connection: None,
-            connection_checked_at_ms: None,
+            connection_check: None,
             blanks: ed_blanks("laura@lab.test"),
             hive: "worker1".to_string(),
             nodes: vec![RecordNode {
@@ -713,7 +717,7 @@ pub mod tests {
         record.grouping.conscious = Some("AI.ed4qm7k2xa@worker1".to_string());
         record.source = SourceRef {
             id: "email-imap".to_string(),
-            version: "1".to_string(),
+            version: "2".to_string(),
             hash: parsed.hash.clone(),
         };
         record.founding = false;
@@ -728,7 +732,7 @@ pub mod tests {
             role: "mailbox".to_string(),
             node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
             ilk_id: MAILBOX.to_string(),
-            runtime: "io.imap".to_string(),
+            runtime: "io.email.imap".to_string(),
             work_role: "channel".to_string(),
             revived_from: None,
             config: None,
@@ -778,14 +782,17 @@ pub mod tests {
         };
         assert_eq!(
             io.config["io"],
-            json!({
-                "address": "laura@lab.test",
-                "dst_node": "AI.ed4qm7k2xa@worker1",
-                "person_ilk": PERSON,
-                "take_since": "2026-11-28T14:02:11Z",
-            })
+            json!({"dst_node": "AI.ed4qm7k2xa@worker1", "person_ilk": PERSON})
         );
-        assert_eq!(io.config["imap"]["auth"]["key"], json!("acme-laura-imap"));
+        assert_eq!(io.config["email"]["address"], json!("laura@lab.test"));
+        assert_eq!(
+            io.config["email"]["take_since"],
+            json!("2026-11-28T14:02:11Z")
+        );
+        assert_eq!(
+            io.config["email"]["password"],
+            json!({"type": "vault_ref", "resource_type": "imap", "key": "acme-laura-imap"})
+        );
         assert_eq!(
             io.relation,
             Some(Relation {
@@ -801,6 +808,7 @@ pub mod tests {
                 node_role: "mailbox".to_string(),
                 node_name: "IO.imap.ed4qm7k2xa@worker1".to_string(),
                 ilk_id: MAILBOX.to_string(),
+                reserve: true,
             }]
         );
         // The same record always gives the same instant: a resume writes the same config.
@@ -809,12 +817,13 @@ pub mod tests {
             desired
         );
         // It carries the ED its config assigns and it works for (FINDINGS A-382); it revives
-        // nothing, its check not passed yet.
+        // nothing, its run not checked yet.
         assert_eq!(io.person(), Some(PERSON));
         assert!(!io.revived);
         let mut record = mailbox_record();
         record.nodes[0].revived_from = Some("dp6rrrrrrr".to_string());
-        record.connection_checked_at_ms = Some(1_795_874_532_000);
+        record.connection_check =
+            Some(json!({"state": "connected", "at_ms": 1_795_874_532_000u64}));
         let revived = desired_state(&email_imap(), &record).expect("revived");
         assert!(revived.nodes[0].revived);
         assert!(revived.connection.as_ref().is_some_and(|c| c.checked));

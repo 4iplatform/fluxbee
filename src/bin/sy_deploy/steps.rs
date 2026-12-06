@@ -13,14 +13,14 @@
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): the ED's
 //! person carries its email (`create_virtual_person`), and each connection is a later deployment
-//! into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key, and,
-//! when its status reports one, its connection checked (`check_connection`); only then its
-//! relation. The check stands while what it guards is not there: the IO's relation or, for an IO
-//! that revives a retired ILK (which keeps its relation), the check's pass in the record; once it
-//! is, a retry never checks again.
+//! into its grouping. A connection (stage 4 §2.4) brings its IO first: its launch, its key (its
+//! credential's, reserved for it when the tenant holds none yet: docs/io/io-email-imap-v1.md §4),
+//! and, when its status reports one, its connection checked (`check_connection`); only then its
+//! relation. Each run checks once: the check stands until its record holds what it read, so a
+//! retry never checks again, and an upgrade's or a going back's start clears it.
 //!
-//! A node whose name a deployment of its grouping that holds nothing left (a removed one, FINDINGS
-//! A-373; a connection's that did not connect, A-393) takes back that node's retired ILK:
+//! A node whose name a removed deployment of its grouping left (FINDINGS A-373) takes back that
+//! node's retired ILK:
 //! `restore_ilk` right before its launch (`run_node` on that ILK) or, for a WF,
 //! before its compile (the orchestrator registers the WF's node on the active ILK that holds its
 //! name), unless the identity SHM holds the ILK active already.
@@ -110,8 +110,8 @@ pub enum StepKind {
     RunNode {
         role: String,
     },
-    /// A retired ILK a node of a deployment that holds nothing left, taken back (`restore_ilk`,
-    /// FINDINGS A-373, A-393) before its node is launched on it. One identity no longer holds
+    /// A retired ILK a node of a removed deployment left, taken back (`restore_ilk`, FINDINGS
+    /// A-373) before its node is launched on it. One identity no longer holds
     /// (purged) is replaced by a new one, and the plan is made again.
     RestoreIlk {
         role: String,
@@ -131,8 +131,8 @@ pub enum StepKind {
     StartNode {
         role: String,
     },
-    /// A connection's IO's status read until it says its connection's state (stage 4 §2.4):
-    /// `connected` goes on, a failure fails the run with `CONNECTION_FAILED`.
+    /// A connection's IO's status read until it says a state of its connection that is not
+    /// `connecting` (docs/io/io-email-imap-v1.md §4): recorded, and the run goes on.
     CheckConnection {
         role: String,
     },
@@ -595,21 +595,22 @@ fn push_vault(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
             .get(&entry.key)
             .is_some_and(|ilks| ilks.iter().any(|ilk| ilk == &entry.ilk_id));
         if !assigned {
+            let mut params = json!({
+                "key": entry.key,
+                "tenant_id": desired.tenant_id,
+                "assigned_ilks": [entry.ilk_id],
+            });
+            // A connection's own credential, which the order does not require: SY.vault reserves
+            // its key for the IO when the tenant holds none yet, and checks its type when it does.
+            if entry.reserve {
+                params["resource_type"] = json!(entry.resource_type);
+            }
             steps.push(step(
                 StepKind::VaultAssign {
                     key: entry.key.clone(),
                 },
                 format!("vault_assign:{}", entry.node_role),
-                admin(
-                    "vault_assign",
-                    MOTHERBEE,
-                    json!({
-                        "key": entry.key,
-                        "tenant_id": desired.tenant_id,
-                        "assigned_ilks": [entry.ilk_id],
-                    }),
-                    ACTION_WAIT,
-                ),
+                admin("vault_assign", MOTHERBEE, params, ACTION_WAIT),
             ));
         }
     }
@@ -681,25 +682,14 @@ fn push_connection_relations(steps: &mut Vec<Step>, desired: &DesiredState, obse
 }
 
 /// The steps still missing, in order, the record's last; or, while a WF's ILK is not known yet,
-/// up to the read of its node. A connection's: its IO, its key, its connection checked until its
-/// check passed or its IO works for the ED (a revived IO's relation, kept from its former life,
-/// does not count), then its relation. The nodes a run in place drops are retired after the keys.
-/// Each IO that carries a person is read until identity confirms it, right before the record.
+/// up to the read of its node. A connection's: its IO, its key, its connection checked once a run
+/// (until its record holds what the check read), then its relation. The nodes a run in place
+/// drops are retired after the keys. Each IO that carries a person is read until identity
+/// confirms it, right before the record.
 pub fn build_steps(desired: &DesiredState, observed: &Observed) -> Vec<Step> {
     let mut steps = Vec::new();
     if let Some(connection) = &desired.connection {
-        let working = desired.nodes.iter().all(|node| {
-            related(
-                node,
-                observed
-                    .nodes
-                    .get(&node.role)
-                    .and_then(|seen| seen.ilk.as_ref()),
-            )
-        });
-        let revived = desired.nodes.iter().any(|node| node.revived);
-        let check = !connection.checked && (revived || !working);
-        push_connection_io(&mut steps, desired, observed, check);
+        push_connection_io(&mut steps, desired, observed, !connection.checked);
         push_connection_relations(&mut steps, desired, observed);
         push_retires(&mut steps, desired);
         push_person_checks(&mut steps, desired, observed);
@@ -971,7 +961,7 @@ mod tests {
         // A config not known: restarted.
         assert!(restart_needed("AI", "ai.generic", None, &model));
         // The IO skeleton applies a whole config live; any other runtime restarts.
-        assert!(!restart_needed("IO", "io.imap", Some(&before), &speaks));
+        assert!(!restart_needed("IO", "io.email.imap", Some(&before), &speaks));
         assert!(!restart_needed("IO", "io.crm", None, &speaks));
         assert!(restart_needed("AI", "ai.other", Some(&before), &model));
     }
@@ -1169,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_added_later_is_checked_until_its_io_works_for_the_ed() {
+    fn a_connection_is_checked_once_a_run_until_its_record_holds_the_check() {
         let desired = desired_state(&email_imap(), &mailbox_record()).expect("desired");
         let steps = build_steps(&desired, &Observed::default());
         assert_eq!(
@@ -1183,8 +1173,20 @@ mod tests {
                 "record_active",
             ]
         );
-        // Running, its key given, its relation held: its person read until identity confirms it,
-        // and once its status says so, nothing but the record.
+        // Its own credential's key, which the order does not require: given with its type, so
+        // SY.vault reserves it for the IO when the tenant holds none yet (FINDINGS A-424).
+        assert_eq!(
+            steps[1].call.as_ref().expect("the assign").params,
+            json!({
+                "key": "acme-laura-imap",
+                "tenant_id": desired.tenant_id,
+                "assigned_ilks": [MAILBOX],
+                "resource_type": "imap",
+            })
+        );
+        // Running, its key given, its relation held: its connection checked all the same while
+        // the record does not hold this run's check (FINDINGS A-429), and its person read until
+        // identity confirms it.
         let mut observed = Observed {
             nodes: BTreeMap::from([(
                 "mailbox".to_string(),
@@ -1198,17 +1200,26 @@ mod tests {
         };
         assert_eq!(
             labels(&build_steps(&desired, &observed)),
-            ["check_person:mailbox", "record_active"]
+            [
+                "check_connection:mailbox",
+                "check_person:mailbox",
+                "record_active"
+            ]
         );
         observed
             .nodes
             .get_mut("mailbox")
             .expect("mailbox")
             .person_confirmed = true;
-        assert_eq!(labels(&build_steps(&desired, &observed)), ["record_active"]);
-        // Its check passed, recorded: not checked again, its relation not held yet.
+        assert_eq!(
+            labels(&build_steps(&desired, &observed)),
+            ["check_connection:mailbox", "record_active"]
+        );
+        // Its check recorded, whatever it read: not checked again in the run, whatever else is
+        // still missing.
         let mut checked = desired.clone();
         checked.connection.as_mut().expect("connection").checked = true;
+        assert_eq!(labels(&build_steps(&checked, &observed)), ["record_active"]);
         assert_eq!(
             labels(&build_steps(&checked, &Observed::default())),
             [
@@ -1247,7 +1258,7 @@ mod tests {
     }
 
     #[test]
-    fn a_revived_connection_restores_its_ilk_first_and_is_checked_though_it_works_for_the_ed() {
+    fn a_revived_connection_restores_its_ilk_first() {
         let desired = revived_mailbox();
         assert!(desired.nodes[0].revived);
         let steps = build_steps(&desired, &Observed::default());
@@ -1277,8 +1288,8 @@ mod tests {
             json!(MAILBOX)
         );
         // Restored: its ILK active, with the relation and the key it kept from its former life.
-        // It is launched on it, and its connection is checked all the same, until its pass is
-        // recorded.
+        // It is launched on it, and its connection checked as in any run, until the record holds
+        // the check.
         let restored = Observed {
             nodes: BTreeMap::from([(
                 "mailbox".to_string(),

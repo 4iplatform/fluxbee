@@ -188,6 +188,10 @@ pub mod fake {
         pub person_lag: BTreeMap<String, usize>,
         /// key -> (tenant, resource_type, owner ILK, assigned ILKs)
         pub secrets: BTreeMap<String, (String, String, Option<String>, Vec<String>)>,
+        /// The keys reserved for their nodes that hold no value yet (SY.vault's `has_value`
+        /// false): a `vault_assign` with a `resource_type` makes one, a test's put gives it its
+        /// value (`Fake::put_value`).
+        pub reserved: BTreeSet<String>,
         /// SY.wf-rules' workflows, by hive and name: their definition.
         pub workflows: BTreeMap<(String, String), Value>,
         /// Every call, in order.
@@ -282,7 +286,7 @@ pub mod fake {
     impl Fake {
         /// The motherbee with one live worker, `worker1`, the tenant `pruebas` with an anthropic
         /// key, a mailbox's password and a CRM's key, and the runtimes current (the billing
-        /// capability's connectors, `io.crm` and `io.erp`, a test's own); an io.imap that
+        /// capability's connectors, `io.crm` and `io.erp`, a test's own); an io.email.imap that
         /// connects at once.
         pub fn installation() -> Fake {
             let fake = Fake::default();
@@ -310,10 +314,11 @@ pub mod fake {
                     .insert("io.erp".to_string(), "0.1.159".to_string());
                 state
                     .runtimes
-                    .insert("io.imap".to_string(), "0.1.167".to_string());
-                state
-                    .connection_script
-                    .insert("io.imap".to_string(), vec![json!({"state": "connected"})]);
+                    .insert("io.email.imap".to_string(), "0.1.189".to_string());
+                state.connection_script.insert(
+                    "io.email.imap".to_string(),
+                    vec![json!({"state": "connected"})],
+                );
                 state.secrets.insert(
                     "acme-laura-imap".to_string(),
                     (TENANT.to_string(), "imap".to_string(), None, Vec::new()),
@@ -363,6 +368,11 @@ pub mod fake {
 
         pub fn clear_calls(&self) {
             self.state.lock().expect("fake").calls.clear();
+        }
+
+        /// A put that gives a reserved key its value, as Cloud's `put_token` does.
+        pub fn put_value(&self, key: &str) {
+            self.state.lock().expect("fake").reserved.remove(key);
         }
 
         /// The operator's purge of a marked ILK: identity holds it no more.
@@ -627,7 +637,12 @@ pub mod fake {
                             extensions.insert("connection".to_string(), connection);
                         }
                     }
-                    if let Some(person) = state.person_status(&node) {
+                    // As the IO skeleton: its channel does not run while it waits for its
+                    // credential, and it says nothing of its person until it runs.
+                    let waiting = extensions
+                        .get("connection")
+                        .is_some_and(|connection| connection["state"] == "waiting_credential");
+                    if let Some(person) = state.person_status(&node).filter(|_| !waiting) {
                         extensions.insert("person_ilk".to_string(), person);
                     }
                     if !extensions.is_empty() {
@@ -702,7 +717,9 @@ pub mod fake {
                             if !assigned.is_empty() {
                                 metadata["assigned_ilks"] = json!(assigned);
                             }
-                            json!({"key": key, "metadata": metadata, "version": 1, "access_count": 0})
+                            let has_value = !state.reserved.contains(key);
+                            json!({"key": key, "metadata": metadata, "version": u8::from(has_value),
+                                "has_value": has_value, "access_count": 0})
                         })
                         .collect();
                     AdminOutcome::Ok(json!({"status": "ok", "secrets": secrets}))
@@ -719,14 +736,37 @@ pub mod fake {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // As SY.vault's reservation (FINDINGS A-424): with a resource_type, a key that
+                    // is not there is made for the nodes named, with no value; one there must be
+                    // of that type.
+                    let resource_type = params["resource_type"].as_str().map(str::to_string);
+                    let has_value = !state.reserved.contains(&key);
                     match state.secrets.get_mut(&key) {
+                        Some(secret)
+                            if resource_type
+                                .as_ref()
+                                .is_some_and(|resource_type| *resource_type != secret.1) =>
+                        {
+                            refused("RESOURCE_TYPE_MISMATCH")
+                        }
                         Some(secret) => {
                             secret.3 = assigned.clone();
-                            AdminOutcome::Ok(
-                                json!({"status": "ok", "key": key, "assigned_ilks": assigned}),
-                            )
+                            AdminOutcome::Ok(json!({"status": "ok", "key": key,
+                                "assigned_ilks": assigned, "has_value": has_value}))
                         }
-                        None => refused("KEY_NOT_FOUND"),
+                        None => match resource_type {
+                            Some(resource_type) => {
+                                let tenant = text("tenant_id");
+                                state.secrets.insert(
+                                    key.clone(),
+                                    (tenant, resource_type, None, assigned.clone()),
+                                );
+                                state.reserved.insert(key.clone());
+                                AdminOutcome::Ok(json!({"status": "ok", "key": key,
+                                    "assigned_ilks": assigned, "has_value": false}))
+                            }
+                            None => refused("KEY_NOT_FOUND"),
+                        },
                     }
                 }
                 // As the orchestrator's KILL_NODE: a stop keeps the node's files (it reads STOPPED;

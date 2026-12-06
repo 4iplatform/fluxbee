@@ -527,7 +527,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
-    const EMAIL_IMAP_1: &str = include_str!("../../fixtures/packages/email-imap-1.json");
+    const EMAIL_IMAP_2: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 
     /// A scratch dir with a system store and an own store.
     struct Scratch {
@@ -719,7 +719,7 @@ mod tests {
         system_origin["origin"] = json!("system");
         let mut kindless = derived("billing", "1");
         kindless.as_object_mut().unwrap().remove("kind");
-        let mut connection: Value = serde_json::from_str(EMAIL_IMAP_1).expect("email-imap 1");
+        let mut connection: Value = serde_json::from_str(EMAIL_IMAP_2).expect("email-imap 2");
         connection["id"] = json!("mailbox");
         connection["origin"] = json!("catalog");
         for (candidate, why) in [

@@ -46,11 +46,10 @@ pub struct SourceRef {
 /// orchestrator's: empty until SY.deploy reads it from the node's status, after its
 /// `wf_rules_compile_apply`; its runtime is `wf.<workflow>`, which SY.wf-rules versions.
 ///
-/// A node whose name a deployment of the same grouping that holds nothing left (a removed one,
-/// FINDINGS A-373, or one that failed at its connection, A-393) takes back that node's ILK,
-/// retired and not purged: `revived_from` names that deployment, and its steps restore the ILK
-/// (`restore_ilk`) before the node is launched on it. An ILK found purged is replaced by a new
-/// one, and `revived_from` goes.
+/// A node whose name a removed deployment of the same grouping left (FINDINGS A-373) takes back
+/// that node's ILK, retired and not purged: `revived_from` names that deployment, and its steps
+/// restore the ILK (`restore_ilk`) before the node is launched on it. An ILK found purged is
+/// replaced by a new one, and `revived_from` goes.
 ///
 /// `config` is what the node was last given (docs/deployment-versions-v1.md D8): an AI's or an
 /// IO's config at its launch or its last config set, a WF's definition at its last compile; an
@@ -200,9 +199,7 @@ pub struct RunTarget {
     pub vault: Vec<RecordVault>,
 }
 
-/// Why a deployment is `failed`: the operation, the step, its code and its detail. A connection
-/// that did not connect (`CONNECTION_FAILED`, docs/digital-executive-v1-stage-4.md §2.4) carries
-/// what its IO's status said of it: `{state, detail?, fingerprint?, subject?, issuer?}`.
+/// Why a deployment is `failed`: the operation, the step, its code and its detail.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Failure {
     /// `deploy`, `upgrade`, `rollback` or `remove`.
@@ -211,27 +208,15 @@ pub struct Failure {
     pub error_code: String,
     pub error_detail: String,
     pub at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<Value>,
 }
 
 impl Failure {
-    /// Whether it is a connection's that did not connect: its IO retired, nothing else made, so
-    /// it holds nothing and resumes never. A new order goes under a new request key, and takes
-    /// back its IO's ILK (FINDINGS A-393).
-    pub fn at_connection(&self) -> bool {
-        self.error_code == CONNECTION_FAILED
-    }
-
     /// Whether it is an upgrade's or a going back's (D3): the deployment runs its current version
     /// still, and the same order again, another upgrade or a going back follows it.
     pub fn in_place(&self) -> bool {
         self.operation == HOW_UPGRADE || self.operation == HOW_ROLLBACK
     }
 }
-
-/// A deployment's failure when its connection did not connect (stage 4 §2.4).
-pub const CONNECTION_FAILED: &str = "CONNECTION_FAILED";
 
 /// A connection's deployment's channel: its family and its address, as its blanks gave it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -281,11 +266,14 @@ pub struct DeploymentRecord {
     /// A connection's: its family and its address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<RecordConnection>,
-    /// A connection's: when its check passed (`check_connection`), so a retry or a restart does
-    /// not check it again. An IO that revives a retired ILK keeps that ILK's relation to the ED
-    /// (FINDINGS A-373), so the relation alone no longer says the check passed.
+    /// A connection's: what its run's check read of it (`check_connection`,
+    /// docs/io/io-email-imap-v1.md §4), `{at_ms, state, detail?, fingerprint?, subject?, issuer?}`:
+    /// the first state its IO's status said that is not `connecting`, else what it last said
+    /// within the wait, or `unknown` when it said nothing of its connection. Whatever it says, the
+    /// run goes on. Each run checks once, so a retry or a restart does not check again; an
+    /// upgrade's or a going back's start clears it, and its run checks again (FINDINGS A-429).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_checked_at_ms: Option<u64>,
+    pub connection_check: Option<Value>,
     /// Its current version's blanks; its first order's until that run ends well.
     pub blanks: Value,
     pub hive: String,
@@ -431,17 +419,11 @@ impl DeploymentRecord {
         n
     }
 
-    /// Whether it failed at its connection (`CONNECTION_FAILED`): it holds nothing.
-    pub fn failed_at_connection(&self) -> bool {
-        self.state == DeploymentState::Failed
-            && self.failure.as_ref().is_some_and(Failure::at_connection)
-    }
-
     /// Whether it holds what its blanks gave it (a connection's address, its ED's email, a
     /// credential key), its package in its grouping and its nodes' names: every deployment that is
-    /// not removed, but one that failed at its connection.
+    /// not removed.
     pub fn holds(&self) -> bool {
-        self.state != DeploymentState::Removed && !self.failed_at_connection()
+        self.state != DeploymentState::Removed
     }
 
     pub fn note(&mut self, at_ms: u64, what: &str, by: &str, detail: Option<String>) {

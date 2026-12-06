@@ -91,7 +91,7 @@ pub const REF_GROUPING_CONSCIOUS: &str = "grouping.conscious";
 
 /// The ref of the deployment's own creation, for any package: the RFC 3339 instant in UTC, to the
 /// second, at which SY.deploy made its record (`rfc3339_utc`). A connection's IO takes it as where
-/// the history of its channel ends for the ED (io.imap's `io.take_since`).
+/// the history of its channel ends for the ED (io.email.imap's `email.take_since`).
 pub const REF_DEPLOYMENT_CREATED_AT: &str = "deployment.created_at";
 
 /// The family of an email connection: an ED's carries the email the ED was born with (stage 4
@@ -579,6 +579,19 @@ impl Package {
     pub fn connection_node(&self) -> Option<&NodeSpec> {
         self.connection.as_ref()?;
         self.nodes.first()
+    }
+
+    /// Whether a vault entry gives the connection's own credential: its key to the connection's
+    /// IO, of the type its sheet's credential names (docs/io/io-email-imap-v1.md §4). The IO waits
+    /// for its value (`waiting_credential`), so an order does not require the key, and SY.deploy's
+    /// assignment reserves it for the IO when the tenant holds none yet.
+    pub fn is_connection_credential(&self, entry: &VaultSpec) -> bool {
+        match (&self.connection, self.connection_node()) {
+            (Some(connection), Some(node)) => {
+                entry.to == node.role && entry.resource_type == connection.credential.resource_type
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1875,7 +1888,7 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
 
 /// An email address's shape: one `@`, a local part of at most 64 bytes and a domain with a dot,
 /// at most 254 bytes in all, with no white space, control character, bracket, comma, semicolon or
-/// quote (as io.imap reads its `io.address`).
+/// quote: an address io.email.imap takes as its `email.address`.
 pub fn is_email_address(address: &str) -> bool {
     let Some((local, domain)) = address.split_once('@') else {
         return false;
@@ -1947,14 +1960,18 @@ fn check_vault_key(blank: &str, field: &str, value: Option<&Value>) -> Result<()
     Ok(())
 }
 
-/// A key the tenant must hold for a deployment: its name and its `resource_type`.
+/// A key a deployment's blanks name: its name, its `resource_type` and the blank that names it.
+/// The tenant must hold it with a value (`CREDENTIAL_MISSING`), but a connection's own credential
+/// (`Package::is_connection_credential`), whose IO waits for its value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyRequirement {
     pub key: String,
     pub resource_type: String,
+    pub blank: String,
+    pub connection_credential: bool,
 }
 
-/// The keys the blanks name, each of the resource type its blank says (`CREDENTIAL_MISSING`).
+/// The keys the blanks name, each of the resource type its blank says.
 pub fn key_requirements(package: &Package, blanks: &Value) -> Vec<KeyRequirement> {
     let mut out = Vec::new();
     for blank in &package.blanks {
@@ -1966,9 +1983,15 @@ pub fn key_requirements(package: &Package, blanks: &Value) -> Vec<KeyRequirement
             _ => None,
         };
         if let Some(key) = key.and_then(Value::as_str) {
+            let connection_credential = package.vault.iter().any(|entry| {
+                package.is_connection_credential(entry)
+                    && entry.key.get("$blank").and_then(Value::as_str) == Some(blank.name.as_str())
+            });
             out.push(KeyRequirement {
                 key: key.to_string(),
                 resource_type,
+                blank: blank.name.clone(),
+                connection_credential,
             });
         }
     }
@@ -2103,8 +2126,9 @@ pub mod tests {
     /// (docs/digital-executive-v1.md §61).
     pub const PLAIN_ED_4: &str = include_str!("../packaging/solutions/plain-ed/4.json");
 
-    /// An email connection (stage 4 §6), the fixture of the generic connection's checks.
-    pub const EMAIL_IMAP: &str = include_str!("fixtures/packages/email-imap-1.json");
+    /// The mailbox on a mail server, as the .deb ships it (docs/io/io-email-imap-v1.md §3): the
+    /// generic connection's checks read it.
+    pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/2.json");
 
     pub fn plain_ed_4() -> ParsedPackage {
         shipped(PLAIN_ED_4)
@@ -2772,7 +2796,7 @@ pub mod tests {
                 let fields = node.as_object_mut().expect("o");
                 fields.remove("provider");
                 fields.remove("definition");
-                node["runtime"] = json!("io.imap");
+                node["runtime"] = json!("io.email.imap");
                 node["config"] = json!({});
             }
             other["nodes"].as_array_mut().expect("nodes").push(node);
@@ -2989,7 +3013,22 @@ pub mod tests {
             key_requirements(&billing, &json!({"crm_key": "acme-crm"})),
             [KeyRequirement {
                 key: "acme-crm".to_string(),
-                resource_type: "api_key".to_string()
+                resource_type: "api_key".to_string(),
+                blank: "crm_key".to_string(),
+                connection_credential: false,
+            }]
+        );
+        // A connection's own credential, whose IO waits for its value
+        // (docs/io/io-email-imap-v1.md §4).
+        let mailbox = json!({"address": "laura@acme.example", "imap_host": "mail.acme.example",
+            "smtp_host": "mail.acme.example", "credential_key": "acme-laura-imap"});
+        assert_eq!(
+            key_requirements(&shipped(EMAIL_IMAP).package, &mailbox),
+            [KeyRequirement {
+                key: "acme-laura-imap".to_string(),
+                resource_type: "imap".to_string(),
+                blank: "credential_key".to_string(),
+                connection_credential: true,
             }]
         );
     }
@@ -3060,7 +3099,7 @@ pub mod tests {
                 node.runtime.as_str(),
                 node.work_role.as_str()
             ),
-            ("IO", Some("imap"), "io.imap", "channel")
+            ("IO", Some("imap"), "io.email.imap", "channel")
         );
         let sheet: Vec<(&str, &str, bool)> = email
             .blanks
@@ -3354,7 +3393,7 @@ pub mod tests {
         for (value, expected) in [
             (
                 change(&|v| {
-                    v["nodes"][0]["config"]["imap"]["port"] = json!({"$blank": "imap_port"})
+                    v["nodes"][0]["config"]["email"]["imap_port"] = json!({"$blank": "imap_port"})
                 }),
                 "optional blank 'imap_port'",
             ),

@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "id": "email-imap",
-  "version": "1",
+  "version": "2",
   "kind": "connection",
   "origin": "system",
   "offered_to": {"tenants": "all"},
   "title": "Email on a mail server (IMAP and SMTP)",
-  "description": "A Digital Executive's mailbox on a mail server of its own: io.imap reads its inbox over IMAP and sends its answers over SMTP, with the mailbox's password from the tenant's vault. Its address is the ED's email, unique in the installation; deployed with the ED at its birth, it is checked before the ED is born.",
+  "description": "A Digital Executive's mailbox on a mail server: io.email.imap reads its inbox over IMAP and sends its answers over SMTP, with the mailbox's password from the tenant's vault. Its address is the ED's email, unique in the installation. It may be ordered before its password: its key is reserved for its IO, which waits for it (waiting_credential) and connects once it is put.",
   "family": "email",
   "address": {"$blank": "address"},
   "credential": {
@@ -70,7 +70,7 @@
       "name": "tls_fingerprint",
       "type": "fingerprint",
       "optional": true,
-      "description": "The one certificate the servers may present, pinned: the SHA-256 of its DER, 64 lowercase hex, as a failed connection names it. Without it, the certificate must chain to a public authority and name the host."
+      "description": "A certificate the user accepts, taken as it is, with no name or date checked: the SHA-256 of its DER, 64 lowercase hex, as an untrusted_certificate names it. A certificate of a public authority that names the host is still taken, pinned or not."
     },
     {
       "name": "credential_key",
@@ -84,32 +84,30 @@
       "role": "mailbox",
       "kind": "IO",
       "middle": "imap",
-      "runtime": "io.imap",
+      "runtime": "io.email.imap",
       "work_role": "channel",
       "config": {
         "io": {
-          "address": {"$blank": "address"},
           "dst_node": {"$ref": "grouping.conscious"},
-          "person_ilk": {"$ref": "grouping.ilk_id"},
-          "take_since": {"$ref": "deployment.created_at"}
+          "person_ilk": {"$ref": "grouping.ilk_id"}
         },
-        "imap": {
-          "host": {"$blank": "imap_host"},
-          "port": {"$blank": "imap_port", "optional": true},
-          "security": {"$blank": "imap_security", "optional": true},
+        "email": {
+          "address": {"$blank": "address"},
+          "imap_host": {"$blank": "imap_host"},
+          "imap_port": {"$blank": "imap_port", "optional": true},
+          "imap_security": {"$blank": "imap_security", "optional": true},
+          "smtp_host": {"$blank": "smtp_host"},
+          "smtp_port": {"$blank": "smtp_port", "optional": true},
+          "smtp_security": {"$blank": "smtp_security", "optional": true},
           "username": {"$blank": "username", "optional": true},
-          "auth": {
+          "tls_fingerprint": {"$blank": "tls_fingerprint", "optional": true},
+          "take_since": {"$ref": "deployment.created_at"},
+          "password": {
             "type": "vault_ref",
             "resource_type": "imap",
             "key": {"$blank": "credential_key"}
           }
-        },
-        "smtp": {
-          "host": {"$blank": "smtp_host"},
-          "port": {"$blank": "smtp_port", "optional": true},
-          "security": {"$blank": "smtp_security", "optional": true}
-        },
-        "tls_fingerprint": {"$blank": "tls_fingerprint", "optional": true}
+        }
       }
     }
   ],

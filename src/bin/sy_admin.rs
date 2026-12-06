@@ -15674,10 +15674,6 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // the ED's. SY.deploy's ADDRESS_TAKEN (another holds the address) is identity's 409 below.
         | "ONE_EMAIL_PER_ED"
         | "ADDRESS_NOT_THE_EDS" => 409,
-        // A connection that did not connect (its IO's credential, certificate or server refused),
-        // the failure of its deployment and the answer to its order sent again, with what the IO
-        // said in payload.failure.connection.
-        "CONNECTION_FAILED" => 422,
         "HIVE_UNAVAILABLE" | "DEPLOY_UNAVAILABLE" => 503,
         "UNAUTHORIZED"
         | "SYSTEM_ILK_PROTECTED"
@@ -15733,7 +15729,8 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // domain.
         | "KEY_TAKEN"
         // A vault key of another resource type than the request names: a put on a key reserved
-        // for its node, or a vault_assign that reserves (FINDINGS A-424).
+        // for its node, a vault_assign that reserves (FINDINGS A-424), or SY.deploy's order of a
+        // connection whose credential key is of another type.
         | "RESOURCE_TYPE_MISMATCH"
         | "TENANT_NAME_TAKEN"
         | "TENANT_DOMAIN_TAKEN"
@@ -17936,7 +17933,7 @@ fn admin_action_summary(action: &str) -> &'static str {
         "cd_deploy" => "Deploy a source, with its blanks, into a grouping through SY.deploy: a grouping of kind ed with no id is a new Digital Executive (the source plain-ed), born with its email (the blank email) and no connection; with an ED's id, a capability or a connection of that ED. Answers accepted (202) at once; cd_get follows it to active or failed.",
         "cd_upgrade" => "Upgrade one deployment in place through SY.deploy: to a version of its package offered to it, or to the version it runs with other blanks. The same nodes and ILKs: new configs live or with a restart, a role added launched, one dropped retired. Answers 202 at once; cd_get follows it to active on a new version, or failed with its version kept.",
         "cd_rollback" => "Take one deployment back in place through SY.deploy, to one of its last three versions (the previous one by default), as a new version with that one's package, on SY.deploy's copy, and its blanks. Answers 202 at once, with a warning when that version is no longer offered; cd_get follows it.",
-        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection that did not connect what its IO said.",
+        "cd_get" => "Read one deployment from SY.deploy: its state (deploying, active, upgrading, failed, removing, removed), grouping, source, blanks and nodes with their status, its versions, the current one, the target of a run under way and the versions a going back takes; a failed one names its operation, step and code, and a connection what its run's check read of it.",
         "cd_list" => "List SY.deploy's deployments, by tenant, grouping kind or grouping.",
         "cd_remove" => "Remove one deployment, or a whole grouping, through SY.deploy: each node retired (kill_node with retire_instance), an ED marked last (delete_ilk); a connection's removal retires its IO, and the ED keeps its email. Answers accepted (202) at once; cd_get follows it to removed.",
         "cd_catalog" => "List the packages SY.deploy offers, ready to deploy (the ones Fluxbee ships and Archi's releases, less those the operator withdrew): each with its kind (executive, capability, infrastructure, connection), origin (system, catalog, custom), title, description, versions and blanks (each with its type, description and whether it is optional), and a connection's family, address and credential, the sheet Cloud draws its form from; optionally of one kind, or those offered to one ED (grouping_id).",
@@ -20446,11 +20443,11 @@ const VIRTUAL_PERSON_CLOUD_NOTE: &str = "Fluxbee Cloud's call on a virtual perso
 
 /// An upgrade's and a going back's codes (docs/deployment-versions-v1.md D4, D5): cd_deploy's, as
 /// its note says them.
-const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const IN_PLACE_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee as cd_deploy is, with _caller stamped by SY.admin; Fluxbee Cloud's for its own tenant only (NOT_FOUND for another's). Codes, as cd_deploy's notes say them: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE; 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE, RESOURCE_TYPE_MISMATCH, ADDRESS_TAKEN, ADDRESS_NOT_THE_EDS; 503 HIVE_UNAVAILABLE, BUSY and DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What every one of SY.deploy's orders says of its path, its callers and its codes
 /// (docs/digital-executive-v1-stage-2.md §2).
-const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 422 CONNECTION_FAILED (a cd_deploy again of a deployment whose connection did not connect: payload.failure.connection says what its IO said); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
+const DEPLOY_ORDER_NOTE: &str = "Forwarded to SY.deploy@motherbee (docs/digital-executive-v1-stage-2.md §2) with _caller {by, tenant_id} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST), and a null field is not sent. Only Fluxbee Cloud's names a tenant, the one it claims: SY.deploy answers NOT_FOUND for another tenant's. Codes: 400 INVALID_REQUEST, BLANK_INVALID; 404 NOT_FOUND, SOURCE_NOT_FOUND, RUNTIME_NOT_AVAILABLE (a package's runtime this installation has no current version of: it never comes by waiting, FINDINGS A-414); 409 REQUEST_KEY_REUSED, AI_KEY_MISSING, CREDENTIAL_MISSING, CREDENTIAL_IN_USE (a credential key another deployment of the tenant holds, or two blanks of the order name: a key is one node's; payload.blank names the blank by its place in the order, payload.held_by the deployment that holds it or payload.same_key_as the other blank), RESOURCE_TYPE_MISMATCH (a connection's credential key the tenant holds of another resource_type; payload.blank names the blank), DEPLOYMENT_NOT_REMOVABLE, and an ED's email's or a connection's (docs/digital-executive-v1.md §61, stage 4 §2.4) ADDRESS_TAKEN (another ED's address, a Fluxbee Cloud login, a person's email in identity, or another deployment's), ONE_EMAIL_PER_ED (a second email connection of one ED), ADDRESS_NOT_THE_EDS (an email connection of an ED that carries another email than the one the ED was born with); 503 HIVE_UNAVAILABLE, BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
 
 /// What SY.deploy's housekeeping says of its route: Archi's and the operator's, never Cloud's.
 const DEPLOY_HOUSEKEEPING_NOTE: &str = "Forwarded to SY.deploy@motherbee as a command with _caller {by, tenant_id: null} stamped by SY.admin: a request that carries _caller is refused (INVALID_REQUEST). Archi's over the mesh, and the operator's over HTTP and through the executor; never Fluxbee Cloud's. It does not undo itself: what goes does not come back. Codes besides its own: 400 INVALID_REQUEST; 503 BUSY and, with no answer in 10 s, DEPLOY_UNAVAILABLE, each with payload.retryable true.";
@@ -21253,31 +21250,32 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
             "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 4), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
-            "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first and its connection is checked (a failure retires that IO alone), then it works for the ED. An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first). One whose check failed (CONNECTION_FAILED) holds nothing: its order again answers its failure, and sent again under a new request_key (a new password through put_token on the same key, or the certificate's fingerprint in tls_fingerprint) it is taken at once and revives the failed deployment's IO on the same ILK; the failed one stays failed beside it.",
-            "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed, and not failed at its connection), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (connections[0].blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
+            "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first).",
+            "A connection's own credential may come after its order: the tenant need not hold its key (no CREDENTIAL_MISSING for it), which is reserved for its IO with no value (vault_list's has_value false); the IO waits for it (waiting_credential) and connects once a put_token of the credential's resource_type gives it its value. A key of that name of another resource_type answers RESOURCE_TYPE_MISMATCH (409) before anything, payload.blank naming the blank. Every other key the blanks name must be in the tenant's vault with a value (CREDENTIAL_MISSING).",
+            "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
             "A failed deployment stays failed, with its step and code: cd_deploy again with the same request_key resumes it; cd_remove ends what was made.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_remove" => vec![
             "Exactly one of deployment_id and grouping_id (over HTTP, the path's): anything else is refused with INVALID_REQUEST before SY.deploy is asked.",
-            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity; one whose check failed, sent again since, retires nothing, its IO the new deployment's. Answers 202 {accepted: true}; cd_get follows it.",
+            "A grouping's deployments go newest first (an ED's capabilities and connections before its executive), each node retired (kill_node with retire_instance: its ILK marked, its secrets kept), then the ED marked (delete_ilk); the records go to removed. The founding deployment alone, while its grouping has others, answers DEPLOYMENT_NOT_REMOVABLE (409). A connection's removal retires its IO: the ED keeps its email in identity. Answers 202 {accepted: true}; cd_get follows it.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_upgrade" => vec![
-            "The deployment is the path's (POST /cd/deployments/{deployment_id}/upgrade), never the body's; the body names version, request_key and blanks, the ones that change. The version: one cd_catalog offers the deployment (SOURCE_NOT_FOUND otherwise), or the one it runs, for its blanks alone, on its own copy. A blank not sent keeps its value; one the version adds with no value is refused (BLANK_INVALID), and so is one that goes into an executive's person (its names, email and settings), which identity holds and edits.",
+            "The deployment is the path's (POST /cd/deployments/{deployment_id}/upgrade), never the body's; the body names version, request_key and blanks, the ones that change. The version: one cd_catalog offers the deployment (SOURCE_NOT_FOUND otherwise), or the one it runs, for its blanks alone, on its own copy. A blank not sent keeps its value; one the version adds with no value is refused (BLANK_INVALID), and so is one that goes into an executive's person (its names, email and settings), which identity holds and edits, and a connection's address: a new address is a new connection, this one removed and another added.",
             "Checked as a new order (credentials, room for the nodes it adds, runtimes, keys, address), then answered before any step: 202 {accepted: true, deployment_id, state: upgrading, current, target}. A version keeps each role's node (INVALID_REQUEST otherwise); an order that changes nothing, or a deployment neither active nor failed by an upgrade or a going back, is INVALID_REQUEST; BUSY while its grouping runs.",
-            "In place: each running node gets its new config by node_control_config_set, restarted where its runtime reads the change only at its start; a changed WF is compiled again; a role the version adds is launched, one it drops retired (its ILK marked, never purged); the person is never written. It ends active on a new version, or failed at its step with its current version kept: the same order again resumes it, and an upgrade to the version it runs, no blank changed, leaves it on that content.",
+            "In place: each running node gets its new config by node_control_config_set, restarted where its runtime reads the change only at its start; a changed WF is compiled again; a role the version adds is launched, one it drops retired (its ILK marked, never purged); the person is never written. A connection's IO takes its new config live, and its connection is checked again, its state recorded (connection_check), as at its birth. It ends active on a new version, or failed at its step with its current version kept: the same order again resumes it, and an upgrade to the version it runs, no blank changed, leaves it on that content.",
             IN_PLACE_ORDER_NOTE,
         ],
         "cd_rollback" => vec![
             "The deployment is the path's (POST /cd/deployments/{deployment_id}/rollback), never the body's; the body names request_key and to, one of its last three versions with a content other than the one it runs (cd_get's rollback_to), the previous one without it (INVALID_REQUEST otherwise).",
-            "A new version with that one's package, on SY.deploy's copy even when withdrawn or no longer in the catalog (the answer's warning says so), and its blanks. The order's checks run again (a key no longer in the vault is CREDENTIAL_MISSING, nothing moved), and it runs in place as cd_upgrade does, a role it brings back on its retired ILK.",
+            "A new version with that one's package, on SY.deploy's copy even when withdrawn or no longer in the catalog (the answer's warning says so), and its blanks. The order's checks run again (a key no longer in the vault is CREDENTIAL_MISSING, nothing moved; a connection's own credential is waited for), and it runs in place as cd_upgrade does, a role it brings back on its retired ILK.",
             IN_PLACE_ORDER_NOTE,
         ],
         "cd_get" => vec![
             "The deployment's record: grouping, tenant, request_key, source {id, version, hash}, blanks, hive, nodes with their status, vault key names, state and history; a failed one names its step, code and detail (failure.deployment_id when the step was another deployment's of the same ED's birth). NOT_FOUND for one SY.deploy does not hold.",
             "Its versions (docs/deployment-versions-v1.md §3.1): versions [{n, hash, package, blanks, how (deploy, upgrade or rollback), back_to?, at_ms, by, request_key}], each made by a run that ended well; current, the one it runs (source and blanks are its); target {package, how, back_to?, by, at_ms} while an upgrade or a going back runs, or after it failed; rollback_to, the versions cd_rollback takes. A failure's operation: deploy, upgrade, rollback or remove.",
-            "An ED's founding deployment names its email; a connection's names its connection {family, address}. A connection that did not connect: failure.error_code CONNECTION_FAILED, and failure.connection {state: auth_failed, untrusted_certificate or unreachable, detail, fingerprint?, subject?, issuer?}, what its IO's status said.",
+            "An ED's founding deployment names its email; a connection's names its connection {family, address} and connection_check {state, detail?, fingerprint?, subject?, issuer?, at_ms}, what its run's check read of its IO's connection (state unknown when its status said nothing of it within 90 s). The state now is its node's status, extensions.connection.",
             DEPLOY_ORDER_NOTE,
         ],
         "cd_list" => vec![
@@ -21297,7 +21295,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_forget" => vec![
             "The deployment, the path's (DELETE /cd/deployments/{deployment_id}). SY.deploy forgets a removed deployment: its record and its journal go, and with them what it held, its request_key among them; cd_get then answers 404 NOT_FOUND.",
-            "Refused (409 DEPLOYMENT_NOT_FORGETTABLE) for a deployment that is not removed (cd_remove ends it first), and while its grouping holds a deployment (not removed, and not failed at its connection): a removed deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys them again (FINDINGS A-373). An ED's records are forgotten once the whole ED is removed.",
+            "Refused (409 DEPLOYMENT_NOT_FORGETTABLE) for a deployment that is not removed (cd_remove ends it first), and while its grouping holds a deployment (not removed): a removed deployment's record names its nodes' retired ILKs, which the grouping takes back when it deploys them again (FINDINGS A-373). An ED's records are forgotten once the whole ED is removed.",
             DEPLOY_HOUSEKEEPING_NOTE,
         ],
         _ => vec![],
@@ -52767,7 +52765,8 @@ mod tests {
             ("ADDRESS_TAKEN", 409),
             ("ONE_EMAIL_PER_ED", 409),
             ("ADDRESS_NOT_THE_EDS", 409),
-            ("CONNECTION_FAILED", 422),
+            // A connection's credential key of another resource_type (io.email.imap v1 §4).
+            ("RESOURCE_TYPE_MISMATCH", 409),
             ("HIVE_UNAVAILABLE", 503),
             ("BUSY", 503),
             ("DEPLOY_UNAVAILABLE", 503),
@@ -52795,13 +52794,13 @@ mod tests {
             "its email among them, and no connection",
             "ONE_EMAIL_PER_ED",
             "ADDRESS_TAKEN",
-            "CONNECTION_FAILED",
             "ADDRESS_NOT_THE_EDS",
             "kind connection",
-            // FINDINGS A-395 and A-393: a key is one node's; a connection added later whose check
-            // failed is sent again as it is, never removed first.
+            // FINDINGS A-395: a key is one node's.
             "CREDENTIAL_IN_USE",
-            "sent again under a new request_key",
+            // A connection's own credential may come after its order (io.email.imap v1 §4).
+            "waiting_credential",
+            "RESOURCE_TYPE_MISMATCH",
         ] {
             assert!(doc.contains(words), "{words}");
         }

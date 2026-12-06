@@ -1,7 +1,7 @@
-//! The packages SY.deploy's tests deploy: the plain ED as the .deb ships it (version 4, born with
-//! its email and no connector), an email connection (email-imap, a fixture until io.imap brings
-//! its own package), and a capability with a WF at its door, an agent and a connector (of one ED,
-//! and of every ED of its tenant).
+//! The packages SY.deploy's tests deploy: the plain ED and the email connection as the .deb ships
+//! them (plain-ed 4, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
+//! and a capability with a WF at its door, an agent and a connector (of one ED, and of every ED of
+//! its tenant).
 
 use serde_json::{json, Value};
 
@@ -9,8 +9,8 @@ use json_router::solution_package::{parse_package_value, ParsedPackage};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
 pub const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
-/// An email connection (stage 4 §6), which the .deb does not ship.
-pub const EMAIL_IMAP: &str = include_str!("../../fixtures/packages/email-imap-1.json");
+/// The email connection, as the .deb ships it (docs/io/io-email-imap-v1.md §3).
+pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 
 pub fn plain_ed_4_value() -> Value {
     serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON")

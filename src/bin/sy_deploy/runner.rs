@@ -10,20 +10,19 @@
 //! `kill_node`'s retire: every node's ILK is marked, never purged.
 //!
 //! A connection is always added to an ED that is there (docs/digital-executive-v1.md §61), and its
-//! check (`check_connection`) reads its IO's status until it says its connection's state, within
-//! `Timings::connection_wait`: one that did not connect is the one thing undone, its IO retired as
-//! a removal retires it, and its deployment fails with `CONNECTION_FAILED` and what the IO said;
-//! the ED is as it was. Its pass is written into the connection's record, so it is not checked
-//! again.
+//! check (`check_connection`, docs/io/io-email-imap-v1.md §4) reads its IO's status until it says
+//! a state of its connection that is not `connecting`, within `Timings::connection_wait`: the state
+//! is written into the connection's record, whatever it says, and the run goes on. No state undoes
+//! anything: the IO heals by itself, or by a new credential or a version. Each run checks once.
 //!
-//! A node that takes back the retired ILK of a deployment that holds nothing (a removed one,
-//! FINDINGS A-373; one that failed at its connection, A-393) has it restored (`restore_ilk`)
-//! before its launch; an ILK identity no longer holds (purged) is replaced in the record by a new
-//! one (a WF's left to the orchestrator), and the plan is made again within the try. The removal
-//! of a deployment whose node a later one took back leaves that node to it, neither retired nor
-//! marked. Before the record goes active, each IO that carries a person has its status read until
-//! it says identity confirms that person (`check_person`, FINDINGS A-382), within
-//! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again.
+//! A node that takes back the retired ILK of a removed deployment (FINDINGS A-373) has it
+//! restored (`restore_ilk`) before its launch; an ILK identity no longer holds (purged) is
+//! replaced in the record by a new one (a WF's left to the orchestrator), and the plan is made
+//! again within the try. Before the record goes active, each IO that carries a person has its
+//! status read until it says identity confirms that person (`check_person`, FINDINGS A-382), within
+//! `Timings::person_wait`; past it, `PERSON_NOT_CONFIRMED`, which the tries take again. An IO that
+//! waits for its credential (`waiting_credential`) is not waited for: it confirms its person once
+//! its channel runs, and takes nothing in before.
 //!
 //! A node is absent when its hive holds no instance of it (`node_absent`): `NODE_NOT_FOUND`, or a
 //! status that says neither its config nor its state is on disk and its unit does not run, which
@@ -51,8 +50,7 @@ use crate::steps::{
     MOTHERBEE, WF_WAIT,
 };
 use crate::store::{
-    DeploymentRecord, DeploymentState, Failure, RecordNode, CONNECTION_FAILED, HOW_DEPLOY,
-    HOW_ROLLBACK, HOW_UPGRADE,
+    DeploymentRecord, DeploymentState, Failure, RecordNode, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE,
 };
 use crate::world::{AdminCall, AdminOutcome};
 
@@ -141,13 +139,16 @@ const RETRYABLE_CODES: &[&str] = &[
     "WF_NODE_NOT_DEPLOYED",
 ];
 
-/// The states of an IO's connection (io-common's `ConnectionState`, `extensions.connection`) that
-/// fail its deployment (stage 4 §2.3): the server refused the credential, presented a certificate
-/// no public authority signed and the connection does not pin, or cannot be reached.
-const CONNECTION_FAILURES: &[&str] = &["auth_failed", "untrusted_certificate", "unreachable"];
-
-/// What a failure keeps of the IO's `extensions.connection`.
+/// What a connection's check keeps of the IO's `extensions.connection`.
 const CONNECTION_FIELDS: &[&str] = &["state", "detail", "fingerprint", "subject", "issuer"];
+/// The state an IO says while it connects, which a connection's check reads past.
+const CONNECTING: &str = "connecting";
+/// The state a connection's check records when its IO's status said nothing of its connection
+/// within the wait: SY.deploy's word, which no IO says.
+pub const CONNECTION_UNKNOWN: &str = "unknown";
+/// The state an IO says while its credential has no value in SY.vault (docs/io/io-email-imap-v1.md
+/// §4): its channel does not run, so it confirms no person yet.
+const WAITING_CREDENTIAL: &str = "waiting_credential";
 
 /// How much of an answer the journal keeps.
 const JOURNAL_ANSWER_MAX_BYTES: usize = 2048;
@@ -164,11 +165,6 @@ pub enum StepOutcome {
     Fail {
         code: String,
         detail: String,
-    },
-    /// A connection that did not connect: what its IO's status said of it, `{state, detail?,
-    /// fingerprint?, subject?, issuer?}`.
-    ConnectionFailed {
-        connection: Value,
     },
     /// A retired ILK to restore that identity no longer holds (`ILK_NOT_FOUND`): it was purged,
     /// and the node takes a new one (FINDINGS A-373).
@@ -205,7 +201,6 @@ pub fn failure(operation: &str, step: &str, code: &str, detail: &str, at_ms: u64
         error_code: code.to_string(),
         error_detail: detail.to_string(),
         at_ms,
-        connection: None,
     }
 }
 
@@ -218,8 +213,8 @@ pub fn given(node: &DesiredNode) -> Value {
     }
 }
 
-/// What a connection's IO said of it, as its failure keeps it: its state and the detail of the
-/// failure, the fields io-common's `ConnectionStatus` writes.
+/// What a connection's IO said of it, as its check keeps it: its state and its detail, and a
+/// certificate's fingerprint, subject and issuer, the fields the IO skeleton's status writes.
 fn connection_detail(connection: &Map<String, Value>) -> Value {
     Value::Object(
         CONNECTION_FIELDS
@@ -301,24 +296,18 @@ impl Deployer {
                 Some(format!("{step}: {code}")),
             );
         });
-        let mut entry = json!({"event": "state", "state": "failed", "operation": operation, "step": step, "error_code": code, "error_detail": detail});
-        if let Some(connection) = &failure.connection {
-            entry["connection"] = connection.clone();
-        }
-        self.journal(deployment_id, entry);
+        self.journal(
+            deployment_id,
+            json!({
+                "event": "state", "state": "failed", "operation": operation, "step": step,
+                "error_code": code, "error_detail": detail,
+            }),
+        );
     }
 
-    /// Fails a run that is still under way at a step, with what its IO said of its connection
-    /// when it did not connect: a deployment's first (`deploy`), or an upgrade's or a going
-    /// back's (its target's `how`), whose current version stays (D3).
-    fn fail_run(
-        &self,
-        deployment_id: &str,
-        step: &str,
-        code: &str,
-        detail: &str,
-        connection: Option<Value>,
-    ) {
+    /// Fails a run that is still under way at a step: a deployment's first (`deploy`), or an
+    /// upgrade's or a going back's (its target's `how`), whose current version stays (D3).
+    fn fail_run(&self, deployment_id: &str, step: &str, code: &str, detail: &str) {
         let Some(record) = self.record(deployment_id) else {
             return;
         };
@@ -330,9 +319,10 @@ impl Deployer {
                 .map_or(HOW_UPGRADE, |target| target.how.as_str()),
             _ => return,
         };
-        let mut failure = failure(operation, step, code, detail, self.world.now_ms());
-        failure.connection = connection;
-        self.fail(deployment_id, failure);
+        self.fail(
+            deployment_id,
+            failure(operation, step, code, detail, self.world.now_ms()),
+        );
     }
 
     /// One step, journaled before and after.
@@ -369,10 +359,6 @@ impl Deployer {
                 "event": "step", "phase": "failed", "step": label, "duration_ms": duration_ms,
                 "error_code": code, "error_detail": detail,
             }),
-            StepOutcome::ConnectionFailed { connection } => json!({
-                "event": "step", "phase": "failed", "step": label, "duration_ms": duration_ms,
-                "error_code": CONNECTION_FAILED, "connection": connection,
-            }),
             StepOutcome::IlkPurged => json!({
                 "event": "step", "phase": "done", "step": label, "duration_ms": duration_ms,
                 "answer": {"ilk_purged": true},
@@ -400,13 +386,7 @@ impl Deployer {
         let mut desired = match self.desired_for(&record) {
             Ok(desired) => desired,
             Err(err) => {
-                self.fail_run(
-                    deployment_id,
-                    "desired_state",
-                    "SOURCE_NOT_FOUND",
-                    &err,
-                    None,
-                );
+                self.fail_run(deployment_id, "desired_state", "SOURCE_NOT_FOUND", &err);
                 return;
             }
         };
@@ -425,7 +405,7 @@ impl Deployer {
                         json!({"event": "observe", "attempt": attempt, "error_code": code, "error_detail": detail}),
                     );
                     if attempt >= tries {
-                        self.fail_run(deployment_id, "observe", &code, &detail, None);
+                        self.fail_run(deployment_id, "observe", &code, &detail);
                         return;
                     }
                     self.pause(attempt).await;
@@ -437,13 +417,7 @@ impl Deployer {
                 Ok(Some(learned)) => desired = learned,
                 Ok(None) => {}
                 Err(err) => {
-                    self.fail_run(
-                        deployment_id,
-                        "desired_state",
-                        "SOURCE_NOT_FOUND",
-                        &err,
-                        None,
-                    );
+                    self.fail_run(deployment_id, "desired_state", "SOURCE_NOT_FOUND", &err);
                     return;
                 }
             }
@@ -484,8 +458,10 @@ impl Deployer {
                     )
                     .await;
                 match outcome {
-                    StepOutcome::Done(_) => match &step.kind {
-                        StepKind::CheckConnection { .. } => self.connection_checked(&mut desired),
+                    StepOutcome::Done(answer) => match &step.kind {
+                        StepKind::CheckConnection { .. } => {
+                            self.connection_checked(&mut desired, &answer)
+                        }
                         // What the node runs now, so a retry does not send it again.
                         StepKind::RunNode { role }
                         | StepKind::CompileWorkflow { role }
@@ -504,11 +480,7 @@ impl Deployer {
                         break;
                     }
                     StepOutcome::Fail { code, detail } => {
-                        self.fail_run(deployment_id, &step.label, &code, &detail, None);
-                        return;
-                    }
-                    StepOutcome::ConnectionFailed { connection } => {
-                        self.connection_failed(&desired, step, connection).await;
+                        self.fail_run(deployment_id, &step.label, &code, &detail);
                         return;
                     }
                     StepOutcome::IlkPurged => {
@@ -518,7 +490,6 @@ impl Deployer {
                                 &step.label,
                                 "UNEXPECTED",
                                 "an ILK found purged at a step that restores none",
-                                None,
                             );
                             return;
                         };
@@ -558,7 +529,7 @@ impl Deployer {
                 return;
             };
             if attempt >= tries {
-                self.fail_run(deployment_id, &label, &code, &detail, None);
+                self.fail_run(deployment_id, &label, &code, &detail);
                 return;
             }
             self.pause(attempt).await;
@@ -695,45 +666,27 @@ impl Deployer {
         tracing::info!(deployment_id = %deployment_id, attempt, version = made.as_ref().map(|version| version.n), "a deployment is active");
     }
 
-    /// A connection that did not connect (stage 4 §2.4): its IO retired, as a removal retires it,
-    /// and its deployment failed with `CONNECTION_FAILED` and what the IO said. A connection is
-    /// always added to an ED that is there, which is as it was.
-    async fn connection_failed(&self, desired: &DesiredState, step: &Step, connection: Value) {
-        let unretired = match self.record(&desired.deployment_id) {
-            Some(record) => self.retire_nodes(&record).await.err(),
-            None => None,
-        };
-        let state = connection["state"].as_str().unwrap_or("unreachable");
-        let mut detail = format!("the connection answered {state}");
-        if let Some(said) = connection["detail"].as_str() {
-            detail.push_str(&format!(" ({said})"));
+    /// A connection's check ended (docs/io/io-email-imap-v1.md §4): what it read written into its
+    /// record (`connection_check`, with when) and its desired state's, so a retry or a restart does
+    /// not check it again within the run. Whatever the state, the run goes on.
+    fn connection_checked(&self, desired: &mut DesiredState, answer: &Value) {
+        let mut check = answer["connection"].clone();
+        if !check.is_object() {
+            check = json!({"state": CONNECTION_UNKNOWN});
         }
-        match unretired {
-            None => detail.push_str(": its IO was retired, and the ED is as it was"),
-            Some((label, code, said)) => detail.push_str(&format!(
-                ": its IO's retire did not end ({label}: {code}: {said}); cd_remove ends it"
-            )),
-        }
-        tracing::warn!(deployment_id = %desired.deployment_id, state, "a connection did not connect");
-        self.fail_run(
-            &desired.deployment_id,
-            &step.label,
-            CONNECTION_FAILED,
-            &detail,
-            Some(connection),
-        );
-    }
-
-    /// A connection's check passed: written into its record (`connection_checked_at_ms`), and its
-    /// desired state's, so a retry or a restart does not check it again.
-    fn connection_checked(&self, desired: &mut DesiredState) {
-        let at_ms = self.world.now_ms();
+        check["at_ms"] = json!(self.world.now_ms());
+        let state = check["state"].as_str().unwrap_or_default().to_string();
         let recorded = self.update_record(&desired.deployment_id, |record| {
-            record.connection_checked_at_ms.get_or_insert(at_ms);
+            record.connection_check = Some(check);
         });
         if recorded.is_none() {
             return;
         }
+        tracing::info!(
+            deployment_id = %desired.deployment_id,
+            state,
+            "a connection's check is recorded"
+        );
         if let Some(connection) = desired.connection.as_mut() {
             connection.checked = true;
         }
@@ -923,7 +876,7 @@ impl Deployer {
         for entry in &desired.vault {
             let call = vault_list_call(
                 &desired.tenant_id,
-                &entry.resource_type,
+                Some(&entry.resource_type),
                 Some(&entry.key),
                 ACTION_WAIT,
             );
@@ -1041,7 +994,9 @@ impl Deployer {
     /// its relation names. A status that does not say so yet (the IO checks every 10 s, and its
     /// hive's identity SHM follows the primary's) is read again, within `Timings::person_wait`,
     /// past which the step is tried again (`PERSON_NOT_CONFIRMED`, with what it last said). An IO
-    /// read absent (`node_absent`) is not waited for: the step is tried again at once
+    /// whose status says it waits for its credential (`waiting_credential`) is not waited for: its
+    /// channel does not run, and it confirms its person once it runs, taking nothing in before. An
+    /// IO read absent (`node_absent`) is not waited for: the step is tried again at once
     /// (`NODE_ABSENT`).
     async fn await_person(&self, desired: &DesiredState, role: &str) -> StepOutcome {
         let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
@@ -1069,9 +1024,17 @@ impl Deployer {
                 return absent_retry(node, &outcome);
             }
             if let AdminOutcome::Ok(payload) = outcome {
-                let said = &payload["node_status"]["extensions"]["person_ilk"];
+                let extensions = &payload["node_status"]["extensions"];
+                let said = &extensions["person_ilk"];
                 if person_confirmed(said, person) {
                     return StepOutcome::Done(json!({"person_ilk": said}));
+                }
+                // Its channel does not run until its credential has a value, and the person is
+                // confirmed then (docs/io/io-email-imap-v1.md §4).
+                if extensions["connection"]["state"] == json!(WAITING_CREDENTIAL) {
+                    return StepOutcome::Done(
+                        json!({"person_ilk": said, "connection": {"state": WAITING_CREDENTIAL}}),
+                    );
                 }
                 last = match said {
                     Value::Object(_) => match said["reason"].as_str() {
@@ -1094,13 +1057,14 @@ impl Deployer {
         }
     }
 
-    /// A connection's check (stage 4 §2.3): its IO's status read (`get_node_status`) every
-    /// `Timings::connection_poll` until its `extensions.connection.state` answers: `connected`
-    /// goes on; `auth_failed`, `untrusted_certificate` or `unreachable` is a connection that did
-    /// not connect, with what its IO said. A status that says nothing of it yet (`connecting`, no
-    /// extension, a node not answering) is read again, within `Timings::connection_wait`, past
-    /// which the connection is `unreachable`. An IO read absent (`node_absent`) is no connection
-    /// that failed: the step is tried again at once (`NODE_ABSENT`), and nothing is retired.
+    /// A connection's check (docs/io/io-email-imap-v1.md §4): its IO's status read
+    /// (`get_node_status`) every `Timings::connection_poll` until its `extensions.connection.state`
+    /// says a state that is not `connecting` (`connected`, `waiting_credential`, `auth_failed`,
+    /// `untrusted_certificate`, `unreachable`), answered with what the IO said of it. A status that
+    /// says nothing of it yet (`connecting`, no extension, a node not answering) is read again,
+    /// within `Timings::connection_wait`, past which the answer is what the IO last said, or
+    /// `unknown` when it said nothing of its connection. No state fails the run. An IO read absent
+    /// (`node_absent`) is tried again at once (`NODE_ABSENT`).
     async fn await_connection(&self, desired: &DesiredState, role: &str) -> StepOutcome {
         let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
             return StepOutcome::Fail {
@@ -1128,32 +1092,25 @@ impl Deployer {
                     payload["node_status"]["extensions"]["connection"].as_object()
                 {
                     let said = connection_detail(connection);
-                    match said["state"].as_str().unwrap_or_default() {
-                        "connected" => return StepOutcome::Done(json!({"connection": said})),
-                        state if CONNECTION_FAILURES.contains(&state) => {
-                            return StepOutcome::ConnectionFailed { connection: said }
+                    match said["state"].as_str() {
+                        Some(state) if !state.is_empty() && state != CONNECTING => {
+                            return StepOutcome::Done(json!({"connection": said}))
                         }
                         _ => last = Some(said),
                     }
                 }
             }
             if tokio::time::Instant::now() + self.timings.connection_poll >= deadline {
-                let mut detail = format!(
-                    "the IO's status said no connected state within {} s",
-                    wait.as_secs()
-                );
-                if let Some(last) = &last {
-                    detail.push_str(&format!(
-                        "; it last said {}",
-                        last["state"].as_str().unwrap_or("nothing")
-                    ));
-                    if let Some(said) = last["detail"].as_str() {
-                        detail.push_str(&format!(": {said}"));
-                    }
-                }
-                return StepOutcome::ConnectionFailed {
-                    connection: json!({"state": "unreachable", "detail": detail}),
-                };
+                let said = last.unwrap_or_else(|| {
+                    json!({
+                        "state": CONNECTION_UNKNOWN,
+                        "detail": format!(
+                            "the IO's status said nothing of its connection within {} s",
+                            wait.as_secs()
+                        ),
+                    })
+                });
+                return StepOutcome::Done(json!({"connection": said}));
             }
             tokio::time::sleep(self.timings.connection_poll).await;
         }
@@ -1163,9 +1120,8 @@ impl Deployer {
 
     /// Retires each deployment's nodes, newest deployment first (an ED's connections before its
     /// founding deployment, so nothing more comes in before its conscious goes) and each one's
-    /// nodes in the source's reverse order, but a node a later deployment of the grouping, not
-    /// removed with it, took back (FINDINGS A-393), which is left to it; marks the person when the
-    /// whole grouping goes; then the records go `removed`.
+    /// nodes in the source's reverse order; marks the person when the whole grouping goes; then
+    /// the records go `removed`.
     async fn run_remove(&self, deployment_ids: &[String], person: Option<&str>, tenant_id: &str) {
         let tries = self.tries();
         // The person's mark goes in the founding deployment's journal: the oldest, the list's last.
@@ -1184,15 +1140,8 @@ impl Deployer {
                     deployment_id,
                     json!({"event": "run", "operation": "remove", "attempt": attempt}),
                 );
-                // A node a later deployment of the grouping took back (a connection that did not
-                // connect, sent again, FINDINGS A-393) is that deployment's now: left to it.
-                let taken = self.nodes_taken_over(&record, deployment_ids);
                 // A node a version dropped is retired already.
                 for node in record.live_nodes().collect::<Vec<_>>().into_iter().rev() {
-                    if let Some(holder) = taken.get(&node.node_name) {
-                        self.leave_node(deployment_id, node, holder);
-                        continue;
-                    }
                     if let Err((label, code, detail, retry)) = self
                         .retire_one(deployment_id, &record.hive, node, tenant_id)
                         .await
@@ -1247,22 +1196,6 @@ impl Deployer {
             self.journal(deployment_id, json!({"event": "state", "state": "removed"}));
         }
         tracing::info!(deployments = ?deployment_ids, "a removal is done");
-    }
-
-    /// A node a removal leaves to the deployment that took it back (FINDINGS A-393): neither
-    /// retired nor marked, journaled (`left`, with the deployment it is left `to`).
-    fn leave_node(&self, deployment_id: &str, node: &RecordNode, holder: &str) {
-        tracing::info!(deployment_id = %deployment_id, node_name = %node.node_name, to = %holder, "a removal leaves a node to the deployment that took it back");
-        self.journal(
-            deployment_id,
-            json!({
-                "event": "left",
-                "role": node.role,
-                "node_name": node.node_name,
-                "ilk_id": node.ilk_id,
-                "to": holder,
-            }),
-        );
     }
 
     /// One node retired, journaled in its deployment's journal: a WF by its workflow's delete, any
@@ -1328,7 +1261,7 @@ impl Deployer {
             StepOutcome::Done(answer) => answer["ilk_retired"] != json!(true),
             StepOutcome::Retry { code, detail } => return Err((label, code, detail, true)),
             StepOutcome::Fail { code, detail } => return Err((label, code, detail, false)),
-            StepOutcome::ConnectionFailed { .. } | StepOutcome::IlkPurged => {
+            StepOutcome::IlkPurged => {
                 return Err((label, "UNEXPECTED".to_string(), String::new(), false))
             }
         };
@@ -1339,35 +1272,6 @@ impl Deployer {
                 .await
             {
                 return Err((label, code, detail, retry));
-            }
-        }
-        Ok(())
-    }
-
-    /// A deployment's nodes retired, the package's reverse order, each tried again after the
-    /// waits (a connection that did not connect, stage 4 §2.3). An error names the step that did
-    /// not end.
-    async fn retire_nodes(
-        &self,
-        record: &DeploymentRecord,
-    ) -> Result<(), (String, String, String)> {
-        for node in record.live_nodes().collect::<Vec<_>>().into_iter().rev() {
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                match self
-                    .retire_one(&record.deployment_id, &record.hive, node, &record.tenant_id)
-                    .await
-                {
-                    Ok(()) => break,
-                    Err((label, code, detail, retry)) => {
-                        if retry && attempt < self.tries() {
-                            self.pause(attempt).await;
-                            continue;
-                        }
-                        return Err((label, code, detail));
-                    }
-                }
             }
         }
         Ok(())
@@ -1421,10 +1325,8 @@ impl Deployer {
             StepOutcome::Done(_) => Ok(()),
             StepOutcome::Retry { code, detail } => Err((code, detail, true)),
             StepOutcome::Fail { code, detail } => Err((code, detail, false)),
-            // A mark's answer is an admin call's: never a connection's, nor a restore's.
-            StepOutcome::ConnectionFailed { .. } | StepOutcome::IlkPurged => {
-                Err(("UNEXPECTED".to_string(), String::new(), false))
-            }
+            // A mark's answer is an admin call's: never a restore's.
+            StepOutcome::IlkPurged => Err(("UNEXPECTED".to_string(), String::new(), false)),
         }
     }
 

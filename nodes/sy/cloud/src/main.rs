@@ -1562,10 +1562,8 @@ async fn dispatch_cloud_op(
     }
 }
 
-/// A relayed action's refusal as Cloud sees it: its code and detail, and, from a deploy order's
-/// refusal, the deployment it names and its `failure` (FINDINGS A-390): an order sent again whose
-/// connection failed for good carries what the IO said (`failure.connection`, a certificate's
-/// fingerprint among it), so Cloud need not read `cd_get` for it.
+/// A relayed action's refusal as Cloud sees it: its code and detail (its payload when it has no
+/// detail).
 fn relayed_error(
     op: &str,
     request_id: Option<String>,
@@ -1573,19 +1571,13 @@ fn relayed_error(
     error_detail: Option<Value>,
     payload: Value,
 ) -> Value {
-    let mut answer = json!({
+    json!({
         "status": "error",
         "op": op,
         "request_id": request_id,
         "error_code": error_code,
-        "error_detail": error_detail.unwrap_or_else(|| payload.clone()),
-    });
-    for key in ["deployment_id", "grouping", "failure"] {
-        if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {
-            answer[key] = value.clone();
-        }
-    }
-    answer
+        "error_detail": error_detail.unwrap_or(payload),
+    })
 }
 
 /// What Fluxbee Cloud sees of a node: its state, not how the hive runs it (operator, 2026-10-15:
@@ -2343,44 +2335,6 @@ mod tests {
     use fluxbee_sdk::managed_control_plane::ManagedNodeLifecycleState;
     use std::path::PathBuf;
     use sy_common::cloud_config::MISSING_EDGE_NODE;
-
-    /// FINDINGS A-390: an order sent again whose connection failed for good answers with its
-    /// failure, the IO's word and a certificate's fingerprint among it, not as text only.
-    #[test]
-    fn a_deploy_refusal_keeps_its_failure_for_cloud() {
-        let payload = json!({
-            "status": "error", "error_code": "CONNECTION_FAILED", "deployment_id": "dp1",
-            "grouping": {"kind": "ed", "id": "g1"},
-            "failure": {"step": "check_connection:mailbox",
-                        "connection": {"state": "untrusted_certificate", "fingerprint": "ab12"}},
-        });
-        let answer = relayed_error(
-            "cd_deploy",
-            Some("r1".to_string()),
-            Some("CONNECTION_FAILED".to_string()),
-            Some(json!(
-                "the deployment dp1 failed at its connection, for good"
-            )),
-            payload,
-        );
-        assert_eq!(answer["failure"]["connection"]["fingerprint"], "ab12");
-        assert_eq!(answer["deployment_id"], "dp1");
-        assert_eq!(answer["grouping"]["id"], "g1");
-        assert_eq!(
-            answer["error_detail"],
-            "the deployment dp1 failed at its connection, for good"
-        );
-
-        let plain = relayed_error(
-            "get_node",
-            None,
-            Some("NOT_FOUND".to_string()),
-            None,
-            json!({"x": 1}),
-        );
-        assert!(plain.get("failure").is_none());
-        assert_eq!(plain["error_detail"]["x"], 1);
-    }
 
     /// The exposure ops (docs/io-web-v2-stage-2-1.md §5.3), each relayed to the action of its own
     /// name, with no tenant.

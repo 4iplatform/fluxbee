@@ -1140,7 +1140,7 @@ mod tests {
             .collect();
         offered.sort();
         assert_eq!(offered, files);
-        assert_eq!(offered, ["plain-ed/4.json"]);
+        assert_eq!(offered, ["email-imap/2.json", "plain-ed/4.json"]);
     }
 
     #[test]
