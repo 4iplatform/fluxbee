@@ -1,0 +1,28 @@
+[package]
+name = "io-email-imap"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "io.email.imap: an ED's mailbox over IMAP and SMTP, on the IO skeleton (docs/io/io-email-imap-v1.md)"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+chrono = { version = "0.4.44", default-features = false, features = ["std"] }
+futures-util = "0.3"
+io-email = { path = "../email" }
+io-skeleton = { path = "../skeleton" }
+lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "rustls-native-certs", "ring", "hostname"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json.workspace = true
+sha2 = "0.10.9"
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing.workspace = true
+x509-parser = "0.18"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }

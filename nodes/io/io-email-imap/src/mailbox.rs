@@ -1,0 +1,526 @@
+//! The channel (docs/io/io-email-imap-v1.md): an ED's mailbox, read by IMAP and written by SMTP with
+//! one login and the mailbox's password.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use io_email::{Answer, Built, Ed, Loops, Mail, NewMail, NewParams, ReplyParams};
+use io_skeleton::anyhow::{anyhow, bail, Error, Result};
+use io_skeleton::serde_json;
+use io_skeleton::{
+    async_trait, Channel, Config, Connection, Contract, Conversation, Kind, Listen, Opening,
+    Outbound, Reply, Sent,
+};
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::arrival::{self, MAIL_NEW, MAIL_REPLY};
+use crate::imap::{self, SentPlace, Session};
+use crate::reading;
+use crate::settings::{self, Settings};
+use crate::smtp::{self, Login, Refused, Undelivered};
+use crate::tls::Trust;
+use crate::trouble::Trouble;
+
+/// A send's time, within the skeleton's 60 s: past it, the skeleton fails the send with no retry.
+const SEND_TIME: Duration = Duration::from_secs(50);
+/// The quote's lookup (§9): not there, or slower, and the answer goes with no quote.
+const QUOTE_TIME: Duration = Duration::from_secs(10);
+/// The copy in Sent, in a task of its own after the send (§9).
+const COPY_TIME: Duration = Duration::from_secs(60);
+
+/// io.email.imap's channel.
+pub struct Mailbox {
+    inner: Arc<Inner>,
+}
+
+/// What the instance keeps, for `listen`, each send and their tasks.
+pub(crate) struct Inner {
+    pub settings: Settings,
+    password: String,
+    trust: Trust,
+    /// The `Listen` of the running `listen`, for what a send reports: a state, a notice.
+    listen: Mutex<Option<Listen>>,
+    /// The answers sent, for `loop_bound` (§8).
+    pub loops: Mutex<Loops>,
+    /// The server refused the login, on IMAP or SMTP: nothing logs in again in this instance,
+    /// which waits for a new credential (A-441).
+    refused: Mutex<Option<String>>,
+    /// A send's word for the running `listen` to end: the login refused, a certificate not trusted.
+    halt: watch::Sender<Option<String>>,
+    /// Whether SMTP took the certificate and the login in this instance (§5).
+    smtp_checked: AtomicBool,
+    /// Where the mails sent are kept, once looked up (§9).
+    sent_place: Mutex<Option<SentPlace>>,
+}
+
+#[async_trait]
+impl Channel for Mailbox {
+    fn contract() -> Contract {
+        Contract::new("email", "email")
+            .field("address", Kind::Text)
+            .field("imap_host", Kind::Text)
+            .optional("imap_port", Kind::Number)
+            .optional("imap_security", Kind::Text)
+            .field("smtp_host", Kind::Text)
+            .optional("smtp_port", Kind::Number)
+            .optional("smtp_security", Kind::Text)
+            .optional("username", Kind::Text)
+            .optional("tls_fingerprint", Kind::Text)
+            .field("take_since", Kind::Text)
+            .secret("password", "imap")
+            .dials_out()
+            .whole_messages()
+    }
+
+    fn check(config: &Config) -> Result<()> {
+        Settings::read(config).map(|_| ())
+    }
+
+    async fn start(config: &Config) -> Result<Self> {
+        let settings = Settings::read(config)?;
+        let password = config.secret("password")?.text("password")?.to_string();
+        let trust = Trust::new(settings.pin.clone())?;
+        let (halt, _) = watch::channel(None);
+        Ok(Self {
+            inner: Arc::new(Inner {
+                settings,
+                password,
+                trust,
+                listen: Mutex::new(None),
+                loops: Mutex::new(Loops::new()),
+                refused: Mutex::new(None),
+                halt,
+                smtp_checked: AtomicBool::new(false),
+                sent_place: Mutex::new(None),
+            }),
+        })
+    }
+
+    fn address(&self) -> String {
+        self.inner.settings.address.clone()
+    }
+
+    async fn listen(&self, io: Listen) -> Result<()> {
+        let inner = &self.inner;
+        *lock(&inner.listen) = Some(io.clone());
+        let mut halt = inner.halt.subscribe();
+        if let Some(reason) = lock(&inner.refused).clone() {
+            io.connection(Connection::AuthFailed(reason.clone()));
+            bail!("{reason}");
+        }
+        let mut session = match inner.imap_login().await {
+            Ok(session) => session,
+            Err(trouble) => return Err(inner.stop(&io, trouble)),
+        };
+        if !inner.smtp_checked.load(Ordering::SeqCst) {
+            if let Err(trouble) =
+                smtp::check(&inner.settings.smtp, &inner.trust, &inner.login()).await
+            {
+                let _ = tokio::time::timeout(imap::STEP, session.logout()).await;
+                return Err(inner.stop(&io, trouble));
+            }
+            inner.smtp_checked.store(true, Ordering::SeqCst);
+        }
+        io.connection(Connection::Connected);
+        reading::run(inner, session, &io, &mut halt).await
+    }
+
+    async fn send(&self, out: Outbound) -> Sent {
+        self.inner.send(out).await
+    }
+
+    async fn open(&self, address: &str) -> Result<Opening, String> {
+        let address = address.trim().to_lowercase();
+        if !settings::is_address(&address) {
+            return Err(format!("'{address}' is not a mail address"));
+        }
+        let params = NewParams::open(&self.inner.settings.address);
+        let value = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+        Ok(Opening {
+            conversation: Conversation::channel(&params.root),
+            reply: Reply {
+                kind: MAIL_NEW.to_string(),
+                address,
+                params: value,
+            },
+        })
+    }
+}
+
+impl Inner {
+    fn login(&self) -> Login<'_> {
+        Login {
+            user: &self.settings.username,
+            password: &self.password,
+        }
+    }
+
+    async fn imap_login(&self) -> Result<Session, Trouble> {
+        imap::login(
+            &self.settings.imap,
+            &self.trust,
+            &self.settings.username,
+            &self.password,
+        )
+        .await
+    }
+
+    /// Reports `trouble` as the connection's state, and what `listen` returns with it: a refused
+    /// login is kept, so nothing tries it again in this instance.
+    fn stop(&self, io: &Listen, trouble: Trouble) -> Error {
+        if let Trouble::Login(reason) = &trouble {
+            *lock(&self.refused) = Some(reason.clone());
+        }
+        io.connection(trouble.connection());
+        anyhow!("{trouble}")
+    }
+
+    /// Reports a state a send found, through the running `listen`'s `Listen`, and ends that
+    /// `listen`: the skeleton waits for a new credential, or starts it again, which checks again.
+    fn halt(&self, state: Connection, reason: &str) {
+        if let Some(listen) = lock(&self.listen).as_ref() {
+            listen.connection(state);
+        }
+        self.halt.send_replace(Some(reason.to_string()));
+    }
+
+    async fn send(self: &Arc<Self>, out: Outbound) -> Sent {
+        let until = Instant::now() + SEND_TIME;
+        if let Some(reason) = lock(&self.refused).clone() {
+            return Sent::Failed(format!("{reason}; the IO waits for a new credential"));
+        }
+        let settings = &self.settings;
+        let ed = Ed {
+            address: &settings.address,
+            name: out
+                .person_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty()),
+        };
+        let files: Vec<io_email::File> = out
+            .files
+            .iter()
+            .map(|file| io_email::File {
+                name: file.name.clone(),
+                mime: file.mime.clone(),
+                bytes: file.bytes.clone(),
+            })
+            .collect();
+        let (built, root, side) = match out.reply.kind.as_str() {
+            MAIL_REPLY => {
+                let params: ReplyParams = match serde_json::from_value(out.reply.params.clone()) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return Sent::Failed(format!(
+                            "the reply's params are not a mail's: {error}"
+                        ))
+                    }
+                };
+                // The skeleton's notice goes with no quote (§9).
+                let (side, quote) = if out.notice.is_none() {
+                    self.quote(&params.message_id).await
+                } else {
+                    (None, None)
+                };
+                let built = io_email::answer(&Answer {
+                    ed,
+                    to: &out.reply.address,
+                    params: &params,
+                    text: &out.text,
+                    files: &files,
+                    quote: quote.as_ref(),
+                    notice: out.notice.is_some(),
+                });
+                let root = params
+                    .references
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| params.message_id.clone());
+                (built, root, side)
+            }
+            MAIL_NEW => {
+                let params: NewParams = match serde_json::from_value(out.reply.params.clone()) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return Sent::Failed(format!(
+                            "the new mail's params are not a mail's: {error}"
+                        ))
+                    }
+                };
+                let built = io_email::new_mail(&NewMail {
+                    ed,
+                    to: &out.reply.address,
+                    params: &params,
+                    text: &out.text,
+                    files: &files,
+                });
+                (built, params.root, None)
+            }
+            other => return Sent::Failed(format!("'{other}' is not a reply this channel makes")),
+        };
+        for warning in &built.warnings {
+            tracing::warn!(warning = %warning, "the mail was built with a warning");
+        }
+        let sent = smtp::send(
+            &settings.smtp,
+            &self.trust,
+            &self.login(),
+            &settings.address,
+            &built.recipients,
+            &built.raw,
+            until,
+        )
+        .await;
+        match sent {
+            Ok(refused) => {
+                lock(&self.loops).answered(&root, &out.reply.address, std::time::Instant::now());
+                self.tell_refused(&root, &built, refused);
+                self.keep_copy(side, built.raw);
+                Sent::Done(Some(built.message_id))
+            }
+            Err(Undelivered::Refused(refused)) => {
+                let recipients: Vec<&str> = refused
+                    .iter()
+                    .map(|refused| refused.recipient.as_str())
+                    .collect();
+                let reason = format!(
+                    "the server refused every recipient: {}",
+                    recipients.join(", ")
+                );
+                self.tell_refused(&root, &built, refused);
+                Sent::Failed(reason)
+            }
+            Err(Undelivered::Trouble(trouble)) => match trouble {
+                Trouble::Moment(reason) => {
+                    tracing::warn!(reason = %reason, "the mail did not go for the moment");
+                    Sent::Retry(None)
+                }
+                Trouble::Lasting(reason) => Sent::Failed(reason),
+                Trouble::Login(reason) => {
+                    *lock(&self.refused) = Some(reason.clone());
+                    self.halt(Connection::AuthFailed(reason.clone()), &reason);
+                    Sent::Failed(reason)
+                }
+                Trouble::Untrusted(untrusted) => {
+                    self.smtp_checked.store(false, Ordering::SeqCst);
+                    self.halt(untrusted.connection(), &untrusted.detail);
+                    Sent::Failed(untrusted.detail)
+                }
+            },
+        }
+    }
+
+    /// The mail answered, looked up in INBOX by its Message-ID for 10 s at most (§9), and the
+    /// session that found it, kept for the copy in Sent.
+    async fn quote(&self, message_id: &str) -> (Option<Session>, Option<Mail>) {
+        let lookup = async {
+            let mut session = self.imap_login().await.ok()?;
+            match imap::find(&mut session, message_id).await {
+                Ok(raw) => Some((session, raw.and_then(|raw| io_email::read(&raw).ok()))),
+                Err(_) => None,
+            }
+        };
+        match tokio::time::timeout(QUOTE_TIME, lookup).await {
+            Ok(Some((session, mail))) => (Some(session), mail),
+            _ => (None, None),
+        }
+    }
+
+    /// The notices of the recipients the server refused (§10), through the running `listen`'s
+    /// `Listen`, in a task of its own.
+    fn tell_refused(&self, root: &str, built: &Built, refused: Vec<Refused>) {
+        if refused.is_empty() {
+            return;
+        }
+        let subject = io_email::read(&built.raw)
+            .ok()
+            .and_then(|mail| mail.subject);
+        let notices: Vec<_> = refused
+            .iter()
+            .map(|refused| {
+                arrival::refused(
+                    &self.settings.address,
+                    root,
+                    &built.message_id,
+                    subject.as_deref(),
+                    refused,
+                )
+            })
+            .collect();
+        let Some(listen) = lock(&self.listen).clone() else {
+            tracing::warn!(refused = notices.len(),
+                "no listen has run in this instance: the notices of the refused recipients are not given");
+            return;
+        };
+        tokio::spawn(async move {
+            for notice in notices {
+                let id = notice.id.clone();
+                if let Err(refusal) = listen.arrived(notice).await {
+                    tracing::warn!(id = %id, reason = %refusal.reason,
+                        "the notice of a refused recipient was not taken");
+                }
+            }
+        });
+    }
+
+    /// The copy in Sent (§9), in a task of its own, so a slow copy never makes a mail that went
+    /// look failed: by the quote's session when there is one.
+    fn keep_copy(self: &Arc<Self>, side: Option<Session>, raw: Vec<u8>) {
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            let known = lock(&inner.sent_place).clone();
+            if matches!(known, Some(SentPlace::Server | SentPlace::Nowhere)) {
+                if let Some(mut session) = side {
+                    let _ = tokio::time::timeout(imap::STEP, session.logout()).await;
+                }
+                return;
+            }
+            let mut session = match side {
+                Some(session) => session,
+                None => match inner.imap_login().await {
+                    Ok(session) => session,
+                    Err(trouble) => {
+                        tracing::warn!(reason = %trouble, "the copy in Sent was not kept");
+                        return;
+                    }
+                },
+            };
+            match inner.sent_place(&mut session).await {
+                Ok(SentPlace::Folder(folder)) => {
+                    let appended = tokio::time::timeout(
+                        COPY_TIME,
+                        session.append(&folder, Some("(\\Seen)"), None, &raw),
+                    )
+                    .await;
+                    match appended {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(folder = %folder, error = %error, "the copy in Sent was not kept")
+                        }
+                        Err(_) => tracing::warn!(folder = %folder,
+                            "the copy in Sent was not kept: no answer in time"),
+                    }
+                }
+                Ok(SentPlace::Server | SentPlace::Nowhere) => {}
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), "the copy in Sent was not kept")
+                }
+            }
+            let _ = tokio::time::timeout(imap::STEP, session.logout()).await;
+        });
+    }
+
+    /// Where the mails sent are kept, looked up once per instance; without a place, a WARN once.
+    async fn sent_place(&self, session: &mut Session) -> Result<SentPlace> {
+        if let Some(place) = lock(&self.sent_place).clone() {
+            return Ok(place);
+        }
+        let place = imap::sent_place(session).await?;
+        match &place {
+            SentPlace::Nowhere => tracing::warn!(
+                "the mailbox has no folder marked \\Sent, nor Sent nor INBOX.Sent: the mails the \
+                 ED sends are not kept in it"
+            ),
+            SentPlace::Server => {
+                tracing::info!("the server keeps the mails sent itself (Gmail): no copy is kept")
+            }
+            SentPlace::Folder(folder) => {
+                tracing::info!(folder = %folder, "the mails sent are kept in this folder")
+            }
+        }
+        *lock(&self.sent_place) = Some(place.clone());
+        Ok(place)
+    }
+}
+
+/// A lock, taken even when a holder panicked: what it guards stays usable.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use io_skeleton::serde_json::{json, Map, Value};
+    use io_skeleton::Secret;
+    use std::collections::BTreeMap;
+
+    fn config(fields: Value) -> Config {
+        let mut secrets = BTreeMap::new();
+        let mut password = Map::new();
+        password.insert("password".to_string(), json!("not-a-real-one"));
+        secrets.insert("password".to_string(), Secret::new(password));
+        Config::new(fields.as_object().cloned().unwrap(), secrets)
+    }
+
+    fn fields() -> Value {
+        json!({
+            "address": "laura@lab.test",
+            "imap_host": "mail.lab.test",
+            "smtp_host": "mail.lab.test",
+            "take_since": "2026-12-05T10:00:00Z",
+        })
+    }
+
+    #[test]
+    fn the_contract_is_the_package_s() {
+        let contract = Mailbox::contract();
+        assert_eq!(contract.channel(), "email");
+        assert_eq!(contract.key(), "email");
+        assert!(contract.problems().is_empty(), "{:?}", contract.problems());
+        assert!(contract.reports_connection());
+        let credentials: Vec<_> = contract
+            .credentials()
+            .iter()
+            .map(|credential| (credential.name.as_str(), credential.resource_type.as_str()))
+            .collect();
+        assert_eq!(credentials, [("password", "imap")]);
+    }
+
+    #[test]
+    fn check_names_a_wrong_field() {
+        assert!(Mailbox::check(&config(fields())).is_ok());
+        let mut wrong = fields();
+        wrong["take_since"] = json!("today");
+        assert!(Mailbox::check(&config(wrong)).is_err());
+    }
+
+    #[tokio::test]
+    async fn open_makes_a_thread_and_sends_nothing() {
+        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        assert_eq!(mailbox.address(), "laura@lab.test");
+        let opening = mailbox.open(" Juan@Example.com ").await.unwrap();
+        assert_eq!(opening.reply.kind, MAIL_NEW);
+        assert_eq!(opening.reply.address, "juan@example.com");
+        let root = opening.reply.params["root"].as_str().unwrap().to_string();
+        assert!(root.ends_with("@lab.test"), "{root}");
+        assert!(io_email::is_own(&root, "laura@lab.test"));
+        assert_eq!(opening.conversation, Conversation::channel(&root));
+        assert!(mailbox.open("juan").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_reply_of_another_kind_fails() {
+        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        let sent = mailbox
+            .send(Outbound {
+                text: "hola".to_string(),
+                files: Vec::new(),
+                reply: Reply {
+                    kind: "chat".to_string(),
+                    address: "juan@example.com".to_string(),
+                    params: json!({}),
+                },
+                thread_id: None,
+                notice: None,
+                person_name: None,
+            })
+            .await;
+        assert_eq!(
+            sent,
+            Sent::Failed("'chat' is not a reply this channel makes".to_string())
+        );
+    }
+}

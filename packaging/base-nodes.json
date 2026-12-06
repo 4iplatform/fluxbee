@@ -19,7 +19,7 @@
     "",
     "The channel IO runtimes (io.api, io.slack, io.wapp, io.imap, io.linkedhelper) were set aside in",
     "TOMIGRATE/ on 2026-12-01 (the operator's call): none worked as a product. Channel IOs come back",
-    "built on the IO skeleton (docs/io/io-skeleton-v1.md)."
+    "built on the IO skeleton (docs/io/io-skeleton-v1.md), each named by R8: io.email.imap first."
   ],
   "runtimes": [
     {
@@ -36,6 +36,13 @@
       "bin": "wf-generic",
       "workspace": "go",
       "lang": "go"
+    },
+    {
+      "_note": "io.email.imap is the first channel IO on the IO skeleton: an ED's mailbox over IMAP and SMTP (docs/io/io-email-imap-v1.md). No instance boots with the base install: the package email-imap launches one per connection (IO.imap.<short>@<hive>), its config under email and its password in SY.vault (resource_type imap).",
+      "runtime": "io.email.imap",
+      "crate": "io-email-imap",
+      "bin": "io-email-imap",
+      "workspace": "nodes/io"
     }
   ]
 }
