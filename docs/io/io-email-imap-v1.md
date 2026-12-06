@@ -1,7 +1,7 @@
 # io.email.imap v1: an ED's mailbox over IMAP and SMTP
 
-**Status: decided, 2026-12-05; being built:** the library `io-email` and the node `io-email-imap`
-are built (§2), and the rest follows (§15). The operator decided it point by point in the node's
+**Status: decided, 2026-12-05; being built:** the library `io-email`, the node `io-email-imap` and
+SY.vault's reservation are built (§2, §4), and the rest follows (§15). The operator decided it point by point in the node's
 talk, B1 to B8 ([the logbook](../../lab/logbook/2026-12-05.md)), and each part's choices as it was
 built ([2026-12-06](../../lab/logbook/2026-12-06.md)), on two premises:
 
@@ -80,6 +80,18 @@ decided:
   of another type is refused. It reads as no value, so the skeleton waits (`waiting_credential`).
   `list_tokens` shows it with `has_value: false`. It is deleted as any secret. It closes A-424 when
   the order goes first.
+  - **How, as built** (decided 2026-12-06, [the logbook](../../lab/logbook/2026-12-06.md)):
+    - A `vault_assign` that names a `resource_type` reserves a key that does not exist, for the
+      nodes it names (none: `INVALID_REQUEST`), at version 0.
+    - A key that exists must be of that type (`RESOURCE_TYPE_MISMATCH`, 409).
+    - Its read answers `ok` with `has_value: false` and no value.
+    - The type is held only while the key is reserved: once it has a value, a put is as for any
+      key.
+    - A reserved key is never rotated.
+    - Cloud's `assign_token` never reserves, and its `[]` on a reserved key is taken as on any key.
+  - **A node that resolves its key by type** (an AI, SY.*) passes a reserved one over with a WARN
+    and uses its tenant's general key meanwhile (the operator: *"mejor que salta a infra y log que
+    rompa"*). It comes back to its own when the put's notice names it.
 - **`cd_deploy` of a connection does not answer `CREDENTIAL_MISSING`** for its own credential, at
   the order, an upgrade or a going back: an IO on the skeleton waits for its key. Another package's
   node (an AI, a WF) does not wait, and its key keeps the answer.
@@ -441,7 +453,7 @@ Cloud's contract or in Archi's handbook. FINDINGS A-443 keeps what was weighed, 
   | --- | --- |
   | `coa/io-email` | the library (the mail of §7 to §11) and its tests: built, `ca9373f2` |
   | `coa/io-email-imap` | the node, and its runtime in `base-nodes.json`: built, `91c4c387` and `912196ae` |
-  | `coa/vault-reserve` | SY.vault's reservation (§4) |
+  | `coa/vault-reserve` | SY.vault's reservation (§4): built, `189a77e1` and `77cfa7de` |
   | `coa/deploy-connections` | SY.deploy (§4), the package (§3) and its tests, the fixture gone |
 
   The library goes first, since the node uses it; the other three go beside the node. Each doc goes
