@@ -95,12 +95,31 @@ decided:
 - **`cd_deploy` of a connection does not answer `CREDENTIAL_MISSING`** for its own credential, at
   the order, an upgrade or a going back: an IO on the skeleton waits for its key. Another package's
   node (an AI, a WF) does not wait, and its key keeps the answer.
+  - **How, as built** (decided 2026-12-06, [the logbook](../../lab/logbook/2026-12-06.md)):
+    - The connection's `vault_assign` names its `resource_type`, so SY.vault reserves its key.
+    - A key of its name the tenant holds of another type answers `RESOURCE_TYPE_MISMATCH` (409),
+      at the order, an upgrade and a going back, naming the blank (`payload.blank`), never the key.
+    - Every other credential, and the tenant's general AI key (`AI_KEY_MISSING`), counts only with
+      a value (`has_value`), as ai.generic later uses it: a reserved key holds none, and one whose
+      nodes Cloud's `assign_token []` cleared is general and still empty.
 - **`check_connection`:**
   - it waits for the first state that is not `connecting`, up to 90 s, and records it;
   - the deployment goes `active` whatever the state says;
   - it runs at every run that gives the connection's IO a new config: the birth, an upgrade, a
     going back (A-429);
   - no state retires the IO, so `CONNECTION_FAILED` goes.
+  - **How, as built** (decided 2026-12-06):
+    - The record keeps `connection_check` `{at_ms, state, detail?, fingerprint?, subject?,
+      issuer?}`, and `cd_get` shows it.
+    - An IO that says only `connecting` for the 90 s is recorded `connecting`, with its detail: the
+      last thing it said. `unknown` is only for a status that said nothing of its connection.
+    - It runs once a run: a retry or a restart finds it recorded. An upgrade or a going back, once
+      accepted, clears it, so `cd_get` shows none until the new config's check.
+    - The person's check passes an IO that waits for its credential: its channel does not run, and
+      it confirms its person once it runs. Its answer in the journal says so (`connection.state`).
+    - With `CONNECTION_FAILED` go A-393's take-back of a failed deployment's IO and A-390's copy in
+      SY.cloud's refusal (`deployment_id`, `grouping`, `failure`). A deployment failed at another
+      step is resumed with its `request_key`, or removed.
 - **How each state heals:**
 
   | State | Heals by |
@@ -115,6 +134,9 @@ decided:
   - The address is kept: a version that changes it answers `BLANK_INVALID`. The skeleton registers
     the address on the ED once, and identity removes no channel, so a new address is a new
     connection.
+  - **How, as built** (decided 2026-12-06): letter case is no change. `Laura@Lab.test` stands for
+    `laura@lab.test`, since identity keeps addresses lowercase and the channel's id comes from
+    that; the IO's `From` takes the new case.
 - **The mail it takes:** from its own creation (`take_since`). One added again does not take what
   arrived while it was removed (§6).
 
@@ -454,7 +476,7 @@ Cloud's contract or in Archi's handbook. FINDINGS A-443 keeps what was weighed, 
   | `coa/io-email` | the library (the mail of §7 to §11) and its tests: built, `ca9373f2` |
   | `coa/io-email-imap` | the node, and its runtime in `base-nodes.json`: built, `91c4c387` and `912196ae` |
   | `coa/vault-reserve` | SY.vault's reservation (§4): built, `189a77e1` and `77cfa7de` |
-  | `coa/deploy-connections` | SY.deploy (§4), the package (§3) and its tests, the fixture gone |
+  | `coa/deploy-connections` | SY.deploy (§4), the package (§3) and its tests, the fixture gone: built, `9984f454` |
 
   The library goes first, since the node uses it; the other three go beside the node. Each doc goes
   with its branch (§14).
