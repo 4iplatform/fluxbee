@@ -1,0 +1,489 @@
+//! The rules the gate cannot provoke easily (docs/io/io-email-imap-v1.md §7 to §11), on whole
+//! mails: read, answered, and the answer read back.
+
+use io_email::{
+    answer, is_own, make_id, new_mail, read, Addr, Answer, Ed, File, NewMail, NewParams, Notice,
+    Place,
+};
+use mail_parser::{HeaderValue, MessageParser, MimeHeaders};
+
+const ED: &str = "laura@lab.test";
+
+fn mail(lines: &[&str]) -> Vec<u8> {
+    lines.join("\r\n").into_bytes()
+}
+
+/// Juan's answer from Gmail to one of the ED's mails, with Ana in Cc.
+fn juans_answer(eds_id: &str) -> Vec<u8> {
+    let in_reply_to = format!("In-Reply-To: <{eds_id}>");
+    let references = format!("References: <root-1@client.example> <{eds_id}>");
+    mail(&[
+        "From: =?UTF-8?Q?Juan_P=C3=A9rez?= <Juan@Client.Example>",
+        "To: Laura <laura+ventas@lab.test>, pedro@client.example",
+        "Cc: Ana <ana@client.example>",
+        "Subject: Re: Informe",
+        "Date: Sat, 05 Dec 2026 14:02:00 -0300",
+        "Message-ID: <CAF-juan-1@mail.gmail.com>",
+        &in_reply_to,
+        &references,
+        "MIME-Version: 1.0",
+        "Content-Type: multipart/alternative; boundary=\"b1\"",
+        "",
+        "--b1",
+        "Content-Type: text/plain; charset=\"UTF-8\"",
+        "",
+        "Dale, lo veo mañana.",
+        "",
+        "On Sat, Dec 5, 2026 at 1:00 PM Laura <laura@lab.test> wrote:",
+        "> Te paso el informe.",
+        "",
+        "--b1",
+        "Content-Type: text/html; charset=\"UTF-8\"",
+        "",
+        "<html><body><div>Dale, lo veo ma&ntilde;ana.</div></body></html>",
+        "--b1--",
+        "",
+    ])
+}
+
+#[test]
+fn a_mail_reads_into_its_thread_its_people_and_its_text() {
+    let eds_id = make_id(ED);
+    let mail = read(&juans_answer(&eds_id)).expect("a mail");
+    assert_eq!(
+        mail.writer,
+        Addr::new("juan@client.example", Some("Juan Pérez"))
+    );
+    assert_eq!(mail.root(), Some("root-1@client.example"));
+    assert_eq!(mail.at().as_deref(), Some("2026-12-05T17:02:00Z"));
+    assert!(mail.carries_own(ED));
+    // The ED is in To by its + form: no notice.
+    assert_eq!(mail.notice(ED), None);
+    let text = mail.text(ED);
+    assert!(
+        text.starts_with(
+            "Subject: Re: Informe\nFrom: Juan Pérez <juan@client.example>\n\
+             To: Laura <laura+ventas@lab.test>, pedro@client.example\n\
+             Cc: Ana <ana@client.example>\n\nDale, lo veo mañana."
+        ),
+        "{text}"
+    );
+    // The thread carries the ED's mail, so the history its memory holds is cut.
+    assert!(!text.contains("Te paso el informe"), "{text}");
+    let params = mail.reply_params("CAF-juan-1@mail.gmail.com", ED);
+    assert_eq!(
+        params.references,
+        vec!["root-1@client.example".to_string(), eds_id]
+    );
+    let to: Vec<&str> = params.to.iter().map(|p| p.address.as_str()).collect();
+    assert_eq!(to, vec!["pedro@client.example"]);
+    assert_eq!(params.cc[0].address, "ana@client.example");
+}
+
+#[test]
+fn a_mail_in_a_thread_without_the_eds_mails_keeps_its_history() {
+    let raw = mail(&[
+        "From: juan@client.example",
+        "To: laura@lab.test",
+        "Subject: Fwd: Presupuesto",
+        "Message-ID: <x1@client.example>",
+        "References: <old@client.example>",
+        "",
+        "Te sumo a Laura, ¿lo podés ver?",
+        "",
+        "On Fri, Dec 4, 2026 at 9:00 AM Ana <ana@client.example> wrote:",
+        "> El presupuesto es 10.",
+    ]);
+    let mail = read(&raw).expect("a mail");
+    assert!(!mail.carries_own(ED));
+    assert!(mail.text(ED).contains("> El presupuesto es 10."));
+}
+
+#[test]
+fn a_mail_with_no_sender_is_not_read() {
+    let no_address = mail(&["From: Undisclosed", "To: laura@lab.test", "", "x"]);
+    assert_eq!(read(&no_address).err(), Some(io_email::NotRead::NoSender));
+    let long = format!("From: {}@x.example", "a".repeat(260));
+    let too_long = mail(&[&long, "To: laura@lab.test", "", "x"]);
+    assert_eq!(read(&too_long).err(), Some(io_email::NotRead::NoSender));
+}
+
+#[test]
+fn a_delivery_report_is_a_bounce_in_the_thread_of_the_mail_it_returns() {
+    let eds_id = make_id(ED);
+    let returned_id = format!("Message-ID: <{eds_id}>");
+    let raw = mail(&[
+        "Return-Path: <>",
+        "From: Mail Delivery System <MAILER-DAEMON@lab.test>",
+        "To: laura@lab.test",
+        "Subject: Undelivered Mail Returned to Sender",
+        "Message-ID: <report-1@lab.test>",
+        "MIME-Version: 1.0",
+        "Content-Type: multipart/report; report-type=delivery-status; boundary=\"r1\"",
+        "",
+        "--r1",
+        "Content-Type: text/plain; charset=us-ascii",
+        "",
+        "I'm sorry to have to inform you that your message could not be delivered.",
+        "",
+        "--r1",
+        "Content-Type: message/delivery-status",
+        "",
+        "Reporting-MTA: dns; mail.lab.test",
+        "",
+        "Final-Recipient: rfc822; nadie@lab.test",
+        "Original-Recipient: rfc822;nadie@lab.test",
+        "Action: failed",
+        "Status: 5.1.1",
+        "Diagnostic-Code: smtp; 550 5.1.1 <nadie@lab.test>: Recipient address rejected:",
+        "    User unknown in virtual mailbox table",
+        "",
+        "--r1",
+        "Content-Type: text/rfc822-headers",
+        "",
+        "From: Laura <laura@lab.test>",
+        "To: nadie@lab.test",
+        "Subject: Re: Informe",
+        &returned_id,
+        "References: <root-7@client.example> <x@client.example>",
+        "",
+        "--r1--",
+        "",
+    ]);
+    let mail = read(&raw).expect("a mail");
+    let report = mail.report.as_ref().expect("a delivery report");
+    assert_eq!(report.failed_recipients, vec!["nadie@lab.test"]);
+    assert_eq!(mail.root(), Some("root-7@client.example"));
+    // Its machine parts are not the ED's files.
+    assert!(mail.files.is_empty(), "{:?}", mail.files);
+    let notice = mail.notice(ED).expect("a notice");
+    assert!(!notice.answerable());
+    assert_eq!(
+        serde_json::to_value(&notice).unwrap(),
+        serde_json::json!({"kind": "bounce", "detail": {
+            "failed_recipients": ["nadie@lab.test"], "action": "failed", "status": "5.1.1"
+        }})
+    );
+    // A recipient refused at the send, in ai.generic's shape (A-380).
+    assert_eq!(
+        serde_json::to_value(Notice::refused("Nadie@lab.test", "550 5.1.1 no such user")).unwrap(),
+        serde_json::json!({"kind": "bounce", "detail": {
+            "recipient": "nadie@lab.test", "at": "send", "reply": "550 5.1.1 no such user"
+        }})
+    );
+}
+
+#[test]
+fn a_machines_mail_carries_every_mark_it_has() {
+    let raw = mail(&[
+        "Return-Path: <>",
+        "From: Tienda <no-reply@shop.example>",
+        "To: laura@lab.test",
+        "Subject: Tu pedido",
+        "Auto-Submitted: auto-generated",
+        "Precedence: bulk",
+        "List-Unsubscribe: <https://shop.example/u>",
+        "",
+        "Gracias por tu compra.",
+    ]);
+    let notice = read(&raw).expect("a mail").notice(ED);
+    assert_eq!(
+        serde_json::to_value(&notice).unwrap(),
+        serde_json::json!({"kind": "machine", "detail": {"marks": [
+            "auto-submitted: auto-generated", "precedence: bulk", "list-unsubscribe",
+            "return-path: empty", "from: no-reply"
+        ]}})
+    );
+}
+
+#[test]
+fn a_mail_the_ed_is_only_copied_on_is_a_copy() {
+    let place = |from: &str, to: &str, cc: &str| {
+        let raw = mail(&[from, to, cc, "Subject: x", "", "x"]);
+        match read(&raw).expect("a mail").notice(ED) {
+            Some(Notice::Copy(copied)) => Some(copied.place),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let juan = "From: juan@client.example";
+    assert_eq!(
+        place(juan, "To: ana@client.example", "Cc: laura@lab.test"),
+        Some(Place::Cc)
+    );
+    assert_eq!(
+        place(juan, "To: ventas@lab.test", "Cc: ana@client.example"),
+        Some(Place::BccOrList)
+    );
+    assert_eq!(
+        place(
+            "From: Laura@lab.test",
+            "To: laura@lab.test",
+            "Cc: ana@client.example"
+        ),
+        Some(Place::FromSelf)
+    );
+    assert_eq!(
+        place(juan, "To: LAURA@lab.test", "Cc: ana@client.example"),
+        None
+    );
+}
+
+#[test]
+fn a_mails_files_leave_out_small_inline_images_and_take_an_attached_mail() {
+    let small = "iVBORw0KGgo=";
+    let big = "A".repeat(48 * 1024);
+    let raw = mail(&[
+        "From: juan@client.example",
+        "To: laura@lab.test",
+        "Subject: Archivos",
+        "Content-Type: multipart/mixed; boundary=\"m1\"",
+        "",
+        "--m1",
+        "Content-Type: multipart/related; boundary=\"m2\"",
+        "",
+        "--m2",
+        "Content-Type: text/html; charset=utf-8",
+        "",
+        "<p>Mirá <img src=\"cid:logo\"> y <img src=\"cid:shot\"></p>",
+        "--m2",
+        "Content-Type: image/png; name=\"logo.png\"",
+        "Content-Disposition: inline; filename=\"logo.png\"",
+        "Content-ID: <logo>",
+        "Content-Transfer-Encoding: base64",
+        "",
+        small,
+        "--m2",
+        "Content-Type: image/png; name=\"shot.png\"",
+        "Content-Disposition: inline; filename=\"shot.png\"",
+        "Content-ID: <shot>",
+        "Content-Transfer-Encoding: base64",
+        "",
+        &big,
+        "--m2--",
+        "--m1",
+        "Content-Type: application/pdf; name=\"informe.pdf\"",
+        "Content-Disposition: attachment; filename=\"informe.pdf\"",
+        "Content-Transfer-Encoding: base64",
+        "",
+        "JVBERi0xLjQK",
+        "--m1",
+        "Content-Type: message/rfc822",
+        "",
+        "From: ana@client.example",
+        "Subject: Presupuesto 3/2026",
+        "",
+        "El presupuesto.",
+        "--m1--",
+        "",
+    ]);
+    let mail = read(&raw).expect("a mail");
+    let names: Vec<&str> = mail.files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["shot.png", "informe.pdf", "Presupuesto 3_2026.eml"]
+    );
+    // An HTML-only mail reads as text.
+    assert!(mail.body.contains("Mirá"), "{}", mail.body);
+}
+
+fn header<'a>(message: &'a mail_parser::Message, name: &'static str) -> &'a str {
+    message.header_raw(name).map(str::trim).unwrap_or_default()
+}
+
+#[test]
+fn an_answer_writes_to_all_but_the_ed_in_its_thread_with_the_quote() {
+    let eds_id = make_id(ED);
+    let original = read(&juans_answer(&eds_id)).expect("a mail");
+    let params = original.reply_params("CAF-juan-1@mail.gmail.com", ED);
+    let files = [File {
+        name: "logo.png".to_string(),
+        mime: Some("image/png".to_string()),
+        bytes: vec![137, 80, 78, 71],
+    }];
+    let built = answer(&Answer {
+        ed: Ed {
+            address: ED,
+            name: Some("Laura Gómez"),
+        },
+        to: &original.reply_address().address,
+        params: &params,
+        text: "Subject: Otro asunto\n\nGracias **Juan**.\n\n![logo](logo.png)",
+        files: &files,
+        quote: Some(&original),
+        notice: false,
+    });
+    assert!(is_own(&built.message_id, ED));
+    assert_eq!(
+        built.recipients,
+        vec![
+            "juan@client.example",
+            "pedro@client.example",
+            "ana@client.example"
+        ]
+    );
+    assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+    // A mail's lines end in CRLF.
+    let raw = String::from_utf8(built.raw.clone()).expect("utf-8");
+    assert!(!raw.replace("\r\n", "").contains('\n'));
+
+    let message = MessageParser::default()
+        .parse(&built.raw)
+        .expect("the answer");
+    let from = message.from().and_then(|from| from.first()).expect("From");
+    assert_eq!(from.name(), Some("Laura Gómez"));
+    assert_eq!(from.address(), Some(ED));
+    assert_eq!(message.subject(), Some("Re: Informe"));
+    assert_eq!(message.message_id(), Some(built.message_id.as_str()));
+    assert_eq!(
+        message.in_reply_to(),
+        &HeaderValue::Text("CAF-juan-1@mail.gmail.com".into())
+    );
+    let references = io_email_references(&message);
+    assert_eq!(
+        references,
+        vec![
+            "root-1@client.example",
+            eds_id.as_str(),
+            "CAF-juan-1@mail.gmail.com"
+        ]
+    );
+    assert_eq!(header(&message, "Auto-Submitted"), "");
+    let text = message
+        .body_text(0)
+        .expect("a text part")
+        .replace("\r\n", "\n");
+    assert!(text.starts_with("Gracias **Juan**."), "{text}");
+    assert!(
+        text.contains(
+            "Juan Pérez <juan@client.example> · 2026-12-05 14:02 -0300\n> Dale, lo veo mañana."
+        ),
+        "{text}"
+    );
+    let html = message.body_html(0).expect("an HTML part");
+    assert!(html.contains("<strong>Juan</strong>"), "{html}");
+    assert!(html.contains("src=\"cid:logo.png\""), "{html}");
+    assert!(html.contains("<blockquote"), "{html}");
+    // The image goes inside the mail, not attached.
+    let logo = message
+        .parts
+        .iter()
+        .find(|part| part.content_id() == Some("logo.png"))
+        .expect("the image");
+    assert_eq!(logo.contents(), files[0].bytes.as_slice());
+    assert_eq!(message.attachments().count(), 1);
+    assert!(message.attachments().all(|part| part
+        .content_disposition()
+        .is_some_and(|d| d.ctype() == "inline")));
+}
+
+fn io_email_references<'a>(message: &'a mail_parser::Message) -> Vec<&'a str> {
+    match message.references() {
+        HeaderValue::Text(id) => vec![id.as_ref()],
+        HeaderValue::TextList(ids) => ids.iter().map(|id| id.as_ref()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn past_50_people_an_answer_goes_to_its_writer_alone_and_a_notice_always_does() {
+    let mut cc: Vec<String> = (1..=50).map(|n| format!("p{n}@client.example")).collect();
+    cc.push(ED.to_string());
+    let cc_line = format!("Cc: {}", cc.join(", "));
+    let raw = mail(&[
+        "From: juan@client.example",
+        "To: laura@lab.test",
+        &cc_line,
+        "Subject: Todos",
+        "Message-ID: <many@client.example>",
+        "",
+        "Hola a todos.",
+    ]);
+    let original = read(&raw).expect("a mail");
+    let params = original.reply_params("many@client.example", ED);
+    assert_eq!(params.cc.len(), 50, "the ED is not kept");
+    let ed = Ed {
+        address: ED,
+        name: None,
+    };
+    let reply = |notice: bool| {
+        answer(&Answer {
+            ed,
+            to: "juan@client.example",
+            params: &params,
+            text: "Recibido.",
+            files: &[],
+            quote: Some(&original),
+            notice,
+        })
+    };
+    let built = reply(false);
+    assert_eq!(built.recipients, vec!["juan@client.example"]);
+    assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
+
+    let notice = reply(true);
+    assert_eq!(notice.recipients, vec!["juan@client.example"]);
+    let message = MessageParser::default()
+        .parse(&notice.raw)
+        .expect("the notice");
+    assert_eq!(header(&message, "Auto-Submitted"), "auto-replied");
+    assert!(!message
+        .body_text(0)
+        .unwrap_or_default()
+        .contains("Hola a todos"));
+}
+
+#[test]
+fn a_new_mail_takes_its_subject_from_its_first_line_and_falls_in_the_opens_thread() {
+    let params = NewParams::open(ED);
+    assert!(is_own(&params.root, ED));
+    let ed = Ed {
+        address: ED,
+        name: Some("Laura"),
+    };
+    let built = new_mail(&NewMail {
+        ed,
+        to: "Juan@Client.Example",
+        params: &params,
+        text: "Subject: Recordatorio\n\nHola Juan, te recuerdo la reunión.",
+        files: &[],
+    });
+    assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+    assert_eq!(built.recipients, vec!["juan@client.example"]);
+    let message = MessageParser::default()
+        .parse(&built.raw)
+        .expect("the mail");
+    assert_eq!(message.subject(), Some("Recordatorio"));
+    assert_eq!(io_email_references(&message), vec![params.root.as_str()]);
+    assert_eq!(message.in_reply_to(), &HeaderValue::Empty);
+    assert_eq!(
+        message.body_text(0).as_deref().map(str::trim),
+        Some("Hola Juan, te recuerdo la reunión.")
+    );
+    // The person's answer falls in the same thread: its References start with the root.
+    let answer_back = mail(&[
+        "From: juan@client.example",
+        "To: laura@lab.test",
+        "Message-ID: <j2@client.example>",
+        &format!("References: <{}> <{}>", params.root, built.message_id),
+        "",
+        "Dale.",
+    ]);
+    assert_eq!(
+        read(&answer_back).expect("a mail").root(),
+        Some(params.root.as_str())
+    );
+
+    let without = new_mail(&NewMail {
+        ed,
+        to: "juan@client.example",
+        params: &params,
+        text: "Hola Juan, te recuerdo la reunión del lunes a las 10 en la oficina de la calle Florida.",
+        files: &[],
+    });
+    assert_eq!(without.warnings.len(), 1);
+    let message = MessageParser::default()
+        .parse(&without.raw)
+        .expect("the mail");
+    assert_eq!(message.subject().map(|s| s.chars().count()), Some(78));
+}

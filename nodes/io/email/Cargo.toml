@@ -1,0 +1,25 @@
+[package]
+name = "io-email"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# The mail itself, whatever carries it (docs/io/io-email-imap-v1.md §2): a mail read into what an ED
+# reads, its notices, and an answer or a new mail built. Nothing of Fluxbee is in it: the channel IO
+# nodes of the email function use it, io.email.imap and, later, io.email.gmail.
+[dependencies]
+chrono = { version = "0.4.44", default-features = false, features = ["std"] }
+# Built for Rust 1.92, CI's toolchain: mail-parser 1.x asks for 1.98.
+mail-builder = { version = "2.0.1", default-features = false }
+# full_encoding: the charsets past the single-byte ones (Japanese, Chinese, Korean), by encoding_rs.
+mail-parser = { version = "0.11.9", features = ["full_encoding"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+serde.workspace = true
+sha2 = "0.10.9"
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
