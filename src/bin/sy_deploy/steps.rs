@@ -961,7 +961,12 @@ mod tests {
         // A config not known: restarted.
         assert!(restart_needed("AI", "ai.generic", None, &model));
         // The IO skeleton applies a whole config live; any other runtime restarts.
-        assert!(!restart_needed("IO", "io.email.imap", Some(&before), &speaks));
+        assert!(!restart_needed(
+            "IO",
+            "io.email.imap",
+            Some(&before),
+            &speaks
+        ));
         assert!(!restart_needed("IO", "io.crm", None, &speaks));
         assert!(restart_needed("AI", "ai.other", Some(&before), &model));
     }
