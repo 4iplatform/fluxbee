@@ -76,13 +76,18 @@ async fn round(
     if found.is_empty() {
         return Ok(Round::Done);
     }
+    // Only what the search found: a FETCH the server sends unasked (another client's flags) is
+    // no mail to take.
     let mut due: Vec<u32> = imap::dates(session, &found)
         .await?
         .into_iter()
-        .filter(|(_, at)| at.is_none_or(|at| at >= settings.take_since))
+        .filter(|(uid, at)| {
+            found.binary_search(uid).is_ok() && at.is_none_or(|at| at >= settings.take_since)
+        })
         .map(|(uid, _)| uid)
         .collect();
     due.sort_unstable();
+    due.dedup();
     let mark = inbox.mark();
     for uid in due {
         if let Some(reason) = halted(halt) {
