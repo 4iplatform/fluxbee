@@ -1492,8 +1492,7 @@ async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_
         .expect("fake")
         .secrets
         .remove("acme-laura-imap");
-    let waiting =
-        json!({"state": "waiting_credential", "detail": "the secret 'password' has no value yet"});
+    let waiting = json!({"state": "waiting_credential", "detail": "the secret 'acme-laura-imap' has no value yet"});
     let connection = connection_saying(
         &fake,
         &deployer,

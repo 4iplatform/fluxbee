@@ -49,9 +49,7 @@ use crate::steps::{
     build_steps, NodeObserved, NodePresence, Observed, Step, StepKind, ACTION_WAIT, KILL_WAIT,
     MOTHERBEE, WF_WAIT,
 };
-use crate::store::{
-    DeploymentRecord, DeploymentState, Failure, RecordNode, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE,
-};
+use crate::store::{DeploymentState, Failure, RecordNode, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE};
 use crate::world::{AdminCall, AdminOutcome};
 
 /// A run's failure when an IO's status never said identity confirms the person it carries within
