@@ -108,7 +108,7 @@ Examples:
 - `ai.generic`
 - `wf.engine`
 - a channel IO's runtime is `io.<function>.<provider or technology>`: `io.email.imap` for a mailbox on
-  IMAP, `io.email.gmail` for Google's mail; none is installed today (§4.3)
+  IMAP, installed since 0.1.189, and `io.email.gmail` for Google's mail, not yet (§4.3)
 
 Rules:
 - Do not create new mixed-case runtime names.
@@ -1210,10 +1210,13 @@ A request that takes long: go/nodes/wf/examples/packages/wf.capability.billing (
 
 ### 4.3 IO nodes
 
-> **Not installed today.** Since 0.1.179 no channel IO runtime is installed: they are written again
-> one by one on the IO skeleton, the mailbox on IMAP (`io.email.imap`) first. Until one ships, never `run_node`
-> one or stage it in a plan: tell the operator that channel is not available yet. Where the
-> workflow sections above name `io.slack`, `io.wapp` or `io.api`, they say how those IOs were.
+> **Only the mailbox, and only as a connection.** Since 0.1.179 the channel IOs are written again,
+> one by one, on the IO skeleton. Since 0.1.189 the first is installed: `io.email.imap`, an ED's
+> mailbox over IMAP and SMTP. SY.deploy launches it as an ED's connection (`email-imap` 2,
+> §4.4.7): never `run_node` it or stage it in a plan. No other channel IO is installed (Slack,
+> WhatsApp, the HTTP API and the rest): never `run_node` one or stage it in a plan, and tell the
+> operator that channel is not available yet. Where the workflow sections above name `io.slack`,
+> `io.wapp` or `io.api`, they say how those IOs were.
 
 Use for external ingress/egress only:
 - HTTP/API
@@ -1836,10 +1839,10 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     grouping id it founds a new ED (`plain-ed` 4), born with its email (a blank of its own, free in
     the whole installation, `ADDRESS_TAKEN` otherwise) and no connection
     (docs/digital-executive-v1.md §61). With an ED's id, a capability or a connection of that ED,
-    each an order of its own: a connection's IO comes first and its connection is checked; one
-    that does not connect (a wrong password, a certificate no authority signed, a server it cannot
-    reach) fails with `CONNECTION_FAILED` and what the IO said, the ED stays as it was, and the
-    order goes again under a new `request_key`. An order takes no `connections`. It answers
+    each an order of its own: a connection's IO comes first, then its key and its check, which
+    records the IO's first state that is not `connecting`, within 90 s; the deployment goes
+    `active` whatever it says, and each state heals by itself or by an order (below, *An ED's
+    mailbox*). An order takes no `connections`. It answers
     *accepted*, with the `deployment_id`, the grouping and the state `deploying`. The same
     `request_key` in the same tenant gives back the same deployment, and resumes a failed one
     where it stopped.
@@ -1881,11 +1884,69 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 - **Only as the operator's SCMD:** never a plan step, never `fluxbee_system_get` for the
   writes (`cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_remove`, `cd_forget`). The four reads you
   may run yourself. Fluxbee Cloud may upgrade and take back its tenant's own deployments; a
-  version's change to many deployments at once is not built yet. A `cd_deploy` names no secret: a credential is a
-  vault key name, which must exist first.
+  version's change to many deployments at once is not built yet. A `cd_deploy` names no secret: a
+  credential is a vault key name. A connection's own may come after the order (below); every other
+  must exist first, with a value (`CREDENTIAL_MISSING`).
 - **No body carries `_caller`:** SY.admin adds who asks, and refuses a body that names it.
 - **An ED is born by `cd_deploy` and ends by `cd_remove`,** each journaled by SY.deploy: do not
   assemble one step by step with `run_node`, `create_virtual_person` and the relations below.
+
+**An ED's mailbox** (since 0.1.189; docs/io/io-email-imap-v1.md §4, Cloud's contract
+docs/io-cloud-api.md §5.9). One `io.email.imap` per ED, its connection `email-imap` 2, after the
+ED's birth: it reads the ED's mail by IMAP and sends its answers by SMTP.
+
+- **What the operator brings:** the ED, `active`; its mailbox, whose address is the ED's email
+  (`ADDRESS_NOT_THE_EDS` otherwise); the IMAP and SMTP hosts, and the ports, the security and the
+  login where they are not the defaults (`cd_catalog` lists the package's blanks, each
+  description naming its default); and the name of a vault key for the password (the blank
+  `credential_key`), one of its own: a key another deployment of the tenant holds answers
+  `CREDENTIAL_IN_USE`.
+- **The order,** the operator's SCMD, which you write out for them to type:
+  `SCMD: curl -X POST /cd/deployments -d '{"tenant_id": "tnt:…", "request_key": "…",
+  "source": {"id": "email-imap", "version": "2"}, "grouping": {"kind": "ed", "id": "<the ED's
+  grouping id or short id>"}, "blanks": {"address": "…", "imap_host": "…", "smtp_host": "…",
+  "credential_key": "…"}}'`. One email connection per ED (`ONE_EMAIL_PER_ED`).
+- **The password, before the order or after it,** by `vault_put`, a plan step with the
+  operator's CONFIRM: `key` the blank's `credential_key`, `value` `{"password": "…"}`, `metadata`
+  `{"resource_type": "imap", "tenant_id": "<the ED's tenant>"}`, with neither `owner_node` nor
+  `assigned_nodes`: the order gives the key to the IO, and a put keeps it the IO's. A password
+  typed in this chat reached you and the AI provider behind you: say so before staging it
+  (§4.5.1).
+  - After the order, the key is reserved for the IO with no value (`vault_list`: `has_value`
+    false), and the IO waits for it (`waiting_credential`). The put gives it its value, and the IO
+    logs in by itself.
+  - A key of that name the tenant holds with another `resource_type` refuses the order
+    (`RESOURCE_TYPE_MISMATCH`, naming the blank): nothing is done.
+- **Its check:** follow the order with `cd_get` to `active`. Its `connection_check` `{state,
+  detail?, fingerprint?, subject?, issuer?, at_ms}` is what the run read, once; the live state is
+  the IO's status, `extensions.connection` (`cd_get`'s nodes, or `get_node_status`).
+
+| state | what | how it heals |
+| --- | --- | --- |
+| `connected` | IMAP and SMTP both took the login | |
+| `waiting_credential` | its key holds no value yet | the `vault_put` above |
+| `auth_failed` | the server refused the login; the IO never tries it again, so it feeds no lockout | the right password by `vault_put` on the same key: it logs in by itself |
+| `untrusted_certificate` | the server's certificate is not trusted; `detail` says why | another host, when `detail` names one, or the pin (below), by `cd_upgrade` |
+| `unreachable` | the server's name does not resolve, or it refuses or does not answer | itself: the IO tries again, 5 s to a minute apart; a wrong host, port or security by `cd_upgrade` |
+| `connecting` | still connecting when the 90 s ended | read its live state |
+| `unknown` | its status said nothing of its connection within the 90 s | read its live state |
+
+- **The pin,** for a server with a certificate of its own: show the operator its `fingerprint`,
+  `subject`, `issuer` and `detail`, and ask whether it is their server's certificate (best compared
+  with the fingerprint their mail provider gives). If they confirm, the operator's SCMD
+  `curl -X POST /cd/deployments/<deployment_id>/upgrade -d '{"version": "2", "blanks":
+  {"tls_fingerprint": "<the fingerprint>"}, "request_key": "…"}'`: the IO takes it live, and the
+  run checks the connection again. A pin takes exactly that certificate, for IMAP and SMTP alike;
+  one a public authority signs for the host is taken too.
+- **Other settings** (a host, a port, the security, the login): `cd_upgrade` to the version it
+  runs, with the blanks that change. **The address never changes** (`BLANK_INVALID`; letter case
+  does not count): a new address is a new connection.
+- **Its health:** `HEALTHY` while connected, its sends not failing and its arrivals not refused;
+  otherwise `DEGRADED`, and `last_error` says why (its connection's state, `missing_secret`,
+  `auth_failed`, `sends_failing`, `arrivals_refused`). The IO keeps working while marked.
+- **Removing it:** `cd_remove` of the connection's deployment: its IO retired, the ED's email
+  kept. The credential stays, the operator's to delete once no connection names it. Added again
+  (the same package, a new `request_key`), it takes the mail from its own creation on.
 
 **Packages: your CI** (docs/digital-executive-v1-stage-3.md §1-§3). What SY.deploy deploys is a
 package, a released version of a solution, in SY.deploy's format; a `cd_deploy` names one as its
@@ -1897,9 +1958,9 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
     door. Into the ED's grouping, or into the tenant's for all of its EDs;
   - `infrastructure` serves all of a tenant's EDs, into the tenant's grouping;
   - `connection` is one IO, an ED's channel to people (its mailbox), into the ED's
-    grouping, always after its birth. Fluxbee ships the connections, with its channel IOs (none
-    ships today: they are being written again): you release the other three kinds, never a
-    connection.
+    grouping, always after its birth. Fluxbee ships the connections, with its channel IOs: since
+    0.1.189 the mailbox's, `email-imap` 2 on `io.email.imap` (below); the others are being written
+    again. You release the other three kinds, never a connection.
 - **`origin`:** `system` (ships with Fluxbee), `catalog` (yours, for every tenant) or `custom`
   (yours, for one tenant).
 - **`offered_to`:** `{"tenants": "all"}` or `{"tenants": ["tnt:..."]}`; a `custom` package names
@@ -2652,8 +2713,8 @@ Rules:
 
 ### 8.2 IO tenant naming
 
-An IO channel node (`io.<channel>`, none installed today, §4.3) is launched for the tenant that
-needs it, and runs with that tenant. None runs in the
+An IO channel node (`io.<function>.<provider>`, only `io.email.imap` installed, §4.3) is launched
+for the tenant that needs it, and runs with that tenant. None runs in the
 hive's root tenant `tnt:00000000-0000-0000-0000-000000000001`: only the core is born there, the
 `SY.*` and `RT.*` nodes. Fluxbee Cloud's door, the web node behind the exposures and the public
 blobs' curator are SY services, `SY.cloud`, `SY.web` and `SY.blob`: the package installs them and
