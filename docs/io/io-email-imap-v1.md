@@ -1,0 +1,458 @@
+# io.email.imap v1: an ED's mailbox over IMAP and SMTP
+
+**Status: decided, 2026-12-05; not built.** The operator decided it point by point in the node's
+talk, B1 to B8 ([the logbook](../../lab/logbook/2026-12-05.md)), on two premises:
+
+- a gap of the skeleton is redefined in the skeleton, never patched in the node: *"si surge algo
+  que deba revisar el skeleton, no lo hagas a medida para resolver el problema, redefinimos el
+  skeleton"*;
+- the node works with cPanel and Google alike: *"la idea es que este nodo IO pueda trabajar con los
+  dos naturalmente"*.
+
+This doc gathers those decisions before the build. It stands on [the IO spec](io-skeleton-v1.md)
+and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not said again here.
+
+## 1. What it is
+
+- **The first channel IO on the skeleton:** it gives an ED its email on a mail server of its own.
+  IMAP reads the inbox and SMTP sends, with one login and the mailbox's password.
+- **Which mailboxes:** any server that takes IMAP and SMTP with a password, cPanel and plainer ones,
+  and Google with an app password. Google opens IMAP and SMTP to no account's own password since
+  early 2025; an app password still works, with 2-Step Verification on. Google by OAuth is
+  `io.email.gmail`'s, and Microsoft 365 is `io.email.outlook`'s (R8).
+- **Its ED:** the IO works for one ED (`io.person_ilk`, row 10). Its address is the ED's email, and
+  it sends only for the ED's conscious (`io.dst_node`).
+- **Its names (R8):** the runtime `io.email.imap`; the contract's channel `email`; a node
+  `IO.imap.<short id>@<hive>`; the package `email-imap`.
+
+## 2. The crates (B1)
+
+- **`nodes/io/io-email-imap`** (crate `io-email-imap`), the node: its contract, IMAP, SMTP, TLS and
+  the certificates, and what it hands the skeleton.
+- **`nodes/io/email`** (crate `io-email`), the mail itself, whatever carries it, with nothing of
+  Fluxbee in it: a mail read into what the ED reads, its notices, and an answer or a new mail built.
+  io.email.gmail will use it too (R4).
+- **The skeleton** is not changed by the node. Its gaps found in the talk were redefined in it
+  generically, each on its own branch: A-441, A-442 and A-444 (§15).
+- **The libraries** (B1.2, compiled with Rust 1.92, CI's toolchain):
+  - in `io-email`: mail-parser 0.11.9 (1.0.4 asks for Rust 1.98), mail-builder 2.0.1, and
+    pulldown-cmark (§9), its version chosen by the same kind of probe;
+  - in `io-email-imap`: async-imap 0.12.0 (tokio, IDLE), lettre 0.11.25 (tokio, rustls with ring),
+    tokio-rustls 0.26 (rustls 0.23 with ring, the root workspace's TLS, no OpenSSL),
+    rustls-native-certs 0.8 and x509-parser 0.18 (§12; both already in the root workspace).
+
+## 3. The package: `email-imap` 2 (B2.1)
+
+- **Where:** `packaging/solutions/email-imap/2.json`, shipped with the node's first release.
+  - Version 1 was withdrawn with io.imap in 0.1.180.
+  - Its fixture, `src/fixtures/packages/email-imap-1.json`, goes, and SY.deploy's tests move to
+    version 2.
+- **Kept from version 1:**
+  - the sheet: `family` `email`, `address` the blank `address`, `reports_connection` true;
+  - the credential: `password`, resource type `imap`, the field `password`;
+  - its `vault` entry, which gives the node its key;
+  - the blanks `address`, `imap_host`, `imap_port`, `imap_security`, `smtp_host`, `smtp_port`,
+    `smtp_security`, `username`, `tls_fingerprint` and `credential_key`, with their types and
+    defaults (993 for tls and 143 for starttls; 465 and 587; the login, the address).
+- **Its IO:** role `mailbox`, kind IO, middle `imap`, runtime `io.email.imap`, work role `channel`.
+- **Its config, by the skeleton's rules:**
+  - `io.dst_node`, the grouping's conscious, and `io.person_ilk`, the ED's ILK;
+  - every channel field under `email`, a field per blank, `take_since` (the deployment's
+    `created_at`) among them;
+  - the password, a credential of the contract of resource type `imap`, named by the blank
+    `credential_key`.
+- **`tls_fingerprint`'s description changes** (§12): a certificate the user accepts, taken as it
+  is; a public one is still taken.
+- **The guard** reads the shipped packages by R8.
+
+## 4. The order and the credential (B2.2, B2.3)
+
+Cloud's asks §2.2 to §2.5 ([docs/digital-executive-v1-cloud-asks.md](../digital-executive-v1-cloud-asks.md)),
+decided:
+
+- **SY.vault reserves a key for its node before its value.** Its resource type is kept, and a put
+  of another type is refused. It reads as no value, so the skeleton waits (`waiting_credential`).
+  `list_tokens` shows it with `has_value: false`. It is deleted as any secret. It closes A-424 when
+  the order goes first.
+- **`cd_deploy` of a connection does not answer `CREDENTIAL_MISSING`** for its own credential, at
+  the order, an upgrade or a going back: an IO on the skeleton waits for its key. Another package's
+  node (an AI, a WF) does not wait, and its key keeps the answer.
+- **`check_connection`:**
+  - it waits for the first state that is not `connecting`, up to 90 s, and records it;
+  - the deployment goes `active` whatever the state says;
+  - it runs at every run that gives the connection's IO a new config: the birth, an upgrade, a
+    going back (A-429);
+  - no state retires the IO, so `CONNECTION_FAILED` goes.
+- **How each state heals:**
+
+  | State | Heals by |
+  | --- | --- |
+  | `waiting_credential` | Cloud's `put_token` |
+  | `auth_failed` | another `put_token` on the same key; the IO connects by itself (A-441) |
+  | `unreachable` | itself: the IO keeps trying |
+  | `untrusted_certificate`, or a wrong host or port | `cd_upgrade` with the right blanks, or the connection removed and added again |
+
+- **The edit:**
+  - `cd_upgrade` changes a connection's blanks, and its IO takes the new config live.
+  - The address is kept: a version that changes it answers `BLANK_INVALID`. The skeleton registers
+    the address on the ED once, and identity removes no channel, so a new address is a new
+    connection.
+- **The mail it takes:** from its own creation (`take_since`). One added again does not take what
+  arrived while it was removed (§6).
+
+## 5. The connection (B3)
+
+- **IMAP** on TLS (993) or STARTTLS (143), and the login with the address, or `username`, and the
+  password: a cPanel mailbox and a Google app password alike. A plain connection is never made.
+- **`connected` only once IMAP and SMTP both took the login.** SMTP is tried at each instance's
+  start. Either refusing it is `auth_failed`, which waits for a new credential (A-441). The
+  certificate is checked first (§12).
+- **One SMTP connection per send:** TLS, the login, the mail, closed.
+
+## 6. Reading (B3)
+
+- **INBOX only:** the mails without the keyword `$FluxbeeDone` since `take_since`, oldest first,
+  read with `BODY.PEEK`, so reading marks nothing `\Seen`. A server that takes no keywords: the
+  unseen ones, with `\Seen` as the mark. Gmail takes keywords (§17).
+- **The mark** goes after the skeleton's `Ok`.
+  - An arrival refused for good (A-442) is marked too, and stays in the inbox for a person.
+  - One refused for the moment ends the round, which is tried again in 60 s.
+  - A restart between the `Ok` and the mark may bring a mail twice.
+- **`take_since`** is always written in version 2, with no 7-day fallback.
+  - A connection added again does not take what arrived while it was removed: removing is how Cloud
+    turns an ED's mail off.
+  - To move a mailbox with its history to another server: remove and add.
+- **New mail:** IDLE, renewed every 10 minutes. A server with no IDLE: a round every 60 s, fixed,
+  with no config field.
+
+## 7. A mail made an arrival (B4.1)
+
+- **The writer:** `From`'s address, always a person (an auto-reply's address is someone's, and an
+  ILK born an agent stays one), with its name as the mail gives it. Identity lowercases addresses.
+- **No sender** (no address in `From`, or one past 255 bytes): no arrival. The node marks it and
+  leaves it in the inbox for a person, with a WARN. It stays outside `extensions.arrivals`, where
+  three in a row would read `DEGRADED`.
+- **The conversation:** the thread's root, `Conversation::channel(root)`.
+  - The root is the first of `References`, else `In-Reply-To`, else the mail's own `Message-ID`.
+  - The thread id comes from the mailbox and the root (the skeleton's `conversation_ids`), so
+    nothing is kept, and the answers to a mail the ED wrote first fall in its thread (§11).
+- **The id:** the `Message-ID`; without one, one made of the mailbox's UIDVALIDITY and the UID.
+- **The time:** `Date` in UTC, else the server's INTERNALDATE.
+- **The text:** `Subject`, `From`, `To` and `Cc` first (at most 20 addresses a line, then "and N
+  more"), a blank line, then the body: the text part, else the HTML as text. The subject and the
+  people live in the text, with the names the mail gives and no lookup in identity.
+- **The quoted history** (`>` lines, "On … wrote:" in the usual languages, Outlook's "-----Original
+  Message-----"):
+  - cut only when the thread carries one of the ED's own mails, one of its Message-IDs (§9) in
+    `References` or `In-Reply-To`, since the ED's memory holds those turns;
+  - otherwise whole, the only history the ED has of the thread: a person adding the ED to a thread
+    (*"te sumo a Laura, ¿lo podés ver?"*);
+  - a cut that fails leaves it all.
+- **The signature stays:** it is short, and it may carry what the ED needs, a phone or a title.
+- **The files:**
+  - the attachments as they come, to blobs;
+  - inline images up to 32 KiB (logos, a signature's icons) skipped, larger ones (a pasted
+    screenshot) taken;
+  - an attached mail as an `.eml`;
+  - past 100 MB, the skeleton's rule: left out and named in the text.
+- **The reply:** kind `mail_reply`, to `Reply-To`'s address, else `From`'s, with the params
+  `{message_id, references, to, cc, subject}`.
+- **The IO's own data** in `meta.context.io`: `notice` alone (§8). Stage 4 §3.4's `subject`,
+  `people`, `sender.ed` and `entrypoint.mailbox` go: nothing reads them.
+
+## 8. The notices (B4.2)
+
+They come in the shapes ai.generic already reads (`notice_prompt_block`,
+nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
+
+- **One per mail, the first that applies:** bounce, machine, copy, loop_bound.
+- **bounce:** a `multipart/report` of type `delivery-status`.
+  - Its data: `{failed_recipients, action, status}` from the report. The list is cut so the notice
+    fits the skeleton's 8 KiB: the AI names 10 and counts the rest, and the report's own text names
+    them all.
+  - It goes in the thread of the mail it returns (its root from the headers the report returns),
+    else in its own.
+- **machine**, by any of these marks, every one the mail has going in `marks`:
+  - `Auto-Submitted` other than `no`;
+  - `Precedence` bulk, junk, list or auto_reply;
+  - `List-Id`, `List-Unsubscribe`;
+  - `Return-Path: <>`;
+  - `X-Autoreply`, `X-Autorespond`;
+  - a `multipart/report` other than a delivery's (a read receipt);
+  - a sender whose local part is noreply, no-reply, donotreply, do-not-reply, mailer-daemon or
+    postmaster: receipts and transactional mail often carry no other mark, and an answer to them
+    ends in a bounce.
+- **copy:** the ED's address is not in `To`: `from_self`, `cc`, or `bcc_or_list` (a Bcc, a forward,
+  an alias).
+  - `local+tag@domain` counts as the ED's address: Google and cPanel deliver it to the same
+    mailbox.
+  - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
+    to answer ventas@, ventas@ is an ED's address.
+- **loop_bound:** after 5 answers to one address in one thread within 10 minutes, that address's
+  next mails in the thread.
+  - It is counted in memory on the node's own sends (`Sent::Done`), by thread and the address
+    answered.
+  - It lives in `io-email`, not the skeleton: 5 in 10 minutes is abnormal in mail and normal in a
+    chat.
+- **Who can be answered:** bounce, machine and loop_bound carry no `reply`, so nothing goes to
+  them, not even the skeleton's notice. A copy keeps its own, so a task the ED sets from it can
+  write in the thread later.
+- **The AI side as it is:** on a confirmed ED, a bounce, a machine's mail and a copy run the model,
+  which notes what matters and sends nothing; a loop_bound is kept and never run.
+
+## 9. The answer (B5.1)
+
+- **From:** the ED's name and address. The name is identity's (`display_name`), which the skeleton
+  hands each send (A-444). The connection's config never keeps it.
+- **The recipients,** as Gmail's and Outlook's reply-all:
+  - `To`: the reply's address and the original `To`; `Cc`: the original `Cc`;
+  - never the ED's own address nor its `+` forms, no repeats, never a `Bcc`;
+  - past 50 people in `To` and `Cc` together, the writer alone.
+- **The subject:** `Re: ` and the original subject without the `Re:` it carried. A `Subject:` line
+  at the text's start is taken out, and the subject stays: Gmail splits a conversation whose
+  subject changes (§11).
+- **The thread:** `In-Reply-To`, the Message-ID answered; `References`, the mail's own and that id,
+  and past 20 ids, the first and the last 19.
+- **The Message-ID:** `<uuid.mark@domain>`, with the domain of the ED's address.
+  - The mark is 8 hex of the SHA-256 of the uuid and the ED's address. Only that mailbox knows it,
+    so two EDs of one domain are not confused, and to anyone else it says nothing. It is what §7's
+    cut reads.
+  - Gmail keeps it (§17).
+  - `Date` goes in UTC.
+- **The body,** text and HTML:
+  - a text that starts with a tag (`<`) is HTML and goes as written, a whole document or a piece (a
+    `<table>`, a `<div>`); its text part is that HTML as text, by §7's conversion;
+  - otherwise the text is markdown, made HTML by pulldown-cmark with any HTML in it untouched, and
+    the text part is the ED's text as written;
+  - the IO knows nothing of templates, used or not (*"que quede para que él ponga todo el html si
+    fuera necesario, no restringir"*).
+- **Images,** either way, as the HTML has them:
+  - a link (`https://…`) stays untouched;
+  - inside the mail (RFC 2392), when an `<img>`'s `src` names one of the message's files, as
+    `cid:logo.png` or the bare `logo.png` a web page would use: that file goes inside the mail as
+    the image, not attached;
+  - a file no image names goes attached;
+  - a `cid:` that names no file stays as written, with a WARN;
+  - nothing else in the HTML is touched.
+- **The quote:**
+  - the mail answered, looked up in INBOX by its Message-ID, for 10 s at most (not there, or
+    slower: no quote);
+  - whole, with `>` in the text and in a `<blockquote>` in the HTML;
+  - its heading has no words (`Juan Pérez <juan@…> · 2026-12-05 14:02 -0300`), so no English
+    "wrote:" goes in a Spanish mail.
+- **`Auto-Submitted`:** none on the ED's mails, which write as a person; `auto-replied` on the
+  skeleton's own notice (RFC 3834), which goes without a quote.
+- **The copy in Sent** is kept after `Done`, in a task of the node's own, so a slow copy never makes
+  a mail that went look failed within the skeleton's 60 s:
+  - in the folder the server marks `\Sent` (SPECIAL-USE);
+  - not on Gmail, whose SMTP keeps the copy (told by `X-GM-EXT-1`; checked, §17);
+  - without the mark, in `Sent`, else `INBOX.Sent` (cPanel's);
+  - without either, no copy, and a WARN once per instance.
+
+## 10. A send the server refuses (B5.2)
+
+- **For the moment, `Retry`** (the skeleton tries 5 times): no connection, a TLS that does not
+  complete, no answer in time, a 4xx at any step. A recipient's 4xx retries the whole mail, since
+  nothing goes before `DATA`.
+- **For good, `Failed`:** a 5xx at the login, at `MAIL FROM` or at `DATA` (Gmail's daily quota,
+  say). The skeleton's WARN, `not_sent` to the ED's node and A-440's count follow.
+- **A recipient refused** (a 5xx at `RCPT TO`):
+  - the mail goes to the rest;
+  - each refused recipient is a `bounce` notice in the thread, in the shape ai.generic reads
+    (`{recipient, at: "send", reply}`, A-380), its writer the ED's own address, with no reply;
+  - the notices go after the send, in a task of the node's own, through the `Listen` the channel
+    keeps.
+- **Every recipient refused:** nothing goes, `Failed`, and a notice for each.
+- **lettre's `send`** goes on past a refused recipient without saying which
+  (`allow_partial_recipients`), so the node runs `MAIL`, `RCPT` and `DATA` itself with lettre's
+  public `command` and `message`.
+- **A-440's mark as it is:** three sends in a row with every recipient refused read `DEGRADED`
+  `sends_failing`, with the server's reason.
+- **Most bad addresses of other domains pass the send:** they come back minutes later as a delivery
+  report, §8's bounce, in the same thread. Refused at the send are mostly the server's own domain
+  (cPanel refuses a mailbox of its own that does not exist) and its rules.
+
+## 11. A mail the ED writes first (B5.3)
+
+- **The subject** comes in the ED's text, its first line `Subject: …`, which the IO takes out of the
+  body. Without it, the subject is the text's first line cut at 78 characters, with a WARN: no mail
+  goes without a subject. text/v1 carries only text and files, so neither the skeleton nor the SDK
+  changes.
+- **`open(address)`** makes the conversation's root, a Message-ID with the ED's mark that no mail
+  carries. It answers `Conversation::channel(root)` and the reply `mail_new` to the person's
+  address, with the params `{root}`. Nothing is sent, and nothing is kept.
+- **Each new mail** has its own Message-ID and `References: <root>`. So the person's answer, whose
+  `References` start with the root, falls in the thread the open made: the open and an arrival
+  compute it with one function, `conversation_ids`. A reminder in the same conversation works with
+  no state.
+- **The ED does not write first yet:** `CONVERSATION_OPEN` is the skeleton's alone, and no AI node
+  sends it. The ED's side is A-114's own design (a task for a person), whose card says that a new
+  mail starts with `Subject:`.
+
+## 12. The certificates (B6)
+
+The certificate is the server's, its administrator's to put and renew. The node checks it before
+the password goes, as every mail client does, and lets the user accept one that no public authority
+signed.
+
+- **No pin:** a public authority, from the system's roots (`ca-certificates`, as SY.admin's ACME),
+  and the host's name. Gmail and cPanel's AutoSSL pass with nothing to set.
+- **Checked before the login,** on IMAP and SMTP, at the start (both) and at each send: the password
+  never reaches a server that is not trusted.
+- **Not trusted:** `untrusted_certificate`, with:
+  - the fingerprint, the SHA-256 of the DER in 64 lowercase hex, the blank's format, so Cloud passes
+    it back as it came;
+  - the subject and the issuer;
+  - a detail that names the server and why: no public authority, expired, or the names it carries.
+    For a name that does not match, the detail suggests that host rather than a pin, which would
+    break at each renewal.
+
+  The skeleton starts `listen` again with its backoff, so a server whose certificate is fixed heals
+  alone. At a send, `Failed` with the reason, and the state goes `untrusted_certificate` through the
+  kept `Listen`.
+- **A pin** (`tls_fingerprint`) takes that certificate as it is, with no name or date checked: the
+  user accepted that one. A public certificate is still taken. Version 1's blank said "the one
+  certificate the servers may present", but then a server given a valid certificate would cut off,
+  and IMAP and SMTP on two hosts, one public, could not work.
+- **One pin per connection,** as in version 1: enough when IMAP and SMTP share a certificate
+  (cPanel, Gmail). A pin per server waits for a case, since the skeleton would have to say which
+  server a certificate is from.
+
+## 13. A forged `From` (A-443): nothing in v1
+
+Decided by the operator, 2026-12-05: *"No hagas lo de dmarc en v1"*. Nothing in the code, in
+Cloud's contract or in Archi's handbook. FINDINGS A-443 keeps what was weighed, for after v1:
+
+- **The case:** a mail whose `From` names a person the ED knows, written by someone else, with a
+  `Reply-To` of theirs. Identity resolves the address to that person's ILK, so the ED reads the mail
+  as that person's.
+- **Where it reaches the inbox:**
+  - on Gmail, when the `From`'s domain publishes no DMARC policy of reject or quarantine;
+  - on cPanel nearly always, since its Exim validates no DMARC on the mail it receives, by default.
+- **What could tell:** Gmail's own verdict (`Authentication-Results: mx.google.com`). cPanel gives
+  none by default, and a check of our own would flag the colleagues on the same server.
+- **What a verdict of not verified would do,** in the IO alone: a note beside `From` in the text,
+  and the answer to the `From` alone.
+
+## 14. The other pieces (B7)
+
+- **Cloud's contract,** docs/io-cloud-api.md:
+  - the package version 2, so connections ship again;
+  - the states and how each heals (§4);
+  - `extensions.sends` and `extensions.arrivals`, with their marks (`sends_failing`,
+    `arrivals_refused`);
+  - `auth_failed` waiting for the credential (A-441);
+  - `has_value`;
+  - the new runtime.
+
+  Cloud draws its forms from `cd_catalog`, the package's blanks and its sheet, so nothing in Cloud
+  is written for this node. A notice goes on Cloud's dev page with the release.
+- **SY.deploy's doc,** docs/nodes/sy-deploy.md.
+- **Archi's handbook,** A-416's mail part:
+  - §4.3's "not installed" note goes for the mail, and the other IOs keep it;
+  - §4.4.7 goes from `CONNECTION_FAILED` to the states and how each heals;
+  - how the operator makes a connection from Archi with what exists: `cd_deploy` as the operator's
+    SCMD, and the password by `vault_put`, under the handbook's rule on a password written in the
+    chat.
+- **ai.generic's comments** that name io.imap.
+- **`packaging/base-nodes.json`:** the runtime `io.email.imap`, built from `io-email-imap`, and its
+  notes on the channel IOs set aside.
+- **The developers' guide** (the artifact "Cómo construir un IO"): R8, the crates of §2, A-441,
+  A-442 and A-444.
+
+## 15. How it ships (B8.1)
+
+- **One release, 0.1.189,** because the pieces prove each other only together:
+  - the package launches the node;
+  - an order with no password needs SY.vault's reservation;
+  - `check_connection` needs the node's states;
+  - the AI SDK goes in ai.generic with this release (stage 2 §8), since only a running skeleton IO
+    proves it.
+- **Riding along,** already in the code: in ai.generic, A-422 and stage 2 §7; in the skeleton,
+  stage 2 §2 to §6, A-440, A-441, A-442 and A-444; a comment in wf.engine.
+- **Four branches,** each with its CI (METHOD §9):
+
+  | Branch | What |
+  | --- | --- |
+  | `coa/io-email` | the library (the mail of §7 to §11) and its tests |
+  | `coa/io-email-imap` | the node, and its runtime in `base-nodes.json` |
+  | `coa/vault-reserve` | SY.vault's reservation (§4) |
+  | `coa/deploy-connections` | SY.deploy (§4), the package (§3) and its tests, the fixture gone |
+
+  The library goes first, since the node uses it; the other three go beside the node. Each doc goes
+  with its branch (§14).
+- **Then:** CI on the integrated head, the build, the deploy on 8.x with its snapshot, the gate
+  (§16), and at the close Cloud's notice, `main` and `daily_merge`, and the developers' guide.
+
+## 16. The gate, gate0289 (B8.2)
+
+It runs on 8.x after the deploy, built on gate0267's tools, with every step timed: about 25 model
+turns.
+
+1. **The smoke:** a throwaway node by `run_node`, and a stopped one read; `cd_catalog` lists
+   `email-imap` 2.
+2. **The connection, on the lab's server** (§17), with a gate ED, `laura@lab.test`:
+   - ordered with no password: accepted, the key reserved (`has_value: false`, and a put of another
+     type refused), `waiting_credential`, the deployment `active`; then the `put_token`, and the IO
+     connects by itself;
+   - a wrong password: `auth_failed`, waiting; a new `put_token` heals it (A-441);
+   - no pin: `untrusted_certificate` with its fingerprint; a `cd_upgrade` with it heals it, and the
+     check is recorded (A-429);
+   - a `cd_upgrade` that changes the address: `BLANK_INVALID`.
+3. **The mail, on the lab's server:**
+   - a client writes and the ED answers: the ED's name in `From` (A-444), reply-all, `Re: `, the
+     thread's headers, our Message-ID, markdown made HTML, the quote, and the copy in Sent, by the
+     mark and, the mark taken off, by its name;
+   - the thread goes on, and the quoted history is cut only when the thread carries one of the ED's
+     mails;
+   - files: to blobs, a large inline image taken and a small one skipped, an `.eml`, an HTML-only
+     mail;
+   - the notices: bounce, machine, copy, and the robot up to the bound of 5;
+   - a recipient refused at the send: the rest get the mail and the notice comes; every one
+     refused: `Failed`;
+   - a restart takes nothing twice, and a mail older than the connection is not taken;
+   - stage 2 §8's: a task's later answer (A-422), and a send from another node refused (a throwaway
+     mesh client).
+4. **Gmail,** with the one mailbox there is (*"Usa un email de gmail, no tengo más"*) as a second
+   gate ED's email; nothing reaches a person outside:
+   - connected with no pin;
+   - a mail from outside is put in its INBOX by IMAP `APPEND`, from a lab address: the IO takes it
+     as any arrival, and IDLE's delay is measured;
+   - the ED's answer goes out by Gmail's SMTP and is read in `[Gmail]/Sent Mail`: its headers, the
+     name, the thread, our Message-ID, and no copy of the node's own;
+   - Gmail cannot deliver it to the lab's domain, and its delivery report comes back to the INBOX:
+     §8's bounce, in the thread;
+   - `$FluxbeeDone` is set on Gmail;
+   - a thread whose root no mail carries (§11): mails the mailbox sends itself, grouped or not by
+     Gmail, read by `X-GM-THRID`. Outlook and Thunderbird are not checked: the lab has no such
+     client.
+5. **The clean:** what the gate made, by the rules; a key leaves the vault only on the operator's
+   word.
+
+## 17. Checked in the lab
+
+- **The lab's server:** VM 104 `fb-mail` on 8.x, domain `lab.test`, internal only.
+  - Postfix takes SMTP submission with SASL on 465 and 587; Dovecot serves IMAPS on 993, with IDLE
+    and keywords.
+  - Its certificate comes from a lab authority, so its connections pin it.
+  - It stands for cPanel, whose IMAP server is Dovecot too: no cPanel mailbox is used.
+- **Gmail,** on 2026-12-05, the operator's Google Workspace mailbox with an app password
+  (`scratchpad/gate-tools/gmail_check.py`, git-ignored):
+  - IMAP and SMTP took the app password, and the certificate was verified by the system's roots
+    (Google Trust Services);
+  - its capabilities include `IDLE`, `X-GM-EXT-1`, `SPECIAL-USE`, `UIDPLUS`, `MOVE`, `CONDSTORE`
+    and `UTF8=ACCEPT`; `\Sent` is `[Gmail]/Sent Mail`;
+  - **Gmail keeps our Message-ID:** a mail the mailbox sent itself with a Message-ID made as §9
+    says was found by that id, labeled `\Inbox` and `\Sent`, so Gmail keeps the sent copy itself;
+  - INBOX's `PERMANENTFLAGS` has `\*`, so `$FluxbeeDone` works there.
+- **Left for the gate:** which certificates the lab's server presents on IMAP and SMTP, and how
+  Gmail groups a thread whose root no mail carries.
+
+## 18. Later
+
+- **io.email.gmail,** Google by OAuth, with Cloud's OAuth credentials shared into the tenant's vault
+  (*"para el email de google vamos por oauth"*); and io.email.outlook.
+- **The ED writing first** (A-114).
+- **A forged `From`** (A-443, §13).
+- **A pin per server,** when a case needs one.
+- **What a real cPanel mailbox shows:** its headers and its Sent folder.

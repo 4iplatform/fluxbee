@@ -677,7 +677,8 @@ identity lookups through a trait the test answers.
    may make an IO send. CI proves the skeleton's part.
 3. **Then the first channel IO,** io.email.imap (the operator's choice, 2026-12-03, as io.imap;
    named by R8 on 2026-12-05), with its own design
-   first, written from zero on the skeleton and gated on 8.x.
+   first ([io-email-imap-v1](io-email-imap-v1.md)), written from zero on the skeleton and gated on
+   8.x.
 
 ## 10. Later
 
