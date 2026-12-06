@@ -8189,8 +8189,9 @@ fn notice_value(value: &str) -> String {
     cut
 }
 
-/// A machine's mark as io.imap writes it (`list-id`, `auto-submitted: auto-replied`), its header
-/// named as a mail names it (`List-Id`, `Auto-Submitted: auto-replied`).
+/// A machine's mark as io.email.imap writes it (its library io-email: `list-id`,
+/// `auto-submitted: auto-replied`), its header named as a mail names it (`List-Id`,
+/// `Auto-Submitted: auto-replied`).
 fn header_mark(mark: &str) -> String {
     let (header, rest) = match mark.split_once(':') {
         Some((header, rest)) => (header, Some(rest)),
@@ -8214,8 +8215,9 @@ fn header_mark(mark: &str) -> String {
 }
 
 /// What a bounce's detail says, after "This is a bounce: ": the recipients its delivery report
-/// names, with its action and status (`notice_for` of io-mail), or the recipient the mailbox's own
-/// server refused at the send, with its reply (`refusal_notice` of io-mail, FINDINGS A-380).
+/// names, with its action and status (io-email's `Notice::bounce`), or the recipient the
+/// mailbox's own server refused at the send, with its reply (io-email's `Notice::refused`,
+/// FINDINGS A-380).
 fn bounce_detail(detail: Option<&Value>) -> String {
     let field = |key: &str| {
         detail
@@ -8270,10 +8272,10 @@ fn bounce_detail(detail: Option<&Value>) -> String {
 
 /// The block of a notice that runs the model (docs/digital-executive-v1-memory.md §7), right
 /// after MEMORY.md's: its first line, by kind, names its detail and says nothing written here is
-/// sent; the second, what the turn is for. `meta.context.io.notice` is io-mail's `{kind, detail}`:
-/// a copy names the ED's place, a machine's mail its marks, a bounce its recipients. Only those
-/// three run (the AI SDK's runtime); any other kind still reads as a notice. None for a message
-/// with no notice.
+/// sent; the second, what the turn is for. `meta.context.io.notice` is io-email's
+/// `{kind, detail}`: a copy names the ED's place, a machine's mail its marks, a bounce its
+/// recipients. Only those three run (the AI SDK's runtime); any other kind still reads as a
+/// notice. None for a message with no notice.
 fn notice_prompt_block(context: Option<&Value>) -> Option<String> {
     let notice = context?.pointer("/io/notice")?.as_object()?;
     let kind = notice.get("kind")?.as_str()?.trim();
@@ -15751,7 +15753,7 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    /// A notice's context as io.imap writes it (`meta.context.io`).
+    /// A notice's context as io.email.imap writes it (`meta.context.io`).
     fn notice_context(notice: Value) -> Value {
         json!({"io": {"channel": "email", "notice": notice}})
     }
@@ -15761,7 +15763,7 @@ mod tests {
                                     if anything. Act with a tool only when something here needs \
                                     you.";
 
-    /// §7: the notice's block, its first line by kind naming its detail as io-mail writes it.
+    /// §7: the notice's block, its first line by kind naming its detail as io-email writes it.
     #[test]
     fn the_notice_block_names_its_detail_by_kind() {
         let first_line = |notice: Value| {
