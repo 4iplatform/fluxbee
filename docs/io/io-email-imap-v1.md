@@ -35,8 +35,8 @@ and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not said again he
 - **The skeleton** is not changed by the node. Its gaps found in the talk were redefined in it
   generically, each on its own branch: A-441, A-442 and A-444 (§15).
 - **The libraries** (B1.2, compiled with Rust 1.92, CI's toolchain):
-  - in `io-email`: mail-parser 0.11.9 (1.0.4 asks for Rust 1.98), mail-builder 2.0.1, and
-    pulldown-cmark (§9), its version chosen by the same kind of probe;
+  - in `io-email`: mail-parser 0.11.9 (1.0.4 asks for Rust 1.98), mail-builder 2.0.1 and
+    pulldown-cmark 0.13 (§9); sha2, chrono and uuid, already in the IO workspace;
   - in `io-email-imap`: async-imap 0.12.0 (tokio, IDLE), lettre 0.11.25 (tokio, rustls with ring),
     tokio-rustls 0.26 (rustls 0.23 with ring, the root workspace's TLS, no OpenSSL),
     rustls-native-certs 0.8 and x509-parser 0.18 (§12; both already in the root workspace).
@@ -141,8 +141,9 @@ decided:
 - **The text:** `Subject`, `From`, `To` and `Cc` first (at most 20 addresses a line, then "and N
   more"), a blank line, then the body: the text part, else the HTML as text. The subject and the
   people live in the text, with the names the mail gives and no lookup in identity.
-- **The quoted history** (`>` lines, "On … wrote:" in the usual languages, Outlook's "-----Original
-  Message-----"):
+- **The quoted history** (`>` lines; "On … wrote:" in English, Spanish, Portuguese, French, German
+  and Italian; Outlook's "-----Original Message-----" and its block of `From`, `Sent`, `To` and
+  `Subject`, in English, Spanish and Portuguese):
   - cut only when the thread carries one of the ED's own mails, one of its Message-IDs (§9) in
     `References` or `In-Reply-To`, since the ED's memory holds those turns;
   - otherwise whole, the only history the ED has of the thread: a person adding the ED to a thread
@@ -214,16 +215,17 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
 - **The thread:** `In-Reply-To`, the Message-ID answered; `References`, the mail's own and that id,
   and past 20 ids, the first and the last 19.
 - **The Message-ID:** `<uuid.mark@domain>`, with the domain of the ED's address.
-  - The mark is 8 hex of the SHA-256 of the uuid and the ED's address. Only that mailbox knows it,
-    so two EDs of one domain are not confused, and to anyone else it says nothing. It is what §7's
-    cut reads.
+  - The mark is 8 hex of the SHA-256 of the uuid followed by the ED's address in lowercase, so an
+    address written with capitals gives the same mark. Only that mailbox knows it, so two EDs of one
+    domain are not confused, and to anyone else it says nothing. It is what §7's cut reads.
   - Gmail keeps it (§17).
   - `Date` goes in UTC.
 - **The body,** text and HTML:
   - a text that starts with a tag (`<`) is HTML and goes as written, a whole document or a piece (a
     `<table>`, a `<div>`); its text part is that HTML as text, by §7's conversion;
-  - otherwise the text is markdown, made HTML by pulldown-cmark with any HTML in it untouched, and
-    the text part is the ED's text as written;
+  - otherwise the text is markdown (CommonMark, with tables and strikethrough), made HTML by
+    pulldown-cmark with any HTML in it untouched, and the text part is the ED's text as written;
+  - HTML is made text by mail-parser's own `html_to_text`;
   - the IO knows nothing of templates, used or not (*"que quede para que él ponga todo el html si
     fuera necesario, no restringir"*).
 - **Images,** either way, as the HTML has them:
@@ -239,7 +241,7 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
     slower: no quote);
   - whole, with `>` in the text and in a `<blockquote>` in the HTML;
   - its heading has no words (`Juan Pérez <juan@…> · 2026-12-05 14:02 -0300`), so no English
-    "wrote:" goes in a Spanish mail.
+    "wrote:" goes in a Spanish mail; its time is in the original mail's own zone.
 - **`Auto-Submitted`:** none on the ED's mails, which write as a person; `auto-replied` on the
   skeleton's own notice (RFC 3834), which goes without a quote.
 - **The copy in Sent** is kept after `Done`, in a task of the node's own, so a slow copy never makes
