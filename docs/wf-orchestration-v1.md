@@ -2181,9 +2181,9 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
     from (one `start_from` names, or, under the marker, one identity names a conscious) starts
     nothing and drives nothing, on whatever thread, even when the definition names it elsewhere: it
     is dropped, logged, never answered. The AI SDK answers a `capability_result` it does not take
-    (its ED not confirmed then, or the door not one of its ED's capabilities) as an ordinary message
-    back to its sender, the door, so A-118's loop cannot start from that side either. A
-    capability's own agents are no consciouses, and drive its instances as any agent.
+    (the door not one of its ED's capabilities) as an ordinary message back to its sender, the door,
+    so A-118's loop cannot start from that side either. A capability's own agents are no
+    consciouses, and drive its instances as any agent.
 - **`reply`, a new action,** answers the request that started the instance: a
   `CAPABILITY_REQUEST_RESPONSE`, on the request's trace, `{request_id, status, result?,
   error_code?, message?}`. Its status is `done`, `pending` (the result comes later) or `error`.
@@ -2195,6 +2195,9 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
   person's thread. Its `meta.context.capability_result` is `{request_id, capability, status,
   result?, error_code?, message?, conversation}`, and its text renders the result for the model.
   The conscious answers the person through the conversation's IO node, never the WF.
+  - **The WF keeps it until it arrives** (since 0.1.192, FINDINGS A-454; schema v9): with the agent
+    down, stopping or not confirmed yet by identity, it goes again for an hour, across a restart of
+    the WF; past that, the instance's log says it is lost.
 - **The guard (A-118's loop):** the compiler refuses a `send_message` or a `forward` to a conscious
   that `start_from` names. Only `reply` and `notify` reach it, and the conscious answers neither to
   the WF. Under the marker no conscious is named, and the engine refuses, at run time, a send to the

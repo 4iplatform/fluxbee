@@ -172,8 +172,10 @@ Decided (the operator, 2026-11-28): a request that takes long reaches the person
   (the person's thread, so cognition keeps one memory), and sends the conscious's answer to the IO it
   names, with the person as `dst_ilk` and its `reply_target`, never back to the WF. So the WF never
   gets an answer from the conscious, and A-118's loop cannot happen.
-- **A result the conscious does not run now** (its queue full, stopping, or its ED not confirmed yet)
-  goes back to its WF with `NOT_TAKEN` (`node_busy`, retryable), since 0.1.192 (FINDINGS A-454).
+- **A result the conscious is not there for is not lost** (since 0.1.192, FINDINGS A-454). The WF keeps
+  it in its store until it arrives. The router says the agent is down; an agent that does not run it now
+  (its queue full, stopping, or its ED not confirmed yet) gives it back with `NOT_TAKEN` (`node_busy`,
+  retryable). The WF sends it again after 5, 10, 20 and 40 s, then each minute, for an hour.
 - **The boundary:** the ED speaks to a person without being written to only to answer its own
   earlier request, in that person's conversation. WhatsApp allows it within 24 hours of the
   person's last message; past that, a template would be needed (left for later, §10).

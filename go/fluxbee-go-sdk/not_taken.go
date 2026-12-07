@@ -8,12 +8,15 @@ import (
 
 // NOT_TAKEN: a node's answer to the sender of a message it took nowhere (docs/reference/protocol.md
 // §6.10). A system message to the sender's uuid (routing.src), on the message's trace_id and
-// thread_id, with NotTakenPayload. Two kinds of node send it:
-//   - the SDK of a Go node, for a message that does not fit its command channel (FINDINGS A-329):
+// thread_id, with NotTakenPayload. Who sends it:
+//   - the SDK of a node, for a message that does not fit its command channel (FINDINGS A-329):
 //     reason NotTakenReasonNodeBusy, retryable;
 //   - the WF engine, for a message its workflow takes nowhere (docs/spec-systemnode-wf-v1_1.md
 //     §14.5): no_thread, no_conversation, invalid_input or not_expected, not retryable, and
-//     unavailable, retryable.
+//     unavailable, retryable;
+//   - an agent, for a timer's fire or a capability's result it does not run now (FINDINGS A-454):
+//     NotTakenReasonNodeBusy, retryable;
+//   - an IO node, for an answer its channel does not take.
 //
 // A NOT_TAKEN is a reply: it is never answered, by anyone, so two nodes never bounce one.
 

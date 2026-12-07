@@ -99,6 +99,11 @@ The v1 stable surface is:
   - `MSGNotTaken`, `NotTakenPayload`, `NotTakenReasonNodeBusy`
   - `BuildNotTaken`, `ParseNotTaken`
   - `IsNoticeOrReply`, `IsReplyName`: the messages no one answers
+- a message that did not arrive (`delivery.go`, since 0.1.192, FINDINGS A-454; the Rust SDK's
+  `delivery`), for a sender that keeps it to send it again:
+  - `UndeliveredOf`: the word of it, the router's or a node's `NOT_TAKEN`, and whether it passes
+  - `UnreachablePasses`: whether an `UNREACHABLE`'s reason does
+  - `RetryDelay`, `RetryWindow`: 5, 10, 20 and 40 s, then each minute, for an hour
 - the text/v1 offload (below): `BlobRef`, `DefaultBlobRoot`
 - node control-plane helpers:
   - `CONFIG_GET`
@@ -140,8 +145,8 @@ fluxbee-go-sdk: command channel "incoming" full (0 system and 1024 non-system me
 
 Retrying is the sender's (the operator's principle of 2026-11-12: retry and log on the node that
 fails, never a global action). SY.timer sends a fire again; a WF takes SY.timer's `NOT_TAKEN` for a
-timer request as its refusal, and the timer goes again; the request helpers end with
-`RpcErrNotTaken`. A broadcast channel (`Subscribe`) keeps 64 messages per subscriber and drops what
+timer request as its refusal, and the timer goes again, as a capability's result its agent did not
+take does; the request helpers end with `RpcErrNotTaken`. A broadcast channel (`Subscribe`) keeps 64 messages per subscriber and drops what
 a slow one cannot hold, counted under `broadcast:<name>`: it carries replies, which no one answers.
 
 The connection's reader waits for room in the receiver's queue (256) instead of dropping a frame

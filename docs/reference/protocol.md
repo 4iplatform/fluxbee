@@ -349,7 +349,9 @@ the router keeps none. `fluxbee_sdk::delivery` reads the word (`Undelivered::of`
 `NOT_TAKEN`, and an agent's `ai_runtime_busy`, its answer to a turn it did not run), says whether it
 passes, and gives the waits (`retry_delay`: 5, 10, 20 and 40 s, then a minute). `NODE_NOT_FOUND`,
 `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE`, `LINK_BUSY`, a retryable `NOT_TAKEN` and
-`ai_runtime_busy` pass; the others do not pass by themselves.
+`ai_runtime_busy` pass; the others do not pass by themselves. In Go: `UndeliveredOf`, which leaves
+`ai_runtime_busy` out (to a WF it is the agent's answer), `UnreachablePasses` and `RetryDelay`
+(`go/fluxbee-go-sdk/delivery.go`).
 
 The RPC helpers turn them into `RpcError::Unreachable` and `RpcError::TtlExceeded`, and Go's into
 an `*RpcError` of kind `RpcErrTerminalTransport` with the same fields (§10.4); in Go the payloads
@@ -559,7 +561,7 @@ any system message (not protected, not copied to the stream). What its receiver 
 | Receiver | What it does |
 | --- | --- |
 | SY.timer, for a fire it sent (0.1.141) | Sends the fire again, retryable and from the fire's target, after 5, 10, 20 and 40 s, then each minute, while it is on time ([SY.timer](../sy-timer.md) §7.8). Before 0.1.141 it answered `TIMER_UNKNOWN_VERB`. |
-| A WF (0.1.141) | SY.timer's for a timer request refuses the request, and the timer goes again (FINDINGS A-254's schedule); any other is logged. Before 0.1.141 it was dropped as a system message, and a timer request was taken as refused only after 30 s. |
+| A WF (0.1.141) | SY.timer's for a timer request refuses the request, and the timer goes again (FINDINGS A-254's schedule). A conscious's for a capability's later result (`notify`), retryable, sends the result again for an hour (since 0.1.192, FINDINGS A-454; [the WF spec](../spec-systemnode-wf-v1_1.md) §10.12). Any other is logged. Before 0.1.141 it was dropped as a system message, and a timer request was taken as refused only after 30 s. |
 | A Go request helper (0.1.141) | `SendSystemRPC`, `SendAdminRPC` and the timer client end at once with `RpcErrNotTaken`, its `Reason` and `Retryable` (§10.4). Before, a system request ended as `RpcErrInvalidResponse`, an admin request at its timeout. |
 | The Rust SDK's `send_system_rpc` | Ends as `RpcError::InvalidResponse` (any `system` message on its trace); `send_admin_rpc` waits for its timeout. |
 | io.slack | Shows the WF's to whoever wrote, by its `reason`; a reason it does not know (`node_busy` among them, until the IO track) as *"Not taken."*, with a warning line. Other IO nodes drop it. |

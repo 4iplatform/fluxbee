@@ -27,10 +27,11 @@ const (
 	MsgWFGetCodeResponse        = "WF_GET_CODE_RESPONSE"
 
 	// msgNotTaken is the engine's own error answer (wf-orchestration-v1 §5.4.6): the WF took the
-	// message nowhere, and its reason says why. An IO node shows it to whoever wrote; an agent acts
-	// on none (answerNotTaken). The Go SDK sends the same answer for a message its queue cannot hold
-	// (FINDINGS A-329); a WF takes SY.timer's for a timer request as its refusal, and a conscious's for
-	// a result as word that it did not arrive (takeNotTaken).
+	// message nowhere, and its reason says why. An IO node shows it to whoever wrote; an agent sends
+	// again an answer given back unavailable, and acts on no other (answerNotTaken). The Go SDK sends
+	// the same answer for a message its queue cannot hold (FINDINGS A-329); a WF takes SY.timer's for a
+	// timer request as its refusal, and a conscious's for a result as word that it did not arrive
+	// (takeNotTaken).
 	msgNotTaken = sdk.MSGNotTaken
 
 	errCodeUnauthorized = "UNAUTHORIZED"
