@@ -20,9 +20,9 @@ import (
 // fastRetries makes every retry wait a millisecond.
 func fastRetries(t *testing.T) {
 	t.Helper()
-	saved := deliveryRetryDelays
-	deliveryRetryDelays = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { deliveryRetryDelays = saved })
+	saved := deliveryRetryDelay
+	deliveryRetryDelay = func(int) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { deliveryRetryDelay = saved })
 }
 
 // insertDueTimer writes a one-shot of WF.demo that is due, under policy.

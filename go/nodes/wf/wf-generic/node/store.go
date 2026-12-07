@@ -17,17 +17,19 @@ import (
 )
 
 const (
-	// wfSchemaVersion 8 (wf-orchestration-v1 §5.6): an instance of a capability's door keeps the
-	// request that started it, and whether it was answered. Version 7 (FINDINGS A-254): a timer of the index keeps why SY.timer did not take the
-	// last request about it, how many times it was sent again since, and when it goes again. Version
-	// 6 (Case 5, wf-orchestration-v1 §5.5.1): an instance keeps its person's IO node,
-	// the node whose message started it (FINDINGS A-139). Version 5 (Case 4, §5.4.10): an instance
-	// keeps its person, the src_ilk and ich of the message that started it, and an instance's status
-	// is no longer cancelling, which nothing set (FINDINGS A-132). Version 4 (0.1.91): an instance keeps its thread,
-	// the conversation's (indexed), and the messages keep_message kept (§5.2.1). Version 3 (0.1.90): a
-	// definition is kept by its hash for as long as a running instance uses it, each instance records
-	// the hash it was born with, and an inbound event is journaled until its transition commits (§5.1).
-	wfSchemaVersion = 8
+	// wfSchemaVersion 9 (FINDINGS A-454): a result a notify sent is kept until it arrives. Version 8
+	// (wf-orchestration-v1 §5.6): an instance of a capability's door keeps the request that started
+	// it, and whether it was answered. Version 7 (FINDINGS A-254): a timer of the index keeps why
+	// SY.timer did not take the last request about it, how many times it was sent again since, and
+	// when it goes again. Version 6 (Case 5, wf-orchestration-v1 §5.5.1): an instance keeps its
+	// person's IO node, the node whose message started it (FINDINGS A-139). Version 5 (Case 4,
+	// §5.4.10): an instance keeps its person, the src_ilk and ich of the message that started it, and
+	// an instance's status is no longer cancelling, which nothing set (FINDINGS A-132). Version 4
+	// (0.1.91): an instance keeps its thread, the conversation's (indexed), and the messages
+	// keep_message kept (§5.2.1). Version 3 (0.1.90): a definition is kept by its hash for as long as
+	// a running instance uses it, each instance records the hash it was born with, and an inbound
+	// event is journaled until its transition commits (§5.1).
+	wfSchemaVersion = 9
 	maxLogEntries   = 100
 )
 
@@ -132,6 +134,24 @@ type KeptMessageRow struct {
 	Name        string
 	MessageJSON string // the message as received (sdk.MarshalMessage)
 	KeptAtMS    int64
+}
+
+// SentResultRow is a result a notify sent its conscious, kept until it arrives (FINDINGS A-454): its
+// instance may have ended since.
+type SentResultRow struct {
+	ResultID   int64
+	InstanceID string
+	// Conscious is the node it goes to, and TraceID the trace it goes on: what the word that it did
+	// not arrive names.
+	Conscious     string
+	TraceID       string
+	MessageJSON   string // the message as the notify made it (sdk.MarshalMessage)
+	Sends         int
+	FirstSentAtMS int64
+	// Undelivered is why its last send did not arrive, empty while nothing says it did not. DueAtMS is
+	// when it goes again or, with nothing that says so, when it is taken as arrived.
+	Undelivered string
+	DueAtMS     int64
 }
 
 type InstanceCommitMutation struct {
@@ -328,6 +348,17 @@ var wfSchemaStatements = []string{
     message_json  TEXT NOT NULL,
     kept_at_ms    INTEGER NOT NULL,
     PRIMARY KEY (instance_id, name)
+);`,
+	`CREATE TABLE IF NOT EXISTS wf_sent_results (
+    result_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    instance_id      TEXT NOT NULL,
+    conscious        TEXT NOT NULL,
+    trace_id         TEXT NOT NULL,
+    message_json     TEXT NOT NULL,
+    sends            INTEGER NOT NULL,
+    first_sent_at_ms INTEGER NOT NULL,
+    undelivered      TEXT NOT NULL,
+    due_at_ms        INTEGER NOT NULL
 );`,
 }
 
@@ -1245,6 +1276,73 @@ func (s *Store) queryTimers(ctx context.Context, query string, args ...any) ([]T
 	for rows.Next() {
 		var r TimerRow
 		if err := rows.Scan(&r.InstanceID, &r.TimerKey, &r.ScheduledAtMS, &r.FireAtMS, &r.Refusal, &r.Resends, &r.ResendAtMS); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// --- Sent results ---
+
+// KeepResult keeps a result a notify sent (FINDINGS A-454).
+func (s *Store) KeepResult(ctx context.Context, row SentResultRow) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO wf_sent_results (instance_id, conscious, trace_id, message_json, sends, first_sent_at_ms, undelivered, due_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+		row.InstanceID, row.Conscious, row.TraceID, row.MessageJSON, row.Sends, row.FirstSentAtMS, row.Undelivered, row.DueAtMS)
+	return err
+}
+
+// PutResult writes how a kept result goes: its sends, why the last one did not arrive, and when it is
+// due.
+func (s *Store) PutResult(ctx context.Context, row SentResultRow) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE wf_sent_results SET sends = ?, undelivered = ?, due_at_ms = ? WHERE result_id = ?;`,
+		row.Sends, row.Undelivered, row.DueAtMS, row.ResultID)
+	return err
+}
+
+// DropResult drops a kept result: it arrived, or it is lost.
+func (s *Store) DropResult(ctx context.Context, resultID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM wf_sent_results WHERE result_id = ?;`, resultID)
+	return err
+}
+
+// ResultSentTo returns the oldest result sent to conscious on traceID that nothing says did not
+// arrive, if any.
+func (s *Store) ResultSentTo(ctx context.Context, conscious, traceID string) (SentResultRow, bool, error) {
+	found, err := s.queryResults(ctx, `WHERE conscious = ? AND trace_id = ? AND undelivered = '' ORDER BY result_id LIMIT 1;`, conscious, traceID)
+	if err != nil || len(found) == 0 {
+		return SentResultRow{}, false, err
+	}
+	return found[0], true, nil
+}
+
+// ResultsDue returns up to limit kept results due at nowMS, the earliest first.
+func (s *Store) ResultsDue(ctx context.Context, nowMS int64, limit int) ([]SentResultRow, error) {
+	return s.queryResults(ctx, `WHERE due_at_ms <= ? ORDER BY due_at_ms, result_id LIMIT ?;`, nowMS, limit)
+}
+
+// NextResultDue returns when the earliest kept result is due, 0 when the store keeps none.
+func (s *Store) NextResultDue(ctx context.Context) (int64, error) {
+	var dueAtMS int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(due_at_ms), 0) FROM wf_sent_results;`).Scan(&dueAtMS)
+	return dueAtMS, err
+}
+
+func (s *Store) queryResults(ctx context.Context, which string, args ...any) ([]SentResultRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT result_id, instance_id, conscious, trace_id, message_json, sends, first_sent_at_ms, undelivered, due_at_ms
+FROM wf_sent_results `+which, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SentResultRow
+	for rows.Next() {
+		var r SentResultRow
+		if err := rows.Scan(&r.ResultID, &r.InstanceID, &r.Conscious, &r.TraceID, &r.MessageJSON, &r.Sends, &r.FirstSentAtMS, &r.Undelivered, &r.DueAtMS); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

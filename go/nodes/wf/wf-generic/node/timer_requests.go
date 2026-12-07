@@ -55,8 +55,6 @@ const (
 	// is full (since 0.1.141, FINDINGS A-329); one before 0.1.141 dropped the request under load
 	// (its 64 messages at once, GO-2) and never answered.
 	timerAnswerTimeout = 30 * time.Second
-	// timerResendMaxDelay bounds the wait of a refused timer before it goes again.
-	timerResendMaxDelay = time.Minute
 	// timerRequestsInterval is how often the receive loop looks at the requests SY.timer has not
 	// answered and at the refused timers, while there are any.
 	timerRequestsInterval = time.Second
@@ -66,16 +64,11 @@ const (
 	maxTimerRequestsPerTick = 32
 )
 
-// timerResendDelays are how long a refused timer waits before it goes again, by the times it went
-// again already, then timerResendMaxDelay each time: SY.timer's own schedule for a fire it could not
+// timerResendDelay is how long a refused timer that went again resends times already waits before it
+// goes again: the SDK's wait for any message that did not arrive, SY.timer's for a fire it could not
 // deliver (docs/sy-timer.md §7.8).
-var timerResendDelays = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
-
 func timerResendDelay(resends int) time.Duration {
-	if resends < len(timerResendDelays) {
-		return timerResendDelays[resends]
-	}
-	return timerResendMaxDelay
+	return sdk.RetryDelay(resends + 1)
 }
 
 // resendTime is when a refused timer that went again resends times goes again, at nowMS: after
@@ -384,9 +377,10 @@ func routerNotice(name string, payload json.RawMessage) string {
 
 // takeNotTaken takes a node's NOT_TAKEN for a message this node sent (FINDINGS A-329), never
 // answered: SY.timer's for a timer request the node waits for is the request's refusal, and its timer
-// goes again (timerRequestRefused), as at the router's LINK_BUSY. Any other, a node that took nowhere
-// a message an instance sent (its queue full, node_busy, or a WF's own reasons), is logged: what an
-// instance sends is not sent again.
+// goes again (timerRequestRefused), as at the router's LINK_BUSY; a conscious's for a result sends the
+// result again (takeResultWord). Any other, a node that took nowhere a message an instance sent (its
+// queue full, node_busy, or a WF's own reasons), is logged: a send_message or a forward is not sent
+// again.
 func (rt *NodeRuntime) takeNotTaken(ctx context.Context, msg sdk.Message, notice sdk.NotTakenPayload) {
 	sender := msg.SourceL2Name()
 	if sender == timerAuthority(rt.NodeName) {
@@ -394,6 +388,9 @@ func (rt *NodeRuntime) takeNotTaken(ctx context.Context, msg sdk.Message, notice
 			rt.timerRequestRefused(ctx, req, fmt.Sprintf("%s answered %s %s", sender, sdk.MSGNotTaken, notice.Reason))
 			return
 		}
+	}
+	if rt.takeResultWord(ctx, msg) {
+		return
 	}
 	log.Printf("wf: %s from %q (trace_id=%s thread_id=%q): reason=%s retryable=%t detail=%q: a message of this node was not taken",
 		sdk.MSGNotTaken, sender, msg.Routing.TraceID, derefStringPtr(msg.Meta.ThreadID), notice.Reason, notice.Retryable, notice.Detail)

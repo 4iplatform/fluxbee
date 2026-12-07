@@ -56,7 +56,10 @@ type ActionContext struct {
 	// Requests are the timer requests SY.timer has not answered yet, which a refusal of marks their
 	// timer in the index to go again (FINDINGS A-254); nil keeps none.
 	Requests *timerRequests
-	Clock    ClockFunc
+	// Results are the results its notifies sent, which the store keeps until they arrive (FINDINGS
+	// A-454); nil keeps none.
+	Results *sentResults
+	Clock   ClockFunc
 	// SelfILK is the WF node's own ILK (FLUXBEE_NODE_ILK_ID): with the node's name, the writer its
 	// own messages name (docs/cognition-hands-v1.md §5).
 	SelfILK string

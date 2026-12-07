@@ -77,7 +77,7 @@ type timerScheduler struct {
 
 // Delivery (FINDINGS A-115). A fire is saved before it is sent, so a stop between the two loses it
 // instead of sending it twice. A fire the router answers UNREACHABLE because its target is not
-// connected, or its link is busy (transientUnreachable), or its target answers NOT_TAKEN retryable,
+// connected, or its link is busy (the SDK's UnreachablePasses), or its target answers NOT_TAKEN retryable,
 // its queue full (notTaken, FINDINGS A-329), is sent again while it is still on time:
 // up to an hour from its first attempt, less for a fire_if_within one-shot (its window from its
 // scheduled time) and for a recurring timer (its next instance); a drop one-shot is not sent again.
@@ -86,7 +86,7 @@ type timerScheduler struct {
 const (
 	// deliveryRetryWindow is how long a fire is sent again while its target cannot take it, from
 	// its first attempt.
-	deliveryRetryWindow = time.Hour
+	deliveryRetryWindow = fluxbeesdk.RetryWindow
 	// deliveryAnswerWindow is how long a sent fire waits for the router's UNREACHABLE or its
 	// target's NOT_TAKEN: one with no answer by then reached its target.
 	deliveryAnswerWindow = 30 * time.Second
@@ -94,8 +94,9 @@ const (
 	storageRetryDelay = 30 * time.Second
 )
 
-// deliveryRetryDelays are the waits before each new attempt of a fire; the last one repeats.
-var deliveryRetryDelays = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute}
+// deliveryRetryDelay is the wait before each new attempt of a fire, the SDK's for any message that did
+// not arrive (5, 10, 20 and 40 s, then a minute); tests shorten it.
+var deliveryRetryDelay = fluxbeesdk.RetryDelay
 
 // afterFireRead, set by tests only, runs in a fire right after its read of a pending timer, before its
 // save, with the timer's lock held: where a change that did not take the lock was written over
@@ -105,18 +106,6 @@ var afterFireRead func(timerUUID string)
 // afterFireSave, set by tests only, runs in a fire right after its save, before its send, with the
 // timer's lock held: where a purge lands after a recurring timer's next fire is saved (FINDINGS A-259).
 var afterFireSave func(timerUUID string)
-
-// transientUnreachable are the router's UNREACHABLE reasons for a target that is down, restarting or
-// behind a link that is down, and LINK_BUSY: its link queue is full, a refusal that clears as the
-// target reads (the router from 0.1.129, FINDINGS A-222). A fire refused for another reason
-// (VPN_BLOCKED, OPA_*) is not sent again.
-var transientUnreachable = map[string]bool{
-	"NODE_NOT_FOUND":      true,
-	"PEER_UNAVAILABLE":    true,
-	"WAN_UNAVAILABLE":     true,
-	"GATEWAY_UNAVAILABLE": true,
-	"LINK_BUSY":           true,
-}
 
 // timerLockEntry is a timer's lock, and how many hold it or wait for it (refs, under the scheduler's
 // lockMu): the map keeps the entry while refs is above zero (lockTimer, FINDINGS A-244).
@@ -452,7 +441,8 @@ func (s *timerScheduler) deliver(fire *fireAttempt) {
 }
 
 // undelivered takes the router's UNREACHABLE for a fire sent in the last deliveryAnswerWindow: a
-// fire whose target was not there is sent again. It reports whether traceID named a fire.
+// fire whose target was not there is sent again, and one refused for a reason that does not pass
+// (VPN_BLOCKED, OPA_*) is not. It reports whether traceID named a fire.
 func (s *timerScheduler) undelivered(traceID, reason string) bool {
 	s.sentMu.Lock()
 	fire, ok := s.sent[traceID]
@@ -461,7 +451,7 @@ func (s *timerScheduler) undelivered(traceID, reason string) bool {
 	if !ok {
 		return false
 	}
-	if !transientUnreachable[reason] {
+	if !fluxbeesdk.UnreachablePasses(reason) {
 		logEvent("timer_fire_refused", map[string]any{
 			"timer_uuid":     fire.row.UUID,
 			"target_l2_name": fire.row.TargetL2Name,
@@ -520,7 +510,7 @@ func (s *timerScheduler) notTaken(traceID, from string, notice fluxbeesdk.NotTak
 // lost. It returns when the next attempt goes, and whether one was queued (false: the fire is lost,
 // and logged so).
 func (s *timerScheduler) retryLater(fire *fireAttempt, reason string) (time.Time, bool) {
-	next := time.Now().UTC().Add(deliveryRetryDelays[min(fire.attempt, len(deliveryRetryDelays))-1])
+	next := time.Now().UTC().Add(deliveryRetryDelay(fire.attempt))
 	fields := map[string]any{
 		"timer_uuid":     fire.row.UUID,
 		"target_l2_name": fire.row.TargetL2Name,

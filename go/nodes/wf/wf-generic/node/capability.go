@@ -211,10 +211,9 @@ func (rt *NodeRuntime) checkConscious(sender, edILK string) (string, error) {
 // def takes requests from (docs/digital-executive-v1-stage-3.md §5): an agent its start_from names,
 // or, under the consciouses marker, an agent whose ILK identity names a conscious. Such a sender
 // starts and drives an instance only with a CAPABILITY_REQUEST: any other message of it, the answer
-// of a conscious whose SDK took no capability_result (its ED not confirmed then, or the door not
-// one of its ED's capabilities in identity, which it then answers as an ordinary message back to its
-// sender), is dropped and never answered (dispatchWorkflowEvent), so A-118's loop cannot start from
-// the conscious's side either. Under the marker a capability's own agents are no consciouses: their
+// of a conscious whose SDK took no capability_result (the door not one of its ED's capabilities in
+// identity, which it then answers as an ordinary message back to its sender), is dropped and never
+// answered (dispatchWorkflowEvent), so A-118's loop cannot start from the conscious's side either. Under the marker a capability's own agents are no consciouses: their
 // answers go on as any agent's.
 func (rt *NodeRuntime) fromAConscious(def *WorkflowDefinition, sender string) bool {
 	if !def.TakesRequestsFrom(sender) {
@@ -343,7 +342,7 @@ func execReply(ctx context.Context, action ActionDefinition, inst *WFInstance, e
 // meta.context.capability_result is {request_id, capability (the door's node name), status, result?,
 // error_code?, message?, conversation (as the request carried it)}, and whose payload is a short text
 // rendering the result for the model. The conscious answers the person through the IO node the
-// conversation names, never the WF.
+// conversation names, never the WF. The store keeps what goes until it arrives (resultSent).
 func execNotify(ctx context.Context, action ActionDefinition, inst *WFInstance, event sdk.Message, actx ActionContext) error {
 	if actx.Dispatcher == nil {
 		return fmt.Errorf("notify: no dispatcher configured")
@@ -400,7 +399,11 @@ func execNotify(ctx context.Context, action ActionDefinition, inst *WFInstance, 
 		},
 		Payload: payload,
 	}
-	return sendWithRetry(ctx, actx, "notify", msg, traceNote("notify", actx))
+	if err := sendWithRetry(ctx, actx, "notify", msg, traceNote("notify", actx)); err != nil {
+		return err
+	}
+	actx.resultSent(ctx, inst.InstanceID, req.Sender, msg)
+	return nil
 }
 
 // repliedWords says how a request was answered, for an error.

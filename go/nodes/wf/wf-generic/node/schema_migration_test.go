@@ -659,8 +659,11 @@ VALUES ('wfi:running', 'asking', 'running', 'asking', 1, 2, 'hash-asking', 'conv
 	if again, err := store.GetInstance(ctx, "wfi:running"); err != nil || again.RequestJSON != row.RequestJSON {
 		t.Fatalf("the migrated store keeps an instance's request: %+v %v", again, err)
 	}
+	if err := store.KeepResult(ctx, SentResultRow{InstanceID: "wfi:running", DueAtMS: 7}); err != nil {
+		t.Fatalf("it keeps a result sent, too (v9): %v", err)
+	}
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != wfSchemaVersion || wfSchemaVersion != 8 {
+	if err := db.QueryRow(`PRAGMA user_version;`).Scan(&version); err != nil || version != wfSchemaVersion || wfSchemaVersion != 9 {
 		t.Fatalf("user_version = %d, %v", version, err)
 	}
 	if err := ensureWFSchema(db); err != nil {

@@ -99,7 +99,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 	rt := &NodeRuntime{
 		ActCtx: ActionContext{Dispatcher: NewSDKDispatcher(sender), Clock: clock, SelfILK: sdk.ReadSelfIlkFromEnv(),
-			Requests: newTimerRequests()},
+			Requests: newTimerRequests(), Results: &sentResults{}},
 		NodeUUID: sender.UUID(),
 		NodeName: sender.FullName(),
 		Plane:    plane,
@@ -150,8 +150,9 @@ func wfRouteProfile() (sdk.OperationalRouteProfile, error) {
 }
 
 // loopIntervals are how often the receive loop opens the store again while the engine waits for it,
-// asks SY.timer again while the timers wait for their reconcile, and looks at its timer requests
-// while it waits for SY.timer to answer one or a refused timer waits to go again.
+// asks SY.timer again while the timers wait for their reconcile, and looks at what it sent and may go
+// again: its timer requests, while it waits for SY.timer to answer one or a refused timer waits, and
+// the results the store keeps.
 type loopIntervals struct {
 	storeRetry, timerRetry, timerRequests time.Duration
 }
@@ -165,15 +166,16 @@ func (rt *NodeRuntime) serve(ctx context.Context, incoming, timerAnswers <-chan 
 	// loop: recovery runs between two messages, as at the start. While the timers wait for their
 	// reconcile, a TIMER_LIST goes out every every.timerRetry, asked off the loop (the loop keeps
 	// serving) and taken on it. While a timer request waits for SY.timer's answer, or a refused timer
-	// to go again, the loop looks at them every every.timerRequests (FINDINGS A-254).
+	// to go again (FINDINGS A-254), or the store keeps a result (FINDINGS A-454), the loop looks at
+	// them every every.timerRequests.
 	var storeRetry, reconcileRetry, requestsTick loopTicker
 	defer storeRetry.stop()
 	defer reconcileRetry.stop()
 	defer requestsTick.stop()
-	// watchTimerRequests ticks while the node waits for anything from SY.timer, and stops once it
-	// does not.
-	watchTimerRequests := func() {
-		if rt.Store != nil && rt.ActCtx.Requests.waiting() {
+	// watchSent ticks while the node waits for anything from SY.timer, or keeps a result, and stops
+	// once it does not.
+	watchSent := func() {
+		if rt.Store != nil && (rt.ActCtx.Requests.waiting() || rt.ActCtx.Results.waiting()) {
 			requestsTick.start(every.timerRequests)
 		} else {
 			requestsTick.stop()
@@ -186,7 +188,7 @@ func (rt *NodeRuntime) serve(ctx context.Context, incoming, timerAnswers <-chan 
 		if rt.timersPending != nil {
 			reconcileRetry.start(every.timerRetry)
 		}
-		watchTimerRequests()
+		watchSent()
 	}
 	if materialized != nil {
 		if rt.startEngine(ctx, materialized) {
@@ -251,10 +253,11 @@ func (rt *NodeRuntime) serve(ctx context.Context, incoming, timerAnswers <-chan 
 			}
 		case <-requestsTick.C:
 			rt.tickTimerRequests(ctx)
+			rt.tickResults(ctx)
 		case <-idleTick:
 			rt.closeQuietInstances(ctx)
 		}
-		watchTimerRequests()
+		watchSent()
 	}
 }
 
@@ -309,8 +312,10 @@ func (rt *NodeRuntime) startEngine(ctx context.Context, materialized *Materializ
 		log.Printf("wf: the instance store opened at %s: the engine runs", dbPath)
 	}
 	rt.storeDown = nil
-	// The timers a reconcile that could not run left refused go again from the loop (FINDINGS A-254).
+	// The timers a reconcile that could not run left refused go again from the loop (FINDINGS A-254),
+	// and so do the results of before this start (FINDINGS A-454).
 	rt.countRefusedTimers(ctx)
+	rt.readResultsDue(ctx)
 	rt.Plane.inUse(materialized)
 	cfg := materialized.Config
 	StartGC(ctx, rt.Store, cfg.GCRetentionDays, time.Duration(cfg.GCIntervalSeconds)*time.Second, rt.ActCtx.Clock)

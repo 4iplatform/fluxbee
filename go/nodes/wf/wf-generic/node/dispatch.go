@@ -29,7 +29,8 @@ const (
 	// msgNotTaken is the engine's own error answer (wf-orchestration-v1 §5.4.6): the WF took the
 	// message nowhere, and its reason says why. An IO node shows it to whoever wrote; an agent acts
 	// on none (answerNotTaken). The Go SDK sends the same answer for a message its queue cannot hold
-	// (FINDINGS A-329); a WF takes SY.timer's for a timer request as its refusal (takeNotTaken).
+	// (FINDINGS A-329); a WF takes SY.timer's for a timer request as its refusal, and a conscious's for
+	// a result as word that it did not arrive (takeNotTaken).
 	msgNotTaken = sdk.MSGNotTaken
 
 	errCodeUnauthorized = "UNAUTHORIZED"
@@ -118,8 +119,9 @@ func Dispatch(ctx context.Context, msg sdk.Message, rt *NodeRuntime) error {
 
 	if isNotice(msg) {
 		// The router's refusal of a timer request the node sent is that request's answer: its timer
-		// goes again (FINDINGS A-254). It is never answered either.
-		if rt.takeTimerRequestNotice(ctx, msg) {
+		// goes again (FINDINGS A-254), and so does a result that did not reach its conscious (FINDINGS
+		// A-454). It is never answered either.
+		if rt.takeTimerRequestNotice(ctx, msg) || rt.takeResultWord(ctx, msg) {
 			return nil
 		}
 		log.Printf("wf: ignoring notice type=%s msg=%q src_l2=%q trace_id=%s", msg.Meta.MsgType, msgName, msg.SourceL2Name(), msg.Routing.TraceID)
@@ -171,7 +173,8 @@ func Dispatch(ctx context.Context, msg sdk.Message, rt *NodeRuntime) error {
 	}
 
 	// A NOT_TAKEN says a node took nowhere a message this one sent: SY.timer's for a timer request
-	// refuses it, and its timer goes again; any other is logged. Never answered (FINDINGS A-329).
+	// refuses it, and its timer goes again, as a result its conscious did not take does; any other is
+	// logged. Never answered (FINDINGS A-329).
 	if notice, ok := sdk.ParseNotTaken(msg); ok {
 		rt.takeNotTaken(ctx, msg, notice)
 		return nil
@@ -237,7 +240,8 @@ func (rt *NodeRuntime) refuseWhileStoreDown(msg sdk.Message) error {
 // vault's VAULT_SECRET_CHANGED, is dropped unanswered all the same: a system message is no workflow
 // event (Dispatch). The router's UNREACHABLE or TTL_EXCEEDED of a timer request the node waits on
 // marks the request's timer first (takeTimerRequestNotice, FINDINGS A-254), and SY.timer's
-// TIMER_RESPONSE settles it (takeTimerAnswer).
+// TIMER_RESPONSE settles it (takeTimerAnswer); that of a result sends the result again
+// (takeResultWord, FINDINGS A-454).
 func isNotice(msg sdk.Message) bool {
 	if strings.TrimSpace(msg.SourceL2Name()) == "" {
 		return true
