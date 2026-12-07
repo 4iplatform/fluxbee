@@ -1668,9 +1668,12 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **Two EDs in one mail** do not answer each other (A-456).
   - **A person registered after their first mail** is known by their name from then on (A-455).
   - **What it did is closed in its notes** (A-458).
-- **Mailboxes for the EDs:** `ed.fluxbee.ai` on the server of 8.x, working from outside since this day
-  (its mail going out still lands in Spam, FINDINGS B-19). A mailbox born with its ED, with no one typing a
-  password, is a piece to design after 0.1.192.
+- **Live in 0.1.192 the same day,** with the gate run again, whole: 59 checks passed, where 0.1.191 had
+  passed 32. All of the above works but the last: asked in words alone, the ED forgot to close one line of
+  three. In 0.1.193 the turn that ends something shows it what it has open.
+- **Mailboxes for the EDs:** `ed.fluxbee.ai` on the server of 8.x, working both ways from outside since this
+  day (what goes out can still land in Spam, FINDINGS B-19). A mailbox born with its ED, with no one typing a
+  password, is a piece to design next.
 - **Left to build:** the ED writing first (A-114). In the gate it offered a stranger to pass their offer
   on to Juan, which it has no way to do.
 - **Still parked:** §60's list.

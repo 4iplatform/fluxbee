@@ -580,9 +580,15 @@ turns.
 - **The ED's whole work over its mailbox** (0.1.191, 2026-12-07, [the logbook](../../lab/logbook/2026-12-07.md)):
   - **works:** its capabilities, a later result included; its memory across people and threads; its
     tasks; its language; a burst of mails; a mail of 150 KiB; its own upgrade;
-  - **did not** (fixed in code for 0.1.192): a mail or an answer was lost while the node it goes to was
-    down (FINDINGS A-454), a person who wrote before Cloud registered them stayed a stranger (A-455),
-    and two EDs in one mail answered each other (A-456).
+  - **did not:** a mail or an answer was lost while the node it goes to was down (FINDINGS A-454), a
+    person who wrote before Cloud registered them stayed a stranger (A-455), and two EDs in one mail
+    answered each other (A-456).
+- **The same on 0.1.192** (2026-12-07): the three work. With the agent stopped, a mail waited 40 s in the
+  mailbox, unmarked, and was answered; with this node stopped, the agent's answer went again after 5, 10,
+  20 and 40 s and arrived; two EDs in one mail answered once each. **Found there:** a mail that came while
+  another was taken waited for the next one, 110 and 310 s in the gate (FINDINGS A-462; §6).
+- **A mailbox of `ed.fluxbee.ai`** (0.1.192, 2026-12-07), the server of the lab with a public domain: its ED
+  took a mail from a Google mailbox, and its answers to it arrived signed, in the inbox.
 
 ## 18. Later
 

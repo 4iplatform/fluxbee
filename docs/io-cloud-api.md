@@ -2831,6 +2831,16 @@ post '{"op":"list_cloud_actions"}'
 
 ## 10. Checked live
 
+**0.1.192:** on PROD, 2026-12-07 from 23:03Z, through Cloud's door (`lab/DEPLOYMENTS.md`, 0.1.192): two
+EDs born from `plain-ed` 5, one with `deals_with` in its personality, `active` in 2.4 and 5.3 s; their
+mailboxes, with the password stored first, `active` in 14.1 and 7.9 s. `set_ed_settings` with
+`deals_with` answered in 0.83 s, and the ED had it 20.4 s after the order; a text of 1,025 characters, one
+of two lines and an empty one answered `INVALID_REQUEST`. With it, the ED answered its own matters, in
+mails to several too, sent nothing about another's, and, asked alone for one, said it was not its own. An
+ED of `plain-ed` 4 taken up to 5 was `active` in 8.1 s, not restarted, its notes kept. A mail that came
+with the ED stopped waited in the mailbox and was answered when it was back. Three mails that closed a
+matter got no answer, and two EDs in one mail answered once each.
+
 **0.1.190 and 0.1.191:** on PROD, 2026-12-07 from 02:29Z and from 15:54Z, through Cloud's door
 (`lab/DEPLOYMENTS.md`, both versions), an ED's mailbox on a lab server and on Gmail. `cd_catalog`
 lists `email-imap` 2 with its ten blanks. An order that named a key of another type answered

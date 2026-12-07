@@ -698,8 +698,9 @@ No test runs the node whole, with a router. That is the live gates' part.
 The skeleton's first live run found two failures its tests had not (A-447 and A-448). So the first
 channel that uses one of these proves it on 8.x before more is built on it.
 
-**Found live on 0.1.191** (2026-12-07), fixed in code for 0.1.192: a message lost while the node it goes
-to is down (A-454), and a writer read in shared memory in another order than SY.identity's (A-455).
+**Found live on 0.1.191** (2026-12-07), fixed in 0.1.192 and proved there the same day: a message lost
+while the node it goes to is down (A-454), and a writer read in shared memory in another order than
+SY.identity's (A-455).
 
 ## 8. Keeping every developer on it (R1)
 

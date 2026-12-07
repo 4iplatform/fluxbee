@@ -168,7 +168,7 @@ dates in UTC. The prompt says `Default language: es` from either source, and `Ad
 only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document` or `asset`) and
 `definition.person_document_hash` ([ai.generic's README](../nodes/ai/ai-generic/README.md#its-settings)).
 
-**Built (2026-12-07), a fifth setting, `deals_with`** (notes §64, for 0.1.192): what the ED deals
+**Built (2026-12-07), a fifth setting, `deals_with`** (notes §64, live in 0.1.192): what the ED deals
 with, in one paragraph. Its rule is its peers': text, not empty, with no control character, at most
 1,024 bytes; `null` removes it, as the region. It is optional in the blank, and `plain-ed` 5 writes it
 into the document; an ED of `plain-ed` 4 takes it with `set_ed_settings`. The conscious reads it with
