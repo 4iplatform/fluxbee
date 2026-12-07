@@ -715,10 +715,10 @@ mod tests {
         billing_record, founding_record, mailbox_record, AGENT, CONNECTOR, CONSCIOUS, MAILBOX,
         PERSON,
     };
-    use crate::fixtures::{billing, email_imap, plain_ed_4};
+    use crate::fixtures::{billing, email_imap, plain_ed};
 
     fn desired() -> DesiredState {
-        desired_state(&plain_ed_4(), &founding_record()).expect("desired")
+        desired_state(&plain_ed(), &founding_record()).expect("desired")
     }
 
     fn labels(steps: &[Step]) -> Vec<String> {

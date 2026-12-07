@@ -327,7 +327,8 @@ pub enum BlankType {
     /// A name: a string of at most `max_bytes` (128 without it), no control characters.
     Name,
     /// A personality: timezone (a zone as the IANA database names it), country_code and
-    /// primary_language, and optionally region_code, description, biographical and narrative.
+    /// primary_language, and optionally region_code, deals_with, description, biographical and
+    /// narrative.
     Personality,
     /// A key of the blank's `resource_type` in the tenant.
     VaultKey,
@@ -1782,6 +1783,7 @@ const PERSONALITY_FIELDS: &[&str] = &[
     "country_code",
     "region_code",
     "primary_language",
+    "deals_with",
     "description",
     "biographical",
     "narrative",
@@ -1811,11 +1813,14 @@ fn check_blank(blank: &BlankSpec, value: &Value) -> Result<(), BlankError> {
                     "'s timezone is a zone as the IANA database names it, such as America/Argentina/Buenos_Aires",
                 ));
             }
-            if object.contains_key("region_code") {
-                check_text(name, "region_code", object.get("region_code"), 64)?;
-            }
-            if object.contains_key("description") {
-                check_text(name, "description", object.get("description"), 4096)?;
+            for (field, max_bytes) in [
+                ("region_code", 64),
+                ("deals_with", 1024),
+                ("description", 4096),
+            ] {
+                if object.contains_key(field) {
+                    check_text(name, field, object.get(field), max_bytes)?;
+                }
             }
             for field in ["biographical", "narrative"] {
                 if object.get(field).is_some_and(|value| !value.is_object()) {
@@ -2124,14 +2129,14 @@ pub mod tests {
 
     /// The plain ED, as the .deb ships it: born with its email and no connector
     /// (docs/digital-executive-v1.md §61).
-    pub const PLAIN_ED_4: &str = include_str!("../packaging/solutions/plain-ed/4.json");
+    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/5.json");
 
     /// The mailbox on a mail server, as the .deb ships it (docs/io/io-email-imap-v1.md §3): the
     /// generic connection's checks read it.
     pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/2.json");
 
-    pub fn plain_ed_4() -> ParsedPackage {
-        shipped(PLAIN_ED_4)
+    pub fn plain_ed() -> ParsedPackage {
+        shipped(PLAIN_ED)
     }
 
     fn shipped(raw: &str) -> ParsedPackage {
@@ -2312,7 +2317,7 @@ pub mod tests {
     fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
         // FINDINGS A-400..A-402. A vault_key blank's, whole.
         assert!(parse_package_value(&billing()).is_ok());
-        for raw in [PLAIN_ED_4, EMAIL_IMAP] {
+        for raw in [PLAIN_ED, EMAIL_IMAP] {
             shipped(raw);
         }
         let change = |edit: &dyn Fn(&mut Value)| {
@@ -2383,10 +2388,10 @@ pub mod tests {
 
     #[test]
     fn the_shipped_plain_ed_is_a_system_executive_offered_to_every_tenant() {
-        let parsed = plain_ed_4();
+        let parsed = plain_ed();
         let package = &parsed.package;
         assert_eq!(package.id, "plain-ed");
-        assert_eq!(package.version, "4");
+        assert_eq!(package.version, "5");
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
@@ -2404,14 +2409,14 @@ pub mod tests {
         );
         assert_eq!(agent_providers(package), ["anthropic"]);
         // The same bytes always give the same hash; a change gives another.
-        assert_eq!(plain_ed_4().hash, parsed.hash);
-        let changed = PLAIN_ED_4.replace("\"version\": \"4\"", "\"version\": \"5\"");
-        assert_ne!(parse_package(&changed).expect("v5").hash, parsed.hash);
+        assert_eq!(plain_ed().hash, parsed.hash);
+        let changed = PLAIN_ED.replace("\"version\": \"5\"", "\"version\": \"6\"");
+        assert_ne!(parse_package(&changed).expect("v6").hash, parsed.hash);
     }
 
     #[test]
     fn an_executive_s_person_blanks_are_those_its_founds_name() {
-        let parsed = plain_ed_4();
+        let parsed = plain_ed();
         let founds = parsed.package.founds.as_ref().expect("founds");
         let mut named = person_blanks(founds);
         named.sort();
@@ -2422,6 +2427,7 @@ pub mod tests {
                 "display_name",
                 "email",
                 "personality.country_code",
+                "personality.deals_with",
                 "personality.primary_language",
                 "personality.region_code",
                 "personality.timezone",
@@ -2439,8 +2445,8 @@ pub mod tests {
     }
 
     #[test]
-    fn plain_ed_4_founds_its_person_with_its_email_and_no_connector() {
-        let package = plain_ed_4().package;
+    fn the_plain_ed_founds_its_person_with_its_email_and_no_connector() {
+        let package = plain_ed().package;
         let sheet: Vec<(&str, &str, bool)> = package
             .blanks
             .iter()
@@ -2479,6 +2485,7 @@ pub mod tests {
             [
                 "asset",
                 "country_code",
+                "deals_with",
                 "primary_language",
                 "region_code",
                 "timezone"
@@ -2505,14 +2512,17 @@ pub mod tests {
             "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}
         });
         assert_eq!(check_blanks(&package, &filled), Ok(()));
-        // Its zone as the IANA database names it (an old name kept as a link passes), and the
-        // default language alone: no additional_languages.
+        // Its zone as the IANA database names it (an old name kept as a link passes), what it deals
+        // with in one paragraph, and the default language alone: no additional_languages.
         let mut linked = filled.clone();
         linked["personality"]["timezone"] = json!("America/Buenos_Aires");
+        linked["personality"]["deals_with"] = json!("x".repeat(1024));
         assert_eq!(check_blanks(&package, &linked), Ok(()));
         for (field, value) in [
             ("timezone", json!("Buenos Aires")),
             ("timezone", json!("america/argentina/buenos_aires")),
+            ("deals_with", json!("x".repeat(1025))),
+            ("deals_with", json!("Sales.\nInvoices.")),
             ("additional_languages", json!(["en"])),
         ] {
             let mut blanks = filled.clone();
@@ -2534,14 +2544,14 @@ pub mod tests {
 
     #[test]
     fn an_executive_names_its_person_s_email_a_blank_of_type_email() {
-        let mut no_email = json_of(PLAIN_ED_4);
+        let mut no_email = json_of(PLAIN_ED);
         no_email["founds"]["person"]
             .as_object_mut()
             .expect("person")
             .remove("email");
         assert!(refused(&no_email).contains("names its email"));
         let change = |edit: &dyn Fn(&mut Value)| {
-            let mut value = json_of(PLAIN_ED_4);
+            let mut value = json_of(PLAIN_ED);
             edit(&mut value);
             value
         };
@@ -2575,11 +2585,11 @@ pub mod tests {
 
     #[test]
     fn a_package_names_one_of_the_four_kinds_and_its_offer() {
-        let mut unknown = json_of(PLAIN_ED_4);
+        let mut unknown = json_of(PLAIN_ED);
         unknown["kind"] = json!("service");
         assert!(refused(&unknown).contains("kind"));
         for section in ["origin", "offered_to"] {
-            let mut no_offer = json_of(PLAIN_ED_4);
+            let mut no_offer = json_of(PLAIN_ED);
             no_offer.as_object_mut().expect("o").remove(section);
             assert!(refused(&no_offer).contains("offered_to"), "{section}");
         }
@@ -2775,7 +2785,7 @@ pub mod tests {
 
     #[test]
     fn an_executive_and_an_infrastructure_hold_their_own_roles() {
-        let plain = json_of(PLAIN_ED_4);
+        let plain = json_of(PLAIN_ED);
         let mut no_founds = plain.clone();
         no_founds.as_object_mut().expect("o").remove("founds");
         assert!(refused(&no_founds).contains("founds"));
@@ -2868,21 +2878,21 @@ pub mod tests {
 
     #[test]
     fn a_section_it_cannot_build_refuses_the_package() {
-        let mut value = json_of(PLAIN_ED_4);
+        let mut value = json_of(PLAIN_ED);
         value["workflows"] = json!([]);
         let err = refused(&value);
         assert!(
             err.contains("cannot build") && err.contains("workflows"),
             "{err}"
         );
-        let mut value = json_of(PLAIN_ED_4);
+        let mut value = json_of(PLAIN_ED);
         value["extras"] = json!({});
         assert!(parse_package_value(&value).is_err());
     }
 
     #[test]
     fn a_template_naming_what_is_not_declared_refuses_the_package() {
-        let plain = json_of(PLAIN_ED_4);
+        let plain = json_of(PLAIN_ED);
         let mut value = plain.clone();
         value["nodes"][0]["config"]["behavior"]["peer"] = json!({"$ref": "nodes.brain.node_name"});
         assert!(refused(&value).contains("nodes.brain.node_name"));
@@ -2974,7 +2984,7 @@ pub mod tests {
 
     #[test]
     fn the_blanks_are_exactly_the_package_s_each_checked_by_its_type() {
-        let package = plain_ed_4().package;
+        let package = plain_ed().package;
         let blanks = json!({
             "display_name": "Laura Gómez",
             "company_name": "Acme",
@@ -3139,7 +3149,7 @@ pub mod tests {
             connection_address(&email, &json!({"address": " Laura@Acme.example "})),
             Some("Laura@Acme.example".to_string())
         );
-        assert_eq!(connection_address(&plain_ed_4().package, &json!({})), None);
+        assert_eq!(connection_address(&plain_ed().package, &json!({})), None);
     }
 
     #[test]
@@ -3272,7 +3282,7 @@ pub mod tests {
             (CredentialKind::Oauth, Some("google"))
         );
         // A connection's parts on another kind are refused.
-        let mut executive = json_of(PLAIN_ED_4);
+        let mut executive = json_of(PLAIN_ED);
         executive["family"] = json!("email");
         assert!(refused(&executive).contains("only a connection"));
         let mut capability = billing();
@@ -3453,7 +3463,7 @@ pub mod tests {
             definition,
             json!({"description": "2026-11-28T14:02:11Z", "keep": {"$ref": "input.number"}})
         );
-        let mut executive = json_of(PLAIN_ED_4);
+        let mut executive = json_of(PLAIN_ED);
         executive["founds"]["document"]["born_at"] = json!({"$ref": REF_DEPLOYMENT_CREATED_AT});
         assert!(parse_package_value(&executive).is_ok());
         // Another name in the deployment's namespace is none of a package's.

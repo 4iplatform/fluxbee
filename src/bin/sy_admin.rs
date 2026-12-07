@@ -18978,12 +18978,12 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
             admin_action_body_field(
                 "document",
                 "object",
-                "The person's document, whole: an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public (docs/digital-executive-v1-stage-2.md §1.2); its personality.timezone, when it names one, a zone as the IANA database spells it. Exactly one of document and settings.",
+                "The person's document, whole: an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, position, reports_to, responsibilities and public (docs/digital-executive-v1-stage-2.md §1.2); its personality.timezone, when it names one, a zone as the IANA database spells it. Exactly one of document and settings.",
             ),
             admin_action_body_field(
                 "settings",
                 "object",
-                "Only the person's settings, written into the personality of the document it holds, every other field as it was: at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code, region_code (null removes it) and primary_language (the default language), each text of at most 64 bytes. A person with no document yet has none to change. Exactly one of document and settings.",
+                "Only the person's settings, written into the personality of the document it holds, every other field as it was: at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code, region_code, primary_language (the default language), each text of at most 64 bytes, and deals_with (what the ED deals with, one paragraph of at most 1024 bytes: it answers that and leaves the rest to others); null removes region_code or deals_with. A person with no document yet has none to change. Exactly one of document and settings.",
             ),
         ],
         "list_admin_actions" => vec![admin_action_body_field(
@@ -20037,7 +20037,7 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "cd_deploy" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-4111-8111-111111111111",
             "request_key": "ed-laura-1",
-            "source": { "id": "plain-ed", "version": "4" },
+            "source": { "id": "plain-ed", "version": "5" },
             "grouping": { "kind": "ed" },
             "blanks": {
                 "display_name": "Laura",
@@ -20395,7 +20395,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "list_exposures" => "curl -X GET /web/exposures",
         "close_all_exposures" => "curl -X POST /web/exposures/close",
         "cd_deploy" => {
-            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"4"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
+            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"5"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
         }
         "cd_get" => "curl -X GET /cd/deployments/dp7xk3m2qa",
         // One filter each, unquoted: Archi's SCMD routes for /cd/* come with its own release, and
@@ -20860,7 +20860,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "set_person_document" => vec![
             "A person's document (docs/digital-executive-v1-stage-2.md §1.2): sent to the primary's SY.identity as ILK_SET_DOCUMENT, which takes it from SY.admin@motherbee alone.",
-            "Body: exactly one of {\"document\": {...}}, the document whole, an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, channels, position, reports_to, responsibilities and public; and {\"settings\": {...}}, only its settings (docs/digital-executive-v1-cloud-asks.md §1.4): at least one of timezone, country_code, region_code and primary_language (the default language), each text of at most 64 bytes, not empty, with no control character, region_code null removing it, written into the personality of the document the person holds, every other field as it was. Either way the document's personality.timezone, when it names one, must be a zone as the IANA database spells it, such as Europe/Madrid. SY.identity checks the result whole, and answers INVALID_REQUEST (400) otherwise, and for settings of a person with no document yet or whose document has no personality.",
+            "Body: exactly one of {\"document\": {...}}, the document whole, an object with \"schema\": 1, at most 64 KiB, its keys among schema, display_name, company_name, short_id, personality, position, reports_to, responsibilities and public; and {\"settings\": {...}}, only its settings (docs/digital-executive-v1-cloud-asks.md §1.4): at least one of timezone, country_code, region_code, primary_language (the default language), each text of at most 64 bytes, and deals_with (what the ED deals with: it answers that and leaves the rest to others), text of at most 1024 bytes; none empty nor with a control character, a line break included; region_code null or deals_with null removes it; written into the personality of the document the person holds, every other field as it was. Either way the document's personality.timezone, when it names one, must be a zone as the IANA database spells it, such as Europe/Madrid. SY.identity checks the result whole, and answers INVALID_REQUEST (400) otherwise, and for settings of a person with no document yet or whose document has no personality.",
             "A person only: INVALID_ILK_TYPE (400) for any other ILK, ILK_NOT_FOUND (404) for one SY.identity does not hold.",
             "Each write is a new version: SY.identity keeps it on the person and writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, which the people folder (fluxbee-dist-people) sends to the workers; the identity SHM's document_hash, its hash's first 16 hex, names it. Another hive's SHM may name a file that has not arrived yet.",
             "The answer is {status, ilk_id, document_hash (the full SHA-256, 64 hex), file}. The document is never read through read_blob.",
@@ -21249,7 +21249,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 4), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
+            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 5), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
             "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first).",
             "A connection's own credential may come after its order: the tenant need not hold its key (no CREDENTIAL_MISSING for it), which is reserved for its IO with no value (vault_list's has_value false); the IO waits for it (waiting_credential) and connects once a put_token of the credential's resource_type gives it its value. A key of that name of another resource_type answers RESOURCE_TYPE_MISMATCH (409) before anything, payload.blank naming the blank. Every other key the blanks name must be in the tenant's vault with a value (CREDENTIAL_MISSING).",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
@@ -25636,7 +25636,7 @@ fn person_document_request(payload: &serde_json::Value) -> Result<serde_json::Va
         _ => Err(
             "exactly one of document and settings is required: the person's document, whole, a \
              JSON object with \"schema\": 1; or only its settings, an object of timezone, \
-             country_code, region_code and primary_language"
+             country_code, region_code, primary_language and deals_with"
                 .to_string(),
         ),
     }
@@ -51865,6 +51865,7 @@ mod tests {
             "exactly one of",
             "primary_language",
             "region_code null",
+            "deals_with null",
             "IANA",
             "a person with no document yet",
             "set_ed_settings",
@@ -52812,7 +52813,7 @@ mod tests {
             .collect();
         assert_eq!(optional, ["hive"]);
         let example = admin_action_example_payload("cd_deploy");
-        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "4"}));
+        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "5"}));
         assert_eq!(example["blanks"]["email"], json!("laura@client.example"));
         assert!(example.get("connections").is_none());
         // The SCMD's body is the example, as the payload names it.

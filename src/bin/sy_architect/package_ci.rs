@@ -526,7 +526,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
+    const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/5.json");
     const EMAIL_IMAP_2: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 
     /// A scratch dir with a system store and an own store.
@@ -567,12 +567,12 @@ mod tests {
         }
     }
 
-    /// plain-ed 4, as the .deb ships it.
+    /// plain-ed 5, as the .deb ships it.
     fn shipped() -> Value {
-        serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON")
+        serde_json::from_str(PLAIN_ED).expect("plain-ed is JSON")
     }
 
-    /// A release Archi derives from plain-ed 4: its own id and version, of origin catalog.
+    /// A release Archi derives from plain-ed 5: its own id and version, of origin catalog.
     fn derived(id: &str, version: &str) -> Value {
         let mut package = shipped();
         package["id"] = json!(id);
@@ -605,13 +605,13 @@ mod tests {
     fn the_listing_says_what_each_package_is_and_never_writes_the_system_one() {
         let scratch = Scratch::new();
         let system = scratch.system();
-        scratch.put(&system, "plain-ed", "4", &shipped());
+        scratch.put(&system, "plain-ed", "5", &shipped());
         let mut rogue = derived("rogue", "1");
         rogue["origin"] = json!("custom");
         scratch.put(&system, "rogue", "1", &rogue);
         scratch.put(&system, "moved", "1", &derived("other", "1"));
         fs::write(system.join("plain-ed").join("README.md"), "not a package").unwrap();
-        fs::write(system.join("plain-ed").join(".5.json.tmp"), "{").unwrap();
+        fs::write(system.join("plain-ed").join(".6.json.tmp"), "{").unwrap();
         let own = scratch.own();
         scratch.put(&own, "billing", "1", &derived("billing", "1"));
         scratch.put(&own, "agenda", "1", &derived("agenda", "1"));
@@ -635,7 +635,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id} {version} in {listing}"))
         };
         assert_eq!(listing["count"], 7, "{listing}");
-        let plain = named("plain-ed", "4");
+        let plain = named("plain-ed", "5");
         assert_eq!(plain["store"], "system");
         assert_eq!(plain["kind"], "executive");
         assert_eq!(plain["origin"], "system");
@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(plain["offered_to"], json!({"tenants": "all"}));
         assert_eq!(
             plain["path"],
-            system.join("plain-ed/4.json").display().to_string()
+            system.join("plain-ed/5.json").display().to_string()
         );
         assert_eq!(plain["state"], "offered", "{plain}");
         let billing = named("billing", "1");
@@ -708,7 +708,7 @@ mod tests {
     fn a_release_is_checked_when_staged_and_written_once_on_confirm() {
         let scratch = Scratch::new();
         let system = scratch.system();
-        scratch.put(&system, "plain-ed", "4", &shipped());
+        scratch.put(&system, "plain-ed", "5", &shipped());
         let before = tree_bytes(&system);
         let ci = scratch.ci();
 
@@ -728,7 +728,7 @@ mod tests {
             (derived("billing", ".."), "[a-z0-9._-]"),
             (kindless, "PACKAGE_INVALID"),
             (system_origin, "system packages ship in the .deb"),
-            (derived("plain-ed", "4"), "Fluxbee ships package plain-ed 4"),
+            (derived("plain-ed", "5"), "Fluxbee ships package plain-ed 5"),
             (huge, "PACKAGE_TOO_LARGE"),
             (connection, "a release's kind is one of"),
         ] {
@@ -849,7 +849,7 @@ mod tests {
     #[test]
     fn the_operators_changes_say_what_they_did_and_the_state_after() {
         let scratch = Scratch::new();
-        scratch.put(&scratch.system(), "plain-ed", "4", &shipped());
+        scratch.put(&scratch.system(), "plain-ed", "5", &shipped());
         let ci = scratch.ci();
         let release = ci
             .stage_release("s1", derived("billing", "1"))
@@ -859,18 +859,18 @@ mod tests {
             ReleaseResult::Released(_)
         ));
 
-        let withdrawn = ci.change(PackageChange::Withdraw, "plain-ed", "4", "operator", 7);
+        let withdrawn = ci.change(PackageChange::Withdraw, "plain-ed", "5", "operator", 7);
         assert_eq!(withdrawn["status"], "ok", "{withdrawn}");
         assert_eq!(withdrawn["action"], "architect_package_withdraw");
         assert_eq!(withdrawn["payload"]["changed"], true);
         assert_eq!(withdrawn["payload"]["package"]["state"], "withdrawn");
         assert_eq!(withdrawn["payload"]["package"]["withdrawn_at_ms"], 7);
-        let again = ci.change(PackageChange::Withdraw, "plain-ed", "4", "operator", 9);
+        let again = ci.change(PackageChange::Withdraw, "plain-ed", "5", "operator", 9);
         assert_eq!(again["payload"]["changed"], false, "{again}");
         let told = again["payload"]["message"].as_str().unwrap();
         assert!(told.contains("by operator at 7 ms"), "{told}");
 
-        let offered = ci.change(PackageChange::Offer, "plain-ed", "4", "operator", 11);
+        let offered = ci.change(PackageChange::Offer, "plain-ed", "5", "operator", 11);
         assert_eq!(offered["action"], "architect_package_offer");
         assert_eq!(offered["payload"]["changed"], true, "{offered}");
         assert_eq!(offered["payload"]["package"]["state"], "offered");
@@ -879,10 +879,10 @@ mod tests {
             told.ends_with("is withdrawn no more. SY.deploy offers it from now on."),
             "{told}"
         );
-        let again = ci.change(PackageChange::Offer, "plain-ed", "4", "operator", 13);
+        let again = ci.change(PackageChange::Offer, "plain-ed", "5", "operator", 13);
         assert_eq!(again["payload"]["changed"], false, "{again}");
 
-        let shipped = ci.change(PackageChange::Delete, "plain-ed", "4", "operator", 15);
+        let shipped = ci.change(PackageChange::Delete, "plain-ed", "5", "operator", 15);
         assert_eq!(
             (shipped["status"].clone(), shipped["error_code"].clone()),
             (json!("error"), json!("PACKAGE_SHIPPED")),
@@ -892,7 +892,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("withdraw it"));
-        assert!(scratch.system().join("plain-ed/4.json").is_file());
+        assert!(scratch.system().join("plain-ed/5.json").is_file());
 
         ci.change(PackageChange::Withdraw, "billing", "1", "operator", 17);
         let deleted = ci.change(PackageChange::Delete, "billing", "1", "operator", 19);

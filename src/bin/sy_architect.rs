@@ -11883,7 +11883,7 @@ fn handle_meta_scmd(raw: &str) -> Option<Value> {
                 "SCMD: curl -X GET /cd/deployments?tenant_id=tnt:550e8400-e29b-41d4-a716-446655440000",
                 "SCMD: curl -X GET /cd/tree?tenant_id=tnt:550e8400-e29b-41d4-a716-446655440000",
                 "SCMD: curl -X GET /architect/packages",
-                "SCMD: curl -X GET /architect/packages/plain-ed/4"
+                "SCMD: curl -X GET /architect/packages/plain-ed/5"
             ],
             "mutation_examples": [
                 "SCMD: curl -X POST /hives -d '{\"hive_id\":\"worker-220\",\"address\":\"192.168.8.220\",\"ssh_user\":\"administrator\"}'",
@@ -11896,8 +11896,8 @@ fn handle_meta_scmd(raw: &str) -> Option<Value> {
                 "A node's ILK works for a person (a Digital Executive's part), with its role, conscious, channel or agent; null and null clear it. A deployment is SY.deploy's to run: cd_deploy answers accepted, and GET /cd/deployments/{deployment_id} follows it to active or failed.",
                 "SCMD: curl -X PUT /hives/motherbee/identity/ilks/ilk:550e8400-e29b-41d4-a716-446655440000/works-for -d '{\"works_for\":\"ilk:550e8400-e29b-41d4-a716-446655440001\",\"work_role\":\"conscious\"}'",
                 "Archi's CI (GET /architect/packages) is what SY.deploy offers: the packages Fluxbee ships and Archi's releases (release_package in the chat, with CONFIRM). A withdrawal stops SY.deploy offering a version, whatever restarts, until it is offered again; the deployments that run it keep running on their copies. A deletion removes one of Archi's releases: a version Fluxbee ships is withdrawn, never deleted. Each runs at once, as typed.",
-                "SCMD: curl -X POST /architect/packages/plain-ed/4/withdraw",
-                "SCMD: curl -X POST /architect/packages/plain-ed/4/offer",
+                "SCMD: curl -X POST /architect/packages/plain-ed/5/withdraw",
+                "SCMD: curl -X POST /architect/packages/plain-ed/5/offer",
                 "SCMD: curl -X DELETE /architect/packages/billing/1",
                 "The installation's ai.default_provider and ai.providers.<provider>.model are in its installation file (docs/hive-config-update-v1.md §4); SY.architect's own model, of that provider: SCMD: curl -X POST /architect/control/config-set -d '{\"config\":{\"ai\":{\"model\":\"<model>\"}}}' (null for the hive's)."
             ]
@@ -35465,19 +35465,19 @@ mod tests {
                 }),
             ),
             (
-                "curl -X POST /architect/packages/plain-ed/4/withdraw",
+                "curl -X POST /architect/packages/plain-ed/5/withdraw",
                 Some(LocalArchitectScmd::PackageChange {
                     change: package_ci::PackageChange::Withdraw,
                     id: "plain-ed".to_string(),
-                    version: "4".to_string(),
+                    version: "5".to_string(),
                 }),
             ),
             (
-                "curl -X POST /architect/packages/plain-ed/4/offer -d '{}'",
+                "curl -X POST /architect/packages/plain-ed/5/offer -d '{}'",
                 Some(LocalArchitectScmd::PackageChange {
                     change: package_ci::PackageChange::Offer,
                     id: "plain-ed".to_string(),
-                    version: "4".to_string(),
+                    version: "5".to_string(),
                 }),
             ),
             (
@@ -35490,15 +35490,15 @@ mod tests {
             ),
             ("curl -X POST /architect/packages", None),
             ("curl -X GET /architect/packages/plain-ed", None),
-            ("curl -X GET /architect/packages/plain-ed/4/withdraw", None),
+            ("curl -X GET /architect/packages/plain-ed/5/withdraw", None),
             (
-                "curl -X DELETE /architect/packages/plain-ed/4/withdraw",
+                "curl -X DELETE /architect/packages/plain-ed/5/withdraw",
                 None,
             ),
-            ("curl -X POST /architect/packages/plain-ed/4", None),
-            ("curl -X POST /architect/packages/plain-ed/4/publish", None),
+            ("curl -X POST /architect/packages/plain-ed/5", None),
+            ("curl -X POST /architect/packages/plain-ed/5/publish", None),
             (
-                "curl -X POST /architect/packages/plain-ed/4/withdraw/now",
+                "curl -X POST /architect/packages/plain-ed/5/withdraw/now",
                 None,
             ),
             ("curl -X DELETE /architect/packages/plain-ed", None),
@@ -36113,7 +36113,7 @@ mod tests {
         let order = json!({
             "tenant_id": tenant,
             "request_key": "cloud-ed-7f3a",
-            "source": { "id": "plain-ed", "version": "4" },
+            "source": { "id": "plain-ed", "version": "5" },
             "grouping": { "kind": "ed" },
             "blanks": { "display_name": "Laura", "company_name": "Acme",
                         "email": "laura@acme.example",
@@ -36237,8 +36237,8 @@ mod tests {
             r#"curl -X POST /cd/packages -d '{"package":{}}'"#,
             "curl -X POST /cd/packages/billing/1/unpublish",
             "curl -X DELETE /cd/packages/billing/1",
-            "curl -X POST /architect/packages/plain-ed/4/withdraw",
-            "curl -X POST /architect/packages/plain-ed/4/offer",
+            "curl -X POST /architect/packages/plain-ed/5/withdraw",
+            "curl -X POST /architect/packages/plain-ed/5/offer",
             "curl -X DELETE /architect/packages/billing/1",
         ] {
             assert!(translate_scmd("motherbee", parse(raw)).is_err(), "{raw}");
@@ -36252,8 +36252,8 @@ mod tests {
         let ci = package_ci::PackageCi::new(root.join("system"), root.join("own"));
         let (state, _router) = harness_state_with_ci(ci);
         for raw in [
-            r#"curl -X POST /architect/packages/plain-ed/4/withdraw -d '{"version":"5"}'"#,
-            "curl -X POST /architect/packages/plain-ed/4/offer -d '[]'",
+            r#"curl -X POST /architect/packages/plain-ed/5/withdraw -d '{"version":"6"}'"#,
+            "curl -X POST /architect/packages/plain-ed/5/offer -d '[]'",
             r#"curl -X DELETE /architect/packages/billing/1 -d '{"id":"other"}'"#,
         ] {
             let err = handle_local_architect_scmd(&state, "s1", raw, &parse(raw))
@@ -36282,8 +36282,8 @@ mod tests {
         let (state, _router) = harness_state_with_ci(ci);
         let package = |id: &str, origin: &str| {
             let mut package: Value =
-                serde_json::from_str(include_str!("../../packaging/solutions/plain-ed/4.json"))
-                    .expect("plain-ed 4");
+                serde_json::from_str(include_str!("../../packaging/solutions/plain-ed/5.json"))
+                    .expect("plain-ed");
             package["id"] = json!(id);
             package["version"] = json!("1");
             package["origin"] = json!(origin);

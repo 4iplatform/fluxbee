@@ -447,15 +447,15 @@ pub fn record_parts(desired: &DesiredState) -> (BTreeMap<String, RecordAssets>, 
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::fixtures::{billing, billing_blanks, ed_blanks, email_imap, every_ed, plain_ed_4};
+    use crate::fixtures::{billing, billing_blanks, ed_blanks, email_imap, every_ed, plain_ed};
     use crate::store::{DeploymentState, RecordNode, SourceRef};
 
     pub const PERSON: &str = "ilk:550e8400-e29b-41d4-a716-446655440001";
     pub const CONSCIOUS: &str = "ilk:550e8400-e29b-41d4-a716-446655440002";
-    /// plain-ed 4's founding record: an ED born with its email and no connector, its conscious
+    /// plain-ed's founding record: an ED born with its email and no connector, its conscious
     /// alone.
     pub fn founding_record() -> DeploymentRecord {
-        let parsed = plain_ed_4();
+        let parsed = plain_ed();
         DeploymentRecord {
             deployment_id: "dp7xk3m2qa".to_string(),
             grouping: GroupingRef {
@@ -469,7 +469,7 @@ pub mod tests {
             request_hash: "x".to_string(),
             source: SourceRef {
                 id: "plain-ed".to_string(),
-                version: "4".to_string(),
+                version: "5".to_string(),
                 hash: parsed.hash.clone(),
             },
             founding: true,
@@ -507,7 +507,8 @@ pub mod tests {
     fn the_plain_ed_s_desired_state_has_every_name_and_id_concrete() {
         let mut record = founding_record();
         record.blanks["personality"]["narrative"] = json!({"voice": "calm"});
-        let desired = desired_state(&plain_ed_4(), &record).expect("desired");
+        record.blanks["personality"]["deals_with"] = json!("Invoices and payments.");
+        let desired = desired_state(&plain_ed(), &record).expect("desired");
         let person = desired.person.as_ref().expect("a founded person");
         assert_eq!(person.ilk_id, PERSON);
         assert_eq!(person.display_name, "Laura Gómez");
@@ -529,7 +530,8 @@ pub mod tests {
                     "asset": format!("sha256:{}", personality.hash),
                     "timezone": "America/Argentina/Buenos_Aires",
                     "country_code": "AR",
-                    "primary_language": "es"
+                    "primary_language": "es",
+                    "deals_with": "Invoices and payments."
                 }
             })
         );
@@ -558,18 +560,15 @@ pub mod tests {
         assert!(desired.connection.is_none());
         assert!(desired.vault.is_empty());
         // The same record always gives the same state: a resume converges on it.
-        assert_eq!(
-            desired_state(&plain_ed_4(), &record).expect("again"),
-            desired
-        );
+        assert_eq!(desired_state(&plain_ed(), &record).expect("again"), desired);
     }
 
     #[test]
     fn the_shared_texts_hash_the_same_for_every_ed_and_the_personality_differs() {
-        let laura = desired_state(&plain_ed_4(), &founding_record()).expect("laura");
+        let laura = desired_state(&plain_ed(), &founding_record()).expect("laura");
         let mut other = founding_record();
         other.blanks["display_name"] = json!("Ana");
-        let ana = desired_state(&plain_ed_4(), &other).expect("ana");
+        let ana = desired_state(&plain_ed(), &other).expect("ana");
         let def = |state: &DesiredState| state.nodes[0].definition.clone().expect("definition");
         assert_eq!(def(&laura).role, def(&ana).role);
         assert_eq!(def(&laura).handbooks, def(&ana).handbooks);
@@ -743,7 +742,7 @@ pub mod tests {
 
     #[test]
     fn an_ed_s_person_is_born_with_its_email_and_its_document_lists_no_channel() {
-        let desired = desired_state(&plain_ed_4(), &founding_record()).expect("desired");
+        let desired = desired_state(&plain_ed(), &founding_record()).expect("desired");
         let person = desired.person.as_ref().expect("a founded person");
         assert_eq!(person.email, "laura@lab.test");
         assert!(
@@ -757,7 +756,7 @@ pub mod tests {
         // A founding record that names no email has no desired state: an ED is born with it.
         let mut no_email = founding_record();
         no_email.email = None;
-        assert!(desired_state(&plain_ed_4(), &no_email)
+        assert!(desired_state(&plain_ed(), &no_email)
             .expect_err("refused")
             .contains("email"));
     }
@@ -831,7 +830,7 @@ pub mod tests {
 
     #[test]
     fn only_a_channel_io_its_config_assigning_it_the_ed_carries_a_person() {
-        let founding = desired_state(&plain_ed_4(), &founding_record()).expect("founding");
+        let founding = desired_state(&plain_ed(), &founding_record()).expect("founding");
         let mailbox = desired_state(&email_imap(), &mailbox_record()).expect("mailbox");
         let (conscious, channel) = (&founding.nodes[0], &mailbox.nodes[0]);
         assert_eq!(channel.person(), Some(PERSON));
@@ -859,7 +858,7 @@ pub mod tests {
     fn a_record_without_one_of_the_source_s_nodes_has_no_desired_state() {
         let mut record = founding_record();
         record.nodes.pop();
-        assert!(desired_state(&plain_ed_4(), &record)
+        assert!(desired_state(&plain_ed(), &record)
             .expect_err("refused")
             .contains("conscious"));
     }

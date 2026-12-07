@@ -244,17 +244,43 @@ const PERSON_DOCUMENT_KEYS: [&str; 9] = [
     "responsibilities",
     "public",
 ];
+/// One of a person's settings (`PERSON_SETTINGS`): text of at most `max_bytes`, the plain ED's
+/// blank's limit. `removable` is one the blank may leave out: `null` removes it.
+struct PersonSetting {
+    field: &'static str,
+    max_bytes: usize,
+    removable: bool,
+}
+
 /// What ILK_SET_DOCUMENT's settings mode changes (docs/digital-executive-v1-cloud-asks.md §1.2):
-/// the fields of a person's `personality` the system uses, never who the person is. Each is text of
-/// at most `PERSON_SETTING_MAX_BYTES`, the plain ED's blank's limit; `region_code` alone may be
-/// removed.
-const PERSON_SETTINGS_FIELDS: [&str; 4] = [
-    "timezone",
-    "country_code",
-    "region_code",
-    "primary_language",
+/// the fields of a person's `personality` the system uses, never who the person is.
+const PERSON_SETTINGS: [PersonSetting; 5] = [
+    PersonSetting {
+        field: "timezone",
+        max_bytes: 64,
+        removable: false,
+    },
+    PersonSetting {
+        field: "country_code",
+        max_bytes: 64,
+        removable: false,
+    },
+    PersonSetting {
+        field: "region_code",
+        max_bytes: 64,
+        removable: true,
+    },
+    PersonSetting {
+        field: "primary_language",
+        max_bytes: 64,
+        removable: false,
+    },
+    PersonSetting {
+        field: "deals_with",
+        max_bytes: 1024,
+        removable: true,
+    },
 ];
-const PERSON_SETTING_MAX_BYTES: usize = 64;
 /// The people folder (`fluxbee-dist-people`): `<blob_root>/people`, the agent-assets folder's
 /// sibling, which the motherbee's SY.identity writes and Syncthing sends to the workers. Each
 /// person keeps its newest three files there.
@@ -4041,39 +4067,42 @@ impl PersonDocument {
 /// A person's document with `settings` written into its `personality`, every other field as it was:
 /// ILK_SET_DOCUMENT's settings mode (docs/digital-executive-v1-cloud-asks.md §1.4), which changes the
 /// document a person was born with and never makes one. `settings` is an object of at least one of
-/// `PERSON_SETTINGS_FIELDS`, each text of at most 64 bytes with no control character, as the plain
-/// ED's blank takes it; `region_code` may be `null`, which removes it. The zone is checked with the
-/// whole document (`check_person_document`). Each refusal is `INVALID_REQUEST` and names what the
-/// settings take, never a value (FINDINGS A-232).
+/// `PERSON_SETTINGS`, each text within its limit with no control character, as the plain ED's blank
+/// takes it; a removable one may be `null`, which removes it. The zone is checked with the whole
+/// document (`check_person_document`). Each refusal is `INVALID_REQUEST` and names what the settings
+/// take, never a value (FINDINGS A-232).
 fn document_with_settings(document: Option<&Value>, settings: &Value) -> Result<Value, String> {
     let invalid = |detail: &str| lifecycle_error("INVALID_REQUEST", detail);
-    let takes =
-        "settings takes timezone, country_code, region_code and primary_language, at least one";
+    let takes = format!(
+        "settings takes {}, at least one",
+        PERSON_SETTINGS.map(|setting| setting.field).join(", ")
+    );
     let Some(settings) = settings.as_object().filter(|settings| !settings.is_empty()) else {
         return Err(invalid(&format!("{takes}, in a JSON object")));
     };
-    if settings
-        .keys()
-        .any(|key| !PERSON_SETTINGS_FIELDS.contains(&key.as_str()))
-    {
-        return Err(invalid(&format!("{takes}, and nothing else")));
-    }
     for (field, value) in settings {
-        let removed = field == "region_code" && value.is_null();
+        let Some(setting) = PERSON_SETTINGS
+            .iter()
+            .find(|setting| setting.field == field)
+        else {
+            return Err(invalid(&format!("{takes}, and nothing else")));
+        };
+        let removed = setting.removable && value.is_null();
         let text = value.as_str().is_some_and(|text| {
             !text.trim().is_empty()
-                && text.len() <= PERSON_SETTING_MAX_BYTES
+                && text.len() <= setting.max_bytes
                 && !text.chars().any(char::is_control)
         });
         if !removed && !text {
-            let or_null = if field == "region_code" {
+            let or_null = if setting.removable {
                 ", or null to remove it"
             } else {
                 ""
             };
             return Err(invalid(&format!(
-                "settings' {field} is text of at most {PERSON_SETTING_MAX_BYTES} bytes, not empty, \
-                 with no control character{or_null}"
+                "settings' {field} is text of at most {} bytes, not empty, with no control \
+                 character{or_null}",
+                setting.max_bytes
             )));
         }
     }
@@ -18550,8 +18579,8 @@ mod tests {
 
     /// The settings mode (docs/digital-executive-v1-cloud-asks.md §1.4): only the settings it names
     /// change, in the personality of the document the person was born with, every other field as
-    /// it was; `region_code` is set and removed; the same settings again are no new version; an old
-    /// zone name kept as a link is taken.
+    /// it was; `region_code` and `deals_with` are set and removed; the same settings again are no new
+    /// version; an old zone name kept as a link is taken.
     #[test]
     fn a_persons_settings_change_only_its_settings() {
         let mut store = rg_store();
@@ -18585,14 +18614,27 @@ mod tests {
         assert!(!again.changed);
         assert_eq!(again.hash, moved.hash);
 
-        // A region set, then removed with an old zone name the database keeps as a link.
-        let region = ed2_settings(&store, &laura, json!({"region_code": "MD"})).expect("a region");
-        assert_eq!(region.document["personality"]["region_code"], json!("MD"));
-        store.apply_person_document(&region);
+        // A region and what she deals with set, then removed with an old zone name the database
+        // keeps as a link.
+        let deals_with = "Facturación y cobranzas de Acme.";
+        let set = ed2_settings(
+            &store,
+            &laura,
+            json!({"region_code": "MD", "deals_with": deals_with}),
+        )
+        .expect("set");
+        let personality = &set.document["personality"];
+        assert_eq!(personality["region_code"], json!("MD"));
+        assert_eq!(personality["deals_with"], json!(deals_with));
+        store.apply_person_document(&set);
         let back = ed2_settings(
             &store,
             &laura,
-            json!({"region_code": null, "timezone": "America/Buenos_Aires"}),
+            json!({
+                "region_code": null,
+                "deals_with": null,
+                "timezone": "America/Buenos_Aires"
+            }),
         )
         .expect("back");
         let mut expected = ed2_plain_ed_document();
@@ -18635,6 +18677,14 @@ mod tests {
                 "at most 64 bytes",
             ),
             (json!({"region_code": "M\nD"}), "or null to remove it"),
+            (
+                json!({"deals_with": "x".repeat(1025)}),
+                "at most 1024 bytes",
+            ),
+            (
+                json!({"deals_with": "Sales.\nInvoices."}),
+                "or null to remove it",
+            ),
             (json!({"timezone": "Europe/Atlantis"}), "IANA"),
             (json!({"timezone": "europe/madrid"}), "IANA"),
             (json!({"timezone": " Europe/Madrid"}), "IANA"),

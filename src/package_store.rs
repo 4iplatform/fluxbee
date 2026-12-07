@@ -1002,7 +1002,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const PLAIN_ED_4: &str = include_str!("../packaging/solutions/plain-ed/4.json");
+    const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/5.json");
 
     /// A temporary root, removed at the test's end.
     struct Root(PathBuf);
@@ -1023,7 +1023,7 @@ mod tests {
     }
 
     fn shipped(version: &str) -> Value {
-        let mut package: Value = serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON");
+        let mut package: Value = serde_json::from_str(PLAIN_ED).expect("plain-ed is JSON");
         package["version"] = json!(version);
         package
     }
@@ -1140,13 +1140,13 @@ mod tests {
             .collect();
         offered.sort();
         assert_eq!(offered, files);
-        assert_eq!(offered, ["email-imap/2.json", "plain-ed/4.json"]);
+        assert_eq!(offered, ["email-imap/2.json", "plain-ed/5.json"]);
     }
 
     #[test]
     fn both_stores_are_read_the_shipped_first_and_only_packages_count() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         put(stores.own_dir(), "billing", "2", &release("billing", "2"));
         put(stores.own_dir(), "billing", "1", &release("billing", "1"));
         // Not packages: a file at the store's top (the withdrawals' among them), a hidden dir, a
@@ -1165,17 +1165,17 @@ mod tests {
         assert_eq!(
             read,
             vec![
-                entry(PackageStore::System, "plain-ed", "4"),
+                entry(PackageStore::System, "plain-ed", "5"),
                 entry(PackageStore::Own, "billing", "1"),
                 entry(PackageStore::Own, "billing", "2"),
             ]
         );
         assert_eq!(offered(&catalog), read);
-        let plain = catalog.find("plain-ed", "4").expect("found");
+        let plain = catalog.find("plain-ed", "5").expect("found");
         assert_eq!(plain.text("origin"), Some("system"));
         assert_eq!(
             plain.file_sha256,
-            sha256_hex(&fs::read(stores.place(PackageStore::System, "plain-ed", "4")).unwrap())
+            sha256_hex(&fs::read(stores.place(PackageStore::System, "plain-ed", "5")).unwrap())
         );
         assert!(plain
             .checked
@@ -1186,21 +1186,21 @@ mod tests {
     #[test]
     fn a_version_the_deb_drops_leaves_the_catalog() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
         put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
+        put(stores.system_dir(), "plain-ed", "6", &shipped("6"));
         assert_eq!(offered(&stores.read()).len(), 2);
 
-        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "4")).expect("removed");
+        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "5")).expect("removed");
         assert_eq!(
             offered(&stores.read()),
-            vec![entry(PackageStore::System, "plain-ed", "5")]
+            vec![entry(PackageStore::System, "plain-ed", "6")]
         );
     }
 
     #[test]
     fn a_withdrawn_version_stays_withdrawn_until_it_is_offered_again() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         put(stores.own_dir(), "billing", "1", &release("billing", "1"));
 
         let withdrawal = Withdrawal {
@@ -1226,11 +1226,11 @@ mod tests {
         assert_eq!(catalog.withdrawal("billing", "1"), Some(&withdrawal));
         assert_eq!(
             offered(&catalog),
-            vec![entry(PackageStore::System, "plain-ed", "4")]
+            vec![entry(PackageStore::System, "plain-ed", "5")]
         );
         // A shipped version is withdrawn the same way.
         assert!(matches!(
-            stores.withdraw("plain-ed", "4", "operator", 3000),
+            stores.withdraw("plain-ed", "5", "operator", 3000),
             Ok(WithdrawOutcome::Withdrawn(_))
         ));
         assert!(offered(&stores.read()).is_empty());
@@ -1291,7 +1291,7 @@ mod tests {
             &b"{\"withdrawn\": [{\"id\": \"Billing\", \"version\": \"1\", \"by\": \"x\", \"at_ms\": 1}]}"[..],
         ] {
             let (_root, stores) = stores();
-            put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+            put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
             put(stores.own_dir(), "billing", "1", &release("billing", "1"));
             fs::write(stores.withdrawals_path(), bad).expect("written");
 
@@ -1366,18 +1366,18 @@ mod tests {
     #[test]
     fn a_release_of_an_id_and_version_fluxbee_ships_is_left_out() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
-        put(stores.own_dir(), "plain-ed", "4", &release("plain-ed", "4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
+        put(stores.own_dir(), "plain-ed", "5", &release("plain-ed", "5"));
 
         let catalog = stores.read();
-        assert!(refusal(&catalog, PackageStore::Own, "plain-ed", "4").contains("Fluxbee ships"));
+        assert!(refusal(&catalog, PackageStore::Own, "plain-ed", "5").contains("Fluxbee ships"));
         assert_eq!(
-            catalog.find("plain-ed", "4").map(|package| package.store),
+            catalog.find("plain-ed", "5").map(|package| package.store),
             Some(PackageStore::System)
         );
         assert_eq!(
             offered(&catalog),
-            vec![entry(PackageStore::System, "plain-ed", "4")]
+            vec![entry(PackageStore::System, "plain-ed", "5")]
         );
     }
 
@@ -1405,7 +1405,7 @@ mod tests {
     #[test]
     fn a_deletion_takes_one_of_archis_releases_and_its_withdrawal() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         put(stores.own_dir(), "billing", "1", &release("billing", "1"));
         put(stores.own_dir(), "billing", "2", &release("billing", "2"));
         stores
@@ -1434,14 +1434,14 @@ mod tests {
             Err(NOT_FOUND)
         );
         assert_eq!(
-            stores.delete_own("plain-ed", "4").map_err(|err| err.code()),
+            stores.delete_own("plain-ed", "5").map_err(|err| err.code()),
             Err(PACKAGE_SHIPPED)
         );
         assert_eq!(
             stores.delete_own("..", "1").map_err(|err| err.code()),
             Err(NOT_FOUND)
         );
-        assert!(stores.place(PackageStore::System, "plain-ed", "4").exists());
+        assert!(stores.place(PackageStore::System, "plain-ed", "5").exists());
 
         assert_eq!(stores.delete_own("billing", "2"), Ok(()));
         assert!(!stores.own_dir().join("billing").exists());
@@ -1451,7 +1451,7 @@ mod tests {
     #[test]
     fn a_release_is_written_once_and_offered_from_that_moment() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         let billing = release("billing", "1");
         let plan = stores.check_release(&billing).expect("passes");
         assert_eq!((plan.id.as_str(), plan.version.as_str()), ("billing", "1"));
@@ -1477,7 +1477,7 @@ mod tests {
         assert_eq!(code(stores.check_release(&changed)), Err(PACKAGE_EXISTS));
         // An id and version Fluxbee ships takes another id.
         assert_eq!(
-            code(stores.check_release(&release("plain-ed", "4"))),
+            code(stores.check_release(&release("plain-ed", "5"))),
             Err(PACKAGE_SHIPPED)
         );
         // A package that does not pass its check is never written.
@@ -1553,35 +1553,35 @@ mod tests {
     #[test]
     fn a_release_is_never_withdrawn_by_a_line_of_a_version_gone() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         stores
-            .withdraw("plain-ed", "4", "operator", 1)
+            .withdraw("plain-ed", "5", "operator", 1)
             .expect("withdrawn");
         // The .deb stops shipping it, and Archi releases the same id and version.
-        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "4")).expect("removed");
+        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "5")).expect("removed");
         stores
-            .write_release(&release("plain-ed", "4"))
+            .write_release(&release("plain-ed", "5"))
             .expect("written");
 
         let catalog = stores.read();
         assert_eq!(catalog.withdrawals, Ok(Vec::new()));
         assert_eq!(
             offered(&catalog),
-            vec![entry(PackageStore::Own, "plain-ed", "4")]
+            vec![entry(PackageStore::Own, "plain-ed", "5")]
         );
     }
 
     #[test]
     fn a_withdrawal_of_a_version_no_store_holds_goes_at_the_next_write() {
         let (_root, stores) = stores();
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
         put(stores.own_dir(), "billing", "1", &release("billing", "1"));
         stores
-            .withdraw("plain-ed", "4", "operator", 1)
+            .withdraw("plain-ed", "5", "operator", 1)
             .expect("withdrawn");
 
         // The .deb stops shipping it.
-        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "4")).expect("removed");
+        fs::remove_file(stores.place(PackageStore::System, "plain-ed", "5")).expect("removed");
         stores
             .withdraw("billing", "1", "operator", 2)
             .expect("withdrawn");
@@ -1635,13 +1635,13 @@ mod tests {
 
         // A file put by hand with another content, and a shipped one: neither is offered.
         put(stores.own_dir(), "billing", "1", &changed);
-        put(stores.system_dir(), "plain-ed", "4", &shipped("4"));
-        let mut other_ed = shipped("4");
+        put(stores.system_dir(), "plain-ed", "5", &shipped("5"));
+        let mut other_ed = shipped("5");
         other_ed["title"] = json!("Another plain ED");
         let other = crate::solution_package::parse_package_value(&other_ed)
             .expect("a package")
             .canonical;
-        put_bytes(&copies, "plain-ed", "4", &other);
+        put_bytes(&copies, "plain-ed", "5", &other);
         let catalog = stores.read();
         assert!(offered(&catalog).is_empty(), "{:?}", offered(&catalog));
         assert!(catalog

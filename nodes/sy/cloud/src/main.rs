@@ -2992,7 +2992,7 @@ mod tests {
         let tenant = "tnt:11111111-1111-4111-8111-111111111111";
         let ed = "ilk:22222222-2222-4222-8222-222222222222";
         let settings =
-            json!({"timezone": "Europe/Madrid", "country_code": "ES", "region_code": null});
+            json!({"timezone": "Europe/Madrid", "deals_with": "Invoices.", "region_code": null});
         let (action, payload) = translate_cloud_op(
             "set_ed_settings",
             Some(tenant),
@@ -3524,7 +3524,7 @@ mod tests {
                 "cd_deploy",
                 json!({
                     "request_key": "cloud-ed-7f3a",
-                    "source": {"id": "plain-ed", "version": "4"},
+                    "source": {"id": "plain-ed", "version": "5"},
                     "grouping": {"kind": "ed"},
                     "blanks": blanks,
                     "hive": "worker1",

@@ -1,5 +1,5 @@
 //! The packages SY.deploy's tests deploy: the plain ED and the email connection as the .deb ships
-//! them (plain-ed 4, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
+//! them (plain-ed 5, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
 //! and a capability with a WF at its door, an agent and a connector (of one ED, and of every ED of
 //! its tenant).
 
@@ -8,16 +8,16 @@ use serde_json::{json, Value};
 use json_router::solution_package::{parse_package_value, ParsedPackage};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
-pub const PLAIN_ED_4: &str = include_str!("../../../packaging/solutions/plain-ed/4.json");
+pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/5.json");
 /// The email connection, as the .deb ships it (docs/io/io-email-imap-v1.md §3).
 pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 
-pub fn plain_ed_4_value() -> Value {
-    serde_json::from_str(PLAIN_ED_4).expect("plain-ed 4 is JSON")
+pub fn plain_ed_value() -> Value {
+    serde_json::from_str(PLAIN_ED).expect("plain-ed is JSON")
 }
 
-pub fn plain_ed_4() -> ParsedPackage {
-    parse_package_value(&plain_ed_4_value()).expect("plain-ed 4 parses")
+pub fn plain_ed() -> ParsedPackage {
+    parse_package_value(&plain_ed_value()).expect("plain-ed parses")
 }
 
 pub fn email_imap_value() -> Value {
@@ -37,7 +37,7 @@ pub fn email_other_value() -> Value {
     value
 }
 
-/// plain-ed 4's blanks: its names, the ED's email, and its personality.
+/// plain-ed's blanks: its names, the ED's email, and its personality.
 pub fn ed_blanks(email: &str) -> Value {
     json!({
         "display_name": "Laura Gómez",

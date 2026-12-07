@@ -749,13 +749,16 @@ struct PersonDocumentRef {
 }
 
 /// An agent's settings (docs/digital-executive-v1-cloud-asks.md §1.2): its zone, country, region
-/// and default language, never who it is.
+/// and default language, and what it deals with, never who it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct AgentSettings {
     timezone: Option<String>,
     country_code: Option<String>,
     region_code: Option<String>,
     primary_language: Option<String>,
+    /// A Digital Executive's alone, from its person's document: what it answers, and by it what it
+    /// leaves to others (docs/digital-executive-v1.md §64).
+    deals_with: Option<String>,
 }
 
 /// Where an agent's settings come from, by the kind of agent (docs/digital-executive-v1-cloud-asks.md
@@ -784,10 +787,11 @@ impl AgentSettings {
             country_code: text(&fields.country_code),
             region_code: fields.region_code.as_deref().and_then(text),
             primary_language: text(&fields.primary_language),
+            deals_with: None,
         }
     }
 
-    /// A person's document's settings, its `personality`'s four fields: each one given as text,
+    /// A person's document's settings, its `personality`'s five fields: each one given as text,
     /// trimmed, and absent otherwise. SY.identity checked the document whole, the zone included.
     fn of_document(document: &Value) -> Self {
         let personality = document.get("personality");
@@ -804,6 +808,7 @@ impl AgentSettings {
             country_code: text("country_code"),
             region_code: text("region_code"),
             primary_language: text("primary_language"),
+            deals_with: text("deals_with"),
         }
     }
 }
@@ -3371,8 +3376,9 @@ fn clean_string_vec(items: Vec<String>) -> Vec<String> {
 
 /// The personality's block: who the agent is, from its asset, and its settings, from their one
 /// source (`LoadedSettings`, docs/digital-executive-v1-cloud-asks.md §1.3), the language named as
-/// its default. Its other languages are an asset's only: an agent that speaks as no person keeps
-/// them there.
+/// its default, and what it deals with followed by what it does with the rest
+/// (docs/digital-executive-v1.md §64). Its other languages are an asset's only: an agent that speaks
+/// as no person keeps them there.
 fn append_personality_block(
     out: &mut String,
     personality: &LoadedPersonalityAsset,
@@ -3392,10 +3398,19 @@ fn append_personality_block(
             ("Country", &fields.country_code),
             ("Region", &fields.region_code),
             ("Default language", &fields.primary_language),
+            ("What you deal with", &fields.deals_with),
         ] {
             if let Some(value) = value {
                 out.push_str(&format!("{label}: {value}\n"));
             }
+        }
+        if fields.deals_with.is_some() {
+            out.push_str(&format!(
+                "Yours to answer: that, what your capabilities do, and the reminders people ask \
+                 you for. With anything else, when others got the message too, leave it to them \
+                 with {NO_ANSWER_TOOL}, or answer only the part that is yours; when you alone were \
+                 asked, say in one line that you do not deal with it.\n"
+            ));
         }
     }
     let additional_languages = settings
@@ -9476,7 +9491,8 @@ mod tests {
                 "asset": "sha256:abc",
                 "timezone": zone,
                 "country_code": "ES",
-                "primary_language": "es"
+                "primary_language": "es",
+                "deals_with": "Facturación y cobranzas."
             }
         })
     }
@@ -9538,6 +9554,7 @@ mod tests {
             "Timezone: Europe/Madrid\n",
             "Country: ES\n",
             "Default language: es\n",
+            "What you deal with: Facturación y cobranzas.\nYours to answer: that,",
         ] {
             assert!(prompt.contains(line), "{line}: {prompt}");
         }
@@ -9570,6 +9587,7 @@ mod tests {
                 state.active_prompt
             );
         }
+        assert!(!state.active_prompt.contains("What you deal with"));
 
         ilk.personality_hash = Some(write_cognitive_asset(&root, personality(None)));
         let state = compose_from_disk(&root, 3, &ilk, hashes_from_identity_ilk(&ilk));

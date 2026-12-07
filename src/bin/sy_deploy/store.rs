@@ -818,7 +818,7 @@ pub mod tests {
     fn a_record_holds_the_copies_of_its_last_three_versions() {
         let mut record = crate::desired::tests::founding_record();
         record.version_made(1);
-        for (n, version) in ["5", "6", "7"].into_iter().enumerate() {
+        for (n, version) in ["6", "7", "8"].into_iter().enumerate() {
             let package = SourceRef {
                 id: "plain-ed".to_string(),
                 version: version.to_string(),
@@ -846,8 +846,8 @@ pub mod tests {
                 .map(|(_, version)| version)
                 .collect()
         };
-        // Version 1 ran plain-ed 4: no longer among the last three.
-        assert_eq!(held(&record), ["5", "6", "7"]);
+        // Version 1 ran plain-ed 5: no longer among the last three.
+        assert_eq!(held(&record), ["6", "7", "8"]);
         assert_eq!(
             record
                 .earlier_versions()
@@ -858,8 +858,8 @@ pub mod tests {
         record.target = Some(RunTarget {
             package: SourceRef {
                 id: "plain-ed".to_string(),
-                version: "8".to_string(),
-                hash: "hash-8".to_string(),
+                version: "9".to_string(),
+                hash: "hash-9".to_string(),
             },
             blanks: record.blanks.clone(),
             how: HOW_UPGRADE.to_string(),
@@ -867,12 +867,12 @@ pub mod tests {
             update_id: None,
             by: "operator".to_string(),
             at_ms: 9,
-            request_key: "up-8".to_string(),
+            request_key: "up-9".to_string(),
             request_hash: "h".to_string(),
             assets: BTreeMap::new(),
             vault: Vec::new(),
         });
-        assert_eq!(held(&record), ["5", "6", "7", "8"]);
+        assert_eq!(held(&record), ["6", "7", "8", "9"]);
     }
 
     /// A record written before versions does not read (D1, §9): SY.deploy leaves it alone.
