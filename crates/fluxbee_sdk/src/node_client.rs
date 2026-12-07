@@ -312,6 +312,11 @@ async fn rx_loop(
                     }
                 }
             },
+            // The end that the node's own goodbye asks for is no failure.
+            Ok(None) | Err(_) if state.is_closing() => {
+                state.set_connected(false);
+                break;
+            }
             Ok(None) => {
                 state.set_connected(false);
                 let _ = tx
@@ -512,6 +517,7 @@ mod tests {
 
     /// FINDINGS A-454: a goodbye is whole and final. What was sent before it reaches the router,
     /// `close` returns once the router ended the connection, and the node does not connect again.
+    /// Its receiver ends with no error (A-463).
     #[tokio::test]
     async fn a_closed_node_leaves_nothing_unsent_and_does_not_come_back() {
         use crate::protocol::{build_announce, build_unreachable, MSG_WITHDRAW};
@@ -550,7 +556,7 @@ mod tests {
             let again = time::timeout(Duration::from_millis(400), listener.accept()).await;
             (read, again.is_ok())
         });
-        let (sender, _receiver) = connect(&NodeConfig {
+        let (sender, mut receiver) = connect(&NodeConfig {
             name: "AI.close".to_string(),
             router_socket: socket,
             uuid_persistence_dir: dir.clone(),
@@ -568,6 +574,7 @@ mod tests {
         let (read, came_back) = router.await.expect("router");
         assert_eq!(read, 50, "every message sent before the goodbye");
         assert!(!came_back);
+        assert!(receiver.recv_sized().await.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 
