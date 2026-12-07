@@ -5157,7 +5157,7 @@ mod tests {
         let answers = [runtime.answer().await, runtime.answer().await];
         assert_eq!(ids(&answers), ["turn-1", "turn-2"]);
         assert_eq!(runtime.ended().await, Ended::Stopped { left: 0 });
-        assert_eq!(runtime.node.started(), ["turn-1", "turn-2"]);
+        assert_eq!(runtime.node.started(), ["turn-1", "status", "turn-2"]);
     }
 
     /// Past its 20 s a stop gives back the turn that waits, and cuts the one that runs, which may
