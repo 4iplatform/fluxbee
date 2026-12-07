@@ -37,12 +37,6 @@ pub const MEMORY_FILE: &str = "MEMORY.md";
 /// The name of the file that holds the short term (§2).
 pub const EVENTS_FILE: &str = "EVENTS.md";
 
-/// What the turn of a capability's result and of a due task says of EVENTS.md (FINDINGS A-458): the ED
-/// had left open there what it had already done.
-pub(crate) const CLOSE_ITS_EVENT: &str =
-    "If you have it open in EVENTS.md, close that line once it \
-    is done: nothing does that on its own.";
-
 /// MEMORY.md's bound, as a message carries it (§6): about 3,000 tokens in every turn.
 pub const MEMORY_FILE_BOUND: usize = 12 * 1024;
 
@@ -436,6 +430,52 @@ pub fn events_stamp(zone: EdZone, now: DateTime<Utc>) -> String {
 /// The mark that closes an entry, `[closed: what happened]` or `[closed]`, as the model writes it:
 /// with no date.
 const CLOSED_MARK: &str = "[closed";
+
+/// The mark of an entry that is not closed, as the card gives it.
+const OPEN_MARK: &str = "[open]";
+
+/// How much of its open lines a turn shows (`open_events_block`), the newest: about 1,000 tokens.
+const OPEN_EVENTS_MAX_BYTES: usize = 4 * 1024;
+
+/// What the ED has open in EVENTS.md (`events`, its text), for the turn of a capability's result and
+/// the one of a due task: each ends something the ED had noted, and an ED left it open and told a
+/// person it was still pending (FINDINGS A-458). Its lines are as the file holds them, so the model
+/// quotes one to close it without reading the file; past `OPEN_EVENTS_MAX_BYTES`, the block counts the
+/// older ones. None when nothing is open.
+///
+/// ```text
+/// What you have open in EVENTS.md:
+/// - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · billing's reconcile of C-77
+/// If this turn finishes one of them, close its line before you answer, with own_file_edit: nothing does that on its own.
+/// ```
+pub fn open_events_block(events: &str) -> Option<String> {
+    let open = events
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().contains(OPEN_MARK))
+        .collect::<Vec<_>>();
+    if open.is_empty() {
+        return None;
+    }
+    let mut bytes = 0;
+    let shown = open
+        .iter()
+        .rev()
+        .take_while(|line| {
+            bytes += line.len() + 1;
+            bytes <= OPEN_EVENTS_MAX_BYTES
+        })
+        .count();
+    let older = open.len() - shown;
+    let first = match older {
+        0 => "What you have open in EVENTS.md:".to_string(),
+        _ => format!("What you have open in EVENTS.md, and {older} older in the file:"),
+    };
+    Some(format!(
+        "{first}\n{}\nIf this turn finishes one of them, close its line before you answer, with \
+         own_file_edit: nothing does that on its own.",
+        open[older..].join("\n")
+    ))
+}
 
 /// `text` with each undated close given `stamp`: `[closed:` becomes `[closed <stamp>:` and
 /// `[closed]` becomes `[closed <stamp>]`. A close that already carries something after the mark
@@ -1337,6 +1377,37 @@ mod tests {
             dated_events_change(&remove("[closed: a]"), stamp),
             remove("[closed: a]")
         );
+    }
+
+    /// FINDINGS A-458: a turn that ends something shows the open lines as the file holds them, and
+    /// past the bound the newest, with how many are left out; nothing with none open.
+    #[test]
+    fn the_open_lines_are_shown_as_the_file_holds_them() {
+        assert_eq!(open_events_block(""), None);
+        let closed = "- 2026-12-07 20:14 (UTC) · [closed 2026-12-07 20:15 (UTC): told Ana] C-99";
+        assert_eq!(open_events_block(closed), None);
+        let open = "- 2026-12-07 20:14 (UTC) · [open] waiting · billing's reconcile of C-77";
+        assert_eq!(
+            open_events_block(&format!("{closed}\n{open}\n{closed}\n")).as_deref(),
+            Some(
+                format!(
+                    "What you have open in EVENTS.md:\n{open}\nIf this turn finishes one of them, \
+                     close its line before you answer, with own_file_edit: nothing does that on \
+                     its own."
+                )
+                .as_str()
+            )
+        );
+        let many = (0..100)
+            .map(|n| format!("- [open] {n:03} {}", "x".repeat(87)))
+            .collect::<Vec<_>>();
+        let block = open_events_block(&many.join("\n")).expect("a block");
+        assert!(
+            block.starts_with("What you have open in EVENTS.md, and 60 older in the file:\n"),
+            "{block}"
+        );
+        assert!(!block.contains("[open] 059 ") && block.contains("[open] 060 "));
+        assert!(block.contains("[open] 099 "));
     }
 
     /// The date of the store's EVENTS.md line, and the rest of it.

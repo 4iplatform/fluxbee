@@ -205,6 +205,9 @@ own_file_read when you doubt any of these, before you answer.
   - what the ED notes comes from what reached it, so it never weighs like its definition.
 - **When to read `EVENTS.md`** is said in two places, the block's last line and the tool's card. It
   is never added to the ED's definition, which is the package's.
+- **Two turns show what it has open,** a block after their own, with the ask to close what they end: the
+  one of a capability's result and the one of a due task (since 0.1.193, FINDINGS A-458;
+  [the tasks design](digital-executive-v1-tasks.md) §3.4).
 - **The turn's copy:** a turn sees the file as it was when the turn started. A change made by
   another turn shows in the next one.
 - **A file near its bound:** from 80% of it, the block says so, with the size (§6).

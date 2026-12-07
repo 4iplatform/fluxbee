@@ -570,8 +570,8 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   - from one of them with a conversation that names no thread or no IO node, the message is neither run
     nor answered, since a door never gets an answer from the conscious. Each case is a log line.
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
-    renders it for the model, its result's JSON cut at 8 KiB, and last, to close its line in
-    `EVENTS.md` (FINDINGS A-458).
+    renders it for the model, its result's JSON cut at 8 KiB. A node puts `open_events_block` after it
+    (below).
 
 ## A Digital Executive's own files
 
@@ -624,6 +624,10 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
   names only the file, `MEMORY.md` or `EVENTS.md`; any other name is `unknown_file`, and no answer
   carries a path. Each `too_large`, from a tool or from a node's `CONFIG_SET`, is a WARN that names
   the ED and the file (`warn_own_file_too_large`).
+- **What the ED has open** (`open_events_block(events)`, since 0.1.193, FINDINGS A-458): `EVENTS.md`'s
+  `[open]` lines as the file holds them, the newest within 4 KiB and how many older ones are left out,
+  with the ask to close the one the turn finishes; None with none open. A node shows it in the turns
+  that end something the ED had noted, a capability's result and a due task.
 
 ## A Digital Executive's tasks
 
@@ -672,8 +676,8 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
 - **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
   the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
   zone, now)` is the task's block in its turn (the template, how late past a minute, whether the
-  answer goes to that conversation, by `answer_can_go`, and to close its line in `EVENTS.md`,
-  FINDINGS A-458); `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
+  answer goes to that conversation, by `answer_can_go`), and a node puts `open_events_block` after
+  it; `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
   fire's trace, which the runtime sends into the task's conversation (below).
 
 ## A message an ED leaves unanswered

@@ -1008,9 +1008,17 @@ impl AiNode for GenericAiNode {
             };
         // A confirmed ED's conscious reads its MEMORY.md as the turn starts, a block of its own
         // first; a notice that runs says, right after it, that nothing is sent
-        // (docs/digital-executive-v1-memory.md §3, §7).
-        let own_memory_block = match (&self.own_files, self.runtime_load.speaks_as_person()) {
-            (Some(files), Some(_)) => Some(self.own_memory_prompt_block(files).await),
+        // (docs/digital-executive-v1-memory.md §3, §7). After a capability's result comes what the
+        // ED has open, to close what it ends.
+        let own_files = self.confirmed_own_files();
+        let own_memory_block = match own_files {
+            Some(files) => Some(self.own_memory_prompt_block(files).await),
+            None => None,
+        };
+        let open_events_block = match own_files {
+            Some(files) if capability_result.is_some() => {
+                self.open_events_prompt_block(files).await
+            }
             _ => None,
         };
         let notice_block = msg
@@ -1033,8 +1041,8 @@ impl AiNode for GenericAiNode {
         );
         let capability_block = capability_result_prompt_block(&msg);
         // What the model reads before the message: a confirmed ED's MEMORY.md, a notice's block,
-        // the memory block, the message's trace, the WF's block, a capability's result, then who
-        // sent the message, named as the recent turns name a speaker.
+        // the memory block, the message's trace, the WF's block, a capability's result with what
+        // the ED has open, then who sent the message, named as the recent turns name a speaker.
         let prompt_blocks = [
             own_memory_block.as_deref(),
             notice_block.as_deref(),
@@ -1042,6 +1050,7 @@ impl AiNode for GenericAiNode {
             trace_block.as_deref(),
             wf_block.as_deref(),
             capability_block.as_deref(),
+            open_events_block.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1395,6 +1404,36 @@ impl GenericAiNode {
         .with_thread(ctx.thread_id.clone())
     }
 
+    /// The ED's own files, while identity confirms the person this agent speaks as.
+    fn confirmed_own_files(&self) -> Option<&OwnFiles> {
+        self.own_files
+            .as_deref()
+            .filter(|_| self.runtime_load.speaks_as_person().is_some())
+    }
+
+    /// One of the ED's own files as it is when the turn starts. One that cannot be read is a WARN.
+    async fn own_file_for_turn(&self, files: &OwnFiles, file: OwnFile) -> Option<OwnFileState> {
+        files
+            .read(file)
+            .await
+            .inspect_err(|err| {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    file = file.name(),
+                    error = %err,
+                    "an own file could not be read for the turn"
+                );
+            })
+            .ok()
+    }
+
+    /// What the ED has open in EVENTS.md (the AI SDK's `open_events_block`), in the turns that end
+    /// something it had noted: a capability's result and a due task (FINDINGS A-458).
+    async fn open_events_prompt_block(&self, files: &OwnFiles) -> Option<String> {
+        let events = self.own_file_for_turn(files, OwnFile::Events).await?;
+        fluxbee_ai_sdk::open_events_block(&events.text)
+    }
+
     /// The turn's MEMORY.md block (`own_memory_block`), from the files as they are when the turn
     /// starts: MEMORY.md whole, and EVENTS.md's size only, never its text
     /// (docs/digital-executive-v1-memory.md §3, §6). A file that cannot be read is a WARN, and the
@@ -1403,28 +1442,17 @@ impl GenericAiNode {
     /// `TASK_READ_WITHIN` (`TaskTimers::pending_for_turn`, docs/digital-executive-v1-tasks.md §3.7,
     /// FINDINGS A-408): the block says when they could not be read, and the turn goes on.
     async fn own_memory_prompt_block(&self, files: &OwnFiles) -> String {
-        let read = |file: OwnFile| async move {
-            files
-                .read(file)
-                .await
-                .inspect_err(|err| {
-                    tracing::warn!(
-                        node_name = %self.node_name,
-                        file = file.name(),
-                        error = %err,
-                        "an own file could not be read for the turn"
-                    );
-                })
-                .ok()
-        };
         let pending = async {
             match &self.tasks {
                 Some(timers) => Some(timers.pending_for_turn().await),
                 None => None,
             }
         };
-        let (memory, events, pending) =
-            tokio::join!(read(OwnFile::Memory), read(OwnFile::Events), pending);
+        let (memory, events, pending) = tokio::join!(
+            self.own_file_for_turn(files, OwnFile::Memory),
+            self.own_file_for_turn(files, OwnFile::Events),
+            pending
+        );
         let events_bytes = events.map(|events| events.bytes);
         let zone = files.zone();
         let now = zone.now_line(chrono::Utc::now());
@@ -1443,9 +1471,10 @@ impl GenericAiNode {
 
     /// The turn of a task that is due (docs/digital-executive-v1-tasks.md §3.4). Its blocks are the
     /// MEMORY.md block, the time now first, then the task's (`task_due_prompt_block`): the task in
-    /// its template, how late it is, and whether the answer goes to its conversation. Nothing of
-    /// the conversation's memory comes with it (the operator's A, §9): a fire has no thread for the
-    /// router. Its tools are any turn's, in the task's conversation (`BehaviorContext::of_task`).
+    /// its template, how late it is, and whether the answer goes to its conversation; then what the
+    /// ED has open. Nothing of the conversation's memory comes with it (the operator's A, §9): a
+    /// fire has no thread for the router. Its tools are any turn's, in the task's conversation
+    /// (`BehaviorContext::of_task`).
     /// Its answer is a `user` message (`build_task_answer`), which the AI runtime sends into that
     /// conversation, or to no one. A turn that cannot run or fails answers nothing, with a WARN: a
     /// task's turn never answers an error, which would reach a person who did not write.
@@ -1479,15 +1508,22 @@ impl GenericAiNode {
             .map_or(fluxbee_ai_sdk::EdZone::UTC, |files| files.zone());
         let now = chrono::Utc::now();
         let ctx = BehaviorContext::of_task(&fire, &task);
-        let own_memory_block = match (&self.own_files, self.runtime_load.speaks_as_person()) {
-            (Some(files), Some(_)) => Some(self.own_memory_prompt_block(files).await),
-            _ => None,
+        let (own_memory_block, open_events_block) = match self.confirmed_own_files() {
+            Some(files) => (
+                Some(self.own_memory_prompt_block(files).await),
+                self.open_events_prompt_block(files).await,
+            ),
+            None => (None, None),
         };
         let task_block = task_due_prompt_block(&task, zone, now);
-        let prompt_blocks = [own_memory_block.as_deref(), Some(task_block.as_str())]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+        let prompt_blocks = [
+            own_memory_block.as_deref(),
+            Some(task_block.as_str()),
+            open_events_block.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
         let input = inject_prompt_blocks_into_text_input("", &prompt_blocks, "");
         tracing::info!(
             node_name = %self.node_name,

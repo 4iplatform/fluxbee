@@ -80,8 +80,9 @@ pub use output::{
     AiFinalOutput, AiUserArtifact,
 };
 pub use own_files::{
-    own_file_hash, own_file_size, OwnFile, OwnFileChange, OwnFileRefusal, OwnFileState, OwnFiles,
-    EVENTS_FILE, EVENTS_FILE_BOUND, MEMORY_FILE, MEMORY_FILE_BOUND, OWN_FILE_NEAR_BOUND_PERCENT,
+    open_events_block, own_file_hash, own_file_size, OwnFile, OwnFileChange, OwnFileRefusal,
+    OwnFileState, OwnFiles, EVENTS_FILE, EVENTS_FILE_BOUND, MEMORY_FILE, MEMORY_FILE_BOUND,
+    OWN_FILE_NEAR_BOUND_PERCENT,
 };
 pub use own_files_tools::{
     warn_own_file_too_large, OwnFileEditTool, OwnFileReadTool, OwnFilesToolsProvider,

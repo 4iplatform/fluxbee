@@ -378,8 +378,9 @@ come from one source, never mixed field by field:
   late, past a minute by the node's clock: `due now, 12 min late:`), the task in its template, and
   `Your answer goes to that conversation. Do the task now, or move it (task_move).` when the answer
   can reach a person (the conversation names an IO node and carries a `reply_target`), or else that
-  nothing written there is sent to anyone; then to close its line in `EVENTS.md`, if it has one, once
-  it is done (since 0.1.192, FINDINGS A-458). Nothing of the conversation's memory
+  nothing written there is sent to anyone; then what the ED has open in `EVENTS.md` (its lines, the
+  newest within 4 KiB; no block with none), with the ask to close the one this turn finishes before
+  it answers (since 0.1.193, FINDINGS A-458). Nothing of the conversation's memory
   comes with it: a fire has no thread for the router, so `what` holds what the ED needs then. Its
   tools are any turn's, in the task's conversation. Its answer is a `user` message on the fire's
   trace (the AI SDK's `build_task_answer`), which the runtime sends into the task's conversation as
@@ -439,8 +440,8 @@ come from one source, never mixed field by field:
 - **A capability's result** (`meta.context.capability_result`, stage 3 §6.1), which the AI runtime
   lets through only from one of the ED's capabilities: the node shows it to the model as a block
   after the WF's (whose result it is, that it answers an earlier request of this conversation,
-  its status, its result's JSON cut at 8 KiB, or its error, and to close its line in `EVENTS.md`, if
-  it has one, once it is done: FINDINGS A-458), and the turn is the person's: the
+  its status, its result's JSON cut at 8 KiB, or its error), then what the ED has open in
+  `EVENTS.md`, as in a due task's turn, and the turn is the person's: the
   state tools and the usage record name the conversation's person, and `ask_capability` carries
   that conversation. The runtime sends the answer to the conversation's IO node, never to the
   door.

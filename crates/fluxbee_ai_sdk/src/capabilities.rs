@@ -30,7 +30,6 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
-use crate::own_files::CLOSE_ITS_EVENT;
 use crate::{AiSdkError, Result};
 
 /// The tool's name.
@@ -397,8 +396,7 @@ pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &Capabi
 /// A capability's result as the model reads it, ahead of the message (`meta.context.
 /// capability_result`, one the runtime let through): whose it is, that it answers an earlier
 /// request of this conversation, and its status, result or error; the result's JSON cut at
-/// `CAPABILITY_RESULT_PROMPT_MAX_BYTES` with a line that says so; last, to close it in EVENTS.md
-/// (FINDINGS A-458). None for any other message.
+/// `CAPABILITY_RESULT_PROMPT_MAX_BYTES` with a line that says so. None for any other message.
 pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
     let result = capability_result_of(msg)?;
     let mut lines = vec![
@@ -437,7 +435,6 @@ pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
                 .unwrap_or_default()
         ));
     }
-    lines.push(CLOSE_ITS_EVENT.to_string());
     Some(lines.join("\n"))
 }
 
@@ -1413,7 +1410,6 @@ mod tests {
         assert!(result_line.contains(r#""state":"paid""#), "{block}");
         assert!(result_line.contains(r#""date":"2026-11-12""#), "{block}");
         assert!(!block.contains("Error:"));
-        assert!(block.ends_with(CLOSE_ITS_EVENT), "{block}");
 
         let mut failed = done_result();
         failed["status"] = json!("error");

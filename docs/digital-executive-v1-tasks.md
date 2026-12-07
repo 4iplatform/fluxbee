@@ -257,7 +257,8 @@ timers marked as tasks.
     0.1.192, FINDINGS A-454).
 - **Any other `TIMER_FIRED`** is handled as today.
 
-**The turn's blocks:** the `MEMORY.md` block with its time (§2.2), then the task's:
+**The turn's blocks:** the `MEMORY.md` block with its time (§2.2), the task's, then what the ED has
+open in `EVENTS.md`:
 
 ```text
 A task of yours is due now:
@@ -265,15 +266,21 @@ Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set 
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
 For: Pedro (pedro@client.example)
 Your answer goes to that conversation. Do the task now, or move it (task_move).
-If you have it open in EVENTS.md, close that line once it is done: nothing does that on its own.
+
+What you have open in EVENTS.md:
+- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · Pedro, the quote on Friday
+If this turn finishes one of them, close its line before you answer, with own_file_edit: nothing does that on its own.
 ```
 
 - **A late fire** says by how much, past a minute late, by the node's clock at the turn's start.
 - **The line after the task** says the answer goes to that conversation only when it can reach a person
   there: the conversation names an IO node and carries a `reply_target`. Otherwise it says that nothing
   written here is sent.
-- **The last one** is since 0.1.192 (FINDINGS A-458): an ED left open in its notes what it had already
-  done, and told a person it was still pending.
+- **What it has open** is there since 0.1.193 (FINDINGS A-458), in this turn and in the one of a
+  capability's result, since each ends something the ED had noted. It had left open in its notes what it
+  had already done, and told a person it was still pending. 0.1.192 only asked it to close the line if
+  it had one, and one time in three it answered without looking. The lines are as the file holds them,
+  the newest within 4 KiB; with none open, the block is not there.
 
 **Its answer** goes into the task's conversation, as a capability's result's does
 (`address_to_conversation`): to the IO node, for the person, in the thread, with the conversation's
@@ -307,7 +314,8 @@ If you have it open in EVENTS.md, close that line once it is done: nothing does 
 
 A fire has no thread for the router, so the task's turn does not get cognition's package (§1).
 
-- **What the turn does see:** `MEMORY.md`, the task, and `EVENTS.md` if the ED reads it.
+- **What the turn does see:** `MEMORY.md`, the task, and what `EVENTS.md` has open; the rest of it, if
+  the ED reads it.
 - **What it does not see:** the conversation's last turns.
 
 This is point 1 for the operator's review (§9).
