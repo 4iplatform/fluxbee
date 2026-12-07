@@ -13409,6 +13409,13 @@ router reviews.
     days of wait, and an address with no history still starts in doubt;
   - what goes out leaves through a mail relay service with addresses of good name. Our server still takes
     the mail, keeps the mailboxes and signs. An account and some cents.
+- **The relay must keep our `Message-ID`** (read 2026-12-07): io.email.imap marks its mails in it, and the
+  threads and two EDs in one mail (A-456) depend on it.
+  - Amazon SES replaces it, always ([its header fields](https://docs.aws.amazon.com/ses/latest/dg/header-fields.html)):
+    out.
+  - Postmark keeps it when the mail carries `X-PM-KeepID: true`
+    ([its SMTP guide](https://postmarkapp.com/developer/user-guide/send-email-with-smtp)), which Postfix can
+    add to what goes out. 100 mails a month free, then 15 USD a month for 10,000.
 
 ---
 
