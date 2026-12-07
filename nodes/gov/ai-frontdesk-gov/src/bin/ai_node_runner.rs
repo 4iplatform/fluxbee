@@ -4181,22 +4181,9 @@ fn build_frontdesk_result_from_register_response(
 }
 
 /// The error payload of a provider's error status, by its kind, as in ai.generic (FINDINGS A-184:
-/// the SDK's typed error, where this read the error's text). An attachment the provider refused,
-/// by the field its 400 names, is its own.
+/// the SDK's typed error, where this read the error's text).
 fn provider_error_payload(err: &ProviderError) -> Value {
     let detail = trim_chars(&err.message, 280);
-    if err.kind() == ProviderErrorKind::InvalidRequest
-        && err.param.as_deref().is_some_and(is_openai_attachment_param)
-    {
-        return json!({
-            "type": "error",
-            "code": "provider_attachment_invalid_request",
-            "message": "The AI provider rejected one or more attached files for the current model/provider.",
-            "retryable": false,
-            "provider_status": err.status,
-            "provider_detail": detail
-        });
-    }
     let (code, retryable, message) = match err.kind() {
         ProviderErrorKind::InvalidRequest => (
             "provider_invalid_request",
@@ -4268,15 +4255,6 @@ fn attachment_summary_for_observability(
         total_bytes,
         mimes,
     }
-}
-
-fn is_openai_attachment_param(param: &str) -> bool {
-    let param = param.trim();
-    param.contains(".file_data")
-        || param.contains(".file_id")
-        || param.contains(".file_url")
-        || param.contains(".image_url")
-        || param.contains(".content")
 }
 
 fn infer_state_dir_from_dynamic(dynamic_config_dir: &std::path::Path) -> PathBuf {
@@ -5633,12 +5611,12 @@ mod tests {
         }
     }
 
-    fn provider_error(status: u16, param: Option<&str>) -> ProviderError {
+    fn provider_error(status: u16) -> ProviderError {
         ProviderError {
             provider: AiProvider::Anthropic,
             status,
             error_type: "invalid_request_error".to_string(),
-            param: param.map(str::to_string),
+            param: None,
             request_id: None,
             message: "Invalid value".to_string(),
         }
@@ -5656,16 +5634,11 @@ mod tests {
             (429, "provider_rate_limited", true),
             (529, "provider_unavailable", true),
         ] {
-            let payload = provider_error_payload(&provider_error(status, None));
+            let payload = provider_error_payload(&provider_error(status));
             assert_eq!(payload["code"], json!(code), "{status}");
             assert_eq!(payload["retryable"], json!(retryable), "{status}");
             assert_eq!(payload["provider_status"], json!(status));
         }
-        assert_eq!(
-            provider_error_payload(&provider_error(400, Some("input[0].content[1].file_url")))
-                ["code"],
-            json!("provider_attachment_invalid_request")
-        );
     }
 
     /// As in ai.generic: when the provider gives no answer, a person gets the fixed text as the
@@ -5674,7 +5647,7 @@ mod tests {
     #[test]
     fn a_provider_failure_reaches_the_person_as_the_fixed_text() {
         for err in [
-            fluxbee_ai_sdk::errors::AiSdkError::Provider(provider_error(503, None)),
+            fluxbee_ai_sdk::errors::AiSdkError::Provider(provider_error(503)),
             fluxbee_ai_sdk::errors::AiSdkError::Refused {
                 provider: AiProvider::OpenAi,
                 reason: "refusal",

@@ -925,6 +925,9 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   - `build_model_user_content_parts` turns them into text, image and document parts, with a line of
     text for a file the model does not get. Each provider's client does the same with a document of
     a type it does not take;
+  - a file the provider refuses for what it holds (a PDF with a password) becomes that line too, and
+    the request is asked again: by `FunctionCallingRunner` in a tool loop, whose later turns leave it
+    out as well, and by the client of `create_llm_client` in a plain call;
   - `build_text_response` and `build_ai_behavior_response` build the reply payload, with artifacts.
 
 ## References

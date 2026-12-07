@@ -6,12 +6,13 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::errors::ProviderError;
 use crate::immediate_memory::{
     ConversationSummary, FunctionRunInput, ImmediateConversationMemory, ImmediateInteraction,
     ImmediateInteractionKind, ImmediateOperation, ImmediateRole,
 };
 use crate::llm::OutputSchemaSpec;
-use crate::text_payload::ModelContentPart;
+use crate::text_payload::{withhold_refused_files, ModelContentPart};
 use crate::{AiSdkError, Result};
 
 /// The longest description a provider API takes for one tool, in characters: OpenAI refuses a
@@ -412,14 +413,22 @@ impl FunctionCallingRunner {
         let mut total_tokens_used: u32 = 0;
 
         for _ in 0..self.config.max_turns {
-            let response = model
-                .run_turn(FunctionModelTurnRequest {
-                    items: items.clone(),
-                    tools: tools.definitions(),
-                    output_schema: self.config.output_schema.clone(),
-                    tool_choice: self.config.tool_choice,
-                })
-                .await?;
+            let response = loop {
+                let turn = model
+                    .run_turn(FunctionModelTurnRequest {
+                        items: items.clone(),
+                        tools: tools.definitions(),
+                        output_schema: self.config.output_schema.clone(),
+                        tool_choice: self.config.tool_choice,
+                    })
+                    .await;
+                match turn {
+                    // Asked again without the file, and so are the run's later turns.
+                    Err(AiSdkError::Provider(refusal))
+                        if withhold_from_message(&mut items, &refusal) => {}
+                    turn => break turn?,
+                }
+            };
 
             total_tokens_used = total_tokens_used.saturating_add(response.tokens_used);
 
@@ -469,6 +478,14 @@ impl FunctionCallingRunner {
             self.config.max_turns
         )))
     }
+}
+
+/// `withhold_refused_files` on the message the run answers, the one item that carries files.
+fn withhold_from_message(items: &mut [FunctionLoopItem], refusal: &ProviderError) -> bool {
+    items.iter_mut().any(|item| match item {
+        FunctionLoopItem::UserContentParts { content } => withhold_refused_files(content, refusal),
+        _ => false,
+    })
 }
 
 /// Wraps a tool-loop model to note when a tool has run: a turn whose input carries a tool's result
@@ -1335,6 +1352,7 @@ mod tests {
                 },
                 ModelContentPart::Image {
                     media_type: "image/png".to_string(),
+                    filename: "photo.png".to_string(),
                     data_base64: "AAA".to_string(),
                     detail: None,
                 },

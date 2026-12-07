@@ -346,6 +346,7 @@ attachments of 10 MB each. A file's bytes say what it is before its type does.
 | an image (`png`, `jpeg`, `webp`, `gif`), with `multimodal` on, up to 7.5 MB | an image: OpenAI `input_image` with a data URL, Anthropic an `image` block |
 | any other file, with `multimodal` on | a document: OpenAI `input_file` (`file_data` as a data URL, plus `filename`); Anthropic takes PDF only |
 | one the model cannot take: its type, its size, past the first 8, not text with `multimodal` off, a blob that cannot be read | a line that names it and says why; the turn runs (FINDINGS A-451) |
+| one the provider refuses for what it holds: a PDF with a password, a broken image | the same line, with the provider's words: the AI SDK asks again without it |
 
 **Out:**
 

@@ -122,6 +122,19 @@ impl ProviderError {
             _ => ProviderErrorKind::Other,
         }
     }
+
+    /// The part of the user's message it refuses, by its place there, when its answer names one:
+    /// Anthropic's message does (`messages.4.content.2.pdf.source.base64.data: The PDF specified is
+    /// password protected.`), and OpenAI's param (`input[1].content[2].image_url`).
+    pub(crate) fn refused_part(&self) -> Option<usize> {
+        let path = self.param.as_deref().unwrap_or(&self.message);
+        let path = path.replace('[', ".").replace(']', "");
+        let steps: Vec<&str> = path.split('.').collect();
+        match steps.as_slice() {
+            ["messages" | "input", _, "content", part, ..] => part.parse().ok(),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for ProviderError {

@@ -7453,22 +7453,9 @@ fn ai_final_output_error_payload(err: &fluxbee_ai_sdk::errors::AiSdkError) -> Va
 }
 
 /// The error payload of a provider's error status, by its kind (FINDINGS A-184: the SDK's typed
-/// error, where this read the error's text). An attachment the provider refused, by the field its
-/// 400 names, is its own.
+/// error, where this read the error's text).
 fn provider_error_payload(err: &ProviderError) -> Value {
     let detail = trim_chars(&err.message, 280);
-    if err.kind() == ProviderErrorKind::InvalidRequest
-        && err.param.as_deref().is_some_and(is_openai_attachment_param)
-    {
-        return json!({
-            "type": "error",
-            "code": "provider_attachment_invalid_request",
-            "message": "The AI provider rejected one or more attached files for the current model/provider.",
-            "retryable": false,
-            "provider_status": err.status,
-            "provider_detail": detail
-        });
-    }
     let (code, retryable, message) = match err.kind() {
         ProviderErrorKind::InvalidRequest => (
             "provider_invalid_request",
@@ -7540,15 +7527,6 @@ fn attachment_summary_for_observability(
         total_bytes,
         mimes,
     }
-}
-
-fn is_openai_attachment_param(param: &str) -> bool {
-    let param = param.trim();
-    param.contains(".file_data")
-        || param.contains(".file_id")
-        || param.contains(".file_url")
-        || param.contains(".image_url")
-        || param.contains(".content")
 }
 
 async fn init_thread_state_store(
@@ -8453,19 +8431,19 @@ mod tests {
         .is_ok());
     }
 
-    fn provider_error(provider: AiProvider, status: u16, param: Option<&str>) -> ProviderError {
+    fn provider_error(provider: AiProvider, status: u16) -> ProviderError {
         ProviderError {
             provider,
             status,
             error_type: "invalid_request_error".to_string(),
-            param: param.map(str::to_string),
+            param: None,
             request_id: None,
             message: "Invalid value".to_string(),
         }
     }
 
     /// A provider's error status gets the payload of its kind, on either provider, from the SDK's
-    /// typed error (FINDINGS A-184); an attachment the provider refused is its own.
+    /// typed error (FINDINGS A-184).
     #[test]
     fn a_provider_error_status_gets_the_payload_of_its_kind() {
         for provider in [AiProvider::OpenAi, AiProvider::Anthropic] {
@@ -8477,7 +8455,7 @@ mod tests {
                 (429, "provider_rate_limited", true),
                 (502, "provider_unavailable", true),
             ] {
-                let payload = provider_error_payload(&provider_error(provider, status, None));
+                let payload = provider_error_payload(&provider_error(provider, status));
                 assert_eq!(payload["code"], json!(code), "{provider} {status}");
                 assert_eq!(
                     payload["retryable"],
@@ -8488,20 +8466,6 @@ mod tests {
                 assert_eq!(payload["provider_detail"], json!("Invalid value"));
             }
         }
-        let attachment = provider_error(
-            AiProvider::OpenAi,
-            400,
-            Some("input[0].content[1].file_data"),
-        );
-        assert_eq!(
-            provider_error_payload(&attachment)["code"],
-            json!("provider_attachment_invalid_request")
-        );
-        let not_an_attachment = provider_error(AiProvider::OpenAi, 400, Some("model"));
-        assert_eq!(
-            provider_error_payload(&not_an_attachment)["code"],
-            json!("provider_invalid_request")
-        );
     }
 
     /// When the provider gives no answer (FINDINGS A-184):
@@ -8519,7 +8483,6 @@ mod tests {
                 fluxbee_ai_sdk::errors::AiSdkError::Provider(provider_error(
                     AiProvider::Anthropic,
                     429,
-                    None,
                 )),
                 "provider_rate_limited",
             ),
@@ -8527,7 +8490,6 @@ mod tests {
                 fluxbee_ai_sdk::errors::AiSdkError::Provider(provider_error(
                     AiProvider::OpenAi,
                     401,
-                    None,
                 )),
                 "provider_auth_error",
             ),
@@ -10885,6 +10847,7 @@ mod tests {
 
         let image = fluxbee_ai_sdk::ModelContentPart::Image {
             media_type: "image/png".to_string(),
+            filename: "photo.png".to_string(),
             data_base64: "iVBORw0KGgo=".to_string(),
             detail: None,
         };

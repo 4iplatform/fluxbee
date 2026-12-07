@@ -15,7 +15,7 @@ use crate::function_calling::{
     FunctionCallingModel, FunctionLoopItem, FunctionModelTurnRequest, FunctionModelTurnResponse,
     FunctionToolCall, ToolChoice,
 };
-use crate::text_payload::{not_given_line, ModelContentPart};
+use crate::text_payload::{not_given_line, withhold_refused_files, ModelContentPart};
 use crate::usage::AiAccount;
 use fluxbee_sdk::UsageKind;
 
@@ -619,6 +619,7 @@ fn model_part_to_openai(part: &ModelContentPart) -> Value {
             media_type,
             data_base64,
             detail,
+            ..
         } => json!({
             "type": "input_image",
             "image_url": format!("data:{media_type};base64,{data_base64}"),
@@ -2005,7 +2006,9 @@ fn build_anthropic_function_messages(
 /// its own limit (`create_function_calling_model_with_call_timeout`); the HTTP client sets none.
 pub const MODEL_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Bounds each call of the client it wraps; the factories wrap every client they hand out.
+/// Bounds each call of the client it wraps, and asks a plain call again without a file its provider
+/// refuses, as `FunctionCallingRunner` does in a tool loop; the factories wrap every client they hand
+/// out.
 struct WithCallTimeout<C> {
     inner: C,
     limit: Duration,
@@ -2028,8 +2031,18 @@ impl<C> WithCallTimeout<C> {
 
 #[async_trait]
 impl<C: LlmClient> LlmClient for WithCallTimeout<C> {
-    async fn generate(&self, request: LlmRequest) -> Result<LlmResponse> {
-        self.bounded(self.inner.generate(request)).await
+    async fn generate(&self, mut request: LlmRequest) -> Result<LlmResponse> {
+        loop {
+            let answer = self.bounded(self.inner.generate(request.clone())).await;
+            match answer {
+                Err(AiSdkError::Provider(refusal))
+                    if request
+                        .input_parts
+                        .as_deref_mut()
+                        .is_some_and(|parts| withhold_refused_files(parts, &refusal)) => {}
+                answer => return answer,
+            }
+        }
     }
 }
 
@@ -2526,6 +2539,7 @@ mod tests {
                 },
                 ModelContentPart::Image {
                     media_type: "image/jpeg".to_string(),
+                    filename: "photo.jpg".to_string(),
                     data_base64: "AAA".to_string(),
                     detail: None,
                 },
@@ -2582,6 +2596,7 @@ mod tests {
                 },
                 ModelContentPart::Image {
                     media_type: "image/png".to_string(),
+                    filename: "photo.png".to_string(),
                     data_base64: "AAA".to_string(),
                     detail: None,
                 },
@@ -3869,6 +3884,150 @@ providers:
         };
         assert_eq!(err.status, 400);
         assert_eq!(err.param.as_deref(), Some("input[0].content[1].file_data"));
+        assert_eq!(err.refused_part(), Some(1));
+    }
+
+    fn pdf_part(filename: &str) -> ModelContentPart {
+        ModelContentPart::Document {
+            media_type: "application/pdf".to_string(),
+            filename: filename.to_string(),
+            data_base64: "eA==".to_string(),
+        }
+    }
+
+    fn invalid_request(message: &str) -> (&'static str, Value) {
+        (
+            "400 Bad Request",
+            json!({"type": "error", "error": {
+                "type": "invalid_request_error", "message": message
+            }}),
+        )
+    }
+
+    /// FINDINGS A-451: a file the provider refuses for what it holds goes as a line that names it and
+    /// says why, and the turn is asked again; the run's later turns leave it out too. The refusal is
+    /// Anthropic's own, of 2026-12-07.
+    #[tokio::test]
+    async fn a_run_goes_on_without_a_file_its_provider_refuses() {
+        use crate::function_calling::{
+            FunctionCallingConfig, FunctionCallingRunner, FunctionToolRegistry,
+        };
+        let (base_url, bodies, handle) = spawn_responses_server(vec![
+            invalid_request(
+                "messages.0.content.2.pdf.source.base64.data: The PDF specified is password \
+                 protected.",
+            ),
+            (
+                "200 OK",
+                json!({
+                    "content": [
+                        {"type": "tool_use", "id": "call-1", "name": "demo", "input": {}}
+                    ],
+                    "stop_reason": "tool_use"
+                }),
+            ),
+            (
+                "200 OK",
+                json!({"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}),
+            ),
+        ]);
+        let model = create_function_calling_model(
+            AiProvider::Anthropic,
+            "test-key",
+            Some(base_url),
+            "claude-sonnet-5-5",
+            None,
+            ModelSettings::default(),
+            test_account(),
+        );
+        let input = crate::immediate_memory::FunctionRunInput {
+            current_user_message: "read them".to_string(),
+            current_user_parts: Some(vec![
+                ModelContentPart::Text {
+                    text: "read them".to_string(),
+                },
+                pdf_part("good.pdf"),
+                pdf_part("locked.pdf"),
+            ]),
+            immediate_memory: None,
+        };
+        let run = FunctionCallingRunner::new(FunctionCallingConfig::default())
+            .run_with_input(model.as_ref(), &FunctionToolRegistry::new(), input)
+            .await
+            .expect("the run goes on");
+        handle.join().expect("server thread");
+        assert_eq!(run.final_assistant_text.as_deref(), Some("done"));
+
+        let messages: Vec<Value> = bodies
+            .try_iter()
+            .map(|body| body["messages"].clone())
+            .collect();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0][0]["content"][2]["title"], "locked.pdf");
+        for asked in &messages[1..] {
+            assert_eq!(asked[0]["content"][1]["title"], "good.pdf");
+            assert_eq!(
+                asked[0]["content"][2]["text"],
+                "Attachment (locked.pdf, application/pdf), not given to you: the AI provider did \
+                 not take it (The PDF specified is password protected)."
+            );
+        }
+    }
+
+    /// So is a plain call. A refusal that names no part leaves out every file; one that names a part
+    /// that is no file is not asked again.
+    #[tokio::test]
+    async fn a_plain_call_goes_on_without_the_files_its_provider_refuses() {
+        let (base_url, bodies, handle) = spawn_responses_server(vec![
+            invalid_request("prompt is too long: 1200000 tokens > 1000000 maximum"),
+            (
+                "200 OK",
+                json!({"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}),
+            ),
+            invalid_request("messages.0.content.0.text: text content blocks must be non-empty"),
+        ]);
+        let client = create_llm_client(
+            AiProvider::Anthropic,
+            "test-key",
+            Some(base_url),
+            test_account(),
+        );
+        let request = || LlmRequest {
+            input_parts: Some(vec![
+                ModelContentPart::Text {
+                    text: "read them".to_string(),
+                },
+                ModelContentPart::Image {
+                    media_type: "image/png".to_string(),
+                    filename: "photo.png".to_string(),
+                    data_base64: "eA==".to_string(),
+                    detail: None,
+                },
+                pdf_part("manual.pdf"),
+            ]),
+            ..plain_request()
+        };
+        let answer = client.generate(request()).await.expect("asked again");
+        assert_eq!(answer.content, "done");
+        let err = client
+            .generate(request())
+            .await
+            .expect_err("a refused text");
+        assert!(matches!(err, AiSdkError::Provider(err) if err.status == 400));
+        handle.join().expect("server thread");
+
+        let bodies: Vec<Value> = bodies.try_iter().collect();
+        assert_eq!(bodies.len(), 3);
+        let words = "not given to you: the AI provider did not take it (prompt is too long: \
+                     1200000 tokens > 1000000 maximum).";
+        assert_eq!(
+            bodies[1]["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "read them"},
+                {"type": "text", "text": format!("Attachment (photo.png, image/png), {words}")},
+                {"type": "text", "text": format!("Attachment (manual.pdf, application/pdf), {words}")},
+            ])
+        );
     }
 
     /// Anthropic's error status is typed the same way, with its `request-id`.

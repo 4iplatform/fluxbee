@@ -496,10 +496,11 @@ come from one source, never mixed field by field:
 - **Attachments** (`text/v1` `attachments[]` and `content_ref`):
   - a file is what its bytes say before what its type says: mail programs send a PDF or a CSV as
     `application/octet-stream`, and a photo as `image/jpg`;
-  - text (`text/*`, JSON, and any other file that is UTF-8 with no NUL byte) goes in as text, decoded with U+FFFD for bytes that are not UTF-8, and cut at 100,000 characters with a
-    line that says so, names its blob and gives the byte offset to read on from (FINDINGS A-111: a
-    CSV or HTML file sent as a document failed the whole message on Claude). The line names no
-    tool: SY.frontdesk.gov reads attachments the same way and has no `read_blob`;
+  - text (`text/*`, JSON, and any other file that is UTF-8 with no NUL byte) goes in as text, decoded
+    with U+FFFD for bytes that are not UTF-8, and cut at 100,000 characters with a line that says so,
+    names its blob and gives the byte offset to read on from (FINDINGS A-111: a CSV or HTML file sent
+    as a document failed the whole message on Claude). The line names no tool: SY.frontdesk.gov reads
+    attachments the same way and has no `read_blob`;
   - every attachment shows its blob name, `<name>_<hash16>.<ext>`, which `read_blob` reads;
   - an attached mail (`message/rfc822`) goes as its headers, its text and the names of its files;
   - images (`png`, `jpeg`, `webp`, `gif`) go as image parts, with `multimodal` on, up to 7.5 MB;
@@ -510,6 +511,10 @@ come from one source, never mixed field by field:
     …"*, with the reason, and answers the rest. The reasons: a type its provider does not take, a
     file over 10 MB, one past the first 8, an image over 7.5 MB, a file that is not text with
     `multimodal` off, or a blob that cannot be read;
+  - nor does one the provider refuses for what it holds: a PDF with a password, a broken image, one
+    over 8000 pixels. Its answer names the file, which goes as that line, with the provider's words,
+    and the AI SDK asks again. When it names none (a request longer than the model's context), every
+    file goes so;
   - a `content_ref` that cannot be read still fails the turn: it is the message's own text.
 - **Tools:** see [Tools](#tools).
 - **Every model call** is recorded and charged to the node's tenant
@@ -529,8 +534,7 @@ come from one source, never mixed field by field:
     - **a response envelope:** the error payload with `reply` too, for the program that asked.
   - **Its codes:** `missing_ai_api_key`, `provider_invalid_request`, `provider_auth_error`,
     `provider_timeout`, `provider_rate_limited`, `provider_unavailable`, `provider_error`,
-    `provider_attachment_invalid_request`, `provider_no_answer`, `provider_refused` or
-    `provider_unreachable`.
+    `provider_no_answer`, `provider_refused` or `provider_unreachable`.
   - **Where the error goes:** the node's journal, `AI runtime request failed`, with
     `provider_status`, `provider_param`, `provider_request_id` and the error.
   - **Any other failure** is its error payload, as below, with no `reply`: an invalid contract or

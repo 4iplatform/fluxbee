@@ -7,7 +7,7 @@ use mail_parser::{Address, MessageParser, MimeHeaders};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::errors::{AiSdkError, Result};
+use crate::errors::{AiSdkError, ProviderError, Result};
 
 pub fn extract_text(payload: &Value) -> Option<String> {
     let parsed = TextV1Payload::from_value(payload).ok()?;
@@ -109,6 +109,7 @@ pub enum ModelContentPart {
     },
     Image {
         media_type: String,
+        filename: String,
         data_base64: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
@@ -165,6 +166,7 @@ pub fn build_model_user_content_parts_with_options(
             },
             AttachmentContent::Image { media_type, data } => ModelContentPart::Image {
                 media_type: media_type.clone(),
+                filename: blob_ref.filename_original.clone(),
                 data_base64: base64.encode(data),
                 detail: options.image_detail.clone(),
             },
@@ -184,6 +186,58 @@ pub fn build_model_user_content_parts_with_options(
 /// What the model reads in the place of a file it does not get, `label` naming it.
 pub(crate) fn not_given_line(label: &str, reason: &str) -> String {
     format!("Attachment ({label}), not given to you: {reason}.")
+}
+
+/// Leaves a line in the place of each file of `parts` that `refusal` is about, and says whether there
+/// was any: the request is then asked again. Only the provider reads what a file holds, and it refuses
+/// the whole request for one it cannot take: a PDF with a password, a broken image, one over 8000
+/// pixels. It names that file; when it names none, a request longer than the model's context, every
+/// file goes (FINDINGS A-451).
+pub(crate) fn withhold_refused_files(
+    parts: &mut [ModelContentPart],
+    refusal: &ProviderError,
+) -> bool {
+    if !matches!(refusal.status, 400 | 413 | 422) {
+        return false;
+    }
+    let named = refusal.refused_part();
+    // Its words, without the path that names the part.
+    let words = match refusal.message.split_once(": ") {
+        Some((path, words)) if path.starts_with("messages.") => words,
+        _ => refusal.message.as_str(),
+    };
+    let reason = format!(
+        "the AI provider did not take it ({})",
+        words.trim_end_matches('.')
+    );
+    let mut withheld = 0;
+    for (place, part) in parts.iter_mut().enumerate() {
+        if named.is_some_and(|named| named != place) {
+            continue;
+        }
+        let label = match part {
+            ModelContentPart::Text { .. } => continue,
+            ModelContentPart::Image {
+                filename,
+                media_type,
+                ..
+            }
+            | ModelContentPart::Document {
+                filename,
+                media_type,
+                ..
+            } => format!("{filename}, {media_type}"),
+        };
+        *part = ModelContentPart::Text {
+            text: not_given_line(&label, &reason),
+        };
+        withheld += 1;
+    }
+    if withheld > 0 {
+        tracing::warn!(error = %refusal, withheld,
+            "the AI provider refused a message for its files; it is asked again without them");
+    }
+    withheld > 0
 }
 
 pub fn build_text_response_with_options(
@@ -943,8 +997,8 @@ mod tests {
         );
         assert!(matches!(
             &parts[2],
-            ModelContentPart::Image { media_type, data_base64, detail }
-                if media_type == "image/png" && !data_base64.is_empty()
+            ModelContentPart::Image { media_type, filename, data_base64, detail }
+                if media_type == "image/png" && !filename.is_empty() && !data_base64.is_empty()
                     && detail.as_deref() == Some("high")
         ));
         assert!(matches!(

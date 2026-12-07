@@ -1945,8 +1945,9 @@ ED's birth: it reads the ED's mail by IMAP and sends its answers by SMTP.
   otherwise `DEGRADED`, and `last_error` says why (its connection's state, `missing_secret`,
   `auth_failed`, `sends_failing`, `arrivals_refused`). The IO keeps working while marked.
 - **The files of a mail** (since 0.1.191): the ED reads images, PDF, text files (a CSV, a calendar
-  invitation) and an attached mail. Of any other (Word, Excel, a zip), one over 10 MB or one past
-  the first 8, it knows the name and why it did not get it, and it answers the rest.
+  invitation) and an attached mail. Of any other (Word, Excel, a zip), a PDF with a password, one
+  over 10 MB or one past the first 8, it knows the name and why it did not get it, and it answers
+  the rest.
 - **A mail the ED fails on** (since 0.1.191): its writer gets one fixed line, *"I couldn't take your
   message."*, or that they try again later. Why is in the IO's log: *"a message this node sent was
   answered with an error"*, with the error's code and the `trace_id`.
