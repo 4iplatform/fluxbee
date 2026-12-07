@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.186** (2026-12-04). Read from the code,
+> Contract as of **fluxbee 0.1.191** (2026-12-07). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2162,6 +2162,20 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.191
+
+- **The email connection is ready to use** (§5.9). 0.1.189 shipped it without sending the ED's answers
+  (FINDINGS A-447), which 0.1.190 does; this release closes what its tests found.
+- **A mail's files never stop its answer** (FINDINGS A-451): an ED reads images, PDF, text files (a CSV,
+  a calendar invitation) and an attached mail. Of any other (Word, Excel, a zip), a PDF with a
+  password, one over 10 MB or one past the first 8, it knows the name and why it did not get it, and it
+  answers the rest.
+- **A writer is told when the ED fails on their mail** (FINDINGS A-452), with one fixed line: *"I
+  couldn't take your message."*, or that they try again later.
+- **`last_error` while the server is not reached or not trusted** is always the connection's state,
+  `unreachable` or `untrusted_certificate` (§5.9): 0.1.189 and 0.1.190 said `listen_failed` between two
+  tries (FINDINGS A-450).
 
 ### 0.1.189
 
