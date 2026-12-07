@@ -32,7 +32,9 @@ use crate::listen::Request;
 use crate::open::{
     open_through, refused, refused_payload, MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE,
 };
-use crate::outbound::{outbound_of, send_through, Refusal, Work, SEND_DEADLINE};
+use crate::outbound::{
+    is_for_the_channel, outbound_of, send_through, Refusal, Work, SEND_DEADLINE,
+};
 use crate::settings::Settings;
 
 /// The lane of the control plane, its notices and SY.vault's broadcasts.
@@ -459,7 +461,7 @@ async fn outbound_loop<C: Channel>(
 ) {
     let node = control.settings.node_name.clone();
     while let Some(msg) = lane.recv().await {
-        if is_infrastructure_message(&msg) || !may_answer_not_taken(&msg) {
+        if !is_for_the_channel(&msg) {
             tracing::debug!(node_name = %node, msg = ?msg.meta.msg, "a notice or a reply on the outbound lane: not answered");
             continue;
         }

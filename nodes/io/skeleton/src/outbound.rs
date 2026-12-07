@@ -6,6 +6,7 @@ use std::time::Duration;
 use fluxbee_sdk::blob::{BlobToolkit, ResolveRetryConfig};
 use fluxbee_sdk::payload::TextV1Payload;
 use fluxbee_sdk::protocol::Message;
+use fluxbee_sdk::rpc::may_answer_not_taken;
 use serde_json::Value;
 
 use crate::channel::Channel;
@@ -30,6 +31,14 @@ pub(crate) enum Work {
     Notice(Outbound, String),
     /// A conversation to open, to write first (stage 2 §4).
     Open(OpenRequest),
+}
+
+/// Whether `msg`, on the outbound lane, is a message for the channel: one a node sent to this one,
+/// neither a notice nor a reply (docs/io/io-skeleton-v1.md §4, row 8). An ED's answer has no
+/// `meta.msg`, so the control lane's `is_infrastructure_message`, which takes an unnamed message for
+/// a notice, is not the rule here: it dropped every answer (FINDINGS A-447).
+pub(crate) fn is_for_the_channel(msg: &Message) -> bool {
+    may_answer_not_taken(msg)
 }
 
 /// The fixed text of a writer's notice for `reason`. In English in v1, and in the first person: the
@@ -322,6 +331,28 @@ mod tests {
             },
             payload: json!({"type": "text", "content": "Hola Ana"}),
         }
+    }
+
+    #[test]
+    fn an_unnamed_answer_is_for_the_channel_and_a_notice_is_not() {
+        let unnamed = answer(Value::Null);
+        assert_eq!(unnamed.meta.msg, None, "as ai.generic answers");
+        assert!(is_for_the_channel(&unnamed));
+
+        for name in ["HELLO", "UNREACHABLE", "NOT_TAKEN", "X_RESPONSE", "X.error"] {
+            let mut named = answer(Value::Null);
+            named.meta.msg = Some(name.to_string());
+            assert!(!is_for_the_channel(&named), "{name}");
+        }
+        let mut system = answer(Value::Null);
+        system.meta.msg_type = "system".to_string();
+        assert!(!is_for_the_channel(&system), "an unnamed system message");
+        let mut routers = answer(Value::Null);
+        routers.routing.src_l2_name = None;
+        assert!(!is_for_the_channel(&routers), "the router's own");
+        let mut broadcast = answer(Value::Null);
+        broadcast.routing.dst = Destination::Broadcast;
+        assert!(!is_for_the_channel(&broadcast), "a broadcast");
     }
 
     #[test]

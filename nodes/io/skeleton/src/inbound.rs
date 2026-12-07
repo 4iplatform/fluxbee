@@ -738,10 +738,7 @@ impl Inbound {
                 target: IDENTITY_TARGET,
                 request_msg: MSG_ILK_ADD_CHANNEL,
                 response_msg: MSG_ILK_ADD_CHANNEL_RESPONSE,
-                payload: json!({
-                    "ilk_id": person,
-                    "channel": {"ich_id": ich_id, "channel_type": self.channel, "address": address},
-                }),
+                payload: add_channel_payload(person, &ich_id, &self.channel, address),
                 timeout: PERSON_REQUEST_TIMEOUT,
             })
             .await;
@@ -1068,9 +1065,28 @@ impl InboundHandle {
     }
 }
 
+/// `ILK_ADD_CHANNEL`'s payload. Its channel's type is `type`, where `ILK_PROVISION` has
+/// `channel_type`, and identity refuses a field it does not know (FINDINGS A-448). With no `scope`, a
+/// virtual person's channel takes the installation's.
+fn add_channel_payload(person: &str, ich_id: &str, channel: &str, address: &str) -> Value {
+    json!({
+        "ilk_id": person,
+        "channel": {"ich_id": ich_id, "type": channel, "address": address},
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_channel_is_added_in_the_shape_identity_reads() {
+        assert_eq!(
+            add_channel_payload("ilk:laura", "ich:1", "email", "laura@lab.test"),
+            json!({"ilk_id": "ilk:laura",
+                   "channel": {"ich_id": "ich:1", "type": "email", "address": "laura@lab.test"}})
+        );
+    }
 
     #[test]
     fn only_what_is_surely_the_arrivals_is_lasting() {

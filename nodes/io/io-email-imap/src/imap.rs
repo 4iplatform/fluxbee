@@ -130,6 +130,7 @@ where
 fn refused(label: &str, error: ImapError) -> Trouble {
     match error {
         ImapError::No(answer) | ImapError::Bad(answer) => {
+            let answer = server_words(&answer);
             if NOT_NOW.iter().any(|code| answer.contains(code)) {
                 Trouble::Moment(format!("{label}: the login cannot be taken now: {answer}"))
             } else {
@@ -138,6 +139,16 @@ fn refused(label: &str, error: ImapError) -> Trouble {
         }
         other => Trouble::Moment(format!("{label}: the login: {other}")),
     }
+}
+
+/// The server's own words in async-imap's `code: …, info: Some("…")`, since the detail of a refused
+/// login is read by people (FINDINGS A-449). Any other form is kept whole.
+fn server_words(answer: &str) -> String {
+    answer
+        .split_once("info: Some(\"")
+        .and_then(|(_, rest)| rest.strip_suffix("\")"))
+        .map(|words| words.replace("\\\"", "\"").replace("\\\\", "\\"))
+        .unwrap_or_else(|| answer.to_string())
 }
 
 /// INBOX, selected, and how its mails are marked.
@@ -372,7 +383,17 @@ mod tests {
                 "code: None, info: Some(\"[AUTHENTICATIONFAILED] Authentication failed.\")".into(),
             ),
         );
-        assert!(matches!(refusal, Trouble::Login(_)));
+        assert!(matches!(refusal, Trouble::Login(detail)
+            if detail == "IMAP mail.lab.test:993 refused the login: \
+                          [AUTHENTICATIONFAILED] Authentication failed."));
+        assert_eq!(
+            server_words(r#"code: Some(Alert), info: Some("Use an \"app password\"")"#),
+            r#"Use an "app password""#
+        );
+        assert_eq!(
+            server_words("code: None, info: None"),
+            "code: None, info: None"
+        );
         let busy = refused(
             label,
             ImapError::No("code: None, info: Some(\"[UNAVAILABLE] Temporary failure\")".into()),
