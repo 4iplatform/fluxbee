@@ -684,10 +684,16 @@ impl<C: Channel> Control<C> {
             ));
         }
         if !health.running {
-            return Some(problem(
-                "listen_failed",
-                health.last_error.clone().unwrap_or_default(),
-            ));
+            // While `listen` waits to start again, the server it could not reach or trust is still
+            // why: Fluxbee Cloud reads the state here (FINDINGS A-450). Any other end is its own.
+            let connection = running.connection.borrow();
+            let code = match *connection {
+                Connection::Unreachable(_) | Connection::UntrustedCertificate { .. } => {
+                    connection.state()
+                }
+                _ => "listen_failed",
+            };
+            return Some(problem(code, health.last_error.clone().unwrap_or_default()));
         }
         if self.contract.reports_connection() {
             let connection = running.connection.borrow().clone();
@@ -1011,7 +1017,12 @@ mod tests {
                 ));
                 anyhow::bail!("the server refused the login");
             }
+            if self.token == "unreachable" {
+                io.connection(Connection::Unreachable("connection refused".to_string()));
+                anyhow::bail!("the server is not reached: connection refused");
+            }
             io.connection(Connection::Connected);
+            anyhow::ensure!(self.token != "dropped", "the server closed the connection");
             std::future::pending::<()>().await;
             Ok(())
         }
@@ -1125,6 +1136,41 @@ mod tests {
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
         let state = control.status_payload()["extensions"]["connection"]["state"].clone();
         assert!(state == "connecting" || state == "connected", "{state}");
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn between_two_tries_the_status_says_the_connections_state() {
+        let (control, vault) = control_and_vault("between-tries");
+        let control = Arc::new(control);
+        for (token, code, message) in [
+            (
+                "unreachable",
+                "unreachable",
+                "the server is not reached: connection refused",
+            ),
+            (
+                "dropped",
+                "listen_failed",
+                "the server closed the connection",
+            ),
+        ] {
+            vault.set(token, Some(json!({"token": token})));
+            let version = if token == "dropped" { 3 } else { 2 };
+            let applied = control
+                .config_set(&config_set(version, "between-room", token))
+                .await;
+            assert_eq!(applied["ok"], true, "{applied}");
+            until("listen ended and waits", || {
+                control
+                    .channel_problem()
+                    .is_some_and(|problem| problem.message == message)
+            })
+            .await;
+            let status = control.status_payload();
+            assert_eq!(status["health_state"], "DEGRADED");
+            assert_eq!(status["last_error"]["code"], code);
+        }
         control.stop();
     }
 

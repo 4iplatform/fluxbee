@@ -297,6 +297,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     message is the channel's detail followed by *"not tried again until its credential is saved
     again or a new one comes"*. It stays so while `listen` waits, never covered by
     `listen_failed`, and `extensions.connection` keeps saying `auth_failed`.
+  - **Between two tries** (the operator, 2026-12-07, FINDINGS A-450): while `listen` waits to start
+    again, `last_error` is `unreachable` or `untrusted_certificate` when that is the last state the
+    channel reported, with what `listen` returned as its message; `listen_failed` for any other end.
   - **Sends failing** (the operator, 2026-12-05): three sends in a row that fail (row 8) mark the
     node `DEGRADED`, with `last_error` `sends_failing`. Its message says how many failed, how long
     ago the last one, and why, since Fluxbee Cloud reads `health_state` and `last_error` and not the
@@ -430,7 +433,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     this node's channel and address, as an answer carries it back.
   - Without one, the sender gets `NOT_TAKEN` `no_reply_target`. Writing first to someone waits for
     FINDINGS A-114; a WF that writes to an IO without it is A-411.
-  - A payload that is not `text/v1` gets `NOT_TAKEN` `unsupported_payload`.
+  - An error, the payload `{"type": "error", "code", "message", "retryable"}`, that answers a
+    message this IO sent is told to its writer (row 9).
+  - Any other payload that is not `text/v1` gets `NOT_TAKEN` `unsupported_payload`.
 - **Sending:**
   - The blobs it names are read. A file that cannot be read is named in a line of the text, and the
     rest goes (the operator, 2026-12-01: something saying what is missing is better than nothing).
@@ -458,7 +463,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   have no time limit, and the agent waits in standby when there was no error (the operator,
   2026-12-01).
 
-### Row 9: a message nothing took, told to the writer
+### Row 9: a message nothing took, or answered with an error, told to the writer
 
 - **The `NOT_TAKEN`:** it comes back to whoever sent the message, here the IO. The router stays out
   of it: its `UNREACHABLE` and `TTL_EXCEEDED` are not acted on (the operator, 2026-12-01: what was not
@@ -470,6 +475,14 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - when it is retryable (`node_busy`), it sends the message again after 5 s, twice at most;
   - otherwise it calls `send` with a notice to the writer, once. The node shows it as its channel
     allows.
+- **What it does with an error for an answer** on such a trace, from the node the message went to
+  (the operator, 2026-12-07, FINDINGS A-452): the same notice, once, so a person whose message made
+  the agent fail is told.
+  - Its reason is `unavailable` when the error says it is `retryable`, else `failed`.
+  - Nothing of the error goes out. A WARN has its code, its sender and the trace.
+  - An arrival that gave no way to answer it (a machine's mail, a robot past its bound) tells nobody.
+  - An error on no such trace, or on one already told, gets `NOT_TAKEN` `unsupported_payload` (row
+    8).
 - **The notice's text** is fixed, in English in v1, in the first person, as the interlocutor speaks
   (the operator, 2026-12-01; a translation waits for an AI or several languages per node):
 
@@ -620,13 +633,14 @@ identity lookups through a trait the test answers.
   - three sends in a row that fail make the node `DEGRADED` (`sends_failing`); three that go out, or
     a new instance, clear it; one that goes out between failures starts the run again.
 - **Not taken:**
-  - `NOT_TAKEN` and `UNREACHABLE` on a sent trace become a notice;
+  - `NOT_TAKEN` on a sent trace becomes a notice; so does an error that answers it, once;
   - `node_busy` is sent again;
   - a reply to the skeleton's own request never reaches `send`.
 - **Status:**
   - `auth_failed` and a certificate reach `extensions.connection`;
   - a channel called in is `HEALTHY` without a connection;
-  - a failing `listen` is `DEGRADED` and is started again;
+  - a failing `listen` is `DEGRADED` and is started again; between two tries `last_error` is the
+    connection's state, when the server is not reached or not trusted;
   - status is answered while a send is slow.
 - **Credentials and the ED:**
   - a changed credential starts a new instance;

@@ -210,10 +210,10 @@ impl Arrival {
 }
 
 /// Why a message for the channel is a notice, when it is one: a fixed text the skeleton writes for
-/// a message nothing took (row 9).
+/// a message nothing took, or one answered with an error (row 9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// The reason it carries, as `NOT_TAKEN` named it.
+    /// The reason it carries: as `NOT_TAKEN` named it, or an error's, `failed` or `unavailable`.
     pub reason: String,
 }
 

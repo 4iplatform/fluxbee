@@ -415,7 +415,7 @@ fn io_context(
     io
 }
 
-/// A message sent to Fluxbee, remembered for a `NOT_TAKEN` of it.
+/// A message sent to Fluxbee, remembered for a `NOT_TAKEN` of it, or an error that answers it.
 #[derive(Debug, Clone)]
 pub(crate) struct SentEntry {
     pub message: Message,
@@ -424,6 +424,30 @@ pub(crate) struct SentEntry {
     /// The node it went to, when the config named one.
     pub dst: Option<String>,
     pub resends: u32,
+}
+
+impl SentEntry {
+    /// Whether `msg` comes from the node the message went to (any node when the router resolved it).
+    fn went_to_the_sender_of(&self, msg: &Message) -> bool {
+        self.dst
+            .as_deref()
+            .is_none_or(|dst| msg.routing.src_l2_name.as_deref() == Some(dst))
+    }
+
+    /// The notice that tells its writer, with `reason`'s fixed text; none when its arrival gave no
+    /// way to answer it.
+    fn notice(self, reason: &str) -> Option<Outbound> {
+        Some(Outbound {
+            text: notice_text(reason).to_string(),
+            files: Vec::new(),
+            reply: self.reply?,
+            thread_id: self.thread_id,
+            notice: Some(Notice {
+                reason: reason.to_string(),
+            }),
+            person_name: None,
+        })
+    }
 }
 
 /// What a `NOT_TAKEN` of a sent message makes the skeleton do.
@@ -466,10 +490,8 @@ impl SentMemory {
         self.expire(now);
         let trace_id = msg.routing.trace_id.as_str();
         let (entry, _) = self.entries.get_mut(trace_id)?;
-        if let Some(dst) = entry.dst.as_deref() {
-            if msg.routing.src_l2_name.as_deref() != Some(dst) {
-                return None;
-            }
+        if !entry.went_to_the_sender_of(msg) {
+            return None;
         }
         let reason = msg
             .payload
@@ -487,15 +509,26 @@ impl SentMemory {
             return Some(NotTakenAction::Resend(entry.message.clone()));
         }
         let (entry, _) = self.entries.remove(trace_id)?;
-        let reply = entry.reply?;
-        Some(NotTakenAction::Notice(Outbound {
-            text: notice_text(&reason).to_string(),
-            files: Vec::new(),
-            reply,
-            thread_id: entry.thread_id,
-            notice: Some(Notice { reason }),
-            person_name: None,
-        }))
+        entry.notice(&reason).map(NotTakenAction::Notice)
+    }
+
+    /// What to do with `msg`, an error (`outbound::error_of`) with the notice's `reason`: `None`
+    /// when it answers no message sent lately to its sender, or one already told; otherwise the
+    /// notice to the writer, none when nothing answers the arrival (FINDINGS A-452).
+    pub fn failed(
+        &mut self,
+        msg: &Message,
+        reason: &str,
+        now: Instant,
+    ) -> Option<Option<Outbound>> {
+        self.expire(now);
+        let trace_id = msg.routing.trace_id.as_str();
+        let (entry, _) = self.entries.get(trace_id)?;
+        if !entry.went_to_the_sender_of(msg) {
+            return None;
+        }
+        let (entry, _) = self.entries.remove(trace_id)?;
+        Some(entry.notice(reason))
     }
 
     fn expire(&mut self, now: Instant) {
@@ -839,6 +872,11 @@ impl Inbound {
     /// What to do with a `NOT_TAKEN` the node got.
     pub fn not_taken(&self, msg: &Message) -> Option<NotTakenAction> {
         lock(&self.sent).not_taken(msg, Instant::now())
+    }
+
+    /// What to do with an error the node got for an answer.
+    pub fn failed(&self, msg: &Message, reason: &str) -> Option<Option<Outbound>> {
+        lock(&self.sent).failed(msg, reason, Instant::now())
     }
 
     /// Sends again a message a busy node refused.
@@ -1288,6 +1326,43 @@ mod tests {
         assert_eq!(notice.reply.address, "c-1");
         assert_eq!(notice.notice.as_ref().unwrap().reason, "node_busy");
         assert!(memory.not_taken(&busy, now).is_none(), "told once");
+    }
+
+    #[test]
+    fn an_error_for_an_answer_is_told_to_the_writer_once() {
+        let now = Instant::now();
+        let error = |from: &str| {
+            let mut msg = not_taken(from, "", false);
+            msg.payload = json!({"type": "error", "code": "invalid_payload", "message": "inner"});
+            msg
+        };
+        let mut memory = SentMemory::default();
+        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
+        assert!(memory
+            .failed(&error("AI.other@motherbee"), "failed", now)
+            .is_none());
+        let Some(Some(notice)) = memory.failed(&error("AI.sales@motherbee"), "failed", now) else {
+            panic!("a notice");
+        };
+        assert_eq!(notice.text, "I couldn't take your message.");
+        assert_eq!(notice.reply.address, "c-1");
+        assert!(
+            memory
+                .failed(&error("AI.sales@motherbee"), "failed", now)
+                .is_none(),
+            "told once"
+        );
+
+        // A machine's mail: nothing answers it, so nobody is told.
+        let unanswerable = SentEntry {
+            reply: None,
+            ..sent(Some("AI.sales@motherbee"))
+        };
+        memory.remember("trace-9".to_string(), unanswerable, now);
+        assert_eq!(
+            memory.failed(&error("AI.sales@motherbee"), "failed", now),
+            Some(None)
+        );
     }
 
     #[test]

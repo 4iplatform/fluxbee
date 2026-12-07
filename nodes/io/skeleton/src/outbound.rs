@@ -1,5 +1,6 @@
 //! What goes out (docs/io/io-skeleton-v1.md §4, rows 8 and 9): a message for the channel made an
-//! `Outbound` and sent once at a time, and the notice a writer gets when nothing took their message.
+//! `Outbound` and sent once at a time, and the notice a writer gets when nothing took their message
+//! or whoever took it failed.
 
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ const RETRY_WAIT_STEP: Duration = Duration::from_secs(5);
 pub(crate) enum Work {
     /// A message for the channel, from a node of Fluxbee.
     Message(Message),
-    /// The skeleton's notice to a writer, with the trace of the message nothing took.
+    /// The skeleton's notice to a writer, with the trace of their message.
     Notice(Outbound, String),
     /// A conversation to open, to write first (stage 2 §4).
     Open(OpenRequest),
@@ -52,6 +53,33 @@ pub(crate) fn notice_text(reason: &str) -> &'static str {
         "invalid_input" => "I couldn't read your message. Please send it again.",
         _ => "I couldn't take your message.",
     }
+}
+
+/// An error a node gives for an answer: the payload `{"type": "error", "code", "message",
+/// "retryable"}`, as an AI node answers a failed turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnsweredError {
+    /// Its code, for the log. Its message is for who runs the hive: it never goes out.
+    pub code: String,
+    /// The reason of the writer's notice: `unavailable` when the same message may go well later.
+    pub reason: &'static str,
+}
+
+/// `msg`'s error, when that is its payload (FINDINGS A-452).
+pub(crate) fn error_of(msg: &Message) -> Option<AnsweredError> {
+    if msg.payload.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let retryable = msg.payload.get("retryable").and_then(Value::as_bool) == Some(true);
+    Some(AnsweredError {
+        code: msg
+            .payload
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("error")
+            .to_string(),
+        reason: if retryable { "unavailable" } else { "failed" },
+    })
 }
 
 /// Why a message for the channel is not sent: a `NOT_TAKEN` reason and its detail.
@@ -378,6 +406,20 @@ mod tests {
                 .reason,
             "no_reply_target"
         );
+    }
+
+    #[test]
+    fn an_error_payload_gives_its_code_and_the_notices_reason() {
+        let mut msg = answer(Value::Null);
+        assert_eq!(error_of(&msg), None, "a text");
+        msg.payload = json!({"type": "error", "code": "invalid_payload", "message": "inner",
+                             "retryable": false});
+        let error = error_of(&msg).expect("an error");
+        assert_eq!(error.code, "invalid_payload");
+        assert_eq!(notice_text(error.reason), "I couldn't take your message.");
+        msg.payload["retryable"] = json!(true);
+        let error = error_of(&msg).expect("an error");
+        assert!(notice_text(error.reason).ends_with("Please try again later."));
     }
 
     #[test]
