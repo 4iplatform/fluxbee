@@ -534,7 +534,8 @@ turns.
 
 ## 17. Checked in the lab
 
-- **The lab's server:** VM 104 `fb-mail` on 8.x, domain `lab.test`, internal only.
+- **The lab's server:** VM 104 `fb-mail` on 8.x, domain `lab.test`, internal only. Since 2026-12-07 it
+  serves `ed.fluxbee.ai` too, on the Internet (port 25 alone; what an IO uses stays inside).
   - Postfix takes SMTP submission with SASL on 465 and 587; Dovecot serves IMAPS on 993, with IDLE
     and keywords.
   - Its certificate comes from a lab authority, so its connections pin it.

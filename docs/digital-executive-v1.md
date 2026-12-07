@@ -1655,6 +1655,22 @@ Options (b), a label over several agents, and (c), one node that does everything
     (FINDINGS A-454), a person registered after their first mail (A-455), two EDs in one mail (A-456),
     an ED that cannot leave a message unanswered (A-457), and what it already did, left open in its
     notes (A-458).
+- **Decided the same day,** for 0.1.192 (the operator: *"okey con los puntos como comentas"*):
+  - **A message is not lost while a node is down** (A-454): whoever sent it acts on the router's notice,
+    and an agent ends its turns before it stops. The router does not change.
+  - **An ED may leave a message unanswered** (A-457). *"el tema es como hacer para que no responda
+    siempre"*.
+  - **An ED knows what it deals with** (with A-456 and A-457). *"ED tiene que entender en que puede ayudar y
+    en que no, si no puede ayudar que no responda"*. Its capabilities are declared (§6.2 of the design) and
+    its job was nowhere: every ED has the same role. One short text goes in the person's document, beside
+    its settings, not a profile nor a place in a structure (§62's decision stands). Written to alone about
+    something that is not its own, it says so in one line; in a mail to several, it leaves it unanswered.
+  - **Two EDs in one mail** do not answer each other (A-456).
+  - **A person registered after their first mail** is known by their name from then on (A-455).
+  - **What it did is closed in its notes** (A-458).
+- **Mailboxes for the EDs:** `ed.fluxbee.ai` on the server of 8.x, working from outside since this day
+  (its mail going out still lands in Spam, FINDINGS B-19). A mailbox born with its ED, with no one typing a
+  password, is a piece to design after 0.1.192.
 - **Left to build:** the ED writing first (A-114). In the gate it offered a stranger to pass their offer
   on to Juan, which it has no way to do.
 - **Still parked:** §60's list.

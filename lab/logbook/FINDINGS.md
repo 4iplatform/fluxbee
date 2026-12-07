@@ -13393,6 +13393,21 @@ router reviews.
   `0` skips the upgrade). Rebuild the template again when a clone's first boot grows long:
   `python3 lab/template-rebuild.py --env scratchpad/pve.env --pve-host 192.168.8.207 all`.
 
+### B-19 🟡 OPEN (found 2026-12-07) — What the EDs' mail server sends lands in Spam: its public address is listed as an end user's
+
+- **Seen:** the first mail from `ed.fluxbee.ai` to a Google mailbox was taken in 1 s with SPF, DKIM and
+  DMARC passed, and put in Spam. Mail coming in has no problem.
+- **Cause, two things of the address and none of the server:**
+  - Spamhaus answers `127.0.0.10` for it: the PBL, where a line's provider declares the addresses that
+    should not send mail by themselves. Google and Microsoft read it, and some servers refuse such mail
+    outright.
+  - Its reverse name is the provider's generic one and resolves to nothing. Google asks for both.
+- **Two ways out, the operator's to choose:**
+  - the provider sets the reverse name to the server's, and the address is taken out of the PBL. No cost,
+    days of wait, and an address with no history still starts in doubt;
+  - what goes out leaves through a mail relay service with addresses of good name. Our server still takes
+    the mail, keeps the mailboxes and signs. An account and some cents.
+
 ---
 
 ## How this document is used
