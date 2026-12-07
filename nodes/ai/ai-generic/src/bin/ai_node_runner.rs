@@ -6528,7 +6528,12 @@ async fn run_managed_node(
         ai_node.runtime_load.clone(),
     );
     let runtime = node_runtime(dispatcher, ai_node);
-    runtime.run_with_config(runtime_config).await?;
+    // Told to stop, the turns in hand end first, 20 s at most (FINDINGS A-454).
+    let asked = async {
+        let signal = fluxbee_sdk::stop::asked().await;
+        tracing::info!(signal = %signal, "ai_node_runner told to stop");
+    };
+    runtime.run_until(runtime_config, asked).await?;
     Ok(())
 }
 

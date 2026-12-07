@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fluxbee_sdk::blob::{BlobConfig, BlobError, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
-use fluxbee_sdk::delivery::Undelivered;
+use fluxbee_sdk::delivery::{Undelivered, FIRST_WORD};
 use fluxbee_sdk::identity::{
     find_ilk_by_id_from_hive_id, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE,
     MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
@@ -24,6 +24,7 @@ use fluxbee_sdk::identity::{
 use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::payload::PayloadError;
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
+use fluxbee_sdk::stop::Stop;
 use fluxbee_sdk::{
     compute_thread_id, resolve_identity_option_from_hive_id, stable_ich_id, IdentityIlkOption,
     NodeError, RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
@@ -36,7 +37,6 @@ use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
 use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
 use crate::outbound::AnsweredError;
 use crate::sent::{SentAction, SentEntry, SentMemory};
-use crate::stop::Stop;
 
 /// How long a message's id is remembered, so the source's second delivery of it is dropped.
 const SEEN_FOR: Duration = Duration::from_secs(10 * 60);
@@ -58,9 +58,6 @@ const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 const EMAIL_CHANNEL: &str = "email";
 /// The channel of a Fluxbee Cloud login, whose address is the account's email.
 const CLOUD_CHANNEL: &str = "cloud";
-/// How long a message just sent waits for word that it did not reach its node: the router says it at
-/// once. Word that comes later finds it in the memory of what was sent.
-const FIRST_WORD: Duration = Duration::from_millis(300);
 /// How long a channel has to mark an arrival the skeleton took, before the node stops.
 const MARK_WAIT: Duration = Duration::from_millis(500);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy

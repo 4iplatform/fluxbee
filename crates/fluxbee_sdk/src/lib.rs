@@ -23,6 +23,7 @@ mod send_normalization;
 pub mod socket;
 pub mod split;
 pub mod status;
+pub mod stop;
 pub mod storage;
 pub mod stream;
 pub mod thread;

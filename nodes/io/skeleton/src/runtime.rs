@@ -17,6 +17,7 @@ use fluxbee_sdk::protocol::{
     MSG_NODE_STATUS_GET, MSG_NODE_STATUS_GET_RESPONSE, SYSTEM_KIND,
 };
 use fluxbee_sdk::rpc::{build_not_taken, may_answer_not_taken};
+use fluxbee_sdk::stop::{self, Held, Stop, STOP_LIMIT};
 use fluxbee_sdk::{
     NodeConfig, NodeSender, NodeUuidMode, OperationalRouteProfile, RouteMatch, RouteTarget,
     RouterDispatcher, RpcCommandReceiver, VaultCallerOwned, VaultClient, ADMIN_KIND,
@@ -39,7 +40,6 @@ use crate::outbound::{
 };
 use crate::sent::SentAction;
 use crate::settings::Settings;
-use crate::stop::{Held, Stop, STOP_LIMIT};
 
 /// The lane of the control plane, its notices and SY.vault's broadcasts.
 const LANE_CONTROL: &str = "control";
@@ -231,7 +231,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         )));
     }
 
-    let stopped_by = wait_for_stop().await;
+    let stopped_by = stop::asked().await;
     let node = &control.settings.node_name;
     tracing::info!(node_name = %node, signal = %stopped_by, "IO node stopping");
     // Its loops run until what is in hand ends: an answer being sent, word of a message that went.
@@ -248,22 +248,6 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
         tracing::warn!(node_name = %node, error = %error, "the router did not end the connection");
     }
     Ok(())
-}
-
-/// Waits for `SIGTERM` or ctrl-c, and names which came.
-async fn wait_for_stop() -> &'static str {
-    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        Ok(term) => term,
-        Err(error) => {
-            tracing::warn!(error = %error, "no SIGTERM handler; waiting for ctrl-c only");
-            let _ = tokio::signal::ctrl_c().await;
-            return "ctrl-c";
-        }
-    };
-    tokio::select! {
-        _ = term.recv() => "SIGTERM",
-        _ = tokio::signal::ctrl_c() => "ctrl-c",
-    }
 }
 
 /// A `system` answer to `incoming`, named `name`.

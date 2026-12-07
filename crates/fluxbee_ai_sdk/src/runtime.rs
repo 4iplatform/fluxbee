@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use fluxbee_sdk::delivery::{Undelivered, CODE_AI_RUNTIME_BUSY, FIRST_WORD};
 use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::message_writer::{self, Writer};
 use fluxbee_sdk::node_client::NodeError;
@@ -11,6 +14,7 @@ use fluxbee_sdk::protocol::{
     is_solution_kind, is_system_kind, Destination, Meta, Routing, MSG_NOT_TAKEN,
     NOT_TAKEN_REASON_NODE_BUSY, SYSTEM_KIND,
 };
+use fluxbee_sdk::stop::{Held, Stop, STOP_LIMIT};
 use fluxbee_sdk::{NodeSender, RouterDispatcher, RpcCommandReceiver, RpcError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -34,6 +38,7 @@ use crate::message::{
 };
 use crate::node_trait::AiNode;
 use crate::refusal_log::RefusalLog;
+use crate::sent_answers::{SentAnswer, SentAnswers};
 use crate::speaks_as::{
     configured_person, confirm_speaks_as, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus,
     SPEAKS_AS_CHECK_INTERVAL,
@@ -44,6 +49,13 @@ use crate::tasks::{is_task_answer, task_fire_of, Task};
 /// `reply_too_large_stand_in`), and the word its trace entry adds.
 pub const AI_RUNTIME_REPLY_TOO_LARGE: &str = "ai_runtime_reply_too_large";
 const REPLY_TOO_LARGE_ACT: &str = "reply_too_large";
+
+/// The code of the error a turn gets that the runtime's stop cut (FINDINGS A-454).
+pub const AI_RUNTIME_STOPPED: &str = "ai_runtime_stopped";
+
+/// How old a task's fire may be for SY.timer to take its `NOT_TAKEN`, with room for the way back:
+/// SY.timer takes one with no answer within 30 s as delivered.
+const FIRE_GIVEN_BACK_WITHIN: Duration = Duration::from_secs(25);
 
 /// The `last_error.code` of a node whose AI runtime turned work away within its last window
 /// (FINDINGS A-290, `RuntimeLoadSnapshot::add_to_status`).
@@ -409,6 +421,10 @@ struct RuntimeMetrics {
     /// The person the runtime speaks as, while identity confirms it, which each reply reads
     /// (`send_reply`), and its status (`crate::speaks_as`). Empty while the config names none.
     speaks_as: SpeaksAsCheck,
+    /// The answers sent lately, kept for word that one did not reach its node (FINDINGS A-454).
+    sent: SentAnswers,
+    /// The runtime's stop, and what it has in hand (`NodeRuntime::run_until`).
+    stop: Stop,
 }
 
 /// What the lanes turn away, by kind (FINDINGS A-257), and the replies too large to send
@@ -626,6 +642,27 @@ impl<N: AiNode + 'static> NodeRuntime<N> {
     }
 
     pub async fn run_with_config(self, config: RuntimeConfig) -> Result<()> {
+        self.run_until(config, std::future::pending()).await
+    }
+
+    /// Runs the node until its stop is asked for, when `asked` ends (`fluxbee_sdk::stop::asked`,
+    /// FINDINGS A-454). It takes no new turn, and what it has in hand ends first, 20 s at most
+    /// (`STOP_LIMIT`):
+    ///
+    /// - **The turns that run end and are answered,** and those that wait take the workers that free
+    ///   up. Control traffic and the frontdesk's handoffs are served as ever.
+    /// - **A new turn is given back** to be sent again: `ai_runtime_busy` to its sender, a notice's
+    ///   too; `NOT_TAKEN` to SY.timer for a task's fire, and to its door for a capability's result.
+    /// - **Past the 20 s** the turns that wait are given back the same way. One that runs is cut: its
+    ///   sender gets `ai_runtime_stopped`, not `retryable`, since it may have acted. An answer that
+    ///   waits to go again is lost, with an ERROR.
+    ///
+    /// Then it says goodbye to the router, and returns once the router has read all it sent.
+    pub async fn run_until(
+        self,
+        config: RuntimeConfig,
+        asked: impl Future<Output = ()>,
+    ) -> Result<()> {
         config.check()?;
 
         tracing::info!(
@@ -666,8 +703,23 @@ impl<N: AiNode + 'static> NodeRuntime<N> {
         let speaks_as_task = start_speaks_as_check(&config, writer.full_name(), metrics.clone());
         let mut lanes = Lanes::new(Arc::new(self.node), writer, config, metrics.clone());
 
-        let ended = match dispatch(&mut lanes, &mut rx, &mut reader_task).await {
-            Ok(()) => lanes.finish().await,
+        let ended = match dispatch(&mut lanes, &mut rx, &mut reader_task, asked).await {
+            Ok(Ended::ReaderEnded) => lanes.finish().await,
+            Ok(Ended::Stopped { left }) => {
+                if left > 0 {
+                    tracing::warn!(
+                        left,
+                        limit_s = STOP_LIMIT.as_secs(),
+                        "ai runtime stopped with work in hand: the turns that waited were given \
+                         back, and those that ran were cut"
+                    );
+                }
+                if let Err(err) = self.dispatcher.sender_snapshot().close().await {
+                    tracing::warn!(error = %err, "the router did not end the connection");
+                }
+                reader_task.abort();
+                Ok(())
+            }
             Err(err) => Err(err),
         };
         metrics_task.abort();
@@ -808,6 +860,8 @@ struct FrontdeskHandoffSubjectShape {
 trait ReplyWriter: Clone + Send + Sync + 'static {
     fn uuid(&self) -> &str;
     fn full_name(&self) -> Arc<str>;
+    fn is_connected(&self) -> bool;
+    async fn wait_connected(&self);
     async fn send_traced(
         &self,
         msg: Message,
@@ -823,6 +877,14 @@ impl ReplyWriter for NodeSender {
 
     fn full_name(&self) -> Arc<str> {
         NodeSender::full_name(self)
+    }
+
+    fn is_connected(&self) -> bool {
+        NodeSender::is_connected(self)
+    }
+
+    async fn wait_connected(&self) {
+        NodeSender::wait_connected(self).await;
     }
 
     async fn send_traced(
@@ -864,19 +926,54 @@ enum DirectPlace {
     User,
 }
 
+/// How the dispatch loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Nothing more comes: the node's connection is gone.
+    ReaderEnded,
+    /// The runtime stopped, as it was asked, with `left` things still in hand past its time.
+    Stopped { left: usize },
+}
+
+/// Runs `work` with `held` in hand: the runtime's stop waits for it.
+async fn holding<T>(held: Held, work: impl Future<Output = T>) -> T {
+    let ended = work.await;
+    drop(held);
+    ended
+}
+
 /// Takes each message the reader hands on into `lanes` as it comes, while their tasks run, and
-/// settles each task as it ends, until the reader stops. It never waits for a worker: a status
-/// request or a handoff that arrives while every worker runs an LLM turn starts at once.
+/// settles each task as it ends, until the reader stops, or the runtime does, once its stop is
+/// `asked` for (`NodeRuntime::run_until`). It never waits for a worker: a status request or a handoff
+/// that arrives while every worker runs an LLM turn starts at once.
 async fn dispatch<N: AiNode + 'static, W: ReplyWriter>(
     lanes: &mut Lanes<N, W>,
     rx: &mut mpsc::Receiver<Message>,
     reader_task: &mut JoinHandle<Result<()>>,
-) -> Result<()> {
+    asked: impl Future<Output = ()>,
+) -> Result<Ended> {
+    let stop = lanes.metrics.stop.clone();
+    let mut begun = pin!(stop.begun());
+    let mut over = pin!(stop.over());
+    let mut stopped = pin!(async {
+        asked.await;
+        stop.run(STOP_LIMIT).await
+    });
+    let (mut stopping, mut past) = (false, false);
     loop {
         tokio::select! {
+            () = &mut begun, if !stopping => {
+                stopping = true;
+                lanes.begin_stop();
+            }
+            () = &mut over, if !past => {
+                past = true;
+                lanes.give_back_waiting();
+            }
+            left = &mut stopped, if rx.is_empty() => return Ok(Ended::Stopped { left }),
             read_result = &mut *reader_task => {
                 return match read_result {
-                    Ok(Ok(())) => Ok(()),
+                    Ok(Ok(())) => Ok(Ended::ReaderEnded),
                     Ok(Err(err)) => Err(err),
                     Err(err) => Err(AiSdkError::Protocol(format!("reader task join error: {err}"))),
                 };
@@ -888,7 +985,7 @@ async fn dispatch<N: AiNode + 'static, W: ReplyWriter>(
             }
             maybe_msg = rx.recv() => {
                 let Some(msg) = maybe_msg else {
-                    return Ok(());
+                    return Ok(Ended::ReaderEnded);
                 };
                 lanes.take(msg)?;
             }
@@ -912,6 +1009,8 @@ async fn dispatch<N: AiNode + 'static, W: ReplyWriter>(
 ///
 /// So turns start in the order they came, at most `worker_pool_size` at once, as before; nothing
 /// waits without a bound; and a node with a free worker runs each message as it comes, as before.
+///
+/// Beside them, the answers that did not reach their node wait to go again (`hear`).
 struct Lanes<N, W> {
     node: Arc<N>,
     writer: W,
@@ -920,15 +1019,24 @@ struct Lanes<N, W> {
     /// The LLM turns that run, one per worker.
     workers: JoinSet<Result<()>>,
     /// The LLM turns that wait for a worker, in the order they came.
-    waiting: VecDeque<Message>,
+    waiting: VecDeque<WaitingTurn>,
     /// The direct lane's `system` and `admin` messages.
     direct_control: JoinSet<Result<()>>,
     /// The direct lane's `user` messages: the frontdesk's handoffs and the answers
     /// `ai_runtime_busy`.
     direct_user: JoinSet<Result<()>>,
+    /// The answers that did not reach their node, each waiting to go again.
+    resends: JoinSet<()>,
     /// The identity of the node's hive, which a capability's result is checked against
     /// (`screen_capability_result`): its SHM.
     identity: IdentityRead,
+}
+
+/// An LLM turn that waits for a worker.
+struct WaitingTurn {
+    msg: Message,
+    since: Instant,
+    held: Held,
 }
 
 impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
@@ -947,6 +1055,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             waiting: VecDeque::new(),
             direct_control: JoinSet::new(),
             direct_user: JoinSet::new(),
+            resends: JoinSet::new(),
             identity,
         }
     }
@@ -964,11 +1073,12 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// line, never answered (docs/digital-executive-v1-memory.md §7). A task's fire to a node whose
     /// config names the person it speaks as is an LLM turn too, or answered `NOT_TAKEN`
     /// (`take_task_fire`, docs/digital-executive-v1-tasks.md §3.4). A message that carries a
-    /// capability's result is screened first (`screen_capability`). A task that ended first gives
-    /// back its place.
+    /// capability's result is screened first (`screen_capability`). Word that an answer did not reach
+    /// its node makes it go again (`hear`). While the runtime stops, a turn is given back
+    /// (`give_back`). A task that ended first gives back its place.
     fn take(&mut self, mut msg: Message) -> Result<()> {
         self.settle_ended()?;
-        if ignored_tap_copy(&msg, &self.metrics) {
+        if ignored_tap_copy(&msg, &self.metrics) || self.hear(&msg) {
             return Ok(());
         }
         let ed_confirmed = self.metrics.speaks_as.confirmed().is_some();
@@ -987,8 +1097,20 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             self.run_direct_message(DirectPlace::Control, msg);
         } else if is_frontdesk_handoff(&msg) {
             self.run_direct_message(DirectPlace::User, msg);
-        } else if self.waiting.is_empty() && self.workers.len() < self.config.worker_pool_size {
-            self.start_turn(msg);
+        } else if let Some(held) = self.metrics.stop.take() {
+            self.take_turn(msg, held);
+        } else {
+            self.give_back(vec![msg]);
+        }
+        self.note_load();
+        Ok(())
+    }
+
+    /// Places an LLM turn: on a free worker, at the end of the queue, or, with the queue full,
+    /// nowhere.
+    fn take_turn(&mut self, msg: Message, held: Held) {
+        if self.has_free_worker() {
+            self.start_turn(msg, held);
         } else if self.waiting.len() < self.config.queue_capacity {
             tracing::debug!(
                 trace_id = %msg.routing.trace_id,
@@ -997,8 +1119,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                 waiting = self.waiting.len() + 1,
                 "LLM turn waits for a model worker"
             );
-            self.waiting.push_back(msg);
-            self.metrics.turns_queued.fetch_add(1, Ordering::Relaxed);
+            self.wait_for_a_worker(msg, held);
         } else if let Some(kind) = running_notice_kind(&msg) {
             tracing::info!(
                 trace_id = %msg.routing.trace_id,
@@ -1012,8 +1133,136 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         } else {
             self.refuse_turn(msg);
         }
+    }
+
+    /// A worker is free, and no turn came before that waits for it.
+    fn has_free_worker(&self) -> bool {
+        self.waiting.is_empty() && self.workers.len() < self.config.worker_pool_size
+    }
+
+    fn wait_for_a_worker(&mut self, msg: Message, held: Held) {
+        self.waiting.push_back(WaitingTurn {
+            msg,
+            since: Instant::now(),
+            held,
+        });
+        self.metrics.turns_queued.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Acts on `msg` when it is word that an answer of this agent's did not reach its node
+    /// (FINDINGS A-454): the answer goes again after 5, 10, 20 and 40 s, then each minute, for an
+    /// hour. False for any other message, and for word of something that does not pass, as an IO's
+    /// `not_sent`: the node's control plane logs it (`note_infrastructure_message`).
+    fn hear(&mut self, msg: &Message) -> bool {
+        let Some(word) = Undelivered::of(msg) else {
+            return false;
+        };
+        let Some(answer) = self
+            .metrics
+            .sent
+            .undelivered(&word)
+            .filter(|_| word.passing)
+        else {
+            return false;
+        };
+        let Some(wait) = answer.goes_again() else {
+            answer_lost(&answer, &format!("{} for an hour", word.reason));
+            return true;
+        };
+        tracing::warn!(
+            trace_id = %word.trace_id,
+            to = ?answer.note.to,
+            thread_id = ?answer.reply.meta.thread_id,
+            reason = %word.reason,
+            said_by = %word.from.as_deref().unwrap_or("the router"),
+            tries = answer.tries,
+            wait_s = wait.as_secs(),
+            "an answer did not reach its node: it goes again"
+        );
+        self.resends.spawn(holding(
+            self.metrics.stop.hold(),
+            resend(
+                self.writer.clone(),
+                answer.again(),
+                wait,
+                self.config.clone(),
+                self.metrics.clone(),
+            ),
+        ));
+        true
+    }
+
+    /// The runtime's stop begins (`NodeRuntime::run_until`). A task's fire that waits for a worker
+    /// goes back to SY.timer now, while SY.timer still takes it: it sends the fire again for an hour.
+    fn begin_stop(&mut self) {
+        tracing::info!(
+            turns_running = self.workers.len(),
+            turns_waiting = self.waiting.len(),
+            limit_s = STOP_LIMIT.as_secs(),
+            "ai runtime stopping: it takes no new turn, and what it has in hand ends first"
+        );
+        let node_name = self.writer.full_name();
+        for turn in std::mem::take(&mut self.waiting) {
+            let young = turn.since.elapsed() < FIRE_GIVEN_BACK_WITHIN;
+            match task_fire_taken(&turn.msg, &self.config, &node_name).filter(|_| young) {
+                Some(task) => self.answer_not_taken(&turn.msg, &task, "the agent is stopping"),
+                None => self.waiting.push_back(turn),
+            }
+        }
         self.note_load();
-        Ok(())
+    }
+
+    /// The stop's time is over: the turns that wait are given back, and those that run are cut
+    /// (`run_handler`).
+    fn give_back_waiting(&mut self) {
+        let (fires, turns): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|turn| {
+                task_fire_taken(&turn.msg, &self.config, &self.writer.full_name()).is_some()
+            });
+        self.warn_waiting_tasks_lost(fires.iter().map(|fire| &fire.msg));
+        self.give_back(turns.into_iter().map(|turn| turn.msg).collect());
+        self.note_load();
+    }
+
+    /// Gives `turns` back, which the runtime does not run because it stops, each to be sent again
+    /// (`turned_away`). However many they are, one task answers them all: the direct lane's places
+    /// are for a runtime that goes on.
+    fn give_back(&mut self, turns: Vec<Message>) {
+        let refusals: Vec<_> = turns
+            .iter()
+            .filter_map(|msg| turned_away(msg, "stopping"))
+            .collect();
+        if refusals.is_empty() {
+            return;
+        }
+        tracing::info!(
+            turns = refusals.len(),
+            trace_id = %turns[0].routing.trace_id,
+            "ai runtime gives turns back without running them: it is stopping, and their senders \
+             send them again"
+        );
+        let (writer, config, metrics) = (
+            self.writer.clone(),
+            self.config.clone(),
+            self.metrics.clone(),
+        );
+        self.spawn_direct(DirectPlace::Control, async move {
+            for (sender, refusal) in refusals {
+                let trace_id = refusal.routing.trace_id.clone();
+                let sent = send_reply(
+                    writer.clone(),
+                    sender,
+                    refusal,
+                    config.clone(),
+                    metrics.clone(),
+                );
+                if let Err(err) = sent.await {
+                    tracing::warn!(trace_id = %trace_id, error = %err, "a turn was not given back");
+                }
+            }
+            Ok(())
+        });
     }
 
     /// Screens a message that carries a capability's result (docs/digital-executive-v1-stage-3.md
@@ -1073,9 +1322,10 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// Places a task's fire (docs/digital-executive-v1-tasks.md §3.4), on a node whose config names
     /// the person it speaks as: on a confirmed ED's conscious it is an LLM turn, on a free worker
     /// or at the end of the queue like any turn, and its answer goes into the task's conversation
-    /// (`process_one`). With the queue full, or with the ED not confirmed yet (as in the seconds
-    /// after a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable), so SY.timer sends the
-    /// fire again: after 5, 10, 20 and 40 s, then each minute, for up to an hour.
+    /// (`process_one`). With the queue full, with the runtime stopping, or with the ED not confirmed
+    /// yet (as in the seconds after a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable),
+    /// so SY.timer sends the fire again: after 5, 10, 20 and 40 s, then each minute, for up to an
+    /// hour.
     fn take_task_fire(&mut self, msg: Message, task: &Task, ed_confirmed: bool) {
         if !ed_confirmed {
             tracing::info!(
@@ -1089,14 +1339,25 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                 task,
                 "identity does not confirm yet the executive this agent speaks as",
             );
-        } else if self.waiting.is_empty() && self.workers.len() < self.config.worker_pool_size {
+            return;
+        }
+        let Some(held) = self.metrics.stop.take() else {
+            tracing::info!(
+                trace_id = %msg.routing.trace_id,
+                task = %task.id,
+                "a task is due while the agent is stopping: not taken, and SY.timer sends it again"
+            );
+            self.answer_not_taken(&msg, task, "the agent is stopping");
+            return;
+        };
+        if self.has_free_worker() {
             tracing::info!(
                 trace_id = %msg.routing.trace_id,
                 task = %task.id,
                 conversation = task.payload.conversation.is_some(),
                 "a task is due: its turn runs"
             );
-            self.start_turn(msg);
+            self.start_turn(msg, held);
         } else if self.waiting.len() < self.config.queue_capacity {
             tracing::info!(
                 trace_id = %msg.routing.trace_id,
@@ -1105,8 +1366,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                 waiting = self.waiting.len() + 1,
                 "a task is due: its turn waits for a model worker"
             );
-            self.waiting.push_back(msg);
-            self.metrics.turns_queued.fetch_add(1, Ordering::Relaxed);
+            self.wait_for_a_worker(msg, held);
         } else {
             let refused_total = self.metrics.turns_refused.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(refused) = self.metrics.note_refusal(Refusal::Turn) {
@@ -1180,6 +1440,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         while let Some(ended) = self.direct_user.try_join_next() {
             self.settle((Lane::Direct, ended))?;
         }
+        while self.resends.try_join_next().is_some() {}
         Ok(())
     }
 
@@ -1212,23 +1473,25 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         Ok(())
     }
 
-    fn start_turn(&mut self, msg: Message) {
-        self.workers.spawn(process_one(
+    fn start_turn(&mut self, msg: Message, held: Held) {
+        let turn = process_one(
             self.node.clone(),
             self.writer.clone(),
             msg,
             self.config.handler_timeout,
             self.config.clone(),
             self.metrics.clone(),
-        ));
+        );
+        self.workers.spawn(holding(held, turn));
     }
 
+    /// Past the time of the runtime's stop no turn starts: it would be cut at once.
     fn start_waiting_turns(&mut self) {
-        while self.workers.len() < self.config.worker_pool_size {
-            let Some(msg) = self.waiting.pop_front() else {
+        while self.workers.len() < self.config.worker_pool_size && !self.metrics.stop.is_over() {
+            let Some(turn) = self.waiting.pop_front() else {
                 break;
             };
-            self.start_turn(msg);
+            self.start_turn(turn.msg, turn.held);
         }
     }
 
@@ -1257,8 +1520,9 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
 
     fn spawn_direct<F>(&mut self, place: DirectPlace, task: F)
     where
-        F: std::future::Future<Output = Result<()>> + Send + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
     {
+        let task = holding(self.metrics.stop.hold(), task);
         match place {
             DirectPlace::Control => self.direct_control.spawn(task),
             DirectPlace::User => self.direct_user.spawn(task),
@@ -1306,7 +1570,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     }
 
     /// An LLM turn that finds every worker busy and the queue full is refused and never run. Its
-    /// sender gets `ai_runtime_busy` at once, from the direct lane, while a place for its `user`
+    /// sender is told at once (`turned_away`), from the direct lane, while a place for its `user`
     /// messages is free; when none is, the answer is not sent.
     fn refuse_turn(&mut self, msg: Message) {
         let refused_total = self.metrics.turns_refused.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1324,17 +1588,8 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                  the queue for them is full"
             );
         }
-        let Some(mut reply) = busy_reply(&msg, &self.config) else {
+        let Some((sender, refusal)) = turned_away(&msg, &no_room(&self.config)) else {
             return;
-        };
-        // A capability's result is answered in its person's conversation, never to its door.
-        let conversation = result_conversation(&msg);
-        let requester = match &conversation {
-            Some(conversation) => {
-                address_to_conversation(&mut reply, conversation);
-                Some(conversation.io_node.clone())
-            }
-            None => msg.routing.src_l2_name.clone(),
         };
         if !self.has_direct_place(DirectPlace::User) {
             let dropped_total = self
@@ -1358,32 +1613,39 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
         }
         let task = send_reply(
             self.writer.clone(),
-            requester,
-            reply,
+            sender,
+            refusal,
             self.config.clone(),
             self.metrics.clone(),
         );
         self.spawn_direct(DirectPlace::User, task);
     }
 
-    /// The runtime stops: the turns still waiting are dropped, as the messages not handed on yet
-    /// were before, and the tasks that run end first.
-    async fn finish(&mut self) -> Result<()> {
-        if !self.waiting.is_empty() {
-            // A task's fire among them is a promise lost: SY.timer took it as delivered.
-            let node_name = self.writer.full_name();
-            for msg in &self.waiting {
-                if let Some(task) = task_fire_taken(msg, &self.config, &node_name) {
-                    warn_task_lost(
-                        configured_person(self.config.speaks_as.as_deref()),
-                        &msg.routing.trace_id,
-                        &task,
-                        task.payload.conversation.as_ref(),
-                        "the AI runtime stopped while its turn waited for a model worker: it is \
-                         not run, and SY.timer took its fire as delivered",
-                    );
-                }
+    /// Names each task's fire among `waiting`, turns the runtime stops without running: a promise
+    /// lost, since SY.timer took its fire as delivered.
+    fn warn_waiting_tasks_lost<'a>(&self, waiting: impl IntoIterator<Item = &'a Message>) {
+        let node_name = self.writer.full_name();
+        for msg in waiting {
+            if let Some(task) = task_fire_taken(msg, &self.config, &node_name) {
+                warn_task_lost(
+                    configured_person(self.config.speaks_as.as_deref()),
+                    &msg.routing.trace_id,
+                    &task,
+                    task.payload.conversation.as_ref(),
+                    "the AI runtime stopped while its turn waited for a model worker: it is not \
+                     run, and SY.timer took its fire as delivered",
+                );
             }
+        }
+    }
+
+    /// The node's connection is gone, and nothing can be answered: the turns still waiting are
+    /// dropped, as the messages not handed on yet were before, with the answers that wait to go
+    /// again, and the tasks that run end first.
+    async fn finish(&mut self) -> Result<()> {
+        self.resends.abort_all();
+        if !self.waiting.is_empty() {
+            self.warn_waiting_tasks_lost(self.waiting.iter().map(|turn| &turn.msg));
             tracing::warn!(
                 turns = self.waiting.len(),
                 "ai runtime stopped with LLM turns waiting for a worker; they are not run"
@@ -1569,24 +1831,25 @@ fn task_fire_taken(msg: &Message, config: &RuntimeConfig, node_name: &str) -> Op
     task_fire_of(msg, node_name)
 }
 
-/// The `NOT_TAKEN` that tells SY.timer a task's fire was not taken (docs/digital-executive-v1-
-/// tasks.md §3.4, §9): a `system` message to the fire's sender (`routing.src`) on its `trace_id`,
-/// `ttl` 16, reason `node_busy` and `retryable`, as the SDKs answer a message a full channel
-/// refuses (fluxbee-sdk's `not_taken_node_busy`, the Go SDK's `BuildNotTaken`). SY.timer takes it
-/// from the fire's target alone, by the name its router stamps, and sends the fire again.
-fn not_taken_node_busy(fire: &Message, detail: &str) -> Message {
+/// The `NOT_TAKEN` that tells the sender of `msg`, SY.timer of a task's fire or a capability's door
+/// of its result, that it was not taken (docs/digital-executive-v1-tasks.md §3.4, §9): a `system`
+/// message to that sender (`routing.src`) on its `trace_id`, `ttl` 16, reason `node_busy` and
+/// `retryable`, as the SDKs answer a message a full channel refuses (fluxbee-sdk's
+/// `not_taken_node_busy`, the Go SDK's `BuildNotTaken`). Its sender takes it from the node it wrote
+/// to alone, by the name its router stamps, and sends the message again.
+fn not_taken_node_busy(msg: &Message, detail: &str) -> Message {
     Message {
         routing: Routing {
             src: String::new(),
             src_l2_name: None,
-            dst: Destination::Unicast(fire.routing.src.clone()),
+            dst: Destination::Unicast(msg.routing.src.clone()),
             ttl: 16,
-            trace_id: fire.routing.trace_id.clone(),
+            trace_id: msg.routing.trace_id.clone(),
         },
         meta: Meta {
             msg_type: SYSTEM_KIND.to_string(),
             msg: Some(MSG_NOT_TAKEN.to_string()),
-            thread_id: fire.meta.thread_id.clone(),
+            thread_id: msg.meta.thread_id.clone(),
             ..Meta::default()
         },
         payload: json!({
@@ -1722,11 +1985,97 @@ async fn send_reply<W: ReplyWriter>(
     }
 }
 
+/// Writes one reply. A solution's answer is kept for word that it did not reach its node
+/// (`write_answer`); a control reply is not: its requester reports its own timeout.
+async fn write_reply<W: ReplyWriter>(
+    writer: &W,
+    reply: &Message,
+    note: &TraceNote,
+    config: &RuntimeConfig,
+    metrics: &Arc<RuntimeMetrics>,
+) -> Result<()> {
+    if is_solution_kind(&reply.meta.msg_type) {
+        let answer = SentAnswer::new(reply.clone(), note.clone());
+        write_answer(writer, answer, config, metrics).await
+    } else {
+        write_once(writer, reply, note, config, metrics).await
+    }
+}
+
+/// Writes one try of an answer, and keeps it for word that it did not reach its node (FINDINGS
+/// A-454, `Lanes::hear`). With the router's link down it waits until it is back: the SDK would take
+/// the answer, and drop it as it reconnects.
+async fn write_answer<W: ReplyWriter>(
+    writer: &W,
+    answer: SentAnswer,
+    config: &RuntimeConfig,
+    metrics: &Arc<RuntimeMetrics>,
+) -> Result<()> {
+    let trace_id = answer.reply.routing.trace_id.clone();
+    if !writer.is_connected() {
+        tracing::warn!(trace_id = %trace_id, "an answer waits: the router's link is down");
+        tokio::select! {
+            () = writer.wait_connected() => {}
+            () = metrics.stop.over() => {
+                answer_lost(&answer, "the agent stopped while the router's link was down");
+                return Ok(());
+            }
+        }
+    }
+    metrics.sent.keep(answer.clone());
+    let written = write_once(writer, &answer.reply, &answer.note, config, metrics).await;
+    if written.is_ok() {
+        // In hand while word of it may come, so the runtime's stop hears it.
+        let held = metrics.stop.hold();
+        tokio::spawn(holding(held, sleep(FIRST_WORD)));
+    } else {
+        metrics.sent.forget(&trace_id);
+    }
+    written
+}
+
+/// Sends an answer again after `wait`. Past the time of the runtime's stop it is lost.
+async fn resend<W: ReplyWriter>(
+    writer: W,
+    answer: SentAnswer,
+    wait: Duration,
+    config: RuntimeConfig,
+    metrics: Arc<RuntimeMetrics>,
+) {
+    tokio::select! {
+        () = sleep(wait) => {}
+        () = metrics.stop.over() => {
+            answer_lost(&answer, "the agent stopped before it went again");
+            return;
+        }
+    }
+    let (trace_id, tries) = (answer.reply.routing.trace_id.clone(), answer.tries);
+    match write_answer(&writer, answer, &config, &metrics).await {
+        Ok(()) => tracing::info!(trace_id = %trace_id, tries, "an answer went again"),
+        Err(err) => {
+            tracing::error!(trace_id = %trace_id, tries, error = %err, "an answer is lost");
+        }
+    }
+}
+
+/// An answer that reaches no one, logged: an ERROR that names its trace, whom it went to and why.
+fn answer_lost(answer: &SentAnswer, why: &str) {
+    tracing::error!(
+        trace_id = %answer.reply.routing.trace_id,
+        to = ?answer.note.to,
+        thread_id = ?answer.reply.meta.thread_id,
+        tries = answer.tries,
+        age_s = answer.age().as_secs(),
+        why = %why,
+        "an answer is lost"
+    );
+}
+
 /// Writes one reply, retried by `write_retry`, and counts it in `responses_sent` once it went.
 /// Sending a reply again is safe: a send that timed out or was refused never queued it (the SDK's
 /// send is a cancel-safe channel send), so a reply cannot go out twice. A reply over the frame
 /// limit is refused before it is queued, `NodeError::MessageTooLarge`, and never retried.
-async fn write_reply<W: ReplyWriter>(
+async fn write_once<W: ReplyWriter>(
     writer: &W,
     reply: &Message,
     note: &TraceNote,
@@ -2060,10 +2409,10 @@ fn kept_notice(msg: &Message, ed_confirmed: bool) -> bool {
     true
 }
 
-/// Runs a message's handler once. When it fails or runs out of time it may already have called a
-/// model (billed) or a tool that acts (`publish_html_page`), so it is never run again: the sender
-/// gets an error instead, and the runtime goes on with the next message. A tap copy never reaches
-/// the handler (`ignored_tap_copy`).
+/// Runs a message's handler once. When it fails, runs out of time or is cut by the runtime's stop it
+/// may already have called a model (billed) or a tool that acts (`publish_html_page`), so it is never
+/// run again: the sender gets an error instead, and the runtime goes on with the next message. A tap
+/// copy never reaches the handler (`ignored_tap_copy`).
 async fn run_handler<N: AiNode>(
     node: &N,
     msg: Message,
@@ -2073,7 +2422,26 @@ async fn run_handler<N: AiNode>(
     if ignored_tap_copy(&msg, metrics) {
         return None;
     }
-    match timeout(handler_timeout, node.on_message(msg.clone())).await {
+    let ended = tokio::select! {
+        ended = timeout(handler_timeout, node.on_message(msg.clone())) => ended,
+        () = metrics.stop.over() => {
+            tracing::warn!(
+                trace_id = %msg.routing.trace_id,
+                msg_type = %msg.meta.msg_type,
+                "the runtime stopped before a handler ended; the sender gets an error and the \
+                 message is not run again"
+            );
+            return error_reply(
+                &msg,
+                AI_RUNTIME_STOPPED,
+                "The AI runtime stopped before it finished this message. It may have done part of \
+                 its work."
+                    .to_string(),
+                false,
+            );
+        }
+    };
+    match ended {
         Ok(Ok(response)) => response,
         Ok(Err(err)) => {
             metrics.handler_failures.fetch_add(1, Ordering::Relaxed);
@@ -2112,19 +2480,38 @@ async fn run_handler<N: AiNode>(
     }
 }
 
+/// Why a runtime with its queue full turns a turn away.
+fn no_room(config: &RuntimeConfig) -> String {
+    format!(
+        "busy: its {} model workers are all taken and {} more messages wait for them",
+        config.worker_pool_size, config.queue_capacity
+    )
+}
+
+/// What tells the sender of `msg`, a turn the runtime turned away without running it, to send it
+/// again later, and that sender's name; `state` says what the runtime is. A capability's result goes
+/// back to its door with `NOT_TAKEN`: the door keeps it, where the person's IO node, which gets the
+/// answer to one that runs, knows nothing of it (FINDINGS A-454). Any other turn is answered
+/// `ai_runtime_busy` (`busy_reply`).
+fn turned_away(msg: &Message, state: &str) -> Option<(Option<String>, Message)> {
+    let refusal = if result_conversation(msg).is_some() {
+        not_taken_node_busy(msg, &format!("the AI runtime is {state}"))
+    } else {
+        busy_reply(msg, state)?
+    };
+    Some((msg.routing.src_l2_name.clone(), refusal))
+}
+
 /// The answer to an LLM turn the runtime turned away without running it (FINDINGS A-257): every
-/// worker busy and the queue for them full. It is `retryable`: nothing was done. The agent's entry
-/// in the message's trace says it refused the turn (`busy`, docs/message-trace-v1.md §5), so the
-/// trace alone tells a refusal from an answer.
-fn busy_reply(msg: &Message, config: &RuntimeConfig) -> Option<Message> {
+/// worker busy and the queue for them full, or the runtime stopping. It is `retryable`: nothing was
+/// done. The agent's entry in the message's trace says it refused the turn (`busy`,
+/// docs/message-trace-v1.md §5), so the trace alone tells a refusal from an answer, and cognition
+/// takes the turn out of its thread's history (FINDINGS A-292).
+fn busy_reply(msg: &Message, state: &str) -> Option<Message> {
     let mut reply = error_reply(
         msg,
-        "ai_runtime_busy",
-        format!(
-            "The AI runtime is busy: its {} model workers are all taken and {} more messages wait \
-             for them. This message was not run; send it again later.",
-            config.worker_pool_size, config.queue_capacity
-        ),
+        CODE_AI_RUNTIME_BUSY,
+        format!("The AI runtime is {state}. This message was not run; send it again later."),
         true,
     )?;
     set_reply_act(&mut reply, ["busy"]);
@@ -2251,8 +2638,10 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use async_trait::async_trait;
-    use fluxbee_sdk::protocol::{Destination, Meta, Routing};
+    use fluxbee_sdk::protocol::{build_unreachable, Destination, Meta, Routing};
+    use fluxbee_sdk::rpc::build_not_taken;
     use serde_json::Value;
+    use tokio::sync::{oneshot, watch};
 
     use super::*;
 
@@ -2683,8 +3072,9 @@ mod tests {
     /// The name the runtime's node goes by in the tests (`TestWriter::full_name`).
     const TEST_NODE_NAME: &str = "SY.frontdesk.gov@motherbee";
 
-    /// SY.timer of the test node's hive.
+    /// SY.timer of the test node's hive, and its uuid.
     const TEST_TIMER: &str = "SY.timer@motherbee";
+    const TEST_TIMER_UUID: &str = "uuid-of-sy-timer";
 
     /// The answers the runtime sends, handed to the test, with the trace note each went with. A
     /// reply over `max_frame` is refused as the SDK refuses a frame too large
@@ -2694,6 +3084,8 @@ mod tests {
         sent: mpsc::UnboundedSender<Message>,
         notes: Arc<Mutex<Vec<(String, TraceNote)>>>,
         max_frame: usize,
+        /// Whether the router's link is up.
+        link: Arc<watch::Sender<bool>>,
     }
 
     impl TestWriter {
@@ -2702,6 +3094,7 @@ mod tests {
                 sent,
                 notes: Arc::default(),
                 max_frame: TEST_FRAME_MAX,
+                link: Arc::new(watch::Sender::new(true)),
             }
         }
     }
@@ -2714,6 +3107,15 @@ mod tests {
 
         fn full_name(&self) -> Arc<str> {
             Arc::from(TEST_NODE_NAME)
+        }
+
+        fn is_connected(&self) -> bool {
+            *self.link.borrow()
+        }
+
+        async fn wait_connected(&self) {
+            let mut link = self.link.subscribe();
+            let _ = link.wait_for(|up| *up).await;
         }
 
         async fn send_traced(
@@ -2844,8 +3246,11 @@ mod tests {
         to_runtime: mpsc::Sender<Message>,
         answers: mpsc::UnboundedReceiver<Message>,
         notes: Arc<Mutex<Vec<(String, TraceNote)>>>,
+        link: Arc<watch::Sender<bool>>,
+        /// Asks the runtime to stop.
+        stop: Option<oneshot::Sender<()>>,
         /// How the dispatch loop ended, once it did.
-        ended: JoinHandle<Result<()>>,
+        ended: JoinHandle<Result<Ended>>,
     }
 
     impl Harness {
@@ -2862,13 +3267,18 @@ mod tests {
             let (to_runtime, mut rx) = mpsc::channel(DISPATCH_CHANNEL_CAPACITY);
             let writer = TestWriter::new(sent);
             let notes = writer.notes.clone();
+            let link = writer.link.clone();
             let mut lanes = Lanes::new(node.clone(), writer, config, metrics.clone());
             if let Some(identity) = identity {
                 lanes.identity = identity;
             }
+            let (stop, asked) = oneshot::channel();
             let ended = tokio::spawn(async move {
                 let mut reader = tokio::spawn(std::future::pending::<Result<()>>());
-                dispatch(&mut lanes, &mut rx, &mut reader).await
+                let asked = async {
+                    let _ = asked.await;
+                };
+                dispatch(&mut lanes, &mut rx, &mut reader, asked).await
             });
             Self {
                 node,
@@ -2876,8 +3286,25 @@ mod tests {
                 to_runtime,
                 answers,
                 notes,
+                link,
+                stop: Some(stop),
                 ended,
             }
+        }
+
+        /// Asks the runtime to stop, and waits until it has begun.
+        async fn ask_to_stop(&mut self) {
+            self.stop.take().expect("asked once").send(()).unwrap();
+            self.metrics.stop.begun().await;
+        }
+
+        /// How the runtime ended, within a minute.
+        async fn ended(&mut self) -> Ended {
+            timeout(Duration::from_secs(60), &mut self.ended)
+                .await
+                .expect("the runtime ends")
+                .expect("with no panic")
+                .expect("with no error")
         }
 
         /// The load the node reads for its status (FINDINGS A-290).
@@ -3194,9 +3621,10 @@ mod tests {
     }
 
     /// docs/digital-executive-v1-stage-3.md §6.1: a result from one of the ED's capabilities runs in
-    /// the person's conversation and its answer, the busy one too, goes to the person's IO node as
-    /// the ED; from any other sender the result is taken out and the message is answered as before;
-    /// one from the door that does not name an IO node is neither run nor answered.
+    /// the person's conversation and its answer goes to the person's IO node as the ED; with no room
+    /// for it, its door is told `NOT_TAKEN`, and sends it again. From any other sender the result is
+    /// taken out and the message is answered as before; one from the door that does not name an IO
+    /// node is neither run nor answered.
     #[tokio::test(start_paused = true)]
     async fn a_capabilitys_result_is_answered_in_its_persons_conversation_never_to_its_door() {
         let mut runtime = Harness::start_with_identity(
@@ -3244,15 +3672,13 @@ mod tests {
         to_the_persons_io(&answer);
         assert_eq!(runtime.note_of("result-1").to.as_deref(), Some(IO));
 
-        // A busy answer goes there too: one turn runs, one waits, the third is refused.
+        // One turn runs, one waits, and the result, the third, goes back to its door.
         for id in ["held-turn", "waiting-turn"] {
             runtime.send(turn(id)).await;
         }
         runtime.send(result_turn("result-busy", DOOR, IO)).await;
-        let busy = runtime.answer().await;
-        assert_eq!(busy.routing.trace_id, "result-busy");
-        assert_eq!(busy.payload["code"], json!("ai_runtime_busy"));
-        to_the_persons_io(&busy);
+        let refused = runtime.answer().await;
+        assert_not_taken(&refused, "result-busy", &format!("uuid-of-{DOOR}"));
         runtime.let_turns_go(2);
         assert_eq!(
             ids(&[runtime.answer().await, runtime.answer().await]),
@@ -3448,7 +3874,7 @@ mod tests {
     #[test]
     fn a_busy_answer_names_the_refusal_in_the_trace() {
         let mut busy =
-            busy_reply(&turn("turn"), &RuntimeConfig::default()).expect("a turn is answered");
+            busy_reply(&turn("turn"), &no_room(&RuntimeConfig::default())).expect("an answer");
         assert_eq!(busy.payload["code"], json!("ai_runtime_busy"));
         let note = reply_trace_note(Some("IO.slack.main@motherbee"), &mut busy);
         assert_eq!(note.act, ["busy"]);
@@ -4347,7 +4773,7 @@ mod tests {
     fn task_fire(id: &str, sender: &str, conversation: Value) -> Message {
         Message {
             routing: Routing {
-                src: "uuid-of-sy-timer".to_string(),
+                src: TEST_TIMER_UUID.to_string(),
                 src_l2_name: Some(sender.to_string()),
                 dst: Destination::Unicast("uuid-of-the-frontdesk".to_string()),
                 ttl: 16,
@@ -4379,12 +4805,12 @@ mod tests {
         }
     }
 
-    /// `answer` is the NOT_TAKEN of the fire under `trace_id`: to SY.timer's uuid, on the fire's
+    /// `answer` is the NOT_TAKEN of the message under `trace_id`: to its sender's uuid, `to`, on its
     /// trace, `node_busy` and retryable, from this node.
-    fn assert_not_taken(answer: &Message, trace_id: &str) {
+    fn assert_not_taken(answer: &Message, trace_id: &str, to: &str) {
         assert_eq!(answer.routing.trace_id, trace_id);
         assert!(
-            matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == "uuid-of-sy-timer"),
+            matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == to),
             "{:?}",
             answer.routing.dst
         );
@@ -4465,7 +4891,7 @@ mod tests {
         runtime
             .send(task_fire("fire-early", TEST_TIMER, conversation.clone()))
             .await;
-        assert_not_taken(&runtime.answer().await, "fire-early");
+        assert_not_taken(&runtime.answer().await, "fire-early", TEST_TIMER_UUID);
         assert!(runtime.node.started().is_empty());
         assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 0);
 
@@ -4503,7 +4929,7 @@ mod tests {
         runtime
             .send(task_fire("fire-refused", TEST_TIMER, conversation))
             .await;
-        assert_not_taken(&runtime.answer().await, "fire-refused");
+        assert_not_taken(&runtime.answer().await, "fire-refused", TEST_TIMER_UUID);
         assert_eq!(runtime.metrics.turns_queued.load(Ordering::Relaxed), 1);
         assert_eq!(runtime.metrics.turns_refused.load(Ordering::Relaxed), 1);
 
@@ -4685,5 +5111,133 @@ mod tests {
         runtime.let_held_go(1);
         assert_eq!(runtime.answer().await.routing.trace_id, "held");
         runtime.no_answer().await;
+    }
+
+    // FINDINGS A-454: the runtime's stop, and the answers that go again.
+
+    fn code(answer: &Message) -> &str {
+        answer.payload["code"].as_str().unwrap_or_default()
+    }
+
+    /// A stop takes no new turn and ends what it has in hand: the turn that runs, and the one that
+    /// waits. The status is answered meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_what_is_in_hand_and_gives_back_what_comes() {
+        let mut runtime = confirmed_ed(RuntimeConfig {
+            worker_pool_size: 1,
+            ..RuntimeConfig::default()
+        });
+        runtime.send(turn("turn-1")).await;
+        runtime.send(turn("turn-2")).await;
+        assert_eq!(runtime.started(1).await, ["turn-1"]);
+        runtime.ask_to_stop().await;
+
+        runtime.send(turn("late")).await;
+        let refused = runtime.answer().await;
+        assert_eq!(refused.routing.trace_id, "late");
+        assert_eq!(code(&refused), CODE_AI_RUNTIME_BUSY);
+        assert_eq!(refused.payload["retryable"], json!(true));
+        assert_eq!(runtime.note_of("late").act, ["busy"]);
+        // A mail the ED is only copied on is not lost either: its IO brings it again.
+        let copy = notice_turn("late-copy", json!({"kind": "copy"}));
+        runtime.send(copy).await;
+        assert_eq!(code(&runtime.answer().await), CODE_AI_RUNTIME_BUSY);
+        let late_result = result_turn("late-result", DOOR, TASK_IO);
+        runtime.send(late_result).await;
+        let refused = runtime.answer().await;
+        assert_not_taken(&refused, "late-result", &format!("uuid-of-{DOOR}"));
+        let fire = task_fire("late-fire", TEST_TIMER, Value::Null);
+        runtime.send(fire).await;
+        assert_not_taken(&runtime.answer().await, "late-fire", TEST_TIMER_UUID);
+        runtime.send(status_request("status")).await;
+        assert_eq!(runtime.answer().await.routing.trace_id, "status");
+        assert!(!runtime.ended.is_finished(), "a turn runs, and one waits");
+
+        runtime.let_turns_go(2);
+        let answers = [runtime.answer().await, runtime.answer().await];
+        assert_eq!(ids(&answers), ["turn-1", "turn-2"]);
+        assert_eq!(runtime.ended().await, Ended::Stopped { left: 0 });
+        assert_eq!(runtime.node.started(), ["turn-1", "turn-2"]);
+    }
+
+    /// Past its 20 s a stop gives back the turn that waits, and cuts the one that runs, which may
+    /// have acted. A task's fire that waits goes back to SY.timer as the stop begins.
+    #[tokio::test(start_paused = true)]
+    async fn past_its_time_a_stop_gives_back_what_waits_and_cuts_what_runs() {
+        let mut runtime = confirmed_ed(RuntimeConfig {
+            worker_pool_size: 1,
+            ..RuntimeConfig::default()
+        });
+        runtime.send(turn("runs")).await;
+        runtime.send(turn("waits")).await;
+        let fire = task_fire("fire-waits", TEST_TIMER, Value::Null);
+        runtime.send(fire).await;
+        assert_eq!(runtime.started(1).await, ["runs"]);
+        runtime.ask_to_stop().await;
+        assert_not_taken(&runtime.answer().await, "fire-waits", TEST_TIMER_UUID);
+
+        sleep(STOP_LIMIT).await;
+        let mut answers = [runtime.answer().await, runtime.answer().await];
+        answers.sort_by_key(|answer| answer.routing.trace_id.clone());
+        assert_eq!(ids(&answers), ["runs", "waits"]);
+        assert_eq!(code(&answers[0]), AI_RUNTIME_STOPPED);
+        assert_eq!(answers[0].payload["retryable"], json!(false));
+        assert_eq!(code(&answers[1]), CODE_AI_RUNTIME_BUSY);
+        assert_eq!(runtime.ended().await, Ended::Stopped { left: 2 });
+        assert_eq!(runtime.node.started(), ["runs"]);
+    }
+
+    /// The router says an answer did not reach its IO: it goes again, the same one on the same
+    /// trace, which says so, until no word comes.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_did_not_reach_its_node_goes_again() {
+        let mut runtime = Harness::start(RuntimeConfig::default());
+        runtime.let_turns_go(1);
+        runtime.send(turn("turn-1")).await;
+        let answer = runtime.answer().await;
+        let unreachable =
+            |reason| build_unreachable("uuid-router", "uuid-own", "turn-1", "uuid-io", reason);
+        // Only the node the answer went to speaks of it, beside the router.
+        let mut others = build_not_taken("uuid-other", &answer, "node_busy", true, "");
+        others.routing.src_l2_name = Some("IO.other@motherbee".to_string());
+        runtime.send(others).await;
+        let logged = runtime.answer().await;
+        assert_eq!(logged.meta.msg_type, "system", "its control plane gets it");
+
+        for wait in [5, 10] {
+            runtime.notes.lock().unwrap().clear();
+            runtime.send(unreachable("NODE_NOT_FOUND")).await;
+            let asked = Instant::now();
+            let again = timeout(Duration::from_secs(60), runtime.answers.recv())
+                .await
+                .expect("it goes again")
+                .expect("the runtime runs");
+            assert_eq!(asked.elapsed().as_secs(), wait);
+            assert_eq!(again.payload, answer.payload);
+            assert_eq!(again.routing.trace_id, "turn-1");
+            let note = runtime.note_of("turn-1");
+            assert_eq!(note.act, ["answered", "handover", "resent"]);
+        }
+
+        // What does not pass is not tried again: its node's control plane logs it.
+        runtime.send(unreachable("VPN_BLOCKED")).await;
+        assert_eq!(runtime.answer().await.meta.msg_type, "system");
+        runtime.send(unreachable("NODE_NOT_FOUND")).await;
+        assert_eq!(runtime.answer().await.meta.msg_type, "system");
+    }
+
+    /// With the router's link down an answer waits for it, and a stop waits for the answer.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_waits_for_the_routers_link() {
+        let mut runtime = Harness::start(RuntimeConfig::default());
+        runtime.link.send_replace(false);
+        runtime.let_turns_go(1);
+        runtime.send(turn("turn-1")).await;
+        runtime.no_answer().await;
+        runtime.ask_to_stop().await;
+        runtime.no_answer().await;
+        runtime.link.send_replace(true);
+        assert_eq!(runtime.answer().await.routing.trace_id, "turn-1");
+        assert_eq!(runtime.ended().await, Ended::Stopped { left: 0 });
     }
 }

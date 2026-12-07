@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use crate::protocol::{is_system_kind, Message, MSG_NOT_TAKEN, MSG_TTL_EXCEEDED, MSG_UNREACHABLE};
 
-/// How long a message waits for word that it was not delivered: with none by then, it was.
-pub const WORD_WINDOW: Duration = Duration::from_secs(30);
+/// How long a message just sent waits for word that it did not reach its node: the router says it at
+/// once. Word that comes later finds the message in what its sender remembers.
+pub const FIRST_WORD: Duration = Duration::from_millis(300);
 
 /// How long a message is sent again, from its first try.
 pub const RETRY_WINDOW: Duration = Duration::from_secs(60 * 60);

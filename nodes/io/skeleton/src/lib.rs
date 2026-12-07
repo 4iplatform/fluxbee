@@ -18,7 +18,6 @@ mod outbound;
 mod runtime;
 mod sent;
 pub mod settings;
-mod stop;
 mod tally;
 
 pub use channel::Channel;

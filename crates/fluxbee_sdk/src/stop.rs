@@ -1,18 +1,34 @@
-//! The node's stop (docs/io/io-skeleton-v1.md §4, row 12; FINDINGS A-454): it takes nothing new, and
-//! what it has in hand ends first, 20 s at most: an arrival being taken, a window, a message waiting to
-//! be sent or to go again. A node that ended at once would take with it an answer half sent, or leave a
-//! mail unmarked that comes again at its next start.
+//! A node's stop (FINDINGS A-454): it takes nothing new, and what it has in hand ends first, 20 s at most.
+//! A node that ended at once would take with it an answer half made, or half sent. An IO
+//! (docs/io/io-skeleton-v1.md §4, row 12) and an agent (the AI SDK's `NodeRuntime::run_until`) stop so.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
 /// How long what is in hand is waited for. SY.admin waits 30 s for a node's restart.
-pub(crate) const STOP_LIMIT: Duration = Duration::from_secs(20);
+pub const STOP_LIMIT: Duration = Duration::from_secs(20);
 /// How long, past it, what is still in hand has to be given back to its sender.
 const GIVE_BACK: Duration = Duration::from_secs(1);
+
+/// Waits until the node is told to stop, and names how: `SIGTERM`, as systemd tells it, or ctrl-c.
+pub async fn asked() -> &'static str {
+    let mut term = match signal(SignalKind::terminate()) {
+        Ok(term) => term,
+        Err(error) => {
+            tracing::warn!(error = %error, "no SIGTERM handler; waiting for ctrl-c only");
+            let _ = tokio::signal::ctrl_c().await;
+            return "ctrl-c";
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => "SIGTERM",
+        _ = tokio::signal::ctrl_c() => "ctrl-c",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -25,18 +41,24 @@ enum Phase {
 
 /// The node's stop, as its loops see it, and what they have in hand. Its clones are one.
 #[derive(Debug, Clone)]
-pub(crate) struct Stop {
+pub struct Stop {
     phase: Arc<watch::Sender<Phase>>,
     in_hand: Arc<watch::Sender<usize>>,
 }
 
 /// One thing in hand, until it is dropped.
 #[derive(Debug)]
-pub(crate) struct Held(Arc<watch::Sender<usize>>);
+pub struct Held(Arc<watch::Sender<usize>>);
 
 impl Drop for Held {
     fn drop(&mut self) {
         self.0.send_modify(|held| *held -= 1);
+    }
+}
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
