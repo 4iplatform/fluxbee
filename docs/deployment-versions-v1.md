@@ -111,7 +111,8 @@ versión nueva, esto para el CD"*.
     (`src/bin/sy_orchestrator.rs:2939-2942`; A-109).
   - A version published by hand outlives releases, and `remove_runtime_version` refuses it while a
     node runs it (`RUNTIME_IN_USE`).
-- **Only `plain-ed` 4 ships** (`packaging/solutions/plain-ed/4.json`). It names no runtime version.
+- **Only `plain-ed` 4 ships** (`packaging/solutions/plain-ed/4.json`; 5 in its place since 0.1.192).
+  It names no runtime version.
 - **SY.deploy runs its jobs one at a time, in the order they came** (`runner.rs:219-227`).
 
 ## 3. The design
@@ -310,9 +311,9 @@ IO, no sé por qué no dejarlo."*
 - **A blank changed.** A tenant's mailbox address changes. Cloud sends a `cd_upgrade` of that
   deployment to the version it runs, with the new blank. The result is a new version with the same
   package hash.
-- **A Fluxbee release with a new plain ED.** 0.1.190 brings an ai.generic with a new optional field,
-  and `plain-ed` 5, which uses it.
-  - At the deploy, every ED's conscious moves to 0.1.190, which takes its `plain-ed` 4 config.
+- **A Fluxbee release with a new plain ED.** 0.1.192 brings an ai.generic that reads one more setting,
+  and `plain-ed` 5, which writes it.
+  - At the deploy, every ED's conscious moves to 0.1.192, which takes its `plain-ed` 4 config.
   - A new ED is born on 5.
   - The operator's group update moves the others from 4 to 5.
 - **A field renamed**, say ai.generic's `behavior.multimodal` (an example):

@@ -488,15 +488,16 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
 - The ILK is an active `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`).
 - The document (`check_person_document`, each refusal `INVALID_REQUEST`): a JSON object, with
   `"schema": 1`; top-level keys only from `schema`, `display_name`, `company_name`, `short_id`,
-  `personality`, `channels`, `position`, `reports_to`, `responsibilities` and `public` (layer 2,
+  `personality`, `position`, `reports_to`, `responsibilities` and `public` (layer 2,
   the profile's room and layer 1's); its `personality.timezone`, when it names one, a zone as the
   IANA database spells it (`EdZone::is_iana_name`: `Europe/Madrid`, `UTC`, an old name kept as a
   link such as `America/Buenos_Aires`; its case, no white space around it); at most 64 KiB in its
   canonical bytes.
 - **The settings** (`document_with_settings`, `docs/digital-executive-v1-cloud-asks.md` §1.4): an
-  object of at least one of `timezone`, `country_code`, `region_code` and `primary_language`,
-  nothing else, each text of at most 64 bytes, not empty, with no control character;
-  `region_code: null` removes it. They are written into the `personality` of the document the
+  object of at least one of `timezone`, `country_code`, `region_code`, `primary_language` (each at
+  most 64 bytes) and `deals_with` (what an ED deals with, at most 1,024), nothing else, each text,
+  not empty, with no control character; a `null` removes `region_code` and `deals_with`. They are
+  written into the `personality` of the document the
   person holds, every other field as it was; the result is checked as a whole document. A person
   with no document yet, or whose document has no `personality`, has none to change
   (`INVALID_REQUEST`). Identity takes one message at a time, so two edits never lose each other.

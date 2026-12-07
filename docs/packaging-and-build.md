@@ -24,7 +24,7 @@ motherbee only — see [07-operaciones.md](history/07-operaciones.md) for the de
   [`packaging/base-nodes.json`](../packaging/base-nodes.json) (the single source of truth).
 - The **system solutions** ([package-catalog-one-store-v1](package-catalog-one-store-v1.md)):
   the deployable packages that ship with Fluxbee, `packaging/solutions/<id>/<version>.json` in the
-  repo (today the plain Digital Executive, `plain-ed/4.json`, and the mailbox on a mail server,
+  repo (today the plain Digital Executive, `plain-ed/5.json`, and the mailbox on a mail server,
   `email-imap/2.json`, io.email.imap's),
   installed read-only (`0644`) at `/usr/share/fluxbee/solutions/<id>/<version>.json`. They are the
   package's, never config: replaced on every upgrade, removed with the package, kept by the factory

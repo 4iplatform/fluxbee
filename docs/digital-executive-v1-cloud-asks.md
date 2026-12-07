@@ -67,7 +67,9 @@ one point of its control plane (§2.6), which goes into
   - `country_code`, the country where the ED works (a nationality is the persona's, in its
     biography);
   - `region_code`, optional;
-  - `primary_language`, the language the ED speaks by default.
+  - `primary_language`, the language the ED speaks by default;
+  - `deals_with`, optional, since 0.1.192: what the ED deals with
+    ([notes §64](digital-executive-v1.md)), one paragraph of at most 1,024 bytes.
 - **Identity, never changed this way:** the display name, the company, the email and the short id;
   and the persona: its description, biography and narrative.
 - **Languages: the default only.** `additional_languages` leaves the plain ED: its blank, its
@@ -165,6 +167,16 @@ one without the settings. With no settings, no zone is handed and none is said m
 dates in UTC. The prompt says `Default language: es` from either source, and `Additional languages`
 only from an asset's. `CONFIG_GET` shows `definition.settings_source` (`document` or `asset`) and
 `definition.person_document_hash` ([ai.generic's README](../nodes/ai/ai-generic/README.md#its-settings)).
+
+**Built (2026-12-07), a fifth setting, `deals_with`** (notes §64, for 0.1.192): what the ED deals
+with, in one paragraph. Its rule is its peers': text, not empty, with no control character, at most
+1,024 bytes; `null` removes it, as the region. It is optional in the blank, and `plain-ed` 5 writes it
+into the document; an ED of `plain-ed` 4 takes it with `set_ed_settings`. The conscious reads it with
+the others, from the document alone, and its prompt says it with what to do about the rest: in a
+message others got too, leave it to them (`no_answer`), or answer only its part; asked alone, say in one
+line that it does not deal with it. What its capabilities do and the reminders people ask it for are its
+own too. With no `deals_with`, the ED answers as before. `plain-ed` 5's role and handbook no longer ask
+it to answer what is not its own.
 
 **Example.** Laura, an ED, moves to Madrid. Cloud sends `set_ed_settings` with Laura's ILK and
 `{"timezone": "Europe/Madrid", "country_code": "ES"}`.

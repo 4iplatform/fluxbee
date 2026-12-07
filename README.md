@@ -271,7 +271,7 @@ development: APIs and docs still change. This section describes version 0.1.184.
 - The public door (`SY.edge`), `SY.cloud` for Fluxbee Cloud, `SY.blob` for public files, and
   `SY.web`, which serves a hive's web apps through the exposures Fluxbee Cloud enables
   ([docs/io-web-v2.md](docs/io-web-v2.md)).
-- Digital Executives: `SY.deploy` deploys an ED's birth with its email (`plain-ed` 4) and the
+- Digital Executives: `SY.deploy` deploys an ED's birth with its email (`plain-ed` 5) and the
   capabilities it is given, and removes them
   ([docs/digital-executive-v1.md](docs/digital-executive-v1.md)), from the packages Fluxbee ships
   and Archi releases, one catalog both read

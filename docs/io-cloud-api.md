@@ -1287,7 +1287,8 @@ own `ilk_id`.
   offered.
 - **Each op takes only the params listed for it:** any other param is refused with
   `INVALID_REQUEST`, not ignored as rule 1 says for the other ops. A `null` reads as absent, inside
-  `blanks` too; in `set_ed_settings`' `settings`, `region_code: null` removes the region.
+  `blanks` too; in `set_ed_settings`' `settings`, a `null` removes `region_code` or
+  `deals_with`.
 - **No secret travels.** A credential is stored with `put_token`; an order and every answer carry
   its key's name only.
 - **An ED's nodes are SY.deploy's.** `list_nodes` shows them, `launched_by:
@@ -1357,21 +1358,21 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 
 | package | kind | versions | what |
 |---|---|---|---|
-| `plain-ed` | `executive` | `4` | the ED: its names, its email and its personality (below). Versions `1` to `3` are gone from 0.1.184: an order of them answers `SOURCE_NOT_FOUND` |
+| `plain-ed` | `executive` | `5` | the ED: its names, its email and its personality (below). From 0.1.192 in place of `4`: an order of an older version answers `SOURCE_NOT_FOUND`, and the EDs born from it keep running |
 | `email-imap` | `connection` | `2` | from 0.1.189: the ED's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
 connection package: the email's first. The others of 0.1.168–0.1.179 (io.wapp, io.slack, io.api)
 are still being written again.
 
-`plain-ed` 4's blanks:
+`plain-ed` 5's blanks:
 
 | blank | type | optional | what |
 |---|---|---|---|
 | `display_name` | `name`, at most 128 bytes | no | the ED's name, as the people who write to it see it |
 | `company_name` | `name`, at most 128 bytes | no | the ED's company |
 | `email` | `email` | no | the ED's email, unique in the installation; Cloud proves the user holds it before the order. An email connection added later carries it |
-| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `description`, `biographical`, `narrative`. The first four are the ED's settings, kept in its document: `set_ed_settings` changes them later |
+| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `deals_with`, `description`, `biographical`, `narrative`. The first five are the ED's settings, kept in its document: `set_ed_settings` changes them later |
 
 **A blank** is `{name, type, description, optional, max_bytes?, resource_type?, options?}`:
 
@@ -1390,7 +1391,7 @@ The first one wrong answers `BLANK_INVALID`, its `error_detail` naming it and wh
 | `type` | value | accepted |
 |---|---|---|
 | `name` | string | text, at most `max_bytes` bytes (128 without it), no control character (no line break) |
-| `personality` | object | `timezone`, `country_code` and `primary_language`, each a string of at most 64 bytes, the `timezone` a zone as the IANA database spells it, its case included (`America/Argentina/Buenos_Aires`; an old name the database keeps as a link, such as `America/Buenos_Aires`, passes); optionally `region_code` (a string), `description` (one line of at most 4,096 bytes), `biographical` and `narrative` (objects); nothing else (from 0.1.184 no `additional_languages`: an ED has its default language alone) |
+| `personality` | object | `timezone`, `country_code` and `primary_language`, each a string of at most 64 bytes, the `timezone` a zone as the IANA database spells it, its case included (`America/Argentina/Buenos_Aires`; an old name the database keeps as a link, such as `America/Buenos_Aires`, passes); optionally `region_code` (a string, at most 64 bytes), `deals_with` (from 0.1.192: what the ED deals with, one paragraph of at most 1,024 bytes), `description` (one line of at most 4,096 bytes), `biographical` and `narrative` (objects); nothing else (from 0.1.184 no `additional_languages`: an ED has its default language alone) |
 | `email` | string | `local@domain`: one `@`, a local part of at most 64 bytes, a domain with a dot, at most 254 bytes in all, and no white space, control character or any of `< > , ; " ( ) [ ] \` |
 | `host` | string | a host name (labels of letters, digits and hyphens, joined by dots, at most 253 bytes) or an IP address |
 | `port` | number | a whole number from 1 to 65535, a JSON number (`"993"` is refused) |
@@ -1442,19 +1443,20 @@ A connection without TLS is never made.
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
  "params": {
    "request_key": "cloud-ed-laura-1",
-   "source": {"id": "plain-ed", "version": "4"},
+   "source": {"id": "plain-ed", "version": "5"},
    "grouping": {"kind": "ed"},
    "blanks": {"display_name": "Laura Gómez", "company_name": "Acme",
               "email": "laura@acme.example",
               "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR",
-                              "primary_language": "es", "description": "…"}}}}
+                              "primary_language": "es", "deals_with": "Invoices and payments.",
+                              "description": "…"}}}}
 ```
 
 ```json
 {"status": "ok", "op": "cd_deploy", "result": {
   "status": "ok", "accepted": true, "deployment_id": "dp7xk3m2qa",
   "grouping": {"kind": "ed", "id": "ilk:…", "short_id": "ed4qm7k2xa"},
-  "source": {"id": "plain-ed", "version": "4", "hash": "sha256:…"},
+  "source": {"id": "plain-ed", "version": "5", "hash": "sha256:…"},
   "state": "deploying", "email": "laura@acme.example"}}
 ```
 
@@ -1896,7 +1898,7 @@ persona stay as it was born with them. `tenant_id` at the root, and two params, 
 | field | | |
 |---|---|---|
 | `params.ilk_id` | required | the ED's `ilk_id`, as `cd_tree` lists it (its `grouping.id`) |
-| `params.settings` | required | an object of at least one of the four below, and nothing else |
+| `params.settings` | required | an object of at least one of the five below, and nothing else |
 
 | setting | what |
 |---|---|
@@ -1904,8 +1906,19 @@ persona stay as it was born with them. `tenant_id` at the root, and two params, 
 | `country_code` | the country where the ED works |
 | `region_code` | a region of it, optional: `null` removes it |
 | `primary_language` | the language the ED speaks by default, such as `es` |
+| `deals_with` | from 0.1.192, optional: what the ED deals with, in one paragraph (below). `null` removes it |
 
-Each is text of at most 64 bytes, not empty, with no control character.
+Each is text, not empty, with no control character (no line break), of at most 64 bytes, and
+`deals_with` of at most 1,024.
+
+**What an ED deals with.** Written as its people would say it, in their language: *"Invoices and
+payments of Acme's suppliers: their state, their dates and their claims."* The ED answers that, what its
+capabilities do and the reminders people ask it for.
+
+- A mail that others got too, about something else: it sends nothing. When part of it is its own, it
+  answers that part.
+- Something else asked of it alone: one line that says it does not deal with it.
+- With no `deals_with`, it answers whatever it is asked, as before 0.1.192.
 
 The hive writes a new version of the ED's document, those settings changed and every other field
 as it was, in one step: two edits never lose each other.
@@ -2161,6 +2174,24 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.192
+
+- **An ED knows what it deals with** (docs/digital-executive-v1.md §64; §5.9): a fifth setting,
+  `deals_with`, one paragraph in the personality of `cd_deploy`'s `blanks` or in `set_ed_settings`, at
+  any time. The ED answers that and leaves the rest to others; with none, it answers as before.
+- **`plain-ed` 5** takes the place of 4, with that optional field in its personality: an order of 4
+  answers `SOURCE_NOT_FOUND`. The EDs born from 4 keep running. They take `deals_with` with
+  `set_ed_settings`, and 5's new texts with a `cd_upgrade` to it.
+- **An ED may leave a mail unanswered** (FINDINGS A-457): a thank-you that closes a matter, a mail that
+  asks for no answer, or one that is for others to deal with. No answer does not mean it failed.
+- **Two EDs in one mail** no longer answer each other (FINDINGS A-456): each answers the person, and
+  reads the other's answer without sending anything.
+- **A mail is not lost while the ED is being restarted or is stopped** (FINDINGS A-454): it waits in the
+  mailbox, unmarked, and the ED takes it when it is back.
+- **A person registered after they first wrote to an ED** is known by their name from then on (FINDINGS
+  A-455).
+- **A connection whose credential is already stored** is `active` up to 10 s sooner (FINDINGS A-453).
 
 ### 0.1.191
 

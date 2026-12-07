@@ -282,20 +282,21 @@ the update. A test of the core library reads every file there (`every_package_th
 
 ### The plain ED (`plain-ed`)
 
-**Version 4** (docs/digital-executive-v1.md §61, docs/digital-executive-v1-cloud-asks.md §1), the
-one a new ED is born from: an executive born with its email and no connector. Each of its channels
+**Version 5** (docs/digital-executive-v1.md §61 and §64, docs/digital-executive-v1-cloud-asks.md
+§1), the one a new ED is born from: an executive born with its email and no connector. Each of its channels
 is a connection added later into its grouping, an email connection with the ED's email.
 
 - **Its blanks:** `display_name` and `company_name` (names, at most 128 bytes); `email` (`email`,
   not optional: the ED's email, which no one else in the installation may hold; Fluxbee Cloud
   proves the user holds it before the order, and SY.deploy trusts the order); `personality`
   (`timezone`, a zone as the IANA database names it, `BLANK_INVALID` otherwise; `country_code`,
-  `primary_language`, and optionally `region_code`, `description`, `biographical`, `narrative`).
+  `primary_language`, and optionally `region_code`, `deals_with` (what the ED deals with, one
+  paragraph of at most 1,024 bytes), `description`, `biographical`, `narrative`).
 - **What it founds:** a virtual person with the two names and its email (`founds.person.email`,
   `{"$blank": "email"}`), and its document (`schema` 1, `display_name`, `company_name`,
   `short_id`, `personality` with its asset's `sha256:` hash and the ED's settings: `timezone`,
-  `country_code`, `region_code` and `primary_language`), which lists no channels: identity holds
-  them, each with the IO that carries it (stage 4 §2.7). The settings are in the document alone:
+  `country_code`, `region_code`, `primary_language` and `deals_with`), which lists no channels:
+  identity holds them, each with the IO that carries it (stage 4 §2.7). The settings are in the document alone:
   the conscious reads them there, and an edit changes them there.
 - **Its conscious** (`conscious`): `AI`, `ai.generic`, `work_role` `conscious`, provider
   `anthropic`, config `{"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
@@ -428,7 +429,7 @@ One record in a new grouping, `ed4qm7k2xa`: the executive's `dp7xk3m2qa`, foundi
 
 Identity keeps the ED's email as its `email` channel in the installation's scope, with no IO as its
 owner yet, and as its `identification.email` (stage 4 §1.1). Then the executive's own vault
-entries, if its package has any (plain-ed 4 has none), before the record. **What the shared memory
+entries, if its package has any (plain-ed has none), before the record. **What the shared memory
 does not show** (a marked ED's email, kept until it is purged; a person's vouched email) is
 identity's to refuse, at step 1 (`ADDRESS_TAKEN`, `ILK_DELETED`): the birth fails there, its person
 not made; `cd_remove` ends it. A birth that fails at any other step resumes with the same order.

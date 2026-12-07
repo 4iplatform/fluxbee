@@ -405,7 +405,7 @@ sends no delta.
   one of the two (a `null` one is absent), anything else `INVALID_REQUEST`. The ILK is an active
   `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
   `"schema": 1`, top-level keys from `schema`, `display_name`, `company_name`, `short_id`,
-  `personality`, `channels`, `position`, `reports_to`, `responsibilities` and `public` only, its
+  `personality`, `position`, `reports_to`, `responsibilities` and `public` only, its
   `personality.timezone`, when it names one, a zone as the IANA database spells it
   (`EdZone::is_iana_name`: `Europe/Madrid`, `UTC`, an old name kept as a link such as
   `America/Buenos_Aires`; its case, no white space around it), and at
@@ -426,9 +426,10 @@ sends no delta.
     there: the orchestrator's Syncthing folder `fluxbee-dist-people` brings it to the workers.
   - **The settings** (`document_with_settings`,
     [digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4): an object of
-    at least one of `timezone`, `country_code`, `region_code` and `primary_language`, nothing else,
-    each text of at most 64 bytes, not empty, with no control character, as the plain ED's blank
-    takes it; `region_code: null` removes it. They are written into the `personality` of the
+    at least one of `timezone`, `country_code`, `region_code`, `primary_language` (each at most 64
+    bytes) and `deals_with` (at most 1,024), nothing else, each text, not empty, with no control
+    character, as the plain ED's blank takes it (`PERSON_SETTINGS`); a `null` removes `region_code`
+    and `deals_with`. They are written into the `personality` of the
     document the person holds, every other field as it was, and the result is checked as a whole
     document, its zone with it. A person with no document yet, or whose document has no
     `personality`, has none to change (`INVALID_REQUEST`). The change is one step on the primary:

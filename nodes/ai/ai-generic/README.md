@@ -314,13 +314,13 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
 
 ### Its settings
 
-The agent's settings are its zone, country, region and default language
+The agent's settings are its zone, country, region and default language, and what an ED deals with
 ([digital-executive-v1-cloud-asks](../../../docs/digital-executive-v1-cloud-asks.md) §1.3). They
 come from one source, never mixed field by field:
 
 | The agent | Its settings | `settings_source` |
 | --- | --- | --- |
-| speaks as a person identity confirms ([`config.speaks_as`](#configspeaks_as)), who has a document | the person's document: its `personality`'s `timezone`, `country_code`, `region_code` and `primary_language` | `document` |
+| speaks as a person identity confirms ([`config.speaks_as`](#configspeaks_as)), who has a document | the person's document: its `personality`'s `timezone`, `country_code`, `region_code`, `primary_language` and `deals_with` | `document` |
 | speaks as no confirmed person, or the person has no document yet | its personality asset's `system_fields`, when the asset has them | `asset` |
 
 - **The document** is read at each poll: its hash's first 16 hex from the person's ILK in the
@@ -338,6 +338,11 @@ come from one source, never mixed field by field:
 - **No settings:** the prompt says none, no zone is handed, and the own files date in UTC.
 - **In the prompt**, the personality block says `Timezone`, `Country`, `Region` and
   `Default language` from the settings; `Additional languages` only from an asset's.
+- **What an ED deals with** (`deals_with`, only a document's; docs/digital-executive-v1.md §64) is said
+  there too, as `What you deal with`, with what to do with the rest: that, what its capabilities do and
+  the reminders people ask it for are its own to answer; a message others got too it leaves to them
+  with `no_answer`, or answers only its part; asked alone about something else, it says in one line
+  that it does not deal with it. An ED with none answers whatever it is asked.
 
 ## Messages
 

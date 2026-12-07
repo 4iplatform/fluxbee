@@ -661,7 +661,7 @@ the release that maps them lists them in `is_mutating_admin_action` too.
   `{"document": {...}}` or `{"settings": {...}}`, exactly one, a `null` one absent) sends
   `ILK_SET_DOCUMENT` (§1.2): the document whole, an object with `"schema": 1`, at most 64 KiB, of
   the keys §1.2 names; or only its settings (`timezone`, `country_code`, `region_code`,
-  `primary_language`), which SY.identity writes into the document the person holds
+  `primary_language`, `deals_with`), which SY.identity writes into the document the person holds
   ([digital-executive-v1-cloud-asks](../digital-executive-v1-cloud-asks.md) §1.4). Either way a
   `personality.timezone` must be a zone as the IANA database spells it. For a person only
   (`400 INVALID_ILK_TYPE`). The operator, Archi and SY.deploy write either; Fluxbee Cloud the
