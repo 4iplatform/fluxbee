@@ -178,6 +178,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
   keeps it, reads that word with `delivery::Undelivered::of`, and sends it again after
   `delivery::retry_delay` while the word is of something that passes (since 0.1.192; FINDINGS A-454).
 
+### Stop
+
+`stop` is how a node ends what it has in hand before it stops (since 0.1.192, FINDINGS A-454): an IO on
+the skeleton and an agent on the AI SDK stop so.
+
+- **`stop::asked()`** ends when the node is told to stop: SIGTERM, as systemd tells it, or ctrl-c.
+- **`Stop`**, one per node, cloned into its loops: `take()` gives something new in hand, and nothing once
+  the node is stopping; `hold()` holds what follows from something in hand; both last until they are
+  dropped. `begun()` and `over()` say that the stop began and that its time is over.
+- **`Stop::run(STOP_LIMIT)`** stops the node's work: it returns once nothing is in hand, or after 20 s,
+  when each loop gives back what it still has, with how many things were left.
+
 ### Status
 
 `try_handle_default_node_status(&sender, &msg)` answers `NODE_STATUS_GET` and returns `true` when the

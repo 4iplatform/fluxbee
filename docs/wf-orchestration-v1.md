@@ -633,7 +633,8 @@ todo probado"*.
      provider enforced it only on the call without tools. The instruction asks for a value of its
      type in every field, never null.
    - **Since FINDINGS A-150** the provider enforces it inside the tool loop too: every turn of the
-     loop asks for the contract's schema next to the tools, as the call without tools does
+     loop asks for the contract's schema next to the tools, as the call without tools did (gone since
+     0.1.192, FINDINGS A-457: a loop that wrote nothing is asked once more)
      (`FunctionCallingConfig::output_schema`, crates/fluxbee_ai_sdk/src/function_calling.rs).
      - Anthropic holds the model's text to the schema while it can still call tools
        (`output_config.format`; structured outputs constrain the text, never a tool call or the

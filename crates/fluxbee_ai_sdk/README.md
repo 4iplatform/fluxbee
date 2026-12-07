@@ -190,6 +190,9 @@ let answer = result.final_assistant_text;
 ```
 
 - A run that needs more than `max_turns` model turns ends in an error.
+- **To go on with a run:** `run_items(model, tools, items)` runs the loop from a run's own items, as
+  `result.items` gives them, with what the caller adds. No tool it ran is run again, and `max_turns`
+  counts from there. ai.generic asks so a model that ended its turn with no text (FINDINGS A-457).
 - **After a failed run, whether a tool ran:** run the loop through
   `ToolRunWatch::new(model.as_ref(), &tool_ran)` (an `AtomicBool`). Once a tool has run, a failure
   is not retryable: sending the same request again would run that tool again.
@@ -556,16 +559,19 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   message?, conversation}`. The runtime screens it as it takes it (`screen_capability_result`):
   - from one of the ED's capabilities, while identity confirms the ED, it runs as a turn in the
     person's conversation (its thread is the conversation's, its `capability` the sender's name),
-    and the answer, a busy or error one too, goes to the conversation's `io_node` with `dst_ilk` the
+    and the answer, an error one too, goes to the conversation's `io_node` with `dst_ilk` the
     person, its `channel`, `entrypoint` and `reply_target` as `meta.context.io`, the thread, and the
     ED as `src_ilk`, never back to the door (`address_to_conversation`);
+  - one the runtime does not run now, its queue full or stopping, goes back to its door with
+    `NOT_TAKEN` (`node_busy`, retryable), since the door keeps it (FINDINGS A-454);
   - from any other sender, or with no ED confirmed, the field is taken out and the message runs as
     any other;
   - from one of them with a conversation that names no thread or no IO node, or when identity
     cannot be read, the message is neither run nor answered, since a door never gets an answer
     from the conscious. Each case is a log line.
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
-    renders it for the model, its result's JSON cut at 8 KiB.
+    renders it for the model, its result's JSON cut at 8 KiB, and last, to close its line in
+    `EVENTS.md` (FINDINGS A-458).
 
 ## A Digital Executive's own files
 
@@ -665,10 +671,30 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   itself; absent for a task that names no person or when they could not be read in time.
 - **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
   the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
-  zone, now)` is the task's block in its turn (the template, how late past a minute, and whether the
-  answer goes to that conversation, by `answer_can_go`); `build_task_answer(fire, payload)` is the
-  turn's answer, a `user` message on the fire's trace, which the runtime sends into the task's
-  conversation (below).
+  zone, now)` is the task's block in its turn (the template, how late past a minute, whether the
+  answer goes to that conversation, by `answer_can_go`, and to close its line in `EVENTS.md`,
+  FINDINGS A-458); `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
+  fire's trace, which the runtime sends into the task's conversation (below).
+
+## A message an ED leaves unanswered
+
+What a turn writes goes to the person. So that an ED with nothing to say does not write that it has
+nothing to say, its conscious has a tool that ends the turn with nothing sent (since 0.1.192, FINDINGS
+A-457; `src/no_answer.rs`).
+
+- **`no_answer {why}`** (`NoAnswerTool::new(answer)`, its card in [the tool
+  catalog](../../docs/reference/agent-tools.md)). The node makes it per turn with the turn's
+  `TurnAnswer`, on every turn of an ED's conscious, so the tools are the same on each and the provider's
+  cache holds them. `why` is for the node's log, 200 characters at most.
+- **`TurnAnswer`** (`of_turn(msg)`, `of_task(task)`) says where the turn's answer goes:
+  - **to a person** who wrote through an IO node: it can be left out;
+  - **to someone who waits for it:** a WF that asked, a message that names its answer's form
+    (`response_envelope`), the person of a capability's result or of a due task. The tool then answers
+    `answer_expected`, which says who waits, and nothing is left out;
+  - **to no one:** a notice's, and a due task's with no conversation an answer can reach.
+- **What the node does with it:** once `left_out()` gives why, the node sends nothing, whatever the
+  model wrote, made or failed at after that, and logs why. `may_be_none()` says whether the turn may
+  end with nothing to send: a node that asks its model again for a text does not ask then.
 
 ## Writing an AI node
 
@@ -699,8 +725,9 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   without one, an agent's usual answer, gets nothing back from it). Nothing of that message ran
   there. It is a WARN as a router notice is, at the same rate, *a message this node sent was not
   taken*, which names the node (`refused_by`), the `reason`, whether the same message sent again may
-  be taken (`retryable`; one without it, from a node before 0.1.141, is not) and the `detail`. The
-  node does not send the message again: the runtime keeps no message it sent.
+  be taken (`retryable`; one without it, from a node before 0.1.141, is not) and the `detail`. Word
+  that passes of an answer the runtime sent does not get here: the runtime sends that answer again
+  (below).
 - **Nor SY.vault's broadcast of a secret's change:** `is_vault_secret_changed(&msg)`
   (`VAULT_SECRET_CHANGED`, a `system` message) is an event, which SY.vault takes no answer to. The
   frontdesk reads its key again on it; ai.generic, which asks SY.vault for its key at each model
@@ -717,8 +744,8 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   `kind` (`copy`, `machine`, `bounce`, `loop_bound`, or any other) and an optional `detail`, which
   an IO node sets on what the agent is to keep and not answer: a mail its ED was only copied on, a
   machine's, a bounce, one past the loop bound. It is checked after the tap copy and before a
-  capability's result is screened (`kept_notice`), and nothing ever answers it, not even
-  `ai_runtime_busy`; an INFO line names its kind and its thread. The router copied it to cognition
+  capability's result is screened (`kept_notice`), and what the agent makes of it goes to no one; an
+  INFO line names its kind and its thread. The router copied it to cognition
   as it delivered it, as every turn with a thread, so the agent finds it in the thread's history
   when someone asks it there later. `notice: null`, or none, runs as before; so does a `notice` of
   another shape, with a WARN.
@@ -726,7 +753,8 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
     names (`RuntimeConfig::speaks_as`) is confirmed by identity
     (docs/digital-executive-v1-memory.md §7): an LLM turn, so the ED notes what matters, on a
     worker or in the queue like any turn. With the queue full it is dropped with an INFO line,
-    never refused `ai_runtime_busy`. `process_one` drops whatever the handler answers, an error
+    never refused `ai_runtime_busy`; while the runtime stops it is given back so, as any turn is, and
+    its IO sends it again (below). `process_one` drops whatever the handler answers, an error
     too, with an INFO line that names the kind, the thread and the answer's size: nothing is sent,
     so no trace has an entry of it, and cognition never gets it as said.
   - **Kept, never run:** a `loop_bound` (the bound is there to stop a loop), a kind the runtime
@@ -742,28 +770,31 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
     nothing (an INFO line); one whose conversation has no `reply_target`, or whose turn gave no
     `user` answer that is no error, sends nothing either, with a WARN: a promise to a person not
     kept.
-  - **With the queue full, or while identity does not confirm the person yet** (the seconds after
-    a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable) on its trace, to SY.timer, from
+  - **With the queue full, while the runtime stops, or while identity does not confirm the person
+    yet** (the seconds after a restart), it is answered `NOT_TAKEN` (`node_busy`, retryable) on its
+    trace, to SY.timer, from
     the direct lane, and never run: SY.timer sends the fire again after 5, 10, 20 and 40 s, then
     each minute, for up to an hour (`timer_fire_lost` past it). Past the full queue it counts as a
     refused turn (`turns_refused`).
   - **A task lost** is a WARN that names the ED, the task, its due time, its trace and why: a
     `NOT_TAKEN` the full direct lane could not send (SY.timer then takes the fire as delivered), a
-    fire still waiting for a worker when the runtime stops, and an answer that cannot reach its
-    person.
+    fire that had waited 25 s or more for a worker when the runtime's stop began and found none by its
+    end, and an answer that cannot reach its person.
   - **Any other `TIMER_FIRED`,** and a task's fire on any other node, is control traffic, as
     before (`runs_without_model` does not see the exception, which depends on the node's config).
-- **Run it:** `NodeRuntime::new(dispatcher, node).run_with_config(RuntimeConfig::default())`;
-  `.with_load(load)` before `run_with_config` hands it a `RuntimeLoad` the node keeps for its
+- **Run it:** `NodeRuntime::new(dispatcher, node).run_until(RuntimeConfig::default(), asked)`,
+  which ends what it has in hand once `asked` does (the stop, below), or `run_with_config(config)`,
+  which has no stop; `.with_load(load)` before either hands it a `RuntimeLoad` the node keeps for its
   status (below).
   - The runtime drains the dispatcher's `AI_RUNTIME_CHANNEL` (`"incoming"`). Declare that channel in
     the dispatcher's profile:
     `.command_channel(AI_RUNTIME_CHANNEL).post_pending_rule(RouteMatch::Any, RouteTarget::Command(AI_RUNTIME_CHANNEL))`.
   - `RuntimeConfig::default()` gives 4 workers, a queue of 128 and `DEFAULT_HANDLER_TIMEOUT`
-    (47 min) per LLM turn: a whole tool loop, `DEFAULT_MAX_TURNS` (8) model turns plus one plain
-    call, each bounded by `MODEL_CALL_TIMEOUT`, and 2 min for its tools. Beside them, 64 places
-    for what runs without the model (`DEFAULT_DIRECT_CAPACITY`), 8 of them at most for its `user`
-    messages (`DEFAULT_DIRECT_USER_CAPACITY`), and 30 s for each (`DEFAULT_DIRECT_HANDLER_TIMEOUT`).
+    (47 min) per LLM turn: a whole tool loop, `DEFAULT_MAX_TURNS` (8) model turns plus one more when
+    it ended with no text, each bounded by `MODEL_CALL_TIMEOUT`, and 2 min for its tools. Beside
+    them, 64 places for what runs without the model (`DEFAULT_DIRECT_CAPACITY`), 8 of them at most
+    for its `user` messages (`DEFAULT_DIRECT_USER_CAPACITY`), and 30 s for each
+    (`DEFAULT_DIRECT_HANDLER_TIMEOUT`).
   - **Two lanes** (since 0.1.136, FINDINGS A-257). The runtime reads each message as it comes,
     however busy its workers are, and places it:
     - **What runs without the model** (`runs_without_model`) starts at once on the direct lane,
@@ -806,7 +837,8 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
       wait for one. One more is refused and never run: it is answered at once with
       `ai_runtime_busy` (`retryable: true`: it never ran), sent from the direct lane in one of its
       `user` places, and its entry in the message's trace names the refusal (`busy`). When those
-      places are all taken, the answer is not sent either.
+      places are all taken, the answer is not sent either. A capability's result gets `NOT_TAKEN` to
+      its door instead (above).
     - So a status request or a handoff never waits behind an LLM turn, nothing waits without a
       bound, and with a free worker each message runs as it comes, as before. A `user` message the
       node answers in code that the runtime cannot tell apart (the frontdesk's case of the root
@@ -860,11 +892,41 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
       (`the agent does not speak as the person its config names`), at most once a minute, and the
       status says why. An INFO line names the moment it is confirmed.
     - **With no person** (unset or blank), the runtime reads nothing and nothing changes.
-  - A handler runs once. When it returns an error or runs out of time (its lane's) it may already
-    have called a model (billed) or a tool that acts, so the runtime never runs it again: a
-    conversational message or a handoff gets an error reply (`ai_runtime_error` or
-    `ai_runtime_timeout`, `retryable: false`); a `system` or `admin` request gets none, and its
-    caller's own timeout reports it.
+  - A handler runs once. When it returns an error, runs out of time (its lane's) or is cut by the
+    runtime's stop it may already have called a model (billed) or a tool that acts, so the runtime
+    never runs it again: a conversational message or a handoff gets an error reply (`ai_runtime_error`,
+    `ai_runtime_timeout` or `ai_runtime_stopped`, `retryable: false`); a `system` or `admin` request
+    gets none, and its caller's own timeout reports it.
+  - **The stop** (since 0.1.192, FINDINGS A-454): a process that ended at once took with it the turns
+    that ran and those that waited. `run_until` stops once `asked` ends, for which a node gives
+    `fluxbee_sdk::stop::asked()` (SIGTERM, as systemd tells it, or ctrl-c), and what it has in hand
+    ends first, 20 s at most (`fluxbee_sdk::stop::STOP_LIMIT`).
+    - **The turns that run end and are answered,** and those that wait take the workers that free up.
+      Control traffic and handoffs are served as ever.
+    - **A new turn is given back,** to be sent again: `ai_runtime_busy` to its sender, for a notice too;
+      `NOT_TAKEN` (`node_busy`) to SY.timer for a task's fire and to its door for a capability's result.
+      So does a fire that waits for a worker, as the stop begins: SY.timer takes one with no answer in
+      30 s as delivered. Cognition takes a turn refused with `ai_runtime_busy` out of its thread's
+      history, so the same message sent again is in it once.
+    - **Past the 20 s** the turns that wait are given back the same way, and one that runs is cut
+      (`ai_runtime_stopped`).
+    - Then it says goodbye to the router, and `run_until` returns once the router read all it sent.
+    - ai.generic stops so. SY.frontdesk.gov, on `run_with_config`, ends at once, as before.
+  - **An answer that did not reach its node goes again** (since 0.1.192, FINDINGS A-454;
+    `src/sent_answers.rs`). The router keeps no message: one to a node that is down comes back to its
+    sender as word of it.
+    - The runtime keeps each answer it sends to a conversation's or a WF's message, for 15 min from its
+      last try and 512 at most. On word that passes (`fluxbee_sdk::delivery::Undelivered`: the router's
+      `NODE_NOT_FOUND` and the like, or a retryable `NOT_TAKEN` from the node it went to) the answer
+      goes again after 5, 10, 20 and 40 s, then each minute, for an hour. A WARN names each try, and its
+      trace entry adds `resent`.
+    - With the router's link down an answer waits until it is back: the SDK would take it, and drop it
+      as it reconnects.
+    - Past the hour, or when the process ends first, the answer is lost, with an ERROR that names its
+      trace and whom it went to. It is kept in memory alone.
+    - A control reply is not kept: its requester reports its own timeout.
+    - **Not covered:** a crash in the middle of a turn, and what is sent in the instant a connection
+      ends.
   - **A reply over the frame limit fails its message alone** (since 0.1.142, FINDINGS A-294), as
     the WF engine, SY.wf-rules, SY.timer and SY.admin treat an answer too large to send: the SDK's
     sender refuses a frame over 128 KiB before it goes (`NodeError::MessageTooLarge`), and the

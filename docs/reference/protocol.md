@@ -534,8 +534,8 @@ A node's answer to the sender of a message it took nowhere: a `system` message, 
 to the sender's uuid (`routing.src`), on the message's `trace_id` and `thread_id`, `ttl` 16, with
 `NotTakenPayload {ok: false, error: "not_taken", reason, detail, retryable}`
 (`go/fluxbee-go-sdk/not_taken.go`, `BuildNotTaken`, `ParseNotTaken`). `retryable` says whether the
-same message sent again may be taken; one without it (a WF engine before 0.1.141) is not. Two
-kinds of node send it:
+same message sent again may be taken; one without it (a WF engine before 0.1.141) is not. Who sends
+it:
 
 - **The Go SDK, for a message its command channel cannot hold** (since 0.1.141, planned; FINDINGS
   A-329; §10.2): `reason` `node_busy`, `retryable` true, `detail` naming the node and the lane
@@ -546,6 +546,12 @@ kinds of node send it:
   ([the WF spec](../spec-systemnode-wf-v1_1.md) §14.5): `no_thread`, `no_conversation`,
   `invalid_input` and `not_expected`, not retryable, and `unavailable` (the engine waits for its
   store), retryable.
+- **An agent (the AI SDK), for what it does not run now:** a task's fire, to SY.timer, with its queue
+  full, its ED not confirmed yet or the agent stopping; a capability's result, to its WF, with its queue
+  full or the agent stopping (since 0.1.192, FINDINGS A-454). `node_busy`, retryable. Any other turn it
+  does not run is answered `ai_runtime_busy`.
+- **An IO node, for an answer its channel does not take**
+  ([the IO skeleton](../io/io-skeleton-v1.md) §4, row 8).
 
 A `NOT_TAKEN` is a reply: no one answers it, so two nodes never bounce one. The router treats it as
 any system message (not protected, not copied to the stream). What its receiver does with it:
@@ -557,7 +563,8 @@ any system message (not protected, not copied to the stream). What its receiver 
 | A Go request helper (0.1.141) | `SendSystemRPC`, `SendAdminRPC` and the timer client end at once with `RpcErrNotTaken`, its `Reason` and `Retryable` (§10.4). Before, a system request ended as `RpcErrInvalidResponse`, an admin request at its timeout. |
 | The Rust SDK's `send_system_rpc` | Ends as `RpcError::InvalidResponse` (any `system` message on its trace); `send_admin_rpc` waits for its timeout. |
 | io.slack | Shows the WF's to whoever wrote, by its `reason`; a reason it does not know (`node_busy` among them, until the IO track) as *"Not taken."*, with a warning line. Other IO nodes drop it. |
-| An AI node (the AI SDK) | Answers it with a `CONFIG_RESPONSE` error `unknown_system_msg`, as it does any system request it does not know (FINDINGS A-325), which the Go node drops as a reply. |
+| An IO node on the skeleton (0.1.192) | Sends its message again, retryable and from the node it went to, for 15 minutes, then tells its writer ([the IO skeleton](../io/io-skeleton-v1.md) §4, row 9). |
+| An agent (the AI SDK), for an answer it sent (0.1.192) | Sends the answer again, retryable and from the node it went to, after 5, 10, 20 and 40 s, then each minute, for an hour. Any other is logged (since 0.1.142; before, it was answered `unknown_system_msg`, FINDINGS A-325). |
 
 ---
 

@@ -170,10 +170,10 @@ Executive's, for its conscious, which SY.deploy writes at `run_node`
   node's solution replies carry the person as `src_ilk` ([Messages](#messages)). Otherwise they
   carry its own ILK, the status says why, and the journal WARNs at most once a minute.
 - **Blank or absent:** nothing is read and nothing changes.
-- **A node that starts with one** is a Digital Executive's conscious: it has `ask_capability`
-  ([Tools](#tools)), its ED's own files ([The ED's own files](#the-eds-own-files)) and its ED's
-  tasks ([The ED's tasks](#the-eds-tasks)), and a copy, a machine's mail, a bounce or a task that is
-  due runs its model while identity confirms the person ([Messages](#messages)).
+- **A node that starts with one** is a Digital Executive's conscious: it has `ask_capability` and
+  `no_answer` ([Tools](#tools)), its ED's own files ([The ED's own files](#the-eds-own-files)) and its
+  ED's tasks ([The ED's tasks](#the-eds-tasks)), and a copy, a machine's mail, a bounce or a task that
+  is due runs its model while identity confirms the person ([Messages](#messages)).
 
 ## The ED's own files
 
@@ -366,13 +366,15 @@ come from one source, never mixed field by field:
   notice, and any notice on another node, never reaches the node.
 - **A task that is due** ([The ED's tasks](#the-eds-tasks); tasks design §3.4): a `TIMER_FIRED`
   from SY.timer of the node's hive marked as a task is a turn of its own, before the control plane,
-  which the AI runtime runs only on a confirmed ED's conscious (with the queue full, or the ED not
-  confirmed yet, it answers SY.timer `NOT_TAKEN`, `node_busy`, retryable, so the fire comes again).
+  which the AI runtime runs only on a confirmed ED's conscious (with the queue full, the node stopping
+  or the ED not confirmed yet, it answers SY.timer `NOT_TAKEN`, `node_busy`, retryable, so the fire
+  comes again).
   Its blocks are the MEMORY.md block, then the task's: `A task of yours is due now:` (with how
   late, past a minute by the node's clock: `due now, 12 min late:`), the task in its template, and
   `Your answer goes to that conversation. Do the task now, or move it (task_move).` when the answer
   can reach a person (the conversation names an IO node and carries a `reply_target`), or else that
-  nothing written there is sent to anyone. Nothing of the conversation's memory
+  nothing written there is sent to anyone; then to close its line in `EVENTS.md`, if it has one, once
+  it is done (since 0.1.192, FINDINGS A-458). Nothing of the conversation's memory
   comes with it: a fire has no thread for the router, so `what` holds what the ED needs then. Its
   tools are any turn's, in the task's conversation. Its answer is a `user` message on the fire's
   trace (the AI SDK's `build_task_answer`), which the runtime sends into the task's conversation as
@@ -381,9 +383,9 @@ come from one source, never mixed field by field:
   set in a copy's turn, sends nothing either, with a WARN: a promise not kept. A turn that cannot
   run (the node not configured, no engine) or fails answers nothing, with a WARN: a task's turn
   never sends an error, which would reach a person who did not write. A task the runtime loses (a
-  fire still queued when it stops, a `NOT_TAKEN` the full direct lane could not send) is a WARN that
-  names the ED, the task and its due time. On any other node a `TIMER_FIRED` is control traffic, as
-  before.
+  fire that waited for a worker until the node's stop was over, a `NOT_TAKEN` the full direct lane
+  could not send) is a WARN that names the ED, the task and its due time. On any other node a
+  `TIMER_FIRED` is control traffic, as before.
 - **Memory:** the router attaches the communication's `meta.memory_package`
   ([docs/reference/cognition.md §7](../../../docs/reference/cognition.md#7-the-memory-region-and-the-memory-package)),
   and the node puts it in front of the user input as a text block, "Conversation memory":
@@ -432,7 +434,8 @@ come from one source, never mixed field by field:
 - **A capability's result** (`meta.context.capability_result`, stage 3 §6.1), which the AI runtime
   lets through only from one of the ED's capabilities: the node shows it to the model as a block
   after the WF's (whose result it is, that it answers an earlier request of this conversation,
-  its status, its result's JSON cut at 8 KiB, or its error), and the turn is the person's: the
+  its status, its result's JSON cut at 8 KiB, or its error, and to close its line in `EVENTS.md`, if
+  it has one, once it is done: FINDINGS A-458), and the turn is the person's: the
   state tools and the usage record name the conversation's person, and `ask_capability` carries
   that conversation. The runtime sends the answer to the conversation's IO node, never to the
   door.
@@ -447,22 +450,19 @@ come from one source, never mixed field by field:
 - **A structured answer:** a message whose `meta.context.response_envelope` holds a contract
   (`json_object_v1`: `required`, `properties` of type `string`, `boolean`, `integer` or `number`, an
   optional `enum` for strings, `strict`) is answered with the contract's object, as JSON in the
-  reply's text. Both paths ask the provider for it: every turn of the tool loop, next to the tools,
-  with the contract also in its system prompt (FINDINGS A-150), and the call without tools, after a
-  loop that wrote nothing, which also checks the object. An invalid contract is an
-  `ai_runtime_error`, and an object that fails its check an `invalid_structured_output`, neither
+  reply's text. Every turn of the tool loop asks the provider for it, next to the tools, with the
+  contract also in its system prompt (FINDINGS A-150). An invalid contract is an `ai_runtime_error`,
+  and an object that fails its check (`text_field`, below) an `invalid_structured_output`, neither
   retryable.
-  - **Anthropic** holds the answer to the contract's schema on both paths (structured outputs),
-    whatever `strict` says. **OpenAI** holds it only under `strict: true`, which it accepts only
-    when every property is `required`; without it, OpenAI takes the schema as a hint, as the
-    instruction is.
+  - **Anthropic** holds the answer to the contract's schema (structured outputs), whatever `strict`
+    says. **OpenAI** holds it only under `strict: true`, which it accepts only when every property is
+    `required`; without it, OpenAI takes the schema as a hint, as the instruction is.
   - **The journal:** the "AI chat request prepared" line says `output_contract_mode`:
-    `structured_output` under a response contract, with tools or without them.
+    `structured_output` under a response contract.
   - **`text_field`** names one of the contract's required `string` properties, for example
-    `"text_field": "reply"`. The reply's text is then that field's value, and the whole object goes
-    in the reply's `meta.context.evaluation`. The object is checked on both paths, with tools and
-    without them. A `text_field` that is not a required `string` property makes the contract
-    invalid.
+    `"text_field": "reply"`. The reply's text is then that field's value, and the whole object, which
+    is checked, goes in the reply's `meta.context.evaluation`. A `text_field` that is not a required
+    `string` property makes the contract invalid.
   - **Who uses it:** a caller that is not a WF. A WF asks an agent with a menu (below): wfcel
     refuses `meta.context.response_envelope` in a WF's actions.
 - **A WF's menu:** a WF asks an agent to choose with `meta.context.wf.menu`
@@ -475,8 +475,8 @@ come from one source, never mixed field by field:
     `conflicting_contracts`, neither retryable, and the model is not called.
   - **What the model reads:** the menu at the end of the WF's block, with `none` (its param
     `reason`), which the node adds to every menu, and the one line that gives the answer's shape,
-    `{"reply", "option", "params"}`. The system prompt stays the agent's role, with tools and
-    without them, and the agent may use its tools before it answers.
+    `{"reply", "option", "params"}`. The system prompt stays the agent's role, and the agent may use
+    its tools before it answers.
   - **The answer** is found as a structured answer's is: the first whole JSON object, in a fence
     (also on the fence's opening line) or among other text, where a `{` that starts none is text.
     Its `option` is one of the menu's or `none`, each param of that option is there with its type
@@ -519,12 +519,17 @@ come from one source, never mixed field by field:
 - **Tools:** see [Tools](#tools).
 - **Every model call** is recorded and charged to the node's tenant
   ([crates/fluxbee_ai_sdk/README.md](../../../crates/fluxbee_ai_sdk/README.md#usage-records-who-pays-for-each-call)).
+- **A turn that ends with no text,** no file and no page is asked once more, in the same loop, with
+  its tools and what they gave: to write its answer or, on a Digital Executive's conscious, to call
+  `no_answer` (since 0.1.192, FINDINGS A-457; before, it was one call without tools). With none again,
+  it is the provider's failure below. A notice's turn, and a due task's whose answer can reach no one,
+  may end so: they are not asked again.
 - **When the provider gives no answer,** the person gets one fixed text: *"There is a problem with
   the AI provider this agent uses, so it could not answer. Please contact your administrator."*
   (`PROVIDER_FAILURE_TEXT`; the operator's call of 2026-11-08, FINDINGS A-184).
   - **No answer means:** no key for the node's provider in SY.vault, an error status after the AI
-    SDK's retries, no connection or an answer that cannot be read, none in time, an answer with no
-    text, or the model's refusal (`AiSdkError::is_provider_failure`).
+    SDK's retries, no connection or an answer that cannot be read, none in time, no text when asked
+    twice, or the model's refusal (`AiSdkError::is_provider_failure`).
   - **How it goes out, by the message's contract:**
     - **no contract:** the agent's text, which reaches the person on any path a text answer takes;
     - **a WF's menu:** the error payload, with its code and the text in `reply`. A WF forwards an
@@ -542,8 +547,8 @@ come from one source, never mixed field by field:
 - **Time:** the AI runtime's defaults, not config:
   - each model call has 5 min, its provider's own retries included (up to 3 attempts on a 408,
     409, 429 or 5xx, after the wait the provider names);
-  - a message has 47 min: up to 8 model turns of the tool loop, one plain call after them, and
-    2 min for its tools;
+  - a message has 47 min for its whole turn: up to 8 model turns of the tool loop, as many again when
+    it ended with no text, and its tools;
   - since 0.1.136, 4 workers run the turns in the order they came, and up to 128 wait for one;
     the next is refused without running and answered `ai_runtime_busy` (`retryable: true`), its
     trace entry `busy`. A `system` or `admin` message (status, config, help) runs at once beside
@@ -552,9 +557,17 @@ come from one source, never mixed field by field:
     [the AI SDK's runtime](../../../crates/fluxbee_ai_sdk/README.md#writing-an-ai-node)). A node
     on an older version (one pinned to it keeps it) runs every message, those too, on its 4
     workers in the order they came, with no bound and no `ai_runtime_busy`.
-- **A message runs once.** When its handler fails or runs out of time, the sender gets an
-  `ai_runtime_error` or `ai_runtime_timeout` error and the message is not run again: it may already
-  have called the model or a tool such as `publish_html_page`.
+- **A message runs once.** When its handler fails, runs out of time or is cut by the node's stop, the
+  sender gets an `ai_runtime_error`, `ai_runtime_timeout` or `ai_runtime_stopped` error and the message
+  is not run again: it may already have called the model or a tool such as `publish_html_page`.
+- **When it stops or restarts** (since 0.1.192, FINDINGS A-454;
+  [the AI SDK's runtime](../../../crates/fluxbee_ai_sdk/README.md#writing-an-ai-node)), on SIGTERM the
+  node ends the turns it has, 20 s at most. One that comes meanwhile is answered `ai_runtime_busy`
+  (`retryable: true`) and its IO sends it again; a task's fire goes back to SY.timer, and a capability's
+  result to its WF. Past the 20 s what waits goes back the same way, and what runs is cut.
+- **An answer that did not reach its node goes again** (since 0.1.192, FINDINGS A-454): to an IO or a WF
+  that is down or restarting, after 5, 10, 20 and 40 s, then each minute, for an hour. Past it, or if the
+  node ends first, it is lost, with an ERROR, *an answer is lost*, that names its trace.
 - **An answer over the frame limit fails its message alone** (since 0.1.142, FINDINGS A-294): a
   reply the SDK's sender refuses as larger than 128 KiB (a request whose `meta.context`, which the
   reply carries, is that large; a control answer that large) is not sent, and the node goes on with
@@ -629,6 +642,11 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     identity does not confirm the person it answers `no_capabilities`. The AI SDK's
     `capabilities` module holds its logic; the node registers it with the ED its runtime confirms
     at the turn's start.
+  - `no_answer {why}` on the same node (since 0.1.192, FINDINGS A-457): it ends the turn with nothing
+    sent, whatever the model writes or makes after it, and an INFO line, *the agent leaves the message
+    unanswered*, says why. Only a person's message can be left so: for a WF's request, a message with a
+    `response_envelope`, a capability's result or a due task whose answer reaches a person it answers
+    `answer_expected`, and the turn goes on. The AI SDK's `no_answer` module holds it.
   - `own_file_read` and `own_file_edit` on the same node, with the same ED
     ([The ED's own files](#the-eds-own-files)). The model names only the file, `MEMORY.md` or
     `EVENTS.md`, never a path; any other name is `unknown_file`. The first gives the file's text,

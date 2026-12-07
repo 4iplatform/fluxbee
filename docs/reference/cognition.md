@@ -289,7 +289,9 @@ turn goes to the worker's queue (`intake_turn`, `recent_turn_of`, `take_recent_t
   nor a menu choice is left out: the package would show it empty.
 - **A turn the agent refused** (FINDINGS A-292, since 0.1.137): the agent's `ai_runtime_busy`, by
   its exact shape (`is_busy_answer`), is no turn
-  ([SY.cognition](../nodes/sy-cognition.md#the-interlocutor-model)).
+  ([SY.cognition](../nodes/sy-cognition.md#the-interlocutor-model)). An agent refuses with its queue full
+  and, since 0.1.192, while it stops (FINDINGS A-454); the message its IO sends again is then a turn,
+  once.
   - It drops, in its batch's order, the turn that stands for the agent's copy of the message it
     refused (`refuse_turn`), with the turn's key. The message is told apart by its `trace_id` and
     its trace before the agent's entry (`request_of`).

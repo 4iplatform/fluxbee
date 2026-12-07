@@ -357,7 +357,8 @@ waits until it is seen in use (notes §53).
 **The turn:**
 
 - **Its place:** it takes a worker, or waits in the queue, like any turn. With the queue full it is
-  dropped with an INFO line. Nothing answers it, not even `ai_runtime_busy`.
+  dropped with an INFO line. Nothing answers it, not even `ai_runtime_busy`, but while the agent stops:
+  it is given back so, and its IO sends it again (since 0.1.192, FINDINGS A-454).
 - **Its blocks** are a turn's (§3), with one more after `MEMORY.md`'s. Its first line depends on the
   kind, and names its `detail`:
 

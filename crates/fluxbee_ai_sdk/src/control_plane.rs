@@ -223,7 +223,8 @@ pub fn note_infrastructure_message(node_name: &str, msg: &Message) {
 /// that node, the reason, whether the same message sent again may be taken (`retryable`; a
 /// `NOT_TAKEN` without it, from a node before 0.1.141, is not) and the detail, as a router notice
 /// is named (`notice_line_due`): a busy WF refuses each answer that comes while it is full. The
-/// node does not send the message again: the runtime keeps no message it sent.
+/// node does not send the message again: the runtime does that, for an answer and word that passes,
+/// which never gets here (FINDINGS A-454).
 fn note_not_taken(node_name: &str, msg: &Message) {
     let reason = msg
         .payload

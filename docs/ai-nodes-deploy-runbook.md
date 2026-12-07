@@ -160,7 +160,7 @@ EOF
 - **`runtime` has one part,** `runtime.cognitive_definition` (`poll_interval_secs`, `blob_root`),
   which applies at the next start.
 - **When the provider gives no answer** (no key for it in SY.vault, an error status after the AI
-  SDK's retries, no connection, none in time, an answer with no text, or a refusal), the person
+  SDK's retries, no connection, none in time, no text when asked twice, or a refusal), the person
   gets one fixed text in English, that the agent's AI provider has a problem and to contact the
   administrator; the node's journal has the error, `AI runtime request failed`. A WF's menu or a
   response envelope gets the error payload instead, `missing_ai_api_key` for a missing key, with
@@ -168,8 +168,8 @@ EOF
   [nodes/ai/ai-generic/README.md](../nodes/ai/ai-generic/README.md)).
 - **Timeouts, workers and queue are the AI runtime's, not config:**
   - each model call has 5 min, its provider's own retries included;
-  - a message has 47 min: up to 8 model turns of a tool loop, one plain call after them, and 2 min
-    for its tools;
+  - a message has 47 min for its whole turn: up to 8 model turns of a tool loop, as many again when it
+    ended with no text, and its tools;
   - since 0.1.136, 4 workers run the turns in the order they came, and up to 128 wait for one;
     the next is refused without running and answered `ai_runtime_busy` (`retryable: true`). A
     `system` or `admin` message (status, config, help) runs at once beside the workers, never
@@ -177,6 +177,8 @@ EOF
     [the AI SDK's runtime](../crates/fluxbee_ai_sdk/README.md#writing-an-ai-node)). So a busy
     agent still answers `get_node_status` and `node_help` at once, and a config change applies to
     the turns still waiting.
+  - since 0.1.192 a stop or a restart takes up to 20 s more, in which the agent ends the turns it has,
+    and gives back what it does not run (FINDINGS A-454).
   - since 0.1.142 its status shows its saturation (FINDINGS A-290): `get_node_status` has
     `extensions.ai_runtime` (`state`, `serving` or `saturated`, the workers busy, the turns
     waiting, and what it turned away since it started), and a node that turned work away in the

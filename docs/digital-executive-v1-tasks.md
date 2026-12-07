@@ -246,12 +246,15 @@ timers marked as tasks.
 - **Which fires:** a `TIMER_FIRED` from `SY.timer@<its own hive>` (the name the router stamps), on a
   confirmed ED's conscious, whose `metadata.kind` is `task`.
 - **How:** as an LLM turn, on a worker or in the queue, like any turn.
-- **With the queue full, or with the ED not yet confirmed** (the seconds after a restart): it answers
-  `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the fire again (§1, §9).
+- **With the queue full, with the ED not yet confirmed** (the seconds after a restart) **or with the
+  agent stopping:** it answers `NOT_TAKEN` (`node_busy`, retryable), and SY.timer sends the fire again
+  (§1, §9).
 - **A task lost** is a WARN of the conscious that names the ED, the task and its due time:
   - a `NOT_TAKEN` that finds every place of the runtime's direct lane taken is not sent, and
     SY.timer takes no answer within 30 s as the fire delivered;
-  - a fire still waiting for a model worker when the runtime stops is not run.
+  - a fire that had waited 25 s or more for a model worker when the agent began to stop, and found none
+    in the 20 s of its stop, is not run. A younger one goes back to SY.timer as the stop begins (since
+    0.1.192, FINDINGS A-454).
 - **Any other `TIMER_FIRED`** is handled as today.
 
 **The turn's blocks:** the `MEMORY.md` block with its time (§2.2), then the task's:
@@ -262,12 +265,15 @@ Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set 
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
 For: Pedro (pedro@client.example)
 Your answer goes to that conversation. Do the task now, or move it (task_move).
+If you have it open in EVENTS.md, close that line once it is done: nothing does that on its own.
 ```
 
 - **A late fire** says by how much, past a minute late, by the node's clock at the turn's start.
-- **The last line** says the answer goes to that conversation only when it can reach a person there:
-  the conversation names an IO node and carries a `reply_target`. Otherwise it says that nothing
+- **The line after the task** says the answer goes to that conversation only when it can reach a person
+  there: the conversation names an IO node and carries a `reply_target`. Otherwise it says that nothing
   written here is sent.
+- **The last one** is since 0.1.192 (FINDINGS A-458): an ED left open in its notes what it had already
+  done, and told a person it was still pending.
 
 **Its answer** goes into the task's conversation, as a capability's result's does
 (`address_to_conversation`): to the IO node, for the person, in the thread, with the conversation's
