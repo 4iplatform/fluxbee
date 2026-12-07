@@ -174,7 +174,8 @@ pub struct Timings {
     /// How often the check reads the IO's status.
     pub connection_poll: Duration,
     /// How long a person's check waits for an IO's status to say identity confirms the person it
-    /// carries (FINDINGS A-382: 30 s; the IO checks every 10 s); past it, the step is tried again.
+    /// carries (FINDINGS A-382: 30 s; the IO checks every second); past it, the step is tried
+    /// again.
     pub person_wait: Duration,
     /// How often the person's check reads the IO's status.
     pub person_poll: Duration,

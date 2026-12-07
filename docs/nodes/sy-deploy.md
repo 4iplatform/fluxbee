@@ -498,9 +498,10 @@ takes back its removed IO's ILK ([below](#a-removed-deployments-nodes-taken-back
 Before the record goes active (FINDINGS A-382), each IO that carries a person, an `IO` in the work
 role `channel` that works for its ED (a connection's), has its status
 read (`get_node_status`) every 2 s until its
-`node_status.extensions.person_ilk` (io-common's `{ilk, confirmed, reason?}`) says `confirmed` for
-the ED, within 30 s (`check_person:<role>`). The IO checks its person every 10 s against its hive's
-identity SHM, and registers its address on the ED once it is confirmed.
+`node_status.extensions.person_ilk` (the IO skeleton's `{ilk, confirmed, reason?}`) says `confirmed`
+for the ED, within 30 s (`check_person:<role>`). The IO checks its person against its hive's identity
+SHM every second until it is confirmed, then every 10 s (FINDINGS A-453), and registers its address
+on the ED once it is.
 
 - An IO whose status said so when the try began is not read again; no other node (a conscious,
   an agent, a connector, a door) is read for a person.

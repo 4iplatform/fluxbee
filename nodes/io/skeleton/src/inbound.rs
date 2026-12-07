@@ -55,8 +55,11 @@ const SENT_FOR: Duration = Duration::from_secs(15 * 60);
 const SENT_MAX: usize = 10_000;
 /// How many times a message a busy node refused is sent again.
 const RESENDS_MAX: u32 = 2;
-/// How often the person an IO works for is checked against identity.
-const PERSON_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
+/// names it once the IO runs, and waits for the IO to say so (FINDINGS A-453).
+const PERSON_CHECK_UNCONFIRMED: Duration = Duration::from_secs(1);
+/// How often it is checked once confirmed.
+const PERSON_CHECK_CONFIRMED: Duration = Duration::from_secs(10);
 /// How long an identity request for the person's address waits.
 const PERSON_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -814,14 +817,14 @@ impl Inbound {
         }
     }
 
-    /// Checks the person every 10 s against identity's shared memory, and once it is confirmed,
-    /// registers the node's address on it, once.
+    /// Checks the person against identity's shared memory, every second until it is confirmed and
+    /// every 10 s from then on, and once it is confirmed, registers the node's address on it, once.
     async fn watch_person(self: Arc<Self>, person: String, address: String) {
         let mut registered = false;
         let mut refused = false;
-        let mut check = tokio::time::interval(PERSON_CHECK_EVERY);
+        let mut wait = Duration::ZERO;
         loop {
-            check.tick().await;
+            tokio::time::sleep(wait).await;
             let own = find_ilk_by_id_from_hive_id(&self.hive, &self.own_ilk);
             let held = find_ilk_by_id_from_hive_id(&self.hive, &person);
             let verdict = match (own, held) {
@@ -833,6 +836,11 @@ impl Inbound {
                 }
             };
             let confirmed = verdict.is_ok();
+            wait = if confirmed {
+                PERSON_CHECK_CONFIRMED
+            } else {
+                PERSON_CHECK_UNCONFIRMED
+            };
             {
                 let mut view = lock(&self.person);
                 let changed = view.as_ref().map(|view| view.confirmed) != Some(confirmed);

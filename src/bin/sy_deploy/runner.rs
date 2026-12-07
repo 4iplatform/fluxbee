@@ -989,13 +989,13 @@ impl Deployer {
 
     /// An IO's person (FINDINGS A-382): its status read (`get_node_status`) every
     /// `Timings::person_poll` until its `extensions.person_ilk` says identity confirms the person
-    /// its relation names. A status that does not say so yet (the IO checks every 10 s, and its
-    /// hive's identity SHM follows the primary's) is read again, within `Timings::person_wait`,
-    /// past which the step is tried again (`PERSON_NOT_CONFIRMED`, with what it last said). An IO
-    /// whose status says it waits for its credential (`waiting_credential`) is not waited for: its
-    /// channel does not run, and it confirms its person once it runs, taking nothing in before. An
-    /// IO read absent (`node_absent`) is not waited for: the step is tried again at once
-    /// (`NODE_ABSENT`).
+    /// its relation names. A status that does not say so yet (the IO checks every second until it
+    /// does, and its hive's identity SHM follows the primary's) is read again, within
+    /// `Timings::person_wait`, past which the step is tried again (`PERSON_NOT_CONFIRMED`, with
+    /// what it last said). An IO whose status says it waits for its credential
+    /// (`waiting_credential`) is not waited for: its channel does not run, and it confirms its
+    /// person once it runs, taking nothing in before. An IO read absent (`node_absent`) is not
+    /// waited for: the step is tried again at once (`NODE_ABSENT`).
     async fn await_person(&self, desired: &DesiredState, role: &str) -> StepOutcome {
         let Some(node) = desired.nodes.iter().find(|node| node.role == role) else {
             return StepOutcome::Fail {
