@@ -562,13 +562,13 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
     and the answer, an error one too, goes to the conversation's `io_node` with `dst_ilk` the
     person, its `channel`, `entrypoint` and `reply_target` as `meta.context.io`, the thread, and the
     ED as `src_ilk`, never back to the door (`address_to_conversation`);
-  - one the runtime does not run now, its queue full or stopping, goes back to its door with
-    `NOT_TAKEN` (`node_busy`, retryable), since the door keeps it (FINDINGS A-454);
-  - from any other sender, or with no ED confirmed, the field is taken out and the message runs as
-    any other;
-  - from one of them with a conversation that names no thread or no IO node, or when identity
-    cannot be read, the message is neither run nor answered, since a door never gets an answer
-    from the conscious. Each case is a log line.
+  - one the runtime does not run now goes back to its door with `NOT_TAKEN` (`node_busy`, retryable),
+    and the door sends it again (FINDINGS A-454): its queue full, the runtime stopping, the ED the config
+    names not confirmed yet (the seconds after a restart), or identity not readable;
+  - from any other sender, or to a node whose config names no ED, the field is taken out and the
+    message runs as any other;
+  - from one of them with a conversation that names no thread or no IO node, the message is neither run
+    nor answered, since a door never gets an answer from the conscious. Each case is a log line.
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
     renders it for the model, its result's JSON cut at 8 KiB, and last, to close its line in
     `EVENTS.md` (FINDINGS A-458).

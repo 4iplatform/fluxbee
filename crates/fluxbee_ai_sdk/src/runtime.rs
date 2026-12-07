@@ -1269,14 +1269,16 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// §6.1, `screen_capability_result`) against the ED the agent speaks as now and its hive's
     /// identity: one from the ED's capabilities runs in the person's conversation and its answer
     /// goes to the person's IO node (`process_one`); from any other sender the result is taken out
-    /// and the message runs as any other. False for one that must neither run nor be answered: from
-    /// one of the ED's capabilities but not as the contract says, or whose sender identity could
-    /// not be checked for, since a capability's door never gets an answer.
-    fn screen_capability(&self, msg: &mut Message) -> bool {
+    /// and the message runs as any other. False for one that does not run: from one of the ED's
+    /// capabilities but not as the contract says, which is not answered either, since a capability's
+    /// door never gets an answer; or whose sender cannot be checked now, which goes back to it with
+    /// `NOT_TAKEN`, as a task's fire does (FINDINGS A-454).
+    fn screen_capability(&mut self, msg: &mut Message) -> bool {
         let ed = self.metrics.speaks_as.confirmed();
         let identity = self.identity.clone();
         let screen = screen_capability_result(
             msg,
+            configured_person(self.config.speaks_as.as_deref()).is_some(),
             ed.as_deref(),
             self.config.self_ilk_id.as_deref(),
             || identity(),
@@ -1306,6 +1308,23 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                      ED: the result is taken out, and the message runs as any other"
                 );
                 true
+            }
+            ResultScreen::NotNow(reason) => {
+                tracing::info!(
+                    trace_id = %msg.routing.trace_id,
+                    src_l2_name = ?msg.routing.src_l2_name,
+                    reason = %reason,
+                    "a capability's result is not taken now, and its sender sends it again"
+                );
+                if !self.send_not_taken(msg, &reason) {
+                    tracing::warn!(
+                        trace_id = %msg.routing.trace_id,
+                        direct_capacity = self.config.direct_capacity,
+                        "a capability's result is lost: its NOT_TAKEN could not be sent, every place \
+                         of the direct lane taken"
+                    );
+                }
+                false
             }
             ResultScreen::Dropped(reason) => {
                 tracing::warn!(
@@ -1394,7 +1413,7 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
     /// it is not sent, and SY.timer, which takes no answer within 30 s as the fire delivered, loses
     /// the task: a promise not kept, which a WARN names (`warn_task_lost`).
     fn answer_not_taken(&mut self, fire: &Message, task: &Task, detail: &str) {
-        if !self.has_direct_place(DirectPlace::Control) {
+        if !self.send_not_taken(fire, detail) {
             warn_task_lost(
                 configured_person(self.config.speaks_as.as_deref()),
                 &fire.routing.trace_id,
@@ -1407,16 +1426,24 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
                     self.config.direct_capacity
                 ),
             );
-            return;
         }
-        let task = send_reply(
+    }
+
+    /// Tells the sender of `msg` that it was not taken now (`not_taken_node_busy`), from the direct
+    /// lane. False when every one of its places is taken, and the sender is not told.
+    fn send_not_taken(&mut self, msg: &Message, detail: &str) -> bool {
+        if !self.has_direct_place(DirectPlace::Control) {
+            return false;
+        }
+        let answer = send_reply(
             self.writer.clone(),
-            fire.routing.src_l2_name.clone(),
-            not_taken_node_busy(fire, detail),
+            msg.routing.src_l2_name.clone(),
+            not_taken_node_busy(msg, detail),
             self.config.clone(),
             self.metrics.clone(),
         );
-        self.spawn_direct(DirectPlace::Control, task);
+        self.spawn_direct(DirectPlace::Control, answer);
+        true
     }
 
     /// The next task of either lane to end, once one does; None when none runs.
@@ -3621,8 +3648,9 @@ mod tests {
     }
 
     /// docs/digital-executive-v1-stage-3.md §6.1: a result from one of the ED's capabilities runs in
-    /// the person's conversation and its answer goes to the person's IO node as the ED; with no room
-    /// for it, its door is told `NOT_TAKEN`, and sends it again. From any other sender the result is
+    /// the person's conversation and its answer goes to the person's IO node as the ED; with the ED not
+    /// confirmed yet, or with no room for it, its door is told `NOT_TAKEN`, and sends it again. From any
+    /// other sender the result is
     /// taken out and the message is answered as before; one from the door that does not name an IO
     /// node is neither run nor answered.
     #[tokio::test(start_paused = true)]
@@ -3637,13 +3665,16 @@ mod tests {
             },
             Some(ed_identity()),
         );
+        const IO: &str = "IO.wapp.ed4qm7k2xa@worker1";
+        runtime.send(result_turn("result-early", DOOR, IO)).await;
+        let early = runtime.answer().await;
+        assert_not_taken(&early, "result-early", &format!("uuid-of-{DOOR}"));
         runtime.metrics.speaks_as.record(
             "AI.ed4qm7k2xa@worker1",
             ED,
             Ok(ED.to_string()),
             Instant::now(),
         );
-        const IO: &str = "IO.wapp.ed4qm7k2xa@worker1";
         let to_the_persons_io = |answer: &Message| {
             assert!(
                 matches!(&answer.routing.dst, Destination::Unicast(dst) if dst == IO),

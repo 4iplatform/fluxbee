@@ -546,10 +546,10 @@ it:
   ([the WF spec](../spec-systemnode-wf-v1_1.md) §14.5): `no_thread`, `no_conversation`,
   `invalid_input` and `not_expected`, not retryable, and `unavailable` (the engine waits for its
   store), retryable.
-- **An agent (the AI SDK), for what it does not run now:** a task's fire, to SY.timer, with its queue
-  full, its ED not confirmed yet or the agent stopping; a capability's result, to its WF, with its queue
-  full or the agent stopping (since 0.1.192, FINDINGS A-454). `node_busy`, retryable. Any other turn it
-  does not run is answered `ai_runtime_busy`.
+- **An agent (the AI SDK), for what it does not run now:** a task's fire, to SY.timer, and a
+  capability's result, to its WF (since 0.1.192, FINDINGS A-454), with its queue full, its ED not
+  confirmed yet or the agent stopping. `node_busy`, retryable. Any other turn it does not run is answered
+  `ai_runtime_busy`.
 - **An IO node, for an answer its channel does not take**
   ([the IO skeleton](../io/io-skeleton-v1.md) §4, row 8).
 

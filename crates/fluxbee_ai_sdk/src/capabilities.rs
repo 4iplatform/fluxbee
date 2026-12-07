@@ -271,12 +271,15 @@ pub(crate) enum ResultScreen {
         capability: String,
         request_id: String,
     },
-    /// From any other sender, or while the agent speaks as no confirmed ED: the field is taken
-    /// out, and the message runs as any other, as before stage 3.
+    /// From any other sender, or to an agent whose config names no ED: the field is taken out, and
+    /// the message runs as any other, as before stage 3.
     Ignored(String),
-    /// From one of the ED's capabilities but not as the contract says, or from a sender identity
-    /// could not be read for: never run and never answered, since a capability's door never gets
-    /// an answer from the conscious (stage 3 §6.1).
+    /// Whose it is cannot be told now: identity does not confirm yet the ED the agent's config names,
+    /// as in the seconds after a restart, or cannot be read. It goes back to its sender, which sends
+    /// it again (FINDINGS A-454).
+    NotNow(String),
+    /// From one of the ED's capabilities but not as the contract says: never run and never answered,
+    /// since a capability's door never gets an answer from the conscious (stage 3 §6.1).
     Dropped(String),
 }
 
@@ -284,9 +287,11 @@ pub(crate) enum ResultScreen {
 /// §6.1): accepted only from one of the capabilities (`capabilities_of`) of `ed`, the person the
 /// agent speaks as while identity confirms it, as identity says now (`identity`), whose sender
 /// (`routing.src_l2_name`) is the door. An accepted result names its sender as its `capability`,
-/// and its conversation's thread is the turn's. Any other loses the field.
+/// and its conversation's thread is the turn's. `names_ed` says whether the agent's config names an
+/// ED, confirmed or not.
 pub(crate) fn screen_capability_result(
     msg: &mut Message,
+    names_ed: bool,
     ed: Option<&str>,
     self_ilk: Option<&str>,
     identity: impl FnOnce() -> std::result::Result<IdentityIlkSnapshot, String>,
@@ -305,10 +310,13 @@ pub(crate) fn screen_capability_result(
         ResultScreen::Ignored(reason)
     };
     let Some(ed) = ed.map(str::trim).filter(|ed| !ed.is_empty()) else {
-        return ignore(
-            context,
-            "this agent speaks as no ED that identity confirms".to_string(),
-        );
+        return if names_ed {
+            ResultScreen::NotNow(
+                "identity does not confirm yet the executive this agent speaks as".to_string(),
+            )
+        } else {
+            ignore(context, "this agent speaks as no ED".to_string())
+        };
     };
     let Some(sender) = trimmed(msg.routing.src_l2_name.as_deref()) else {
         return ignore(context, "the message names no sender node".to_string());
@@ -316,7 +324,7 @@ pub(crate) fn screen_capability_result(
     let snapshot = match identity() {
         Ok(snapshot) => snapshot,
         Err(err) => {
-            return ResultScreen::Dropped(format!(
+            return ResultScreen::NotNow(format!(
                 "whether {sender} is one of the ED's capabilities cannot be read: {err}"
             ))
         }
@@ -1249,7 +1257,7 @@ mod tests {
     }
 
     fn screen(msg: &mut Message, ed: Option<&str>) -> ResultScreen {
-        screen_capability_result(msg, ed, Some(CONSCIOUS), || Ok(identity(7)))
+        screen_capability_result(msg, false, ed, Some(CONSCIOUS), || Ok(identity(7)))
     }
 
     #[test]
@@ -1272,7 +1280,8 @@ mod tests {
             assert_eq!(result_conversation(&msg), Some(conversation()));
         }
 
-        // From any other sender, or with no ED confirmed: the field goes, and the message runs.
+        // From any other sender, or to an agent that speaks as no ED: the field goes, and the message
+        // runs.
         for (sender, ed) in [
             ("WF.billing.other@worker1", Some(ED)),
             ("WF.calendar.beta@worker1", Some(ED)),
@@ -1297,7 +1306,7 @@ mod tests {
             ResultScreen::Ignored(_)
         ));
 
-        // From one of them, but not as the contract says, or unreadable identity: never run.
+        // From one of them, but not as the contract says: never run.
         let mut odd = done_result();
         odd["conversation"]["io_node"] = json!(DOOR);
         let mut no_thread = done_result();
@@ -1311,13 +1320,16 @@ mod tests {
                 "{result}"
             );
         }
-        let mut unread = result_message(DOOR, done_result());
-        assert!(matches!(
-            screen_capability_result(&mut unread, Some(ED), Some(CONSCIOUS), || Err(
-                "no region".to_string()
-            )),
-            ResultScreen::Dropped(reason) if reason.contains("no region")
-        ));
+        // With the ED not confirmed yet, or identity not readable: not now, and it keeps its field.
+        for (ed, identity) in [
+            (None, Ok(identity(7))),
+            (Some(ED), Err("no region".to_string())),
+        ] {
+            let mut msg = result_message(DOOR, done_result());
+            let screen = screen_capability_result(&mut msg, true, ed, Some(CONSCIOUS), || identity);
+            assert!(matches!(screen, ResultScreen::NotNow(_)), "{screen:?}");
+            assert_eq!(result_conversation(&msg), Some(conversation()));
+        }
 
         // A message without the field, or that is not a user message, is not screened.
         let mut plain = person_message();

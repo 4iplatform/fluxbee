@@ -171,7 +171,7 @@ An entry takes about 90 bytes. A cycle of 4 to 12 entries is 0.4 to 1.1 KB, unde
 |---|---|---|---|
 | An IO (`build_user_message`) | a message enters: a person writes, a person clicks | the IO → its destination | nothing, or what it saw (a click) |
 | A WF | each send of a transition | the WF → its destination | the actions its transition ran, the one that sent this message first: `["send_message", "schedule_timer"]` on Case 4's post to the team |
-| An agent (the AI runtime, as it sends) | each reply | the agent → the requester | the option it chose, when it answers a menu |
+| An agent (the AI runtime, as it sends) | each reply | the agent → the requester | the option it chose, when it answers a menu; `busy` for a turn it did not run; `resent` once an answer that did not reach its node goes again (FINDINGS A-454) |
 | The frontdesk (an agent) | each reply | the frontdesk → the requester | `identity_assigned` or `identity_not_assigned` once it decides, and its result's code (decision 14) |
 | The router | a message with no destination | the router → the destination it picked | `resolve` |
 
