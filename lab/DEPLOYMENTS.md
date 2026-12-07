@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.189** | 2026-12-06 | `8104f0f1` | motherbee + spokes (core): io.email.imap, an ED's mailbox over IMAP and SMTP, the first channel IO on the IO skeleton (docs/io/io-email-imap-v1.md); SY.vault's reserved keys (A-424); SY.deploy's connections, whose check records the IO's state and fails nothing (A-429), with the package `email-imap` 2; the skeleton's A-440, A-441, A-442 and A-444 | ⚠️ installed, gate0289 stopped at its step `thread`: 27 PASS, 1 FAIL, an ED's answers never go out (A-447); fixed in 0.1.190 | snapshot `pre-mail-0-1-189` (`apt install fluxbee=0.1.188` alone, once no ED has a mailbox) |
 | **0.1.188** | 2026-12-05 | `45c6c73d` | motherbee + spokes (core): A-420, the operator's patch: SY.vault's boot re-announcement restarts SY.identity and SY.storage only when the vault answers another postgres secret than the one their pool runs with (the mechanism to review at its root, A-437); A-438, a primary SY.identity that cannot open its database, or load its store, does not start, and systemd tries again every 5 s | ✅ live, gate0288 21 PASS, 0 FAIL, no model call | snapshot `pre-identity-0-1-188` (`apt install fluxbee=0.1.187` alone; nothing recorded changed) |
 | **0.1.187** | 2026-12-04 | `42cbb22b` | motherbee + spokes (core): A-434 + A-435, the operator's call: `rollback_to`, and a going back's `to`, leave out the versions with the content a deployment runs, and `cd_rollback`'s refusal names the way out of a failed upgrade (`cd_upgrade` to the version it runs); A-433, SY.admin's `list_cloud_actions`, which nothing read, removed (registry 36, 139 actions; Cloud's door answers it from the SDK's catalog, as before) | ✅ live, gate0287 32 PASS, 1 FAIL (a copy left until SY.deploy's start: A-436), 2 model calls | snapshot `pre-rollback-0-1-187` (`apt install fluxbee=0.1.186` alone reads the same records) |
 | **0.1.186** | 2026-12-04 | `63c413a3` | motherbee + spokes (core): deployment versions, Release 1 (docs/deployment-versions-v1.md): a deployment's versions by hash, its package and its blanks' values, one per run that ends well; `cd_upgrade` in place and `cd_rollback` to one of its last three versions as a new version, each node's config set live or with a restart (an IO never restarted), the nodes a version drops retired and taken back on their own ILKs; SY.deploy's copies held by the first order, the target and the last three versions; Archi's release refused for a version a deployment holds with another content (`VERSION_IN_USE`); SY.admin's two orders (registry 35, 140 actions) and Cloud's door (40); 8.x's deployments removed and forgotten before the deploy, the standing ED born again | ✅ live, gate0286 61 PASS, 1 FAIL (the gate tool's read, redone), 4 model turns; found A-435 | snapshot `pre-versions-0-1-186` (`apt install fluxbee=0.1.185` alone reads the records, but not one `upgrading`, and a retired node as live) |
@@ -197,6 +198,50 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.189 — io.email.imap, an ED's mailbox (its sends broken: A-447, fixed in 0.1.190)
+
+- **Date:** 2026-12-06 (08:20Z) · **Previous version:** 0.1.188 · **Commit:** `8104f0f1`.
+- **Scope:** motherbee and the three spokes (core). Branches `coa/io-email`, `coa/io-email-imap`,
+  `coa/vault-reserve`, `coa/deploy-connections` and `coa/docs-189`, CI green on each, and the
+  skeleton's own before them (`coa/io-skeleton-refusals`, A-440, A-444).
+- **Why:** the first channel IO written on the IO skeleton, by docs/io/io-email-imap-v1.md.
+- **What changed** (each part in [2026-12-06](logbook/2026-12-06.md)):
+  - the library `io-email` and the node `io.email.imap` (IMAP in, SMTP out);
+  - **SY.vault:** an assign with a `resource_type` reserves a missing key, at version 0, and
+    `has_value` in every listing, read and assign; a put of another type answers
+    `RESOURCE_TYPE_MISMATCH`;
+  - **SY.deploy:** `email-imap` 2; `check_connection` records the IO's state in `connection_check`
+    and fails nothing; `CONNECTION_FAILED` gone;
+  - **docs:** Archi's handbook's mail part, Cloud's contract, SY.vault's and SY.deploy's pages.
+- **Build:** on fb-build from 07:48:11Z (31.1 min); published in 16 s.
+- **The deploy:** the mark at 08:20:00Z; `ops deploy 0.1.189 --snapshot pre-mail-0-1-189 --drop
+  pre-identity-0-1-188` in 269 s: snapshots 32.2 s, the motherbee's apt 128.3 s, its admin on the
+  version 48.4 s, the spokes answering 9.8 s, the installation update call 21.4 s, the hives on the
+  target 14.9 s (ingress1 and worker1 last, 34.9 s after the call), health 6.5 s, clean.
+- **The timeline (`ops timeline`, the mark to the deploy's end):** 2 ERROR, 75 WARN. The two ERROR
+  are SY.identity refusing to start without its database (A-438), twice in 6 s: SY.vault starts last,
+  so the consumers already on 0.1.189 asked the old SY.vault, whose answers had no `has_value`.
+  SY.architect, cognition, the frontdesk and SY.storage logged the same; all came back by themselves
+  in about 7 s, on SY.vault's boot re-announcement. Recorded on A-437.
+- **Checked on 8.x (gate0289, its first run, 08:26:24–08:34:03Z; `scratchpad/gate-tools/r189_gate.py`,
+  git-ignored; 27 PASS, 1 FAIL):**
+  - **The smoke:** a throwaway node RUNNING in 7.0 s on 0.1.189 (`run_node` 3.2 s), stopped; a
+    stopped one reads STOPPED; `cd_catalog` lists `email-imap` 2.
+  - **The connection:** the gate ED active 2.4 s after its order; its mailbox with no password active
+    in 8.2 s, its key reserved, `waiting_credential`; the password put, the IO logged in by itself in
+    1.9 s and read `untrusted_certificate` with the lab's fingerprint; with the pin, `connected`, with
+    no restart.
+  - **A-441:** a wrong password read `auth_failed` and was not tried again (one refused login at the
+    server in 60 s); the right one, `connected` in 2.3 s.
+  - **The refusals:** `RESOURCE_TYPE_MISMATCH` names the blank and not the key; another address,
+    `BLANK_INVALID`.
+  - **The FAIL, `thread`:** the mail was taken and the ED wrote its answer in 6 s, and the IO never
+    sent it: the skeleton's outbound lane dropped every answer (A-447, since 0.1.178, never run live
+    before). Reading why, the IO's address was found never registered on its ED (A-448), and a refused
+    login's detail in the library's format (A-449). The gate stopped there: the rest runs on 0.1.190,
+    from its start.
+- **Rollback:** snapshot `pre-mail-0-1-189`.
 
 ## 0.1.188 — A-420 (SY.vault's boot re-announcement) and A-438 (a primary SY.identity without its database)
 
