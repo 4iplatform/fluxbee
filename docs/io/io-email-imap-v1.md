@@ -188,6 +188,9 @@ decided:
   - To move a mailbox with its history to another server: remove and add.
 - **New mail:** IDLE, renewed every 10 minutes. A server with no IDLE: a round every 60 s, fixed,
   with no config field.
+  - The server tells of a new mail once, with the answer of whatever command runs, and IDLE then tells
+    only of what comes after. So a mail told while a round ran is looked for by another round before
+    the wait (FINDINGS A-462, 0.1.193). Until then it waited for the next mail, or for the renewal.
   - The renewal keeps its own clock: async-imap's starts again with each of the server's
     keepalives, and Dovecot sends one every 2 minutes.
   - Each renewal reads a round too, in case a notice was missed.
