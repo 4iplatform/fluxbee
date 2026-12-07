@@ -1,9 +1,10 @@
 # io.email.imap v1: an ED's mailbox over IMAP and SMTP
 
-**Status: decided, 2026-12-05; being built:** the library `io-email`, the node `io-email-imap` and
-SY.vault's reservation are built (§2, §4), and the rest follows (§15). The operator decided it point by point in the node's
-talk, B1 to B8 ([the logbook](../../lab/logbook/2026-12-05.md)), and each part's choices as it was
-built ([2026-12-06](../../lab/logbook/2026-12-06.md)), on two premises:
+**Status: built and live.** It shipped in 0.1.189, answers its mail since 0.1.190, and 0.1.191 closed
+what its gates found ([DEPLOYMENTS](../../lab/DEPLOYMENTS.md)). §17 says what was checked, and §18
+what is left for later. The operator decided it point by point in the node's talk, B1 to B8
+([the logbook](../../lab/logbook/2026-12-05.md)), and each part's choices as it was built
+([2026-12-06](../../lab/logbook/2026-12-06.md)), on two premises:
 
 - a gap of the skeleton is redefined in the skeleton, never patched in the node: *"si surge algo
   que deba revisar el skeleton, no lo hagas a medida para resolver el problema, redefinimos el
@@ -11,8 +12,9 @@ built ([2026-12-06](../../lab/logbook/2026-12-06.md)), on two premises:
 - the node works with cPanel and Google alike: *"la idea es que este nodo IO pueda trabajar con los
   dos naturalmente"*.
 
-This doc gathers those decisions before the build. It stands on [the IO spec](io-skeleton-v1.md)
-and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not said again here.
+This doc gathers those decisions; §14 to §16 are the build's plan, as it was agreed. It stands on
+[the IO spec](io-skeleton-v1.md) and its [stage 2](io-skeleton-v1-stage-2.md); what they say is not
+said again here.
 
 ## 1. What it is
 
@@ -560,6 +562,8 @@ turns.
   - **the server stopped for 90 s (A-450):** its status said `unreachable` all along, and the IO
     connected again by itself 33 s after the server's start (the wait between two tries grows from
     5 s to 60 s).
+- **Files the ED sends** (0.1.191, 2026-12-07, on the lab's server): asked by mail for a PDF and an
+  Excel file, the ED answered in 9.7 s with both attached. Both open and say what was asked.
 
 ## 18. Later
 
@@ -568,4 +572,5 @@ turns.
 - **The ED writing first** (A-114).
 - **A forged `From`** (A-443, §13).
 - **A pin per server,** when a case needs one.
-- **What a real cPanel mailbox shows:** its headers and its Sent folder.
+- **What a real cPanel mailbox shows:** its headers, its Sent folder, its certificate, and its SMTP
+  server, Exim, where the lab's is Postfix.

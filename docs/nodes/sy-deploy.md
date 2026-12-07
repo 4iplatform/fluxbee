@@ -462,10 +462,10 @@ Its record, `dp5ccccccc`, holds its `connection` `{family: email, address}` and 
 | 5 | `check_person:mailbox` | `get_node_status` (the hive), every 2 s, until `node_status.extensions.person_ilk` says `confirmed` for the ED, or its connection says `waiting_credential` ([below](#the-persons-check)) |
 | 6 | `record_active` | none |
 
-Within 10 s of step 4 the IO confirms its person (step 5 waits for its status to say so), registers
-its address on the ED (taking over the email channel identity made at the ED's birth) and starts
-taking mail since `email.take_since`; one that waits for its credential does so once its key has
-a value.
+After step 4 the IO confirms its person, which it looks for every second (step 5 waits for its status
+to say so), registers its address on the ED (taking over the email channel identity made at the ED's
+birth) and starts taking mail since `email.take_since`; one that waits for its credential does so once
+its key has a value.
 
 **The check** (step 3, docs/io/io-email-imap-v1.md §4) reads the IO's status until its connection
 says a state that is not `connecting`, within 90 s, and writes what it read into the connection's

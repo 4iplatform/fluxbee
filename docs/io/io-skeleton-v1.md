@@ -1,8 +1,9 @@
 # The IO node (v1): its spec, and the skeleton it is built on
 
-**Status: spec, 2026-12-01, agreed by the operator.** Built from zero, on the Rust SDK and the
-system's contracts only. Nothing of the old channel IO nodes is used or cited: they are set aside in
-`TOMIGRATE/` and are no reference.
+**Status: built and live;** the operator agreed the spec on 2026-12-01. It runs since 0.1.189 with its
+first channel IO, [io.email.imap](io-email-imap-v1.md); §7 says what ran live and what no channel has
+used yet. Built from zero, on the Rust SDK and the system's contracts only. Nothing of the old channel
+IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no reference.
 
 ## 1. What was decided
 
@@ -431,8 +432,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - **Becoming an `Outbound`:** a message for the IO that is not a notice or a reply becomes one.
   - Its `reply` is the message's `meta.context.io.reply_target`, taken only when that context names
     this node's channel and address, as an answer carries it back.
-  - Without one, the sender gets `NOT_TAKEN` `no_reply_target`. Writing first to someone waits for
-    FINDINGS A-114; a WF that writes to an IO without it is A-411.
+  - Without one, the sender gets `NOT_TAKEN` `no_reply_target`. Writing first to someone opens the
+    conversation before (below); a WF that writes to an IO without it is A-411.
   - An error, the payload `{"type": "error", "code", "message", "retryable"}`, that answers a
     message this IO sent is told to its writer (row 9).
   - Any other payload that is not `text/v1` gets `NOT_TAKEN` `unsupported_payload`.
@@ -523,8 +524,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
   on.
 
 The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious reads in
-`meta.context.io.notice` ([stage 4](../digital-executive-v1-stage-4.md)), wait for the ED's details
-(§10).
+`meta.context.io.notice`, are the channel's own data ([stage 2](io-skeleton-v1-stage-2.md) §3), not the
+skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 
 ### Row 11: an endpoint, when the channel is called in
 
@@ -601,56 +602,43 @@ The ED's notices (a copy, a machine's mail, a bounce), which the ED's conscious 
   Shared code goes alone (lab/logbook/METHOD.md §9). Stage 1 ships no release, so it reaches a hive
   with the first channel IO's release.
 
-## 7. Tests (stage 1)
+## 7. How it is proven
 
-**The harness:** a router of the test's own on a Unix socket, as the AI SDK's runtime tests do, and a
-fake channel. The skeleton takes its settings from an entry point for tests (`run_with`), and its
-identity lookups through a trait the test answers.
+**Unit tests,** in the crate, run by CI:
 
-- **Boot and config:**
-  - no config: `UNCONFIGURED` and `DEGRADED`;
-  - a `CONFIG_SET` from anyone but SY.admin, or in an `admin` message, is refused;
-  - a valid one: `CONFIGURED`, and `listen` starts;
-  - a field of the wrong type, a failed `check`, a missing credential or a failed `start` is
-    refused, and the running config stays;
-  - a stale version is refused;
-  - a config whose write fails is not applied.
-- **Arrivals:**
-  - an arrival becomes `text/v1` with its context, thread id and writer;
-  - a provision on a miss;
-  - a duplicate is dropped;
-  - a file becomes a blob;
-  - with the router down, the arrival is not taken and is not marked;
-  - a refusal says whether it is lasting: an arrival built wrong, a writer identity refuses as
-    deleted, and a message that cannot be built are; a write of a blob, and any other refusal of
-    identity, are not;
-  - three arrivals in a row refused for good make the node `DEGRADED` (`arrivals_refused`); three
-    taken, or a new instance, clear it.
-- **Sending:**
-  - an answer reaches `send` with its `reply`;
-  - another node's `reply_target` gives `NOT_TAKEN` `no_reply_target`;
-  - `Retry` is tried again;
-  - `Failed` and a send past 60 s become `NOT_TAKEN` `not_sent`;
-  - three sends in a row that fail make the node `DEGRADED` (`sends_failing`); three that go out, or
-    a new instance, clear it; one that goes out between failures starts the run again.
-- **Not taken:**
-  - `NOT_TAKEN` on a sent trace becomes a notice; so does an error that answers it, once;
-  - `node_busy` is sent again;
-  - a reply to the skeleton's own request never reaches `send`.
-- **Status:**
-  - `auth_failed` and a certificate reach `extensions.connection`;
-  - a channel called in is `HEALTHY` without a connection;
-  - a failing `listen` is `DEGRADED` and is started again; between two tries `last_error` is the
-    connection's state, when the server is not reached or not trusted;
-  - status is answered while a send is slow.
-- **Credentials and the ED:**
-  - a changed credential starts a new instance;
-  - a refused login is not started again: the status stays `auth_failed`, saying what tries it
-    again; its credential's notice starts a new instance even with the same value, and the
-    15-minute check does not;
-  - the person: nothing is taken until confirmed, set and cleared by `CONFIG_SET`, its address
-    registered once.
-- **Shutdown:** `SIGTERM` finishes the send in flight and closes the sender.
+- **Contract and config:** a contract's own mistakes; a config checked by type, with its unknown keys
+  and its credentials; a refused config leaves the running one.
+- **Credentials:** one not there yet, one that changes or goes, a refused login that waits.
+- **Arrivals:** the window that joins a writer's pieces; a message id remembered and claimed; which
+  refusals are lasting; the channel's own data; the person confirmed, and its name.
+- **Sending:** what is for the channel and what is a notice; only its `io.dst_node` makes it send;
+  `Retry` and `Failed`; a busy node, an error and a `NOT_TAKEN` told to the writer once.
+- **Status:** the connection's state, also between two tries; three failed sends or refused arrivals
+  in a row, and what clears them.
+- **Writing first and calls in:** the person's address, a conversation opened, a call answered once.
+
+No test runs the node whole, with a router. That is the live gates' part.
+
+**Live on 8.x, with io.email.imap** (gate0289 on 0.1.190 and gate0291 on 0.1.191,
+[DEPLOYMENTS](../../lab/DEPLOYMENTS.md)):
+
+- started and configured; its credential put after the order, changed, and refused;
+- its person confirmed and its address registered;
+- arrivals with files, from writers identity did not know;
+- answers in their thread, with files; a task's later answer; another node's send refused; a send that
+  failed, told in its status;
+- an agent's error told to the writer;
+- the server down and back, and an upgrade with the mailbox connected.
+
+**Not run live yet,** since no channel uses it:
+
+- messages in pieces, and their window (rows 6 and 7);
+- a channel called in through SY.edge (row 11);
+- an IO that works for no person;
+- `CONVERSATION_OPEN` (row 8), which no AI node sends until the ED's side is built (FINDINGS A-114).
+
+The skeleton's first live run found two failures its tests had not (A-447 and A-448). So the first
+channel that uses one of these proves it on 8.x before more is built on it.
 
 ## 8. Keeping every developer on it (R1)
 
@@ -693,11 +681,12 @@ identity lookups through a trait the test answers.
 3. **Then the first channel IO,** io.email.imap (the operator's choice, 2026-12-03, as io.imap;
    named by R8 on 2026-12-05), with its own design
    first ([io-email-imap-v1](io-email-imap-v1.md)), written from zero on the skeleton and gated on
-   8.x.
+   8.x: live, 0.1.189 to 0.1.191 (2026-12-06 and 2026-12-07).
 
 ## 10. Later
 
-- The ED's details (its notices, its timing) and writing first (FINDINGS A-114): designed in
-  [stage 2](io-skeleton-v1-stage-2.md).
-- An endpoint of the node's own.
+- The ED's side of writing first, a task for a person (FINDINGS A-114). The skeleton's part is built
+  (row 8).
+- An endpoint of the node's own (row 11), with the first node that needs it.
+- Groups in a channel, with the IO that brings them ([stage 2](io-skeleton-v1-stage-2.md) §9).
 - `NODE_HELP`.

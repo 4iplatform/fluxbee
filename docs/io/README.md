@@ -13,7 +13,7 @@ R8).
   not there yet, and the AI SDK's part.
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
 - [io-email-imap-v1.md](io-email-imap-v1.md): the first channel IO, an ED's mailbox over IMAP and
-  SMTP: the decisions of its talk, gathered before the build.
+  SMTP, live: how it works, what was checked and what is left for later.
 
 The motherbee's web node, Fluxbee Cloud's door and the public blobs' curator are SY services, not
 IO nodes ([io-to-sy-v1](../io-to-sy-v1.md)): [SY.web](../nodes/sy-web.md),
