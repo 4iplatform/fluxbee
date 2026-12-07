@@ -263,22 +263,24 @@ impl NodeReceiver {
         Self { rx, info }
     }
 
-    /// The next message, with its frame's length.
-    pub(crate) async fn recv_sized(&mut self) -> Result<Received, NodeError> {
-        match self.rx.recv().await {
-            Some(Ok(received)) => Ok(received),
-            Some(Err(err)) => Err(err),
-            None => {
-                self.info.state.set_connected(false);
-                Err(NodeError::Disconnected)
-            }
+    /// The next message, with its frame's length, or the error that took the link down, which comes
+    /// back by itself. `None` once the link has ended for good: the node closed it
+    /// (`NodeSender::close`), and nothing comes any more.
+    pub(crate) async fn recv_sized(&mut self) -> Option<Result<Received, NodeError>> {
+        let received = self.rx.recv().await;
+        if received.is_none() {
+            self.info.state.set_connected(false);
         }
+        received
     }
 
     /// The next message, without its frame's length: for the timer client's tests.
     #[cfg(test)]
     pub(crate) async fn recv(&mut self) -> Result<Message, NodeError> {
-        self.recv_sized().await.map(|(msg, _)| msg)
+        match self.recv_sized().await {
+            Some(received) => received.map(|(msg, _)| msg),
+            None => Err(NodeError::Disconnected),
+        }
     }
 
     #[cfg(test)]

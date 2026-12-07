@@ -1376,26 +1376,27 @@ impl RouterDispatcher {
         self.metric_abandoned_requests.load(Ordering::Relaxed)
     }
 
+    /// Takes what the link brings until the link ends for good, with the node's own goodbye
+    /// (`NodeSender::close`, FINDINGS A-463).
     async fn recv_loop(self: Arc<Self>, mut receiver: NodeReceiver) {
-        loop {
-            match receiver.recv_sized().await {
+        while let Some(received) = receiver.recv_sized().await {
+            match received {
                 Ok((msg, frame_len)) => self.dispatch(msg, frame_len).await,
                 Err(err) if receiver_error_is_connection_loss(&err) => {
                     tracing::warn!(
                         error = %err,
                         "rpc router recv connection lost; draining pending waiters"
                     );
+                    // The SDK's connection manager reconnects by itself and feeds this receiver
+                    // again.
                     self.drain_pending_waiters().await;
-                    // The SDK's connection manager reconnects transparently
-                    // and resumes feeding this receiver. Keep looping; if
-                    // recv permanently fails the next iteration also errors
-                    // out and we drain again (idempotent).
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "rpc router recv error");
                 }
             }
         }
+        self.drain_pending_waiters().await;
     }
 
     /// Routes `msg`, whose frame was `frame_len` bytes: the command channels count their bytes by
@@ -3491,16 +3492,13 @@ mod tests {
     /// AF-P2a: an RPC sent while the SDK marks the connection as down must
     /// fail fast with `Disconnected`, not register a waiter and time out.
     /// We trip the disconnect flag by closing the inbound channel inside
-    /// the harness: the recv loop sees `Disconnected`, calls
-    /// `drain_pending_waiters`, and flips `is_connected()` to false via the
-    /// `NodeReceiver::recv()` Disconnected path.
+    /// the harness, as a link that ended for good: the recv loop calls
+    /// `drain_pending_waiters` and ends, and `NodeReceiver::recv_sized`
+    /// flips `is_connected()` to false.
     #[tokio::test]
     async fn send_with_matcher_fails_fast_when_sender_is_disconnected() {
         let (client, harness) = RouterDispatcherTestHarness::new("SY.test@hive", simple_profile());
-        // Force the SDK to observe a disconnect: dropping the harness's
-        // inbound transmitter closes the receiver, the recv loop errors out
-        // with `Disconnected`, and `NodeReceiver::recv` flips the shared
-        // ConnectionState to disconnected.
+        // Dropping the harness's inbound transmitter closes the receiver.
         drop(harness);
         // Give the recv loop a tick to observe the closed channel.
         sleep(Duration::from_millis(50)).await;
@@ -3509,6 +3507,8 @@ mod tests {
             !client.sender_snapshot().is_connected(),
             "sender should report disconnected after recv loop drained"
         );
+        // A-463: the loop held the other reference; it does not go round on a link that is gone.
+        assert_eq!(Arc::strong_count(&client), 1, "the recv loop has ended");
         let err = client
             .send_system_rpc(SystemRpcRequest {
                 target: "SY.target@hive",
