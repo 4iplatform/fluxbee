@@ -551,6 +551,15 @@ turns.
   - Gmail does not group mails whose `References` name a root no mail carries: two new mails of one
     opened conversation show as two threads until the person answers. To weigh when the ED writes
     first (A-114).
+- **Seen in gate0291** (0.1.191, 2026-12-07), the three points gate0289 left:
+  - **files (A-451):** a PDF, an image and an attached mail read in one mail; an Excel file, a zip, a
+    PDF with a password, one of 650 pages, a broken image and files over the size limits told by the
+    ED, which answered the rest of each mail. A PDF that alone passes the model's context leaves out
+    the other files of its mail too: the provider names none;
+  - **an agent's error (A-452):** the writer told 3.2 s after their mail, once, with the fixed notice;
+  - **the server stopped for 90 s (A-450):** its status said `unreachable` all along, and the IO
+    connected again by itself 33 s after the server's start (the wait between two tries grows from
+    5 s to 60 s).
 
 ## 18. Later
 

@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.190** | 2026-12-06 | `db493af0` | motherbee + spokes (core): the IO skeleton sends an ED's answers (A-447) and registers its address on its ED (A-448); io.email.imap's refused login says the server's words (A-449) | ✅ live, gate0289 whole: every check passed (78 PASS; 4 FAIL of the gate's own tools, fixed and run again); it found A-450, A-451 and A-452, open | snapshot `pre-mailsend-0-1-190` (`apt install fluxbee=0.1.189` alone brings back a mailbox that never answers) |
+| **0.1.191** | 2026-12-07 | `86e811dd` | motherbee + spokes (core): a file the model cannot take no longer fails an agent's turn (A-451): it goes as a line that names it and says why, and so does one the provider refuses for what it holds; the IO skeleton tells a writer whose message was answered with an error (A-452), and between two tries `last_error` says the connection's state (A-450) | ✅ live, gate0291: every check passed (33 PASS; 2 FAIL of the gate's own tool, fixed and run again); it found A-453, low | snapshot `pre-files-0-1-191` (`apt install fluxbee=0.1.190` alone; nothing recorded changed) |
+| **0.1.190** | 2026-12-06 | `db493af0` | motherbee + spokes (core): the IO skeleton sends an ED's answers (A-447) and registers its address on its ED (A-448); io.email.imap's refused login says the server's words (A-449) | ✅ live, gate0289 whole: every check passed (78 PASS; 4 FAIL of the gate's own tools, fixed and run again); it found A-450, A-451 and A-452, fixed in 0.1.191 | snapshot `pre-mailsend-0-1-190` (`apt install fluxbee=0.1.189` alone brings back a mailbox that never answers) |
 | **0.1.189** | 2026-12-06 | `8104f0f1` | motherbee + spokes (core): io.email.imap, an ED's mailbox over IMAP and SMTP, the first channel IO on the IO skeleton (docs/io/io-email-imap-v1.md); SY.vault's reserved keys (A-424); SY.deploy's connections, whose check records the IO's state and fails nothing (A-429), with the package `email-imap` 2; the skeleton's A-440, A-441, A-442 and A-444 | ⚠️ installed, gate0289 stopped at its step `thread`: 27 PASS, 1 FAIL, an ED's answers never go out (A-447); fixed in 0.1.190 | snapshot `pre-mail-0-1-189` (`apt install fluxbee=0.1.188` alone, once no ED has a mailbox) |
 | **0.1.188** | 2026-12-05 | `45c6c73d` | motherbee + spokes (core): A-420, the operator's patch: SY.vault's boot re-announcement restarts SY.identity and SY.storage only when the vault answers another postgres secret than the one their pool runs with (the mechanism to review at its root, A-437); A-438, a primary SY.identity that cannot open its database, or load its store, does not start, and systemd tries again every 5 s | ✅ live, gate0288 21 PASS, 0 FAIL, no model call | snapshot `pre-identity-0-1-188` (`apt install fluxbee=0.1.187` alone; nothing recorded changed) |
 | **0.1.187** | 2026-12-04 | `42cbb22b` | motherbee + spokes (core): A-434 + A-435, the operator's call: `rollback_to`, and a going back's `to`, leave out the versions with the content a deployment runs, and `cd_rollback`'s refusal names the way out of a failed upgrade (`cd_upgrade` to the version it runs); A-433, SY.admin's `list_cloud_actions`, which nothing read, removed (registry 36, 139 actions; Cloud's door answers it from the SDK's catalog, as before) | ✅ live, gate0287 32 PASS, 1 FAIL (a copy left until SY.deploy's start: A-436), 2 model calls | snapshot `pre-rollback-0-1-187` (`apt install fluxbee=0.1.186` alone reads the same records) |
@@ -199,6 +200,60 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.191 — an ED answers a mail whatever its files (A-451), and its writer is told when it fails (A-452)
+
+- **Date:** 2026-12-07 (15:49Z) · **Previous version:** 0.1.190 · **Commit:** `86e811dd`.
+- **Scope:** motherbee and the three spokes (core); what changed is the AI SDK (ai.generic, the
+  frontdesk and Archi) and the IO skeleton. Branches `coa/io-skeleton-errors` (`78aba147`),
+  `coa/ai-sdk-files` (`c74c5bc2`) and `coa/ai-refused-file` (`c6a56a8d`), CI green on each.
+- **Why:** what gate0289 found on 0.1.190 (its entry), the operator's OK to the three points.
+- **What changed:**
+  - **A file the model cannot take (A-451)** goes as a line that names it, its type and why, and the
+    turn runs: its type, its size (10 MB; 7.5 MB an image), a ninth one, a blob that cannot be read. A
+    file's bytes say what it is before its type does; any UTF-8 file is read as text; an attached mail
+    goes as its headers, its text and its files' names.
+  - **A file the provider refuses for what it holds** (a PDF with a password, a broken image) goes as a
+    line too, and the request is asked again. Found before the release, by asking the provider on 8.x
+    through Archi's upload. `provider_attachment_invalid_request` is gone.
+  - **An agent's error (A-452)** that answers a message of the IO is told to its writer with the fixed
+    notice, once; the IO's log has its code.
+  - **`last_error` (A-450)** says the connection's state between two tries.
+- **Build:** on fb-build 15:25:01–15:48:44Z (23.7 min); published in 15 s.
+- **The deploy:** the mark at 15:49:17Z; `ops deploy 0.1.191 --snapshot pre-files-0-1-191 --drop
+  pre-mailsend-0-1-190` in 302 s: snapshots 35.6 s, the motherbee's apt 147.8 s, its admin on the
+  version 48.0 s, the spokes answering 8.8 s, the installation update call 31.7 s, the hives on the
+  target 14.7 s (worker1 last, 43.9 s after the call), health 5.9 s, clean. The timeline: no ERROR, 66
+  WARN, the deploy's usual.
+- **Checked on 8.x (gate0291, 15:54:37–16:08:16Z; `scratchpad/gate-tools/r191_gate.py`, git-ignored; 33
+  PASS, 2 FAIL, 5 to read; 14 model turns):**
+  - **The smoke:** a throwaway node RUNNING in 4.5 s on 0.1.191 (`run_node` 3.1 s), stopped; a stopped
+    one reads STOPPED; `cd_catalog` lists `email-imap` 2.
+  - **The connection,** its password saved before the order and the pin in it: the ED active in 2.5 s,
+    its mailbox in 15.5 s. It was `connected` at 5.6 s: the rest was the IO's round of 10 s to confirm
+    its person (A-453).
+  - **Files (A-451):** a PDF, an image and an attached mail, all read, 9.9 s; an Excel file and a zip
+    told, an invitation read, 13.6 s; a PDF sent as octet-stream and a CSV under Excel's type, both
+    read, 10.8 s; a file of 11 MB and an image of 8 MB told, 30.0 s; nine notes, the ninth opened by
+    the ED itself, 12.4 s.
+  - **Files the provider refuses:** a PDF with a password and a broken image told, the good PDF read,
+    each refused once in the whole turn, 13.6 s; a PDF of 650 pages told, with the provider's limit of
+    600, and the invoice beside it read, 13.0 s; one of 590 pages passes the model's context (2.5
+    million tokens) and the provider names no file, so both were left out and the ED said so, 24.3 s.
+  - **An agent's error (A-452):** the turn made to fail (`max_output_tokens` 16), the writer told 3.2 s
+    after the mail, once, alone, `Auto-Submitted`: *"I couldn't take your message."*; the IO's WARN has
+    `code=provider_output_truncated`; the next mail answered.
+  - **`last_error` (A-450):** the IMAP server stopped 90 s, `unreachable` in its 25 reads, connected
+    again by itself 32.7 s after the start; another certificate's pin, `untrusted_certificate` in its
+    11 reads, connected with the right one.
+  - **The thread** as in gate0289, answered in 12.7 s; 18 IMAP logins in the whole gate, none refused.
+  - **The 2 FAIL were the tool's:** it looked for a word without its accent, and cut an answer at a line
+    that starts with "El". Fixed and run again: both passed.
+  - **The gate's window:** no ERROR and 19 WARN in the core's logs, all known.
+- **Clean:** the gate's ED removed and forgotten, its ILKs purged, and the lab's senders' with Gmail's
+  bounce sender's; the mailboxes emptied. The keys `gate0289-laura`, `gate0289-laura-2` and
+  `gate0289-gmail` deleted, on the operator's word.
+- **Rollback:** snapshot `pre-files-0-1-191`.
 
 ## 0.1.190 — the IO skeleton's sends (A-447) and address (A-448): an ED answers its mail
 

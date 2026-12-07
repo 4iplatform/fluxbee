@@ -1959,7 +1959,7 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
 
 #### What is not there yet
 
-- **Google mail:** `email-google`, a connection with an `oauth` credential (provider `google`),
+- **Google mail:** `email-gmail`, a connection with an `oauth` credential (provider `google`),
   does not ship yet: it waits for Fluxbee Cloud's OAuth credentials in the hive's vault. Its sheet
   will say `credential.kind: "oauth"` with its `provider` and `scopes`; Cloud runs the provider's
   login, stores what it gives with `put_token`, and the order names that key, as for a password.
@@ -2155,9 +2155,8 @@ post '{"op":"list_cloud_actions"}'
    until its fixed expiry (24 h by default, 30 days at most), also after its node is deleted or its
    tenant deleted or suspended; the node that published it, or the operator, can take it down
    sooner.
-10. **Digital Executives** (§5.9): one email per ED; no op edits a deployment (a connection's
-    settings change by removing it and adding it again); `cd_list` pages (`limit`, `cursor`),
-    from 0.1.179.
+10. **Digital Executives** (§5.9): one email per ED, and a connection's address never changes
+    (another address is another connection); `cd_list` pages (`limit`, `cursor`), from 0.1.179.
 
 ---
 
@@ -2800,6 +2799,21 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.190 and 0.1.191:** on PROD, 2026-12-07 from 02:29Z and from 15:54Z, through Cloud's door
+(`lab/DEPLOYMENTS.md`, both versions), an ED's mailbox on a lab server and on Gmail. `cd_catalog`
+lists `email-imap` 2 with its ten blanks. An order that named a key of another type answered
+`RESOURCE_TYPE_MISMATCH` in 0.70 s, naming the blank, nothing done. With no password, the connection
+was accepted in 0.77 s and `active` in 5.8 s, `waiting_credential`, its key reserved (`has_value:
+false`, `version: 0`); the `put_token` on that key, and the IO logged in by itself in 2.1 s and read
+`untrusted_certificate` with the fingerprint; `cd_upgrade` with it was `active` in 7.0 s,
+`connected`, the IO not restarted. With its password stored first and the pin in the order, the
+connection was `active` in 15.5 s, `connected`. A wrong password read `auth_failed` in 5.1 s and was
+tried once in a minute; the right one, `connected` 1.7 s after its `put_token`. `cd_upgrade` with
+another address answered `BLANK_INVALID` in 0.66 s. Gmail took an app password with no pin,
+connected 13.4 s after the order. With the server stopped for 90 s, `last_error` said `unreachable`
+in every read, and the IO connected again by itself. The ED's answers came 10 to 30 s after each
+mail, the longest with 19 MB of files.
 
 **0.1.187:** on PROD, 2026-12-05 from 00:47Z, through Cloud's door (`lab/DEPLOYMENTS.md`,
 0.1.187): a capability's upgrade failed at an agent's config, and `cd_rollback` answered
