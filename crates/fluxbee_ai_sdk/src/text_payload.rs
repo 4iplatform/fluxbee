@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig};
 use fluxbee_sdk::payload::TextV1Payload;
+use mail_parser::{Address, MessageParser, MimeHeaders};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,6 +21,11 @@ pub fn build_text_response(content: impl Into<String>) -> Result<Value> {
 const DEFAULT_MAX_ATTACHMENTS: usize = 8;
 const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 const DEFAULT_MAX_ATTACHMENT_TEXT_CHARS: usize = 100_000;
+/// The largest image a provider takes: Anthropic's 10 MB, which it counts on the base64 text, four
+/// bytes for each three of the image.
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024 / 4 * 3;
+/// An attached mail's type.
+const MAIL_MIME: &str = "message/rfc822";
 
 #[derive(Debug, Clone)]
 pub struct ModelInputOptions {
@@ -61,13 +67,31 @@ impl Default for TextResponseOptions {
     }
 }
 
-/// An attachment with its bytes, read and checked against its BlobRef (FINDINGS A-56). A non-text
-/// attachment that has not arrived yet has no bytes: building the model parts reports it, as before.
+/// An attachment and what the model gets of it, its bytes read and checked against its BlobRef
+/// (FINDINGS A-56).
 #[derive(Debug, Clone)]
 pub struct ResolvedModelAttachment {
     pub blob_ref: BlobRef,
-    pub data: Option<Vec<u8>>,
-    pub text_content: Option<String>,
+    pub content: AttachmentContent,
+}
+
+/// What the model gets of an attachment. A file it cannot take never fails the turn: it gets a line
+/// that names the file and says why (the operator, 2026-12-07, FINDINGS A-451).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentContent {
+    /// Its text; an attached mail's, its headers and its body (`mail_text`).
+    Text(String),
+    Image {
+        media_type: String,
+        data: Vec<u8>,
+    },
+    /// Any other file. Which ones a model takes is its provider's matter (llm.rs).
+    Document {
+        media_type: String,
+        data: Vec<u8>,
+    },
+    /// Nothing, for this reason.
+    NotGiven(String),
 }
 
 #[derive(Debug, Clone)]
@@ -111,64 +135,55 @@ impl Default for ModelUserContentOptions {
     }
 }
 
-pub async fn build_model_user_content_parts(
-    input: &ResolvedModelInput,
-) -> std::result::Result<Vec<ModelContentPart>, ModelInputPayloadError> {
-    build_model_user_content_parts_with_options(input, &ModelUserContentOptions::default()).await
+pub fn build_model_user_content_parts(input: &ResolvedModelInput) -> Vec<ModelContentPart> {
+    build_model_user_content_parts_with_options(input, &ModelUserContentOptions::default())
 }
 
-pub async fn build_model_user_content_parts_with_options(
+/// The message's text, when it has one, and a part for each attachment.
+pub fn build_model_user_content_parts_with_options(
     input: &ResolvedModelInput,
     options: &ModelUserContentOptions,
-) -> std::result::Result<Vec<ModelContentPart>, ModelInputPayloadError> {
+) -> Vec<ModelContentPart> {
     let mut parts = Vec::new();
     if !input.main_text.trim().is_empty() {
         parts.push(ModelContentPart::Text {
             text: input.main_text.clone(),
         });
     }
-
-    for attachment in &input.attachments {
-        validate_model_attachment(attachment)?;
-
-        if let Some(text) = &attachment.text_content {
-            let blob_name = &attachment.blob_ref.blob_name;
-            parts.push(ModelContentPart::Text {
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    for ResolvedModelAttachment { blob_ref, content } in &input.attachments {
+        let label = format!(
+            "{}, {}, blob {}",
+            blob_ref.filename_original, blob_ref.mime, blob_ref.blob_name
+        );
+        parts.push(match content {
+            AttachmentContent::Text(text) => ModelContentPart::Text {
                 text: format!(
-                    "Attachment ({}, {}, blob {blob_name}):\n{}",
-                    attachment.blob_ref.filename_original,
-                    attachment.blob_ref.mime,
-                    attachment_text(text, options.max_text_chars, blob_name)
+                    "Attachment ({label}):\n{}",
+                    attachment_text(text, options.max_text_chars, blob_ref)
                 ),
-            });
-            continue;
-        }
-
-        let data = attachment.data.as_ref().ok_or_else(|| {
-            ModelInputPayloadError::BlobNotFound(format!(
-                "Failed to read attachment blob '{}': not in the blob store",
-                attachment.blob_ref.blob_name
-            ))
-        })?;
-        if is_supported_image_mime(&attachment.blob_ref.mime) {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-            parts.push(ModelContentPart::Image {
-                media_type: attachment.blob_ref.mime.clone(),
-                data_base64: encoded,
+            },
+            AttachmentContent::Image { media_type, data } => ModelContentPart::Image {
+                media_type: media_type.clone(),
+                data_base64: base64.encode(data),
                 detail: options.image_detail.clone(),
-            });
-            continue;
-        }
-
-        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        parts.push(ModelContentPart::Document {
-            media_type: attachment.blob_ref.mime.clone(),
-            filename: canonical_attachment_filename(attachment),
-            data_base64: encoded,
+            },
+            AttachmentContent::Document { media_type, data } => ModelContentPart::Document {
+                media_type: media_type.clone(),
+                filename: blob_ref.filename_original.clone(),
+                data_base64: base64.encode(data),
+            },
+            AttachmentContent::NotGiven(reason) => ModelContentPart::Text {
+                text: not_given_line(&label, reason),
+            },
         });
     }
+    parts
+}
 
-    Ok(parts)
+/// What the model reads in the place of a file it does not get, `label` naming it.
+pub(crate) fn not_given_line(label: &str, reason: &str) -> String {
+    format!("Attachment ({label}), not given to you: {reason}.")
 }
 
 pub fn build_text_response_with_options(
@@ -190,12 +205,12 @@ pub fn build_text_response_with_options(
     payload.to_value().map_err(AiSdkError::from)
 }
 
+/// Why a message cannot be read at all: its payload, or the blob of its own text. An attachment never
+/// is (`AttachmentContent::NotGiven`).
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ModelInputPayloadError {
     #[error("invalid payload: {0}")]
     InvalidPayload(String),
-    #[error("invalid attachment: {0}")]
-    InvalidAttachment(String),
     #[error("blob toolkit unavailable: {0}")]
     BlobToolkitUnavailable(String),
     #[error("blob not found: {0}")]
@@ -204,34 +219,26 @@ pub enum ModelInputPayloadError {
     BlobIo(String),
     #[error("blob too large: {0}")]
     BlobTooLarge(String),
-    #[error("unsupported attachment mime: {0}")]
-    UnsupportedAttachmentMime(String),
-    #[error("too many attachments: {0}")]
-    TooManyAttachments(String),
+    #[error("the text's blob is not text: {0}")]
+    ContentNotText(String),
 }
 
 impl ModelInputPayloadError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidPayload(_) => "invalid_payload",
-            Self::InvalidAttachment(_) => "invalid_attachment",
             Self::BlobToolkitUnavailable(_) => "blob_toolkit_unavailable",
             Self::BlobNotFound(_) => "BLOB_NOT_FOUND",
             Self::BlobIo(_) => "BLOB_IO_ERROR",
             Self::BlobTooLarge(_) => "BLOB_TOO_LARGE",
-            Self::UnsupportedAttachmentMime(_) => "unsupported_attachment_mime",
-            Self::TooManyAttachments(_) => "too_many_attachments",
+            Self::ContentNotText(_) => "content_not_text",
         }
     }
 
     pub fn retryable(&self) -> bool {
         !matches!(
             self,
-            Self::InvalidPayload(_)
-                | Self::InvalidAttachment(_)
-                | Self::BlobTooLarge(_)
-                | Self::UnsupportedAttachmentMime(_)
-                | Self::TooManyAttachments(_)
+            Self::InvalidPayload(_) | Self::BlobTooLarge(_) | Self::ContentNotText(_)
         )
     }
 
@@ -289,24 +296,11 @@ pub async fn resolve_model_input_from_payload_with_options(
         ModelInputPayloadError::InvalidPayload(format!("Invalid text/v1 payload: {err}"))
     })?;
 
-    if text_payload.attachments.len() > options.max_attachments {
-        return Err(ModelInputPayloadError::TooManyAttachments(format!(
-            "received {} attachments, max allowed is {}",
-            text_payload.attachments.len(),
-            options.max_attachments
-        )));
-    }
-
     let blob = blob_toolkit(options.blob_root.as_ref())?;
     let main_text = if let Some(inline) = text_payload.content {
         inline
     } else if let Some(content_ref) = text_payload.content_ref {
-        validate_blob_limits(
-            &content_ref,
-            options.max_attachment_bytes,
-            true,
-            options.multimodal,
-        )?;
+        validate_content_ref(&content_ref, options.max_attachment_bytes)?;
         load_blob_text(&blob, &content_ref, "content_ref", options.resolve_retry).await?
     } else {
         String::new()
@@ -314,57 +308,48 @@ pub async fn resolve_model_input_from_payload_with_options(
 
     let mut resolved_attachments = Vec::new();
     let mut attachment_blocks = Vec::new();
+    let mut given = 0;
     for (idx, attachment) in text_payload.attachments.iter().enumerate() {
-        validate_blob_limits(
-            attachment,
-            options.max_attachment_bytes,
-            false,
-            options.multimodal,
-        )?;
-
-        let data = match read_blob_bytes(&blob, attachment, "attachments[]", options.resolve_retry)
-            .await
-        {
-            Ok(data) => Some(data),
-            // Only text is needed now; other bytes are needed when the parts are built.
-            Err(ModelInputPayloadError::BlobNotFound(_)) if !is_textual_mime(&attachment.mime) => {
-                None
-            }
-            Err(err) => return Err(err),
-        };
-        // Text goes into the prompt as text; only other attachments keep their bytes.
-        let (data, text_content) = if is_textual_mime(&attachment.mime) {
-            (
-                None,
-                data.map(|data| String::from_utf8_lossy(&data).to_string()),
-            )
+        let content = if given == options.max_attachments {
+            AttachmentContent::NotGiven(format!(
+                "only the first {} files of a message are",
+                options.max_attachments
+            ))
         } else {
-            (data, None)
+            read_attachment(&blob, attachment, options).await
         };
-        resolved_attachments.push(ResolvedModelAttachment {
-            blob_ref: attachment.clone(),
-            data,
-            text_content,
-        });
-
-        let slot = idx + 1;
+        let body = match &content {
+            AttachmentContent::Text(text) => {
+                attachment_text(text, options.max_attachment_text_chars, attachment)
+            }
+            AttachmentContent::NotGiven(reason) => format!("[not given to you: {reason}]"),
+            AttachmentContent::Image { .. } | AttachmentContent::Document { .. } => String::new(),
+        };
+        if let AttachmentContent::NotGiven(reason) = &content {
+            // Without its name, which is the person's, nor its blob's (FINDINGS A-106).
+            tracing::info!(mime = %attachment.mime, size = attachment.size, reason = %reason,
+                "an attachment is not given to the model");
+        } else {
+            given += 1;
+        }
         let mut block = format!(
-            "[attachment #{slot}: {} | {} | {} | blob {}]",
-            attachment.filename_original, attachment.mime, attachment.size, attachment.blob_name
+            "[attachment #{}: {} | {} | {} | blob {}]",
+            idx + 1,
+            attachment.filename_original,
+            attachment.mime,
+            attachment.size,
+            attachment.blob_name
         );
-        if let Some(text) = resolved_attachments
-            .last()
-            .and_then(|resolved| resolved.text_content.as_ref())
-        {
+        if !body.is_empty() {
             block.push('\n');
-            block.push_str(&attachment_text(
-                text,
-                options.max_attachment_text_chars,
-                &attachment.blob_name,
-            ));
+            block.push_str(&body);
         }
         block.push_str("\n[attachment_end]");
         attachment_blocks.push(block);
+        resolved_attachments.push(ResolvedModelAttachment {
+            blob_ref: attachment.clone(),
+            content,
+        });
     }
 
     if attachment_blocks.is_empty() {
@@ -385,6 +370,121 @@ pub async fn resolve_model_input_from_payload_with_options(
         prompt_text,
         attachments: resolved_attachments,
     })
+}
+
+/// What the model gets of `attachment`, read from its blob.
+async fn read_attachment(
+    blob: &BlobToolkit,
+    attachment: &BlobRef,
+    options: &ModelInputOptions,
+) -> AttachmentContent {
+    if attachment.size > options.max_attachment_bytes {
+        return AttachmentContent::NotGiven(format!(
+            "it is over {} MB, the most a file may have",
+            options.max_attachment_bytes / (1024 * 1024)
+        ));
+    }
+    match read_blob_bytes(blob, attachment, "attachments[]", options.resolve_retry).await {
+        Ok(data) => attachment_content(&attachment.mime, data, options.multimodal),
+        Err(err) => {
+            // The code alone: the error names the blob, which is the permission to read it (A-106).
+            tracing::warn!(code = err.code(), mime = %attachment.mime, size = attachment.size,
+                "an attachment's blob was not read");
+            AttachmentContent::NotGiven("its file could not be read in this hive".to_string())
+        }
+    }
+}
+
+/// What the model gets of a file of type `mime` that holds `data`. Its bytes say what it is before
+/// its type does: mail programs send a PDF or a CSV as `application/octet-stream`, a CSV as Excel's
+/// type and a photo as `image/jpg`.
+fn attachment_content(mime: &str, data: Vec<u8>, multimodal: bool) -> AttachmentContent {
+    if mime == MAIL_MIME {
+        if let Some(text) = mail_text(&data) {
+            return AttachmentContent::Text(text);
+        }
+    }
+    let known = known_media_type(&data);
+    if known.is_none() && (is_textual_mime(mime) || reads_as_text(&data)) {
+        return AttachmentContent::Text(String::from_utf8_lossy(&data).into_owned());
+    }
+    if !multimodal {
+        return AttachmentContent::NotGiven("this agent reads only text files".to_string());
+    }
+    let media_type = known.unwrap_or(mime).to_string();
+    if !is_supported_image_mime(&media_type) {
+        return AttachmentContent::Document { media_type, data };
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return AttachmentContent::NotGiven(
+            "it is an image over 7.5 MB, the most a model takes".to_string(),
+        );
+    }
+    AttachmentContent::Image { media_type, data }
+}
+
+/// The type of the files a model takes as they are, by their first bytes.
+fn known_media_type(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [b'%', b'P', b'D', b'F', b'-', ..] => Some("application/pdf"),
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Whether `data` is text whatever its type says: UTF-8 with no NUL byte, as ai.generic's `read_blob`
+/// judges it.
+fn reads_as_text(data: &[u8]) -> bool {
+    !data.contains(&0) && std::str::from_utf8(data).is_ok()
+}
+
+/// An attached mail as the model reads it: who wrote it, to whom, when, its subject, its text and the
+/// names of its files. Its raw form is MIME: encoded parts, most of it the base64 of its files.
+fn mail_text(raw: &[u8]) -> Option<String> {
+    let mail = MessageParser::default().parse(raw)?;
+    let people = |header: Option<&Address>| {
+        header.map(|header| {
+            header
+                .iter()
+                .map(|person| match (person.name(), person.address()) {
+                    (Some(name), Some(address)) => format!("{name} <{address}>"),
+                    (name, address) => name.or(address).unwrap_or_default().to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+    };
+    let mut text = String::new();
+    for (name, value) in [
+        ("From", people(mail.from())),
+        ("To", people(mail.to())),
+        ("Cc", people(mail.cc())),
+        ("Date", mail.date().map(|date| date.to_rfc822())),
+        ("Subject", mail.subject().map(str::to_string)),
+    ] {
+        if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+            text.push_str(&format!("{name}: {value}\n"));
+        }
+    }
+    for part in (0..mail.text_body_count()).filter_map(|index| mail.body_text(index)) {
+        text.push('\n');
+        text.push_str(part.replace("\r\n", "\n").trim_end());
+        text.push('\n');
+    }
+    let files = mail
+        .attachments()
+        .map(|file| file.attachment_name().unwrap_or("one with no name"))
+        .collect::<Vec<_>>();
+    if !files.is_empty() {
+        text.push_str(&format!(
+            "\n[files of this mail, not given to you: {}]\n",
+            files.join(", ")
+        ));
+    }
+    Some(text.trim_end().to_string()).filter(|text| !text.is_empty())
 }
 
 fn blob_toolkit(
@@ -439,14 +539,10 @@ async fn read_blob_bytes(
     })
 }
 
-/// The attachments that reach the model as text: plain text, Markdown, JSON, CSV and HTML. Any
-/// other goes as an image or a document part, and Anthropic takes only PDF documents: a CSV or an
-/// HTML file sent as a document failed the whole message there (FINDINGS A-111).
+/// The types that are text. Any other file is text by its bytes (`reads_as_text`). A CSV or an HTML
+/// file sent as a document failed the whole message on Anthropic (FINDINGS A-111).
 fn is_textual_mime(mime: &str) -> bool {
-    matches!(
-        mime,
-        "text/plain" | "text/markdown" | "application/json" | "text/csv" | "text/html"
-    )
+    mime.starts_with("text/") || mime == "application/json"
 }
 
 /// Image MIMEs both providers' vision APIs accept (audit B3): the OpenAI-only png/jpeg/webp set
@@ -460,40 +556,22 @@ fn is_supported_image_mime(mime: &str) -> bool {
     )
 }
 
-fn canonical_attachment_filename(attachment: &ResolvedModelAttachment) -> String {
-    if attachment.blob_ref.filename_original.trim().is_empty() {
-        attachment.blob_ref.blob_name.clone()
-    } else {
-        attachment.blob_ref.filename_original.clone()
-    }
-}
-
-fn validate_model_attachment(
-    attachment: &ResolvedModelAttachment,
-) -> std::result::Result<(), ModelInputPayloadError> {
-    if attachment.blob_ref.mime.trim().is_empty() {
-        return Err(ModelInputPayloadError::InvalidAttachment(format!(
-            "attachment '{}' is missing mime",
-            attachment.blob_ref.blob_name
-        )));
-    }
-    if canonical_attachment_filename(attachment).trim().is_empty() {
-        return Err(ModelInputPayloadError::InvalidAttachment(format!(
-            "attachment '{}' is missing filename",
-            attachment.blob_ref.blob_name
-        )));
-    }
-    Ok(())
-}
-
 /// An attachment's text as the model reads it: whole, or cut at `max_chars` with a last line that
 /// says so, names its blob, which holds all of it, and gives the byte offset of the text where the
 /// cut is, to read on from (agent-tools-v1 §6.2.1: ai.generic's `read_blob` reads the rest, in the
 /// same bytes: the text decoded as here). The line names no tool: SY.frontdesk.gov reads its
-/// attachments here too, and has none.
-fn attachment_text(text: &str, max_chars: usize, blob_name: &str) -> String {
+/// attachments here too, and has none. A mail's blob is not this text (`mail_text`), so it gives no
+/// offset.
+fn attachment_text(text: &str, max_chars: usize, blob_ref: &BlobRef) -> String {
+    let blob_name = &blob_ref.blob_name;
     match text.char_indices().nth(max_chars) {
         None => text.to_string(),
+        Some((cut, _)) if blob_ref.mime == MAIL_MIME => {
+            format!(
+                "{}\n[cut at {max_chars} characters of the mail's text]",
+                &text[..cut]
+            )
+        }
         Some((cut, _)) => format!(
             "{}\n[cut at {max_chars} characters: the whole text is the blob {blob_name}; read on \
              from offset {cut}]",
@@ -509,27 +587,21 @@ fn env_nonempty(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn validate_blob_limits(
-    blob_ref: &BlobRef,
-    max_attachment_bytes: u64,
-    is_content_ref: bool,
-    multimodal: bool,
+/// Whether `content_ref`, the blob of the message's own text, can be read.
+fn validate_content_ref(
+    content_ref: &BlobRef,
+    max_bytes: u64,
 ) -> std::result::Result<(), ModelInputPayloadError> {
-    if blob_ref.size > max_attachment_bytes {
+    if content_ref.size > max_bytes {
         return Err(ModelInputPayloadError::BlobTooLarge(format!(
-            "blob '{}' exceeds max_attachment_bytes: size={} max={}",
-            blob_ref.blob_name, blob_ref.size, max_attachment_bytes
+            "content_ref '{}' has {} bytes, over {max_bytes}",
+            content_ref.blob_name, content_ref.size
         )));
     }
-    if !is_textual_mime(&blob_ref.mime) && (!multimodal || is_content_ref) {
-        return Err(ModelInputPayloadError::UnsupportedAttachmentMime(format!(
-            "mime '{}' is not supported for field {} when multimodal=false",
-            blob_ref.mime,
-            if is_content_ref {
-                "content_ref"
-            } else {
-                "attachments[]"
-            }
+    if !is_textual_mime(&content_ref.mime) {
+        return Err(ModelInputPayloadError::ContentNotText(format!(
+            "content_ref '{}' is '{}'",
+            content_ref.blob_name, content_ref.mime
         )));
     }
     Ok(())
@@ -540,7 +612,7 @@ mod tests {
     use super::*;
     use fluxbee_sdk::blob::BlobRef;
     use serde_json::json;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::fs as tokio_fs;
@@ -591,74 +663,165 @@ mod tests {
         assert_eq!(result, "");
     }
 
-    #[tokio::test]
-    async fn model_input_rejects_unsupported_attachment_mime_when_not_multimodal() {
-        let payload = json!({
-            "type": "text",
-            "content": "hello",
-            "attachments": [{
-                "type": "blob_ref",
-                "blob_name": "image_0123456789abcdef.png",
-                "size": 100,
-                "mime": "image/png",
-                "filename_original": "image.png",
-                "spool_day": "2026-03-31"
-            }]
-        });
-        let err = build_model_input_from_payload(&payload)
-            .await
-            .expect_err("mime must fail");
-        assert_eq!(err.code(), "unsupported_attachment_mime");
-    }
-
-    #[tokio::test]
-    async fn model_input_rejects_blob_too_large() {
-        let payload = json!({
-            "type": "text",
-            "content": "hello",
-            "attachments": [{
-                "type": "blob_ref",
-                "blob_name": "doc_0123456789abcdef.txt",
-                "size": 11 * 1024 * 1024,
-                "mime": "text/plain",
-                "filename_original": "doc.txt",
-                "spool_day": "2026-03-31"
-            }]
-        });
-        let err = build_model_input_from_payload(&payload)
-            .await
-            .expect_err("size must fail");
-        assert_eq!(err.code(), "BLOB_TOO_LARGE");
-    }
-
-    #[tokio::test]
-    async fn model_input_rejects_too_many_attachments() {
-        let sample = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "a_0123456789abcdef.txt".to_string(),
-            size: 1,
-            mime: "text/plain".to_string(),
-            filename_original: "a.txt".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let attachments: Vec<BlobRef> = (0..9)
-            .map(|idx| BlobRef {
-                blob_name: format!("a{idx}_0123456789abcdef.txt"),
-                ..sample.clone()
+    /// The text/v1 payload "hello" with `files` (name, type, bytes) in the blob store at `root`.
+    fn with_files(root: &Path, files: &[(&str, &str, &[u8])]) -> Value {
+        let toolkit = blob_toolkit(Some(&root.to_path_buf())).expect("toolkit");
+        let attachments = files
+            .iter()
+            .map(|(name, mime, bytes)| {
+                let blob = toolkit.put_bytes(bytes, name, mime).expect("put");
+                toolkit.promote(&blob).expect("promote");
+                blob
             })
             .collect();
-        let payload = TextV1Payload {
-            payload_type: "text".to_string(),
-            content: Some("hello".to_string()),
-            content_ref: None,
-            attachments,
+        TextV1Payload::new("hello", attachments)
+            .to_value()
+            .expect("payload")
+    }
+
+    fn texts(parts: &[ModelContentPart]) -> Vec<&str> {
+        parts
+            .iter()
+            .filter_map(|part| match part {
+                ModelContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FINDINGS A-451: a file over the limit, past the count, with no blob, or not text on an agent
+    /// that reads only text, is a line that names it and says why; the rest of the message goes.
+    #[tokio::test]
+    async fn a_file_the_model_does_not_get_is_a_line_and_the_turn_runs() {
+        let root = temp_blob_root();
+        let mut payload = with_files(
+            &root,
+            &[
+                ("a.txt", "text/plain", b"one"),
+                ("photo.png", "image/png", b"\x89PNG\r\n\x1a\n\0"),
+                ("b.txt", "text/plain", b"two"),
+                ("c.txt", "text/plain", b"three"),
+            ],
+        );
+        let files = payload["attachments"].as_array_mut().expect("attachments");
+        let mut big = files[0].clone();
+        big["size"] = json!(11 * 1024 * 1024);
+        let mut missing = files[0].clone();
+        missing["blob_name"] = json!("gone_0123456789abcdef.txt");
+        files.splice(0..0, [big, missing]);
+        let resolved = resolve_model_input_from_payload_with_options(
+            &payload,
+            &ModelInputOptions {
+                max_attachments: 2,
+                blob_root: Some(root.clone()),
+                ..ModelInputOptions::default()
+            },
+        )
+        .await
+        .expect("the turn runs");
+        let parts = build_model_user_content_parts(&resolved);
+        let texts = texts(&parts);
+        assert_eq!(texts.len(), 7, "{texts:?}");
+        assert_eq!(texts[0], "hello");
+        for (text, end) in texts[1..].iter().zip([
+            "not given to you: it is over 10 MB, the most a file may have.",
+            "not given to you: its file could not be read in this hive.",
+            "\none",
+            "not given to you: this agent reads only text files.",
+            "\ntwo",
+            "not given to you: only the first 2 files of a message are.",
+        ]) {
+            assert!(text.ends_with(end), "{text}");
         }
-        .to_value()
-        .expect("serialize payload");
-        let err = build_model_input_from_payload(&payload)
-            .await
-            .expect_err("count must fail");
-        assert_eq!(err.code(), "too_many_attachments");
+        assert!(texts[4].starts_with("Attachment (photo.png, image/png, blob photo_"));
+        // SY.frontdesk.gov's model reads the prompt, not the parts.
+        assert!(resolved
+            .prompt_text
+            .contains("]\n[not given to you: this agent reads only text files]\n"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A file's bytes say what it is before its type does: mail programs send a PDF, a CSV and a
+    /// photo under other types.
+    #[test]
+    fn a_file_is_what_its_bytes_say() {
+        let content = |mime: &str, data: &[u8]| attachment_content(mime, data.to_vec(), true);
+        let octets = "application/octet-stream";
+        assert!(matches!(
+            content(octets, b"%PDF-1.7 x"),
+            AttachmentContent::Document { media_type, .. } if media_type == "application/pdf"
+        ));
+        assert!(matches!(
+            content("image/jpg", b"\xff\xd8\xff\xe0"),
+            AttachmentContent::Image { media_type, .. } if media_type == "image/jpeg"
+        ));
+        for (mime, data) in [
+            ("application/vnd.ms-excel", "month;sales\n"),
+            ("text/calendar", "BEGIN:VCALENDAR\n"),
+            (octets, "plain"),
+        ] {
+            assert_eq!(
+                content(mime, data.as_bytes()),
+                AttachmentContent::Text(data.to_string())
+            );
+        }
+        assert!(matches!(
+            content("application/zip", b"PK\x03\x04\0"),
+            AttachmentContent::Document { media_type, .. } if media_type == "application/zip"
+        ));
+        let mut photo = b"\xff\xd8\xff".to_vec();
+        photo.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(matches!(
+            attachment_content("image/jpeg", photo, true),
+            AttachmentContent::NotGiven(reason) if reason.contains("7.5 MB")
+        ));
+    }
+
+    /// An attached mail goes as its headers, its text decoded and the names of its files, never as
+    /// its MIME; cut, it gives no offset, since its blob is not that text.
+    #[test]
+    fn an_attached_mail_goes_as_its_text() {
+        let raw = concat!(
+            "From: Ana <ana@acme.example>\r\nTo: pedro@acme.example\r\n",
+            "Date: Mon, 7 Dec 2026 10:00:00 -0300\r\nSubject: =?utf-8?Q?Reuni=C3=B3n?=\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n",
+            "--b\r\nContent-Type: text/plain; charset=utf-8\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nTm9zIHZlbW9zIG1hw7FhbmE=\r\n",
+            "--b\r\nContent-Type: application/pdf; name=f.pdf\r\n",
+            "Content-Disposition: attachment; filename=f.pdf\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b--\r\n",
+        );
+        let AttachmentContent::Text(text) =
+            attachment_content(MAIL_MIME, raw.as_bytes().to_vec(), false)
+        else {
+            panic!("a text");
+        };
+        assert!(
+            text.starts_with("From: Ana <ana@acme.example>\nTo: pedro@acme.example\nDate: "),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\nSubject: Reunión\n\nNos vemos mañana\n\n[files of this mail, not given to you: f.pdf]"
+            ),
+            "{text}"
+        );
+        let mail = blob_ref("reunion_0123456789abcdef.eml", MAIL_MIME, "reunion.eml");
+        assert_eq!(
+            attachment_text(&text, 4, &mail),
+            "From\n[cut at 4 characters of the mail's text]"
+        );
+    }
+
+    fn blob_ref(blob_name: &str, mime: &str, filename: &str) -> BlobRef {
+        BlobRef {
+            ref_type: "blob_ref".to_string(),
+            blob_name: blob_name.to_string(),
+            size: 4,
+            mime: mime.to_string(),
+            filename_original: filename.to_string(),
+            spool_day: "2026-03-31".to_string(),
+        }
     }
 
     #[tokio::test]
@@ -739,411 +902,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Each attachment makes one part, of its kind: text, an image, a document with its own type and
+    /// name (a provider that does not take it says so, llm.rs).
     #[tokio::test]
-    async fn resolve_model_input_accepts_image_when_multimodal_enabled() {
-        let payload = json!({
-            "type": "text",
-            "content": "describe la imagen",
-            "attachments": [{
-                "type": "blob_ref",
-                "blob_name": "img_0123456789abcdef.png",
-                "size": 2048,
-                "mime": "image/png",
-                "filename_original": "image.png",
-                "spool_day": "2026-03-31"
-            }]
-        });
-        let options = ModelInputOptions {
-            multimodal: true,
-            ..ModelInputOptions::default()
-        };
-        let out = resolve_model_input_from_payload_with_options(&payload, &options)
-            .await
-            .expect("image should be accepted in multimodal");
-        assert_eq!(out.main_text, "describe la imagen");
-        assert_eq!(out.attachments.len(), 1);
-        assert_eq!(out.attachments[0].blob_ref.mime, "image/png");
-        assert!(out.attachments[0].text_content.is_none());
-    }
-
-    #[tokio::test]
-    async fn resolve_model_input_builds_mixed_prompt_and_structured_attachments() {
+    async fn each_attachment_is_one_part_of_its_kind() {
+        const DOCX: &str =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
         let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let text_blob = toolkit
-            .put_bytes(b"linea uno\nlinea dos", "error.txt", "text/plain")
-            .expect("put text blob");
-        toolkit.promote(&text_blob).expect("promote text blob");
-
-        let image_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "img_0123456789abcdef.png".to_string(),
-            size: 2048,
-            mime: "image/png".to_string(),
-            filename_original: "image.png".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let payload = json!({
-            "type": "text",
-            "content": "look at the attachments",
-            "attachments": [
-                {
-                    "type": text_blob.ref_type,
-                    "blob_name": text_blob.blob_name,
-                    "size": text_blob.size,
-                    "mime": text_blob.mime,
-                    "filename_original": text_blob.filename_original,
-                    "spool_day": text_blob.spool_day
-                },
-                {
-                    "type": image_blob.ref_type,
-                    "blob_name": image_blob.blob_name,
-                    "size": image_blob.size,
-                    "mime": image_blob.mime,
-                    "filename_original": image_blob.filename_original,
-                    "spool_day": image_blob.spool_day
-                }
-            ]
-        });
-        let options = ModelInputOptions {
-            multimodal: true,
-            blob_root: Some(root.clone()),
-            ..ModelInputOptions::default()
-        };
-        let out = resolve_model_input_from_payload_with_options(&payload, &options)
-            .await
-            .expect("mixed payload should resolve");
-        assert_eq!(out.attachments.len(), 2);
-        assert_eq!(
-            out.attachments[0].text_content.as_deref(),
-            Some("linea uno\nlinea dos")
-        );
-        assert!(out.attachments[1].text_content.is_none());
-        assert!(out.prompt_text.contains("--- attachments ---"));
-        assert!(out.prompt_text.contains("linea uno"));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_serializes_text_and_image() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let image_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "img_0123456789abcdef.png".to_string(),
-            size: 4,
-            mime: "image/png".to_string(),
-            filename_original: "image.png".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let image_path = toolkit.resolve(&image_blob);
-        std::fs::create_dir_all(
-            image_path
-                .parent()
-                .expect("image blob parent must exist for test setup"),
-        )
-        .expect("create blob parent");
-        std::fs::write(&image_path, [0_u8, 1_u8, 2_u8, 3_u8]).expect("write image bytes");
-
-        let input = ResolvedModelInput {
-            main_text: "look".to_string(),
-            prompt_text: "look".to_string(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: image_blob,
-                data: Some(std::fs::read(&image_path).expect("read image bytes")),
-                text_content: None,
-            }],
-        };
-        let parts = build_model_user_content_parts(&input)
-            .await
-            .expect("parts should build");
-        assert!(matches!(&parts[0], ModelContentPart::Text { text } if text == "look"));
-        assert!(matches!(
-            &parts[1],
-            ModelContentPart::Image { media_type, data_base64, detail }
-                if media_type == "image/png" && !data_base64.is_empty() && detail.as_deref() == Some("auto")
-        ));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_serializes_non_image_as_document() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let file_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "doc_0123456789abcdef.pdf".to_string(),
-            size: 12,
-            mime: "application/pdf".to_string(),
-            filename_original: "doc.pdf".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let file_path = toolkit.resolve(&file_blob);
-        std::fs::create_dir_all(
-            file_path
-                .parent()
-                .expect("file blob parent must exist for test setup"),
-        )
-        .expect("create blob parent");
-        std::fs::write(&file_path, b"%PDF-test").expect("write file bytes");
-        let input = ResolvedModelInput {
-            main_text: "look".to_string(),
-            prompt_text: "look".to_string(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: file_blob,
-                data: Some(std::fs::read(&file_path).expect("read file bytes")),
-                text_content: None,
-            }],
-        };
-        let parts = build_model_user_content_parts(&input)
-            .await
-            .expect("pdf should map to input_file");
-        assert!(matches!(
-            &parts[1],
-            ModelContentPart::Document { media_type, filename, data_base64 }
-                if media_type == "application/pdf" && filename == "doc.pdf" && !data_base64.is_empty()
-        ));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_serializes_docx_as_document() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let file_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "doc_2123456789abcdef.docx".to_string(),
-            size: 8,
-            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                .to_string(),
-            filename_original: "report.docx".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let file_path = toolkit.resolve(&file_blob);
-        std::fs::create_dir_all(
-            file_path
-                .parent()
-                .expect("file blob parent must exist for test setup"),
-        )
-        .expect("create blob parent");
-        std::fs::write(&file_path, b"DOCXTEST").expect("write file bytes");
-        let input = ResolvedModelInput {
-            main_text: "look".to_string(),
-            prompt_text: "look".to_string(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: file_blob,
-                data: Some(std::fs::read(&file_path).expect("read file bytes")),
-                text_content: None,
-            }],
-        };
-        let parts = build_model_user_content_parts(&input)
-            .await
-            .expect("docx should map to input_file");
-        assert!(matches!(
-            &parts[1],
-            ModelContentPart::Document { media_type, filename, data_base64 }
-                if media_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    && filename == "report.docx" && !data_base64.is_empty()
-        ));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_rejects_attachment_without_mime() {
-        let input = ResolvedModelInput {
-            main_text: "look".to_string(),
-            prompt_text: "look".to_string(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: BlobRef {
-                    ref_type: "blob_ref".to_string(),
-                    blob_name: "bad_0123456789abcdef.bin".to_string(),
-                    size: 4,
-                    mime: String::new(),
-                    filename_original: "bad.bin".to_string(),
-                    spool_day: "2026-03-31".to_string(),
-                },
-                data: None,
-                text_content: None,
-            }],
-        };
-        let err = build_model_user_content_parts(&input)
-            .await
-            .expect_err("missing mime must fail");
-        assert_eq!(err.code(), "invalid_attachment");
-        assert!(!err.retryable());
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_supports_image_detail_override() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let image_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "img_0123456789abcdef.jpg".to_string(),
-            size: 4,
-            mime: "image/jpeg".to_string(),
-            filename_original: "image.jpg".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let image_path = toolkit.resolve(&image_blob);
-        std::fs::create_dir_all(
-            image_path
-                .parent()
-                .expect("image blob parent must exist for test setup"),
-        )
-        .expect("create blob parent");
-        std::fs::write(&image_path, [0_u8, 1_u8, 2_u8, 3_u8]).expect("write image bytes");
-        let input = ResolvedModelInput {
-            main_text: "look".to_string(),
-            prompt_text: "look".to_string(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: image_blob,
-                data: Some(std::fs::read(&image_path).expect("read image bytes")),
-                text_content: None,
-            }],
-        };
-        let opts = ModelUserContentOptions {
-            image_detail: Some("high".to_string()),
-            ..Default::default()
-        };
-        let parts = build_model_user_content_parts_with_options(&input, &opts)
-            .await
-            .expect("image with detail should work");
-        assert!(matches!(
-            &parts[1],
-            ModelContentPart::Image { detail, .. } if detail.as_deref() == Some("high")
-        ));
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_does_not_downgrade_image_to_text() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-        let image_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "img_1123456789abcdef.png".to_string(),
-            size: 4,
-            mime: "image/png".to_string(),
-            filename_original: "photo.png".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let image_path = toolkit.resolve(&image_blob);
-        std::fs::create_dir_all(
-            image_path
-                .parent()
-                .expect("image blob parent must exist for test setup"),
-        )
-        .expect("create image parent");
-        std::fs::write(&image_path, [9_u8, 8_u8, 7_u8, 6_u8]).expect("write image bytes");
-
-        let input = ResolvedModelInput {
-            main_text: String::new(),
-            prompt_text: String::new(),
-            attachments: vec![ResolvedModelAttachment {
-                blob_ref: image_blob,
-                data: Some(std::fs::read(&image_path).expect("read image bytes")),
-                text_content: None,
-            }],
-        };
-
-        let parts = build_model_user_content_parts(&input)
-            .await
-            .expect("image attachment should serialize");
-
-        assert_eq!(parts.len(), 1);
-        assert!(matches!(&parts[0], ModelContentPart::Image { .. }));
-        assert!(parts
-            .iter()
-            .all(|part| !matches!(part, ModelContentPart::Text { .. })));
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[tokio::test]
-    async fn build_model_user_content_parts_keeps_one_output_per_attachment() {
-        let root = temp_blob_root();
-        let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
-
-        let image_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "img_0123456789abcdef.png".to_string(),
-            size: 4,
-            mime: "image/png".to_string(),
-            filename_original: "image.png".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let image_path = toolkit.resolve(&image_blob);
-        std::fs::create_dir_all(
-            image_path
-                .parent()
-                .expect("image blob parent must exist for test setup"),
-        )
-        .expect("create image parent");
-        std::fs::write(&image_path, [0_u8, 1_u8, 2_u8, 3_u8]).expect("write image bytes");
-
-        let file_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "doc_0123456789abcdef.docx".to_string(),
-            size: 8,
-            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                .to_string(),
-            filename_original: "report.docx".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-        let file_path = toolkit.resolve(&file_blob);
-        std::fs::create_dir_all(
-            file_path
-                .parent()
-                .expect("file blob parent must exist for test setup"),
-        )
-        .expect("create file parent");
-        std::fs::write(&file_path, b"DOCXTEST").expect("write file bytes");
-
-        let text_blob = BlobRef {
-            ref_type: "blob_ref".to_string(),
-            blob_name: "txt_0123456789abcdef.txt".to_string(),
-            size: 12,
-            mime: "text/plain".to_string(),
-            filename_original: "notes.txt".to_string(),
-            spool_day: "2026-03-31".to_string(),
-        };
-
-        let input = ResolvedModelInput {
-            main_text: String::new(),
-            prompt_text: String::new(),
-            attachments: vec![
-                ResolvedModelAttachment {
-                    blob_ref: text_blob,
-                    data: Some(b"linea uno".to_vec()),
-                    text_content: Some("linea uno".to_string()),
-                },
-                ResolvedModelAttachment {
-                    blob_ref: image_blob,
-                    data: Some(std::fs::read(&image_path).expect("read image bytes")),
-                    text_content: None,
-                },
-                ResolvedModelAttachment {
-                    blob_ref: file_blob,
-                    data: Some(std::fs::read(&file_path).expect("read file bytes")),
-                    text_content: None,
-                },
+        let payload = with_files(
+            &root,
+            &[
+                ("notes.txt", "text/plain", b"linea uno"),
+                ("image.png", "image/png", b"\x89PNG\r\n\x1a\n\0"),
+                ("report.docx", DOCX, b"PK\x03\x04\0"),
             ],
-        };
-
-        let parts = build_model_user_content_parts(&input)
-            .await
-            .expect("attachments should map to input parts");
-
-        // With empty main text, each attachment must produce exactly one output part.
-        assert_eq!(parts.len(), input.attachments.len());
-        assert!(matches!(&parts[0], ModelContentPart::Text { .. }));
-        assert!(matches!(&parts[1], ModelContentPart::Image { .. }));
+        );
+        let resolved = resolve_model_input_from_payload_with_options(
+            &payload,
+            &ModelInputOptions {
+                multimodal: true,
+                blob_root: Some(root.clone()),
+                ..ModelInputOptions::default()
+            },
+        )
+        .await
+        .expect("resolved");
+        assert!(resolved.prompt_text.contains("--- attachments ---"));
+        assert!(resolved.prompt_text.contains("linea uno"));
+        let parts = build_model_user_content_parts_with_options(
+            &resolved,
+            &ModelUserContentOptions {
+                image_detail: Some("high".to_string()),
+                ..ModelUserContentOptions::default()
+            },
+        );
+        assert_eq!(parts.len(), 4, "{parts:?}");
+        assert!(matches!(&parts[0], ModelContentPart::Text { text } if text == "hello"));
+        assert!(
+            matches!(&parts[1], ModelContentPart::Text { text } if text.ends_with("linea uno"))
+        );
         assert!(matches!(
             &parts[2],
-            ModelContentPart::Document { filename, .. } if filename == "report.docx"
+            ModelContentPart::Image { media_type, data_base64, detail }
+                if media_type == "image/png" && !data_base64.is_empty()
+                    && detail.as_deref() == Some("high")
         ));
-
+        assert!(matches!(
+            &parts[3],
+            ModelContentPart::Document { media_type, filename, data_base64 }
+                if media_type == DOCX && filename == "report.docx" && !data_base64.is_empty()
+        ));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1179,20 +987,18 @@ mod tests {
                 .await
                 .expect("text attachments");
             assert_eq!(
-                resolved.attachments[0].text_content.as_deref(),
-                Some("month,sales\njanuary,10\n")
+                resolved.attachments[0].content,
+                AttachmentContent::Text("month,sales\njanuary,10\n".to_string())
             );
             assert_eq!(
-                resolved.attachments[1].text_content.as_deref(),
-                Some("<p>hello</p>")
+                resolved.attachments[1].content,
+                AttachmentContent::Text("<p>hello</p>".to_string())
             );
             assert!(resolved.prompt_text.contains(&format!(
                 "[attachment #1: ventas.csv | text/csv | {} | blob {}]\nmonth,sales",
                 csv.size, csv.blob_name
             )));
-            let parts = build_model_user_content_parts(&resolved)
-                .await
-                .expect("parts");
+            let parts = build_model_user_content_parts(&resolved);
             assert_eq!(parts.len(), 3);
             assert!(
                 parts
@@ -1248,14 +1054,19 @@ mod tests {
                 max_text_chars: 5,
                 ..ModelUserContentOptions::default()
             },
-        )
-        .await
-        .expect("parts");
+        );
         assert!(matches!(&parts[1], ModelContentPart::Text { text } if text.ends_with(&cut_line)));
         // The frontdesk reads the same line, and has no read_blob: it names no tool.
         assert!(!resolved.prompt_text.contains("read_blob"));
         // Text within the limit goes whole, with no line.
-        assert_eq!(attachment_text("café", 4, "x_0123456789abcdef.txt"), "café");
+        assert_eq!(
+            attachment_text(
+                "café",
+                4,
+                &blob_ref("x_0123456789abcdef.txt", "text/plain", "x.txt")
+            ),
+            "café"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

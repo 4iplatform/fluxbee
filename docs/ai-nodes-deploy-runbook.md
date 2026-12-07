@@ -337,15 +337,15 @@ curl -sS -X DELETE "$BASE/hives/$HIVE_ID/nodes/$NODE" -H 'content-type: applicat
 ## 7) Attachments
 
 **In:** `AI.*` reads `text/v1` `content_ref` and `attachments[]` through the AI SDK, up to 8
-attachments of 10 MB each.
+attachments of 10 MB each. A file's bytes say what it is before its type does.
 
 | Attachment | Reaches the model as |
 | --- | --- |
-| text (`text/plain`, `text/markdown`, `application/json`, `text/csv`, `text/html`) | text, with its blob name; cut at 100,000 characters with a line that names the blob and the byte offset to read on from, where `read_blob` reads on (FINDINGS A-111) |
-| an image (`png`, `jpeg`, `webp`, `gif`) | an image: OpenAI `input_image` with a data URL, Anthropic an `image` block |
+| text (`text/*`, JSON, any other file that is UTF-8 with no NUL byte) | text, with its blob name; cut at 100,000 characters with a line that names the blob and the byte offset to read on from, where `read_blob` reads on (FINDINGS A-111) |
+| a mail (`message/rfc822`) | its headers, its text and the names of its files |
+| an image (`png`, `jpeg`, `webp`, `gif`), with `multimodal` on, up to 7.5 MB | an image: OpenAI `input_image` with a data URL, Anthropic an `image` block |
 | any other file, with `multimodal` on | a document: OpenAI `input_file` (`file_data` as a data URL, plus `filename`); Anthropic takes PDF only |
-
-With `multimodal` off, only text attachments are accepted.
+| one the model cannot take: its type, its size, past the first 8, not text with `multimodal` off, a blob that cannot be read | a line that names it and says why; the turn runs (FINDINGS A-451) |
 
 **Out:**
 

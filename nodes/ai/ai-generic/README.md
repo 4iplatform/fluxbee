@@ -494,16 +494,23 @@ come from one source, never mixed field by field:
   - **The journal:** the "AI chat request prepared" line names the message's contract, `none`,
     `envelope` or `menu`.
 - **Attachments** (`text/v1` `attachments[]` and `content_ref`):
-  - text (`text/plain`, `text/markdown`, `application/json`, `text/csv`, `text/html`) goes in as
-    text, decoded with U+FFFD for bytes that are not UTF-8, and cut at 100,000 characters with a
+  - a file is what its bytes say before what its type says: mail programs send a PDF or a CSV as
+    `application/octet-stream`, and a photo as `image/jpg`;
+  - text (`text/*`, JSON, and any other file that is UTF-8 with no NUL byte) goes in as text, decoded with U+FFFD for bytes that are not UTF-8, and cut at 100,000 characters with a
     line that says so, names its blob and gives the byte offset to read on from (FINDINGS A-111: a
     CSV or HTML file sent as a document failed the whole message on Claude). The line names no
     tool: SY.frontdesk.gov reads attachments the same way and has no `read_blob`;
   - every attachment shows its blob name, `<name>_<hash16>.<ext>`, which `read_blob` reads;
-  - images (`png`, `jpeg`, `webp`, `gif`) go as image parts;
-  - other files go as documents, with `multimodal` on;
-  - Anthropic takes only PDF documents;
-  - limits: 8 attachments, 10 MB each.
+  - an attached mail (`message/rfc822`) goes as its headers, its text and the names of its files;
+  - images (`png`, `jpeg`, `webp`, `gif`) go as image parts, with `multimodal` on, up to 7.5 MB;
+  - other files go as documents, with `multimodal` on. Anthropic takes only PDF; OpenAI, PDF and
+    the Office types;
+  - **a file the model cannot take never fails the turn** (the operator, 2026-12-07, FINDINGS
+    A-451). The model reads a line in its place, *"Attachment (ventas.xlsx, …), not given to you:
+    …"*, with the reason, and answers the rest. The reasons: a type its provider does not take, a
+    file over 10 MB, one past the first 8, an image over 7.5 MB, a file that is not text with
+    `multimodal` off, or a blob that cannot be read;
+  - a `content_ref` that cannot be read still fails the turn: it is the message's own text.
 - **Tools:** see [Tools](#tools).
 - **Every model call** is recorded and charged to the node's tenant
   ([crates/fluxbee_ai_sdk/README.md](../../../crates/fluxbee_ai_sdk/README.md#usage-records-who-pays-for-each-call)).

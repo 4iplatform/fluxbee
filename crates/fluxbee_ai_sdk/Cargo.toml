@@ -23,6 +23,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The version the workspace already locks through arrow.
 chrono-tz = "0.10"
 base64 = "0.22"
+# An attached mail as the model reads it (text_payload's mail_text). The version the IO nodes' mail
+# library uses: 1.x asks for Rust 1.98, past CI's toolchain. full_encoding: every charset.
+mail-parser = { version = "0.11.9", features = ["full_encoding"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

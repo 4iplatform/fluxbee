@@ -15,7 +15,7 @@ use crate::function_calling::{
     FunctionCallingModel, FunctionLoopItem, FunctionModelTurnRequest, FunctionModelTurnResponse,
     FunctionToolCall, ToolChoice,
 };
-use crate::text_payload::ModelContentPart;
+use crate::text_payload::{not_given_line, ModelContentPart};
 use crate::usage::AiAccount;
 use fluxbee_sdk::UsageKind;
 
@@ -627,6 +627,17 @@ fn model_part_to_openai(part: &ModelContentPart) -> Value {
         ModelContentPart::Document {
             media_type,
             filename,
+            ..
+        } if !openai_takes_document(media_type) => json!({
+            "type": "input_text",
+            "text": not_given_line(
+                &format!("{filename}, {media_type}"),
+                "the model takes no file of this type",
+            ),
+        }),
+        ModelContentPart::Document {
+            media_type,
+            filename,
             data_base64,
         } => json!({
             "type": "input_file",
@@ -634,6 +645,23 @@ fn model_part_to_openai(part: &ModelContentPart) -> Value {
             "file_data": format!("data:{media_type};base64,{data_base64}"),
         }),
     }
+}
+
+/// The documents OpenAI's `input_file` takes, by type (its file inputs guide): a request with any
+/// other fails whole. A file that is text never comes here as a document (text_payload).
+fn openai_takes_document(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "application/pdf"
+            | "application/msword"
+            | "application/rtf"
+            | "application/vnd.ms-excel"
+            | "application/vnd.ms-powerpoint"
+            | "application/vnd.oasis.opendocument.text"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
 }
 
 fn build_openai_response_format(output_schema: &OutputSchemaSpec) -> Result<Value> {
@@ -1547,7 +1575,7 @@ impl LlmClient for AnthropicMessagesClient {
             Some(parts) => parts
                 .iter()
                 .map(model_part_to_anthropic)
-                .collect::<Result<Vec<_>>>()?,
+                .collect::<Vec<_>>(),
             None => vec![json!({"type":"text", "text": request.input})],
         };
         let max_tokens = request
@@ -1629,46 +1657,47 @@ impl LlmClient for AnthropicMessagesClient {
     }
 }
 
-fn model_part_to_anthropic(part: &ModelContentPart) -> Result<Value> {
+/// `part` as Anthropic takes it. Of documents it takes only PDF: any other is a line that says so, as
+/// a file the model does not get is (text_payload, FINDINGS A-451); it used to fail the whole turn.
+fn model_part_to_anthropic(part: &ModelContentPart) -> Value {
     match part {
-        ModelContentPart::Text { text } => Ok(json!({"type":"text", "text":text})),
+        ModelContentPart::Text { text } => json!({"type":"text", "text":text}),
         ModelContentPart::Image {
             media_type,
             data_base64,
             ..
-        } => match media_type.as_str() {
-            "image/jpeg" | "image/png" | "image/gif" | "image/webp" => Ok(json!({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": data_base64,
-                }
-            })),
-            _ => Err(AiSdkError::Protocol(format!(
-                "anthropic unsupported image media_type={media_type}"
-            ))),
-        },
+        } => json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": media_type,
+                "data": data_base64,
+            }
+        }),
         ModelContentPart::Document {
             media_type,
             filename,
             data_base64,
-        } => {
-            if media_type != "application/pdf" {
-                return Err(AiSdkError::Protocol(format!(
-                    "anthropic unsupported document media_type={media_type} filename={filename}"
-                )));
-            }
-            Ok(json!({
-                "type": "document",
-                "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": data_base64,
-                },
-                "title": filename,
-            }))
-        }
+        } if media_type == "application/pdf" => json!({
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": media_type,
+                "data": data_base64,
+            },
+            "title": filename,
+        }),
+        ModelContentPart::Document {
+            media_type,
+            filename,
+            ..
+        } => json!({
+            "type": "text",
+            "text": not_given_line(
+                &format!("{filename}, {media_type}"),
+                "the model takes no file of this type, only images, PDF and text",
+            ),
+        }),
     }
 }
 
@@ -1878,7 +1907,7 @@ fn build_anthropic_function_messages(
             })),
             FunctionLoopItem::UserContentParts { content } => messages.push(json!({
                 "role": "user",
-                "content": content.iter().map(model_part_to_anthropic).collect::<Result<Vec<_>>>()?,
+                "content": content.iter().map(model_part_to_anthropic).collect::<Vec<_>>(),
             })),
             // A blank one is left out, as a blank system block is: Anthropic refuses it, and a
             // history that keeps one would fail every later turn.
@@ -2256,6 +2285,40 @@ mod tests {
         }
         assert!(
             !AiSdkError::from(openai_status_error(400, &json!({}), None)).is_truncated_answer()
+        );
+    }
+
+    /// FINDINGS A-451: a document the provider does not take is a line that names it, never an error.
+    #[test]
+    fn a_document_the_provider_does_not_take_is_a_line() {
+        let document = |filename: &str, media_type: &str| ModelContentPart::Document {
+            media_type: media_type.to_string(),
+            filename: filename.to_string(),
+            data_base64: "eA==".to_string(),
+        };
+        let xlsx = document(
+            "ventas.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        );
+        let zip = document("fotos.zip", "application/zip");
+        let pdf = document("f.pdf", "application/pdf");
+        assert_eq!(model_part_to_anthropic(&pdf)["type"], "document");
+        for (part, name) in [(&xlsx, "ventas.xlsx"), (&zip, "fotos.zip")] {
+            let block = model_part_to_anthropic(part);
+            assert_eq!(block["type"], "text");
+            let text = block["text"].as_str().expect("a text");
+            assert!(
+                text.starts_with(&format!("Attachment ({name}, "))
+                    && text.contains("not given to you: "),
+                "{text}"
+            );
+        }
+        assert_eq!(model_part_to_openai(&pdf)["type"], "input_file");
+        assert_eq!(model_part_to_openai(&xlsx)["type"], "input_file");
+        assert_eq!(
+            model_part_to_openai(&zip),
+            json!({"type": "input_text", "text": "Attachment (fotos.zip, application/zip), not \
+                given to you: the model takes no file of this type."})
         );
     }
 

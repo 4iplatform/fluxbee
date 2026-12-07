@@ -1320,29 +1320,10 @@ impl AiNode for GenericAiNode {
         let output = match &behavior {
             NodeBehavior::Echo => format!("Echo: {input}"),
             NodeBehavior::OpenAiChat(openai) => {
-                let input_parts = if openai.multimodal {
-                    if let Some(resolved) = resolved_user_input.as_ref() {
-                        match build_model_user_content_parts(resolved).await {
-                            Ok(parts) => Some(parts),
-                            Err(err) => {
-                                tracing::warn!(
-                                    node_name = %self.node_name,
-                                    trace_id = %msg.routing.trace_id,
-                                    error = %err,
-                                    "failed to build structured user input parts; replying with canonical attachment error payload"
-                                );
-                                return Ok(Some(build_reply_message_runtime_src(
-                                    &msg,
-                                    err.to_error_payload(),
-                                )));
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                let input_parts = resolved_user_input
+                    .as_ref()
+                    .filter(|_| openai.multimodal)
+                    .map(build_model_user_content_parts);
                 match self
                     .run_ai_chat(openai, input, input_parts, &behavior_ctx)
                     .await

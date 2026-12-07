@@ -1079,33 +1079,17 @@ impl AiNode for GenericAiNode {
                         )));
                     }
                 };
-                let input_parts = if ai.multimodal {
-                    if let Some(resolved) = resolved_user_input.as_ref() {
-                        match build_model_user_content_parts(resolved).await {
-                            Ok(parts) => Some(inject_prompt_blocks_into_input_parts(
-                                parts,
+                let input_parts =
+                    resolved_user_input
+                        .as_ref()
+                        .filter(|_| ai.multimodal)
+                        .map(|resolved| {
+                            inject_prompt_blocks_into_input_parts(
+                                build_model_user_content_parts(resolved),
                                 &prompt_blocks,
                                 &message_label,
-                            )),
-                            Err(err) => {
-                                tracing::warn!(
-                                    node_name = %self.node_name,
-                                    trace_id = %msg.routing.trace_id,
-                                    error = %err,
-                                    "failed to build structured user input parts; replying with canonical attachment error payload"
-                                );
-                                return Ok(Some(build_reply_message_runtime_src(
-                                    &msg,
-                                    err.to_error_payload(),
-                                )));
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
+                            )
+                        });
                 match self
                     .run_ai_chat(
                         ai,
@@ -14390,7 +14374,10 @@ mod tests {
             )
             .await
             .expect("resolved");
-            let whole = resolved.attachments[0].text_content.clone().expect("text");
+            let fluxbee_ai_sdk::AttachmentContent::Text(whole) = &resolved.attachments[0].content
+            else {
+                panic!("text");
+            };
             let (inline, line) = resolved
                 .prompt_text
                 .split_once(&format!(" | blob {}]\n", attachment.blob_name))
@@ -14409,7 +14396,7 @@ mod tests {
             assert_eq!(rest["next_offset"], Value::Null);
             assert_eq!(
                 format!("{inline}{}", rest["text"].as_str().expect("text")),
-                whole
+                *whole
             );
         }
         let _ = fs::remove_dir_all(root);

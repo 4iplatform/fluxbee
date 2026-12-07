@@ -10667,41 +10667,35 @@ async fn handle_ai_chat(
 
     let model = runtime.function_model(Some(runtime.instructions.clone()), account);
     let runner = FunctionCallingRunner::new(FunctionCallingConfig::default());
-    let current_user_parts =
-        if attachments.is_empty() {
-            None
-        } else {
-            let payload = TextV1Payload::new(
-                input,
-                attachments
-                    .iter()
-                    .map(|attachment| attachment.blob_ref.clone())
-                    .collect(),
-            )
-            .to_value()
-            .map_err(|err| -> ArchitectError {
-                format!("failed to build text payload with attachments: {err}").into()
-            })?;
-            let resolved = resolve_model_input_from_payload_with_options(
-                &payload,
-                &ModelInputOptions {
-                    multimodal: true,
-                    max_attachments: ARCHITECT_MAX_ATTACHMENTS,
-                    max_attachment_bytes: ARCHITECT_MAX_ATTACHMENT_BYTES as u64,
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|err| -> ArchitectError {
-                format!("failed to resolve attachment payload for model input: {err}").into()
-            })?;
-            Some(build_model_user_content_parts(&resolved).await.map_err(
-                |err| -> ArchitectError {
-                    format!("failed to build the model's input parts from attachments: {err}")
-                        .into()
-                },
-            )?)
-        };
+    let current_user_parts = if attachments.is_empty() {
+        None
+    } else {
+        let payload = TextV1Payload::new(
+            input,
+            attachments
+                .iter()
+                .map(|attachment| attachment.blob_ref.clone())
+                .collect(),
+        )
+        .to_value()
+        .map_err(|err| -> ArchitectError {
+            format!("failed to build text payload with attachments: {err}").into()
+        })?;
+        let resolved = resolve_model_input_from_payload_with_options(
+            &payload,
+            &ModelInputOptions {
+                multimodal: true,
+                max_attachments: ARCHITECT_MAX_ATTACHMENTS,
+                max_attachment_bytes: ARCHITECT_MAX_ATTACHMENT_BYTES as u64,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| -> ArchitectError {
+            format!("failed to resolve attachment payload for model input: {err}").into()
+        })?;
+        Some(build_model_user_content_parts(&resolved))
+    };
 
     let result = runner
         .run_with_input(

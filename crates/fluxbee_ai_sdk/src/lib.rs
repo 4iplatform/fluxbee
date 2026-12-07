@@ -113,8 +113,8 @@ pub use text_payload::{
     build_model_user_content_parts, build_model_user_content_parts_with_options,
     build_text_response, build_text_response_with_options, extract_text,
     resolve_model_input_from_payload, resolve_model_input_from_payload_with_options,
-    ModelContentPart, ModelInputOptions, ModelInputPayloadError, ModelUserContentOptions,
-    ResolvedModelAttachment, ResolvedModelInput, TextResponseOptions,
+    AttachmentContent, ModelContentPart, ModelInputOptions, ModelInputPayloadError,
+    ModelUserContentOptions, ResolvedModelAttachment, ResolvedModelInput, TextResponseOptions,
 };
 pub use thread_state::{LanceDbThreadStateStore, ThreadStateRecord, ThreadStateStore};
 pub use thread_state_tools::{
