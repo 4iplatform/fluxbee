@@ -564,11 +564,21 @@ turns.
     5 s to 60 s).
 - **Files the ED sends** (0.1.191, 2026-12-07, on the lab's server): asked by mail for a PDF and an
   Excel file, the ED answered in 9.7 s with both attached. Both open and say what was asked.
+- **The ED's whole work over its mailbox** (0.1.191, 2026-12-07, [the logbook](../../lab/logbook/2026-12-07.md)):
+  - **works:** its capabilities, a later result included; its memory across people and threads; its
+    tasks; its language; a burst of mails; a mail of 150 KiB; its own upgrade;
+  - **does not:** a mail or an answer is lost while the node it goes to is down (FINDINGS A-454), a
+    person who wrote before Cloud registered them stays a stranger (A-455), and two EDs in one mail
+    answer each other (A-456).
 
 ## 18. Later
 
 - **io.email.gmail,** Google by OAuth, with Cloud's OAuth credentials shared into the tenant's vault
-  (*"para el email de google vamos por oauth"*); and io.email.outlook.
+  (*"para el email de google vamos por oauth"*). **On hold** (the operator, 2026-12-07: *"Deja el io de
+  Google por ahora"*): finishing the ED comes first. Google's terms of 2026-11-24 ask an external AI
+  agent to use Google's MCP servers, not the Gmail API, from 2027-02-01
+  ([the terms](https://workspace.google.com/terms/ai-tools)), so the way in is to be decided then.
+- **io.email.outlook.**
 - **The ED writing first** (A-114).
 - **A forged `From`** (A-443, §13).
 - **A pin per server,** when a case needs one.

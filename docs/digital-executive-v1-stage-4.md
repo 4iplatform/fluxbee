@@ -2,8 +2,8 @@
 
 **Status:** the build design, 2026-11-28 (§2.3's birth replaced from 0.1.180, notes §61), consolidated from the identity talk of the same day
 ([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). **Built and live:** 4B in 0.1.165, 4A in 0.1.166,
-4C in 0.1.167, 4D in 0.1.168, each release's gate passed (lab/DEPLOYMENTS.md). Next: 4E, Google, once
-Cloud's credentials are in the vault.
+4C in 0.1.167, 4D in 0.1.168, each release's gate passed (lab/DEPLOYMENTS.md). 4E, Google, is on hold
+(the operator, 2026-12-07; [io.email.imap v1](io/io-email-imap-v1.md) §18).
 
 **Since then:** on 2026-12-01 4C's mail family crate and `io.imap` were set aside in `TOMIGRATE/`
 with every channel IO; the mail is written again on the IO skeleton as `io.email.imap`, from its own

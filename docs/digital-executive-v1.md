@@ -1639,3 +1639,22 @@ Options (b), a label over several agents, and (c), one node that does everything
   scope that a public app such as Cloud's must have verified and assessed every year: §44's reason
   for the Gmail API.
 - **Next:** io.email.imap's talk, B1 to B8.
+
+## 64. Notes, 2026-12-07: finish the ED; Google's mail waits
+
+- **The order** (the operator): *"Lo más importar es terminar a ED. Deja el io de Google por ahora y
+  fíjate si podes probar lo que falta de ed para terminarlo"*. The IMAP channel was built because an ED
+  cannot be tested to the end without an IO. io.email.gmail is on hold, and the calendar waits.
+- **The gate,** on 8.x with 0.1.191: an ED of its own with a mailbox, about 70 model turns
+  ([the logbook](../lab/logbook/2026-12-07.md)).
+  - **What works over the mail:** its capabilities, within the turn and later; its memory across people
+    and threads, and from a mail it was copied on; its tasks, set, listed, moved and closed from any
+    thread, one with a PDF; its language; what it keeps from a stranger; a burst; a very long mail; its
+    package upgraded.
+  - **What does not,** to talk with the operator before any code: a message lost while a node is down
+    (FINDINGS A-454), a person registered after their first mail (A-455), two EDs in one mail (A-456),
+    an ED that cannot leave a message unanswered (A-457), and what it already did, left open in its
+    notes (A-458).
+- **Left to build:** the ED writing first (A-114). In the gate it offered a stranger to pass their offer
+  on to Juan, which it has no way to do.
+- **Still parked:** §60's list.

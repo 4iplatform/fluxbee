@@ -468,7 +468,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
 - **The `NOT_TAKEN`:** it comes back to whoever sent the message, here the IO. The router stays out
   of it: its `UNREACHABLE` and `TTL_EXCEEDED` are not acted on (the operator, 2026-12-01: what was not
-  delivered is the interlocutors' matter).
+  delivered is the interlocutors' matter). No interlocutor takes care of it yet: a message to an agent
+  that is down is lost, and nobody is told (FINDINGS A-454, open).
 - **What the skeleton remembers:** each message it sent to Fluxbee (a consolidated window), for 15
   minutes and 10,000 at most: its trace, its reply, its thread and the node it went to.
 - **What it does with a `NOT_TAKEN` on such a trace,** from the node the message went to (from any
@@ -639,6 +640,9 @@ No test runs the node whole, with a router. That is the live gates' part.
 
 The skeleton's first live run found two failures its tests had not (A-447 and A-448). So the first
 channel that uses one of these proves it on 8.x before more is built on it.
+
+**Open, found live** (2026-12-07, 0.1.191): a message lost while the node it goes to is down (A-454),
+and a writer read in shared memory in another order than SY.identity's (A-455).
 
 ## 8. Keeping every developer on it (R1)
 
