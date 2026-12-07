@@ -497,4 +497,5 @@ notice with its kind.
    refused.
 5. **The loop bound's numbers** (§3.2): 5 answers to one address in one thread within 10 minutes.
 6. **Office files** (Word, Excel) are not among text/v1's types today, so an attachment of theirs
-   is named as skipped. Widening the types is a change of its own.
+   is named as skipped. Widening the types is a change of its own. (Since 0.1.191 it is the agent
+   that is told, and the rest of the mail is answered: FINDINGS A-451.)

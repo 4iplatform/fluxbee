@@ -224,7 +224,9 @@ decided:
     screenshot) taken;
   - an attached mail as an `.eml`;
   - a report's machine parts (its status, the mail or the headers it returns) are no files;
-  - past 100 MB, the skeleton's rule: left out and named in the text.
+  - past 100 MB, the skeleton's rule: left out and named in the text;
+  - what the ED's model gets of each is the AI SDK's: a file it cannot take is a line that names it
+    (FINDINGS A-451; nodes/ai/ai-generic/README.md, Attachments).
 - **The reply:** kind `mail_reply`, to `Reply-To`'s address, else `From`'s, with the params
   `{message_id, references, to, cc, subject}`:
   - `references`, the thread's ids before the mail: `In-Reply-To`'s when it has no `References`
