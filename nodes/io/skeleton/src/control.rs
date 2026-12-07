@@ -508,6 +508,7 @@ impl<C: Channel> Control<C> {
                 .unwrap_or_else(|| problem("unconfigured", "the node has no config yet"));
             return;
         };
+        lock(&self.slot).stopped = problem("channel_starting", "the channel is starting");
         self.start_with_retries(config);
     }
 
@@ -946,6 +947,7 @@ mod tests {
     use crate::message::{Arrival, Conversation, NotTaken, Opening, Outbound, Reply, Sent};
     use crate::open::open_through;
     use crate::outbound::own_reply;
+    use crate::runtime::not_running;
     use fluxbee_sdk::identity::IdentityIchOption;
 
     struct NoInbound;
@@ -1198,6 +1200,8 @@ mod tests {
         control.refresh_credentials(true).await;
         assert!(token_running(&control).is_none());
         assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
+        let why = not_running(&control).expect("it does not run");
+        assert_eq!((why.reason, why.retryable), ("channel_not_running", true));
         let status = control.status_payload();
         assert_eq!(status["health_state"], "DEGRADED");
         assert_eq!(
@@ -1273,7 +1277,8 @@ mod tests {
         );
         let status = control.status_payload();
         assert_eq!(status["health_state"], "DEGRADED");
-        assert!(control.channel_problem().is_some());
+        let why = not_running(&control).expect("it does not run");
+        assert_eq!((why.reason, why.retryable), ("not_configured", false));
     }
 
     /// A message for the channel, as the router stamps it from `sender`.

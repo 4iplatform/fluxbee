@@ -117,11 +117,14 @@ fn main() { io_skeleton::run::<Chat>() }
     own failures nor marks itself.
 - `open(address)`, for a channel that can write first: the conversation with that address and how to
   write in it, sending nothing (docs/io/io-skeleton-v1-stage-2.md §4). By default it is not opened.
-- An arrival `io.arrived` did not take (`Err(NotTaken)`) stays with the channel, so its next delivery
-  brings it again, unless the refusal is lasting (`not_taken.lasting`): as it is it will never be
-  taken, and the channel goes on without it, leaving it where a person can see it. The skeleton
-  logs it and counts it in the status (`extensions.arrivals`): three in a row mark the node
-  `DEGRADED` (`arrivals_refused`).
+- `io.arrived` answers `Ok` once the arrival is taken: mark it as done in the channel only then. For
+  whole messages that means its message reached its node, so one for a node that is down waits in the
+  channel.
+- An arrival it did not take (`Err(NotTaken)`) stays with the channel, which brings it again after
+  `not_taken.wait` (5 s at first, a minute at most), unless the refusal is lasting
+  (`not_taken.lasting`): as it is it will never be taken, and the channel goes on without it, leaving
+  it where a person can see it. The skeleton logs it and counts it in the status
+  (`extensions.arrivals`): three in a row mark the node `DEGRADED` (`arrivals_refused`).
 - An arrival's own data (`.data(name, value)`) goes at the top of `meta.context.io`, for a reader
   with a contract for its name (today `notice`, the AI): never one of the skeleton's names, at most
   8 KiB. What the ED must see goes in the text.

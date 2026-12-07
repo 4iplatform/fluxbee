@@ -16,8 +16,15 @@ use crate::protocol::{build_withdraw, Destination, Message};
 use crate::send_normalization::normalize_outbound_message;
 use crate::socket::connection::MAX_FRAME_SIZE;
 
+/// How long a closing node waits for the router to end its connection.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often it looks.
+const CLOSE_LOOK: std::time::Duration = std::time::Duration::from_millis(5);
+
 pub(crate) struct ConnectionState {
     connected: AtomicBool,
+    /// The node said goodbye (`NodeSender::close`): its connection is not opened again.
+    closing: AtomicBool,
     notify: Notify,
 }
 
@@ -25,6 +32,7 @@ impl ConnectionState {
     pub(crate) fn new_connected() -> Self {
         Self {
             connected: AtomicBool::new(true),
+            closing: AtomicBool::new(false),
             notify: Notify::new(),
         }
     }
@@ -38,6 +46,10 @@ impl ConnectionState {
 
     pub(crate) fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
     }
 
     pub(crate) async fn wait_connected(&self) {
@@ -194,6 +206,9 @@ impl NodeSender {
         Ok(data)
     }
 
+    /// Says goodbye to the router (`WITHDRAW`), and waits until it ends the connection, up to 2 s: by
+    /// then it has read every message sent before, where a process that ends at once can take the
+    /// last ones with it (FINDINGS A-454). The connection is not opened again.
     pub async fn close(self) -> Result<(), NodeError> {
         let trace_id = Uuid::new_v4().to_string();
         let msg = build_withdraw(
@@ -202,8 +217,16 @@ impl NodeSender {
             &trace_id,
             &self.info.uuid,
         );
+        self.info.state.closing.store(true, Ordering::SeqCst);
         self.send(msg).await?;
-        Ok(())
+        let state = Arc::clone(&self.info.state);
+        tokio::time::timeout(CLOSE_WAIT, async move {
+            while state.is_connected() {
+                tokio::time::sleep(CLOSE_LOOK).await;
+            }
+        })
+        .await
+        .map_err(|_| NodeError::Timeout)
     }
 
     pub fn uuid(&self) -> &str {

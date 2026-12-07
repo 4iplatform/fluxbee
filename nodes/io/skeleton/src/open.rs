@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::channel::Channel;
 use crate::control::Control;
 use crate::inbound::{conversation_context, conversation_ids};
-use crate::runtime::not_running_reason;
+use crate::runtime::not_running;
 
 pub(crate) const MSG_CONVERSATION_OPEN: &str = "CONVERSATION_OPEN";
 pub(crate) const MSG_CONVERSATION_OPEN_RESPONSE: &str = "CONVERSATION_OPEN_RESPONSE";
@@ -80,8 +80,8 @@ impl<C: Channel> Control<C> {
         if let Some(refusal) = self.sender_refusal(msg) {
             return Err(refused(refusal.reason, refusal.detail));
         }
-        if let Some((reason, detail)) = not_running_reason(self) {
-            return Err(refused(&reason, detail));
+        if let Some(why) = not_running(self) {
+            return Err(refused(why.reason, why.detail));
         }
         let person = msg
             .payload

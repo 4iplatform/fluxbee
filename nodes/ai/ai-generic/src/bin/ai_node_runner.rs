@@ -8254,6 +8254,7 @@ fn notice_prompt_block(context: Option<&Value>) -> Option<String> {
                     "cc" => "Cc".to_string(),
                     "bcc_or_list" => "Bcc or a list".to_string(),
                     "from_self" => "it comes from your own address".to_string(),
+                    "ed_answer" => "another Digital Executive's answer to someone else".to_string(),
                     other => notice_value(other),
                 })
                 .filter(|place| !place.is_empty());
@@ -15734,6 +15735,13 @@ mod tests {
         assert_eq!(
             first_line(json!({"kind": "copy", "detail": {"place": "from_self"}})),
             format!("You were only copied on this mail (it comes from your own address){sent}")
+        );
+        assert_eq!(
+            first_line(json!({"kind": "copy", "detail": {"place": "ed_answer"}})),
+            format!(
+                "You were only copied on this mail (another Digital Executive's answer to someone \
+                 else){sent}"
+            )
         );
         assert_eq!(
             first_line(json!({"kind": "copy"})),

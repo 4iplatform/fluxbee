@@ -29,6 +29,9 @@ const SEND_TIME: Duration = Duration::from_secs(50);
 const QUOTE_TIME: Duration = Duration::from_secs(10);
 /// The copy in Sent, in a task of its own after the send (§9).
 const COPY_TIME: Duration = Duration::from_secs(60);
+/// How many times the notice of a refused recipient is given while it is not taken for the moment
+/// (§10): some 15 minutes.
+const REFUSED_TRIES: u32 = 18;
 
 /// io.email.imap's channel.
 pub struct Mailbox {
@@ -356,10 +359,15 @@ impl Inner {
         };
         tokio::spawn(async move {
             for notice in notices {
-                let id = notice.id.clone();
-                if let Err(refusal) = listen.arrived(notice).await {
-                    tracing::warn!(id = %id, reason = %refusal.reason,
-                        "the notice of a refused recipient was not taken");
+                let mut tries = 1;
+                while let Err(refusal) = listen.arrived(notice.clone()).await {
+                    if refusal.lasting || tries == REFUSED_TRIES {
+                        tracing::warn!(id = %notice.id, reason = %refusal.reason,
+                            "the notice of a refused recipient was not taken");
+                        break;
+                    }
+                    tries += 1;
+                    tokio::time::sleep(refusal.wait).await;
                 }
             }
         });

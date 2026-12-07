@@ -1,6 +1,7 @@
 pub mod blob;
 pub mod cloud;
 pub mod control_rules;
+pub mod delivery;
 pub mod identity;
 pub mod logging;
 pub mod managed_control_plane;

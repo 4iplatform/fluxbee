@@ -198,8 +198,9 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   person's answers will arrive in it, and its `reply` ([stage 2](io-skeleton-v1-stage-2.md) §4).
 - **`Listen`:**
   - `arrived(arrival)` answers `Ok` once the skeleton took it (in its window, or, for whole
-    messages, sent), or why not: a `NotTaken`, with its reason and whether it is lasting, the
-    arrival's own, so that as it is it will never be taken (rows 6 and 7);
+    messages, once its message reached its node), or why not: a `NotTaken`, with its reason; whether
+    it is lasting, the arrival's own, so that as it is it will never be taken; and otherwise how long
+    to wait before it is brought again (rows 6 and 7);
   - `request()` gives the next call from SY.edge, and `request.reply(body)` answers it;
   - `connection(state)` reports the connection of a channel that dials out.
 - **`Config`:** typed fields (`text`, `number`, `flag`...) and credentials (`secret(name)`). A
@@ -214,8 +215,8 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
 - `listen` never ends the process; it returns to be started again.
 - A channel that dials out logs in inside `listen`, where it reports its connection. When its login
   is refused it reports `auth_failed` and returns, and `listen` waits for a new instance (row 5).
-- An arrival not taken stays with the channel, which brings it again, unless the refusal is
-  lasting: then the channel goes on without it (rows 6 and 7).
+- An arrival not taken stays with the channel, which brings it again after the refusal's `wait`,
+  unless the refusal is lasting: then the channel goes on without it (rows 6 and 7).
 
 ## 4. What the skeleton does, row by row
 
@@ -229,7 +230,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 - It boots its config through the SDK's managed control plane. An error leaves it `FAILED_CONFIG`
   with `config_bootstrap_failed`.
 - It connects to the router, retried until it answers, with three lanes (row 12).
-- On `SIGTERM` it stops `listen`, finishes the send in flight (5 s at most) and closes its sender.
+- On `SIGTERM` it ends what it has in hand, 20 s at most, and leaves the router (row 12).
 
 ### Row 3: its config
 
@@ -289,7 +290,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     and `refused_in_a_row`, `last_taken_ms_ago` and `last_refused_ms_ago`, and `last_refusal`: its
     `reason`, on one line of 300 characters at most, and the arrival's `id` in the channel, never
     its text. What `arrived` answers is counted: `Ok` as taken, a lasting refusal as refused (rows
-    6 and 7). One not taken for the moment is not counted, since the channel brings it again.
+    6 and 7). One not taken for the moment is not counted, since the channel brings it again. While
+    one waits so, `waiting` says it: its `reason`, `since_ms_ago` and `tries` (FINDINGS A-454). It
+    marks nothing, and it is gone once an arrival is taken.
 - **Health** (the operator, 2026-12-01):
   - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, for a channel that dials out
     `connected`, its sends not failing, and its arrivals not refused.
@@ -358,20 +361,25 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     closes `io.consolidate_seconds` later (60 to 180 s, 60 by default).
   - When it closes, the window goes as **one** message: its texts in order, a line each, and all its
     files.
+  - A node that stops closes its windows at once, and they go (row 12).
   - The window's length shows in `CONFIG_GET` and in the status (`extensions.consolidate_seconds`).
 - **Whole messages** ([stage 2](io-skeleton-v1-stage-2.md) §2): a channel whose contract says
   `whole_messages()` has no window.
   - Each arrival goes alone and at once, as a window of one part would.
-  - It is taken only once its message went. One that did not go is not taken (`not_built`, or
-    `router_down`), and its id is forgotten, so the channel's next delivery brings it again.
+  - It is taken only once its message reached its node (FINDINGS A-454): the skeleton waits 300 ms
+    for word that it did not, which the router gives at once (row 9). One that did not go
+    (`not_built`, `router_down`) or did not arrive (`undelivered: <reason>`) is not taken, and its id
+    is forgotten, so the channel's next delivery brings it again.
   - Neither the config nor the status has `consolidate_seconds`.
 - **Repeats from the source** (Slack, WhatsApp, the outside):
   - a message id taken in the last 10 minutes is dropped (50,000 ids at most, in memory);
   - inside a window, the same text again, with no file, is dropped. With no window (whole messages)
     two arrivals with the same text are two messages.
 - **The writer** is resolved on a window's first message (on each whole message):
-  - looked up in the hive's identity shared memory, by the channel, the address and the node's
-    tenant;
+  - looked up in the hive's identity shared memory, in SY.identity's order
+    ([stage 4](../digital-executive-v1-stage-4.md) §1.3; FINDINGS A-455): an ED's address; for a mail
+    address, a Fluxbee Cloud login; then the address in the node's tenant, where a stranger's first
+    message leaves a temporary person. So whoever is registered after writing is known from then on;
   - or remembered for a minute after its provision, while that memory catches up;
   - or provisioned by `ILK_PROVISION` to SY.identity@motherbee in the IO's tenant (its cost
     center), with the stable ICH id and the writer's kind (a person or an agent).
@@ -387,7 +395,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - an arrival the IO built wrong is not taken (`invalid_arrival: <the problem>`), with an ERROR: no
     id, no writer, an address past 255 bytes, its data under a skeleton's name or past 8 KiB;
   - with the router's link down, the arrival is not taken (`router_down`);
-  - `Ok` means the arrival waits in its window; for whole messages, that its message went.
+  - arrivals are taken one at a time, and a new config or credential never cuts one halfway: it would
+    leave its id remembered and its message unsent;
+  - `Ok` means the arrival waits in its window; for whole messages, that its message reached its node.
 - **Lasting or for the moment** (the operator, 2026-12-05, FINDINGS A-442): a `NotTaken` says
   which, since a channel that delivers in order and tries again itself (a mailbox) cannot tell from
   the reason's text, and reading it there would be a patch made to measure.
@@ -396,8 +406,12 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     are `invalid_arrival`, `identity_refused: ILK_DELETED` (its writer is a deleted person), and
     `not_built` (no message can be made of it).
   - **For the moment, tried again:** `router_down`, `identity_unavailable`, `person_unconfirmed`,
-    `blob_failed` and `stopped`, and every other refusal of identity (`TENANT_DELETED`, a scope's),
-    since those refuse every arrival alike.
+    `blob_failed` and `stopped`; every other refusal of identity (`TENANT_DELETED`, a scope's), since
+    those refuse every arrival alike; and `undelivered: <reason>`, the router's (`NODE_NOT_FOUND`) or
+    the node's (`node_busy`), except `FRAME_TOO_LARGE`, which is lasting: the message never fits.
+  - **The wait before it is brought again** (FINDINGS A-454): 5 s after the first refusal, then 10,
+    20, 40 and 60 s while nothing is taken. A node that restarts is back in seconds; one that is down
+    for hours is tried once a minute.
   - Only what is surely the arrival's is lasting. A reason the skeleton does not know to be the
     arrival's is for the moment, so a refusal of the node never makes a channel drop its arrivals
     one by one.
@@ -429,6 +443,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     when the message is sent, since the config may change while it waits.
   - An IO without `io.dst_node` sends for no node. With no config in force, the answer stays
     `not_configured`.
+- **While the channel does not run** (FINDINGS A-454): `NOT_TAKEN` `channel_not_running`, retryable,
+  when the node has its config: its channel is starting, waits for its credential or is tried again.
+  An answer that comes right after the IO's own restart is one. With no config, `not_configured`, not
+  retryable.
 - **Becoming an `Outbound`:** a message for the IO that is not a notice or a reply becomes one.
   - Its `reply` is the message's `meta.context.io.reply_target`, taken only when that context names
     this node's channel and address, as an answer carries it back.
@@ -443,7 +461,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - One send at a time, in the order the messages came, within 60 s each.
   - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for
     (between 1 and 30 s), or 5 s per attempt.
-  - With the send queue full (1,024 messages), the sender gets `NOT_TAKEN` `node_busy`, retryable.
+  - With the send queue full (1,024 messages), or the node stopping (row 12), the sender gets
+    `NOT_TAKEN` `node_busy`, retryable.
 - **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
   `CONVERSATION_OPEN` with a person's ILK (`person_ilk`), a `system` message.
   - The person's address is read from identity's shared memory: of the channel's type, in the IO's
@@ -464,27 +483,42 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   have no time limit, and the agent waits in standby when there was no error (the operator,
   2026-12-01).
 
-### Row 9: a message nothing took, or answered with an error, told to the writer
+### Row 9: a message that did not reach its node, or was answered with an error
 
-- **The `NOT_TAKEN`:** it comes back to whoever sent the message, here the IO. The router stays out
-  of it: its `UNREACHABLE` and `TTL_EXCEEDED` are not acted on (the operator, 2026-12-01: what was not
-  delivered is the interlocutors' matter). No interlocutor takes care of it yet: a message to an agent
-  that is down is lost, and nobody is told (FINDINGS A-454, open).
-- **What the skeleton remembers:** each message it sent to Fluxbee (a consolidated window), for 15
-  minutes and 10,000 at most: its trace, its reply, its thread and the node it went to.
-- **What it does with a `NOT_TAKEN` on such a trace,** from the node the message went to (from any
-  node when the router resolved it):
-  - when it is retryable (`node_busy`), it sends the message again after 5 s, twice at most;
-  - otherwise it calls `send` with a notice to the writer, once. The node shows it as its channel
-    allows.
-- **What it does with an error for an answer** on such a trace, from the node the message went to
-  (the operator, 2026-12-07, FINDINGS A-452): the same notice, once, so a person whose message made
-  the agent fail is told.
+**A message is not lost while its node is down** (the operator, 2026-12-07, FINDINGS A-454). The router
+keeps none: what was not delivered is the interlocutors' matter (the operator, 2026-12-01). So the IO,
+which sent it, keeps it and acts on the word that comes back.
+
+- **What the skeleton remembers:** each message it sent to Fluxbee (a consolidated window, or a whole
+  message), for 16 minutes and 10,000 at most, in memory: the message and how to answer its writer. It
+  is remembered before it goes, since word of it can come before its send returns.
+- **The word of it** (`fluxbee_sdk::delivery`), on the message's own trace:
+  - the router's `UNREACHABLE` or `TTL_EXCEEDED`, which no node can send in its place;
+  - a `NOT_TAKEN`, from the node the message went to (from any node when the router resolved it).
+- **A whole message goes back to its channel,** while `arrived` waits for that word (rows 6 and 7). So
+  a mail waits in its mailbox, unmarked, for as long as its node is down. A `NOT_TAKEN` that is not
+  retryable is the node's refusal of what the message says: the arrival is taken, and its writer is
+  told.
+- **Past that, or joined from pieces, it is sent again from memory** when the word is of something that
+  passes: `NODE_NOT_FOUND`, `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE`, `LINK_BUSY`,
+  or a retryable `NOT_TAKEN` (an agent that stops gives back the turns it did not start).
+  - After 5, 10, 20 and 40 s, then each minute, for 15 minutes: SY.timer's delays (FINDINGS A-115).
+  - A chat's message to a node that is busy goes twice more only: its writer waits in front of the
+    chat (the operator, 2026-12-01).
+- **What does not pass, or not in that time, is told to its writer, once:** `send` gets a notice, which
+  the node shows as its channel allows. Its reason is `unavailable`, or the one a `NOT_TAKEN` that is
+  not retryable gives.
+- **An error for an answer** on such a trace, from the node the message went to (the operator,
+  2026-12-07, FINDINGS A-452), is told with the same notice, once, so a person whose message made the
+  agent fail is told.
   - Its reason is `unavailable` when the error says it is `retryable`, else `failed`.
+  - A retryable one that comes while `arrived` waits gives a whole message back to its channel instead:
+    an agent with no room for one more turn says so at once (`ai_runtime_busy`).
   - Nothing of the error goes out. A WARN has its code, its sender and the trace.
-  - An arrival that gave no way to answer it (a machine's mail, a robot past its bound) tells nobody.
   - An error on no such trace, or on one already told, gets `NOT_TAKEN` `unsupported_payload` (row
     8).
+- **An arrival that gave no way to answer it** (a machine's mail, a robot past its bound) tells nobody;
+  the log says it.
 - **The notice's text** is fixed, in English in v1, in the first person, as the interlocutor speaks
   (the operator, 2026-12-01; a translation waits for an AI or several languages per node):
 
@@ -557,17 +591,32 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   - the memory of what it sent.
 - **Notices and replies are never answered:** the router's own messages, `NOT_TAKEN`, and any
   `*_RESPONSE`.
+- **The stop** (`SIGTERM`; FINDINGS A-454): what is in hand ends first, 20 s at most, within the 30 s
+  SY.admin waits for a restart.
+  - Nothing new is taken: an arrival is not taken (`stopped`), and a message for the channel gets
+    `NOT_TAKEN` `node_busy`, retryable. The status is still answered.
+  - What is in hand ends: an arrival, and half a second for its channel to mark it; the windows, which
+    close at once; the send queue; a message that waits to go again.
+  - Past the 20 s, a message that was not sent goes back to its sender with `node_busy`, retryable; the
+    one being sent, with `not_sent`, not retryable, since it may have gone. One that waits to go again
+    is lost, with an ERROR.
+  - Then it says goodbye to the router, and ends once the router has read all it sent
+    (`NodeSender::close`).
 
 ## 5. Known limits of v1
 
 - **A message lost at a router reset.** The SDK queues what a node hands it, and drops the queue at a
-  reconnect. An arrival handed over in the instant the router goes down can be lost after `Taken`.
-  Every core deploy restarts the router.
+  reconnect. A window's message handed over in the instant the router goes down can be lost. Every core
+  deploy restarts the router. A whole message is not lost: with the link down 300 ms after it went, it
+  is not taken. If its node had got it, it gets it twice.
 - **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
   send.
-- **What waits in a consolidation window is lost** if the node restarts, and also if the router's
+- **What waits in a consolidation window is lost** if the node crashes, and also if the router's
   link stays down for a minute when the window closes. The channel already counted it as taken.
-  A whole message waits in no window: it is taken only once it went.
+  A whole message waits in no window: it is taken only once it reached its node.
+- **What is sent again from memory is lost if the IO crashes,** or stops while its node is still down.
+- **A message its node got and then lost** (an agent that crashes in the middle of a turn) is not sent
+  again: nobody says it was lost.
 - **A message for an IO whose person is not confirmed yet** is not taken. A channel that cannot
   deliver it again (a webhook) loses it.
 - **A new writer's first message, while identity does not answer,** is not taken. A channel that
@@ -598,7 +647,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   - the control plane's admission rules, today in the AI SDK: which sender may send each verb, which
     messages are notices or replies, and `VAULT_SECRET_CHANGED`. The AI SDK keeps its own until it
     is touched;
-  - the managed control plane's config file written 0600, as the orchestrator writes it.
+  - the managed control plane's config file written 0600, as the orchestrator writes it;
+  - the word that a message did not reach its node, and when it goes again (`delivery`, FINDINGS A-454);
+  - a goodbye that ends once the router has read it all (`NodeSender::close`).
 
   Shared code goes alone (lab/logbook/METHOD.md §9). Stage 1 ships no release, so it reaches a hive
   with the first channel IO's release.
@@ -611,11 +662,15 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   and its credentials; a refused config leaves the running one.
 - **Credentials:** one not there yet, one that changes or goes, a refused login that waits.
 - **Arrivals:** the window that joins a writer's pieces; a message id remembered and claimed; which
-  refusals are lasting; the channel's own data; the person confirmed, and its name.
+  refusals are lasting; the writer looked up in SY.identity's order; the channel's own data; the person
+  confirmed, and its name.
 - **Sending:** what is for the channel and what is a notice; only its `io.dst_node` makes it send;
-  `Retry` and `Failed`; a busy node, an error and a `NOT_TAKEN` told to the writer once.
+  `Retry` and `Failed`.
+- **What did not reach its node:** a whole message given back to its channel; one sent again, with its
+  waits, and its writer told once; an error told once.
+- **The stop:** nothing new taken, what is in hand waited for, and given back past its time.
 - **Status:** the connection's state, also between two tries; three failed sends or refused arrivals
-  in a row, and what clears them.
+  in a row, and what clears them; an arrival that waits in its channel.
 - **Writing first and calls in:** the person's address, a conversation opened, a call answered once.
 
 No test runs the node whole, with a router. That is the live gates' part.
@@ -641,8 +696,8 @@ No test runs the node whole, with a router. That is the live gates' part.
 The skeleton's first live run found two failures its tests had not (A-447 and A-448). So the first
 channel that uses one of these proves it on 8.x before more is built on it.
 
-**Open, found live** (2026-12-07, 0.1.191): a message lost while the node it goes to is down (A-454),
-and a writer read in shared memory in another order than SY.identity's (A-455).
+**Found live on 0.1.191** (2026-12-07), fixed in code for 0.1.192: a message lost while the node it goes
+to is down (A-454), and a writer read in shared memory in another order than SY.identity's (A-455).
 
 ## 8. Keeping every developer on it (R1)
 

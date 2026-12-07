@@ -17,8 +17,6 @@ use crate::mailbox::{lock, Inner};
 const IDLE_RENEWAL: Duration = Duration::from_secs(10 * 60);
 /// A round's period on a server with no IDLE.
 const POLL: Duration = Duration::from_secs(60);
-/// The wait after a mail the skeleton could not take for the moment.
-const LATER: Duration = Duration::from_secs(60);
 
 /// A send's word for the running `listen` to end, with the reason.
 pub(crate) type Halt = watch::Receiver<Option<String>>;
@@ -27,8 +25,9 @@ pub(crate) type Halt = watch::Receiver<Option<String>>;
 enum Round {
     /// Every mail found was taken, or left for good.
     Done,
-    /// The skeleton could not take one for the moment: the round ends, and the next is in 60 s.
-    Later,
+    /// The skeleton could not take one for the moment: the round ends, and the next comes after the
+    /// wait it asked for, from 5 s to a minute (FINDINGS A-454).
+    Later(Duration),
 }
 
 /// Reads INBOX until something fails or a send halts it.
@@ -56,7 +55,7 @@ pub(crate) async fn run(
         let next = match round(inner, &mut session, &inbox, io, halt).await? {
             Round::Done if idle => Wait::Idle(IDLE_RENEWAL),
             Round::Done => Wait::Sleep(POLL),
-            Round::Later => Wait::Sleep(LATER),
+            Round::Later(wait) => Wait::Sleep(wait),
         };
         session = wait(session, next, halt).await?;
     }
@@ -118,9 +117,9 @@ async fn round(
                             "a mail refused for good: marked, it stays in INBOX for a person");
                     }
                     Err(refusal) => {
-                        tracing::info!(uid, reason = %refusal.reason, wait_s = LATER.as_secs(),
+                        tracing::info!(uid, reason = %refusal.reason, wait_s = refusal.wait.as_secs(),
                             "a mail not taken for the moment: the round ends, and it is tried again");
-                        return Ok(Round::Later);
+                        return Ok(Round::Later(refusal.wait));
                     }
                 }
             }

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::address::is_ed;
+use crate::ids::is_own;
 use crate::read::{Mail, Report};
 
 /// The answers to one address in one thread that bound a loop (§8).
@@ -75,6 +76,8 @@ pub struct Copied {
 pub enum Place {
     /// It comes from the ED's own address.
     FromSelf,
+    /// Wherever the ED is, another ED wrote it in answer to someone else.
+    EdAnswer,
     /// In `Cc`.
     Cc,
     /// In neither `To` nor `Cc`: a Bcc, a forward, a list, an alias.
@@ -142,11 +145,15 @@ impl Mail {
             .map(|place| Notice::Copy(Copied { place }))
     }
 
-    /// Where the ED is when it is not in `To`. A mail from the ED's own address is a copy wherever
-    /// the ED is: answering it would answer the ED itself.
+    /// Where the ED is when it is not in `To`. Two mails are copies wherever the ED is: one from its
+    /// own address, since answering it would answer the ED itself, and another ED's answer to
+    /// someone else.
     fn copy_place(&self, ed: &str) -> Option<Place> {
         if is_ed(&self.writer.address, ed) {
             return Some(Place::FromSelf);
+        }
+        if self.is_eds_answer_to_another(ed) {
+            return Some(Place::EdAnswer);
         }
         if self.to.iter().any(|person| is_ed(&person.address, ed)) {
             return None;
@@ -155,6 +162,21 @@ impl Mail {
             return Some(Place::Cc);
         }
         Some(Place::BccOrList)
+    }
+
+    /// Whether another ED wrote it in answer to someone else: its Message-ID carries the mark of its
+    /// writer's address (§9), and what it answers is no mail of this ED's. Two EDs in one mail each
+    /// answer everyone, so each gets the other's answer in `To`, and answered it (FINDINGS A-456).
+    fn is_eds_answer_to_another(&self, ed: &str) -> bool {
+        let by_an_ed = self
+            .message_id
+            .as_deref()
+            .is_some_and(|id| is_own(id, &self.writer.address));
+        let answered = match self.references.last() {
+            Some(last) if self.in_reply_to.is_empty() => std::slice::from_ref(last),
+            _ => self.in_reply_to.as_slice(),
+        };
+        by_an_ed && !answered.is_empty() && !answered.iter().any(|id| is_own(id, ed))
     }
 }
 

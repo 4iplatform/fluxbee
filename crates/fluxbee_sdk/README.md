@@ -158,7 +158,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     messages are dropped unread, as before the bound, and no sender is told `NOT_TAKEN`, which no
     retry could pass.
 - **`sender_snapshot()`** gives the `NodeSender`: `send`, `uuid`, `full_name`, `is_connected`,
-  `wait_connected`.
+  `wait_connected`, and `close`, a node's goodbye: it returns once the router has read all the node
+  sent, and the node does not connect again (since 0.1.192; FINDINGS A-454).
 
 ### Sending
 
@@ -172,6 +173,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 - **A frame is at most 128 KB.** `send` refuses a larger one with `NodeError::MessageTooLarge`.
 - **Long text moves to a blob by itself.** When a `{"type": "text"}` payload would pass 64 KB, `send`
   moves its `content` to a blob and sends a `content_ref` instead.
+- **`Ok` means queued for the router, not delivered.** The router keeps no message: when the node it goes
+  to is down, the sender gets `UNREACHABLE` on the same trace. A sender that must not lose its message
+  keeps it, reads that word with `delivery::Undelivered::of`, and sends it again after
+  `delivery::retry_delay` while the word is of something that passes (since 0.1.192; FINDINGS A-454).
 
 ### Status
 

@@ -59,7 +59,8 @@ mails from Juan in one thread within a minute reach the ED as two messages, each
 **Built (2026-12-03),** with the details above agreed before the code. One more came with it: a
 whole message waits in no window, so it is taken only once it went. One that did not go is not taken
 (`not_built`, or `router_down`) and its id is forgotten, so the channel's next delivery brings it
-again. Its writer is resolved on each message. The spec's rows 6 and 7 say it.
+again. Its writer is resolved on each message. The spec's rows 6 and 7 say it, and what changed since:
+it is taken only once its message reached its node (FINDINGS A-454).
 
 ## 3. The IO's own data in `meta.context.io`
 

@@ -130,9 +130,14 @@ a `Message` is logged (`received invalid message frame`) and skipped; the connec
 (`build_withdraw`: `dst` null, `ttl` 1, payload `WithdrawPayload {uuid}`). The router handles
 WITHDRAW, end of file and a read error alike: it unregisters the node and closes its side.
 
-Send WITHDRAW right before the process exits. Neither SDK stops reconnecting because of it: the Rust
-connection manager stops only when every `NodeSender` clone is dropped (`tx_queue_closed`, and the
-dispatcher holds one), the Go one never stops.
+Send WITHDRAW right before the process exits.
+
+- **Rust** (since 0.1.192, FINDINGS A-454): `close` returns once the router has ended the connection, or
+  fails with `Timeout` after 2 s. By then the router has read every frame sent before it, where a process
+  that ends at once can take the last ones with it. The node does not connect again. Without a `close`,
+  the connection manager stops only when every `NodeSender` clone is dropped (`tx_queue_closed`, and the
+  dispatcher holds one).
+- **Go:** `Close` returns once WITHDRAW is queued, and the connection manager goes on reconnecting.
 
 ### 2.5 Reconnection
 
@@ -338,6 +343,12 @@ less once the hub has handed it on), the failed message's `trace_id`, kind `syst
 | --- | --- | --- |
 | `UNREACHABLE` | `UnreachablePayload {original_dst, reason}` | `original_dst`: the failed `dst` as a string (`broadcast`, or `null` for `dst: null`). `reason`: `NODE_NOT_FOUND`, `VPN_BLOCKED`, `PEER_UNAVAILABLE` (the sibling router is gone), `GATEWAY_UNAVAILABLE`, `WAN_UNAVAILABLE`, `OPA_ERROR`, `OPA_NO_TARGET`, `FRAME_TOO_LARGE` (the router's additions took the frame over the limit, §1.3), `LINK_BUSY` (the link the message would take, a node's, a sibling router's or a WAN peer's, has its queue at the senders' bound: its peer reads slower than frames come, or not at all; the link stays, and takes messages again as it drains; since 0.1.129, FINDINGS A-222). |
 | `TTL_EXCEEDED` | `TtlExceededPayload {original_dst, last_hop}` | `last_hop`: `router:<router uuid>`. |
+
+**A sender that must not lose its message keeps it and sends it again** (since 0.1.192, FINDINGS A-454):
+the router keeps none. `fluxbee_sdk::delivery` reads the word (`Undelivered::of`: these two, and a
+node's `NOT_TAKEN`), says whether it passes, and gives the waits (`retry_delay`: 5, 10, 20 and 40 s, then
+a minute). `NODE_NOT_FOUND`, `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE` and `LINK_BUSY`
+pass; the others do not pass by themselves.
 
 The RPC helpers turn them into `RpcError::Unreachable` and `RpcError::TtlExceeded`, and Go's into
 an `*RpcError` of kind `RpcErrTerminalTransport` with the same fields (§10.4); in Go the payloads

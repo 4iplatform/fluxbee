@@ -4,10 +4,11 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use fluxbee_sdk::delivery::retry_delay;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
-use crate::message::{Arrival, NotTaken};
+use crate::message::{Arrival, NotTaken, STOPPED};
 use crate::tally::{Tally, IN_A_ROW};
 
 /// The connection of a channel that dials out, as its status reports it (`extensions.connection`,
@@ -161,13 +162,13 @@ pub(crate) fn listen_pair(
 impl Listen {
     /// Hands an arrival to the skeleton. `Ok` once the skeleton took it: for a channel whose messages
     /// arrive in pieces, once it waits in its window; for one whose messages arrive whole, once its
-    /// message went. `NotTaken` says why not, and whether that lasts: for the moment, the channel
-    /// keeps the arrival so its next delivery brings it again; lasting, it goes on without it. The
-    /// answer is counted for the status (`extensions.arrivals`).
+    /// message reached its node. `NotTaken` says why not, and whether that lasts: for the moment, the
+    /// channel keeps the arrival and brings it again after its `wait`; lasting, it goes on without it.
+    /// The answer is counted for the status (`extensions.arrivals`).
     pub async fn arrived(&self, arrival: Arrival) -> Result<(), NotTaken> {
         let id = arrival.id.trim().to_string();
-        let taken = self.hand_over(arrival).await;
-        self.count(&id, &taken);
+        let mut taken = self.hand_over(arrival).await;
+        self.count(&id, &mut taken);
         taken
     }
 
@@ -180,17 +181,35 @@ impl Listen {
         self.arrivals
             .send(Handoff { arrival, answer })
             .await
-            .map_err(|_| NotTaken::new("stopped"))?;
+            .map_err(|_| NotTaken::new(STOPPED))?;
         answered
             .await
-            .unwrap_or_else(|_| Err(NotTaken::new("stopped")))
+            .unwrap_or_else(|_| Err(NotTaken::new(STOPPED)))
     }
 
     /// Counts what `arrived` answered: `Ok` as taken, a lasting refusal as refused (A-442). One not
-    /// taken for the moment is not counted: the channel brings it again.
-    fn count(&self, id: &str, taken: &Result<(), NotTaken>) {
+    /// taken for the moment is neither: it waits in its channel, longer each time, and the status says
+    /// so (A-454).
+    fn count(&self, id: &str, taken: &mut Result<(), NotTaken>) {
         let now = Instant::now();
         let mut tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+        match taken {
+            Err(refusal) if refusal.reason == STOPPED => return,
+            Err(refusal) if !refusal.lasting => {
+                let tries = tally.waits(now, &refusal.reason);
+                refusal.wait = retry_delay(tries);
+                if tries == 1 {
+                    tracing::warn!(id = %id, reason = %refusal.reason,
+                        "an arrival is not taken for the moment: it waits in its channel, and is brought again");
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(waited) = tally.waited(now) {
+            tracing::info!(id = %id, waited_s = waited.as_secs(),
+                "the arrival that waited in its channel waits no more");
+        }
         match taken {
             Ok(()) => {
                 if tally.ok(now) {
@@ -200,7 +219,7 @@ impl Listen {
                     );
                 }
             }
-            Err(refusal) if refusal.lasting => {
+            Err(refusal) => {
                 tracing::warn!(id = %id, reason = %refusal.reason,
                     "an arrival was refused for good: the channel goes on without it");
                 let tag = Some(id).filter(|id| !id.is_empty());
@@ -212,7 +231,6 @@ impl Listen {
                     );
                 }
             }
-            Err(_) => {}
         }
     }
 
@@ -262,8 +280,14 @@ mod tests {
         assert_eq!(listen.arrived(arrival("m-1")).await, Ok(()));
         let refused = listen.arrived(arrival("gone")).await.unwrap_err();
         assert!(refused.lasting);
-        let later = listen.arrived(arrival("later")).await.unwrap_err();
-        assert!(!later.lasting, "the moment's is tried again");
+        for wait in [5, 10, 20] {
+            let later = listen.arrived(arrival("later")).await.unwrap_err();
+            assert!(!later.lasting, "the moment's is tried again");
+            assert_eq!(later.wait.as_secs(), wait, "later each time");
+        }
+        let waiting = listen.tally.lock().unwrap().status(Instant::now())["waiting"].clone();
+        assert_eq!(waiting["reason"], "router_down");
+        assert_eq!(waiting["tries"], 3);
         let wrong = listen.arrived(arrival(" ")).await.unwrap_err();
         assert!(wrong.lasting, "an arrival built wrong is lasting");
         assert!(wrong.reason.starts_with("invalid_arrival"), "{wrong}");
@@ -271,6 +295,7 @@ mod tests {
         let status = listen.tally.lock().unwrap().status(Instant::now());
         assert_eq!(status["taken"], 1);
         assert_eq!(status["refused"], 2, "the moment's is not counted");
+        assert!(status.get("waiting").is_none(), "nothing waits any more");
         assert_eq!(status["refused_in_a_row"], 2);
         assert_eq!(
             status["last_refusal"]["reason"],
@@ -320,7 +345,7 @@ mod tests {
         drop(ends);
         assert_eq!(
             listen.arrived(arrival("m-1")).await,
-            Err(NotTaken::new("stopped"))
+            Err(NotTaken::new(STOPPED))
         );
     }
 

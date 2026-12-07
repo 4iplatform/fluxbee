@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use fluxbee_sdk::delivery::retry_delay;
 use serde_json::{Map, Value};
 
 /// The longest address identity keeps: its shared memory holds an address in 256 bytes.
@@ -20,6 +21,9 @@ pub const SKELETON_IO_NAMES: [&str; 6] = [
     "message",
     "reply_target",
 ];
+
+/// Why an arrival is not taken while the node, or its instance, stops.
+pub(crate) const STOPPED: &str = "stopped";
 
 /// Who wrote, in the channel's terms. Its address names who, never where: one person writing in two
 /// conversations of a channel has one address.
@@ -247,15 +251,18 @@ pub enum Sent {
 }
 
 /// Why an arrival was not taken, and whether that lasts (docs/io/io-skeleton-v1.md §4, rows 6 and 7;
-/// FINDINGS A-442). For the moment, the channel keeps it, so its next delivery brings it again.
-/// Lasting, the arrival's own: as it is it will never be taken, so the channel goes on without it,
-/// leaving it where a person can see it.
+/// FINDINGS A-442). For the moment, the channel keeps it, and brings it again after `wait`. Lasting,
+/// the arrival's own: as it is it will never be taken, so the channel goes on without it, leaving it
+/// where a person can see it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("not taken: {reason}")]
 pub struct NotTaken {
     pub reason: String,
     /// The arrival's own: it will never be taken as it is.
     pub lasting: bool,
+    /// For the moment: how long to wait before it is brought again, 5 s at first and longer while
+    /// nothing is taken, a minute at most (FINDINGS A-454). Zero when lasting.
+    pub wait: Duration,
 }
 
 impl NotTaken {
@@ -264,6 +271,7 @@ impl NotTaken {
         Self {
             reason: reason.to_string(),
             lasting: false,
+            wait: retry_delay(1),
         }
     }
 
@@ -273,6 +281,7 @@ impl NotTaken {
         Self {
             reason: reason.to_string(),
             lasting: true,
+            wait: Duration::ZERO,
         }
     }
 }

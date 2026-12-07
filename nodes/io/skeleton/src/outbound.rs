@@ -24,6 +24,9 @@ const RETRY_WAIT_MAX: Duration = Duration::from_secs(30);
 /// The wait per try when the channel names none.
 const RETRY_WAIT_STEP: Duration = Duration::from_secs(5);
 
+/// The reason of a notice for what may go well later.
+pub(crate) const UNAVAILABLE: &str = "unavailable";
+
 /// The work of the send worker.
 pub(crate) enum Work {
     /// A message for the channel, from a node of Fluxbee.
@@ -46,7 +49,7 @@ pub(crate) fn is_for_the_channel(msg: &Message) -> bool {
 /// interlocutor speaks (the operator, 2026-12-01).
 pub(crate) fn notice_text(reason: &str) -> &'static str {
     match reason {
-        "unavailable" => "I can't take your message right now. Please try again later.",
+        UNAVAILABLE => "I can't take your message right now. Please try again later.",
         "not_expected" | "no_conversation" | "no_thread" => {
             "I wasn't expecting this message, so I couldn't take it."
         }
@@ -61,8 +64,19 @@ pub(crate) fn notice_text(reason: &str) -> &'static str {
 pub(crate) struct AnsweredError {
     /// Its code, for the log. Its message is for who runs the hive: it never goes out.
     pub code: String,
-    /// The reason of the writer's notice: `unavailable` when the same message may go well later.
-    pub reason: &'static str,
+    /// Whether the same message may go well later.
+    pub retryable: bool,
+}
+
+impl AnsweredError {
+    /// The reason of the writer's notice.
+    pub fn reason(&self) -> &'static str {
+        if self.retryable {
+            UNAVAILABLE
+        } else {
+            "failed"
+        }
+    }
 }
 
 /// `msg`'s error, when that is its payload (FINDINGS A-452).
@@ -70,7 +84,6 @@ pub(crate) fn error_of(msg: &Message) -> Option<AnsweredError> {
     if msg.payload.get("type").and_then(Value::as_str) != Some("error") {
         return None;
     }
-    let retryable = msg.payload.get("retryable").and_then(Value::as_bool) == Some(true);
     Some(AnsweredError {
         code: msg
             .payload
@@ -78,7 +91,7 @@ pub(crate) fn error_of(msg: &Message) -> Option<AnsweredError> {
             .and_then(Value::as_str)
             .unwrap_or("error")
             .to_string(),
-        reason: if retryable { "unavailable" } else { "failed" },
+        retryable: msg.payload.get("retryable").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -416,15 +429,15 @@ mod tests {
                              "retryable": false});
         let error = error_of(&msg).expect("an error");
         assert_eq!(error.code, "invalid_payload");
-        assert_eq!(notice_text(error.reason), "I couldn't take your message.");
+        assert_eq!(notice_text(error.reason()), "I couldn't take your message.");
         msg.payload["retryable"] = json!(true);
         let error = error_of(&msg).expect("an error");
-        assert!(notice_text(error.reason).ends_with("Please try again later."));
+        assert!(notice_text(error.reason()).ends_with("Please try again later."));
     }
 
     #[test]
     fn a_notice_speaks_as_the_interlocutor() {
-        assert!(notice_text("unavailable").starts_with("I can't"));
+        assert!(notice_text(UNAVAILABLE).starts_with("I can't"));
         assert!(notice_text("no_thread").starts_with("I wasn't"));
         assert!(notice_text("something_new").starts_with("I couldn't"));
     }

@@ -177,8 +177,10 @@ decided:
     are taken: a FETCH the server sends unasked (another client's flags) is no mail.
 - **The mark** goes after the skeleton's `Ok`.
   - An arrival refused for good (A-442) is marked too, and stays in the inbox for a person.
-  - One refused for the moment ends the round, which is tried again in 60 s: a plain wait, with no
-    IDLE, so new mail does not try it sooner.
+  - One refused for the moment ends the round, unmarked, and the next round comes after the wait the
+    skeleton asks for, 5 s at first and a minute at most: a plain wait, with no IDLE, so new mail does
+    not try it sooner. So a mail for an ED that is down waits in INBOX, with those behind it, and goes
+    once the ED is back (FINDINGS A-454).
   - A restart between the `Ok` and the mark may bring a mail twice.
 - **`take_since`** is always written in version 2, with no 7-day fallback.
   - A connection added again does not take what arrived while it was removed: removing is how Cloud
@@ -240,8 +242,8 @@ decided:
 
 ## 8. The notices (B4.2)
 
-They come in the shapes ai.generic already reads (`notice_prompt_block`,
-nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
+They come in the shapes ai.generic reads (`notice_prompt_block`,
+nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 
 - **One per mail, the first that applies:** bounce, machine, copy, loop_bound.
 - **bounce:** a `multipart/report` of type `delivery-status`.
@@ -262,13 +264,19 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
   - a sender whose local part is noreply, no-reply, donotreply, do-not-reply, mailer-daemon or
     postmaster: receipts and transactional mail often carry no other mark, and an answer to them
     ends in a bounce.
-- **copy:** the ED's address is not in `To`: `from_self`, `cc`, or `bcc_or_list` (a Bcc, a forward,
-  an alias).
+- **copy:** the ED's address is not in `To`: `cc`, or `bcc_or_list` (a Bcc, a forward, an alias).
+  Wherever it is, two more are copies: `from_self` and `ed_answer`.
   - `local+tag@domain` counts as the ED's address: Google and cPanel deliver it to the same
     mailbox.
   - A mail from the ED's own address is `from_self` wherever the ED is, `To` too: answering it
     would answer the ED itself, with nobody to write to. Gmail leaves in INBOX the mails a mailbox
     sends itself.
+  - **`ed_answer`, two EDs in one mail** (FINDINGS A-456): another ED's answer to someone else. Each ED
+    answers everyone, so each gets the other's answer in `To`, and they answered each other.
+    - Another ED wrote it when its Message-ID carries the mark of its own writer's address (§9).
+    - It answers someone else when what it answers (`In-Reply-To`, else the last of `References`) is no
+      mail of this ED's.
+    - Another ED's answer to this ED, or its first mail to it, is answered as anyone's.
   - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
     to answer ventas@, ventas@ is an ED's address.
 - **loop_bound:** after 5 answers to one address in one thread within 10 minutes, that address's
@@ -360,7 +368,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs), so the AI side does not change.
     keeps;
   - its text names the mail's subject, the recipient and the server's answer, in English as the
     product's texts are; its id is the mail's Message-ID with `#refused:` and the recipient;
-  - one the skeleton cannot take then is lost, with a WARN: the send is settled;
+  - one the skeleton cannot take for the moment is given again, for some 15 minutes; then it is lost,
+    with a WARN: the send is settled;
   - an address SMTP cannot carry counts as refused.
 - **Every recipient refused:** nothing goes, `Failed`, and a notice for each.
 - **lettre's `send`** goes on past a refused recipient without saying which
@@ -568,9 +577,9 @@ turns.
 - **The ED's whole work over its mailbox** (0.1.191, 2026-12-07, [the logbook](../../lab/logbook/2026-12-07.md)):
   - **works:** its capabilities, a later result included; its memory across people and threads; its
     tasks; its language; a burst of mails; a mail of 150 KiB; its own upgrade;
-  - **does not:** a mail or an answer is lost while the node it goes to is down (FINDINGS A-454), a
-    person who wrote before Cloud registered them stays a stranger (A-455), and two EDs in one mail
-    answer each other (A-456).
+  - **did not** (fixed in code for 0.1.192): a mail or an answer was lost while the node it goes to was
+    down (FINDINGS A-454), a person who wrote before Cloud registered them stayed a stranger (A-455),
+    and two EDs in one mail answered each other (A-456).
 
 ## 18. Later
 

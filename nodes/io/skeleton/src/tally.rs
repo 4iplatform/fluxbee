@@ -4,7 +4,8 @@
 //! new instance of the channel, clear it (the operator, 2026-12-05). The sends (FINDINGS A-440)
 //! count what the channel was given to send; the arrivals (A-442) what `arrived` answered, `Ok` or
 //! a lasting refusal. The node keeps working while marked: the mark is for whoever reads its
-//! status, never a stop.
+//! status, never a stop. An arrival not taken for the moment is neither: while it waits in its
+//! channel, the status says why and since when (A-454).
 
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,14 @@ struct Bad {
     at: Instant,
 }
 
+/// What waits in its channel: not taken for the moment, it is brought again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiting {
+    reason: String,
+    since: Instant,
+    tries: u32,
+}
+
 /// A tally of what goes and what does not, in a row.
 #[derive(Debug)]
 pub(crate) struct Tally {
@@ -85,6 +94,7 @@ pub(crate) struct Tally {
     good_in_a_row: u32,
     bad_in_a_row: u32,
     marked: bool,
+    waiting: Option<Waiting>,
 }
 
 impl Tally {
@@ -98,6 +108,7 @@ impl Tally {
             good_in_a_row: 0,
             bad_in_a_row: 0,
             marked: false,
+            waiting: None,
         }
     }
 
@@ -132,12 +143,32 @@ impl Tally {
         false
     }
 
+    /// One is not taken for the moment, and is brought again: how many times in a row by now.
+    pub fn waits(&mut self, now: Instant, reason: &str) -> u32 {
+        let waiting = self.waiting.get_or_insert_with(|| Waiting {
+            reason: String::new(),
+            since: now,
+            tries: 0,
+        });
+        waiting.reason = kept_reason(reason);
+        waiting.tries = waiting.tries.saturating_add(1);
+        waiting.tries
+    }
+
+    /// What waited does no more, if anything did: for how long.
+    pub fn waited(&mut self, now: Instant) -> Option<Duration> {
+        self.waiting
+            .take()
+            .map(|waiting| now.saturating_duration_since(waiting.since))
+    }
+
     /// A new instance of the channel, which is how a fix comes (a new credential or config): the mark
     /// and the runs clear; the counts and the last that did not go stay.
     pub fn new_instance(&mut self) {
         self.marked = false;
         self.good_in_a_row = 0;
         self.bad_in_a_row = 0;
+        self.waiting = None;
     }
 
     /// The status's `last_error` while the node is marked. It says it all, since Fluxbee Cloud reads
@@ -201,6 +232,11 @@ impl Tally {
                 last
             })),
         );
+        if let Some(waiting) = &self.waiting {
+            let waiting = json!({"reason": waiting.reason, "since_ms_ago": ms_ago(waiting.since),
+                                 "tries": waiting.tries});
+            status.insert("waiting".to_string(), waiting);
+        }
         Value::Object(status)
     }
 
@@ -370,6 +406,26 @@ mod tests {
         assert_eq!(status["failed"], 4);
         assert_eq!(status["failed_in_a_row"], 0);
         assert_eq!(status["last_failure"]["reason"], "auth failed");
+    }
+
+    #[test]
+    fn what_waits_in_its_channel_is_told_until_it_is_taken() {
+        let start = Instant::now();
+        let mut arrivals = Tally::new(&ARRIVALS);
+        assert_eq!(arrivals.waits(start, "router_down"), 1);
+        assert_eq!(
+            arrivals.waits(start + 5 * S, "undelivered: NODE_NOT_FOUND"),
+            2
+        );
+        let status = arrivals.status(start + 7 * S);
+        assert_eq!(
+            status["waiting"],
+            json!({"reason": "undelivered: NODE_NOT_FOUND", "since_ms_ago": 7_000, "tries": 2})
+        );
+        assert_eq!(status["state"], "ok", "a wait marks nothing");
+        assert_eq!(arrivals.waited(start + 15 * S), Some(15 * S));
+        assert_eq!(arrivals.waited(start + 15 * S), None);
+        assert!(arrivals.status(start + 15 * S).get("waiting").is_none());
     }
 
     #[test]

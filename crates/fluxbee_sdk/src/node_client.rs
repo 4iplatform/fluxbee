@@ -148,7 +148,8 @@ async fn connection_manager_loop(
 ) {
     let mut backoff = Duration::from_millis(100);
     loop {
-        if tx_queue_closed(&app_tx_rx).await {
+        // A node that said goodbye does not come back (`NodeSender::close`).
+        if state.is_closing() || tx_queue_closed(&app_tx_rx).await {
             state.set_connected(false);
             break;
         }
@@ -507,6 +508,67 @@ mod tests {
             "{failed:?}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// FINDINGS A-454: a goodbye is whole and final. What was sent before it reaches the router,
+    /// `close` returns once the router ended the connection, and the node does not connect again.
+    #[tokio::test]
+    async fn a_closed_node_leaves_nothing_unsent_and_does_not_come_back() {
+        use crate::protocol::{build_announce, build_unreachable, MSG_WITHDRAW};
+
+        let dir = test_temp_dir("close");
+        fs::write(dir.join("hive.yaml"), "hive_id: test\n").expect("hive.yaml");
+        let socket = dir.join("router.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+        let router = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let _hello = read_frame(&mut stream).await.expect("read").expect("hello");
+            let announce = build_announce(
+                "router",
+                "node",
+                "t",
+                NodeAnnouncePayload {
+                    uuid: "node".to_string(),
+                    name: "AI.close@test".to_string(),
+                    status: "ok".to_string(),
+                    vpn_id: 0,
+                    router_name: "RT.test".to_string(),
+                },
+            );
+            let announce = serde_json::to_vec(&announce).expect("announce");
+            write_frame(&mut stream, &announce).await.expect("write");
+            let mut read = 0;
+            loop {
+                let frame = read_frame(&mut stream).await.expect("read").expect("frame");
+                let msg: Message = serde_json::from_slice(&frame).expect("message");
+                if msg.meta.msg.as_deref() == Some(MSG_WITHDRAW) {
+                    break;
+                }
+                read += 1;
+            }
+            drop(stream);
+            let again = time::timeout(Duration::from_millis(400), listener.accept()).await;
+            (read, again.is_ok())
+        });
+        let (sender, _receiver) = connect(&NodeConfig {
+            name: "AI.close".to_string(),
+            router_socket: socket,
+            uuid_persistence_dir: dir.clone(),
+            uuid_mode: NodeUuidMode::Ephemeral,
+            config_dir: dir.clone(),
+            version: "1".to_string(),
+        })
+        .await
+        .expect("connect");
+        for n in 0..50 {
+            let msg = build_unreachable(sender.uuid(), "x", &format!("t-{n}"), "y", "LAST_WORDS");
+            sender.send(msg).await.expect("send");
+        }
+        sender.close().await.expect("close");
+        let (read, came_back) = router.await.expect("router");
+        assert_eq!(read, 50, "every message sent before the goodbye");
+        assert!(!came_back);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

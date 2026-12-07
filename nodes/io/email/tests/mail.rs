@@ -229,6 +229,39 @@ fn a_mail_the_ed_is_only_copied_on_is_a_copy() {
     );
 }
 
+/// FINDINGS A-456: two EDs in one mail do not answer each other.
+#[test]
+fn another_eds_answer_to_someone_else_is_a_copy() {
+    let pedro = format!("Message-ID: <{}>", make_id("pedro@lab.test"));
+    let anas = "<a1@client.example>".to_string();
+    let lauras = format!("<{}>", make_id(ED));
+    let place = |id: &str, answered: &[String]| {
+        let mut lines = vec![
+            "From: Pedro <pedro@lab.test>".to_string(),
+            "To: ana@client.example, laura@lab.test".to_string(),
+            "Subject: Re: Informe".to_string(),
+            id.to_string(),
+        ];
+        lines.extend_from_slice(answered);
+        lines.extend([String::new(), "Va el informe.".to_string()]);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        match read(&mail(&lines)).expect("a mail").notice(ED) {
+            Some(Notice::Copy(copied)) => Some(copied.place),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    let reply_to = |id: &str| [format!("In-Reply-To: {id}"), format!("References: {id}")];
+    assert_eq!(place(&pedro, &reply_to(&anas)), Some(Place::EdAnswer));
+    let references = [format!("References: {lauras} {anas}")];
+    assert_eq!(place(&pedro, &references), Some(Place::EdAnswer));
+    // What answers Laura, or opens a thread with her, is hers to answer.
+    assert_eq!(place(&pedro, &reply_to(&lauras)), None);
+    assert_eq!(place(&pedro, &[]), None);
+    // A person's answer is never one, whoever else it answers.
+    assert_eq!(place("Message-ID: <p1@lab.test>", &reply_to(&anas)), None);
+}
+
 #[test]
 fn a_mails_files_leave_out_small_inline_images_and_take_an_attached_mail() {
     let small = "iVBORw0KGgo=";

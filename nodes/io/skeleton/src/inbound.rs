@@ -4,10 +4,11 @@
 //! The operator, 2026-12-01: people write in pieces (a line, ENTER, a line), and an agent answering
 //! each piece loops, so a writer's messages in one conversation wait in a window that opens with the
 //! first and closes after `io.consolidate_seconds` (60 to 180 s), then go as one. A message the
-//! source sends twice is dropped. What waits in a window is lost if the node restarts (a v1 limit).
+//! source sends twice is dropped. A node that stops closes its windows at once; one that crashes loses
+//! what waits in them (a v1 limit).
 //!
 //! A channel whose messages arrive whole, as a mail, has no window (stage 2 §2): each arrival goes
-//! alone, at once, and is taken only once its message went.
+//! alone, at once, and is taken only once its message reached its node (FINDINGS A-454).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use fluxbee_sdk::blob::{BlobConfig, BlobError, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
+use fluxbee_sdk::delivery::Undelivered;
 use fluxbee_sdk::identity::{
     find_ilk_by_id_from_hive_id, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE,
     MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
@@ -23,15 +25,18 @@ use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::payload::PayloadError;
 use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
 use fluxbee_sdk::{
-    compute_thread_id, resolve_ilk_from_hive_id, stable_ich_id, IdentityIlkOption,
-    RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
+    compute_thread_id, resolve_identity_option_from_hive_id, stable_ich_id, IdentityIlkOption,
+    NodeError, RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
 };
 use serde_json::{json, Map, Value};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
-use crate::message::{Arrival, Conversation, NotTaken, Notice, Outbound, Reply, Writer};
-use crate::outbound::notice_text;
+use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
+use crate::outbound::AnsweredError;
+use crate::sent::{SentAction, SentEntry, SentMemory};
+use crate::stop::Stop;
 
 /// How long a message's id is remembered, so the source's second delivery of it is dropped.
 const SEEN_FOR: Duration = Duration::from_secs(10 * 60);
@@ -49,12 +54,15 @@ const ROUTER_WAIT: Duration = Duration::from_secs(60);
 const IDENTITY_TARGET: &str = "SY.identity@motherbee";
 /// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
-/// How long a message sent to Fluxbee is remembered, for a `NOT_TAKEN` of it.
-const SENT_FOR: Duration = Duration::from_secs(15 * 60);
-/// How many sent messages are remembered at most.
-const SENT_MAX: usize = 10_000;
-/// How many times a message a busy node refused is sent again.
-const RESENDS_MAX: u32 = 2;
+/// The channel of a mail address, in identity.
+const EMAIL_CHANNEL: &str = "email";
+/// The channel of a Fluxbee Cloud login, whose address is the account's email.
+const CLOUD_CHANNEL: &str = "cloud";
+/// How long a message just sent waits for word that it did not reach its node: the router says it at
+/// once. Word that comes later finds it in the memory of what was sent.
+const FIRST_WORD: Duration = Duration::from_millis(300);
+/// How long a channel has to mark an arrival the skeleton took, before the node stops.
+const MARK_WAIT: Duration = Duration::from_millis(500);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
 /// names it once the IO runs, and waits for the IO to say so (FINDINGS A-453).
 const PERSON_CHECK_UNCONFIRMED: Duration = Duration::from_secs(1);
@@ -418,131 +426,28 @@ fn io_context(
     io
 }
 
-/// A message sent to Fluxbee, remembered for a `NOT_TAKEN` of it, or an error that answers it.
-#[derive(Debug, Clone)]
-pub(crate) struct SentEntry {
-    pub message: Message,
-    pub reply: Option<Reply>,
-    pub thread_id: Option<String>,
-    /// The node it went to, when the config named one.
-    pub dst: Option<String>,
-    pub resends: u32,
-}
-
-impl SentEntry {
-    /// Whether `msg` comes from the node the message went to (any node when the router resolved it).
-    fn went_to_the_sender_of(&self, msg: &Message) -> bool {
-        self.dst
-            .as_deref()
-            .is_none_or(|dst| msg.routing.src_l2_name.as_deref() == Some(dst))
+/// The ILK identity's shared memory has for a writer of `channel`, looked up in SY.identity's order
+/// (docs/digital-executive-v1-stage-4.md §1.3; FINDINGS A-455): an ED's address; a mail address that is
+/// a Fluxbee Cloud login; then the tenant's own key, where a stranger's first message leaves a
+/// temporary person. So whoever is registered after writing is known from then on. `holder` gives who
+/// holds the writer's address as a channel of a type, in a scope.
+fn known_writer<E>(
+    channel: &str,
+    tenant: &str,
+    holder: impl Fn(&str, &str) -> Result<Option<IdentityIlkOption>, E>,
+) -> Result<Option<String>, E> {
+    let ed = holder(channel, DEFAULT_ROOT_TENANT_ID)?.filter(|ilk| ilk.is_virtual);
+    if let Some(ed) = ed {
+        return Ok(Some(ed.ilk_id));
     }
-
-    /// The notice that tells its writer, with `reason`'s fixed text; none when its arrival gave no
-    /// way to answer it.
-    fn notice(self, reason: &str) -> Option<Outbound> {
-        Some(Outbound {
-            text: notice_text(reason).to_string(),
-            files: Vec::new(),
-            reply: self.reply?,
-            thread_id: self.thread_id,
-            notice: Some(Notice {
-                reason: reason.to_string(),
-            }),
-            person_name: None,
-        })
-    }
-}
-
-/// What a `NOT_TAKEN` of a sent message makes the skeleton do.
-#[derive(Debug)]
-pub(crate) enum NotTakenAction {
-    /// A busy node refused it: send it again, after a wait.
-    Resend(Message),
-    /// Tell its writer, as the channel allows.
-    Notice(Outbound),
-}
-
-/// The messages sent to Fluxbee lately, by their trace.
-#[derive(Default)]
-pub(crate) struct SentMemory {
-    entries: HashMap<String, (SentEntry, Instant)>,
-    order: VecDeque<(String, Instant)>,
-}
-
-impl SentMemory {
-    pub fn remember(&mut self, trace_id: String, entry: SentEntry, now: Instant) {
-        self.expire(now);
-        if self
-            .entries
-            .insert(trace_id.clone(), (entry, now))
-            .is_none()
-        {
-            self.order.push_back((trace_id, now));
-        }
-        while self.order.len() > SENT_MAX {
-            if let Some((old, _)) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
+    if channel == EMAIL_CHANNEL {
+        let login = holder(CLOUD_CHANNEL, DEFAULT_ROOT_TENANT_ID)?
+            .filter(|ilk| ilk.ilk_type.trim() == "human");
+        if let Some(login) = login {
+            return Ok(Some(login.ilk_id));
         }
     }
-
-    /// What to do with `msg`, a `NOT_TAKEN`: nothing unless it is about a message sent lately, from
-    /// the node it went to (any node when the router resolved it). The router's own notices never
-    /// reach here (the operator, 2026-12-01: what was not delivered is the interlocutors' matter).
-    pub fn not_taken(&mut self, msg: &Message, now: Instant) -> Option<NotTakenAction> {
-        self.expire(now);
-        let trace_id = msg.routing.trace_id.as_str();
-        let (entry, _) = self.entries.get_mut(trace_id)?;
-        if !entry.went_to_the_sender_of(msg) {
-            return None;
-        }
-        let reason = msg
-            .payload
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("not_taken")
-            .to_string();
-        let retryable = msg
-            .payload
-            .get("retryable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if retryable && entry.resends < RESENDS_MAX {
-            entry.resends += 1;
-            return Some(NotTakenAction::Resend(entry.message.clone()));
-        }
-        let (entry, _) = self.entries.remove(trace_id)?;
-        entry.notice(&reason).map(NotTakenAction::Notice)
-    }
-
-    /// What to do with `msg`, an error (`outbound::error_of`) with the notice's `reason`: `None`
-    /// when it answers no message sent lately to its sender, or one already told; otherwise the
-    /// notice to the writer, none when nothing answers the arrival (FINDINGS A-452).
-    pub fn failed(
-        &mut self,
-        msg: &Message,
-        reason: &str,
-        now: Instant,
-    ) -> Option<Option<Outbound>> {
-        self.expire(now);
-        let trace_id = msg.routing.trace_id.as_str();
-        let (entry, _) = self.entries.get(trace_id)?;
-        if !entry.went_to_the_sender_of(msg) {
-            return None;
-        }
-        let (entry, _) = self.entries.remove(trace_id)?;
-        Some(entry.notice(reason))
-    }
-
-    fn expire(&mut self, now: Instant) {
-        while let Some((id, at)) = self.order.front() {
-            if now.duration_since(*at) < SENT_FOR {
-                break;
-            }
-            self.entries.remove(id);
-            self.order.pop_front();
-        }
-    }
+    Ok(holder(channel, tenant)?.map(|ilk| ilk.ilk_id))
 }
 
 /// The key a window is kept under: its writer and its conversation.
@@ -610,6 +515,9 @@ pub(crate) struct Inbound {
     provisioned: Mutex<HashMap<String, (String, Instant)>>,
     sent: Mutex<SentMemory>,
     person: Mutex<Option<PersonView>>,
+    /// Held while an arrival is taken: they are taken one at a time, whichever instance brought them.
+    taking: tokio::sync::Mutex<()>,
+    stop: Stop,
 }
 
 /// A shareable inbound: its windows close on their own tasks.
@@ -623,6 +531,7 @@ impl Inbound {
         own_ilk: String,
         channel: String,
         dispatcher: Arc<RouterDispatcher>,
+        stop: Stop,
     ) -> anyhow::Result<Self> {
         let hive = node
             .split_once('@')
@@ -641,6 +550,8 @@ impl Inbound {
             provisioned: Mutex::new(HashMap::new()),
             sent: Mutex::new(SentMemory::default()),
             person: Mutex::new(None),
+            taking: tokio::sync::Mutex::new(()),
+            stop,
         })
     }
 
@@ -649,20 +560,24 @@ impl Inbound {
     /// 2026-12-01: a message never goes with no writer).
     async fn writer_ilk(&self, writer: &Writer, origin: &Origin) -> Result<String, NotTaken> {
         let address = writer.address.trim();
+        let known = known_writer(&self.channel, &self.tenant, |channel, scope| {
+            resolve_identity_option_from_hive_id(&self.hive, channel, address, scope)
+                .map(|held| held.map(|held| held.ilk))
+        });
+        match known {
+            Ok(Some(ilk)) => return Ok(ilk),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(node_name = %self.node, error = %error,
+                    "identity's shared memory not read; the writer is provisioned");
+            }
+        }
         let cache_key = format!("{}\u{1f}{address}", self.channel);
         {
             let mut provisioned = lock(&self.provisioned);
             provisioned.retain(|_, (_, at)| at.elapsed() < PROVISIONED_FOR);
             if let Some((ilk, _)) = provisioned.get(&cache_key) {
                 return Ok(ilk.clone());
-            }
-        }
-        match resolve_ilk_from_hive_id(&self.hive, &self.channel, address, &self.tenant) {
-            Ok(Some(ilk)) => return Ok(ilk),
-            Ok(None) => {}
-            Err(error) => {
-                tracing::debug!(node_name = %self.node, error = %error,
-                    "identity's shared memory not read; the writer is provisioned");
             }
         }
         let ich_id = stable_ich_id(&self.channel, address, &self.tenant)
@@ -877,29 +792,46 @@ impl Inbound {
         }
     }
 
-    /// What to do with a `NOT_TAKEN` the node got.
-    pub fn not_taken(&self, msg: &Message) -> Option<NotTakenAction> {
-        lock(&self.sent).not_taken(msg, Instant::now())
+    /// What to do on word that a message this node sent did not reach its node.
+    pub fn undelivered(&self, word: &Undelivered) -> Option<SentAction> {
+        lock(&self.sent).undelivered(word, Instant::now())
     }
 
-    /// What to do with an error the node got for an answer.
-    pub fn failed(&self, msg: &Message, reason: &str) -> Option<Option<Outbound>> {
-        lock(&self.sent).failed(msg, reason, Instant::now())
+    /// What to do on an error this node got for an answer.
+    pub fn failed(&self, msg: &Message, error: &AnsweredError) -> Option<SentAction> {
+        lock(&self.sent).failed(msg, error, Instant::now())
     }
 
-    /// Sends again a message a busy node refused.
-    pub async fn resend(&self, message: Message) {
+    /// Sends `message` again after `wait`, with the router's link up. A node that stops waits for it as
+    /// for anything in hand; past its time the message is lost, and the log says so.
+    pub fn resend_later(self: &Arc<Self>, message: Message, wait: Duration) {
+        let inbound = Arc::clone(self);
+        let held = self.stop.hold();
+        tokio::spawn(async move {
+            let trace_id = message.routing.trace_id.clone();
+            tokio::select! {
+                () = inbound.resend(message, wait) => {}
+                () = inbound.stop.over() => tracing::error!(node_name = %inbound.node,
+                    trace_id = %trace_id, "a message is lost: the node stopped before it went again"),
+            }
+            drop(held);
+        });
+    }
+
+    async fn resend(&self, message: Message, wait: Duration) {
+        tokio::time::sleep(wait).await;
+        let sender = self.dispatcher.sender_snapshot();
+        sender.wait_connected().await;
         let note = TraceNote {
             to: None,
             act: vec!["message".to_string(), "resent".to_string()],
         };
-        if let Err(error) = self
-            .dispatcher
-            .sender_snapshot()
-            .send_traced(message, note)
-            .await
-        {
-            tracing::warn!(node_name = %self.node, error = %error, "a message was not sent again");
+        match sender.send_traced(message, note).await {
+            // Still in hand while word of this try may come.
+            Ok(()) => tokio::time::sleep(FIRST_WORD).await,
+            Err(error) => {
+                tracing::error!(node_name = %self.node, error = %error, "a message was not sent again");
+            }
         }
     }
 
@@ -916,7 +848,8 @@ impl Inbound {
     }
 
     /// Sends a window's message to Fluxbee, waiting up to a minute while the router's link is down.
-    /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`.
+    /// What did not go is logged, and answered as not taken: `not_built`, or `router_down`. A whole
+    /// message that did not reach its node is not taken either (`first_word`).
     async fn send(&self, window: &Window, origin: &Origin) -> Result<(), NotTaken> {
         let message = self.message(window, origin).map_err(|error| {
             if blob_write_failed(&error) {
@@ -943,26 +876,57 @@ impl Inbound {
             act.push(format!("{}_parts", window.parts));
         }
         let note = TraceNote { to: None, act };
-        let remembered = SentEntry {
-            message: message.clone(),
-            reply: window.reply.clone(),
-            thread_id: message.meta.thread_id.clone(),
-            dst: origin.dst_node.clone(),
-            resends: 0,
-        };
         let trace_id = message.routing.trace_id.clone();
-        match sender.send_traced(message, note).await {
-            Ok(()) => {
-                lock(&self.sent).remember(trace_id, remembered, Instant::now());
-                tracing::info!(node_name = %self.node, parts = window.parts, "a message went to Fluxbee");
-                Ok(())
-            }
-            Err(error) => {
-                tracing::error!(node_name = %self.node, error = %error, parts = window.parts,
-                    "a message was not sent");
-                Err(NotTaken::new("router_down"))
-            }
+        let (first_word, heard) = if origin.consolidate.is_none() {
+            let (first_word, heard) = oneshot::channel();
+            (Some(first_word), Some(heard))
+        } else {
+            (None, None)
+        };
+        let entry = SentEntry::new(message.clone(), window.reply.clone(), first_word);
+        lock(&self.sent).remember(entry, Instant::now());
+        if let Err(error) = sender.send_traced(message, note).await {
+            lock(&self.sent).forget(&trace_id);
+            tracing::error!(node_name = %self.node, error = %error, parts = window.parts,
+                "a message was not sent");
+            return Err(match error {
+                NodeError::MessageTooLarge { .. } => NotTaken::lasting("not_built"),
+                _ => NotTaken::new("router_down"),
+            });
         }
+        if let Some(heard) = heard {
+            self.first_word(&trace_id, heard).await?;
+        }
+        tracing::info!(node_name = %self.node, trace_id = %trace_id, parts = window.parts,
+            "a message went to Fluxbee");
+        Ok(())
+    }
+
+    /// Waits for the first word of a whole message that went: an error when it did not reach its node,
+    /// so its channel keeps it. With none in 300 ms it is taken, and word that comes later is acted on
+    /// from the memory of what was sent.
+    async fn first_word(
+        &self,
+        trace_id: &str,
+        mut heard: oneshot::Receiver<NotTaken>,
+    ) -> Result<(), NotTaken> {
+        match tokio::time::timeout(FIRST_WORD, &mut heard).await {
+            Ok(Ok(refusal)) => return Err(refusal),
+            // Its node refused it for good: it is taken, and its writer is told.
+            Ok(Err(_)) => return Ok(()),
+            Err(_) => {}
+        }
+        heard.close();
+        // Word that came right before the close.
+        if let Ok(refusal) = heard.try_recv() {
+            return Err(refusal);
+        }
+        if !self.dispatcher.sender_snapshot().is_connected() {
+            // The router went down with it, or before it could say anything of it.
+            lock(&self.sent).forget(trace_id);
+            return Err(NotTaken::new("router_down"));
+        }
+        Ok(())
     }
 }
 
@@ -1003,6 +967,31 @@ impl ArrivalSink for InboundHandle {
     }
 
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
+        let Some(held) = self.0.stop.take() else {
+            return Err(NotTaken::new(STOPPED));
+        };
+        let (answer, answered) = oneshot::channel();
+        let handle = self.clone();
+        let origin = origin.clone();
+        // In a task of its own: an instance replaced meanwhile (a new config or credential) does not
+        // cut it between its message and its answer.
+        tokio::spawn(async move {
+            let one_at_a_time = handle.0.taking.lock().await;
+            let taken = handle.take_one(arrival, &origin).await;
+            drop(one_at_a_time);
+            let _ = answer.send(taken);
+            // Its channel marks it now; a node that stopped first would take it again.
+            tokio::time::sleep(MARK_WAIT).await;
+            drop(held);
+        });
+        answered
+            .await
+            .unwrap_or_else(|_| Err(NotTaken::new(STOPPED)))
+    }
+}
+
+impl InboundHandle {
+    async fn take_one(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
         let inbound = &self.0;
         if !inbound.dispatcher.sender_snapshot().is_connected() {
             return Err(NotTaken::new("router_down"));
@@ -1016,9 +1005,21 @@ impl ArrivalSink for InboundHandle {
             }
         }
         let seen = seen_key(&arrival);
-        let Some(consolidate) = origin.consolidate else {
-            return self.take_whole(arrival, origin, seen).await;
-        };
+        match origin.consolidate {
+            Some(consolidate) => self.take_piece(arrival, origin, seen, consolidate).await,
+            None => self.take_whole(arrival, origin, seen).await,
+        }
+    }
+
+    /// A piece: it waits in its writer's window, which opens with the first.
+    async fn take_piece(
+        &self,
+        arrival: Arrival,
+        origin: &Origin,
+        seen: String,
+        consolidate: Duration,
+    ) -> Result<(), NotTaken> {
+        let inbound = &self.0;
         if lock(&inbound.seen).contains(&seen, Instant::now()) {
             tracing::debug!(node_name = %inbound.node, id = %arrival.id, "the source sent a message again: dropped");
             return Ok(());
@@ -1057,26 +1058,28 @@ impl ArrivalSink for InboundHandle {
             }
         };
         let Some(opened) = opened else {
-            return self.take(arrival, origin).await;
+            return Box::pin(self.take_piece(arrival, origin, seen, consolidate)).await;
         };
         lock(&inbound.seen).insert(seen, Instant::now());
         if opened {
             let handle = self.clone();
             let origin = origin.clone();
+            let held = inbound.stop.hold();
             tokio::spawn(async move {
-                tokio::time::sleep(consolidate).await;
+                tokio::select! {
+                    () = tokio::time::sleep(consolidate) => {}
+                    () = handle.0.stop.begun() => {}
+                }
                 handle.0.close(key, origin).await;
+                drop(held);
             });
         }
         Ok(())
     }
-}
 
-impl InboundHandle {
     /// A whole message (stage 2 §2): it goes alone and at once, as a window of one part. Unlike a
-    /// window's arrivals, it is taken only once its message went: one that did not go is not taken,
-    /// so the channel brings it again, and its id is forgotten for that. An instance's arrivals are
-    /// taken one at a time, so a delivery again waits for the first one's outcome.
+    /// window's arrivals, it is taken only once its message reached its node (`first_word`): one that
+    /// did not is not taken, so the channel brings it again, and its id is forgotten for that.
     async fn take_whole(
         &self,
         arrival: Arrival,
@@ -1276,134 +1279,6 @@ mod tests {
         assert!(!seen.contains("c\u{1f}m-1", later + SEEN_FOR + Duration::from_secs(1)));
     }
 
-    fn sent(dst: Option<&str>) -> SentEntry {
-        SentEntry {
-            message: Message {
-                routing: Routing {
-                    src: "uuid-io".to_string(),
-                    src_l2_name: None,
-                    dst: Destination::Resolve,
-                    ttl: 16,
-                    trace_id: "trace-9".to_string(),
-                },
-                meta: Meta::default(),
-                payload: json!({"type": "text", "content": "hola"}),
-            },
-            reply: Some(Reply {
-                kind: "chat".to_string(),
-                address: "c-1".to_string(),
-                params: Value::Null,
-            }),
-            thread_id: Some("thread:1".to_string()),
-            dst: dst.map(str::to_string),
-            resends: 0,
-        }
-    }
-
-    fn not_taken(from: &str, reason: &str, retryable: bool) -> Message {
-        Message {
-            routing: Routing {
-                src: "uuid-wf".to_string(),
-                src_l2_name: Some(from.to_string()),
-                dst: Destination::Unicast("uuid-io".to_string()),
-                ttl: 16,
-                trace_id: "trace-9".to_string(),
-            },
-            meta: Meta::default(),
-            payload: json!({"ok": false, "error": "not_taken", "reason": reason, "retryable": retryable}),
-        }
-    }
-
-    #[test]
-    fn a_busy_node_gets_the_message_twice_more_then_the_writer_a_notice() {
-        let now = Instant::now();
-        let mut memory = SentMemory::default();
-        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
-        let busy = not_taken("AI.sales@motherbee", "node_busy", true);
-        assert!(matches!(
-            memory.not_taken(&busy, now),
-            Some(NotTakenAction::Resend(_))
-        ));
-        assert!(matches!(
-            memory.not_taken(&busy, now),
-            Some(NotTakenAction::Resend(_))
-        ));
-        let Some(NotTakenAction::Notice(notice)) = memory.not_taken(&busy, now) else {
-            panic!("a notice after two resends");
-        };
-        assert_eq!(notice.reply.address, "c-1");
-        assert_eq!(notice.notice.as_ref().unwrap().reason, "node_busy");
-        assert!(memory.not_taken(&busy, now).is_none(), "told once");
-    }
-
-    #[test]
-    fn an_error_for_an_answer_is_told_to_the_writer_once() {
-        let now = Instant::now();
-        let error = |from: &str| {
-            let mut msg = not_taken(from, "", false);
-            msg.payload = json!({"type": "error", "code": "invalid_payload", "message": "inner"});
-            msg
-        };
-        let mut memory = SentMemory::default();
-        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
-        assert!(memory
-            .failed(&error("AI.other@motherbee"), "failed", now)
-            .is_none());
-        let Some(Some(notice)) = memory.failed(&error("AI.sales@motherbee"), "failed", now) else {
-            panic!("a notice");
-        };
-        assert_eq!(notice.text, "I couldn't take your message.");
-        assert_eq!(notice.reply.address, "c-1");
-        assert!(
-            memory
-                .failed(&error("AI.sales@motherbee"), "failed", now)
-                .is_none(),
-            "told once"
-        );
-
-        // A machine's mail: nothing answers it, so nobody is told.
-        let unanswerable = SentEntry {
-            reply: None,
-            ..sent(Some("AI.sales@motherbee"))
-        };
-        memory.remember("trace-9".to_string(), unanswerable, now);
-        assert_eq!(
-            memory.failed(&error("AI.sales@motherbee"), "failed", now),
-            Some(None)
-        );
-    }
-
-    #[test]
-    fn a_not_taken_is_heard_only_from_the_node_the_message_went_to() {
-        let now = Instant::now();
-        let mut memory = SentMemory::default();
-        memory.remember("trace-9".to_string(), sent(Some("AI.sales@motherbee")), now);
-        assert!(memory
-            .not_taken(&not_taken("WF.other@motherbee", "not_expected", false), now)
-            .is_none());
-        let Some(NotTakenAction::Notice(notice)) =
-            memory.not_taken(&not_taken("AI.sales@motherbee", "not_expected", false), now)
-        else {
-            panic!("a notice");
-        };
-        assert!(notice.text.starts_with("I wasn't"));
-
-        let mut resolved = SentMemory::default();
-        resolved.remember("trace-9".to_string(), sent(None), now);
-        assert!(matches!(
-            resolved.not_taken(&not_taken("WF.any@motherbee", "unavailable", false), now),
-            Some(NotTakenAction::Notice(_))
-        ));
-        let mut old = SentMemory::default();
-        old.remember("trace-9".to_string(), sent(None), now);
-        assert!(old
-            .not_taken(
-                &not_taken("WF.any@motherbee", "unavailable", false),
-                now + SENT_FOR
-            )
-            .is_none());
-    }
-
     fn ilk(
         id: &str,
         tenant: &str,
@@ -1451,6 +1326,48 @@ mod tests {
             person_rule(Some(&own), Some(&person), "ilk:ed", "tnt:1"),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn a_writer_is_looked_up_in_sy_identitys_order() {
+        const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
+        let find = |channel: &str, held: &[(&str, &str, IdentityIlkOption)]| {
+            known_writer::<()>(channel, "tnt:1", |kind, scope| {
+                Ok(held
+                    .iter()
+                    .find(|(held_kind, held_scope, _)| (*held_kind, *held_scope) == (kind, scope))
+                    .map(|(_, _, ilk)| ilk.clone()))
+            })
+            .expect("a lookup")
+        };
+        let person = |id: &str| {
+            let mut person = ilk(id, "tnt:1", None, None);
+            person.ilk_type = "human".to_string();
+            person
+        };
+        let mut ed = person("ilk:ed");
+        ed.is_virtual = true;
+        let stranger = ("email", "tnt:1", person("ilk:temporary"));
+        let login = ("cloud", ROOT, person("ilk:ana"));
+
+        assert_eq!(find("email", &[]), None);
+        let first = find("email", std::slice::from_ref(&stranger));
+        assert_eq!(first.as_deref(), Some("ilk:temporary"));
+        let registered = find("email", &[stranger.clone(), login.clone()]);
+        assert_eq!(registered.as_deref(), Some("ilk:ana"), "known from then on");
+        let an_ed = find("email", &[stranger.clone(), login, ("email", ROOT, ed)]);
+        assert_eq!(an_ed.as_deref(), Some("ilk:ed"));
+
+        // A temporary an IO of the root tenant made, a node's own `cloud` channel, and another
+        // channel's address are no one's login nor an ED.
+        let others = [
+            stranger,
+            ("email", ROOT, person("ilk:other")),
+            ("cloud", ROOT, ilk("ilk:node", "tnt:1", None, None)),
+        ];
+        assert_eq!(find("email", &others).as_deref(), Some("ilk:temporary"));
+        let chat = [("cloud", ROOT, person("ilk:ana"))];
+        assert_eq!(find("chat", &chat), None);
     }
 
     #[test]
