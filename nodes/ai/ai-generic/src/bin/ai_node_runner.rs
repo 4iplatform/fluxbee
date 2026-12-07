@@ -12,22 +12,22 @@ use fluxbee_ai_sdk::{
     ai_settings_at, build_ai_behavior_response, build_model_user_content_parts,
     build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
     build_text_response, capability_result_of, capability_result_prompt_block, control_request,
-    create_function_calling_model, create_llm_client, extract_text, installation_file_path,
-    is_infrastructure_message, is_vault_secret_changed, note_infrastructure_message,
-    resolve_message_contract, resolve_model_input_from_payload_with_options, set_reply_evaluation,
-    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
-    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact,
-    AskCapabilityTool, CapabilityConversation, CapabilityDirectory, ContractAnswer, ControlRequest,
-    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
-    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
-    HiveAiConfig, LanceDbThreadStateStore, LlmClient, LlmRequest, MenuContract, Message,
-    MessageContract, ModelInputOptions, ModelSettings, NodeRuntime, OwnFile, OwnFileEditTool,
-    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
-    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
-    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskOrigin, TaskTimers,
-    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
-    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
-    UsageRecorder, MSG_PING, MSG_STATUS,
+    create_function_calling_model, extract_text, installation_file_path, is_infrastructure_message,
+    is_vault_secret_changed, note_infrastructure_message, resolve_message_contract,
+    resolve_model_input_from_payload_with_options, set_reply_evaluation, task_due_prompt_block,
+    task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider,
+    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AskCapabilityTool,
+    CapabilityConversation, CapabilityDirectory, ControlRequest, FunctionCallingConfig,
+    FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult,
+    FunctionRunInput, FunctionToolProvider, FunctionToolRegistry, HiveAiConfig,
+    LanceDbThreadStateStore, MenuContract, Message, MessageContract, ModelInputOptions,
+    ModelSettings, NoAnswerTool, NodeRuntime, OwnFile, OwnFileEditTool, OwnFileReadTool,
+    OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput,
+    RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool,
+    TaskCloseTool, TaskListTool, TaskMoveTool, TaskOrigin, TaskTimers, TaskToolsProvider,
+    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
+    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
+    UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -510,6 +510,9 @@ struct BehaviorContext {
     /// Whether a tool has run in this message's tool loop (`ToolRunWatch`): a failure after that
     /// is never answered as retryable, since sending the message again would run the tool again.
     tool_ran: AtomicBool,
+    /// Where the turn's answer goes, and whether the agent left the message unanswered (`no_answer`,
+    /// FINDINGS A-457).
+    answer: Arc<TurnAnswer>,
 }
 
 impl BehaviorContext {
@@ -528,6 +531,7 @@ impl BehaviorContext {
             conversation: origin.conversation.clone(),
             task_origin: origin,
             tool_ran: AtomicBool::new(false),
+            answer: Arc::new(TurnAnswer::of_turn(msg)),
         }
     }
 
@@ -549,6 +553,7 @@ impl BehaviorContext {
             conversation,
             task_origin: origin,
             tool_ran: AtomicBool::new(false),
+            answer: Arc::new(TurnAnswer::of_task(task)),
         }
     }
 }
@@ -1101,7 +1106,8 @@ impl AiNode for GenericAiNode {
                     )
                     .await
                 {
-                    Ok(answer) => answer,
+                    Ok(Some(answer)) => answer,
+                    Ok(None) => return Ok(None),
                     Err(err) => {
                         let attachment_summary =
                             attachment_summary_for_observability(resolved_user_input.as_ref());
@@ -1195,6 +1201,9 @@ impl GenericAiNode {
         engine
     }
 
+    /// One message's answer, under the contract it names, if any. `None` when nothing is to be sent:
+    /// the agent left the message unanswered (`no_answer`, FINDINGS A-457), or the turn's answer goes
+    /// to no one and it wrote none.
     async fn run_ai_chat(
         &self,
         ai: &AiChatRuntime,
@@ -1203,24 +1212,17 @@ impl GenericAiNode {
         input_parts: Option<Vec<fluxbee_ai_sdk::ModelContentPart>>,
         ctx: &BehaviorContext,
         contract: Option<&MessageContract>,
-    ) -> fluxbee_ai_sdk::Result<AiChatAnswer> {
+    ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
         let credential = self.resolve_ai_credential(engine.provider).await?;
-        let account = self.usage_account(ctx);
-        let client = create_llm_client(
-            credential.provider,
-            credential.api_key.clone(),
-            ai.base_url.clone(),
-            account.clone(),
-        );
         let output_schema = contract.and_then(MessageContract::output_schema);
         let files = Arc::new(ReplyFiles::default());
         let tool_registry = self.build_tool_registry(ctx, &files)?;
         let tool_count = tool_registry.definitions().len();
         let output_contract_mode = match contract {
-            // The provider is asked for the contract's object on either path: with tools, on every
-            // turn of the loop (FINDINGS A-150).
+            // The provider is asked for the contract's object on every turn of the loop (FINDINGS
+            // A-150).
             Some(MessageContract::Envelope(_)) => "structured_output",
-            // The menu and its answer's shape ride in the WF's block, on either path.
+            // The menu and its answer's shape ride in the WF's block.
             Some(MessageContract::Menu(_)) => "wf_block_instruction",
             None => "free_text",
         };
@@ -1241,52 +1243,58 @@ impl GenericAiNode {
             model = %engine.model,
             "AI chat request prepared"
         );
-        if !tool_registry.definitions().is_empty() {
-            let system = tool_loop_system_prompt(self.agent_prompt().await, contract)?;
-            let model = create_function_calling_model(
-                credential.provider,
-                credential.api_key.clone(),
-                ai.base_url.clone(),
-                engine.model.clone(),
-                Some(system),
-                ai.model_settings.clone(),
-                account,
+        let system = tool_loop_system_prompt(self.agent_prompt().await, contract)?;
+        let model = create_function_calling_model(
+            credential.provider,
+            credential.api_key,
+            ai.base_url.clone(),
+            engine.model.clone(),
+            Some(system),
+            ai.model_settings.clone(),
+            self.usage_account(ctx),
+        );
+        let watched = ToolRunWatch::new(model.as_ref(), &ctx.tool_ran);
+        let answer = self
+            .run_tool_loop(
+                &watched,
+                &tool_registry,
+                &files,
+                ctx,
+                input,
+                input_parts,
+                contract,
+            )
+            .await;
+        // A loop that failed after the agent made that choice sends nothing either.
+        if let Some(why) = ctx.answer.left_out() {
+            tracing::info!(
+                node_name = %self.node_name,
+                trace_id = ?ctx.trace_id,
+                thread_id = ?ctx.thread_id,
+                src_ilk = ?ctx.src_ilk,
+                why = %why,
+                "the agent leaves the message unanswered: nothing is sent"
             );
-            let watched = ToolRunWatch::new(model.as_ref(), &ctx.tool_ran);
-            if let Some(answer) = self
-                .run_tool_loop(
-                    &watched,
-                    &tool_registry,
-                    &files,
-                    ctx,
-                    input.clone(),
-                    input_parts.clone(),
-                    contract,
-                )
-                .await?
-            {
-                return Ok(answer);
-            }
+            return Ok(None);
         }
-
-        let req = LlmRequest {
-            model: engine.model.clone(),
-            system: Some(self.agent_prompt().await),
-            input,
-            input_parts,
-            output_schema: output_schema.cloned(),
-            max_output_tokens: None,
-            model_settings: Some(ai.model_settings.clone()),
-        };
-        self.run_plain_call(client.as_ref(), req, contract).await
+        match answer? {
+            None if !ctx.answer.may_be_none() => Err(AiSdkError::NoAnswer {
+                provider: credential.provider,
+                reason: "asked twice".to_string(),
+            }),
+            answer => Ok(answer),
+        }
     }
 
     /// One message's tool loop, and its answer (`tool_loop_answer`): the model's own text with
     /// every file its tools made and the link of every page it published (`tool_loop_output`,
-    /// FINDINGS A-98, A-99), or, under a `text_field` or a menu, the text its object gives. `None`
-    /// when the model ended without text, made no file and published no page: the caller then asks
-    /// it once more, without tools. Under a response contract, every turn asks the provider for
-    /// the contract's object (FINDINGS A-150), and the answer is still checked here.
+    /// FINDINGS A-98, A-99), or, under a `text_field` or a menu, the text its object gives. Under a
+    /// response contract, every turn asks the provider for the contract's object (FINDINGS A-150),
+    /// and the answer is still checked here.
+    ///
+    /// A model that ends with no text, no file and no page is asked once more, in the same loop, with
+    /// its tools and what they gave (`no_text_request`, FINDINGS A-457). `None` when it ends so again,
+    /// and when there is nothing to send (`TurnAnswer::may_be_none`).
     async fn run_tool_loop(
         &self,
         model: &dyn FunctionCallingModel,
@@ -1308,43 +1316,38 @@ impl GenericAiNode {
             current_user_parts: input_parts,
             immediate_memory: None,
         };
-        let result = runner.run_with_input(model, tools, run_input).await?;
-        let Some(answer) = tool_loop_answer(
-            tool_loop_text(&result),
-            files.take(),
-            &published_links(&result.items),
-            contract,
-        )?
-        else {
-            return Ok(None);
-        };
-        if matches!(answer.output, AiBehaviorOutput::Final(_)) {
-            self.log_final_output(ctx, &answer.output);
+        let mut result = runner.run_with_input(model, tools, run_input).await?;
+        let mut asked_again = false;
+        loop {
+            if ctx.answer.left_out().is_some() {
+                return Ok(None);
+            }
+            let answer = tool_loop_answer(
+                tool_loop_text(&result),
+                files.take(),
+                &published_links(&result.items),
+                contract,
+            )?;
+            if let Some(answer) = &answer {
+                if matches!(answer.output, AiBehaviorOutput::Final(_)) {
+                    self.log_final_output(ctx, &answer.output);
+                }
+            }
+            if answer.is_some() || asked_again || ctx.answer.may_be_none() {
+                return Ok(answer);
+            }
+            tracing::info!(
+                node_name = %self.node_name,
+                trace_id = ?ctx.trace_id,
+                thread_id = ?ctx.thread_id,
+                "the model ended its turn with no text: it is asked once more"
+            );
+            asked_again = true;
+            result.items.push(FunctionLoopItem::UserText {
+                content: no_text_request(tools),
+            });
+            result = runner.run_items(model, tools, result.items).await?;
         }
-        Ok(Some(answer))
-    }
-
-    /// One message's call without tools, which asks the provider for a response contract's object
-    /// when the message names one, and its answer under the message's contract
-    /// (`MessageContract::answer`).
-    async fn run_plain_call(
-        &self,
-        client: &dyn LlmClient,
-        request: LlmRequest,
-        contract: Option<&MessageContract>,
-    ) -> fluxbee_ai_sdk::Result<AiChatAnswer> {
-        let response = client.generate(request).await?;
-        let answer = match contract {
-            Some(contract) => contract.answer(response.content)?,
-            None => ContractAnswer {
-                text: response.content,
-                evaluation: None,
-            },
-        };
-        Ok(AiChatAnswer {
-            output: AiBehaviorOutput::text(answer.text),
-            evaluation: answer.evaluation,
-        })
     }
 
     /// The journal's line for a reply that carries files: their names and the length of its text,
@@ -1504,7 +1507,9 @@ impl GenericAiNode {
                     }
                 };
                 match self.run_ai_chat(ai, &engine, input, None, &ctx, None).await {
-                    Ok(answer) => answer,
+                    Ok(Some(answer)) => answer,
+                    // Its answer goes to no one, and it wrote none: the runtime logs it.
+                    Ok(None) => return Ok(None),
                     Err(err) => {
                         not_done(format!("the model call failed: {err}"));
                         return Ok(None);
@@ -1595,6 +1600,11 @@ impl GenericAiNode {
                 self.runtime_load.speaks_as_person(),
                 ctx.conversation.clone(),
             )))?;
+        }
+        // And may leave a person's message unanswered (FINDINGS A-457), which asks nothing of
+        // identity.
+        if self.capabilities.is_some() {
+            registry.register(Arc::new(NoAnswerTool::new(ctx.answer.clone())))?;
         }
         // And reads and changes its ED's own files, MEMORY.md and EVENTS.md, on the same terms
         // (docs/digital-executive-v1-memory.md §4).
@@ -3786,6 +3796,20 @@ fn tool_loop_text(result: &FunctionLoopRunResult) -> Option<String> {
         })
 }
 
+/// What a model that ended its turn with no text is told, once (`run_tool_loop`, FINDINGS A-457): to
+/// write its answer, or, where it has `no_answer`, to call it.
+fn no_text_request(tools: &FunctionToolRegistry) -> String {
+    let mut request =
+        "Your turn ended with no text, so there is nothing to send. Write your answer now."
+            .to_string();
+    if tools.get(NO_ANSWER_TOOL).is_some() {
+        request.push_str(&format!(
+            " If the message needs none, call {NO_ANSWER_TOOL} instead."
+        ));
+    }
+    request
+}
+
 /// The links of the pages `publish_html_page` published in one tool loop, in the order published,
 /// each once: the `url` of each of its results that says `ok`, as the tool answered the model.
 /// A page `unpublish_html_page` took down in the same loop is left out: its result names the
@@ -4628,6 +4652,7 @@ fn base_tool_cards() -> Vec<ToolCard> {
         PublishHtmlTool::card(),
         UnpublishHtmlTool::card(),
         AskCapabilityTool::card(),
+        NoAnswerTool::card(),
         OwnFileReadTool::card(),
         OwnFileEditTool::card(),
         TaskAddTool::card(),
@@ -11672,8 +11697,103 @@ mod tests {
         assert_eq!(
             run_tool_loop_with(&model, &tools, &files).await,
             None,
-            "no text, no file, no link: the caller asks once more, without tools"
+            "no text, no file, no link, asked twice"
         );
+    }
+
+    /// What a model answers one turn with: its text, and a call to a tool.
+    type ScriptedTurn = (Option<&'static str>, Option<(&'static str, Value)>);
+
+    /// A model that answers each turn with the next of its script, and keeps what each showed it.
+    struct TurnByTurn {
+        turns: Mutex<Vec<ScriptedTurn>>,
+        seen: Mutex<Vec<Vec<FunctionLoopItem>>>,
+    }
+
+    impl TurnByTurn {
+        fn new(mut turns: Vec<ScriptedTurn>) -> Self {
+            turns.reverse();
+            Self {
+                turns: Mutex::new(turns),
+                seen: Mutex::default(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl FunctionCallingModel for TurnByTurn {
+        async fn run_turn(
+            &self,
+            request: fluxbee_ai_sdk::FunctionModelTurnRequest,
+        ) -> fluxbee_ai_sdk::Result<fluxbee_ai_sdk::FunctionModelTurnResponse> {
+            self.seen.lock().expect("seen").push(request.items);
+            let mut turns = self.turns.lock().expect("turns");
+            let (text, call) = turns.pop().expect("a turn the script has");
+            Ok(fluxbee_ai_sdk::FunctionModelTurnResponse {
+                assistant_text: text.map(str::to_string),
+                tool_calls: call
+                    .into_iter()
+                    .map(|(name, arguments)| fluxbee_ai_sdk::FunctionToolCall {
+                        call_id: format!("call-{}", turns.len()),
+                        response_id: None,
+                        name: name.to_string(),
+                        arguments,
+                    })
+                    .collect(),
+                tokens_used: 0,
+            })
+        }
+    }
+
+    /// FINDINGS A-457: a model that ends with no text is asked once more in the same loop, so it
+    /// keeps what its tools gave, and an ED can leave the message unanswered then: what it writes
+    /// after that is not sent.
+    #[tokio::test]
+    async fn a_turn_that_ends_with_no_text_is_asked_once_more_in_its_loop() {
+        let run = |model: TurnByTurn| async move {
+            let ctx = BehaviorContext::default();
+            let mut tools = FunctionToolRegistry::new();
+            tools
+                .register(Arc::new(NoAnswerTool::new(ctx.answer.clone())))
+                .expect("register");
+            let files = ReplyFiles::default();
+            let text = "gracias!".to_string();
+            let answer = test_node()
+                .run_tool_loop(&model, &tools, &files, &ctx, text, None, None)
+                .await
+                .expect("the tool loop");
+            let asked = no_text_request(&tools);
+            (answer, ctx.answer.left_out(), model.seen, asked)
+        };
+
+        let model = TurnByTurn::new(vec![
+            (None, Some(("no_such_tool", json!({})))),
+            (Some(" \n"), None),
+            (Some("De nada."), None),
+        ]);
+        let (answer, left_out, seen, asked) = run(model).await;
+        assert_eq!(answer, Some(AiBehaviorOutput::text("De nada.").into()));
+        assert_eq!(left_out, None);
+        assert!(asked.contains(NO_ANSWER_TOOL), "{asked}");
+        let seen = seen.into_inner().expect("seen");
+        let last = seen.last().expect("three turns");
+        let results = last
+            .iter()
+            .filter(|item| matches!(item, FunctionLoopItem::ToolResult { .. }));
+        assert_eq!(results.count(), 1, "what its tool gave is still there");
+        let Some(FunctionLoopItem::UserText { content }) = last.last() else {
+            panic!("the request comes last: {last:?}");
+        };
+        assert_eq!(content, &asked);
+
+        let model = TurnByTurn::new(vec![
+            (None, None),
+            (None, Some((NO_ANSWER_TOOL, json!({"why": "a thank-you"})))),
+            (Some("No respondo."), None),
+        ]);
+        let (answer, left_out, ..) = run(model).await;
+        assert_eq!(answer, None);
+        assert_eq!(left_out.as_deref(), Some("a thank-you"));
     }
 
     /// Stands in for `publish_html_page`: answers each call with `answer`, as the tool does.
@@ -11975,7 +12095,7 @@ mod tests {
 
     /// Under a `text_field`, a tool loop whose model does not answer the contract's object fails,
     /// and the sender gets `invalid_structured_output`; one that wrote nothing, made no file and
-    /// published no page leaves the answer to the call without tools, as without the contract.
+    /// published no page has none, as without the contract.
     #[tokio::test]
     async fn under_a_text_field_a_tool_loop_without_the_object_is_an_error() {
         for text in [
@@ -12022,64 +12142,6 @@ mod tests {
                 .expect("the tool loop"),
             None
         );
-    }
-
-    /// The call without tools answers under the contract as the tool loop does: the `text_field`
-    /// as the reply's text and the object as its evaluation, an output that is not the object an
-    /// error, and, without a `text_field`, the model's text as it is.
-    #[tokio::test]
-    async fn under_a_text_field_the_call_without_tools_answers_that_field_and_the_object() {
-        let object = r#"{"reply": "I'm passing you to invoicing.", "area": "invoice"}"#;
-        assert_eq!(
-            plain_call_under(object, sales_contract())
-                .await
-                .expect("an answer"),
-            AiChatAnswer {
-                output: AiBehaviorOutput::text("I'm passing you to invoicing."),
-                evaluation: Some(
-                    json!({"reply": "I'm passing you to invoicing.", "area": "invoice"})
-                ),
-            }
-        );
-
-        let err = plain_call_under(r#"{"area": "invoice"}"#, sales_contract())
-            .await
-            .expect_err("not the contract's object");
-        assert_eq!(
-            ai_chat_failure_payload(&err, false)["code"],
-            "invalid_structured_output"
-        );
-
-        assert_eq!(
-            plain_call_under(object, plain_sales_contract())
-                .await
-                .expect("an answer"),
-            AiChatAnswer::from(AiBehaviorOutput::text(object))
-        );
-    }
-
-    /// One message's call without tools, whose model answers `content`, under `contract`, as
-    /// `run_ai_chat` makes it: with the schema the contract asks the provider for, if any.
-    async fn plain_call_under(
-        content: &str,
-        contract: MessageContract,
-    ) -> fluxbee_ai_sdk::Result<AiChatAnswer> {
-        let client =
-            fluxbee_ai_sdk::MockLlmClient::with_responses(vec![fluxbee_ai_sdk::LlmResponse {
-                content: content.to_string(),
-            }]);
-        let request = LlmRequest {
-            model: "gpt-5.5".to_string(),
-            system: None,
-            input: "sure, invoice it".to_string(),
-            input_parts: None,
-            output_schema: contract.output_schema().cloned(),
-            max_output_tokens: None,
-            model_settings: None,
-        };
-        test_node()
-            .run_plain_call(&client, request, Some(&contract))
-            .await
     }
 
     /// Through `on_message`, a message from a WF reaches the model behind the memory block and
@@ -12475,27 +12537,8 @@ mod tests {
         }
     }
 
-    /// The call without tools answers under a menu as the tool loop does.
-    #[tokio::test]
-    async fn under_a_menu_the_call_without_tools_answers_the_reply_and_the_checked_object() {
-        assert_eq!(
-            plain_call_under(
-                r#"I pick: {"reply": "Hello, which plan?", "option": "answer"}"#,
-                sample_menu_contract()
-            )
-            .await
-            .expect("an answer"),
-            AiChatAnswer {
-                output: AiBehaviorOutput::text("Hello, which plan?"),
-                evaluation: Some(
-                    json!({"reply": "Hello, which plan?", "option": "answer", "params": {}})
-                ),
-            }
-        );
-    }
-
-    /// Under a WF's menu, an answer off it fails on both paths, and the sender gets
-    /// `invalid_structured_output` with its detail.
+    /// Under a WF's menu, an answer off it fails, and the sender gets `invalid_structured_output`
+    /// with its detail.
     #[tokio::test]
     async fn under_a_menu_an_answer_off_it_is_invalid_structured_output() {
         for (text, detail) in [
@@ -12514,32 +12557,27 @@ mod tests {
             ),
         ] {
             let model = ScriptedModel::new(Vec::new(), None).with_call_text(text);
-            let looped = tool_loop_answer_under(&model, &sample_menu_contract())
+            let err = tool_loop_answer_under(&model, &sample_menu_contract())
                 .await
                 .expect_err("off the menu");
-            let plain = plain_call_under(text, sample_menu_contract())
-                .await
-                .expect_err("off the menu");
-            for err in [looped, plain] {
-                assert_eq!(
-                    ai_chat_failure_payload(&err, false),
-                    json!({
-                        "type": "error",
-                        "code": "invalid_structured_output",
-                        "message": format!(
-                            "The AI's answer is not the object its contract asks for: {detail}"
-                        ),
-                        "retryable": false
-                    }),
-                    "{text}"
-                );
-            }
+            assert_eq!(
+                ai_chat_failure_payload(&err, false),
+                json!({
+                    "type": "error",
+                    "code": "invalid_structured_output",
+                    "message": format!(
+                        "The AI's answer is not the object its contract asks for: {detail}"
+                    ),
+                    "retryable": false
+                }),
+                "{text}"
+            );
         }
     }
 
     /// The tool loop's system prompt is the role, with a response contract's instruction after it;
-    /// under a WF's menu it stays the role, since the WF's block carries the menu. The call without
-    /// tools gets no schema under a menu either (`MessageContract::output_schema`).
+    /// under a WF's menu it stays the role, since the WF's block carries the menu, and no turn gets a
+    /// schema (`MessageContract::output_schema`).
     #[test]
     fn under_a_menu_the_system_prompt_stays_the_role() {
         let role = "You sell Fluxbee licenses.".to_string();
@@ -15605,9 +15643,9 @@ mod tests {
             "{content}"
         );
         assert!(
-            content.ends_with(
+            content.contains(
                 "\nYour answer goes to that conversation. Do the task now, or move it \
-                 (task_move)."
+                 (task_move).\n"
             ),
             "{content}"
         );
@@ -15632,10 +15670,10 @@ mod tests {
                 answer.payload["content"]
                     .as_str()
                     .expect("its text")
-                    .ends_with(
+                    .contains(
                         "\nNothing you write here is sent to anyone: this task has no \
                          conversation an answer can reach. Do the task now, or move it \
-                         (task_move)."
+                         (task_move).\n"
                     ),
                 "{conversation}: {answer:?}"
             );

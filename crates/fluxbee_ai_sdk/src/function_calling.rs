@@ -408,7 +408,18 @@ impl FunctionCallingRunner {
         tools: &FunctionToolRegistry,
         input: FunctionRunInput,
     ) -> Result<FunctionLoopRunResult> {
-        let mut items = build_initial_items(input);
+        self.run_items(model, tools, build_initial_items(input))
+            .await
+    }
+
+    /// Runs the loop from `items`: a run's own, as its result gives them, with what its caller adds to
+    /// go on with it. No tool it ran is run again, and `max_turns` counts from here.
+    pub async fn run_items(
+        &self,
+        model: &dyn FunctionCallingModel,
+        tools: &FunctionToolRegistry,
+        mut items: Vec<FunctionLoopItem>,
+    ) -> Result<FunctionLoopRunResult> {
         let mut last_assistant_text = None;
         let mut total_tokens_used: u32 = 0;
 

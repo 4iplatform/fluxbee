@@ -37,6 +37,12 @@ pub const MEMORY_FILE: &str = "MEMORY.md";
 /// The name of the file that holds the short term (§2).
 pub const EVENTS_FILE: &str = "EVENTS.md";
 
+/// What the turn of a capability's result and of a due task says of EVENTS.md (FINDINGS A-458): the ED
+/// had left open there what it had already done.
+pub(crate) const CLOSE_ITS_EVENT: &str =
+    "If you have it open in EVENTS.md, close that line once it \
+    is done: nothing does that on its own.";
+
 /// MEMORY.md's bound, as a message carries it (§6): about 3,000 tokens in every turn.
 pub const MEMORY_FILE_BOUND: usize = 12 * 1024;
 

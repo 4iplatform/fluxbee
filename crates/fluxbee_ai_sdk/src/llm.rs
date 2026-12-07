@@ -939,62 +939,25 @@ impl FunctionCallingModel for OpenAiFunctionCallingModel {
         &self,
         request: FunctionModelTurnRequest,
     ) -> Result<FunctionModelTurnResponse> {
-        let (pending_tool_results, request_items) = split_pending_tool_results(request.items);
-        let previous_response_id = pending_tool_results
-            .first()
-            .and_then(|result| result.response_id.clone());
+        let (previous_response_id, items) = since_last_calls(request.items);
 
         let mut input = Vec::new();
-        if previous_response_id.is_some() {
-            for result in pending_tool_results {
-                let output_text = match result.output {
-                    Value::String(s) => s,
-                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
-                };
-                input.push(json!({
-                    "type": "function_call_output",
-                    "call_id": result.call_id,
-                    "output": output_text,
-                }));
-            }
-        } else {
-            if let Some(system) = &self.system {
-                input.push(json!({
-                    "role": "system",
-                    "content": [{"type":"input_text","text": system}],
-                }));
-            }
-
-            for item in request_items {
-                match item {
-                    FunctionLoopItem::UserText { content } => {
-                        input.push(json!({
-                            "role": "user",
-                            "content": [{"type":"input_text","text": content}],
-                        }));
-                    }
-                    FunctionLoopItem::UserContentParts { content } => {
-                        input.push(json!({
-                            "role": "user",
-                            "content": content.iter().map(model_part_to_openai).collect::<Vec<_>>(),
-                        }));
-                    }
-                    FunctionLoopItem::ToolResult { result } => {
-                        let output_text = match result.output {
-                            Value::String(s) => s,
-                            other => {
-                                serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string())
-                            }
-                        };
-                        input.push(json!({
-                            "type": "function_call_output",
-                            "call_id": result.call_id,
-                            "output": output_text,
-                        }));
-                    }
-                    FunctionLoopItem::AssistantToolCalls { .. } => {}
-                    other => input.push(loop_item_to_openai_input(other)),
-                }
+        if let Some(system) = self
+            .system
+            .as_ref()
+            .filter(|_| previous_response_id.is_none())
+        {
+            input.push(json!({
+                "role": "system",
+                "content": [{"type":"input_text","text": system}],
+            }));
+        }
+        for item in items {
+            match item {
+                FunctionLoopItem::AssistantToolCalls { .. } => {}
+                // A blank one is left out, as Anthropic's turn does.
+                FunctionLoopItem::AssistantText { content } if content.trim().is_empty() => {}
+                item => input.push(loop_item_to_openai_input(item)),
             }
         }
 
@@ -1111,7 +1074,7 @@ impl FunctionCallingModel for OpenAiFunctionCallingModel {
         }
 
         // A turn with neither a call nor text because the model declined is its refusal, as on the
-        // plain path, never a turn its caller asks again without tools.
+        // plain path, never a turn its caller asks again.
         if tool_calls.is_empty() && assistant_text.is_none() && openai_refused(&value) {
             return Err(AiSdkError::Refused {
                 provider: AiProvider::OpenAi,
@@ -1154,40 +1117,22 @@ fn anthropic_tool_choice(choice: ToolChoice, has_tools: bool) -> Option<Value> {
     }
 }
 
-fn split_pending_tool_results(
-    items: Vec<FunctionLoopItem>,
-) -> (
-    Vec<crate::function_calling::FunctionToolResult>,
-    Vec<FunctionLoopItem>,
-) {
-    let mut prefix = items;
-    let mut tail = Vec::new();
-    let mut expected_response_id: Option<Option<String>> = None;
-
-    loop {
-        let Some(last) = prefix.last() else {
-            break;
-        };
-        match last {
-            FunctionLoopItem::ToolResult { result } => {
-                if let Some(expected) = &expected_response_id {
-                    if expected != &result.response_id {
-                        break;
-                    }
-                } else {
-                    expected_response_id = Some(result.response_id.clone());
-                }
-                let popped = prefix.pop().expect("last item exists");
-                if let FunctionLoopItem::ToolResult { result } = popped {
-                    tail.push(result);
-                }
-            }
-            _ => break,
-        }
+/// What an OpenAI turn sends. After a run's last calls, the response that made them, which OpenAI
+/// keeps with all that came before it, and what came since: their results and, when the run is asked to
+/// go on, that request. The whole run before any call, or when the provider named no response.
+fn since_last_calls(mut items: Vec<FunctionLoopItem>) -> (Option<String>, Vec<FunctionLoopItem>) {
+    let since = items
+        .iter()
+        .rposition(|item| matches!(item, FunctionLoopItem::AssistantToolCalls { .. }))
+        .map_or(0, |calls| calls + 1);
+    let response_id = items[since..].iter().find_map(|item| match item {
+        FunctionLoopItem::ToolResult { result } => result.response_id.clone(),
+        _ => None,
+    });
+    if response_id.is_some() {
+        items.drain(..since);
     }
-
-    tail.reverse();
-    (tail, prefix)
+    (response_id, items)
 }
 
 fn parse_tool_arguments(raw: Value) -> Value {
@@ -1919,7 +1864,7 @@ fn build_anthropic_function_messages(
             })),
             FunctionLoopItem::AssistantToolCalls { content, calls } => {
                 let mut blocks = Vec::new();
-                if let Some(text) = content.as_deref().filter(|value| !value.is_empty()) {
+                if let Some(text) = content.as_deref().filter(|text| !text.trim().is_empty()) {
                     blocks.push(json!({"type":"text", "text":text}));
                 }
                 blocks.extend(calls.iter().map(|call| {
@@ -3108,7 +3053,8 @@ mod tests {
 
     /// A tool turn under the run's answer schema asks OpenAI for it next to the tools, as the call
     /// without tools does (FINDINGS A-150): on the first turn, and on one that carries the tools'
-    /// results after `previous_response_id`. Without a schema there is no `text`.
+    /// results after `previous_response_id`. Without a schema there is no `text`. A run asked to go on
+    /// after its calls goes on from the same response, with their results and that request (A-457).
     #[tokio::test]
     async fn an_openai_tool_turn_asks_for_the_answer_schema_next_to_its_tools() {
         let ask = FunctionLoopItem::UserText {
@@ -3137,18 +3083,30 @@ mod tests {
                 },
             },
         ];
+        let mut asked_to_go_on = after_the_call.clone();
+        asked_to_go_on.push(FunctionLoopItem::UserText {
+            content: "write your answer now".to_string(),
+        });
         let text = json!({
             "format": build_openai_response_format(&answer_schema()).expect("format")
         });
-        for (items, output_schema, sent_text, previous_response_id) in [
-            (vec![ask.clone()], Some(answer_schema()), Some(&text), None),
+        for (items, output_schema, sent_text, previous_response_id, sent_items) in [
+            (
+                vec![ask.clone()],
+                Some(answer_schema()),
+                Some(&text),
+                None,
+                1,
+            ),
             (
                 after_the_call,
                 Some(answer_schema()),
                 Some(&text),
                 Some("resp_1"),
+                1,
             ),
-            (vec![ask], None, None, None),
+            (asked_to_go_on, None, None, Some("resp_1"), 2),
+            (vec![ask], None, None, None, 1),
         ] {
             let (base_url, body_rx, handle) = spawn_single_response_server(json!({
                 "id": "resp_2",
@@ -3173,6 +3131,12 @@ mod tests {
             assert_eq!(
                 body.get("previous_response_id").and_then(Value::as_str),
                 previous_response_id
+            );
+            let input = body["input"].as_array().expect("its input");
+            assert_eq!(input.len(), sent_items, "{input:?}");
+            assert_eq!(
+                input[0]["type"] == "function_call_output",
+                previous_response_id.is_some()
             );
         }
     }
@@ -4067,7 +4031,7 @@ providers:
     }
 
     /// A refusal is the model's answer, its own error on both providers and both paths, never an
-    /// empty turn its caller asks again without tools (FINDINGS A-184, 0.1.112's gate).
+    /// empty turn its caller asks again (FINDINGS A-184, 0.1.112's gate).
     #[tokio::test]
     async fn a_refusal_is_its_own_error_on_both_providers() {
         let anthropic_refusal = || {

@@ -124,7 +124,7 @@ pub fn create_function_calling_model(
   - **`AiSdkError::Refused`:** the model declined: Anthropic's `stop_reason: refusal`, an OpenAI
     refusal part with no text, or OpenAI's content filter (`status: incomplete`, reason
     `content_filter`), whatever text came before the cut. A tool turn that refuses is this error
-    too, never an empty turn its caller asks again without tools, nor a call to run.
+    too, never an empty turn its caller asks again, nor a call to run.
   - **`AiSdkError::NoAnswer`:** a 2xx with nothing to send, no text or only blanks, and no
     refusal; its `reason` says what the answer held (`stop_reason=…`, `status=…`). A tool turn's
     blank text is `None`.

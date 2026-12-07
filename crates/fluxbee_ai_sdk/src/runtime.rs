@@ -71,10 +71,10 @@ pub const AI_RUNTIME_CHANNEL: &str = "incoming";
 const TOOL_TIME_ALLOWANCE: Duration = Duration::from_secs(120);
 
 /// How long a message's handler may run by default: a whole tool loop, that is
-/// `DEFAULT_MAX_TURNS` model turns plus the plain call ai.generic and SY.frontdesk.gov make when the
-/// loop ends without text, each bounded by `MODEL_CALL_TIMEOUT`, and the tools between them. It is a
-/// backstop that never cuts a loop still making progress: a stuck model call fails on its own bound
-/// first, as a provider error the node answers.
+/// `DEFAULT_MAX_TURNS` model turns plus one for a loop that ended without text (ai.generic asks its
+/// model once more, SY.frontdesk.gov makes a plain call), each bounded by `MODEL_CALL_TIMEOUT`, and the
+/// tools between them. It is a backstop: a stuck model call fails on its own bound first, as a provider
+/// error the node answers.
 pub const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(
     MODEL_CALL_TIMEOUT.as_secs() * (DEFAULT_MAX_TURNS as u64 + 1) + TOOL_TIME_ALLOWANCE.as_secs(),
 );
@@ -2344,7 +2344,7 @@ fn notice_kind(msg: &Message) -> std::result::Result<Option<&str>, &Value> {
 /// The kind of the notice `msg` carries when it is one that runs (`NOTICES_THAT_RUN`): taken to a
 /// worker only on a conscious whose ED identity confirms (`kept_notice`), and its answer never
 /// sent (`process_one`).
-fn running_notice_kind(msg: &Message) -> Option<String> {
+pub(crate) fn running_notice_kind(msg: &Message) -> Option<String> {
     notice_kind(msg)
         .ok()
         .flatten()

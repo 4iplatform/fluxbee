@@ -1767,6 +1767,53 @@
       ]
     },
     {
+      "name": "no_answer",
+      "summary": "Leave this message unanswered: nothing is sent to anyone.",
+      "when_to_use": "When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, or one that others got too and is theirs to deal with. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.",
+      "limits": [
+        "Written to you alone about something that is not yours to deal with: do not call it, say so in one line.",
+        "Only for a person's message. A workflow's request, a capability's result and a due task are answered.",
+        "After it, no text or file of this turn is sent."
+      ],
+      "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "why": {
+            "description": "Why it needs no answer from you, in a few words. It stays in your log: no one is sent it.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "why"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "description": "`{status: \"ok\", answered: false}`: nothing will be sent. End your turn.",
+        "properties": {
+          "answered": {
+            "const": false
+          },
+          "status": {
+            "const": "ok"
+          }
+        },
+        "required": [
+          "status",
+          "answered"
+        ],
+        "type": "object"
+      },
+      "errors": [
+        {
+          "code": "answer_expected",
+          "meaning": "Someone waits for this turn's answer, and the message says who: write it."
+        }
+      ]
+    },
+    {
       "name": "own_file_read",
       "summary": "Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term.",
       "when_to_use": "Read EVENTS.md whenever you doubt what happened, what you promised or what you wait for, before you answer. MEMORY.md is in every turn already: read it to quote a line exactly in a change.",

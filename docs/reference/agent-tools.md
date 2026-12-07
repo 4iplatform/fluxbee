@@ -30,6 +30,7 @@ UPDATE_AGENT_TOOLS_CATALOG=1 cargo test -p fluxbee-ai-nodes --bin ai_node_runner
 | [`publish_html_page`](#publish_html_page) | Publish an HTML page at a public link, and get the link. | the node has its identity: it was launched with its ILK |
 | [`unpublish_html_page`](#unpublish_html_page) | Take down a page you published with `publish_html_page`, before it expires. | the node has its identity: it was launched with its ILK |
 | [`ask_capability`](#ask_capability) | Ask one of your executive's capabilities for data or an action, and get its answer. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it lists or asks a capability only while identity confirms that person |
+| [`no_answer`](#no_answer) | Leave this message unanswered: nothing is sent to anyone. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious |
 | [`own_file_read`](#own_file_read) | Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`own_file_edit`](#own_file_edit) | Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`task_add`](#task_add) | Set yourself a task: something to do at a date and time, kept in a fixed template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
@@ -1864,6 +1865,60 @@ Output:
       "type": "object"
     }
   ]
+}
+```
+
+## `no_answer`
+
+Leave this message unanswered: nothing is sent to anyone.
+
+- **When to use:** When it needs no answer from you: a thank-you or an acknowledgement that closes the matter, a message that asks for no answer, or one that others got too and is theirs to deal with. Do and note first what it leaves for you. Never write that you are not answering: what you write is sent.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious
+- **Limits:**
+  - Written to you alone about something that is not yours to deal with: do not call it, say so in one line.
+  - Only for a person's message. A workflow's request, a capability's result and a due task are answered.
+  - After it, no text or file of this turn is sent.
+- **Returns:** `{status: "ok", answered: false}`: nothing will be sent. End your turn.
+- **Errors:**
+  - `answer_expected`: Someone waits for this turn's answer, and the message says who: write it.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "why": {
+      "description": "Why it needs no answer from you, in a few words. It stays in your log: no one is sent it.",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "why"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", answered: false}`: nothing will be sent. End your turn.",
+  "properties": {
+    "answered": {
+      "const": false
+    },
+    "status": {
+      "const": "ok"
+    }
+  },
+  "required": [
+    "status",
+    "answered"
+  ],
+  "type": "object"
 }
 ```
 

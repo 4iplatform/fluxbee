@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use crate::capabilities::CapabilityConversation;
 use crate::ed_time::EdZone;
 use crate::message::build_reply_message_runtime_src;
+use crate::own_files::CLOSE_ITS_EVENT;
 
 /// The start of a task's timer's `client_ref`: `task:t7k2qm`.
 pub const TASK_CLIENT_REF_PREFIX: &str = "task:";
@@ -414,6 +415,7 @@ fn lateness(late_ms: i64) -> String {
 /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
 /// For: Pedro (pedro@client.example)
 /// Your answer goes to that conversation. Do the task now, or move it (task_move).
+/// If you have it open in EVENTS.md, close that line once it is done: nothing does that on its own.
 /// ```
 pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> String {
     let late_ms = now.timestamp_millis().saturating_sub(task.due_utc_ms);
@@ -428,7 +430,7 @@ pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> S
         "Nothing you write here is sent to anyone: this task has no conversation an answer can \
          reach. Do the task now, or move it (task_move)."
     };
-    format!("{first}\n{}\n{last}", task.render(zone))
+    format!("{first}\n{}\n{last}\n{CLOSE_ITS_EVENT}", task.render(zone))
 }
 
 /// The answer to a task's fire, as a node gives it back to the runtime (§3.4): a `user` message,
@@ -860,7 +862,7 @@ mod tests {
             task_due_prompt_block(&task, zone(), due + chrono::Duration::seconds(59)),
             format!(
                 "A task of yours is due now:\n{template}\nYour answer goes to that conversation. \
-                 Do the task now, or move it (task_move)."
+                 Do the task now, or move it (task_move).\n{CLOSE_ITS_EVENT}"
             )
         );
         for (late, said) in [
@@ -892,9 +894,9 @@ mod tests {
             assert!(!cannot_go.answer_can_go());
             let block = task_due_prompt_block(&cannot_go, zone(), due);
             assert!(
-                block.ends_with(
+                block.contains(
                     "\nNothing you write here is sent to anyone: this task has no conversation an \
-                     answer can reach. Do the task now, or move it (task_move)."
+                     answer can reach. Do the task now, or move it (task_move).\n"
                 ),
                 "{block}"
             );
