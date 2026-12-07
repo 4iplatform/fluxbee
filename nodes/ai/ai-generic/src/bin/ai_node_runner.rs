@@ -15697,9 +15697,8 @@ mod tests {
             "{content}"
         );
         assert!(
-            content.contains(
-                "\nYour answer goes to that conversation. Do the task now, or move it \
-                 (task_move).\n"
+            content.ends_with(
+                "\nYour answer goes to that conversation. Do the task now, or move it (task_move)."
             ),
             "{content}"
         );
@@ -15724,10 +15723,10 @@ mod tests {
                 answer.payload["content"]
                     .as_str()
                     .expect("its text")
-                    .contains(
+                    .ends_with(
                         "\nNothing you write here is sent to anyone: this task has no \
                          conversation an answer can reach. Do the task now, or move it \
-                         (task_move).\n"
+                         (task_move)."
                     ),
                 "{conversation}: {answer:?}"
             );
