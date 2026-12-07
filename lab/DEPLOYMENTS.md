@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.190** | 2026-12-06 | `db493af0` | motherbee + spokes (core): the IO skeleton sends an ED's answers (A-447) and registers its address on its ED (A-448); io.email.imap's refused login says the server's words (A-449) | ✅ live, gate0289 whole: every check passed (78 PASS; 4 FAIL of the gate's own tools, fixed and run again); it found A-450, A-451 and A-452, open | snapshot `pre-mailsend-0-1-190` (`apt install fluxbee=0.1.189` alone brings back a mailbox that never answers) |
 | **0.1.189** | 2026-12-06 | `8104f0f1` | motherbee + spokes (core): io.email.imap, an ED's mailbox over IMAP and SMTP, the first channel IO on the IO skeleton (docs/io/io-email-imap-v1.md); SY.vault's reserved keys (A-424); SY.deploy's connections, whose check records the IO's state and fails nothing (A-429), with the package `email-imap` 2; the skeleton's A-440, A-441, A-442 and A-444 | ⚠️ installed, gate0289 stopped at its step `thread`: 27 PASS, 1 FAIL, an ED's answers never go out (A-447); fixed in 0.1.190 | snapshot `pre-mail-0-1-189` (`apt install fluxbee=0.1.188` alone, once no ED has a mailbox) |
 | **0.1.188** | 2026-12-05 | `45c6c73d` | motherbee + spokes (core): A-420, the operator's patch: SY.vault's boot re-announcement restarts SY.identity and SY.storage only when the vault answers another postgres secret than the one their pool runs with (the mechanism to review at its root, A-437); A-438, a primary SY.identity that cannot open its database, or load its store, does not start, and systemd tries again every 5 s | ✅ live, gate0288 21 PASS, 0 FAIL, no model call | snapshot `pre-identity-0-1-188` (`apt install fluxbee=0.1.187` alone; nothing recorded changed) |
 | **0.1.187** | 2026-12-04 | `42cbb22b` | motherbee + spokes (core): A-434 + A-435, the operator's call: `rollback_to`, and a going back's `to`, leave out the versions with the content a deployment runs, and `cd_rollback`'s refusal names the way out of a failed upgrade (`cd_upgrade` to the version it runs); A-433, SY.admin's `list_cloud_actions`, which nothing read, removed (registry 36, 139 actions; Cloud's door answers it from the SDK's catalog, as before) | ✅ live, gate0287 32 PASS, 1 FAIL (a copy left until SY.deploy's start: A-436), 2 model calls | snapshot `pre-rollback-0-1-187` (`apt install fluxbee=0.1.186` alone reads the same records) |
@@ -198,6 +199,61 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.190 — the IO skeleton's sends (A-447) and address (A-448): an ED answers its mail
+
+- **Date:** 2026-12-06 (02:23Z of the 7th) · **Previous version:** 0.1.189 · **Commit:** `db493af0`.
+- **Scope:** motherbee and the three spokes (core); what changed is the IO skeleton and
+  io.email.imap. Branch `coa/io-skeleton-send` (`c92ea57f`), CI green.
+- **Why:** gate0289's first run stopped at its first mail (0.1.189's entry).
+- **What changed:**
+  - **The skeleton's outbound lane (A-447):** it takes any message a node sent that is neither a
+    notice nor a reply, named or not; an ED's answer has no name.
+  - **The skeleton's address (A-448):** `ILK_ADD_CHANNEL` goes with `type`, as identity reads it.
+  - **io.email.imap (A-449):** a refused login's detail is the server's words alone.
+- **Build:** on fb-build 02:12:48–02:22:48Z (10.0 min); published in 14 s.
+- **The deploy:** the mark at 02:23:28Z; `ops deploy 0.1.190 --snapshot pre-mailsend-0-1-190 --drop
+  pre-mail-0-1-189` in 268 s: snapshots 31.6 s, the motherbee's apt 149.5 s, its admin on the version
+  32.9 s, the spokes answering 9.8 s, the installation update call 22.4 s, the hives on the target
+  10.3 s (worker1 last, 31.2 s after the call), health 6.1 s, clean. The timeline: no ERROR, 56 WARN
+  (0.1.189: 2 and 75), the deploy's usual.
+- **A connected mailbox through the upgrade:** the first run's ED was left as it was. Its IO had held
+  one IMAP session for 17.7 hours, with no login, no restart and no WARN. The update moved it to
+  0.1.190 by itself: started, its person confirmed and its address registered in 0.4 s, connected.
+- **Checked on 8.x (gate0289, whole, 02:29:07–03:13:38Z; `scratchpad/gate-tools/r190_gate.py`,
+  git-ignored; 78 PASS, 4 FAIL, 5 to read):**
+  - **The smoke:** a throwaway node RUNNING in 8.2 s on 0.1.190 (`run_node` 1.6 s), stopped; a stopped
+    one reads STOPPED; `cd_catalog` lists `email-imap` 2.
+  - **The connection:** the ED active 2.7 s after its order, its mailbox with no password 5.8 s, its key
+    reserved; the password put, the IO logged in by itself in 2.1 s; the pin, with no restart; a wrong
+    password not tried again, the right one connected in 1.7 s; the refusals; the address's letter
+    case taken and back.
+  - **The mail:** answers 10 to 16 s after each mail, the model's turn included: the ED's name,
+    reply-all, the thread, the quote, markdown made HTML, the copy in Sent by its mark and by its
+    name; the quoted history cut only in a thread with the ED's own mail; a PDF read and answered, an
+    HTML-only mail; a machine's mail, a copy and a bounce noted and not answered; the robot's loop
+    stopped at 5.
+  - **The failures:** a recipient refused at the send, the rest got the mail and the ED the notice;
+    every one refused, the send failed and `extensions.sends` says why; a restart took nothing twice;
+    a mail older than the connection not taken; another node's send refused.
+  - **A-422:** a reminder asked by mail came at its time, in the thread.
+  - **Gmail:** connected with no pin 13.4 s after its order; a mail taken 19.1 s after it entered the
+    INBOX; the answer in Gmail's own thread, one copy in Sent; Gmail's delivery report taken as a
+    bounce. Two mails whose `References` name a root no mail carries are not grouped (A-114).
+  - **The server's side:** 32 IMAP logins from the node and 1 refused, over about 20 sends, 3 restarts
+    and 2 reloads of the server.
+  - **The 4 FAIL were the gate's:** the lab's Postfix had not taken the refusal rule, the expected
+    mails were looked for by the wrong header, and the mesh client prints no reason. Fixed and run
+    again: all passed.
+- **Found:** a mail with a PDF, an image and an `.eml` got no answer.
+  - A-451: a file the model cannot take (a Word or Excel file, an attached mail; one over 10 MB; a
+    ninth one) fails the agent's whole turn.
+  - A-452: the agent's error never reaches the person, who gets nothing.
+  - A-450: between two tries, `last_error` says `listen_failed` and not the connection's state.
+- **Clean:** the gate's three EDs removed and forgotten, their ILKs purged, the lab's mailboxes
+  emptied. The keys `gate0289-laura`, `gate0289-laura-2` and `gate0289-gmail` stay until the operator
+  says.
+- **Rollback:** snapshot `pre-mailsend-0-1-190`.
 
 ## 0.1.189 — io.email.imap, an ED's mailbox (its sends broken: A-447, fixed in 0.1.190)
 

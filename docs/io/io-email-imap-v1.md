@@ -544,8 +544,11 @@ turns.
   - **Gmail keeps our Message-ID:** a mail the mailbox sent itself with a Message-ID made as §9
     says was found by that id, labeled `\Inbox` and `\Sent`, so Gmail keeps the sent copy itself;
   - INBOX's `PERMANENTFLAGS` has `\*`, so `$FluxbeeDone` works there.
-- **Left for the gate:** which certificates the lab's server presents on IMAP and SMTP, and how
-  Gmail groups a thread whose root no mail carries.
+- **Seen in the gate** (gate0289, 2026-12-07):
+  - the lab's server presents one certificate on IMAP and SMTP, so one pin serves both;
+  - Gmail does not group mails whose `References` name a root no mail carries: two new mails of one
+    opened conversation show as two threads until the person answers. To weigh when the ED writes
+    first (A-114).
 
 ## 18. Later
 
