@@ -345,10 +345,11 @@ less once the hub has handed it on), the failed message's `trace_id`, kind `syst
 | `TTL_EXCEEDED` | `TtlExceededPayload {original_dst, last_hop}` | `last_hop`: `router:<router uuid>`. |
 
 **A sender that must not lose its message keeps it and sends it again** (since 0.1.192, FINDINGS A-454):
-the router keeps none. `fluxbee_sdk::delivery` reads the word (`Undelivered::of`: these two, and a
-node's `NOT_TAKEN`), says whether it passes, and gives the waits (`retry_delay`: 5, 10, 20 and 40 s, then
-a minute). `NODE_NOT_FOUND`, `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE` and `LINK_BUSY`
-pass; the others do not pass by themselves.
+the router keeps none. `fluxbee_sdk::delivery` reads the word (`Undelivered::of`: these two, a node's
+`NOT_TAKEN`, and an agent's `ai_runtime_busy`, its answer to a turn it did not run), says whether it
+passes, and gives the waits (`retry_delay`: 5, 10, 20 and 40 s, then a minute). `NODE_NOT_FOUND`,
+`PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE`, `LINK_BUSY`, a retryable `NOT_TAKEN` and
+`ai_runtime_busy` pass; the others do not pass by themselves.
 
 The RPC helpers turn them into `RpcError::Unreachable` and `RpcError::TtlExceeded`, and Go's into
 an `*RpcError` of kind `RpcErrTerminalTransport` with the same fields (§10.4); in Go the payloads

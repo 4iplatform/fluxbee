@@ -178,8 +178,9 @@ impl SentMemory {
 
     /// What to do on `error`, which `msg` gives for an answer (FINDINGS A-452); `None` when it
     /// answers no message sent lately to its sender, or one already told. A whole message whose
-    /// channel waits for its first word goes back to it when the error passes, as an agent's with no
-    /// room for one more turn; otherwise its writer is told.
+    /// channel waits for its first word goes back to it when the error passes, as an agent's that
+    /// waits for its config; otherwise its writer is told. An agent that did not run it says so with
+    /// word of its own (`Undelivered::of`).
     pub fn failed(
         &mut self,
         msg: &Message,
@@ -407,17 +408,17 @@ mod tests {
             Some(SentAction::Untold)
         ));
 
-        // An agent with no room for one more turn says so at once: the mail waits in its mailbox.
-        let busy = AnsweredError {
-            code: "ai_runtime_busy".to_string(),
+        // An agent that waits for its config says so at once: the mail waits in its mailbox.
+        let waiting = AnsweredError {
+            code: "node_not_configured".to_string(),
             retryable: true,
         };
         let (mut memory, mut heard) = whole(now);
         assert!(matches!(
-            memory.failed(&error(AGENT), &busy, now),
+            memory.failed(&error(AGENT), &waiting, now),
             Some(SentAction::GivenBack)
         ));
         let refusal = heard.try_recv().expect("its channel hears it");
-        assert_eq!(refusal.reason, "undelivered: ai_runtime_busy");
+        assert_eq!(refusal.reason, "undelivered: node_not_configured");
     }
 }

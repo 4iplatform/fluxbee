@@ -1,10 +1,11 @@
 //! Word that a message did not reach its node, and when it goes again (FINDINGS A-454).
 //!
 //! The router keeps no message. One it cannot deliver it answers `UNREACHABLE` (or `TTL_EXCEEDED`) to
-//! its sender, on the message's own trace; a node that takes one nowhere answers `NOT_TAKEN`. What was
-//! not delivered is its interlocutors' matter, never the router's (the operator, 2026-12-01): a sender
-//! that must not lose its message keeps it, reads that word here, and sends it again on SY.timer's
-//! delays (FINDINGS A-115). The Go SDK has the same list and the same delays (delivery.go).
+//! its sender, on the message's own trace; a node that takes one nowhere answers `NOT_TAKEN`, and an
+//! agent that does not run a turn answers `ai_runtime_busy`. What was not delivered is its
+//! interlocutors' matter, never the router's (the operator, 2026-12-01): a sender that must not lose its
+//! message keeps it, reads that word here, and sends it again on SY.timer's delays (FINDINGS A-115). The
+//! Go SDK has the same list and the same delays (delivery.go).
 
 use std::time::Duration;
 
@@ -35,6 +36,11 @@ const PASSING: [&str; 5] = [
 /// The router's reason for a message over the size a frame may have: it never goes as it is.
 pub const REASON_FRAME_TOO_LARGE: &str = "FRAME_TOO_LARGE";
 
+/// The code of an agent's answer to a message it did not run: it has no room for one more turn, or it is
+/// stopping. Cognition takes that message out of the conversation's history (FINDINGS A-292), which a
+/// `NOT_TAKEN` would leave there, so the same message sent again is in it once.
+pub const CODE_AI_RUNTIME_BUSY: &str = "ai_runtime_busy";
+
 /// The wait after `tries` tries, counted from 1: 5, 10, 20 and 40 s, then a minute.
 pub fn retry_delay(tries: u32) -> Duration {
     let last = RETRY_DELAYS_S.len() - 1;
@@ -47,7 +53,7 @@ pub fn retry_delay(tries: u32) -> Duration {
 pub struct Undelivered {
     /// The message's trace.
     pub trace_id: String,
-    /// Why: the router's reason (`NODE_NOT_FOUND`), or the node's (`node_busy`).
+    /// Why: the router's reason (`NODE_NOT_FOUND`), or the node's (`node_busy`, `ai_runtime_busy`).
     pub reason: String,
     /// Whether it passes: the same message may go later.
     pub passing: bool,
@@ -58,29 +64,31 @@ pub struct Undelivered {
 impl Undelivered {
     /// What `msg` says of a message this node sent, when `msg` is such a word.
     pub fn of(msg: &Message) -> Option<Self> {
-        if !is_system_kind(&msg.meta.msg_type) {
-            return None;
-        }
         let from = msg
             .routing
             .src_l2_name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
-        let reason = msg
-            .payload
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let (reason, passing) = match msg.meta.msg.as_deref()? {
-            // Only the router says them, and it stamps no name on its own messages.
-            MSG_UNREACHABLE if from.is_none() => (reason, PASSING.contains(&reason)),
-            MSG_TTL_EXCEEDED if from.is_none() => (MSG_TTL_EXCEEDED, false),
-            MSG_NOT_TAKEN if from.is_some() => (
-                reason,
-                msg.payload.get("retryable").and_then(Value::as_bool) == Some(true),
-            ),
-            _ => return None,
+        let text = |key: &str| msg.payload.get(key).and_then(Value::as_str);
+        let retryable = msg.payload.get("retryable").and_then(Value::as_bool) == Some(true);
+        let reason = text("reason").unwrap_or_default();
+        let (reason, passing) = if is_system_kind(&msg.meta.msg_type) {
+            match msg.meta.msg.as_deref()? {
+                // Only the router says them, and it stamps no name on its own messages.
+                MSG_UNREACHABLE if from.is_none() => (reason, PASSING.contains(&reason)),
+                MSG_TTL_EXCEEDED if from.is_none() => (MSG_TTL_EXCEEDED, false),
+                MSG_NOT_TAKEN if from.is_some() => (reason, retryable),
+                _ => return None,
+            }
+        } else {
+            let busy = text("type") == Some("error")
+                && text("code") == Some(CODE_AI_RUNTIME_BUSY)
+                && retryable;
+            if !busy || from.is_none() {
+                return None;
+            }
+            (CODE_AI_RUNTIME_BUSY, true)
         };
         Some(Self {
             trace_id: msg.routing.trace_id.clone(),
@@ -96,6 +104,7 @@ mod tests {
     use super::*;
     use crate::protocol::{build_ttl_exceeded, build_unreachable};
     use crate::rpc::build_not_taken;
+    use serde_json::json;
 
     #[test]
     fn the_waits_are_sy_timers() {
@@ -152,5 +161,25 @@ mod tests {
         let mut forged = build_unreachable("uuid", "own", "t-2", "y", "NODE_NOT_FOUND");
         forged.routing.src_l2_name = Some("AI.other@worker1".to_string());
         assert_eq!(Undelivered::of(&forged), None);
+    }
+
+    #[test]
+    fn an_agents_busy_answer_is_its_word_and_any_other_error_is_an_answer() {
+        let mut answer = build_unreachable("uuid-agent", "own", "t-3", "y", "");
+        answer.routing.src_l2_name = Some("AI.laura@worker1".to_string());
+        answer.meta.msg_type = "user".to_string();
+        answer.meta.msg = None;
+        answer.payload = json!({"type": "error", "code": CODE_AI_RUNTIME_BUSY,
+                                "message": "stopping", "retryable": true});
+        let word = Undelivered::of(&answer).expect("the agent's word");
+        assert_eq!(word.trace_id, "t-3");
+        assert_eq!(word.reason, CODE_AI_RUNTIME_BUSY);
+        assert!(word.passing);
+        assert_eq!(word.from.as_deref(), Some("AI.laura@worker1"));
+
+        answer.payload["code"] = json!("ai_provider_error");
+        assert_eq!(Undelivered::of(&answer), None);
+        answer.payload = json!({"type": "text", "content": "hola"});
+        assert_eq!(Undelivered::of(&answer), None);
     }
 }

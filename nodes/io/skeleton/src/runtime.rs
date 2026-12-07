@@ -319,14 +319,9 @@ async fn control_loop<C: Channel>(
         .unwrap_or_default();
     while let Some(msg) = lane.recv().await {
         if let Some(word) = Undelivered::of(&msg) {
-            match inbound.0.undelivered(&word) {
-                Some(action) => {
-                    let from = word.from.as_deref().unwrap_or("the router");
-                    let what = format!("did not reach its node: {} ({from})", word.reason);
-                    act(action, &what, &word.trace_id, &node, &inbound, &queue);
-                }
-                None => tracing::debug!(node_name = %node, src = ?word.from, reason = %word.reason,
-                    "word of no message this node sent lately: not answered"),
+            if !hear(&word, &node, &inbound, &queue) {
+                tracing::debug!(node_name = %node, src = ?word.from, reason = %word.reason,
+                    "word of no message this node sent lately: not answered");
             }
             continue;
         }
@@ -428,6 +423,19 @@ async fn control_loop<C: Channel>(
             }
         }
     }
+}
+
+/// Acts on `word`, when it is of a message this node sent lately (row 9). Returns whether it is.
+fn hear(word: &Undelivered, node: &str, inbound: &InboundHandle, queue: &Queue) -> bool {
+    let Some(action) = inbound.0.undelivered(word) else {
+        return false;
+    };
+    let what = match word.from.as_deref() {
+        Some(from) => format!("was not taken: {} ({from})", word.reason),
+        None => format!("did not reach its node: {} (the router)", word.reason),
+    };
+    act(action, &what, &word.trace_id, node, inbound, queue);
+    true
 }
 
 /// Acts on word of the message `trace_id`, which this node sent (row 9): `what` says it, for the log.
@@ -533,9 +541,10 @@ fn connection_state(code: &str) -> bool {
 
 /// The outbound lane: messages for the channel, queued for the send worker. One from a node this IO
 /// does not send for is answered `NOT_TAKEN` `not_allowed` here, so it never takes a place in the
-/// queue (stage 2 §5). An error that answers a message this IO sent is told to its writer with row
-/// 9's notice, and only its code is logged (FINDINGS A-452). While the channel does not run, each
-/// message is answered with the reason; with the queue full, or the node stopping, `node_busy`.
+/// queue (stage 2 §5). A message this IO sent that its agent did not run goes again (row 9, FINDINGS
+/// A-454); any other error that answers one is told to its writer with row 9's notice, and only its
+/// code is logged (FINDINGS A-452). While the channel does not run, each message is answered with the
+/// reason; with the queue full, or the node stopping, `node_busy`.
 async fn outbound_loop<C: Channel>(
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
@@ -551,6 +560,9 @@ async fn outbound_loop<C: Channel>(
         }
         if let Some(refusal) = control.sender_refusal(&msg) {
             refuse_sender(&dispatcher, &node, &msg, &refusal).await;
+            continue;
+        }
+        if Undelivered::of(&msg).is_some_and(|word| hear(&word, &node, &inbound, &queue)) {
             continue;
         }
         if let Some(error) = error_of(&msg) {

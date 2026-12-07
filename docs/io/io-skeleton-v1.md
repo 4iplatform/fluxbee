@@ -494,26 +494,28 @@ which sent it, keeps it and acts on the word that comes back.
   is remembered before it goes, since word of it can come before its send returns.
 - **The word of it** (`fluxbee_sdk::delivery`), on the message's own trace:
   - the router's `UNREACHABLE` or `TTL_EXCEEDED`, which no node can send in its place;
-  - a `NOT_TAKEN`, from the node the message went to (from any node when the router resolved it).
+  - a `NOT_TAKEN`, or an agent's `ai_runtime_busy` (it has no room for one more turn, or it is
+    stopping), from the node the message went to (from any node when the router resolved it).
 - **A whole message goes back to its channel,** while `arrived` waits for that word (rows 6 and 7). So
   a mail waits in its mailbox, unmarked, for as long as its node is down. A `NOT_TAKEN` that is not
   retryable is the node's refusal of what the message says: the arrival is taken, and its writer is
   told.
 - **Past that, or joined from pieces, it is sent again from memory** when the word is of something that
   passes: `NODE_NOT_FOUND`, `PEER_UNAVAILABLE`, `WAN_UNAVAILABLE`, `GATEWAY_UNAVAILABLE`, `LINK_BUSY`,
-  or a retryable `NOT_TAKEN` (an agent that stops gives back the turns it did not start).
+  a retryable `NOT_TAKEN`, or `ai_runtime_busy` (an agent that stops gives back the turns it did not
+  start).
   - After 5, 10, 20 and 40 s, then each minute, for 15 minutes: SY.timer's delays (FINDINGS A-115).
   - A chat's message to a node that is busy goes twice more only: its writer waits in front of the
     chat (the operator, 2026-12-01).
 - **What does not pass, or not in that time, is told to its writer, once:** `send` gets a notice, which
   the node shows as its channel allows. Its reason is `unavailable`, or the one a `NOT_TAKEN` that is
   not retryable gives.
-- **An error for an answer** on such a trace, from the node the message went to (the operator,
+- **Any other error for an answer** on such a trace, from the node the message went to (the operator,
   2026-12-07, FINDINGS A-452), is told with the same notice, once, so a person whose message made the
   agent fail is told.
   - Its reason is `unavailable` when the error says it is `retryable`, else `failed`.
   - A retryable one that comes while `arrived` waits gives a whole message back to its channel instead:
-    an agent with no room for one more turn says so at once (`ai_runtime_busy`).
+    an agent that waits for its config says so at once (`node_not_configured`).
   - Nothing of the error goes out. A WARN has its code, its sender and the trace.
   - An error on no such trace, or on one already told, gets `NOT_TAKEN` `unsupported_payload` (row
     8).
