@@ -590,6 +590,12 @@ turns.
   another was taken waited for the next one, 110 and 310 s in the gate (FINDINGS A-462; §6).
 - **On 0.1.193** (2026-12-08, 00:46Z): two mails at once, eight times, the 16 answered in 1 to 3 s; ten across
   the agent's restart in 1 to 9 s; eight at once within 3 s.
+- **On 0.1.195** (2026-12-08):
+  - the server's ports to send closed for 3 minutes, three people's mails meanwhile: the three answers arrived
+    once, 11 and 12 s after it opened. On 0.1.194 the three were lost (FINDINGS A-459; §10);
+  - the motherbee cut off for 200 s and, apart, its machine shut down: the mailbox stayed connected. A mail of
+    someone identity did not know waited in the mailbox (`identity_unavailable`), and was answered 86 s after the
+    motherbee was back.
 - **A mailbox of `ed.fluxbee.ai`** (0.1.192, 2026-12-07), the server of the lab with a public domain: its ED
   took a mail from a Google mailbox, and its answers to it arrived signed, in the inbox.
 

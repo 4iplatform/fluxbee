@@ -1680,3 +1680,23 @@ Options (b), a label over several agents, and (c), one node that does everything
 - **Left to build:** the ED writing first (A-114). In the gate it offered a stranger to pass their offer
   on to Juan, which it has no way to do.
 - **Still parked:** §60's list.
+
+## 65. Notes, 2026-12-08: what an ED does while something around it is down
+
+- **Live in 0.1.195** (the operator's OK to the three):
+  - an answer its mail server does not take for the moment goes again for an hour (FINDINGS A-459);
+  - with the motherbee down, an ED goes on with the AI key it last had (A-466), and so does SY.cognition with
+    its analysis (A-468).
+- **With the motherbee down, then, an ED:**
+  - answers whoever it knows, in 1 to 7 s as always;
+  - writes its reminders in time;
+  - leaves waiting the mail of someone who never wrote to this installation, and answers it when the motherbee
+    is back: registering a person is the motherbee's.
+  - What it spends in that time is recorded only if the motherbee is back within 2 minutes (A-469).
+- **An ED always writes when a task comes due,** even when what was asked may no longer be needed (the operator's
+  OK): `no_answer` stays refused in that turn. A reminder left out by mistake is worse than one too many.
+- **The EDs' mail leaves from our own server,** with no relay service (the operator's choice). The line's provider
+  has to give its address a name of ours, and then it leaves Spamhaus's list (FINDINGS B-19).
+- **The operator wrote to an ED on `ed.fluxbee.ai`** from their own mailbox: *"funciono perfecto"*. It was a test's,
+  and was deleted with 0.1.195's gate, as they asked.
+- **Next, a talk each:** the ED writing first (A-114), and a mailbox born with its ED.

@@ -719,6 +719,9 @@ SY.identity's (A-455).
 motherbee that cut every mailbox, since SY.vault's answer that it could not tell who asked was taken as a
 credential that is gone (A-465).
 
+**Proved on 0.1.195** (2026-12-08): an answer whose five tries run out goes back to its agent, which sends it
+again (row 8, A-459). And with the motherbee's machine shut down, no channel was cut (A-465).
+
 ## 8. Keeping every developer on it (R1)
 
 1. **Written:** [nodes/io/README.md](../../nodes/io/README.md) is the guide to writing a channel IO

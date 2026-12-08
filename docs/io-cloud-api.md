@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.194** (2026-12-07). Read from the code,
+> Contract as of **fluxbee 0.1.195** (2026-12-08). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2176,6 +2176,21 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.195
+
+No operation changed, and Cloud has nothing to change.
+
+- **An answer waits while the ED's mail server is down** (FINDINGS A-459): the ED sends it again for an hour.
+  Until 0.1.194 it was lost after a minute.
+- **An ED goes on answering while the installation's main machine is down** (FINDINGS A-466), with the AI key it
+  last had, and its reminders come in time. Until 0.1.194, past a minute, it answered that its AI provider had a
+  problem. Two things wait for that machine:
+  - **Someone who writes to an ED of the installation for the first time:** their mail is answered once the
+    machine is back.
+  - **Cloud's door:** meanwhile it answers 502 `HANDLER_UNREACHABLE` (§7). Nothing of the request ran.
+- **What an ED spends then is not all recorded:** a model call made more than 2 minutes before the machine is back
+  is missing from `get_usage` (FINDINGS A-469).
+
 ### 0.1.194
 
 No operation changed.
@@ -2853,6 +2868,12 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 ---
 
 ## 10. Checked live
+
+**0.1.195:** on PROD, 2026-12-08 from 06:58Z (`lab/DEPLOYMENTS.md`, 0.1.195). `list_cloud_actions` answered its
+40 ops in 0.72 s; an order of `plain-ed` 4 answered `SOURCE_NOT_FOUND`, nothing recorded. With an ED's mail server
+closed for 3 minutes, the answers to three people arrived once, 11 and 12 s after it opened; on 0.1.194 the three
+were lost. With the main machine shut down, two mails were answered in 1 and 3 s, and the door answered 502
+`HANDLER_UNREACHABLE` in 0.5 s; it answered as usual again 212 s after the machine was started.
 
 **0.1.193 and 0.1.194:** on PROD, 2026-12-08 from 00:46Z and from 02:40Z (`lab/DEPLOYMENTS.md`, both
 versions). `list_cloud_actions` answered its 40 ops in 0.72 s; an order of `plain-ed` 4 answered

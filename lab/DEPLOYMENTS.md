@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.195** | 2026-12-08 | `2b48658a` | motherbee + spokes (core): an answer the mail server does not take for a minute goes again for an hour (A-459); with the motherbee down an ED goes on with its last AI key (A-466), and so does SY.cognition (A-468) | ✅ live, its gate with the motherbee's machine shut down in the middle: 19 PASS, and 2 FAIL of the tool's own; it found A-469 to A-471, low | snapshot `pre-sendagain-0-1-195` |
 | **0.1.194** | 2026-12-07 | `3ea61e96` | motherbee + spokes (core): identity's shared memory is no longer closed to its readers while it is rewritten, so an ED keeps its person (A-467); a restart of the motherbee leaves every mailbox connected (A-465); an agent's turn waits for its key (A-466) | ✅ live, the short gate with what 0.1.193 did not pass: 16 PASS, 0 FAIL; it found A-468, low | snapshot `pre-keepperson-0-1-194` |
 | **0.1.193** | 2026-12-07 | `5ab17611` | motherbee + spokes (core): a mail that comes while another is taken is read at once (A-462); an ED closes in its notes what it finished (A-458); a call of `no_answer` with no reason is refused (A-464); a node that stops no longer fills its log (A-463) | ✅ live, the ED's gate: 45 PASS, 1 FAIL (a line 0.1.192 had left open); two steps written after it found A-465, A-466 and A-467, older bugs, fixed in 0.1.194 | snapshot `pre-mailnow-0-1-193` |
 | **0.1.192** | 2026-12-07 | `251c5c73` | motherbee + spokes (core): a message is not lost while its node is down, and a node ends what it has in hand before it stops (A-454); an ED may leave a message unanswered (A-457) and knows what it deals with (`deals_with`, a fifth setting; `plain-ed` 5); two EDs in one mail do not answer each other (A-456); a person registered after their first mail is known (A-455); a connection confirmed sooner (A-453) | ✅ live, the ED's gate whole: 59 PASS, 6 FAIL (3 of the gate's own tool; A-462, an older bug, twice; A-458, not whole); it found A-463 and A-464; the four fixed in 0.1.193 | snapshot `pre-notlost-0-1-192` |
@@ -203,6 +204,68 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.195 — an ED goes on while its mail server (A-459) or the motherbee (A-466) is down
+
+- **Date:** 2026-12-08 (06:52Z) · **Previous version:** 0.1.194 · **Commit:** `2b48658a`.
+- **Scope:** motherbee and the three spokes (core); what changed is the SDK's vault client, the AI SDK with
+  ai.generic, the IO skeleton, SY.frontdesk.gov and SY.cognition. Branches `coa/last-key` (`f38f5dea`),
+  `coa/send-again` (`d208301e`) and `coa/first-key` (`2b48658a`), CI green on each.
+- **Why:** what 0.1.192's and 0.1.194's gates left to talk, with the operator's OK to the three.
+- **What changed:**
+  - **An answer the mail server does not take for a minute (A-459)** goes back to its agent, which sends it again
+    for an hour. Until now it was lost after five tries, 50 s. It is the skeleton's, so every channel has it.
+  - **With the motherbee down (A-466),** an agent's turn goes on with the last key SY.vault gave it. Until now,
+    past 60 s, the person was told of a problem with the AI provider. The vault's word is always taken: another
+    key takes its place, and none, or a refusal, forgets it. The key is kept in memory alone.
+  - **An agent asks for its key at its start,** so one with no turn since the last release has it too.
+  - **SY.cognition (A-468)** goes on with its last key the same way, or waits for its first, and no longer leaves
+    a turn out. SY.frontdesk.gov's turns too.
+- **Build:** on fb-build 06:36:50–06:50:46Z (13.9 min); published in 17 s. One begun at 06:21:14Z was stopped for
+  the last of the three changes, and most of its work served.
+- **The deploy:** the mark at 06:51:53Z; `ops deploy 0.1.195 --snapshot pre-sendagain-0-1-195 --drop
+  pre-keepperson-0-1-194` in 274 s: snapshots 30.9 s, the motherbee's apt 126.5 s, its admin on the version
+  46.6 s, the spokes answering 10.1 s, the installation update call 27.2 s, the hives on the target 18.1 s
+  (worker1 last, 44.2 s after the call), health 6.7 s, clean. The timeline: no ERROR, 63 WARN, the deploy's
+  usual.
+- **The standing ED around it:** a mail sent while it ran (06:54:02Z) was answered once, 2 s later; its two nodes
+  were on 0.1.195 at 06:55:05Z, the mailbox connected; the next mail in 12.7 s.
+- **Checked on 8.x (06:58:43–07:31:43Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 19 PASS, and 2 FAIL of the
+  tool's own):**
+  - **The smoke:** a throwaway node RUNNING in 12.3 s on 0.1.195 (`run_node` 3.3 s), stopped; 40 operations of
+    Cloud's door in 0.72 s; an order of `plain-ed` 4 answers `SOURCE_NOT_FOUND`, with nothing recorded.
+  - **An ED with something down around it.** The first three were run on 0.1.194 too:
+
+    | What was done | On 0.1.194 | On 0.1.195 |
+    | --- | --- | --- |
+    | Its mail server's ports to send closed for 3 minutes, three people's mails meanwhile | the three answers lost | the three arrived once, 11 and 12 s after it opened |
+    | worker1 cut off from the motherbee for 110 s, two mails | both told of a problem with the AI provider, after 60 and 59 s | answered right in 5 and 7 s |
+    | SY.cognition's analysis of those turns | the two mails and their two answers left out | none left out |
+    | The motherbee's machine shut down for 96 s, two mails | not run | answered right in 1 and 3 s; no mailbox cut |
+    | An agent just started, with no turn yet, and the motherbee cut off | not run | answered right in 6 s |
+    | An agent started with SY.vault frozen for 30 s | not run | answered right, 3 s after it went on |
+    | A reminder that comes due with the motherbee cut off | not run | sent in time |
+    | A mail of someone nobody knows, with the motherbee cut off for 200 s | not run | waited in the mailbox; answered 86 s after it was back |
+
+  - **The motherbee came back by itself,** 211 s after its machine was started, its first boot since 2026-10-30:
+
+    | Took | What it did |
+    | --- | --- |
+    | 38 s | its firmware, the kernel and the first of the userspace |
+    | 90 s | systemd waited for the journal's flush, and ended it (B-14) |
+    | 17 s | cloud-init and the network |
+    | 65 s | the orchestrator's start: 35 s in the two steps that read the core's files (A-471), 10 s until every node was connected |
+    | 2 s | SY.admin's first answer; Cloud's door a second later |
+
+  - **Cloud's door meanwhile:** 502 `HANDLER_UNREACHABLE` in 0.5 s, as its contract says.
+  - **The 2 FAIL:** a first run of the mail server's step that sent no mail, done again; and a right total written
+    *"1.120"* where the tool looked for 1120.
+  - **Found,** all low: what an ED spends with the motherbee down for more than 2 minutes is not recorded (A-469);
+    a worker's SY.identity fills its log meanwhile (A-470); and what a motherbee reads before it serves (A-471).
+- **Clean:** the second ED, `laura@ed.fluxbee.ai`, with its deployments, its mailbox, its key `gate-laura-ed` and the
+  people who wrote to it, as the operator asked once they had tried it; the throwaway node; the lab's mailboxes
+  emptied. The standing ED answered after all of it, in 12.2 s.
+- **Rollback:** snapshot `pre-sendagain-0-1-195`.
 
 ## 0.1.194 — a release no longer touches an ED: its mailbox stays connected (A-465), its turn waits for its key (A-466) and it keeps its person (A-467)
 
