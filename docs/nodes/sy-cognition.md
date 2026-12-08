@@ -42,8 +42,9 @@ Source: `src/bin/sy_cognition.rs` and `src/bin/sy_cognition/` (the two LLM calls
   ([hive-config-update-v1](../hive-config-update-v1.md) §4, "As built (stage 3c)";
   [SY.orchestrator](sy-orchestrator.md#the-installation-file)).
 - Its AI key comes from SY.vault on the motherbee (`VaultClient::for_primary`): the resource type
-  is the hive's provider (`openai` or `anthropic`) in the root tenant. It waits up to 60 s for
-  the vault at start. Without a key it runs degraded and skips turns.
+  is the hive's provider (`openai` or `anthropic`) in the root tenant. While the vault does not
+  answer, a turn goes on with the last key it gave; with none yet, the start and each turn wait up
+  to 60 s for it (FINDINGS A-468). Without a key it runs degraded and skips turns.
 - It opens its file (without it, it does not start), opens the memory region and fills it with
   the most recent communications of the file, then starts taking turns.
 

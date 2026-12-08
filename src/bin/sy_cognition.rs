@@ -2903,7 +2903,9 @@ async fn handle_turn(turn: CognitionTurn, app_state: Arc<CognitionAppState>) {
         return;
     }
 
-    let Some(api_key) = resolve_cognition_ai_api_key(&app_state, VaultWait::Once).await else {
+    // Nobody waits for the turn's analysis, so it waits for its key (FINDINGS A-468).
+    let Some(api_key) = resolve_cognition_ai_api_key(&app_state, VaultWait::UntilReachable).await
+    else {
         {
             let mut control = app_state.control_state.lock().await;
             control.ai_secret_source = CognitionAiSecretSource::Missing;
@@ -4226,13 +4228,24 @@ async fn resolve_cognition_ai_api_key(
 }
 
 /// Whether a vault lookup waits out a vault that is not reachable yet (as SY.architect,
-/// SY.storage and SY.identity do; FINDINGS A-26).
+/// SY.storage and SY.identity do; FINDINGS A-26), while the vault gave this node no key yet: the last
+/// one it gave goes on, as an agent's does (FINDINGS A-466, A-468).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultWait {
-    /// At boot: retry transport failures for up to `VAULT_BOOT_WAIT`.
+    /// At boot and for a turn: a vault that gives no verdict is asked again, for up to
+    /// `VAULT_BOOT_WAIT`.
     UntilReachable,
-    /// After boot (a turn, a VAULT_SECRET_CHANGED): the vault is up, ask once.
+    /// On a VAULT_SECRET_CHANGED: the vault is up, ask once.
     Once,
+}
+
+impl VaultWait {
+    fn for_the_first_key(self) -> Duration {
+        match self {
+            Self::UntilReachable => fluxbee_sdk::VAULT_BOOT_WAIT,
+            Self::Once => Duration::ZERO,
+        }
+    }
 }
 
 /// Discover the named resource via the shared `VaultClient` (Model D' pool
@@ -4245,28 +4258,16 @@ async fn resolve_cognition_resource(
     wait: VaultWait,
 ) -> Option<String> {
     let resource_label = resource.as_str().to_string();
-    let tenant = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
-    let timeout = Duration::from_secs(5);
-    let result = match wait {
-        VaultWait::UntilReachable => {
-            app_state
-                .vault
-                .resolve_resource_awaiting_vault(
-                    resource,
-                    tenant,
-                    timeout,
-                    fluxbee_sdk::VAULT_BOOT_WAIT,
-                    &app_state.node_name,
-                )
-                .await
-        }
-        VaultWait::Once => {
-            app_state
-                .vault
-                .resolve_resource(resource, tenant, timeout)
-                .await
-        }
-    };
+    let result = app_state
+        .vault
+        .resolve_resource_or_last(
+            resource,
+            fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+            Duration::from_secs(5),
+            wait.for_the_first_key(),
+            &app_state.node_name,
+        )
+        .await;
     match result {
         Ok(Some(value)) => {
             if let Some(s) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) {

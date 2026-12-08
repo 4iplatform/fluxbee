@@ -163,14 +163,24 @@ impl OpenAiApiKeySource {
 }
 
 /// Whether a vault lookup waits out a vault that is not reachable yet, as SY.architect,
-/// SY.storage, SY.identity and SY.cognition do (FINDINGS A-26, A-141).
+/// SY.storage, SY.identity and SY.cognition do (FINDINGS A-26, A-141), while the vault gave this node
+/// no key yet: the last one it gave goes on (FINDINGS A-466).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultWait {
-    /// At boot and at a turn's start, as ai.generic (FINDINGS A-466): a vault that gives no verdict
-    /// is asked again, for up to `VAULT_BOOT_WAIT`.
+    /// At boot and at a turn's start, as ai.generic: a vault that gives no verdict is asked again,
+    /// for up to `VAULT_BOOT_WAIT`.
     UntilReachable,
     /// After boot (a VAULT_SECRET_CHANGED, a CONFIG_SET, a CONFIG_GET): the vault is up, ask once.
     Once,
+}
+
+impl VaultWait {
+    fn for_the_first_key(self) -> Duration {
+        match self {
+            Self::UntilReachable => fluxbee_sdk::VAULT_BOOT_WAIT,
+            Self::Once => Duration::ZERO,
+        }
+    }
 }
 
 fn frontdesk_default_instructions() -> String {
@@ -2218,8 +2228,8 @@ impl GenericAiNode {
     /// Model D' — same contract as ai-generic: resolve via
     /// `resolve_resource(Openai)`. SY.frontdesk.gov is a system node so its
     /// tenant is `DEFAULT_ROOT_TENANT_ID` (it doesn't get
-    /// FLUXBEE_NODE_TENANT_ID like AI.* / IO.* dynamic spawns). At boot the lookup waits for a
-    /// vault that does not answer yet (`wait`).
+    /// FLUXBEE_NODE_TENANT_ID like AI.* / IO.* dynamic spawns). While the vault gives no verdict the
+    /// last key it gave goes on; with none yet, the lookup waits for it as `wait` says.
     async fn resolve_ai_api_key_with_source(
         &self,
         provider: AiProvider,
@@ -2232,26 +2242,15 @@ impl GenericAiNode {
             );
             return (None, OpenAiApiKeySource::Missing);
         };
-        let tenant = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
-        let timeout = Duration::from_secs(5);
-        let result = match wait {
-            VaultWait::UntilReachable => {
-                vault
-                    .resolve_resource_awaiting_vault(
-                        provider.resource_type(),
-                        tenant,
-                        timeout,
-                        fluxbee_sdk::VAULT_BOOT_WAIT,
-                        &self.node_name,
-                    )
-                    .await
-            }
-            VaultWait::Once => {
-                vault
-                    .resolve_resource(provider.resource_type(), tenant, timeout)
-                    .await
-            }
-        };
+        let result = vault
+            .resolve_resource_or_last(
+                provider.resource_type(),
+                fluxbee_sdk::DEFAULT_ROOT_TENANT_ID,
+                Duration::from_secs(5),
+                wait.for_the_first_key(),
+                &self.node_name,
+            )
+            .await;
         match result {
             Ok(Some(value)) => {
                 let api_key = extract_openai_api_key_from_value(&value);
@@ -4737,7 +4736,8 @@ mod tests {
 
     /// A-141: at boot the AI key lookup waits for a vault that does not answer yet (an upgrade
     /// restarts the whole hive at once), and the LLM path opens when it does. After boot the gate's
-    /// lookup asks once, and a vault that does not answer leaves it closed.
+    /// lookup asks once: a vault that does not answer leaves it open, with the key it gave (FINDINGS
+    /// A-466), and one that says it has none closes it.
     #[tokio::test]
     async fn the_boot_lookup_waits_for_the_vault() {
         let profile = build_frontdesk_gov_rpc_profile().expect("rpc profile");
@@ -4806,19 +4806,28 @@ mod tests {
             NodeLifecycleState::Configured
         );
 
-        let vault = async {
-            let list = harness
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("the list");
-            harness.inject(vault_unreachable(&list)).await.unwrap();
-        };
-        let (resolved, ()) = tokio::join!(node.refresh_ai_gate(VaultWait::Once), vault);
-        assert!(!resolved);
-        assert_eq!(
-            node.control_plane.read().await.current_state,
-            NodeLifecycleState::Unconfigured
-        );
+        let none = json!({"status": "ok", "count": 0, "secrets": []});
+        for (listed, state) in [
+            (None, NodeLifecycleState::Configured),
+            (Some(none), NodeLifecycleState::Unconfigured),
+        ] {
+            let vault = async {
+                let list = harness
+                    .next_outgoing_within(Duration::from_secs(5))
+                    .await
+                    .expect("the list");
+                let answer = match listed {
+                    None => vault_unreachable(&list),
+                    Some(listed) => {
+                        vault_reply(&list, fluxbee_sdk::MSG_VAULT_LIST_RESPONSE, listed)
+                    }
+                };
+                harness.inject(answer).await.unwrap();
+            };
+            let (resolved, ()) = tokio::join!(node.refresh_ai_gate(VaultWait::Once), vault);
+            assert_eq!(resolved, state == NodeLifecycleState::Configured);
+            assert_eq!(node.control_plane.read().await.current_state, state);
+        }
         assert!(
             harness
                 .next_outgoing_within(Duration::from_millis(1_500))

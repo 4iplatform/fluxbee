@@ -767,7 +767,9 @@ their reason. `CONFIG_SET` cannot change them.
 
 - The vault runs on the motherbee; a worker's cognition asks it there
   (`VaultClient::for_primary`).
-- At start it waits for the vault up to `VAULT_BOOT_WAIT`; on each turn it asks once.
+- It asks at its start and on each turn. While the vault gives no verdict it goes on with the last
+  key the vault gave it; with none yet, it waits for one up to `VAULT_BOOT_WAIT`
+  (`VaultClient::resolve_resource_or_last`, since 0.1.195, FINDINGS A-468).
 - A `VAULT_SECRET_CHANGED` for that provider makes it check the key again
   (`handle_vault_secret_changed_cognition`).
 - The key is the root tenant's, but each call is charged to the agent's tenant (§9).

@@ -1675,7 +1675,8 @@ impl GenericAiNode {
     /// node's provider's (`effective_ai_engine`), and only in its tenant: one this node owns,
     /// one assigned to it, or its tenant's general one (docs/ilk-tenant-model-v1.md §2.2). The
     /// root tenant's keys are the core's. Nodes do not name a Vault key. It is read once, before
-    /// the turn does anything, so the turn waits for a vault that cannot say yet, up to
+    /// the turn does anything. While the vault gives no verdict, as with the motherbee down, the turn
+    /// goes on with the last key it gave this node or, with none yet, waits for it up to
     /// `VAULT_BOOT_WAIT` (FINDINGS A-466). Without a key the error is `MissingKey`, whose person gets
     /// the fixed text (FINDINGS A-184).
     async fn resolve_ai_credential(
@@ -1694,7 +1695,7 @@ impl GenericAiNode {
             .as_deref()
             .unwrap_or(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID);
         match vault
-            .resolve_resource_awaiting_vault(
+            .resolve_resource_or_last(
                 provider.resource_type(),
                 tenant,
                 Duration::from_secs(5),
@@ -13572,8 +13573,9 @@ mod tests {
 
     /// FINDINGS A-466: a turn that starts while the motherbee restarts waits for its key. The router
     /// has no SY.vault yet, then SY.vault does not know who asks yet; asked again, it hands it over.
+    /// The next turn, with the motherbee down, goes on with that key at once.
     #[tokio::test]
-    async fn a_turn_waits_for_a_vault_that_cannot_say_its_key_yet() {
+    async fn a_turn_waits_for_its_first_key_and_the_next_goes_on_with_it() {
         const TENANT: &str = "tnt:33333333-3333-4333-8333-333333333333";
         let (dispatcher, mut vault) = fluxbee_sdk::RouterDispatcherTestHarness::new(
             "AI.generic@motherbee",
@@ -13586,13 +13588,14 @@ mod tests {
             "AI.generic@motherbee",
             Some("ilk:11111111-1111-4111-8111-111111111111"),
         );
+        let gone = (
+            "VAULT_LIST",
+            fluxbee_sdk::protocol::MSG_UNREACHABLE,
+            json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
+        );
         let sy_vault = async {
             for (asked, msg, answer) in [
-                (
-                    "VAULT_LIST",
-                    fluxbee_sdk::protocol::MSG_UNREACHABLE,
-                    json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
-                ),
+                gone.clone(),
                 (
                     "VAULT_LIST",
                     "VAULT_LIST_RESPONSE",
@@ -13636,6 +13639,21 @@ mod tests {
         };
         let (key, ()) = tokio::join!(node.resolve_ai_credential(AiProvider::Anthropic), sy_vault);
         assert_eq!(key.expect("the key").api_key, "test-key");
+
+        let motherbee_down = async {
+            let request = vault
+                .next_outgoing_within(Duration::from_secs(5))
+                .await
+                .expect("the vault is asked at each turn");
+            let (_, msg, answer) = gone;
+            vault
+                .inject(vault_reply(&request, msg, answer))
+                .await
+                .expect(msg);
+        };
+        let turn = node.resolve_ai_credential(AiProvider::Anthropic);
+        let (key, ()) = tokio::join!(turn, motherbee_down);
+        assert_eq!(key.expect("the last key").api_key, "test-key");
     }
 
     // --- get_current_time: SY.timer of the agent's own hive ---

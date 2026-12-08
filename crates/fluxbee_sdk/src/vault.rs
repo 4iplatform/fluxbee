@@ -1,10 +1,10 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-
-use std::sync::Arc;
 
 use crate::protocol::{
     Destination, Message, Meta, Routing, WebExposureKeySlot, MSG_TTL_EXCEEDED, MSG_UNREACHABLE,
@@ -582,8 +582,9 @@ pub enum VaultError {
 /// that holds a value is the one used, past the keys reserved with none yet.
 const RESOLVE_LIST_LIMIT: u32 = 10;
 
-/// How long a consumer waits for the vault's verdict at its boot before starting degraded, and an
-/// agent at a turn's start before failing it. Generous on purpose: the cost of waiting is a slower
+/// How long a consumer waits for the vault's verdict at its boot before starting degraded, and one
+/// that asks at each use and has no secret yet, as an agent at a turn's start
+/// ([`VaultClient::resolve_resource_or_last`]). Generous on purpose: the cost of waiting is a slower
 /// boot, while the cost of giving up too early is a node that stays broken until someone notices and
 /// restarts it.
 pub const VAULT_BOOT_WAIT: Duration = Duration::from_secs(60);
@@ -841,8 +842,12 @@ pub struct VaultClient {
     dispatcher: Arc<RouterDispatcher>,
     hive_id: String,
     caller: VaultCallerOwned,
+    /// The last secret the vault gave [`Self::resolve_resource_or_last`], by resource type and tenant:
+    /// in memory alone, one for the client and its clones.
+    last_given: Arc<Mutex<HashMap<(String, String), Value>>>,
 }
 
+/// Never `last_given`: it holds secrets.
 impl std::fmt::Debug for VaultClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VaultClient")
@@ -862,6 +867,7 @@ impl VaultClient {
             dispatcher,
             hive_id: hive_id.into(),
             caller,
+            last_given: Arc::default(),
         }
     }
 
@@ -990,8 +996,6 @@ impl VaultClient {
     /// exactly how a hive's admin plane stayed down behind `STORAGE_NOT_READY`.
     ///
     /// So: PULL until the vault actually answers, and only then let the caller judge the answer.
-    /// An agent does the same at a turn's start, so a restart of the vault does not fail the turn
-    /// (FINDINGS A-466).
     ///
     /// Asks again only without a verdict ([`vault_gave_no_verdict`]). A vault that reached one —
     /// "no such secret", "denied", an unusable payload — will reach the same one on the next
@@ -1032,6 +1036,58 @@ impl VaultClient {
             );
             tokio::time::sleep(VAULT_BOOT_RETRY_INTERVAL).await;
         }
+    }
+
+    /// [`Self::resolve_resource`] for a node that asks for its secret at each use, as an agent for its
+    /// AI key at each turn.
+    ///
+    /// The vault's word is always taken: a secret takes the last one's place, and none, or a refusal,
+    /// forgets it. While the vault gives no verdict ([`vault_gave_no_verdict`]), as with the motherbee
+    /// down, the node goes on with the last one it gave, as an IO does with its password (FINDINGS
+    /// A-466). With none yet, as after the node's own start, the vault is asked again for up to `wait`.
+    pub async fn resolve_resource_or_last(
+        &self,
+        resource: ResourceType,
+        my_tenant: &str,
+        timeout: Duration,
+        wait: Duration,
+        who: &str,
+    ) -> Result<Option<Value>, VaultError> {
+        let of = (resource.as_str().to_string(), my_tenant.to_string());
+        let last_given = || {
+            self.last_given
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let last = last_given().get(&of).cloned();
+        let word = match last {
+            None => {
+                self.resolve_resource_awaiting_vault(resource, my_tenant, timeout, wait, who)
+                    .await
+            }
+            Some(last) => match self.resolve_resource(resource, my_tenant, timeout).await {
+                Err(err) if vault_gave_no_verdict(&err) => {
+                    tracing::warn!(
+                        who = %who,
+                        resource_type = %of.0,
+                        error = %err,
+                        "the vault gives no verdict: going on with the last secret it gave"
+                    );
+                    return Ok(Some(last));
+                }
+                word => word,
+            },
+        };
+        match &word {
+            Ok(Some(value)) => {
+                last_given().insert(of, value.clone());
+            }
+            Err(err) if vault_gave_no_verdict(err) => {}
+            Ok(None) | Err(_) => {
+                last_given().remove(&of);
+            }
+        }
+        word
     }
 
     /// The secret of `resource` this node uses (docs/ilk-tenant-model-v1.md §2.2): one it owns, else
@@ -1524,6 +1580,82 @@ mod tests {
             .expect("inject the read");
         let value = resolving.await.expect("the task").expect("resolved");
         assert_eq!(value, Some(json!({"api_key": "general"})));
+    }
+
+    /// FINDINGS A-466: a node that asks at each use goes on with the last secret while the vault gives
+    /// no verdict, and only then: the vault's word that there is none forgets it.
+    #[tokio::test]
+    async fn the_last_secret_goes_on_only_while_the_vault_gives_no_verdict() {
+        let (dispatcher, mut harness) =
+            crate::rpc::RouterDispatcherTestHarness::new("SY.test@motherbee", vault_test_profile());
+        // No ILK of its own: only its tenant's general secret is listed.
+        let client = VaultClient::new(
+            dispatcher,
+            "motherbee",
+            VaultCallerOwned::new("", "SY.test@motherbee"),
+        );
+        let gone = (
+            MSG_UNREACHABLE,
+            json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
+        );
+        let cannot_say = (
+            MSG_VAULT_LIST_RESPONSE,
+            json!({"status": "error", "error_code": "IDENTITY_UNAVAILABLE", "message": "not held"}),
+        );
+        let listed = |secrets: Value| {
+            let count = secrets.as_array().map(Vec::len).unwrap_or_default();
+            (
+                MSG_VAULT_LIST_RESPONSE,
+                json!({"status": "ok", "count": count, "secrets": secrets}),
+            )
+        };
+        let one = listed(
+            json!([{"key": "openai:a:general", "version": 1, "has_value": true, "access_count": 0,
+                    "metadata": {"tenant_id": "tnt:a", "resource_type": "openai"}}]),
+        );
+        let given = |value: &str| {
+            (
+                MSG_VAULT_GET_RESPONSE,
+                json!({"status": "ok", "key": "openai:a:general", "value": value}),
+            )
+        };
+        for (what, answers, want) in [
+            ("none given yet", vec![gone.clone()], None),
+            ("given", vec![one.clone(), given("first")], Some("first")),
+            ("the vault is down", vec![gone.clone()], Some("first")),
+            ("it cannot say", vec![cannot_say], Some("first")),
+            ("another given", vec![one, given("second")], Some("second")),
+            ("down again", vec![gone.clone()], Some("second")),
+            ("it says there is none", vec![listed(json!([]))], None),
+            ("down after that", vec![gone], None),
+        ] {
+            let vault = async {
+                for (msg, payload) in answers {
+                    let request = harness
+                        .next_outgoing_within(Duration::from_secs(2))
+                        .await
+                        .expect(what);
+                    let mut answer = ok_get_response(&request.routing.trace_id, "", Value::Null);
+                    answer.meta.msg = Some(msg.to_string());
+                    answer.payload = payload;
+                    harness.inject(answer).await.expect(what);
+                }
+            };
+            let asked = client.resolve_resource_or_last(
+                ResourceType::Openai,
+                "tnt:a",
+                Duration::from_secs(2),
+                Duration::ZERO,
+                "SY.test@motherbee",
+            );
+            let (word, ()) = tokio::join!(asked, vault);
+            assert_eq!(
+                word.ok().flatten(),
+                want.map(|value| json!(value)),
+                "{what}"
+            );
+        }
+        assert!(!format!("{client:?}").contains("second"));
     }
 
     #[tokio::test]
