@@ -13277,6 +13277,8 @@ router reviews.
   → *Start at boot*.
 - **Status:** resolved. The operator set `onboot=1` on 100, 101, 102, 103 and 110; verified
   through the API on 2026-10-02. It remains to be seen live on the next host reboot.
+- **VM 104 too, since 2026-12-08:** it was the lab's alone, and now it is the EDs' mail server
+  (`ed.fluxbee.ai`). Its services, and the port's on VM 102, start with their machines.
 
 ### B-14 🟡 LAB ONLY, OPEN — Slow boot of the PROD VMs (userspace from 53 s to 1 min 48 s)
 
