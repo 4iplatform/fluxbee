@@ -760,6 +760,7 @@ Warnings:
 | 24 | `verify=19` on local TLS | "the chain is broken" | It is missing SNI. Test with `--resolve` and a host that matches the wildcard |
 | 25 | Hot-published runtime | The `.deb` goes up and that node stays on the old version, **without warning** | The seed respects your `current` on purpose. Promote it with `publish-runtime.sh --set-current` |
 | 26 | `systemctl stop` on a managed node (`fluxbee-node-*`) | The unit **disappears** (it is transient, from `systemd-run`); `systemctl start` finds nothing, and the node only comes back when the reconcile relaunches it (~60 s) | Use the orchestrator: `kill_node` **without** `purge_instance` to stop it (it keeps the config and the ILK) and `POST /hives/<h>/nodes/<n>/start`. Since 0.1.68 that stop **lasts**: it removes the relaunch mark (`relaunch_on_boot`) and the start puts it back (A-67); before that, the reconcile brought the node back up |
+| 27 | A build stopped by its process group | The build machine's guest agent stops with it (systemd starts it again at once) | A process launched through the agent is in the agent's group. `ops build` gives the build its own with `setsid` since 2026-12-08: `kill -TERM -- -<its pgid>`. Anything launched without it is stopped by its PIDs |
 
 ---
 

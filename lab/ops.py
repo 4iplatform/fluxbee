@@ -366,9 +366,11 @@ def cmd_build(a):
     log = "/root/build-%s.log" % v
     # The pull runs in the foreground: a failed pull stops here instead of leaving no log behind
     # (with `pull && nohup ... &` the whole list went to the background, pull included).
+    # `setsid` gives the build a process group of its own: without it the build is in the guest agent's, and
+    # stopping it by its group stops the agent too.
     script = (
         "set -e; cd /opt/fluxbee; sudo -u fluxops git pull --ff-only -q; "
-        "nohup bash -c 'export PATH=/root/.cargo/bin:$PATH; cd /opt/fluxbee; "
+        "setsid nohup bash -c 'export PATH=/root/.cargo/bin:$PATH; cd /opt/fluxbee; "
         "echo \"=== BUILD START $(date -Is) commit $(git rev-parse --short HEAD)\"; "
         "bash packaging/build-deb.sh %s; echo \"=== BUILD END rc=$? $(date -Is)\"' "
         "> %s 2>&1 < /dev/null & sleep 2; head -1 %s" % (v, log, log))
