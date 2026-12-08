@@ -355,9 +355,10 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 
 ## 10. A send the server refuses (B5.2)
 
-- **For the moment, `Retry`** (the skeleton tries 5 times): no connection, a TLS that does not
-  complete, no answer in time before the mail's body, a 4xx at any step. A recipient's 4xx retries
-  the whole mail, since nothing goes before `DATA`.
+- **For the moment, `Retry`:** no connection, a TLS that does not complete, no answer in time before
+  the mail's body, a 4xx at any step. A recipient's 4xx retries the whole mail, since nothing goes before
+  `DATA`. The skeleton tries 5 times, in some 50 s, and then gives the answer back to the ED's node,
+  which sends it again for an hour (since 0.1.195, FINDINGS A-459).
 - **The time:** a send has 50 s, within the skeleton's 60 s a try, the quote's 10 s in it. Once the
   mail's body went, no answer in time is `Failed`, since the mail may have gone and a retry could
   send it twice; a 4xx then is `Retry`, since the server says it did not take it.

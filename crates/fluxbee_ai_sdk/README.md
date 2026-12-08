@@ -924,11 +924,13 @@ A-457; `src/no_answer.rs`).
   - **An answer that did not reach its node goes again** (since 0.1.192, FINDINGS A-454;
     `src/sent_answers.rs`). The router keeps no message: one to a node that is down comes back to its
     sender as word of it.
-    - The runtime keeps each answer it sends to a conversation's or a WF's message, for 15 min from its
-      last try and 512 at most. On word that passes (`fluxbee_sdk::delivery::Undelivered`: the router's
-      `NODE_NOT_FOUND` and the like, or a retryable `NOT_TAKEN` from the node it went to) the answer
-      goes again after 5, 10, 20 and 40 s, then each minute, for an hour. A WARN names each try, and its
-      trace entry adds `resent`.
+    - The runtime keeps each answer it sends to a conversation's or a WF's message, for an hour from its
+      last try (15 min until 0.1.194) and 512 at most. On word that passes
+      (`fluxbee_sdk::delivery::Undelivered`: the router's `NODE_NOT_FOUND` and the like, or a retryable
+      `NOT_TAKEN` from the node it went to) the answer goes again after 5, 10, 20 and 40 s, then each
+      minute, for an hour. A WARN names each try, and its trace entry adds `resent`.
+    - An IO whose channel's server does not take the answer for the moment gives it back so (`not_sent`,
+      since 0.1.195, FINDINGS A-459), maybe minutes later: it sends one at a time.
     - With the router's link down an answer waits until it is back: the SDK would take it, and drop it
       as it reconnects.
     - Past the hour, or when the process ends first, the answer is lost, with an ERROR that names its

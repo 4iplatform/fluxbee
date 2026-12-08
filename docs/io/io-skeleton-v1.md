@@ -483,9 +483,14 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `not_opened`, `invalid_request`, `identity_unavailable`, `node_busy`, or why the channel does not
     run (`not_configured`, `channel_not_running`).
 - **Failing:** a `Failed` send, one whose five tries ran out, or one past its 60 s, is told to the
-  message's sender as `NOT_TAKEN` `not_sent`, on its trace. In v1 an AI node only logs it (the
-  operator, 2026-12-01). The IO logs a WARN with the trace, and counts it in `extensions.sends`:
-  three in a row mark the node `DEGRADED` (row 4).
+  message's sender as `NOT_TAKEN` `not_sent`, on its trace. The IO logs a WARN with the trace, and
+  counts it in `extensions.sends`: three in a row mark the node `DEGRADED` (row 4).
+  - **One whose five tries ran out is retryable** (since 0.1.195, FINDINGS A-459): the channel said at
+    each try that it did not go. An AI node sends it again for an hour, with row 9's waits, so a server
+    that is down for minutes, or slows its clients down, loses no answer. Until 0.1.194 it was lost after
+    some 50 s.
+  - **The other two are not:** the channel refused it for good, or it may have gone, and a second try
+    could send it twice. In v1 an AI node only logs them (the operator, 2026-12-01).
 - **No timeout notice:** a writer is never told anything because an answer takes long. A task may
   have no time limit, and the agent waits in standby when there was no error (the operator,
   2026-12-01).
@@ -620,7 +625,7 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   deploy restarts the router. A whole message is not lost: with the link down 300 ms after it went, it
   is not taken. If its node had got it, it gets it twice.
 - **One send at a time.** A slow channel delays the node's other conversations, up to 60 s for each
-  send.
+  send. One that its server does not take holds the rest back for its five tries, some 50 s.
 - **What waits in a consolidation window is lost** if the node crashes, and also if the router's
   link stays down for a minute when the window closes. The channel already counted it as taken.
   A whole message waits in no window: it is taken only once it reached its node.

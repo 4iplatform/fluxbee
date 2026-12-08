@@ -578,8 +578,9 @@ come from one source, never mixed field by field:
   (`retryable: true`) and its IO sends it again; a task's fire goes back to SY.timer, and a capability's
   result to its WF. Past the 20 s what waits goes back the same way, and what runs is cut.
 - **An answer that did not reach its node goes again** (since 0.1.192, FINDINGS A-454): to an IO or a WF
-  that is down or restarting, after 5, 10, 20 and 40 s, then each minute, for an hour. Past it, or if the
-  node ends first, it is lost, with an ERROR, *an answer is lost*, that names its trace.
+  that is down or restarting, after 5, 10, 20 and 40 s, then each minute, for an hour. So does one its IO
+  could not send for the moment, as with a mail server that is down (since 0.1.195, FINDINGS A-459). Past
+  the hour, or if the node ends first, it is lost, with an ERROR, *an answer is lost*, that names its trace.
 - **An answer over the frame limit fails its message alone** (since 0.1.142, FINDINGS A-294): a
   reply the SDK's sender refuses as larger than 128 KiB (a request whose `meta.context`, which the
   reply carries, is that large; a control answer that large) is not sent, and the node goes on with

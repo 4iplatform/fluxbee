@@ -38,7 +38,7 @@ use crate::open::{
     open_through, refused, refused_payload, MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE,
 };
 use crate::outbound::{
-    error_of, is_for_the_channel, outbound_of, send_through, Refusal, Work, SEND_DEADLINE,
+    error_of, is_for_the_channel, outbound_of, send_through, NotSent, Refusal, Work, SEND_DEADLINE,
 };
 use crate::sent::SentAction;
 use crate::settings::Settings;
@@ -630,8 +630,9 @@ struct Sends<C> {
 
 impl<C: Channel> Sends<C> {
     /// Does `work` through the running instance. A message that is not sent is answered `NOT_TAKEN`
-    /// with the reason; a writer's notice that is not sent is logged. Its sender is checked again,
-    /// since the config may change while it waits.
+    /// with the reason, and whether it may go later: its sender, which keeps it, then sends it again
+    /// (FINDINGS A-459). A writer's notice that is not sent is logged. A message's sender is checked
+    /// again, since the config may change while it waits.
     async fn run(&self, work: &Work) {
         let control = &self.control;
         let dispatcher = &self.dispatcher;
@@ -682,8 +683,9 @@ impl<C: Channel> Sends<C> {
                 }
                 Ok(out) => {
                     let trace_id = msg.routing.trace_id.as_str();
-                    if let Err(why) = self.send(&instance, out, trace_id, "a message").await {
-                        refuse(dispatcher, msg, "not_sent", false, &why).await;
+                    if let Err(not_sent) = self.send(&instance, out, trace_id, "a message").await {
+                        let NotSent { why, may_go_later } = not_sent;
+                        refuse(dispatcher, msg, "not_sent", may_go_later, &why).await;
                     }
                 }
             },
@@ -713,7 +715,7 @@ impl<C: Channel> Sends<C> {
         mut out: Outbound,
         trace_id: &str,
         what: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), NotSent> {
         let node = self.control.settings.node_name.as_str();
         out.person_name = self.control.person_name();
         match send_through(instance, &out, SEND_DEADLINE).await {
@@ -722,10 +724,11 @@ impl<C: Channel> Sends<C> {
                 tracing::debug!(node_name = %node, trace_id = %trace_id, id = ?id, "{what} went out");
                 Ok(())
             }
-            Err(why) => {
-                self.control.send_failed(&why, trace_id);
-                tracing::warn!(node_name = %node, trace_id = %trace_id, error = %why, "{what} was not sent");
-                Err(why)
+            Err(not_sent) => {
+                self.control.send_failed(&not_sent.why, trace_id);
+                tracing::warn!(node_name = %node, trace_id = %trace_id, error = %not_sent.why,
+                    may_go_later = not_sent.may_go_later, "{what} was not sent");
+                Err(not_sent)
             }
         }
     }

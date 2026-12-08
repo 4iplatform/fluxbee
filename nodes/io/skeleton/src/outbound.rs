@@ -228,30 +228,38 @@ pub(crate) async fn outbound_of(
     })
 }
 
+/// Why a message did not go out through the channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotSent {
+    pub why: String,
+    /// The channel asked to try again at every try: it did not go, and the same message may go later
+    /// (FINDINGS A-459). Not so one the channel refused for good, nor one past its time, which may
+    /// have gone.
+    pub may_go_later: bool,
+}
+
 /// Sends `out` through `instance`: each try within `deadline`, tried again when the channel asks, five
-/// tries at most. `Err` says why it was not sent.
+/// tries at most.
 pub(crate) async fn send_through<C: Channel>(
     instance: &C,
     out: &Outbound,
     deadline: Duration,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, NotSent> {
+    let not_sent = |why: String, may_go_later: bool| NotSent { why, may_go_later };
     let mut attempt = 0;
     loop {
         attempt += 1;
         match tokio::time::timeout(deadline, instance.send(out.clone())).await {
             Err(_) => {
-                return Err(format!(
-                    "the send took longer than {} s",
-                    deadline.as_secs()
-                ))
+                let why = format!("the send took longer than {} s", deadline.as_secs());
+                return Err(not_sent(why, false));
             }
             Ok(Sent::Done(id)) => return Ok(id),
-            Ok(Sent::Failed(reason)) => return Err(reason),
+            Ok(Sent::Failed(reason)) => return Err(not_sent(reason, false)),
             Ok(Sent::Retry(after)) => {
                 if attempt >= SEND_ATTEMPTS {
-                    return Err(format!(
-                        "the channel asked to try again {SEND_ATTEMPTS} times"
-                    ));
+                    let why = format!("the channel asked to try again {SEND_ATTEMPTS} times");
+                    return Err(not_sent(why, true));
                 }
                 let wait = after
                     .map(|wait| wait.clamp(RETRY_WAIT_MIN, RETRY_WAIT_MAX))
@@ -330,6 +338,8 @@ mod tests {
         }
     }
 
+    /// Only a message the channel asked to try again at every try may go later (FINDINGS A-459): one
+    /// past its time may have gone.
     #[tokio::test]
     async fn a_send_is_tried_again_and_a_failure_says_why() {
         let deadline = Duration::from_secs(1);
@@ -343,16 +353,21 @@ mod tests {
         );
         assert_eq!(
             send_through(&scripted(), &out("fails"), deadline).await,
-            Err("the channel refused it".to_string())
+            Err(NotSent {
+                why: "the channel refused it".to_string(),
+                may_go_later: false,
+            })
         );
         let retried = send_through(&scripted(), &out("retries"), deadline)
             .await
             .unwrap_err();
-        assert!(retried.contains("5 times"), "{retried}");
+        assert!(retried.why.contains("5 times"), "{retried:?}");
+        assert!(retried.may_go_later);
         let slow = send_through(&scripted(), &out("slow"), Duration::from_millis(20))
             .await
             .unwrap_err();
-        assert!(slow.contains("longer than"), "{slow}");
+        assert!(slow.why.contains("longer than"), "{slow:?}");
+        assert!(!slow.may_go_later);
     }
 
     fn answer(io: Value) -> Message {

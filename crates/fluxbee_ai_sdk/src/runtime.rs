@@ -1148,8 +1148,10 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
 
     /// Acts on `msg` when it is word that an answer of this agent's did not reach its node
     /// (FINDINGS A-454): the answer goes again after 5, 10, 20 and 40 s, then each minute, for an
-    /// hour. False for any other message, and for word of something that does not pass, as an IO's
-    /// `not_sent`: the node's control plane logs it (`note_infrastructure_message`).
+    /// hour. So does one its IO gives back because the channel's server does not take it for the moment
+    /// (`not_sent`, retryable; FINDINGS A-459). False for any other message, and for word of something
+    /// that does not pass, as an IO's `not_sent` of what was refused for good or may have gone: the
+    /// node's control plane logs it (`note_infrastructure_message`).
     fn hear(&mut self, msg: &Message) -> bool {
         let Some(word) = Undelivered::of(msg) else {
             return false;

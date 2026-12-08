@@ -1,9 +1,10 @@
 //! The answers an agent sent lately, kept for word that one did not reach its node (FINDINGS A-454).
 //!
 //! The router keeps no message: an answer to an IO or a WF that is down, restarting or behind a link
-//! that is down comes back to the agent as word of it (`fluxbee_sdk::delivery`). The agent, whose
-//! answer it is, sends it again after 5, 10, 20 and 40 s, then each minute, for an hour. It is kept in
-//! memory: one that waits to go again is lost if the agent ends before.
+//! that is down comes back to the agent as word of it (`fluxbee_sdk::delivery`), and so does one an IO
+//! took but its channel's server did not for the moment (FINDINGS A-459). The agent, whose answer it is,
+//! sends it again after 5, 10, 20 and 40 s, then each minute, for an hour. It is kept in memory: one that
+//! waits to go again is lost if the agent ends before.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -16,9 +17,10 @@ use tokio::time::Instant;
 
 use crate::message::Message;
 
-/// How long an answer is kept from its last try. The router says at once that it did not reach its
-/// node; an IO that stops gives back what waits in its send queue, which can be minutes old.
-const KEPT_FOR: Duration = Duration::from_secs(15 * 60);
+/// How long an answer is kept from its last try: as long as it may go again. The router says at once
+/// that it did not reach its node. An IO sends one at a time, and gives back late what its server does
+/// not take: each takes it a minute or more, and the rest wait behind.
+const KEPT_FOR: Duration = RETRY_WINDOW;
 /// How many answers are kept at most: the oldest leaves.
 const KEPT_MAX: usize = 512;
 /// What the trace says of an answer sent again.

@@ -553,7 +553,8 @@ it:
   confirmed yet or the agent stopping. `node_busy`, retryable. Any other turn it does not run is answered
   `ai_runtime_busy`.
 - **An IO node, for an answer its channel does not take**
-  ([the IO skeleton](../io/io-skeleton-v1.md) §4, row 8).
+  ([the IO skeleton](../io/io-skeleton-v1.md) §4, row 8). Its `not_sent` is retryable when the channel's
+  server did not take it for the moment (since 0.1.195, FINDINGS A-459).
 
 A `NOT_TAKEN` is a reply: no one answers it, so two nodes never bounce one. The router treats it as
 any system message (not protected, not copied to the stream). What its receiver does with it:
