@@ -79,8 +79,9 @@ Details that follow from the code:
   whole table each time, so paging the boot would cost about N²/200 row reads before the vault
   serves anything.
 - Consumers do not depend only on the broadcast. `VaultClient::resolve_resource_awaiting_vault`
-  retries transport failures (no route, timeout) every 750 ms for up to the caller's budget;
-  `VAULT_BOOT_WAIT` is 60 s.
+  asks again, every 750 ms for up to the caller's budget, while the vault gives no verdict (no
+  route, no answer in time, or one that says it could not do its job: [Error codes](#error-codes));
+  `VAULT_BOOT_WAIT` is 60 s. An agent asks the same way at each turn's start (FINDINGS A-466).
 - SY.storage and SY.identity take a new postgres secret only by restarting. Until 0.1.188 they
   restarted once more whenever the announcement landed, about 5 s after their own start in every
   release (FINDINGS A-420). Now, while their pool runs with a secret, they ask the vault once
@@ -260,9 +261,19 @@ except `NODE_STATUS_GET`.
 
 `VaultError::code`: `INVALID_REQUEST`, `INVALID_CURSOR`, `UNAUTHORIZED`, `KEY_NOT_FOUND`,
 `KEY_TAKEN`, `RESOURCE_TYPE_MISMATCH` (a reserved key's put, or a reserving assign, of another
-type), `NO_PREVIOUS_VERSION`, `IDENTITY_UNAVAILABLE` (the only one worth retrying),
-`STORAGE_ERROR`, `ENCRYPTION_ERROR`, `MASTER_KEY_NOT_AVAILABLE`, `IO_ERROR`, `INVALID_VALUE`,
-`NODE_ERROR`. An error answer is `{status: "error", error_code, message}`.
+type), `NO_PREVIOUS_VERSION`, `IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `ENCRYPTION_ERROR`,
+`MASTER_KEY_NOT_AVAILABLE`, `IO_ERROR`, `INVALID_VALUE`, `NODE_ERROR`. An error answer is
+`{status: "error", error_code, message}`.
+
+**What a failed read says of the secret** has one rule, the SDK's `vault_gave_no_verdict`:
+
+- **A verdict:** `KEY_NOT_FOUND`, `UNAUTHORIZED`, `INVALID_REQUEST`, `INVALID_VALUE` and
+  `REPLY_TOO_LARGE` (below). Asked again, the vault answers the same.
+- **No verdict:** no answer, one that does not parse, or any other code: the vault could not do its
+  job just then. Who holds the secret keeps it, and asks again. `IDENTITY_UNAVAILABLE` is the usual
+  one: for the first second or so after the motherbee restarts, the identity SHM does not hold the
+  workers' nodes yet. Up to 0.1.193 an IO took it as a credential that is gone, and cut its mailbox
+  (FINDINGS A-465).
 
 An answer too large for one frame, a value too large for it, goes as `REPLY_TOO_LARGE` in its
 place, `{status: "error", error_code, message, size, max, outcome, rows}`, `outcome` being the
@@ -338,7 +349,7 @@ rules. What they do:
 - SY.admin and SY.cognition re-resolve their AI key (`handle_vault_secret_changed_admin` in
   `src/bin/sy_admin.rs`; the handler in `src/bin/sy_cognition.rs`).
 - The AI nodes answer nothing (the AI SDK's `is_vault_secret_changed`): SY.frontdesk.gov re-resolves
-  its AI key, and ai.generic, which asks SY.vault for its key at each model call, leaves it alone
+  its AI key, and ai.generic, which asks SY.vault for its key at each turn, leaves it alone
   (since 0.1.142, FINDINGS A-325; before, ai.generic answered each one, the bootstrap's included,
   with an `unknown_system_msg` error that SY.vault drops).
 - SY.timer answers each one with a `TIMER_UNKNOWN_VERB` error, which SY.vault drops too (A-325's

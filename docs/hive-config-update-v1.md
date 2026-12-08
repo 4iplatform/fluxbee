@@ -432,9 +432,9 @@ The operator's change and the update with category `config`, live and checked on
     (`architect_engine_of`). A changed file whose engine is the same (the gate's change of OpenAI's
     model) keeps the runtime with no key read.
   - A rebuild reads the key once from the vault (`ai_settings::provider_key`). A vault that does
-    not answer (`vault_failure_is_transport`) is no verdict: the runtime stays, no stamp is
-    recorded, and the next use asks again. A key the vault does not hold, or an `ai` no reader can
-    use, takes the runtime down with the reason, as at a start.
+    not answer, or cannot say, gave no verdict (`vault_gave_no_verdict`): the runtime stays, no
+    stamp is recorded, and the next use asks again. A key the vault does not hold, or an `ai` no
+    reader can use, takes the runtime down with the reason, as at a start.
   - Archi's own `config.ai.model` stays its node config.
 - **Archi** waits 240 s more for each `set_installation_ai` step of a plan
   (`EXECUTOR_INSTALLATION_WAIT_SECS`, past SY.admin's 210 s), and verifies a run only once every

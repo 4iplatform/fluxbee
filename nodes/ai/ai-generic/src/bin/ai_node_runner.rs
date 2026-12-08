@@ -1674,8 +1674,10 @@ impl GenericAiNode {
     /// The AI key comes from SY.vault by resource type, like every other AI consumer: the
     /// node's provider's (`effective_ai_engine`), and only in its tenant: one this node owns,
     /// one assigned to it, or its tenant's general one (docs/ilk-tenant-model-v1.md §2.2). The
-    /// root tenant's keys are the core's. Nodes do not name a Vault key. Without one the error is
-    /// `MissingKey`, whose person gets the fixed text (FINDINGS A-184).
+    /// root tenant's keys are the core's. Nodes do not name a Vault key. It is read once, before
+    /// the turn does anything, so the turn waits for a vault that cannot say yet, up to
+    /// `VAULT_BOOT_WAIT` (FINDINGS A-466). Without a key the error is `MissingKey`, whose person gets
+    /// the fixed text (FINDINGS A-184).
     async fn resolve_ai_credential(
         &self,
         provider: AiProvider,
@@ -1692,7 +1694,13 @@ impl GenericAiNode {
             .as_deref()
             .unwrap_or(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID);
         match vault
-            .resolve_resource(provider.resource_type(), tenant, Duration::from_secs(5))
+            .resolve_resource_awaiting_vault(
+                provider.resource_type(),
+                tenant,
+                Duration::from_secs(5),
+                fluxbee_sdk::VAULT_BOOT_WAIT,
+                &self.node_name,
+            )
             .await
         {
             Ok(Some(value)) => match extract_ai_api_key_from_value(&value) {
@@ -1718,7 +1726,7 @@ impl GenericAiNode {
             return Ok(None);
         }
         // SY.vault's broadcast of a secret's change is an event, not a request: ai.generic asks
-        // SY.vault for its key at each model call, so it has nothing to refresh, and it answers
+        // SY.vault for its key at each turn, so it has nothing to refresh, and it answers
         // nothing, as SY.frontdesk.gov does (FINDINGS A-325). It used to answer each one
         // `unknown_system_msg`, which SY.vault dropped.
         if is_vault_secret_changed(&msg) {
@@ -13560,6 +13568,74 @@ mod tests {
             request.payload["filter"]["tenant_id"],
             json!("tnt:33333333-3333-4333-8333-333333333333")
         );
+    }
+
+    /// FINDINGS A-466: a turn that starts while the motherbee restarts waits for its key. The router
+    /// has no SY.vault yet, then SY.vault does not know who asks yet; asked again, it hands it over.
+    #[tokio::test]
+    async fn a_turn_waits_for_a_vault_that_cannot_say_its_key_yet() {
+        const TENANT: &str = "tnt:33333333-3333-4333-8333-333333333333";
+        let (dispatcher, mut vault) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+            "AI.generic@motherbee",
+            build_ai_generic_rpc_profile().expect("profile"),
+        );
+        let mut node = test_node();
+        node.self_tenant_id = Some(TENANT.to_string());
+        node.vault = vault_client_for(
+            dispatcher,
+            "AI.generic@motherbee",
+            Some("ilk:11111111-1111-4111-8111-111111111111"),
+        );
+        let sy_vault = async {
+            for (asked, msg, answer) in [
+                (
+                    "VAULT_LIST",
+                    fluxbee_sdk::protocol::MSG_UNREACHABLE,
+                    json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
+                ),
+                (
+                    "VAULT_LIST",
+                    "VAULT_LIST_RESPONSE",
+                    json!({
+                        "status": "error",
+                        "error_code": "IDENTITY_UNAVAILABLE",
+                        "message": "caller is not in the identity SHM"
+                    }),
+                ),
+                (
+                    "VAULT_LIST",
+                    "VAULT_LIST_RESPONSE",
+                    json!({"status": "ok", "count": 1, "secrets": [{
+                        "key": "anthropic/sales",
+                        "metadata": {"tenant_id": TENANT, "resource_type": "anthropic"},
+                        "version": 1,
+                        "has_value": true,
+                        "access_count": 0
+                    }]}),
+                ),
+                (
+                    "VAULT_GET",
+                    "VAULT_GET_RESPONSE",
+                    json!({
+                        "status": "ok",
+                        "key": "anthropic/sales",
+                        "value": {"api_key": "test-key"}
+                    }),
+                ),
+            ] {
+                let request = vault
+                    .next_outgoing_within(Duration::from_secs(5))
+                    .await
+                    .expect(asked);
+                assert_eq!(request.meta.msg.as_deref(), Some(asked));
+                vault
+                    .inject(vault_reply(&request, msg, answer))
+                    .await
+                    .expect(msg);
+            }
+        };
+        let (key, ()) = tokio::join!(node.resolve_ai_credential(AiProvider::Anthropic), sy_vault);
+        assert_eq!(key.expect("the key").api_key, "test-key");
     }
 
     // --- get_current_time: SY.timer of the agent's own hive ---

@@ -113,7 +113,7 @@ pub use usage::{
     USAGE_RAW_MAX_BYTES,
 };
 pub use vault::{
-    is_vault_bootstrap, normalize_resource_type, vault_failure_is_transport, vault_key_is_valid,
+    is_vault_bootstrap, normalize_resource_type, vault_gave_no_verdict, vault_key_is_valid,
     ResourceType, SecretInUse, VaultAssignRequest, VaultCaller, VaultCallerOwned, VaultClient,
     VaultDeleteResponse, VaultError, VaultFilter, VaultGetMetadataRequest,
     VaultGetMetadataResponse, VaultGetRequest, VaultGetResponse, VaultKeyRequest, VaultListRequest,

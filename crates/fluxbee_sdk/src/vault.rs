@@ -582,11 +582,12 @@ pub enum VaultError {
 /// that holds a value is the one used, past the keys reserved with none yet.
 const RESOLVE_LIST_LIMIT: u32 = 10;
 
-/// How long a boot-time consumer waits for the vault to become REACHABLE before starting
-/// degraded. Generous on purpose: the cost of waiting is a slower boot, while the cost of
-/// giving up too early is a node that stays broken until someone notices and restarts it.
+/// How long a consumer waits for the vault's verdict at its boot before starting degraded, and an
+/// agent at a turn's start before failing it. Generous on purpose: the cost of waiting is a slower
+/// boot, while the cost of giving up too early is a node that stays broken until someone notices and
+/// restarts it.
 pub const VAULT_BOOT_WAIT: Duration = Duration::from_secs(60);
-/// Gap between reachability attempts while inside [`VAULT_BOOT_WAIT`].
+/// Gap between attempts while inside [`VAULT_BOOT_WAIT`].
 pub const VAULT_BOOT_RETRY_INTERVAL: Duration = Duration::from_millis(750);
 
 /// The secret a node runs with, kept for SY.vault's boot re-announcement (FINDINGS A-420): the
@@ -707,20 +708,33 @@ pub fn is_cloud_reserved_vault_key(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
-/// True when nothing came back, as opposed to the vault answering.
+/// What SY.vault answers of a secret, or of the request for it: asked again, it answers the same.
+/// Any other code says that it could not do its job just then: `IDENTITY_UNAVAILABLE`, while
+/// SY.identity's shared memory does not hold who asks, `STORAGE_ERROR`, one it may add.
+const VAULT_VERDICTS: [&str; 5] = [
+    "KEY_NOT_FOUND",
+    "UNAUTHORIZED",
+    "INVALID_REQUEST",
+    "INVALID_VALUE",
+    "REPLY_TOO_LARGE",
+];
+
+/// Whether a failed read says nothing of the secret: nothing came back, what came does not parse, or
+/// SY.vault could not do its job (`VAULT_VERDICTS`). Who holds the secret keeps it, and asks again.
 ///
-/// Only these are worth retrying. Keep this the single definition of that split: SY.edge's TLS
-/// reload and the boot-time DB lookups all depend on "no verdict" meaning the same thing.
-pub fn vault_failure_is_transport(err: &VaultError) -> bool {
+/// Keep this the single definition of that split: SY.edge's certificate, the lookups that wait for
+/// the vault, the core's AI keys and an IO's credentials all depend on "no verdict" meaning the same
+/// thing. An IO that took `IDENTITY_UNAVAILABLE` as a credential that is gone cut its mailbox at
+/// every restart of the motherbee (FINDINGS A-465).
+pub fn vault_gave_no_verdict(err: &VaultError) -> bool {
     match err {
         VaultError::Node(_)
         | VaultError::ActionTimeout { .. }
         | VaultError::Unreachable { .. }
-        | VaultError::TtlExceeded { .. } => true,
-        VaultError::Json(_)
-        | VaultError::Service { .. }
-        | VaultError::InvalidVaultRef
-        | VaultError::EmptyValue { .. } => false,
+        | VaultError::TtlExceeded { .. }
+        | VaultError::Json(_) => true,
+        VaultError::Service { code, .. } => !VAULT_VERDICTS.contains(&code.as_str()),
+        VaultError::InvalidVaultRef | VaultError::EmptyValue { .. } => false,
     }
 }
 
@@ -976,10 +990,12 @@ impl VaultClient {
     /// exactly how a hive's admin plane stayed down behind `STORAGE_NOT_READY`.
     ///
     /// So: PULL until the vault actually answers, and only then let the caller judge the answer.
+    /// An agent does the same at a turn's start, so a restart of the vault does not fail the turn
+    /// (FINDINGS A-466).
     ///
-    /// Retries transport failures only. A vault that reached a verdict — "no such secret",
-    /// "denied", an unusable payload — will reach the same one on the next attempt, and spinning
-    /// on it would only delay an honest degraded start.
+    /// Asks again only without a verdict ([`vault_gave_no_verdict`]). A vault that reached one —
+    /// "no such secret", "denied", an unusable payload — will reach the same one on the next
+    /// attempt, and spinning on it would only delay an honest degraded start.
     pub async fn resolve_resource_awaiting_vault(
         &self,
         resource: ResourceType,
@@ -994,7 +1010,7 @@ impl VaultClient {
                 .resolve_resource(resource.clone(), my_tenant, timeout)
                 .await;
             let err = match attempt {
-                Err(err) if vault_failure_is_transport(&err) => err,
+                Err(err) if vault_gave_no_verdict(&err) => err,
                 other => return other,
             };
             let waited = started_at.elapsed();
@@ -1003,7 +1019,7 @@ impl VaultClient {
                     who = %who,
                     waited_secs = waited.as_secs(),
                     error = %err,
-                    "vault never became reachable within the boot budget; giving up"
+                    "the vault gave no verdict in the time there is to wait; giving up"
                 );
                 return Err(err);
             }
@@ -1012,7 +1028,7 @@ impl VaultClient {
                 waited_secs = waited.as_secs(),
                 budget_secs = budget.as_secs(),
                 error = %err,
-                "vault not reachable yet; retrying"
+                "the vault gives no verdict yet; asking again"
             );
             tokio::time::sleep(VAULT_BOOT_RETRY_INTERVAL).await;
         }
@@ -1656,7 +1672,7 @@ mod tests {
             original_dst: "SY.vault@motherbee".to_string(),
         };
         assert!(
-            vault_failure_is_transport(&node_not_found),
+            vault_gave_no_verdict(&node_not_found),
             "NODE_NOT_FOUND is the router saying the vault has not announced yet, not a verdict"
         );
         assert!(
@@ -1666,9 +1682,27 @@ mod tests {
 
         let disconnected = VaultError::Node(NodeError::Disconnected);
         assert!(
-            vault_failure_is_transport(&disconnected),
+            vault_gave_no_verdict(&disconnected),
             "a dropped connection carries no verdict either"
         );
+    }
+
+    /// FINDINGS A-465: a vault that answers it could not do its job says nothing of the secret.
+    /// SY.vault answers `IDENTITY_UNAVAILABLE` for the first second or so after a restart of the
+    /// motherbee, until SY.identity's shared memory holds who asks.
+    #[test]
+    fn a_vault_that_could_not_do_its_job_gave_no_verdict() {
+        for code in [
+            "IDENTITY_UNAVAILABLE",
+            "STORAGE_ERROR",
+            "A_CODE_ADDED_LATER",
+        ] {
+            let failure = VaultError::Service {
+                code: code.to_string(),
+                message: "caller IO.imap.ed1@worker1 is not held (yet)".to_string(),
+            };
+            assert!(vault_gave_no_verdict(&failure), "{failure}");
+        }
     }
 
     /// The other half: a vault that ANSWERED must not be retried. Spinning on a settled verdict
@@ -1676,18 +1710,19 @@ mod tests {
     /// operator condition — into a node that hangs for the whole boot budget on every start.
     #[test]
     fn a_vault_that_answered_is_never_retried() {
-        for settled in [
-            VaultError::Service {
-                code: "FORBIDDEN".to_string(),
-                message: "denied".to_string(),
-            },
+        let mut settled = vec![
             VaultError::InvalidVaultRef,
             VaultError::EmptyValue {
                 key: "postgres".to_string(),
             },
-        ] {
+        ];
+        settled.extend(VAULT_VERDICTS.map(|code| VaultError::Service {
+            code: code.to_string(),
+            message: "said".to_string(),
+        }));
+        for settled in settled {
             assert!(
-                !vault_failure_is_transport(&settled),
+                !vault_gave_no_verdict(&settled),
                 "{settled} is a verdict; retrying it would just stall the boot"
             );
         }

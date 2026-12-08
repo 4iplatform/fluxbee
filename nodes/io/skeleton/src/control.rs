@@ -16,7 +16,7 @@ use fluxbee_sdk::node_config::{
     parse_node_config_request, NodeConfigControlRequest, NODE_CONFIG_APPLY_MODE_REPLACE,
 };
 use fluxbee_sdk::protocol::{Message, MSG_CONFIG_GET, MSG_CONFIG_SET, MSG_NODE_STATUS_GET};
-use fluxbee_sdk::{vault_failure_is_transport, VaultClient, VaultError};
+use fluxbee_sdk::{vault_gave_no_verdict, VaultClient, VaultError};
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
@@ -107,7 +107,9 @@ impl CredentialReader for VaultReader {
                 "missing_secret",
                 format!("SY.vault has no secret '{key}': {message}"),
             )),
-            Err(error) if vault_failure_is_transport(&error) => {
+            // It did not answer, or it could not say: after a restart of the motherbee, SY.vault
+            // knows this node only once SY.identity does (FINDINGS A-465).
+            Err(error) if vault_gave_no_verdict(&error) => {
                 Err(problem("vault_unavailable", error.to_string()))
             }
             Err(error) => Err(problem("missing_secret", error.to_string())),
@@ -573,42 +575,43 @@ impl<C: Channel> Control<C> {
     }
 
     /// Reads the credentials again (on SY.vault's notice, `saved`; after a router reconnect, and
-    /// every 15 minutes):
-    /// - SY.vault does not answer: the running instance keeps what it has;
+    /// every 15 minutes). Answers whether SY.vault said what they are:
+    /// - it did not (`vault_unavailable`): the running instance keeps what it has, and the caller
+    ///   reads them again soon;
     /// - a credential is gone (or not of its type): the channel is cut, `missing_secret`;
     /// - the same values: nothing, unless the channel does not run, which then starts, or its login
     ///   was refused and the credential was saved again (`saved`), which starts a new instance:
     ///   saving it again is how to say "try again" (the operator, 2026-12-05, FINDINGS A-441);
     /// - new values: a new instance with them, in place of the running one. When it does not start,
     ///   the channel is cut and its start tried again (the operator, 2026-12-01).
-    pub async fn refresh_credentials(self: &Arc<Self>, saved: bool) {
+    pub async fn refresh_credentials(self: &Arc<Self>, saved: bool) -> bool {
         let _one_at_a_time = self.apply.lock().await;
         let state = self.state();
         if state.current_state != ManagedNodeLifecycleState::Configured {
-            return;
+            return true;
         }
         let Some(config) = state.effective_config else {
-            return;
+            return true;
         };
         let node = &self.settings.node_name;
         let secrets = match self.read_credentials(&config).await {
             Ok(secrets) => secrets,
             Err(error) if error.code == "vault_unavailable" => {
-                tracing::debug!(node_name = %node, error = %error.message,
-                    "SY.vault did not answer a credentials' refresh; the channel keeps what it has");
-                return;
+                tracing::info!(node_name = %node, error = %error.message,
+                    "SY.vault could not say the credentials: the channel keeps what it has, and they are read again");
+                return false;
             }
             Err(error) => {
                 tracing::warn!(node_name = %node, code = %error.code, error = %error.message,
                     "a credential is gone: the channel is cut");
                 self.cut(error);
-                return;
+                return true;
             }
         };
         let running = lock(&self.slot).running.is_some();
         if running && *lock(&self.secrets) == secrets {
             if !(saved && self.login_refused()) {
-                return;
+                return true;
             }
             tracing::info!(node_name = %node,
                 "its credential was saved again while its login was refused: a new instance tries it");
@@ -625,6 +628,7 @@ impl<C: Channel> Control<C> {
                 self.start_with_retries(config);
             }
         }
+        true
     }
 
     /// Why `msg`'s sender may not make the channel send, by the config in force (stage 2 §5): `None`
@@ -1064,6 +1068,8 @@ mod tests {
         ) -> Result<Secret, ControlPlaneErrorInfo> {
             match lock(&self.0).get(key) {
                 Some(Value::Object(value)) => Ok(Secret::new(value.clone())),
+                // Why it cannot say what the secret is.
+                Some(Value::String(why)) => Err(problem("vault_unavailable", why)),
                 _ => Err(problem("missing_secret", format!("no secret '{key}'"))),
             }
         }
@@ -1195,9 +1201,15 @@ mod tests {
         control.refresh_credentials(true).await;
         assert_eq!(token_running(&control).as_deref(), Some("t-2"));
 
+        // SY.vault cannot say, as just after a restart of the motherbee: nothing moves, and it is to
+        // be asked again (A-465).
+        vault.set("fake-token", Some(json!("IDENTITY_UNAVAILABLE")));
+        assert!(!control.refresh_credentials(true).await);
+        assert_eq!(token_running(&control).as_deref(), Some("t-2"));
+
         // Deleted: the channel is cut, missing_secret, and waits for it.
         vault.set("fake-token", None);
-        control.refresh_credentials(true).await;
+        assert!(control.refresh_credentials(true).await);
         assert!(token_running(&control).is_none());
         assert_eq!(control.channel_problem().unwrap().code, "missing_secret");
         let why = not_running(&control).expect("it does not run");

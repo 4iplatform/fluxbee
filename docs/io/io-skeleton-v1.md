@@ -329,12 +329,18 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     motherbee, and its notice carries the key as stored), and on any that comes while a config is
     applied, which may be for a credential of a config not in force yet;
   - after a router reconnect, when a notice may have been missed;
+  - from 5 to 60 s after a read the vault did not answer, or could not (below);
   - every 15 minutes, a slow check. A read every minute would fill SY.vault's log (FINDINGS A-410).
 - **What a read gives** (the operator, 2026-12-01):
   - At boot, a vault that does not answer is tried again from 5 to 60 s. A credential the vault
     does not hold waits for its notice, at boot as after a `CONFIG_SET`: one that does not exist,
     is not assigned to the node, has no value yet, or is of another type.
-  - Later, a vault that does not answer keeps the value in use.
+  - Later, a vault that does not answer keeps the value in use, and is asked again from 5 to 60 s.
+  - A vault that answers it could not do its job counts as one that does not answer, at boot and
+    later (since 0.1.194, FINDINGS A-465). Such is `IDENTITY_UNAVAILABLE`: for the first second or
+    so after the motherbee restarts, SY.vault does not know the node yet, and announces every
+    secret. Before, the node took it as a credential that is gone: its channel was cut, until the
+    next notice, a router reconnect or the slow check.
   - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
     `missing_secret`.
   - The same value changes nothing, except while a login is refused (below). A new value starts a

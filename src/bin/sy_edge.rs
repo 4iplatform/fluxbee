@@ -2103,8 +2103,8 @@ enum TlsVerdict {
     /// (truncated, expired, not yet valid, key mismatch, unparseable, leaf only when it would
     /// replace a served certificate), or a request or stored value the vault calls invalid.
     InvalidMaterial,
-    /// No verdict on the secret: the vault did not answer (`vault_failure_is_transport`), or it
-    /// could not do its job (`IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `IO_ERROR`,
+    /// No verdict on the secret (`fluxbee_sdk::vault_gave_no_verdict`): the vault did not answer, or
+    /// it could not do its job (`IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `IO_ERROR`,
     /// `ENCRYPTION_ERROR`, `NODE_ERROR`, `MASTER_KEY_NOT_AVAILABLE`, any code it may add). A good
     /// certificate is never rolled back for a busy SQLite.
     Transient,
@@ -2141,18 +2141,16 @@ impl TlsRefusal {
     /// which is `transient` (an unknown code included: a retry costs a delay, a wrong refusal
     /// costs SY.admin rolling back a good certificate).
     fn from_vault_error(secret_key: &str, err: fluxbee_sdk::VaultError) -> Self {
-        let verdict = if fluxbee_sdk::vault_failure_is_transport(&err) {
+        let verdict = if fluxbee_sdk::vault_gave_no_verdict(&err) {
             TlsVerdict::Transient
         } else {
             match &err {
-                fluxbee_sdk::VaultError::Service { code, .. } => match code.as_str() {
-                    "KEY_NOT_FOUND" => TlsVerdict::NotFound,
-                    "UNAUTHORIZED" => TlsVerdict::Forbidden,
-                    "INVALID_REQUEST" | "INVALID_VALUE" => TlsVerdict::InvalidMaterial,
-                    _ => TlsVerdict::Transient,
-                },
-                // An answer that does not parse says nothing about the secret.
-                fluxbee_sdk::VaultError::Json(_) => TlsVerdict::Transient,
+                fluxbee_sdk::VaultError::Service { code, .. } if code == "KEY_NOT_FOUND" => {
+                    TlsVerdict::NotFound
+                }
+                fluxbee_sdk::VaultError::Service { code, .. } if code == "UNAUTHORIZED" => {
+                    TlsVerdict::Forbidden
+                }
                 _ => TlsVerdict::InvalidMaterial,
             }
         };

@@ -59,7 +59,7 @@ To create and configure a node, follow [docs/ai-nodes-deploy-runbook.md](../../.
   does not send its answer again, so the WF goes on as if the agent had not answered.
 - **SY.vault's `VAULT_SECRET_CHANGED` broadcast is not answered either** (since 0.1.142, FINDINGS
   A-325; the AI SDK's `is_vault_secret_changed`): it is an event, which SY.vault takes no answer
-  to, and the node asks SY.vault for its key at each model call, so it has nothing to refresh. Its
+  to, and the node asks SY.vault for its key at each turn, so it has nothing to refresh. Its
   line is at debug. Before, the node answered each one, at every change of a secret and once per
   secret at SY.vault's start, with an `unknown_system_msg` error that SY.vault dropped. Any other
   `system` message from a node that is no control verb is still answered `unknown_system_msg`.
@@ -246,6 +246,9 @@ On every request the node reads the key of its provider from SY.vault:
   ([The hive's ai](#the-hives-ai)), or OpenAI without an `ai`;
 - **the lookup** is by `resource_type` `openai` or `anthropic`, only in its tenant: a key the node
   owns, else one assigned to it, else the tenant's general key (no owner, no assigned node);
+- **a vault that does not answer, or cannot say yet,** is asked again for up to 60 s (since 0.1.194,
+  FINDINGS A-466): a turn that starts while the motherbee restarts waits for its key. Nothing of the
+  turn has run by then;
 - **a failed lookup** is a provider that gives no answer: the person gets the fixed text, and a
   WF's menu or a response envelope a `missing_ai_api_key` error whose `reply` is that text (see
   [Messages](#messages)).

@@ -166,9 +166,10 @@ impl OpenAiApiKeySource {
 /// SY.storage, SY.identity and SY.cognition do (FINDINGS A-26, A-141).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultWait {
-    /// At boot: retry transport failures for up to `VAULT_BOOT_WAIT`.
+    /// At boot and at a turn's start, as ai.generic (FINDINGS A-466): a vault that gives no verdict
+    /// is asked again, for up to `VAULT_BOOT_WAIT`.
     UntilReachable,
-    /// After boot (a turn, a VAULT_SECRET_CHANGED, a CONFIG_SET): the vault is up, ask once.
+    /// After boot (a VAULT_SECRET_CHANGED, a CONFIG_SET, a CONFIG_GET): the vault is up, ask once.
     Once,
 }
 
@@ -2195,8 +2196,9 @@ impl GenericAiNode {
         Ok(payload)
     }
 
+    /// A turn's key.
     async fn resolve_ai_api_key(&self, provider: AiProvider) -> Option<String> {
-        self.resolve_ai_api_key_with_source(provider, VaultWait::Once)
+        self.resolve_ai_api_key_with_source(provider, VaultWait::UntilReachable)
             .await
             .0
     }
@@ -4734,8 +4736,8 @@ mod tests {
     }
 
     /// A-141: at boot the AI key lookup waits for a vault that does not answer yet (an upgrade
-    /// restarts the whole hive at once), and the LLM path opens when it does. After boot a lookup
-    /// asks once, and a vault that does not answer leaves the gate closed.
+    /// restarts the whole hive at once), and the LLM path opens when it does. After boot the gate's
+    /// lookup asks once, and a vault that does not answer leaves it closed.
     #[tokio::test]
     async fn the_boot_lookup_waits_for_the_vault() {
         let profile = build_frontdesk_gov_rpc_profile().expect("rpc profile");

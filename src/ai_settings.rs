@@ -264,7 +264,7 @@ pub enum ProviderKey {
     /// The vault answered and gave no key: it holds none for the reader, a value without one, or a
     /// refusal. The reader runs without AI, with the reason, as at a start.
     Missing(String),
-    /// The vault did not answer (`fluxbee_sdk::vault_failure_is_transport`): the reader keeps what
+    /// The vault gave no verdict (`fluxbee_sdk::vault_gave_no_verdict`): the reader keeps what
     /// it runs, and its next use tries again.
     Unanswered(String),
 }
@@ -297,7 +297,7 @@ pub fn provider_key(
              tenant's general one)"
                 .to_string(),
         ),
-        Err(err) if fluxbee_sdk::vault_failure_is_transport(&err) => {
+        Err(err) if fluxbee_sdk::vault_gave_no_verdict(&err) => {
             ProviderKey::Unanswered(err.to_string())
         }
         Err(err) => ProviderKey::Missing(err.to_string()),
@@ -676,7 +676,7 @@ mod tests {
             Ok(None),
             Ok(Some(serde_json::json!({"token": "x"}))),
             Err(fluxbee_sdk::VaultError::Service {
-                code: "FORBIDDEN".to_string(),
+                code: "UNAUTHORIZED".to_string(),
                 message: "not this tenant's".to_string(),
             }),
         ] {

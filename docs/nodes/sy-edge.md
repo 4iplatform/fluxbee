@@ -706,8 +706,8 @@ transient re-reads.
 | --- | --- |
 | `not_found` | the vault has no secret under the key (`KEY_NOT_FOUND`) |
 | `forbidden` | the vault refused the edge (`UNAUTHORIZED`: a wrong owner, an inactive tenant) |
-| `invalid_material` | the secret itself is wrong: no `cert`/`key`, a chain the checks refuse, or a request or stored value the vault calls invalid (`INVALID_REQUEST`, `INVALID_VALUE`) |
-| `transient` | no verdict on the secret: the vault did not answer (`vault_failure_is_transport`), its answer did not parse, or it could not do its job (`IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `IO_ERROR`, `ENCRYPTION_ERROR`, `NODE_ERROR`, `MASTER_KEY_NOT_AVAILABLE`, and any code it may add) |
+| `invalid_material` | the secret itself is wrong: no `cert`/`key`, a chain the checks refuse, a request or stored value the vault calls invalid (`INVALID_REQUEST`, `INVALID_VALUE`), or a value too large to hand over (`REPLY_TOO_LARGE`) |
+| `transient` | no verdict on the secret (the SDK's `vault_gave_no_verdict`): the vault did not answer, its answer did not parse, or it could not do its job (`IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `IO_ERROR`, `ENCRYPTION_ERROR`, `NODE_ERROR`, `MASTER_KEY_NOT_AVAILABLE`, and any code it may add) |
 
 A refused reload uses the same reasons. SY.admin must not roll a certificate back on `transient`:
 nothing was said about the secret.
