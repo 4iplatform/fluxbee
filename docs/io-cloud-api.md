@@ -1917,7 +1917,8 @@ capabilities do and the reminders people ask it for.
 
 - A mail that others got too, about something else: it sends nothing. When part of it is its own, it
   answers that part.
-- Something else asked of it alone: one line that says it does not deal with it.
+- Something else asked of it alone: a short answer that says it does not deal with that, and what it
+  deals with.
 - With no `deals_with`, it answers whatever it is asked, as before 0.1.192.
 
 The hive writes a new version of the ED's document, those settings changed and every other field

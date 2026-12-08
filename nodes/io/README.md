@@ -100,6 +100,8 @@ fn main() { io_skeleton::run::<Chat>() }
 - The channel's config lives under its own key (`chat.*`). `io.*` and `identity.*` are the
   skeleton's: `io.dst_node`, `io.person_ilk`, `io.consolidate_seconds`, `identity.timeout_ms`.
 - `listen` returns only to be started again: the skeleton starts it again with a backoff.
+- A server that tells of something new only once, as a mail server does, may do it while the node takes
+  the one before: look at what it told before waiting again (FINDINGS A-462).
 - A channel that dials out logs in inside `listen`. When the server refuses its login it reports
   `Connection::AuthFailed` and returns: the skeleton starts `listen` again only with a new instance
   (a new credential, the same one saved again, or a new config), so the server never locks the

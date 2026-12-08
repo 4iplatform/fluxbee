@@ -269,7 +269,10 @@
     results told, one line stayed open in `EVENTS.md`. Three are the tool's: a word its list did not have,
     and an outside test mailbox whose name reads as a machine's, which an ED rightly never answers.
   - **Found in the logs: A-463,** a node that stops writes the same warning up to a thousand times.
-  - The three are fixed in 0.1.193.
+  - **Found after it, with new steps written for 0.1.193: A-464.** An ED asked for a number sent nothing,
+    since its model had called `no_answer` by mistake: once in the gate's 283 turns, the 160 short requests
+    sent afterwards to bring it out among them.
+  - The four are fixed in 0.1.193.
 - **Clean:** with 0.1.193's gate, which uses the same two EDs.
 - **Rollback:** snapshot `pre-notlost-0-1-192`.
 
