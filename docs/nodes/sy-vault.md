@@ -271,9 +271,10 @@ type), `NO_PREVIOUS_VERSION`, `IDENTITY_UNAVAILABLE`, `STORAGE_ERROR`, `ENCRYPTI
   `REPLY_TOO_LARGE` (below). Asked again, the vault answers the same.
 - **No verdict:** no answer, one that does not parse, or any other code: the vault could not do its
   job just then. Who holds the secret keeps it, and asks again. `IDENTITY_UNAVAILABLE` is the usual
-  one: for the first second or so after the motherbee restarts, the identity SHM does not hold the
-  workers' nodes yet. Up to 0.1.193 an IO took it as a credential that is gone, and cut its mailbox
-  (FINDINGS A-465).
+  one: the identity SHM does not hold the node that asks, or could not be read. So it is after a
+  reboot of the motherbee, until SY.identity writes it; and so it was up to 0.1.193 at each start of
+  SY.identity, for up to 0.8 s (FINDINGS A-467). An IO took it then as a credential that is gone, and
+  cut its mailbox (FINDINGS A-465).
 
 An answer too large for one frame, a value too large for it, goes as `REPLY_TOO_LARGE` in its
 place, `{status: "error", error_code, message, size, max, outcome, rows}`, `outcome` being the

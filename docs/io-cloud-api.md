@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.191** (2026-12-07). Read from the code,
+> Contract as of **fluxbee 0.1.194** (2026-12-07). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -2176,6 +2176,28 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.194
+
+No operation changed.
+
+- **An installation's update leaves every mailbox connected** (FINDINGS A-465). Until 0.1.193 one could be
+  cut for up to 15 minutes, with `waiting_credential` as its state though its key had a value. Its mails
+  waited in the mailbox, and none was lost.
+- **An ED that is written to during an update answers once it can** (FINDINGS A-466, A-467). Until 0.1.193 it
+  could answer that its AI provider had a problem, or work for some seconds without its memory.
+
+### 0.1.193
+
+What the tests of 0.1.192 found, fixed. No operation changed.
+
+- **A mail that comes while the ED takes another one** is taken at once (FINDINGS A-462). Until 0.1.192
+  it waited for the next mail, or up to ten minutes: two people who wrote within the same second were
+  enough.
+- **An ED that is asked something answers it** (FINDINGS A-464). On 0.1.192, once in 283 turns, it sent
+  nothing by mistake.
+- **What an ED has done is closed in its notes** (FINDINGS A-458), so it does not say it still waits for
+  something it already told.
+
 ### 0.1.192
 
 - **An ED knows what it deals with** (docs/digital-executive-v1.md §64; §5.9): a fifth setting,
@@ -2831,6 +2853,15 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 10. Checked live
+
+**0.1.193 and 0.1.194:** on PROD, 2026-12-08 from 00:46Z and from 02:40Z (`lab/DEPLOYMENTS.md`, both
+versions). `list_cloud_actions` answered its 40 ops in 0.72 s; an order of `plain-ed` 4 answered
+`SOURCE_NOT_FOUND`, nothing recorded; `set_ed_settings` with `deals_with` answered in 0.80 s, and the ED had
+it 11.4 s after the order. Two mails at once, eight times, were answered in 1 to 3 s each, and eight at once
+within 3 s. On 0.1.194, with the two services an update restarts first restarted in its order under eight
+mails, three times, no mailbox was cut and the 24 were answered right in 1 to 7 s; on 0.1.193 the
+mailboxes were cut each time, and one of the 24 was answered in time. With the service that keeps the keys
+stopped for 25 s, a mail sent meanwhile was answered right, 24 s after it was sent.
 
 **0.1.192:** on PROD, 2026-12-07 from 23:03Z, through Cloud's door (`lab/DEPLOYMENTS.md`, 0.1.192): two
 EDs born from `plain-ed` 5, one with `deals_with` in its personality, `active` in 2.4 and 5.3 s; their

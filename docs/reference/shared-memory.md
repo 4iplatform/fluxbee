@@ -99,7 +99,7 @@ progress.
   `None` or `ShmError::SeqLockTimeout`. The Rust SDK identity reader also waits 5 ms; the Go one
   50 ms (`identitySeqlockTimeoutMs`); SY.opa.rules reads a router header with up to 100 tries 1 ms
   apart (`readRouterStatus`). So a write changes only what it must, and looks for it before it begins:
-  up to 0.1.193 a whole rewrite of the identity region cleared its 52 MB under the lock, 16 ms to 0.2 s
+  up to 0.1.193 a whole rewrite of the identity region cleared its 52 MB under the lock, 16 ms to 0.8 s
   in which every reader failed (`write_snapshot_entries`, FINDINGS A-467).
 - **`seq` is not a content counter.** Every heartbeat is a write, so `seq` moves at least every 5 s.
   For content use `config_version` (config region) or `policy_version` and `wasm_hash` (OPA

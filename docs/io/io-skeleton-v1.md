@@ -337,10 +337,11 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     is not assigned to the node, has no value yet, or is of another type.
   - Later, a vault that does not answer keeps the value in use, and is asked again from 5 to 60 s.
   - A vault that answers it could not do its job counts as one that does not answer, at boot and
-    later (since 0.1.194, FINDINGS A-465). Such is `IDENTITY_UNAVAILABLE`: for the first second or
-    so after the motherbee restarts, SY.vault does not know the node yet, and announces every
-    secret. Before, the node took it as a credential that is gone: its channel was cut, until the
-    next notice, a router reconnect or the slow check.
+    later (since 0.1.194, FINDINGS A-465). Such is `IDENTITY_UNAVAILABLE`: SY.vault cannot tell
+    whose node asks, after a reboot of the motherbee until SY.identity writes its shared memory and,
+    up to 0.1.193, while SY.identity rewrote it at each start (A-467). SY.vault announces every secret
+    at its own start, so every IO asked just then. Before, the node took it as a credential that is
+    gone: its channel was cut, until the next notice, a router reconnect or the slow check.
   - A credential that is gone (deleted, or of another type) cuts the channel: `DEGRADED` with
     `missing_secret`.
   - The same value changes nothing, except while a login is refused (below). A new value starts a
@@ -708,6 +709,10 @@ channel that uses one of these proves it on 8.x before more is built on it.
 **Found live on 0.1.191** (2026-12-07), fixed in 0.1.192 and proved there the same day: a message lost
 while the node it goes to is down (A-454), and a writer read in shared memory in another order than
 SY.identity's (A-455).
+
+**Found live on 0.1.193** (2026-12-08Z), fixed in 0.1.194 and proved there the same day: a restart of the
+motherbee that cut every mailbox, since SY.vault's answer that it could not tell who asked was taken as a
+credential that is gone (A-465).
 
 ## 8. Keeping every developer on it (R1)
 

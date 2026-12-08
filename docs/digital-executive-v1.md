@@ -1670,7 +1670,10 @@ Options (b), a label over several agents, and (c), one node that does everything
   - **What it did is closed in its notes** (A-458).
 - **Live in 0.1.192 the same day,** with the gate run again, whole: 59 checks passed, where 0.1.191 had
   passed 32. All of the above works but the last: asked in words alone, the ED forgot to close one line of
-  three. In 0.1.193 the turn that ends something shows it what it has open.
+  three. In 0.1.193 the turn that ends something shows it what it has open, and twelve results and six
+  reminders left none.
+- **In 0.1.194 a release no longer touches an ED:** its mailbox stays connected (A-465), its turn waits for its
+  key (A-466), and it does not lose its person while identity's memory is rewritten (A-467).
 - **Mailboxes for the EDs:** `ed.fluxbee.ai` on the server of 8.x, working both ways from outside since this
   day (what goes out can still land in Spam, FINDINGS B-19). A mailbox born with its ED, with no one typing a
   password, is a piece to design next.

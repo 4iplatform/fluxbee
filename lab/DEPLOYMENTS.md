@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.194** | 2026-12-07 | `3ea61e96` | motherbee + spokes (core): identity's shared memory is no longer closed to its readers while it is rewritten, so an ED keeps its person (A-467); a restart of the motherbee leaves every mailbox connected (A-465); an agent's turn waits for its key (A-466) | ✅ live, the short gate with what 0.1.193 did not pass: 16 PASS, 0 FAIL; it found A-468, low | snapshot `pre-keepperson-0-1-194` |
 | **0.1.193** | 2026-12-07 | `5ab17611` | motherbee + spokes (core): a mail that comes while another is taken is read at once (A-462); an ED closes in its notes what it finished (A-458); a call of `no_answer` with no reason is refused (A-464); a node that stops no longer fills its log (A-463) | ✅ live, the ED's gate: 45 PASS, 1 FAIL (a line 0.1.192 had left open); two steps written after it found A-465, A-466 and A-467, older bugs, fixed in 0.1.194 | snapshot `pre-mailnow-0-1-193` |
 | **0.1.192** | 2026-12-07 | `251c5c73` | motherbee + spokes (core): a message is not lost while its node is down, and a node ends what it has in hand before it stops (A-454); an ED may leave a message unanswered (A-457) and knows what it deals with (`deals_with`, a fifth setting; `plain-ed` 5); two EDs in one mail do not answer each other (A-456); a person registered after their first mail is known (A-455); a connection confirmed sooner (A-453) | ✅ live, the ED's gate whole: 59 PASS, 6 FAIL (3 of the gate's own tool; A-462, an older bug, twice; A-458, not whole); it found A-463 and A-464; the four fixed in 0.1.193 | snapshot `pre-notlost-0-1-192` |
 | **0.1.191** | 2026-12-07 | `86e811dd` | motherbee + spokes (core): a file the model cannot take no longer fails an agent's turn (A-451): it goes as a line that names it and says why, and so does one the provider refuses for what it holds; the IO skeleton tells a writer whose message was answered with an error (A-452), and between two tries `last_error` says the connection's state (A-450) | ✅ live, gate0291: every check passed (33 PASS; 2 FAIL of the gate's own tool, fixed and run again); it found A-453, low | snapshot `pre-files-0-1-191` (`apt install fluxbee=0.1.190` alone; nothing recorded changed) |
@@ -202,6 +203,62 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.194 — a release no longer touches an ED: its mailbox stays connected (A-465), its turn waits for its key (A-466) and it keeps its person (A-467)
+
+- **Date:** 2026-12-07 (02:32Z of the 8th) · **Previous version:** 0.1.193 · **Commit:** `3ea61e96`.
+- **Scope:** motherbee and the three spokes (core); what changed is SY.identity's write of its shared memory,
+  the SDK's vault client, the IO skeleton, the AI SDK with ai.generic, and SY.frontdesk.gov. SY.edge and the
+  core's AI keys keep what they did, on the same rule. Branches `coa/vault-no-verdict` (`b715addd`) and
+  `coa/person-unread` (`eb0ed1d0`), CI green on each.
+- **Why:** what 0.1.193's own deploy showed in the mailboxes' logs, and the two steps of the gate written
+  for it (its entry).
+- **What changed:**
+  - **Identity's shared memory (A-467)** is closed to its readers only while what is in use is written, not
+    while the 52 MB of the region are cleared. And an agent or an IO that could not read it keeps the person
+    identity had confirmed, and reads it again in a second.
+  - **SY.vault's answer that it cannot tell who asks** is no longer taken as a secret that is gone. It gave it
+    at each start of SY.identity, while that memory was closed, and gives it after a reboot of the machine.
+  - **A mailbox (A-465)** keeps its connection, or tries its start again, and reads its password again from
+    5 to 60 s. Until now it was cut until something made it look again, 15 minutes at most.
+  - **An agent's turn (A-466)** waits for its key, up to 60 s. Until now it failed at once, and the person
+    was told of a problem with the AI provider.
+- **Build:** on fb-build 02:05:21–02:31:27Z (26.1 min); published in 18 s.
+- **The deploy:** the mark at 02:32:09Z; `ops deploy 0.1.194 --snapshot pre-keepperson-0-1-194 --drop
+  pre-mailnow-0-1-193` in 293 s: snapshots 31.0 s, the motherbee's apt 112.0 s, its admin on the version
+  61.8 s, the spokes answering 9.4 s, the installation update call 39.2 s, the hives on the target 23.5 s
+  (worker1 last, 61.2 s after the call), health 7.6 s, clean. The timeline: no ERROR, 68 WARN.
+  - **48 s more than 0.1.193's,** in the steps that read the core's files: their check on the motherbee, 23 s
+    (9 s), and the spokes' update up to its restarts, 15, 24 and 34 s (8, 9 and 12). The ten before it took
+    from 245 to 307 s.
+  - **What 0.1.194 carries showed in its own deploy.** The nodes of worker1 were on it 2 s before SY.identity
+    restarted on the motherbee. SY.vault could not tell who asked when the standing ED's mailbox started; it
+    asked again 5 s later and was connected. No mailbox was cut, and no agent lost its person.
+- **The standing ED around it:** a mail sent while it ran (02:34:28Z) was answered once, 2 s later; its two
+  nodes were on 0.1.194 at 02:35:35Z, the mailbox connected at about 02:35:41Z; the next mail in 20.7 s.
+- **Checked on 8.x (02:40:55–02:53Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 16 PASS, 0 FAIL):**
+  - **The smoke:** a throwaway node RUNNING in 4.5 s on 0.1.194 (`run_node` 3.1 s), stopped; 40 operations
+    of Cloud's door in 0.72 s; an order of `plain-ed` 4 answers `SOURCE_NOT_FOUND`, with nothing recorded.
+  - **What 0.1.193 did not pass:**
+
+    | What was done | On 0.1.193 | On 0.1.194 |
+    | --- | --- | --- |
+    | SY.identity and SY.vault restarted as a release does, three times, under eight mails each | the three mailboxes cut each time; of 24 mails, 1 answered in time, 17 late (up to 7 min), 6 told of a problem with the provider | no mailbox cut; the 24 answered right in 1 to 7 s |
+    | SY.vault frozen for 25 s, a mail in the middle | told of a problem with the provider | answered right, 24 s after it was sent |
+    | SY.identity restarted twice: the longest its memory could not be read | 780 ms on the motherbee, 102 ms on worker1 | 0.12 ms on the motherbee, 0.08 ms on worker1 |
+
+  - **SY.vault refused nobody** in those three restarts. On 0.1.193 it had refused 18 times, each while
+    SY.identity rewrote its memory: in a release, A-467 was what caused A-465, and part of A-466.
+  - **One change alone in identity** (three nodes launched and purged): 18 writes on the motherbee and 14 on
+    worker1, 0.28 and 0.17 ms in all. On 0.1.193 one change had taken up to 261 ms.
+  - **As it was on 0.1.193:** two mails at once, twice, the four in 2 to 3 s; eight short requests, all
+    answered; an agent and a mailbox stopped, no warning from either.
+  - **Found:** A-468, low: a turn that comes while SY.vault does not answer is left without SY.cognition's
+    analysis. Once, with SY.vault frozen.
+- **Clean:** the gate's ED with its deployments, its package and Archi's session, the people who wrote to it,
+  and the four throwaway nodes; the lab's mailboxes emptied. The second ED, `laura@ed.fluxbee.ai`, stays until
+  the operator has tried it. The keys `gate-laura` and `gate-laura-ed` stay in `pruebas`' vault.
+- **Rollback:** snapshot `pre-keepperson-0-1-194`.
 
 ## 0.1.193 — a mail that comes with another is taken at once (A-462), and an ED closes in its notes what it finished (A-458)
 
