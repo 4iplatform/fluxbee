@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.192** | 2026-12-07 | `251c5c73` | motherbee + spokes (core): a message is not lost while its node is down, and a node ends what it has in hand before it stops (A-454); an ED may leave a message unanswered (A-457) and knows what it deals with (`deals_with`, a fifth setting; `plain-ed` 5); two EDs in one mail do not answer each other (A-456); a person registered after their first mail is known (A-455); a connection confirmed sooner (A-453) | ✅ live, the ED's gate whole: 59 PASS, 6 FAIL (3 of the gate's own tool; A-462, an older bug, twice; A-458, not whole); it found A-463; the three fixed in 0.1.193 | snapshot `pre-notlost-0-1-192` |
+| **0.1.193** | 2026-12-07 | `5ab17611` | motherbee + spokes (core): a mail that comes while another is taken is read at once (A-462); an ED closes in its notes what it finished (A-458); a call of `no_answer` with no reason is refused (A-464); a node that stops no longer fills its log (A-463) | ✅ live, the ED's gate: 45 PASS, 1 FAIL (a line 0.1.192 had left open); two steps written after it found A-465, A-466 and A-467, older bugs, fixed in 0.1.194 | snapshot `pre-mailnow-0-1-193` |
+| **0.1.192** | 2026-12-07 | `251c5c73` | motherbee + spokes (core): a message is not lost while its node is down, and a node ends what it has in hand before it stops (A-454); an ED may leave a message unanswered (A-457) and knows what it deals with (`deals_with`, a fifth setting; `plain-ed` 5); two EDs in one mail do not answer each other (A-456); a person registered after their first mail is known (A-455); a connection confirmed sooner (A-453) | ✅ live, the ED's gate whole: 59 PASS, 6 FAIL (3 of the gate's own tool; A-462, an older bug, twice; A-458, not whole); it found A-463 and A-464; the four fixed in 0.1.193 | snapshot `pre-notlost-0-1-192` |
 | **0.1.191** | 2026-12-07 | `86e811dd` | motherbee + spokes (core): a file the model cannot take no longer fails an agent's turn (A-451): it goes as a line that names it and says why, and so does one the provider refuses for what it holds; the IO skeleton tells a writer whose message was answered with an error (A-452), and between two tries `last_error` says the connection's state (A-450) | ✅ live, gate0291: every check passed (33 PASS; 2 FAIL of the gate's own tool, fixed and run again); it found A-453, low | snapshot `pre-files-0-1-191` (`apt install fluxbee=0.1.190` alone; nothing recorded changed) |
 | **0.1.190** | 2026-12-06 | `db493af0` | motherbee + spokes (core): the IO skeleton sends an ED's answers (A-447) and registers its address on its ED (A-448); io.email.imap's refused login says the server's words (A-449) | ✅ live, gate0289 whole: every check passed (78 PASS; 4 FAIL of the gate's own tools, fixed and run again); it found A-450, A-451 and A-452, fixed in 0.1.191 | snapshot `pre-mailsend-0-1-190` (`apt install fluxbee=0.1.189` alone brings back a mailbox that never answers) |
 | **0.1.189** | 2026-12-06 | `8104f0f1` | motherbee + spokes (core): io.email.imap, an ED's mailbox over IMAP and SMTP, the first channel IO on the IO skeleton (docs/io/io-email-imap-v1.md); SY.vault's reserved keys (A-424); SY.deploy's connections, whose check records the IO's state and fails nothing (A-429), with the package `email-imap` 2; the skeleton's A-440, A-441, A-442 and A-444 | ⚠️ installed, gate0289 stopped at its step `thread`: 27 PASS, 1 FAIL, an ED's answers never go out (A-447); fixed in 0.1.190 | snapshot `pre-mail-0-1-189` (`apt install fluxbee=0.1.188` alone, once no ED has a mailbox) |
@@ -202,6 +203,68 @@
 
 ---
 
+## 0.1.193 — a mail that comes with another is taken at once (A-462), and an ED closes in its notes what it finished (A-458)
+
+- **Date:** 2026-12-07 (00:40Z of the 8th) · **Previous version:** 0.1.192 · **Commit:** `5ab17611`.
+- **Scope:** motherbee and the three spokes (core); what changed is io.email.imap, the AI SDK with
+  ai.generic, and the SDK's link to the router. Branches `coa/a462` (`142f3c25`), `coa/open-events`
+  (`15de5def`, `7fe58696`), `coa/recv-end` (`0a78038e`, `91af1e38`) and `coa/no-answer-why`
+  (`003d871b`), CI green on each.
+- **Why:** what the ED's gate found on 0.1.192 (its entry).
+- **What changed:**
+  - **A mail that comes while the node takes another one (A-462)** is looked for right after it, before
+    the wait for the server's next word. Until now it waited for the next mail, or ten minutes.
+  - **What an ED has open in its notes (A-458)** is shown to it in the two turns that end something, a
+    capability's result and a due task, with the request to close it before it answers. In every other
+    turn `EVENTS.md` is read when the ED doubts something, as before.
+  - **A call of `no_answer` with no reason (A-464)** is refused, so the ED writes its answer. On 0.1.192
+    an ED that was asked for a number sent nothing, since its model had called the tool by mistake.
+  - **A node that stops (A-463)** ends its reading with its link to the router, and its own goodbye is no
+    warning.
+- **Build:** on fb-build 00:12:10–00:39:39Z (27.5 min); published in 21 s.
+- **The deploy:** the mark at 00:40:34Z; `ops deploy 0.1.193 --snapshot pre-mailnow-0-1-193 --drop
+  pre-notlost-0-1-192` in 245 s: snapshots 30.2 s, the motherbee's apt 114.8 s, its admin on the version
+  46.4 s, the spokes answering 8.7 s, the installation update call 16.8 s, the hives on the target 14.1 s
+  (worker1 last, 29.8 s after the call), health 5.5 s, clean. The timeline: no ERROR, 64 WARN: the
+  deploy's usual, and four refusals of SY.vault, which are A-465.
+- **The standing ED around it:** a mail sent while it ran (00:42:32Z) was answered once, a second later;
+  its two nodes were on 0.1.193 and connected at 00:43:59Z; the next mail in 16.0 s.
+- **Checked on 8.x (the ED's gate, 00:46:04–01:34Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 45
+  PASS, 1 FAIL, 2 to read):**
+  - **The smoke:** a throwaway node RUNNING in 9.8 s on 0.1.193 (`run_node` 1.4 s), stopped; 40 operations
+    of Cloud's door in 0.71 s; an order of `plain-ed` 4 answers `SOURCE_NOT_FOUND`, with nothing recorded.
+  - **Mails that come together (A-462):**
+
+    | What was sent | On 0.1.192 | On 0.1.193 |
+    | --- | --- | --- |
+    | Two at once, eight times | six of the eight second ones with no answer after 45 s | the 16 in 1 to 3 s |
+    | Ten, 0.7 s apart, across the agent's restart | seven 110 s late | the ten in 1 to 9 s |
+    | Eight at once | four 310 s late | the eight within 3 s |
+
+  - **The ED's notes (A-458):** three rounds of four later results and two reminders, all told, and none
+    left open.
+  - **`no_answer` (A-464):** 48 short requests, all answered; three mails that thanked or asked for no
+    answer, nothing sent.
+  - **A stop (A-463):** an agent and a mailbox stopped, no warning from either.
+  - **Nothing lost, as on 0.1.192:** the agent down, both nodes restarted with a mail in the middle, a turn
+    cut, the mailbox's node down, and a capability's later result with the agent down, which its WF sent
+    five times.
+  - **What it deals with:** set through Cloud's door in 0.80 s and taken by the agent 11.4 s after the
+    order; asked alone for what is not its own, it says so in 2 s.
+  - **The FAIL is an old line:** the note that 0.1.192's run had left open.
+- **Found after it, and fixed in 0.1.194.** The four refusals of the deploy led to two steps of the gate that
+  this version does not pass:
+  - **A restart of the motherbee cuts every mailbox (A-465).** With SY.identity and SY.vault restarted in a
+    release's order, under eight mails, three times: the three mailboxes cut each time. Of the 24 mails none
+    was lost, 17 were answered late, up to 7 minutes.
+  - **An agent does not wait for its key (A-466).** Six of those 24, and one sent with SY.vault frozen, were
+    told of a problem with the AI provider.
+  - **Identity's memory cannot be read while it is rewritten (A-467):** an ED without its person for 10 s,
+    twice in the three rounds.
+  - The three are older than this version.
+- **Clean:** with 0.1.194's gate, which uses the same two EDs.
+- **Rollback:** snapshot `pre-mailnow-0-1-193`.
+
 ## 0.1.192 — a message is not lost while its node is down (A-454), and an ED knows what it deals with
 
 - **Date:** 2026-12-07 (22:56Z) · **Previous version:** 0.1.191 · **Commit:** `251c5c73`.
@@ -232,7 +295,8 @@
   (worker1 last, 39.1 s after the call), health 6.7 s, clean. The timeline: no ERROR, 71 WARN, the
   deploy's usual.
 - **The standing ED around it:** a mail sent while it ran (22:58:37Z) was answered 3 s later, before its
-  two nodes moved to 0.1.192 (23:00:00Z); the next one in 12.3 s. Taken up to `plain-ed` 5: active in
+  two nodes moved to 0.1.192 (23:00:00Z). Its mailbox did not start then, and was down for 48 s (A-465,
+  found in 0.1.193's deploy); the next mail was answered in 12.3 s. Taken up to `plain-ed` 5: active in
   8.1 s, its agent not restarted, its files the same, and a mail answered in 2.6 s.
 - **Checked on 8.x (the ED's gate whole, 23:03:15–23:48:20Z; `scratchpad/gate-tools/ed_gate.py`,
   git-ignored; 59 PASS, 6 FAIL, 5 to read; on 0.1.191 it had given 32 and 11):**
