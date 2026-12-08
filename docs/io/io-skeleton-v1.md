@@ -547,7 +547,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
 - **The person is confirmed** when identity's shared memory, in the IO's hive, says that the IO's own
   ILK works for that person with the role `channel`, and that the person is in the IO's tenant. The
   check runs at the instance's start, every second until the person is confirmed, and every 10 s from
-  then on (FINDINGS A-453).
+  then on (FINDINGS A-453). A memory that could not be read, as while SY.identity writes it, says
+  nothing: a confirmed person stays, and is checked again in a second (since 0.1.194, FINDINGS A-467).
 - **Until then nothing is taken:** an arrival is not taken (`person_unconfirmed`), and the channel
   brings it again. A person set or cleared by `CONFIG_SET` applies at once, with the new instance.
 - **Every message** carries the person as `dst_ilk`.

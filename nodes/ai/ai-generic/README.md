@@ -166,9 +166,11 @@ Executive's, for its conscious, which SY.deploy writes at `run_node`
   is kept in `config.json` and takes effect at the next start; until then the status names the
   person the node runs with.
 - **Confirmed by identity:** while the node's own ILK's entry in its hive's identity SHM works for
-  that person (`works_for`) as its `conscious` (`work_role`), read at start and every 10 s, the
-  node's solution replies carry the person as `src_ilk` ([Messages](#messages)). Otherwise they
-  carry its own ILK, the status says why, and the journal WARNs at most once a minute.
+  that person (`works_for`) as its `conscious` (`work_role`), the node's solution replies carry the
+  person as `src_ilk` ([Messages](#messages)). Otherwise they carry its own ILK, the status says why,
+  and the journal WARNs at most once a minute. The entry is read at start, every second until the
+  person is confirmed and every 10 s from then on. One that could not be read changes nothing: a
+  confirmed person stays (since 0.1.194, FINDINGS A-467).
 - **Blank or absent:** nothing is read and nothing changes.
 - **A node that starts with one** is a Digital Executive's conscious: it has `ask_capability` and
   `no_answer` ([Tools](#tools)), its ED's own files ([The ED's own files](#the-eds-own-files)) and its

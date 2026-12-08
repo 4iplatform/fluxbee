@@ -39,10 +39,7 @@ use crate::message::{
 use crate::node_trait::AiNode;
 use crate::refusal_log::RefusalLog;
 use crate::sent_answers::{SentAnswer, SentAnswers};
-use crate::speaks_as::{
-    configured_person, confirm_speaks_as, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus,
-    SPEAKS_AS_CHECK_INTERVAL,
-};
+use crate::speaks_as::{configured_person, own_entry_in_shm, SpeaksAsCheck, SpeaksAsStatus};
 use crate::tasks::{is_task_answer, task_fire_of, Task};
 
 /// The code of the error that goes in place of a reply over the frame limit (FINDINGS A-294,
@@ -2271,8 +2268,8 @@ fn stamp_reply(
 }
 
 /// Starts the check of the person the config says the agent speaks as (`crate::speaks_as`): once
-/// now, before the first message is taken, and then every `SPEAKS_AS_CHECK_INTERVAL`, reading the
-/// agent's own ILK's entry in the identity SHM of its hive. None, and nothing read, while the
+/// now, before the first message is taken, and then as often as `SpeaksAsCheck::check` says, reading
+/// the agent's own ILK's entry in the identity SHM of its hive. None, and nothing read, while the
 /// config names no person.
 fn start_speaks_as_check(
     config: &RuntimeConfig,
@@ -2282,18 +2279,19 @@ fn start_speaks_as_check(
     let person = configured_person(config.speaks_as.as_deref())?.to_string();
     let self_ilk = config.self_ilk_id.clone();
     let check = move || {
-        let outcome = confirm_speaks_as(&person, self_ilk.as_deref(), |ilk| {
-            own_entry_in_shm(&node_name, ilk)
-        });
-        metrics
-            .speaks_as
-            .record(&node_name, &person, outcome, Instant::now());
+        metrics.speaks_as.check(
+            &node_name,
+            &person,
+            self_ilk.as_deref(),
+            |ilk| own_entry_in_shm(&node_name, ilk),
+            Instant::now(),
+        )
     };
-    check();
+    let mut wait = check();
     Some(tokio::spawn(async move {
         loop {
-            sleep(SPEAKS_AS_CHECK_INTERVAL).await;
-            check();
+            sleep(wait).await;
+            wait = check();
         }
     }))
 }

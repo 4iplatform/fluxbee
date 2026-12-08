@@ -891,8 +891,11 @@ A-457; `src/no_answer.rs`).
     - **Confirmed by identity, never by the config alone:** the agent's own ILK's entry
       (`self_ilk_id`) in its hive's identity SHM has `works_for` equal to `speaks_as` and
       `work_role` `conscious` (`confirm_speaks_as`). The runtime reads that entry once before it
-      takes its first message and again every 10 s (`SPEAKS_AS_CHECK_INTERVAL`, ai.generic's
-      definition poll's default), and keeps the outcome where each reply reads it.
+      takes its first message, every second until the person is confirmed and every 10 s from then
+      on (`SPEAKS_AS_CHECK_INTERVAL`, ai.generic's definition poll's default), and keeps the outcome
+      where each reply reads it. An entry that could not be read, as while SY.identity writes the
+      region, says nothing: a confirmed person stays, and the entry is read again in a second (since
+      0.1.194, FINDINGS A-467).
     - **While confirmed,** a solution reply with no `src_ilk` carries the person (below).
     - **While not,** every reply is as without a person; a WARN names the node, the person and why
       (`the agent does not speak as the person its config names`), at most once a minute, and the

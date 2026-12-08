@@ -925,8 +925,9 @@ of it could only be as new or older. So that is all it sends, and all the primar
     lay it out from the limits in its header; limits below what the store holds stop the start
     instead ([shared-memory.md](shared-memory.md) §7).
 - **Updates:**
-  - each write applies its deltas incrementally (`apply_identity_shm_deltas`); a lifecycle change
-    rebuilds the whole region;
+  - each write applies its deltas incrementally (`apply_identity_shm_deltas`); a lifecycle change,
+    and on a replica whatever the primary sends, rebuilds the whole region in one write, which clears
+    only the slots in use ([sy-identity.md](../nodes/sy-identity.md), FINDINGS A-467);
   - an SHM failure is logged and does not block the answer nor the replication;
   - the heartbeat is refreshed every 5 s. The header `seq` changes on every write; SY.cognition
     uses it to know when its cached agent ILKs are stale (`identity_shm_seq_from_hive_id`).

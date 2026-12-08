@@ -33,11 +33,11 @@ use fluxbee_ai_sdk::EdZone;
 use json_router::mesh_reply::{self, PageAsk};
 use json_router::release_settings::{self, HiveRole};
 use json_router::shm::{
-    copy_bytes_with_len, ilk_work_role_code, now_epoch_ms, sha256_hex_to_bytes, IchEntry,
-    IdentityRegionLimits, IdentityRegionReader, IdentityRegionWriter, IlkAliasEntry, IlkEntry,
-    TenantEntry, VocabularyEntry, FLAG_ACTIVE, ICH_ADDRESS_MAX_LEN, ICH_CHANNEL_TYPE_MAX_LEN,
-    IDENTITY_DEFINITION_MAX_HANDBOOKS, IDENTITY_DEFINITION_MAX_SKILLS, ILK_FLAG_VIRTUAL,
-    ILK_WORK_ROLE_CAPABILITY, ILK_WORK_ROLE_NONE,
+    copy_bytes_with_len, ich_mapping_entry, ilk_work_role_code, now_epoch_ms, sha256_hex_to_bytes,
+    IchEntry, IdentityRegionLimits, IdentityRegionReader, IdentityRegionWriter, IlkAliasEntry,
+    IlkEntry, TenantEntry, VocabularyEntry, FLAG_ACTIVE, ICH_ADDRESS_MAX_LEN,
+    ICH_CHANNEL_TYPE_MAX_LEN, IDENTITY_DEFINITION_MAX_HANDBOOKS, IDENTITY_DEFINITION_MAX_SKILLS,
+    ILK_FLAG_VIRTUAL, ILK_WORK_ROLE_CAPABILITY, ILK_WORK_ROLE_NONE,
 };
 
 type IdentityError = Box<dyn std::error::Error + Send + Sync>;
@@ -6893,15 +6893,7 @@ fn sync_identity_shm_mappings(
 ) -> Result<(), IdentityError> {
     let entries = identity_shm_entries(store)?;
     let channel_to_ich = &entries.channel_to_ich;
-    writer.write_snapshot_entries(
-        &entries.tenants,
-        &entries.ilks,
-        &entries.ichs,
-        &entries.aliases,
-        &entries.vocabulary,
-    )?;
-
-    let mut mapped_channels = 0u64;
+    let mut mappings = Vec::new();
     let mut lookup_keys: Vec<(String, String, String)> = store.ich_lookup.keys().cloned().collect();
     lookup_keys.sort_unstable();
     for (channel_type, address, tenant_id_key) in lookup_keys {
@@ -6939,26 +6931,33 @@ fn sync_identity_shm_mappings(
             );
             continue;
         };
-        if let Err(err) = writer.upsert_ich_mapping(
+        match ich_mapping_entry(
             &channel_type,
             &address,
             ich_id,
             *ilk_uuid.as_bytes(),
             *scope_uuid.as_bytes(),
         ) {
-            tracing::warn!(
+            Ok(entry) => mappings.push(entry),
+            Err(err) => tracing::warn!(
                 ilk_id = %ilk_id,
                 channel_type = %channel_type,
                 address = %address,
                 error = %err,
-                "failed to upsert identity shm ich mapping"
-            );
-            continue;
+                "failed to build an identity shm ich mapping"
+            ),
         }
-        mapped_channels = mapped_channels.saturating_add(1);
     }
+    writer.write_snapshot_entries(
+        &entries.tenants,
+        &entries.ilks,
+        &entries.ichs,
+        &mappings,
+        &entries.aliases,
+        &entries.vocabulary,
+    )?;
     tracing::debug!(
-        mapped_channels,
+        mapped_channels = mappings.len(),
         tenant_count = entries.tenants.len(),
         ilk_count = entries.ilks.len(),
         ich_count = entries.ichs.len(),

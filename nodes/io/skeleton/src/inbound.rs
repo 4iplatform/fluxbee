@@ -730,7 +730,9 @@ impl Inbound {
     }
 
     /// Checks the person against identity's shared memory, every second until it is confirmed and
-    /// every 10 s from then on, and once it is confirmed, registers the node's address on it, once.
+    /// every 10 s from then on, and once it is confirmed, registers the node's address on it, once. A
+    /// memory that was not read, as while SY.identity writes it, says nothing: a confirmed person
+    /// stays, and is checked again in a second (FINDINGS A-467).
     async fn watch_person(self: Arc<Self>, person: String, address: String) {
         let mut registered = false;
         let mut refused = false;
@@ -744,6 +746,13 @@ impl Inbound {
                     person_rule(own.as_ref(), held.as_ref(), &person, &self.tenant)
                 }
                 (Err(error), _) | (_, Err(error)) => {
+                    if lock(&self.person)
+                        .as_ref()
+                        .is_some_and(|view| view.confirmed)
+                    {
+                        wait = PERSON_CHECK_UNCONFIRMED;
+                        continue;
+                    }
                     Err(format!("identity's shared memory was not read: {error}"))
                 }
             };

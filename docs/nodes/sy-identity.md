@@ -150,6 +150,12 @@ Identity is created in two steps:
 - Name `/jsr-identity-<hive_id>` (`identity_shm_name`); each instance writes its own hive's
   region, with an `is_primary` flag in the header (`IdentityRegionWriter::open_or_create`).
 - Writes are seqlock-guarded; the heartbeat is refreshed every 5 s.
+- **A whole rewrite is one write** (since 0.1.194, FINDINGS A-467): at the start, on a replica for
+  everything the primary sends it, and on a delete, restore or purge. It writes every table at once,
+  the lookup mappings included, and clears only the slots in use, which it finds before it keeps the
+  readers out: `write_snapshot_entries` in `src/shm/mod.rs`. Up to 0.1.193 it cleared every slot of a
+  region sized for its limits, 52 MB by default. That kept the readers out for 16 ms, and for 0.2 s
+  after a start, longer than the 5 ms they wait.
 - Contents: tenants, ILKs (with `handler_node`, the node an ILK belongs to; since the region's
   version 7, `works_for` and `work_role`, whom it works for and its role, which only
   `ILK_SET_WORKS_FOR` sets; and `document_hash`, a person's document's hash prefix, the first 8

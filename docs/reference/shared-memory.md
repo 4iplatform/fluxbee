@@ -98,7 +98,9 @@ progress.
 - **Timeout.** A reader gives up after `SEQLOCK_READ_TIMEOUT_MS` = 5 ms: the snapshot readers return
   `None` or `ShmError::SeqLockTimeout`. The Rust SDK identity reader also waits 5 ms; the Go one
   50 ms (`identitySeqlockTimeoutMs`); SY.opa.rules reads a router header with up to 100 tries 1 ms
-  apart (`readRouterStatus`).
+  apart (`readRouterStatus`). So a write changes only what it must, and looks for it before it begins:
+  up to 0.1.193 a whole rewrite of the identity region cleared its 52 MB under the lock, 16 ms to 0.2 s
+  in which every reader failed (`write_snapshot_entries`, FINDINGS A-467).
 - **`seq` is not a content counter.** Every heartbeat is a write, so `seq` moves at least every 5 s.
   For content use `config_version` (config region) or `policy_version` and `wasm_hash` (OPA
   region). SY.cognition keys its agent-ILK cache on the identity `seq` (`agent_identity_of`), so
@@ -347,12 +349,14 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 
 **Writes** (SY.identity):
 
-- **Full rebuild** (`sync_identity_shm_mappings`), at start and for delete, restore and purge
-  (`is_lifecycle_action`). `write_snapshot_entries` replaces tenants, ILKs, channels, aliases and
-  vocabulary in one write and empties the mapping table; then each mapping goes in with its own
-  write (`upsert_ich_mapping`). Between the two, a lookup by channel misses.
-- **Incremental** (`apply_identity_shm_deltas`): upserts and removals of one tenant, ILK, alias or
-  channel set, each its own write. A failed incremental apply falls back to the full rebuild.
+- **Full rebuild** (`sync_identity_shm_mappings`), at start, on a replica for whatever the primary
+  sends, and for delete, restore and purge (`is_lifecycle_action`). `write_snapshot_entries` replaces
+  tenants, ILKs, channels, mappings, aliases and vocabulary in one write, and clears only the slots in
+  use. Up to 0.1.193 each mapping went in afterwards, with its own write, and a lookup by channel
+  missed in between.
+- **Incremental** (`apply_identity_shm_deltas`, on the primary): upserts and removals of one tenant,
+  ILK, alias or channel set, each its own write. A failed incremental apply falls back to the full
+  rebuild.
 - **Provisioning** (`provision_temporary_ilk`): the ILK, its channels and their mappings in one
   write.
 

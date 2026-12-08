@@ -10,10 +10,12 @@
 //! - **Never from the message:** the person is never copied from the incoming message (its
 //!   `dst_ilk`), or whoever writes one would choose who an agent speaks as (design §7.2).
 //!
-//! The runtime reads its own entry once before its first message and again every
-//! `SPEAKS_AS_CHECK_INTERVAL` (`SpeaksAsCheck`). While the person is not confirmed it behaves as
-//! without one, says why in its status (`SpeaksAsStatus`) and WARNs at most once a minute. With
-//! no person in its config it reads nothing and nothing changes.
+//! The runtime reads its own entry once before its first message, every second until the person
+//! is confirmed and every `SPEAKS_AS_CHECK_INTERVAL` from then on (`SpeaksAsCheck`). While the
+//! person is not confirmed it behaves as without one, says why in its status (`SpeaksAsStatus`)
+//! and WARNs at most once a minute. A region that cannot be read says nothing: a person already
+//! confirmed stays, and the entry is read again in a second (FINDINGS A-467). With no person in
+//! its config it reads nothing and nothing changes.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -27,9 +29,13 @@ use tokio::time::Instant;
 /// SHM, docs/digital-executive-v1-stage-2.md §1.1).
 pub const SPEAKS_AS_WORK_ROLE: &str = "conscious";
 
-/// How often the runtime reads its own ILK's entry again: ai.generic's definition poll's default
-/// (`poll_interval_secs`, 10 s).
+/// How often the runtime reads its own ILK's entry again once the person is confirmed: ai.generic's
+/// definition poll's default (`poll_interval_secs`, 10 s).
 pub const SPEAKS_AS_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How soon it reads it again while the person is not confirmed, or when the entry was not read, as
+/// an IO does for its own (`PERSON_CHECK_UNCONFIRMED`).
+const SPEAKS_AS_CHECK_SOON: Duration = Duration::from_secs(1);
 
 /// The key of a `NODE_STATUS_GET` answer's `extensions` that holds the status.
 pub const SPEAKS_AS_STATUS_KEY: &str = "speaks_as";
@@ -160,6 +166,41 @@ impl SpeaksAsCheck {
 
     pub(crate) fn status(&self) -> Option<SpeaksAsStatus> {
         self.lock().status.clone()
+    }
+
+    /// Checks `speaks_as` against identity once (`confirm_speaks_as`), at `now`, and returns how long
+    /// until the next check. An entry that was not read, as while SY.identity writes the region, is no
+    /// word of identity's: a person it confirmed stays (FINDINGS A-467).
+    pub(crate) fn check(
+        &self,
+        node_name: &str,
+        speaks_as: &str,
+        self_ilk: Option<&str>,
+        own_entry: impl FnOnce(&str) -> std::result::Result<Option<IdentityIlkOption>, String>,
+        now: Instant,
+    ) -> Duration {
+        let mut unread = false;
+        let outcome = confirm_speaks_as(speaks_as, self_ilk, |ilk| {
+            own_entry(ilk).inspect_err(|_| unread = true)
+        });
+        if let Err(reason) = &outcome {
+            if unread && self.confirmed().is_some() {
+                tracing::debug!(
+                    node_name = %node_name,
+                    speaks_as = %speaks_as,
+                    reason = %reason,
+                    "the agent goes on speaking as the person identity confirmed"
+                );
+                return SPEAKS_AS_CHECK_SOON;
+            }
+        }
+        let confirmed = outcome.is_ok();
+        self.record(node_name, speaks_as, outcome, now);
+        if confirmed {
+            SPEAKS_AS_CHECK_INTERVAL
+        } else {
+            SPEAKS_AS_CHECK_SOON
+        }
     }
 
     /// Takes one check's outcome (`confirm_speaks_as`) for `speaks_as`, at `now`. A change is a
@@ -366,6 +407,34 @@ mod tests {
             Err("cleared".to_string()),
             start + Duration::from_secs(60)
         ));
+    }
+
+    /// An entry that was not read keeps the person identity confirmed and is read again soon; one
+    /// that was read and does not name the person takes it away.
+    #[test]
+    fn an_entry_not_read_keeps_the_person_identity_confirmed() {
+        let check = SpeaksAsCheck::default();
+        let look = |read: std::result::Result<Option<IdentityIlkOption>, String>| {
+            check.check(
+                "AI.laura@worker1",
+                ED,
+                Some(AGENT),
+                |_| read,
+                Instant::now(),
+            )
+        };
+        let unread = || Err("being written".to_string());
+
+        assert_eq!(look(unread()), SPEAKS_AS_CHECK_SOON);
+        assert_eq!(check.confirmed(), None, "none was confirmed yet");
+        assert_eq!(
+            look(Ok(Some(entry(Some(ED), Some("conscious"))))),
+            SPEAKS_AS_CHECK_INTERVAL
+        );
+        assert_eq!(look(unread()), SPEAKS_AS_CHECK_SOON);
+        assert_eq!(check.confirmed().as_deref(), Some(ED));
+        assert_eq!(look(Ok(None)), SPEAKS_AS_CHECK_SOON);
+        assert_eq!(check.confirmed(), None);
     }
 
     #[test]

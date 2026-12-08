@@ -418,9 +418,11 @@ one.
 
 - **ai.generic's config takes `speaks_as`,** the ED's ILK, at the top level, written by SY.deploy and
   read at boot. A change takes effect at the next start.
-- **Confirmed by identity:** the node reads its own ILK's entry in the SHM at boot, and again at
-  each move of the region, which it already polls for its definition. It is confirmed while its
-  `works_for` names `speaks_as` with the role `conscious`.
+- **Confirmed by identity:** the node reads its own ILK's entry in the SHM at boot, every second
+  until the person is confirmed and every 10 s from then on. It is confirmed while its `works_for`
+  names `speaks_as` with the role `conscious`. An entry that could not be read, as while SY.identity
+  writes the region, says nothing: the person stays confirmed, and the entry is read again in a second
+  (since 0.1.194, FINDINGS A-467).
 - **The AI SDK's `stamp_reply`:** on a solution-kind reply whose `src_ilk` is empty, it stamps
   `speaks_as` while confirmed, and the node's own ILK otherwise; its status says why.
   - Control replies keep the node's own ILK.

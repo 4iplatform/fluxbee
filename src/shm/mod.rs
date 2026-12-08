@@ -1658,17 +1658,24 @@ impl IdentityRegionWriter {
         Ok(())
     }
 
+    /// Writes the region whole, its lookup mappings (`ich_mapping_entry`) included, in one write: a
+    /// reader finds it as it was or as it is now, never half written. Only the slots in use are
+    /// cleared, and they are found before the write: clearing every slot of a region sized for its
+    /// limits kept the readers out for 16 ms, and for 0.2 s after a start, past the 5 ms they wait
+    /// (FINDINGS A-467).
     pub fn write_snapshot_entries(
         &mut self,
         tenants_src: &[TenantEntry],
         ilks_src: &[IlkEntry],
         ichs_src: &[IchEntry],
+        mappings_src: &[IchMappingEntry],
         aliases_src: &[IlkAliasEntry],
         vocabulary_src: &[VocabularyEntry],
     ) -> Result<(), ShmError> {
         let max_tenants = self.layout.limits.max_tenants as usize;
         let max_ilks = self.layout.limits.max_ilks as usize;
         let max_ichs = self.layout.limits.max_ichs() as usize;
+        let max_ich_mappings = self.layout.limits.max_ich_mappings() as usize;
         let max_ilk_aliases = self.layout.limits.max_ilk_aliases as usize;
         let max_vocabulary = self.layout.limits.max_vocabulary as usize;
 
@@ -1690,6 +1697,12 @@ impl IdentityRegionWriter {
                 max: max_ichs,
             });
         }
+        if mappings_src.len() > max_ich_mappings {
+            return Err(ShmError::ValueTooLong {
+                len: mappings_src.len(),
+                max: max_ich_mappings,
+            });
+        }
         if aliases_src.len() > max_ilk_aliases {
             return Err(ShmError::ValueTooLong {
                 len: aliases_src.len(),
@@ -1707,46 +1720,53 @@ impl IdentityRegionWriter {
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
 
+        let old_tenants = used_slots(tenants, tenants_src.len(), |entry| entry.flags != 0);
+        let old_ilks = used_slots(ilks, ilks_src.len(), |entry| entry.flags != 0);
+        let old_ichs = used_slots(ichs, ichs_src.len(), |entry| entry.flags != 0);
+        let old_mappings = used_slots(mappings, 0, |entry| entry.flags != 0);
+        let old_aliases = used_slots(aliases, aliases_src.len(), |entry| entry.flags != 0);
+        let old_vocabulary = used_slots(vocabulary, vocabulary_src.len(), |entry| entry.flags != 0);
+
         let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        for entry in tenants.iter_mut() {
-            *entry = empty_tenant_entry();
+        for slot in old_tenants {
+            tenants[slot] = empty_tenant_entry();
         }
-        for entry in ilks.iter_mut() {
-            *entry = empty_ilk_entry();
+        for slot in old_ilks {
+            ilks[slot] = empty_ilk_entry();
         }
-        for entry in ichs.iter_mut() {
-            *entry = empty_ich_entry();
+        for slot in old_ichs {
+            ichs[slot] = empty_ich_entry();
         }
-        for entry in mappings.iter_mut() {
-            *entry = empty_ich_mapping_entry();
+        for slot in old_mappings {
+            mappings[slot] = empty_ich_mapping_entry();
         }
-        for entry in aliases.iter_mut() {
-            *entry = empty_ilk_alias_entry();
+        for slot in old_aliases {
+            aliases[slot] = empty_ilk_alias_entry();
         }
-        for entry in vocabulary.iter_mut() {
-            *entry = empty_vocabulary_entry();
+        for slot in old_vocabulary {
+            vocabulary[slot] = empty_vocabulary_entry();
         }
 
-        for (idx, entry) in tenants_src.iter().enumerate() {
-            tenants[idx] = *entry;
-        }
-        for (idx, entry) in ilks_src.iter().enumerate() {
-            ilks[idx] = *entry;
-        }
-        for (idx, entry) in ichs_src.iter().enumerate() {
-            ichs[idx] = *entry;
-        }
-        for (idx, entry) in aliases_src.iter().enumerate() {
-            aliases[idx] = *entry;
-        }
-        for (idx, entry) in vocabulary_src.iter().enumerate() {
-            vocabulary[idx] = *entry;
+        tenants[..tenants_src.len()].copy_from_slice(tenants_src);
+        ilks[..ilks_src.len()].copy_from_slice(ilks_src);
+        ichs[..ichs_src.len()].copy_from_slice(ichs_src);
+        aliases[..aliases_src.len()].copy_from_slice(aliases_src);
+        vocabulary[..vocabulary_src.len()].copy_from_slice(vocabulary_src);
+        for entry in mappings_src {
+            // Each in the first free slot from its hash's, where a lookup probes for it.
+            let start = entry.hash as usize % max_ich_mappings;
+            let free = (start..max_ich_mappings)
+                .chain(0..start)
+                .find(|slot| mappings[*slot].flags == 0);
+            if let Some(slot) = free {
+                mappings[slot] = *entry;
+            }
         }
 
         header.tenant_count = tenants_src.len() as u32;
         header.ilk_count = ilks_src.len() as u32;
         header.ich_count = ichs_src.len() as u32;
-        header.ich_mapping_count = 0;
+        header.ich_mapping_count = mappings_src.len() as u32;
         header.ilk_alias_count = aliases_src.len() as u32;
         header.vocabulary_count = vocabulary_src.len() as u32;
         header.updated_at = now_epoch_ms();
@@ -1762,18 +1782,7 @@ impl IdentityRegionWriter {
         ilk_id: [u8; 16],
         tenant_id: [u8; 16],
     ) -> Result<(), ShmError> {
-        if channel_type.len() > ICH_CHANNEL_TYPE_MAX_LEN {
-            return Err(ShmError::ValueTooLong {
-                len: channel_type.len(),
-                max: ICH_CHANNEL_TYPE_MAX_LEN,
-            });
-        }
-        if address.len() > ICH_ADDRESS_MAX_LEN {
-            return Err(ShmError::ValueTooLong {
-                len: address.len(),
-                max: ICH_ADDRESS_MAX_LEN,
-            });
-        }
+        check_ich_key(channel_type, address)?;
         let (header, _tenants, _ilks, _ichs, mappings, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
@@ -2001,17 +2010,21 @@ impl IdentityRegionWriter {
         Ok(())
     }
 
+    /// Takes an ILK's lookups out of the mapping table. Its slots are found before the write, and each
+    /// is left as a removed one, not as a free one: a lookup stops at a free slot, and would miss an
+    /// entry placed past it (FINDINGS A-467).
     pub fn clear_ich_mappings_for_ilk(&mut self, ilk_id: [u8; 16]) -> Result<u32, ShmError> {
         let (header, _tenants, _ilks, _ichs, mappings, _aliases, _vocabulary) =
             identity_header_and_entries_mut(&mut self.mmap, &self.layout)
                 .ok_or(ShmError::InvalidHeader)?;
+        let slots = used_slots(mappings, 0, |entry| {
+            entry.flags & ICH_MAP_FLAG_OCCUPIED != 0 && entry.ilk_id == ilk_id
+        });
+        let removed = slots.len() as u32;
         let _write_guard = SeqlockWriteGuard::new(&header.seq);
-        let mut removed = 0u32;
-        for entry in mappings.iter_mut() {
-            if entry.flags & ICH_MAP_FLAG_OCCUPIED != 0 && entry.ilk_id == ilk_id {
-                *entry = empty_ich_mapping_entry();
-                removed = removed.saturating_add(1);
-            }
+        for slot in slots {
+            mappings[slot] = empty_ich_mapping_entry();
+            mappings[slot].flags = ICH_MAP_FLAG_TOMBSTONE;
         }
         if removed > 0 {
             header.ich_mapping_count = header.ich_mapping_count.saturating_sub(removed);
@@ -3690,6 +3703,56 @@ fn count_active_nodes(nodes: &[NodeEntry]) -> u32 {
         .count() as u32
 }
 
+/// The slots of `table` in use (`used`), from the slot `from` on.
+fn used_slots<T>(table: &[T], from: usize, used: impl Fn(&T) -> bool) -> Vec<usize> {
+    table
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter(|(_, entry)| used(entry))
+        .map(|(slot, _)| slot)
+        .collect()
+}
+
+/// Refuses a channel whose type or address does not fit the mapping table's fields.
+fn check_ich_key(channel_type: &str, address: &str) -> Result<(), ShmError> {
+    for (value, max) in [
+        (channel_type, ICH_CHANNEL_TYPE_MAX_LEN),
+        (address, ICH_ADDRESS_MAX_LEN),
+    ] {
+        if value.len() > max {
+            return Err(ShmError::ValueTooLong {
+                len: value.len(),
+                max,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// One entry of the mapping table, for `IdentityRegionWriter::write_snapshot_entries`: the lookup of
+/// a channel by its type, its address and its scope (`tenant_id`).
+pub fn ich_mapping_entry(
+    channel_type: &str,
+    address: &str,
+    ich_id: [u8; 16],
+    ilk_id: [u8; 16],
+    tenant_id: [u8; 16],
+) -> Result<IchMappingEntry, ShmError> {
+    check_ich_key(channel_type, address)?;
+    let mut entry = empty_ich_mapping_entry();
+    write_ich_mapping_entry(
+        &mut entry,
+        compute_ich_hash(channel_type, address, tenant_id),
+        channel_type,
+        address,
+        ich_id,
+        ilk_id,
+        tenant_id,
+    );
+    Ok(entry)
+}
+
 fn upsert_ich_mapping_entry(
     mappings: &mut [IchMappingEntry],
     hash: u64,
@@ -4650,6 +4713,49 @@ mod tests {
         cleanup_shm(&name);
     }
 
+    /// A channel whose slot another's took is in the next one: it is found there once the other's
+    /// ILK is taken out.
+    #[test]
+    fn a_lookup_survives_the_removal_of_the_one_before_it() {
+        let name = format!("/jsid-r-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        cleanup_shm(&name);
+        let limits = IdentityRegionLimits {
+            max_ilks: 1,
+            max_tenants: 1,
+            max_vocabulary: 1,
+            max_ilk_aliases: 1,
+        };
+        let mut writer =
+            IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, limits)
+                .expect("open identity region");
+        let scope = [3u8; 16];
+        let slot = |address: &str| {
+            compute_ich_hash("email", address, scope) % u64::from(limits.max_ich_mappings())
+        };
+        let first = "0";
+        let second = (1..1_000)
+            .map(|number| number.to_string())
+            .find(|address| slot(address) == slot(first))
+            .expect("an address of the same slot");
+        writer
+            .upsert_ich_mapping("email", first, [4u8; 16], [5u8; 16], scope)
+            .expect("the first one's");
+        writer
+            .upsert_ich_mapping("email", &second, [6u8; 16], [7u8; 16], scope)
+            .expect("the second one's");
+
+        writer
+            .clear_ich_mappings_for_ilk([5u8; 16])
+            .expect("take the first one out");
+        assert_eq!(writer.resolve_ich_mapping("email", first, scope), None);
+        assert_eq!(
+            writer.resolve_ich_mapping("email", &second, scope),
+            Some(([6u8; 16], [7u8; 16]))
+        );
+
+        cleanup_shm(&name);
+    }
+
     /// The layout shared with the Rust and Go SDKs (go/fluxbee-go-sdk/testdata/identity_layout).
     #[test]
     fn identity_ilk_entry_layout_matches_the_fixture_shared_with_the_sdks() {
@@ -4869,7 +4975,7 @@ mod tests {
             IdentityRegionWriter::open_or_create(&name, Uuid::new_v4(), "sandbox", true, higher)
                 .expect("open identity region");
         writer
-            .write_snapshot_entries(&[tenant], &[ilk_entry([4u8; 16])], &[], &[], &[])
+            .write_snapshot_entries(&[tenant], &[ilk_entry([4u8; 16])], &[], &[], &[], &[])
             .expect("write with the higher limits");
         drop(writer);
 
@@ -4887,7 +4993,7 @@ mod tests {
         );
         let ilk_id = [5u8; 16];
         writer
-            .write_snapshot_entries(&[tenant], &[ilk_entry(ilk_id)], &[], &[], &[])
+            .write_snapshot_entries(&[tenant], &[ilk_entry(ilk_id)], &[], &[], &[], &[])
             .expect("write with the lower limits");
         writer
             .upsert_ich_mapping("whatsapp", "+549111111", [6u8; 16], ilk_id, tenant_id)
@@ -4912,8 +5018,10 @@ mod tests {
         cleanup_shm(&name);
     }
 
+    /// A whole write sets the counts and the lookups it brings, and leaves nothing of what the
+    /// region held: no lookup, and no slot in use past its own.
     #[test]
-    fn identity_write_snapshot_entries_sets_counts_and_resets_mappings() {
+    fn identity_write_snapshot_entries_replaces_what_the_region_held() {
         let name = format!("/jsid-s-{}", &Uuid::new_v4().simple().to_string()[..8]);
         cleanup_shm(&name);
         let limits = IdentityRegionLimits {
@@ -4986,19 +5094,52 @@ mod tests {
             _reserved: [0u8; 22],
         };
 
+        let mapping = |address: &str| {
+            ich_mapping_entry("email", address, [5u8; 16], [4u8; 16], [3u8; 16])
+                .expect("a mapping entry")
+        };
+        let mappings = [mapping("ana@acme.example"), mapping("luis@acme.example")];
         writer
-            .write_snapshot_entries(&[tenant], &[ilk], &[ich], &[alias], &[])
+            .write_snapshot_entries(
+                &[tenant, tenant],
+                &[ilk, ilk],
+                &[ich, ich],
+                &mappings,
+                &[alias, alias],
+                &[],
+            )
             .expect("write snapshot entries");
+        assert_eq!(
+            writer.resolve_ich_mapping("whatsapp", "+549111111", [0u8; 16]),
+            None
+        );
+        for address in ["ana@acme.example", "luis@acme.example"] {
+            assert_eq!(
+                writer.resolve_ich_mapping("email", address, [3u8; 16]),
+                Some(([5u8; 16], [4u8; 16]))
+            );
+        }
+
+        writer
+            .write_snapshot_entries(&[tenant], &[ilk], &[ich], &mappings[..1], &[alias], &[])
+            .expect("write fewer entries");
         let snap = writer.read_snapshot().expect("snapshot");
         assert_eq!(snap.header.tenant_count, 1);
         assert_eq!(snap.header.ilk_count, 1);
         assert_eq!(snap.header.ich_count, 1);
         assert_eq!(snap.header.ilk_alias_count, 1);
-        assert_eq!(snap.header.ich_mapping_count, 0);
+        assert_eq!(snap.header.ich_mapping_count, 1);
         assert_eq!(
-            writer.resolve_ich_mapping("whatsapp", "+549111111", [0u8; 16]),
-            None
+            writer.resolve_ich_mapping("email", "ana@acme.example", [3u8; 16]),
+            Some(([5u8; 16], [4u8; 16]))
         );
+        let (_, tenants, ilks, ichs, mappings, aliases, _) =
+            identity_header_and_entries_mut(&mut writer.mmap, &writer.layout).expect("the region");
+        assert_eq!(used_slots(tenants, 0, |entry| entry.flags != 0), [0]);
+        assert_eq!(used_slots(ilks, 0, |entry| entry.flags != 0), [0]);
+        assert_eq!(used_slots(ichs, 0, |entry| entry.flags != 0), [0]);
+        assert_eq!(used_slots(aliases, 0, |entry| entry.flags != 0), [0]);
+        assert_eq!(used_slots(mappings, 0, |entry| entry.flags != 0).len(), 1);
 
         cleanup_shm(&name);
     }

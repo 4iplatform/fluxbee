@@ -208,8 +208,9 @@ gives one of three answers (`IlkTenantRead`, `ilk_tenant_in_region`):
   (`deterministic_system_ilk_id("SY.identity@<hive>")`, seeded before its first write, so every
   region SY.identity wrote holds it) but not the case's. Mostly SY.identity has no such ILK, or
   holds it marked deleted; two other paths read the same and are not told apart (below);
-- **unreadable**: the read failed (SY.identity was rewriting the whole region, which holds a reader
-  past its 5 ms seqlock wait, or creating it again, or it is gone), or the region does not hold
+- **unreadable**: the read failed (SY.identity was writing the region for longer than a reader's 5 ms
+  seqlock wait, as every whole rewrite did up to 0.1.193, FINDINGS A-467, or creating it again, or it
+  is gone), or the region does not hold
   SY.identity's own ILK: created again empty, when SY.identity starts with other limits, and not
   written yet ([shared memory](../reference/shared-memory.md) §7). It says nothing of the case.
 

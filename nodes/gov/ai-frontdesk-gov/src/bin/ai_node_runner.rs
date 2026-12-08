@@ -446,9 +446,9 @@ struct ShmReadRetry {
     backoff: &'static [Duration],
 }
 
-/// Three reads again, after 50 ms, 200 ms and 500 ms: past a rebuild of the whole region, which
-/// holds a reader past its 5 ms while SY.identity writes it (at its start, and on a delete, restore
-/// or purge), and past its creation again at a start with other limits. A region that cannot be
+/// Three reads again, after 50 ms, 200 ms and 500 ms: past a rebuild of the whole region, which up to
+/// 0.1.193 held a reader past its 5 ms (FINDINGS A-467), and past its creation again when
+/// SY.identity starts with other limits. A region that cannot be
 /// read costs 0.75 s and the reads, before the registration's own 8 s (`REGISTER_DEADLINE`): under
 /// the 10 s io.api waits for a handoff, which reads it once (its registration takes the tenant the
 /// handoff read, `IlkRegisterTool::case_tenant`).
