@@ -1881,6 +1881,7 @@ Leave this message unanswered: nothing is sent to anyone.
 - **Returns:** `{status: "ok", answered: false}`: nothing will be sent. End your turn.
 - **Errors:**
   - `answer_expected`: Someone waits for this turn's answer, and the message says who: write it.
+  - `no_reason`: `why` gives no reason, so the message is not left unanswered: write your answer, or call it again with the reason.
 
 Input:
 

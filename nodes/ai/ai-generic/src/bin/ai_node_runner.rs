@@ -11801,7 +11801,7 @@ mod tests {
 
     /// FINDINGS A-457: a model that ends with no text is asked once more in the same loop, so it
     /// keeps what its tools gave, and an ED can leave the message unanswered then: what it writes
-    /// after that is not sent.
+    /// after that is not sent. One that called `no_answer` with no reason still answers (A-464).
     #[tokio::test]
     async fn a_turn_that_ends_with_no_text_is_asked_once_more_in_its_loop() {
         let run = |model: TurnByTurn| async move {
@@ -11842,12 +11842,23 @@ mod tests {
 
         let model = TurnByTurn::new(vec![
             (None, None),
-            (None, Some((NO_ANSWER_TOOL, json!({"why": "a thank-you"})))),
+            (
+                None,
+                Some((NO_ANSWER_TOOL, json!({"why": "a thank-you that closes it"}))),
+            ),
             (Some("No respondo."), None),
         ]);
         let (answer, left_out, ..) = run(model).await;
         assert_eq!(answer, None);
-        assert_eq!(left_out.as_deref(), Some("a thank-you"));
+        assert_eq!(left_out.as_deref(), Some("a thank-you that closes it"));
+
+        let model = TurnByTurn::new(vec![
+            (None, Some((NO_ANSWER_TOOL, json!({"why": "placeholder"})))),
+            (Some("De nada."), None),
+        ]);
+        let (answer, left_out, ..) = run(model).await;
+        assert_eq!(answer, Some(AiBehaviorOutput::text("De nada.").into()));
+        assert_eq!(left_out, None);
     }
 
     /// Stands in for `publish_html_page`: answers each call with `answer`, as the tool does.

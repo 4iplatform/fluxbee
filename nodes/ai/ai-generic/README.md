@@ -652,7 +652,8 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     sent, whatever the model writes or makes after it, and an INFO line, *the agent leaves the message
     unanswered*, says why. Only a person's message can be left so: for a WF's request, a message with a
     `response_envelope`, a capability's result or a due task whose answer reaches a person it answers
-    `answer_expected`, and the turn goes on. The AI SDK's `no_answer` module holds it.
+    `answer_expected`, and the turn goes on. So it does when `why` gives no reason, with fewer than 20
+    characters: `no_reason` (since 0.1.193, A-464). The AI SDK's `no_answer` module holds it.
   - `own_file_read` and `own_file_edit` on the same node, with the same ED
     ([The ED's own files](#the-eds-own-files)). The model names only the file, `MEMORY.md` or
     `EVENTS.md`, never a path; any other name is `unknown_file`. The first gives the file's text,

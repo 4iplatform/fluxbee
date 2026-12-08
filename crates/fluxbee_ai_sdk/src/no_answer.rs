@@ -22,8 +22,14 @@ use crate::{AiSdkError, Result};
 /// The tool's name.
 pub const NO_ANSWER_TOOL: &str = "no_answer";
 
-/// What the tool names its refusal with (its card's `errors`).
+/// What the tool names its refusals with (its card's `errors`).
 const ANSWER_EXPECTED: &str = "answer_expected";
+const NO_REASON: &str = "no_reason";
+
+/// The fewest characters of a `why`. A model that calls the tool by mistake fills it in with a word
+/// (*"placeholder"*, FINDINGS A-464), and the person who asked would get nothing. The card does not
+/// say it: a reason is always longer.
+const WHY_MIN_CHARS: usize = 20;
 
 /// The most characters of `why` the node keeps, for its log.
 const WHY_MAX_CHARS: usize = 200;
@@ -172,10 +178,17 @@ impl AgentTool for NoAnswerTool {
                 },
                 "required": ["status", "answered"]
             }),
-            errors: vec![ToolErrorCode::new(
-                ANSWER_EXPECTED,
-                "Someone waits for this turn's answer, and the message says who: write it.",
-            )],
+            errors: vec![
+                ToolErrorCode::new(
+                    ANSWER_EXPECTED,
+                    "Someone waits for this turn's answer, and the message says who: write it.",
+                ),
+                ToolErrorCode::new(
+                    NO_REASON,
+                    "`why` gives no reason, so the message is not left unanswered: write your \
+                     answer, or call it again with the reason.",
+                ),
+            ],
         }
     }
 
@@ -184,17 +197,24 @@ impl AgentTool for NoAnswerTool {
             |problem: String| AiSdkError::Protocol(format!("{NO_ANSWER_TOOL}: {problem}"));
         let args: NoAnswerArgs = serde_json::from_value(arguments)
             .map_err(|err| invalid(format!("invalid arguments (expected {{why}}): {err}")))?;
-        let why: String = one_line(&args.why).chars().take(WHY_MAX_CHARS).collect();
-        if why.is_empty() {
-            return Err(invalid("`why` is empty".to_string()));
-        }
-        if let Goes::ToWhoWaits(waits) = self.answer.goes {
-            return Ok(json!({
+        let refused = |code: &str, message: &str| {
+            json!({
                 "status": "error",
-                "error_code": ANSWER_EXPECTED,
-                "message": format!("{NO_ANSWER_TOOL}: {waits}"),
+                "error_code": code,
+                "message": format!("{NO_ANSWER_TOOL}: {message}"),
                 "retryable": false
-            }));
+            })
+        };
+        if let Goes::ToWhoWaits(waits) = self.answer.goes {
+            return Ok(refused(ANSWER_EXPECTED, waits));
+        }
+        let why: String = one_line(&args.why).chars().take(WHY_MAX_CHARS).collect();
+        if why.chars().count() < WHY_MIN_CHARS {
+            return Ok(refused(
+                NO_REASON,
+                "`why` gives no reason, so the message is not left unanswered. If it needs an \
+                 answer, write it now; if it needs none, call this again and say why",
+            ));
         }
         *self
             .answer
@@ -238,7 +258,11 @@ mod tests {
         let person = Arc::new(TurnAnswer::of_turn(&message(IO, json!({}))));
         assert!(!person.may_be_none());
         let tool = NoAnswerTool::new(person.clone());
-        assert!(tool.call(json!({"why": " \n"})).await.is_err());
+        for no_reason in [" \n", "placeholder"] {
+            let refused = tool.call(json!({ "why": no_reason })).await.unwrap();
+            assert_eq!(refused["error_code"], json!(NO_REASON));
+            assert_eq!(person.left_out(), None);
+        }
         let answer = tool
             .call(json!({"why": "a thank-you\nthat closes it"}))
             .await;

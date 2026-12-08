@@ -689,7 +689,9 @@ A-457; `src/no_answer.rs`).
 - **`no_answer {why}`** (`NoAnswerTool::new(answer)`, its card in [the tool
   catalog](../../docs/reference/agent-tools.md)). The node makes it per turn with the turn's
   `TurnAnswer`, on every turn of an ED's conscious, so the tools are the same on each and the provider's
-  cache holds them. `why` is for the node's log, 200 characters at most.
+  cache holds them. `why` is for the node's log, 200 characters at most. One of fewer than 20 gives no
+  reason: it is what a model writes when it calls the tool by mistake (since 0.1.193, A-464). The tool
+  then answers `no_reason`, nothing is left out, and the model writes its answer or gives the reason.
 - **`TurnAnswer`** (`of_turn(msg)`, `of_task(task)`) says where the turn's answer goes:
   - **to a person** who wrote through an IO node: it can be left out;
   - **to someone who waits for it:** a WF that asked, a message that names its answer's form

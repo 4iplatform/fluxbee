@@ -1810,6 +1810,10 @@
         {
           "code": "answer_expected",
           "meaning": "Someone waits for this turn's answer, and the message says who: write it."
+        },
+        {
+          "code": "no_reason",
+          "meaning": "`why` gives no reason, so the message is not left unanswered: write your answer, or call it again with the reason."
         }
       ]
     },
