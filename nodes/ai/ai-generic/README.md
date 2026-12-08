@@ -242,7 +242,7 @@ A Digital Executive's conscious keeps its ED's tasks
 
 ## The key
 
-On every request the node reads the key of its provider from SY.vault:
+At its start, and on every request, the node reads the key of its provider from SY.vault:
 
 - **the provider** is `behavior.provider`; without it, the hive's `ai.default_provider`
   ([The hive's ai](#the-hives-ai)), or OpenAI without an `ai`;
@@ -250,8 +250,9 @@ On every request the node reads the key of its provider from SY.vault:
   owns, else one assigned to it, else the tenant's general key (no owner, no assigned node);
 - **with a vault that does not answer, or cannot say yet,** as with the motherbee down, the turn goes
   on with the last key the vault gave this node (since 0.1.195, FINDINGS A-466), held in its memory
-  alone. With none yet, as after the node's own start, the vault is asked again for up to 60 s;
-  nothing of the turn has run by then;
+  alone. The node asks for it at its start, in the background, so a first turn has one too. With none
+  yet, as for a node started with the motherbee down, the turn asks again for up to 60 s; nothing of
+  it has run by then;
 - **a failed lookup** is a provider that gives no answer: the person gets the fixed text, and a
   WF's menu or a response envelope a `missing_ai_api_key` error whose `reply` is that text (see
   [Messages](#messages)).

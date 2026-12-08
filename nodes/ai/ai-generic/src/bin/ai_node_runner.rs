@@ -1675,9 +1675,7 @@ impl GenericAiNode {
     /// node's provider's (`effective_ai_engine`), and only in its tenant: one this node owns,
     /// one assigned to it, or its tenant's general one (docs/ilk-tenant-model-v1.md §2.2). The
     /// root tenant's keys are the core's. Nodes do not name a Vault key. It is read once, before
-    /// the turn does anything. While the vault gives no verdict, as with the motherbee down, the turn
-    /// goes on with the last key it gave this node or, with none yet, waits for it up to
-    /// `VAULT_BOOT_WAIT` (FINDINGS A-466). Without a key the error is `MissingKey`, whose person gets
+    /// the turn does anything (`ai_key`). Without a key the error is `MissingKey`, whose person gets
     /// the fixed text (FINDINGS A-184).
     async fn resolve_ai_credential(
         &self,
@@ -1690,20 +1688,8 @@ impl GenericAiNode {
                 "no vault client (the node has no self ILK)".to_string(),
             ));
         };
-        let tenant = self
-            .self_tenant_id
-            .as_deref()
-            .unwrap_or(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID);
-        match vault
-            .resolve_resource_or_last(
-                provider.resource_type(),
-                tenant,
-                Duration::from_secs(5),
-                fluxbee_sdk::VAULT_BOOT_WAIT,
-                &self.node_name,
-            )
-            .await
-        {
+        let tenant = self.key_tenant();
+        match ai_key(vault, &self.node_name, tenant, provider).await {
             Ok(Some(value)) => match extract_ai_api_key_from_value(&value) {
                 Some(api_key) => Ok(ResolvedAiCredential { provider, api_key }),
                 None => Err(missing(format!(
@@ -1715,6 +1701,30 @@ impl GenericAiNode {
             ))),
             Err(err) => Err(missing(format!("SY.vault lookup failed: {err}"))),
         }
+    }
+
+    /// The tenant whose keys this node uses.
+    fn key_tenant(&self) -> &str {
+        self.self_tenant_id
+            .as_deref()
+            .unwrap_or(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID)
+    }
+
+    /// Asks SY.vault for the node's key at its start, as an IO does for its password, so that a first
+    /// turn that comes with the motherbee down has one to go on with (FINDINGS A-466). In the
+    /// background: the node serves meanwhile, and each turn asks by itself.
+    async fn ask_for_its_first_key(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let ai = match self.behavior.read().await.as_ref() {
+            Some(NodeBehavior::AiChat(ai)) => ai.clone(),
+            _ => return None,
+        };
+        let (provider, _) = self.ai_engine_in_effect(&ai).provider.ok()?;
+        let vault = self.vault.clone()?;
+        let (node_name, tenant) = (self.node_name.clone(), self.key_tenant().to_string());
+        Some(tokio::spawn(async move {
+            // The client keeps the key, and logs a vault that gives no verdict.
+            let _ = ai_key(&vault, &node_name, &tenant, provider).await;
+        }))
     }
 
     /// A control verb runs only as the router's authority gate delivers it, from the node that
@@ -6362,6 +6372,26 @@ fn vault_client_for(
     ))
 }
 
+/// The key of `provider` that SY.vault gives the node `node_name` in `tenant`. While the vault gives no
+/// verdict, as with the motherbee down, it is the last one it gave the node or, with none yet, waited
+/// for up to `VAULT_BOOT_WAIT` (FINDINGS A-466).
+async fn ai_key(
+    vault: &VaultClient,
+    node_name: &str,
+    tenant: &str,
+    provider: AiProvider,
+) -> Result<Option<Value>, fluxbee_sdk::VaultError> {
+    vault
+        .resolve_resource_or_last(
+            provider.resource_type(),
+            tenant,
+            Duration::from_secs(5),
+            fluxbee_sdk::VAULT_BOOT_WAIT,
+            node_name,
+        )
+        .await
+}
+
 /// ai.generic's plug-in to the SDK's canonical managed control-plane. It supplies ONLY how to
 /// validate + materialize an AI node config; the SDK owns the single-config boot/persist/lifecycle so
 /// this node can no longer diverge (the two-location shadow bug is structurally impossible now).
@@ -6612,6 +6642,7 @@ async fn run_managed_node(
         ai_node.own_files.clone(),
         ai_node.runtime_load.clone(),
     );
+    ai_node.ask_for_its_first_key().await;
     let runtime = node_runtime(dispatcher, ai_node);
     // Told to stop, the turns in hand end first, 20 s at most (FINDINGS A-454).
     let asked = async {
@@ -13571,89 +13602,103 @@ mod tests {
         );
     }
 
-    /// FINDINGS A-466: a turn that starts while the motherbee restarts waits for its key. The router
-    /// has no SY.vault yet, then SY.vault does not know who asks yet; asked again, it hands it over.
-    /// The next turn, with the motherbee down, goes on with that key at once.
+    /// FINDINGS A-466: the first key is waited for, whether the node's start asks for it or a turn while
+    /// the motherbee restarts. The router has no SY.vault yet, then SY.vault does not know who asks yet;
+    /// asked again, it hands it over. A turn with the motherbee down then goes on with that key at once.
     #[tokio::test]
-    async fn a_turn_waits_for_its_first_key_and_the_next_goes_on_with_it() {
+    async fn the_first_key_is_waited_for_and_a_turn_goes_on_with_it() {
         const TENANT: &str = "tnt:33333333-3333-4333-8333-333333333333";
-        let (dispatcher, mut vault) = fluxbee_sdk::RouterDispatcherTestHarness::new(
-            "AI.generic@motherbee",
-            build_ai_generic_rpc_profile().expect("profile"),
-        );
-        let mut node = test_node();
-        node.self_tenant_id = Some(TENANT.to_string());
-        node.vault = vault_client_for(
-            dispatcher,
-            "AI.generic@motherbee",
-            Some("ilk:11111111-1111-4111-8111-111111111111"),
-        );
-        let gone = (
-            "VAULT_LIST",
-            fluxbee_sdk::protocol::MSG_UNREACHABLE,
-            json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
-        );
-        let sy_vault = async {
-            for (asked, msg, answer) in [
-                gone.clone(),
-                (
-                    "VAULT_LIST",
-                    "VAULT_LIST_RESPONSE",
-                    json!({
-                        "status": "error",
-                        "error_code": "IDENTITY_UNAVAILABLE",
-                        "message": "caller is not in the identity SHM"
-                    }),
-                ),
-                (
-                    "VAULT_LIST",
-                    "VAULT_LIST_RESPONSE",
-                    json!({"status": "ok", "count": 1, "secrets": [{
-                        "key": "anthropic/sales",
-                        "metadata": {"tenant_id": TENANT, "resource_type": "anthropic"},
-                        "version": 1,
-                        "has_value": true,
-                        "access_count": 0
-                    }]}),
-                ),
-                (
-                    "VAULT_GET",
-                    "VAULT_GET_RESPONSE",
-                    json!({
-                        "status": "ok",
-                        "key": "anthropic/sales",
-                        "value": {"api_key": "test-key"}
-                    }),
-                ),
-            ] {
+        for at_start in [true, false] {
+            let (dispatcher, mut vault) = fluxbee_sdk::RouterDispatcherTestHarness::new(
+                "AI.generic@motherbee",
+                build_ai_generic_rpc_profile().expect("profile"),
+            );
+            let mut node = test_node();
+            node.self_tenant_id = Some(TENANT.to_string());
+            node.vault = vault_client_for(
+                dispatcher,
+                "AI.generic@motherbee",
+                Some("ilk:11111111-1111-4111-8111-111111111111"),
+            );
+            *node.behavior.write().await = Some(ai_chat(
+                Some(AiProvider::Anthropic),
+                Some("claude-sonnet-5-5"),
+            ));
+            let gone = (
+                "VAULT_LIST",
+                fluxbee_sdk::protocol::MSG_UNREACHABLE,
+                json!({"reason": "NODE_NOT_FOUND", "original_dst": "SY.vault@motherbee"}),
+            );
+            let sy_vault = async {
+                for (asked, msg, answer) in [
+                    gone.clone(),
+                    (
+                        "VAULT_LIST",
+                        "VAULT_LIST_RESPONSE",
+                        json!({
+                            "status": "error",
+                            "error_code": "IDENTITY_UNAVAILABLE",
+                            "message": "caller is not in the identity SHM"
+                        }),
+                    ),
+                    (
+                        "VAULT_LIST",
+                        "VAULT_LIST_RESPONSE",
+                        json!({"status": "ok", "count": 1, "secrets": [{
+                            "key": "anthropic/sales",
+                            "metadata": {"tenant_id": TENANT, "resource_type": "anthropic"},
+                            "version": 1,
+                            "has_value": true,
+                            "access_count": 0
+                        }]}),
+                    ),
+                    (
+                        "VAULT_GET",
+                        "VAULT_GET_RESPONSE",
+                        json!({
+                            "status": "ok",
+                            "key": "anthropic/sales",
+                            "value": {"api_key": "test-key"}
+                        }),
+                    ),
+                ] {
+                    let request = vault
+                        .next_outgoing_within(Duration::from_secs(5))
+                        .await
+                        .expect(asked);
+                    assert_eq!(request.meta.msg.as_deref(), Some(asked));
+                    vault
+                        .inject(vault_reply(&request, msg, answer))
+                        .await
+                        .expect(msg);
+                }
+            };
+            let first = async {
+                if at_start {
+                    let asked = node.ask_for_its_first_key().await;
+                    asked.expect("an agent asks").await.expect("the lookup");
+                } else {
+                    let key = node.resolve_ai_credential(AiProvider::Anthropic).await;
+                    assert_eq!(key.expect("the key").api_key, "test-key");
+                }
+            };
+            tokio::join!(first, sy_vault);
+
+            let motherbee_down = async {
                 let request = vault
                     .next_outgoing_within(Duration::from_secs(5))
                     .await
-                    .expect(asked);
-                assert_eq!(request.meta.msg.as_deref(), Some(asked));
+                    .expect("the vault is asked at each turn");
+                let (_, msg, answer) = gone;
                 vault
                     .inject(vault_reply(&request, msg, answer))
                     .await
                     .expect(msg);
-            }
-        };
-        let (key, ()) = tokio::join!(node.resolve_ai_credential(AiProvider::Anthropic), sy_vault);
-        assert_eq!(key.expect("the key").api_key, "test-key");
-
-        let motherbee_down = async {
-            let request = vault
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("the vault is asked at each turn");
-            let (_, msg, answer) = gone;
-            vault
-                .inject(vault_reply(&request, msg, answer))
-                .await
-                .expect(msg);
-        };
-        let turn = node.resolve_ai_credential(AiProvider::Anthropic);
-        let (key, ()) = tokio::join!(turn, motherbee_down);
-        assert_eq!(key.expect("the last key").api_key, "test-key");
+            };
+            let turn = node.resolve_ai_credential(AiProvider::Anthropic);
+            let (key, ()) = tokio::join!(turn, motherbee_down);
+            assert_eq!(key.expect("the last key").api_key, "test-key");
+        }
     }
 
     // --- get_current_time: SY.timer of the agent's own hive ---

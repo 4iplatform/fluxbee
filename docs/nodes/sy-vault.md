@@ -85,9 +85,9 @@ Details that follow from the code:
 - A node that asks at each use, as an agent at each turn, goes on with the last secret the vault
   gave it while the vault gives no verdict, as with the motherbee down; only with none yet does it
   ask again as above (`VaultClient::resolve_resource_or_last`, since 0.1.195, FINDINGS A-466). So
-  do ai.generic, SY.frontdesk.gov and SY.cognition. The last one is in the node's memory alone: its
-  restart forgets it. The vault's word is always taken: another secret takes its place, and none,
-  or a refusal, forgets it.
+  do ai.generic, SY.frontdesk.gov and SY.cognition, which ask at their start too. The last one is in
+  the node's memory alone: its restart forgets it. The vault's word is always taken: another secret
+  takes its place, and none, or a refusal, forgets it.
 - SY.storage and SY.identity take a new postgres secret only by restarting. Until 0.1.188 they
   restarted once more whenever the announcement landed, about 5 s after their own start in every
   release (FINDINGS A-420). Now, while their pool runs with a secret, they ask the vault once
