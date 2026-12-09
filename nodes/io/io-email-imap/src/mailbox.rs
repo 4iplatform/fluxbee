@@ -191,8 +191,9 @@ impl Inner {
 
     async fn send(self: &Arc<Self>, out: Outbound) -> Sent {
         let until = Instant::now() + SEND_TIME;
+        // Until a credential is saved again: the agent keeps the answer and sends it then (A-459).
         if let Some(reason) = lock(&self.refused).clone() {
-            return Sent::Failed(format!("{reason}; the IO waits for a new credential"));
+            return Sent::Later(format!("{reason}; the IO waits for a new credential"));
         }
         let settings = &self.settings;
         let ed = Ed {
@@ -301,15 +302,17 @@ impl Inner {
                     Sent::Retry(None)
                 }
                 Trouble::Lasting(reason) => Sent::Failed(reason),
+                // Both come before MAIL FROM, so nothing went: the agent keeps the answer and sends
+                // it again once a person fixes it (A-459).
                 Trouble::Login(reason) => {
                     *lock(&self.refused) = Some(reason.clone());
                     self.halt(Connection::AuthFailed(reason.clone()), &reason);
-                    Sent::Failed(reason)
+                    Sent::Later(reason)
                 }
                 Trouble::Untrusted(untrusted) => {
                     self.smtp_checked.store(false, Ordering::SeqCst);
                     self.halt(untrusted.connection(), &untrusted.detail);
-                    Sent::Failed(untrusted.detail)
+                    Sent::Later(untrusted.detail)
                 }
             },
         }
@@ -529,6 +532,34 @@ mod tests {
         assert_eq!(
             sent,
             Sent::Failed("'chat' is not a reply this channel makes".to_string())
+        );
+    }
+
+    /// After a refused login an answer is given back to go later, not lost: its agent sends it again
+    /// once a credential is saved (A-459).
+    #[tokio::test]
+    async fn a_send_after_a_refused_login_may_go_later() {
+        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        *lock(&mailbox.inner.refused) = Some("the server refused the login".to_string());
+        let sent = mailbox
+            .send(Outbound {
+                text: "hola".to_string(),
+                files: Vec::new(),
+                reply: Reply {
+                    kind: MAIL_NEW.to_string(),
+                    address: "juan@example.com".to_string(),
+                    params: json!({}),
+                },
+                thread_id: None,
+                notice: None,
+                person_name: None,
+            })
+            .await;
+        assert_eq!(
+            sent,
+            Sent::Later(
+                "the server refused the login; the IO waits for a new credential".to_string()
+            )
         );
     }
 }

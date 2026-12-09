@@ -151,9 +151,9 @@ decided:
   certificate is checked first (§12).
 - **One SMTP connection per send:** TLS, the login, the mail, closed.
 - **A login refused is not tried again in the instance,** IMAP's or SMTP's, at the start or at a
-  send: the sends that follow fail at once, with no connection, so a changed password adds no
-  failed login with each answer (cPanel's cPHulk locks out on them). A new credential starts a new
-  instance.
+  send: the sends that follow are given back at once, with no connection, so a changed password adds
+  no failed login with each answer (cPanel's cPHulk locks out on them). They are `Later` (§10): the
+  ED's node sends each again, and it goes once a new credential starts a new instance.
 - **A send that finds the login refused or the certificate not trusted ends the reading,** once it
   reported the state through the kept `Listen`, so the state is what the node does: `auth_failed`
   waits (A-441), and `untrusted_certificate` starts again with the skeleton's backoff, which checks
@@ -362,8 +362,14 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 - **The time:** a send has 50 s, within the skeleton's 60 s a try, the quote's 10 s in it. Once the
   mail's body went, no answer in time is `Failed`, since the mail may have gone and a retry could
   send it twice; a 4xx then is `Retry`, since the server says it did not take it.
-- **For good, `Failed`:** a 5xx at the login, at `MAIL FROM` or at `DATA` (Gmail's daily quota,
-  say). The skeleton's WARN, `not_sent` to the ED's node and A-440's count follow.
+- **Until a person fixes it, `Later`:** a login the server refuses (a 5xx at the login, or no
+  mechanism the node speaks), and a server whose certificate is not trusted (§12). Both come before
+  `MAIL FROM`, so nothing went. The skeleton gives the answer back at once, retryable, with no tries
+  of its own, and the ED's node sends it again for an hour: one written while the password is changed
+  goes once the new one is saved, and so does a reminder that comes due meanwhile (since 0.1.196,
+  FINDINGS A-459; until 0.1.195 both were lost at once).
+- **For good, `Failed`:** a 5xx at `MAIL FROM` or at `DATA` (Gmail's daily quota, say). The
+  skeleton's WARN, `not_sent` to the ED's node and A-440's count follow.
 - **A recipient refused** (a 5xx at `RCPT TO`):
   - the mail goes to the rest;
   - each refused recipient is a `bounce` notice in the thread, in the shape ai.generic reads
@@ -424,8 +430,8 @@ signed.
     break at each renewal.
 
   The skeleton starts `listen` again with its backoff, so a server whose certificate is fixed heals
-  alone. At a send, `Failed` with the reason, and the state goes `untrusted_certificate` through the
-  kept `Listen`.
+  alone. At a send, `Later` with the reason (§10), and the state goes `untrusted_certificate` through
+  the kept `Listen`.
 - **A pin** (`tls_fingerprint`) takes that certificate as it is, with no name or date checked: the
   user accepted that one. A public certificate is still taken. Version 1's blank said "the one
   certificate the servers may present", but then a server given a valid certificate would cut off,

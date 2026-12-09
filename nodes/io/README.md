@@ -106,14 +106,18 @@ fn main() { io_skeleton::run::<Chat>() }
   `Connection::AuthFailed` and returns: the skeleton starts `listen` again only with a new instance
   (a new credential, the same one saved again, or a new config), so the server never locks the
   account out for logins tried again and again. Its status says so.
-- `send` is called once at a time and answers `Done`, `Retry` or `Failed`. A notice (`out.notice`)
-  is the skeleton's text for the writer, shown as the channel allows.
+- `send` is called once at a time and answers `Done`, `Retry`, `Later` or `Failed`. A notice
+  (`out.notice`) is the skeleton's text for the writer, shown as the channel allows.
   - `out.person_name` is the name of the person the IO works for, as identity has it, for a
     channel that shows a name with each message, as a mail's `From`: `None` when the IO has no
     person, it is not confirmed, or it has no name. Never keep that name in the channel's config.
   - `Retry` only when nothing went out: the skeleton calls `send` again with the same message.
-  - `Failed`'s reason reaches the status Fluxbee Cloud reads (`last_error`, `extensions.sends`): say
-    what failed in the channel's terms (`535 authentication failed`), never the message's text.
+  - `Later` when nothing went out and only a person can change that: a login the server refused (the
+    same send after it, too, with no new try), a server the channel does not trust. The skeleton gives
+    the message back to its sender at once, and the sender sends it again for an hour.
+  - `Failed` when trying again would not help, or when the message may have gone. Its reason, and
+    `Later`'s, reach the status Fluxbee Cloud reads (`last_error`, `extensions.sends`): say what
+    failed in the channel's terms (`535 authentication failed`), never the message's text.
   - The skeleton counts the sends. Three in a row that fail mark the node `DEGRADED`
     (`sends_failing`) until three in a row go out or a new instance starts: a node never counts its
     own failures nor marks itself.

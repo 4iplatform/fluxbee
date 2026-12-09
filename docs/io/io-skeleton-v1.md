@@ -193,7 +193,9 @@ A channel that is called in (a webhook through SY.edge) loops on `io.request()` 
   - the name of the person its IO works for, as identity has it, when it has one (§4, row 10):
     for a channel that shows a name with each message, as a mail's `From`.
 - **`Sent`:** `Done` (with the channel's id when there is one), `Retry` (with the wait the channel
-  asked for), or `Failed` (with the reason).
+  asked for), `Later` (with the reason: it did not go, and may once a person fixes the channel, a
+  login its server refused or a server it does not trust; since 0.1.196), or `Failed` (with the
+  reason).
 - **`Opening`**, a conversation the channel opened to write first: its `conversation`, as the
   person's answers will arrive in it, and its `reply` ([stage 2](io-skeleton-v1-stage-2.md) §4).
 - **`Listen`:**
@@ -468,6 +470,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - One send at a time, in the order the messages came, within 60 s each.
   - `Retry` is tried again, five attempts at most. The wait is the one the channel asked for
     (between 1 and 30 s), or 5 s per attempt.
+  - `Later` is given back at once, with no tries: nothing a try does now would change it.
   - With the send queue full (1,024 messages), or the node stopping (row 12), the sender gets
     `NOT_TAKEN` `node_busy`, retryable.
 - **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
@@ -489,6 +492,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     each try that it did not go. An AI node sends it again for an hour, with row 9's waits, so a server
     that is down for minutes, or slows its clients down, loses no answer. Until 0.1.194 it was lost after
     some 50 s.
+  - **So is one the channel says waits for a fix** (`Later`, since 0.1.196, FINDINGS A-459): a login
+    its server refused, which waits for a credential saved again, or a server it does not trust. An
+    answer written while a password is changed goes once the new one is saved, within the hour. Until
+    0.1.195 it was lost at once, and so was a reminder that came due meanwhile.
   - **The other two are not:** the channel refused it for good, or it may have gone, and a second try
     could send it twice. In v1 an AI node only logs them (the operator, 2026-12-01).
 - **No timeout notice:** a writer is never told anything because an answer takes long. A task may
@@ -680,7 +687,7 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   refusals are lasting; the writer looked up in SY.identity's order; the channel's own data; the person
   confirmed, and its name.
 - **Sending:** what is for the channel and what is a notice; only its `io.dst_node` makes it send;
-  `Retry` and `Failed`.
+  `Retry`, `Later` and `Failed`.
 - **What did not reach its node:** a whole message given back to its channel; one sent again, with its
   waits, and its writer told once; an error told once.
 - **The stop:** nothing new taken, what is in hand waited for, and given back past its time.

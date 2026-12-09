@@ -246,6 +246,11 @@ pub enum Sent {
     Done(Option<String>),
     /// Not sent now; try again, after this wait when the channel asked for one.
     Retry(Option<Duration>),
+    /// Not sent, and trying again now would not help, but the same message may go once a person
+    /// fixes the channel: a login its server refused, until a credential is saved again; a server it
+    /// does not trust, until that is mended (FINDINGS A-459). It is given back to its sender at once,
+    /// to be sent again later, with no tries of the skeleton's.
+    Later(String),
     /// Not sent, and trying again would not help.
     Failed(String),
 }

@@ -232,14 +232,14 @@ pub(crate) async fn outbound_of(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NotSent {
     pub why: String,
-    /// The channel asked to try again at every try: it did not go, and the same message may go later
-    /// (FINDINGS A-459). Not so one the channel refused for good, nor one past its time, which may
-    /// have gone.
+    /// It did not go, and the same message may go later (FINDINGS A-459): the channel asked to try
+    /// again at every try, or said it waits for a fix (`Sent::Later`). Not so one the channel refused
+    /// for good, nor one past its time, which may have gone.
     pub may_go_later: bool,
 }
 
 /// Sends `out` through `instance`: each try within `deadline`, tried again when the channel asks, five
-/// tries at most.
+/// tries at most. One the channel says waits for a fix is given back at once.
 pub(crate) async fn send_through<C: Channel>(
     instance: &C,
     out: &Outbound,
@@ -255,6 +255,7 @@ pub(crate) async fn send_through<C: Channel>(
                 return Err(not_sent(why, false));
             }
             Ok(Sent::Done(id)) => return Ok(id),
+            Ok(Sent::Later(reason)) => return Err(not_sent(reason, true)),
             Ok(Sent::Failed(reason)) => return Err(not_sent(reason, false)),
             Ok(Sent::Retry(after)) => {
                 if attempt >= SEND_ATTEMPTS {
@@ -306,6 +307,7 @@ mod tests {
             let tries = self.tries.fetch_add(1, Ordering::SeqCst) + 1;
             match out.text.as_str() {
                 "fails" => Sent::Failed("the channel refused it".to_string()),
+                "later" => Sent::Later("the server refused the login".to_string()),
                 "retries" => Sent::Retry(Some(Duration::from_millis(1))),
                 "second" if tries < 2 => Sent::Retry(Some(Duration::from_millis(1))),
                 "slow" => {
@@ -338,8 +340,8 @@ mod tests {
         }
     }
 
-    /// Only a message the channel asked to try again at every try may go later (FINDINGS A-459): one
-    /// past its time may have gone.
+    /// Only a message the channel asked to try again at every try, or said waits for a fix, may go
+    /// later (FINDINGS A-459): one past its time may have gone.
     #[tokio::test]
     async fn a_send_is_tried_again_and_a_failure_says_why() {
         let deadline = Duration::from_secs(1);
@@ -358,6 +360,16 @@ mod tests {
                 may_go_later: false,
             })
         );
+        // Given back at once: one try, none of the five.
+        let waiting = scripted();
+        assert_eq!(
+            send_through(&waiting, &out("later"), deadline).await,
+            Err(NotSent {
+                why: "the server refused the login".to_string(),
+                may_go_later: true,
+            })
+        );
+        assert_eq!(waiting.tries.load(Ordering::SeqCst), 1);
         let retried = send_through(&scripted(), &out("retries"), deadline)
             .await
             .unwrap_err();
