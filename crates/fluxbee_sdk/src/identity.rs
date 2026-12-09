@@ -767,9 +767,11 @@ const EMAIL_CHANNEL_TYPE: &str = "email";
 /// A person's address in `channel`, from identity's ICH entries (`list_ich_options_*`), in
 /// SY.identity's order: the order an arrival's writer is found in, from the person to the address
 /// (docs/digital-executive-v1-writes-first.md §4). An ED's address, in the root scope; for mail, a
-/// Fluxbee Cloud account's login; then the address in `tenant`. Each enabled and held by `person`;
-/// in each, the primary first, then the lowest `ich_id`, so the same entries always give the same
-/// address. An IO opens a conversation to it, and the ED that asks for the open names it.
+/// Fluxbee Cloud account's login; then the address in `tenant`. Each held by `person`, enabled or
+/// not, as a writer is found: identity enables only an address an IO serves for an ED, never a
+/// person's (FINDINGS A-114). In each, the enabled first, then the primary, then the lowest
+/// `ich_id`, so the same entries always give the same address. An IO opens a conversation to it,
+/// and the ED that asks for the open names it.
 pub fn person_address(
     options: &[IdentityIchOption],
     channel: &str,
@@ -780,15 +782,16 @@ pub fn person_address(
         options
             .iter()
             .filter(|option| {
-                option.enabled
-                    && option.channel_type.eq_ignore_ascii_case(channel)
+                option.channel_type.eq_ignore_ascii_case(channel)
                     && option.scope.eq_ignore_ascii_case(scope)
                     && option
                         .ilks
                         .iter()
                         .any(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person) && fits(ilk))
             })
-            .min_by(|a, b| (!a.is_primary, &a.ich_id).cmp(&(!b.is_primary, &b.ich_id)))
+            .min_by(|a, b| {
+                (!a.enabled, !a.is_primary, &a.ich_id).cmp(&(!b.enabled, !b.is_primary, &b.ich_id))
+            })
             .map(|option| option.address.clone())
     };
     let ed = held(channel, DEFAULT_ROOT_TENANT_ID, |ilk| ilk.is_virtual);
@@ -1849,10 +1852,12 @@ fn parse_prefixed_uuid(value: &str, prefix: &str) -> Result<Uuid, IdentityShmErr
 mod tests {
     use super::*;
 
+    /// An entry held by `ilk`, disabled as identity makes every person's: it enables only an
+    /// address an IO serves for an ED.
     fn ich(ich_id: &str, channel: &str, address: &str, scope: &str, ilk: &str) -> Value {
         serde_json::json!({
             "ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
-            "is_primary": false, "owner_l2_name": null, "enabled": true,
+            "is_primary": false, "owner_l2_name": null, "enabled": false,
             "ilks": [{"ilk_id": ilk, "tenant_id": scope, "display_name": null, "handler_node": null,
                       "registration_status": "complete", "ilk_type": "human"}]
         })
@@ -1865,12 +1870,12 @@ mod tests {
             .collect()
     }
 
+    /// A person's channels, none of them enabled (FINDINGS A-114): the primary one in the channel
+    /// and tenant, else the lowest `ich_id`.
     #[test]
     fn a_persons_address_is_the_primary_one_in_the_channel_and_tenant() {
         let mut primary = ich("ich:b", "email", "ana@acme.example", "tnt:1", "ilk:ana");
         primary["is_primary"] = serde_json::json!(true);
-        let mut disabled = ich("ich:0", "email", "old@acme.example", "tnt:1", "ilk:ana");
-        disabled["enabled"] = serde_json::json!(false);
         let options = parsed(vec![
             ich(
                 "ich:a",
@@ -1880,7 +1885,6 @@ mod tests {
                 "ilk:ana",
             ),
             primary,
-            disabled,
             ich(
                 "ich:1",
                 "email",
@@ -1909,15 +1913,20 @@ mod tests {
     }
 
     /// SY.identity's order (docs/digital-executive-v1-writes-first.md §4): an ED's address in the
-    /// root scope, then a Fluxbee Cloud login for mail, then the tenant's.
+    /// root scope, the one its IO serves (enabled) first, then a Fluxbee Cloud login for mail, then
+    /// the tenant's.
     #[test]
     fn an_eds_address_and_a_cloud_login_come_before_the_tenants() {
         const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
         let mut ed = ich("ich:9", "email", "laura@ed.example", ROOT, "ilk:laura");
         ed["ilks"][0]["virtual"] = serde_json::json!(true);
+        ed["enabled"] = serde_json::json!(true);
+        let mut unserved = ich("ich:8", "email", "laura.old@ed.example", ROOT, "ilk:laura");
+        unserved["ilks"][0]["virtual"] = serde_json::json!(true);
         let options = parsed(vec![
             ich("ich:1", "email", "laura@acme.example", "tnt:1", "ilk:laura"),
             ed,
+            unserved,
             ich(
                 "ich:2",
                 "email",
@@ -1934,7 +1943,7 @@ mod tests {
         assert_eq!(
             address("email", "ilk:laura").as_deref(),
             Some("laura@ed.example"),
-            "an ED's address"
+            "an ED's address, the one its IO serves"
         );
         assert_eq!(
             address("email", "ilk:juan").as_deref(),

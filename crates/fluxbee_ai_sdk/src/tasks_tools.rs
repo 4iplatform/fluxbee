@@ -1722,7 +1722,7 @@ mod tests {
                    "enabled": true, "ilks": [holder(ED, "Laura Gómez", true)]}),
             json!({"ich_id": "ich:ana", "channel_type": "email", "address": "ana@papelera.example",
                    "scope": TENANT, "is_primary": true, "owner_l2_name": null,
-                   "enabled": true, "ilks": [holder(ANA, "Ana López", false)]}),
+                   "enabled": false, "ilks": [holder(ANA, "Ana López", false)]}),
         ]
         .into_iter()
         .map(|entry| serde_json::from_value(entry).expect("an ICH option"))

@@ -1327,11 +1327,12 @@ mod tests {
         msg
     }
 
-    /// Identity's entries: Ana's address in the fake channel, in the node's tenant.
+    /// Identity's entries: Ana's address in the fake channel, in the node's tenant, disabled as
+    /// identity makes every person's.
     fn ana_in_fake() -> Result<Vec<IdentityIchOption>, String> {
         let entry = json!({
             "ich_id": "ich:1", "channel_type": "fake", "address": "ana@acme.example",
-            "scope": "tnt:1", "is_primary": true, "owner_l2_name": null, "enabled": true,
+            "scope": "tnt:1", "is_primary": true, "owner_l2_name": null, "enabled": false,
             "ilks": [{"ilk_id": "ilk:ana", "tenant_id": "tnt:1", "display_name": null,
                       "handler_node": null, "registration_status": "complete", "ilk_type": "human"}]
         });

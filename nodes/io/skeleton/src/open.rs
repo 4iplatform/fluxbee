@@ -130,7 +130,7 @@ impl<C: Channel> Control<C> {
         let address = person_address(&options, channel, tenant, person).ok_or_else(|| {
             refused(
                 "no_address",
-                format!("{person} has no enabled address in {channel} this IO can write to"),
+                format!("{person} has no address in {channel} this IO can write to"),
             )
         })?;
         Ok(OpenRequest {

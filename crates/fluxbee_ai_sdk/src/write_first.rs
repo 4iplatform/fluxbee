@@ -531,9 +531,12 @@ mod tests {
                "registration_status": "complete", "ilk_type": "human"})
     }
 
+    /// An entry held by `holder`: an ED's address enabled, as its IO serves it; a person's not, as
+    /// identity makes every person's.
     fn entry(ich_id: &str, channel: &str, address: &str, scope: &str, holder: Value) -> Value {
+        let enabled = holder["virtual"] == json!(true);
         json!({"ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
-               "is_primary": false, "owner_l2_name": null, "enabled": true, "ilks": [holder]})
+               "is_primary": false, "owner_l2_name": null, "enabled": enabled, "ilks": [holder]})
     }
 
     /// Laura, an ED of Acme, with her mailbox; Ana Lopez and Ana Perez, Juan (a Fluxbee Cloud

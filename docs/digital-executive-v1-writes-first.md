@@ -1,7 +1,8 @@
 # The Digital Executive v1: it writes first (A-114)
 
 **Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; built for 0.1.197,
-with what the code refined in §0. Read against the code of 0.1.196.
+with what the code refined in §0; a person's address fixed for 0.1.198, by what 0.1.197's gate found
+(§0). Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
@@ -43,6 +44,10 @@ router and SY.admin change in nothing.
   - a name finds only people registered with one: someone who only wrote has no name in identity,
     and is reached by address (§2.2);
   - §2.5's guidance goes in `to`'s own description: the card's text is at its bound.
+- **Found by 0.1.197's gate** (2026-12-09): `person_address` took only enabled entries, and identity
+  enables only an address an IO serves for an ED, never a person's. So a name found only EDs, and an
+  open by a person's ILK found no person's address. It takes them enabled or not now, as a writer is
+  found, the enabled first: an ED's that its IO serves (§4). Fixed for 0.1.198.
 
 ---
 
@@ -193,6 +198,9 @@ Two changes, both in the skeleton, for every channel:
   1. an ED's address in the root scope;
   2. for email, a Fluxbee Cloud account's login;
   3. the address in the IO's tenant, the primary first.
+
+  Each enabled or not, as a writer is found: identity enables only an address an IO serves for an
+  ED, never a person's. In each, the enabled first, then the primary, then the lowest `ich_id`.
 - **`CONVERSATION_OPEN` with an address** in place of a person's ILK. The IO finds who holds it as it
   finds a writer, or registers it as it registers a new writer (`ILK_PROVISION` in its tenant), and
   then opens. The answer names the person's ILK, in both cases.
