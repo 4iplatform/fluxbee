@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.197** | 2026-12-09 | `0daed2f7` | motherbee + spokes (core): an ED just born answers busy until its definition is there, and its IO brings the mail again (A-472); an ED writes first: `task_add`'s `to` opens a new conversation through its own mailbox, to a name or an address (A-114) | ⚠️ live; its gate, 17 PASS and 6 FAIL: A-472 whole; A-114 by address whole (a person who wrote, an address nobody held, one said in words refused); by name it found nobody (`person_address` took only enabled entries, A-114), and another ED took a new mail as a copy (A-474); 3 FAIL of the gate's own; both fixed on branches, for 0.1.198 on the operator's word | snapshot `pre-writefirst-0-1-197` |
 | **0.1.196** | 2026-12-09 | `d19d1dd0` | motherbee + spokes (core): an answer whose mail server refuses the ED's password waits for the new one, for the agent's hour, as one whose server is down does (A-459's part left); it is the IO skeleton's, so every channel has it | ✅ live, its gate: 6 PASS; a reminder due while the login was refused arrived once after the new password, where on 0.1.195 it was lost; it found A-472 | snapshot `pre-loginwait-0-1-196` |
 | **0.1.195** | 2026-12-08 | `2b48658a` | motherbee + spokes (core): an answer the mail server does not take for a minute goes again for an hour (A-459); with the motherbee down an ED goes on with its last AI key (A-466), and so does SY.cognition (A-468) | ✅ live, its gate with the motherbee's machine shut down in the middle: 19 PASS, and 2 FAIL of the tool's own; it found A-469 to A-471, low | snapshot `pre-sendagain-0-1-195` |
 | **0.1.194** | 2026-12-07 | `3ea61e96` | motherbee + spokes (core): identity's shared memory is no longer closed to its readers while it is rewritten, so an ED keeps its person (A-467); a restart of the motherbee leaves every mailbox connected (A-465); an agent's turn waits for its key (A-466) | ✅ live, the short gate with what 0.1.193 did not pass: 16 PASS, 0 FAIL; it found A-468, low | snapshot `pre-keepperson-0-1-194` |
@@ -205,6 +206,70 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.197 — an ED just born answers busy (A-472); an ED writes first, by address (A-114)
+
+- **Date:** 2026-12-09 (18:29Z) · **Previous version:** 0.1.196 · **Commit:** `0daed2f7`.
+- **Scope:** motherbee and the three spokes (core); what changed is the SDK (a person's address), the IO skeleton,
+  the AI SDK and ai.generic. Branches `coa/a472-not-ready` (`0cad3de5`), `coa/open-address` (`99a58b18`) and
+  `coa/write-first` (`0daed2f7`), CI green on each.
+- **Why:** A-472, found in 0.1.196's gate, with the operator's OK to the answer (*"que conteste "ocupado" esta
+  bien"*); and A-114, the ED writes first, approved the same day with its three points (*"oka lo que decis de
+  hacer"*; [the design](../docs/digital-executive-v1-writes-first.md)).
+- **What changed:**
+  - **An ED's agent with no definition yet** gives a message back as `ai_runtime_busy`, retryable, with no model
+    call, and its IO brings it again; until now it ran the unconfigured prompt and its JSON went to the person.
+  - **`task_add` takes `to`,** a name or an address: the software finds the person in identity's shared memory and
+    asks the ED's mailbox, the IO that owns its address, to open a new conversation (`CONVERSATION_OPEN`). The
+    task's answer is the new mail, due a minute and 5 s after the open at the soonest. Five refusals: `no_mailbox`,
+    `not_registered`, `several_people`, `no_such_person`, `not_opened`.
+  - **An address nobody registered** goes when it is written in the mail of whoever asks; the IO registers it as a
+    new writer.
+  - **The skeleton:** `CONVERSATION_OPEN` takes an address in place of a person's ILK, and a person's address is
+    looked for in SY.identity's order, the SDK's `person_address`, for the IO and the ED.
+- **Build:** on fb-build 18:00:19–18:28:41Z (28.4 min: the SDK changed, so every binary was built); published in
+  13 s. CI had failed on `75808f14` and `6a479f13`, the tool catalog in docs/reference not yet regenerated;
+  `0daed2f7` regenerated it.
+- **The deploy:** the mark at 18:29:22Z; `ops deploy 0.1.197 --snapshot pre-writefirst-0-1-197 --drop
+  pre-loginwait-0-1-196` in 271 s: snapshots 30.1 s, the motherbee's apt 144.0 s, its admin on the version 31.8 s,
+  the spokes answering 8.4 s, the installation update call 25.1 s, the hives on the target 18.0 s (worker1 last,
+  42.0 s after the call), health 5.9 s, clean. The timeline: no ERROR, 64 WARN, the deploy's usual.
+- **The standing ED around it:** its two nodes on 0.1.197 at 18:33:05Z, the mailbox connected; a mail sent while the
+  deploy ran (18:33:22Z) was answered once, 3 s later; the next one in 3.4 s. Another tenant's ED on worker1, not
+  ours, was not touched: RUNNING and HEALTHY after the deploy.
+- **Checked on 8.x (18:35:55–18:59:31Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 17 PASS, 6 FAIL):**
+  - **The smoke:** a throwaway node RUNNING in 7.0 s on 0.1.197 (`run_node` 3.2 s), stopped; the stopped
+    `AI.gate0233` reads STOPPED; Cloud's door lists `email-imap` 2 in 1.92 s.
+  - **The birth:** the gate ED active 2.5 s after its order, its mailbox 5.8 s after its own, connected at 4.8 s.
+  - **A-472:** a mail sent as soon as the mailbox was active (18:36:28Z, 13 s after the ED's order) was given back
+    twice as busy while the ED's assets were not on the worker; its definition came at 18:36:37Z, and the mail was
+    answered at 18:36:44Z, 16 s after it was sent, with the right answer and no JSON.
+  - **A-114, by address:**
+
+    | Juan asks the ED to write to | What it did | The new mail |
+    | --- | --- | --- |
+    | ana@lab.test, a person who wrote before | opened with her address, `registered=true` | 69 s after, a subject of its own |
+    | robot@lab.test, nobody's, written in his mail | opened; the IO registered robot as a temporary person | 72 s after |
+    | an address said in words (*"compras arroba norte punto test"*) | `not_registered`, nothing opened | none: it asked Juan for it written as one |
+    | pedro@lab.test, the standing ED | opened with its address | 69 s after |
+
+  - **A-114, by name, failed** (`toname`, `toseveral`): Carlos Medina, and then two Sofias, registered as Cloud does
+    it: `no_such_person`, and the ED asked Juan for the address. `person_address` took only enabled entries, and
+    identity enables only an address an IO serves for an ED, never a person's: in PROD, Ana's and Juan's channels
+    read `enabled=False`, the two EDs' `enabled=True`. So a name found only EDs, and an open with a person's ILK
+    found no person's address. Since stage 2 of the skeleton (2026-12-03), never run live before; the tests' entries
+    were all enabled. Fixed on `coa/a114-address` (`2d11c683`), CI green.
+  - **ED to ED failed** (`toed`): the standing ED took Laura's new mail as a copy (`ed_answer`) and did not answer.
+    A new mail names its conversation's root alone in `References`, with no `In-Reply-To`, and A-456's rule read
+    that root as what it answers (FINDINGS A-474). Fixed on `coa/a474-ed-to-ed` (`54c5031f`).
+  - **3 FAIL of the gate's own:** Juan wrote *"no hace falta que me avises"*, and the ED left his mail unanswered,
+    on purpose and saying why (A-457). The gate now takes that too, and waits for worker1 to see a person just
+    registered.
+  - **The two nodes' logs:** the agent's 2 WARN and the mailbox's 1, all in the birth's first seconds; no ERROR.
+- **Clean:** the gate ED with its deployments, its mailbox, Carlos, the two Sofias and the temporary people Juan and
+  robot; the throwaway node; the lab's mailboxes emptied. Ana stays, the standing ED's interlocutor, and the key
+  `gate-laura` in `pruebas`' vault. The standing ED answered after it, in 3.2 s.
+- **Rollback:** snapshot `pre-writefirst-0-1-197`.
 
 ## 0.1.196 — an answer whose mail server refuses the ED's password waits for the new one (A-459)
 
