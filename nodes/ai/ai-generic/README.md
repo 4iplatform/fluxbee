@@ -318,6 +318,11 @@ reads nothing of the hive's ([hive-config-update-v1](../../../docs/hive-config-u
     the next poll (`poll_interval_secs`, 10 s by default).
   - An agent that starts before its assets arrive answers with the "unconfigured" prompt and picks
     its definition up at a poll after they arrive.
+  - An ED's agent (its config names the person it speaks as) never answers a person so: while it
+    runs the fixed prompt, a person's message is given back not run, `ai_runtime_busy` and
+    `retryable`, with no model call, and its IO brings it again (5, 10, 20 s…) until the definition
+    is there (since 0.1.197, FINDINGS A-472). An ED just born on a worker is so for some 20 s; until
+    0.1.196 a person who wrote then got the fixed JSON as the ED's mail.
 
 ### Its settings
 

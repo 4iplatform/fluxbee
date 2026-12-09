@@ -11,23 +11,23 @@ use fluxbee_ai_sdk::errors::{ProviderError, ProviderErrorKind, PROVIDER_FAILURE_
 use fluxbee_ai_sdk::{
     ai_settings_at, build_ai_behavior_response, build_model_user_content_parts,
     build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
-    build_text_response, capability_result_of, capability_result_prompt_block, control_request,
-    create_function_calling_model, extract_text, installation_file_path, is_infrastructure_message,
-    is_vault_secret_changed, note_infrastructure_message, resolve_message_contract,
-    resolve_model_input_from_payload_with_options, set_reply_evaluation, task_due_prompt_block,
-    task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider,
-    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AskCapabilityTool,
-    CapabilityConversation, CapabilityDirectory, ControlRequest, FunctionCallingConfig,
-    FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult,
-    FunctionRunInput, FunctionToolProvider, FunctionToolRegistry, HiveAiConfig,
-    LanceDbThreadStateStore, MenuContract, Message, MessageContract, ModelInputOptions,
-    ModelSettings, NoAnswerTool, NodeRuntime, OwnFile, OwnFileEditTool, OwnFileReadTool,
-    OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput,
-    RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool,
-    TaskCloseTool, TaskListTool, TaskMoveTool, TaskOrigin, TaskTimers, TaskToolsProvider,
-    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
-    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
-    UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    build_text_response, busy_reply, capability_result_of, capability_result_prompt_block,
+    control_request, create_function_calling_model, extract_text, installation_file_path,
+    is_infrastructure_message, is_vault_secret_changed, note_infrastructure_message,
+    resolve_message_contract, resolve_model_input_from_payload_with_options, set_reply_evaluation,
+    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
+    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact,
+    AskCapabilityTool, CapabilityConversation, CapabilityDirectory, ControlRequest,
+    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
+    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
+    HiveAiConfig, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
+    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OwnFile, OwnFileEditTool,
+    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
+    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
+    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskOrigin, TaskTimers,
+    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
+    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
+    TurnAnswer, UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -909,7 +909,17 @@ impl CognitiveDefinitionRuntimeState {
     fn is_resolved(&self) -> bool {
         self.last_identity_seq.is_some()
     }
+
+    /// Whether the agent runs the "unconfigured" prompt: its ILK not found yet, none of its assets
+    /// named yet, or none of them loaded, as an ED's just born before they reach its hive.
+    fn runs_unconfigured(&self) -> bool {
+        self.active_prompt == DEFAULT_UNCONFIGURED_AGENT_PROMPT
+    }
 }
+
+/// What an ED's conscious whose definition has not come gives as the reason it did not run a
+/// message (`busy_reply`'s "The AI runtime is …").
+const NOT_DEFINED_YET: &str = "being configured: its definition has not reached this hive yet";
 
 fn should_reuse_cognitive_state(
     current: &CognitiveDefinitionRuntimeState,
@@ -945,6 +955,12 @@ impl AiNode for GenericAiNode {
             }
         }
         let capability_result = capability_result_of(&msg);
+        if let Some(refusal) = self
+            .not_defined_yet(&msg, capability_result.is_some())
+            .await
+        {
+            return Ok(Some(refusal));
+        }
         let behavior_ctx = BehaviorContext::of_message(&msg);
         if msg.meta.msg_type.eq_ignore_ascii_case("user") {
             let src_ilk_source = src_ilk_source(&msg);
@@ -1172,6 +1188,34 @@ impl AiNode for GenericAiNode {
 }
 
 impl GenericAiNode {
+    /// The refusal of a person's message to an ED whose definition has not come, as one just born
+    /// before its ILK's assets reach its hive (FINDINGS A-472): `ai_runtime_busy`, retryable, so
+    /// its IO brings the message again once the agent is the ED, and the model is not called. The
+    /// "unconfigured" answer went to the person as the ED's mail. Only a person's message: a
+    /// capability's result keeps its way, and so does any message to an agent of no person.
+    async fn not_defined_yet(&self, msg: &Message, capability_result: bool) -> Option<Message> {
+        if capability_result
+            || self.own_files.is_none()
+            || !msg.meta.msg_type.eq_ignore_ascii_case("user")
+        {
+            return None;
+        }
+        let definition_state = {
+            let definition = self.cognitive_definition.read().await;
+            if !definition.runs_unconfigured() {
+                return None;
+            }
+            definition.definition_state.clone()
+        };
+        tracing::info!(
+            node_name = %self.node_name,
+            trace_id = %msg.routing.trace_id,
+            definition_state = %definition_state,
+            "a message not run: the ED's definition has not reached this hive yet; its sender brings it again"
+        );
+        busy_reply(msg, NOT_DEFINED_YET)
+    }
+
     /// The provider and the model `ai` runs on now (`effective_ai_engine`), reading the hive's `ai`
     /// from the installation file once the hive holds one. Where that came from, or why it could not
     /// be read, is logged when it changes (docs/hive-config-update-v1.md §4).
@@ -16084,6 +16128,53 @@ mod tests {
         let mut node = test_node();
         node.own_files = Some(files.clone());
         (node, files)
+    }
+
+    /// FINDINGS A-472: an ED whose definition has not reached its hive, as one just born, gives a
+    /// person's message back not run and retryable, so its IO brings it again, and calls no model.
+    /// An agent of no person, a capability's result, or an ED that has its definition run as before.
+    #[tokio::test]
+    async fn an_ed_without_its_definition_gives_a_message_back_not_run() {
+        let (ed, _files) = conscious_node("not-defined");
+        ed.control_plane.write().await.current_state = NodeLifecycleState::Configured;
+        let mut msg = sample_user_request_with_context(
+            json!({ "thread_id": "sim-thread-1" }),
+            Some("ilk:11111111-1111-4111-8111-111111111111"),
+        );
+        msg.meta.thread_id = Some("thread:sim-thread-1".to_string());
+
+        let mut refusal = ed
+            .on_message(msg.clone())
+            .await
+            .expect("on_message")
+            .expect("a refusal");
+        assert_eq!(refusal.payload["type"], json!("error"));
+        assert_eq!(
+            refusal.payload["code"],
+            json!(fluxbee_sdk::delivery::CODE_AI_RUNTIME_BUSY)
+        );
+        assert_eq!(refusal.payload["retryable"], json!(true));
+        assert!(
+            refusal.payload["message"]
+                .as_str()
+                .is_some_and(|text| text.contains(NOT_DEFINED_YET)),
+            "{}",
+            refusal.payload
+        );
+        assert_eq!(fluxbee_ai_sdk::take_reply_act(&mut refusal), vec!["busy"]);
+        // Its IO reads it as a message its agent did not run, which passes (row 9).
+        refusal.routing.src_l2_name = Some("AI.laura@worker1".to_string());
+        let word = fluxbee_sdk::delivery::Undelivered::of(&refusal).expect("not run");
+        assert!(word.passing);
+
+        assert!(test_node().not_defined_yet(&msg, false).await.is_none());
+        assert!(ed.not_defined_yet(&msg, true).await.is_none());
+        {
+            let mut definition = ed.cognitive_definition.write().await;
+            definition.definition_state = "composed".to_string();
+            definition.active_prompt = "You are Laura, of Papeles del Sur.".to_string();
+        }
+        assert!(ed.not_defined_yet(&msg, false).await.is_none());
     }
 
     async fn config_answer(node: &GenericAiNode, msg: Message) -> Value {

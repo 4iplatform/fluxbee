@@ -227,7 +227,10 @@ EOF
 What the agent says:
 
 - **With no hashes, when no asset loads, or while the node has not found its agent ILK,** the agent
-  runs a fixed prompt and the model answers only `{"status": "unconfigured", ...}`.
+  runs a fixed prompt and the model answers only `{"status": "unconfigured", ...}`. An ED's agent
+  (its config names the person it speaks as) gives a person's message back instead, not run,
+  `ai_runtime_busy` and `retryable`, with no model call, so its IO brings it again once the
+  definition is there (since 0.1.197, FINDINGS A-472).
 - **Once the agent has a definition, only a definite new one replaces it:** its ILK is there, is an
   agent, and every asset it names was read (an asset that is there but invalid, wrong hash or not a
   regular file, is left out). A poll that cannot read the identity SHM, does not find the ILK in it
@@ -246,7 +249,7 @@ What the agent says:
   are written, while the ILK's new hashes arrive in about 1 s. Meanwhile an agent on a worker keeps
   its previous definition and takes the new one at the next poll after the assets arrive (10 s by
   default); one that starts before its assets arrive answers with the "unconfigured" prompt until
-  then.
+  then, or, an ED's, gives a person's messages back until then.
 
 ---
 

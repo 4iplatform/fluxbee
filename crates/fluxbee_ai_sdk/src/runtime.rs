@@ -2530,11 +2530,13 @@ fn turned_away(msg: &Message, state: &str) -> Option<(Option<String>, Message)> 
 }
 
 /// The answer to an LLM turn the runtime turned away without running it (FINDINGS A-257): every
-/// worker busy and the queue for them full, or the runtime stopping. It is `retryable`: nothing was
-/// done. The agent's entry in the message's trace says it refused the turn (`busy`,
-/// docs/message-trace-v1.md §5), so the trace alone tells a refusal from an answer, and cognition
-/// takes the turn out of its thread's history (FINDINGS A-292).
-fn busy_reply(msg: &Message, state: &str) -> Option<Message> {
+/// worker busy and the queue for them full, or the runtime stopping; or, for an ED's conscious, a
+/// definition that has not reached its hive yet (FINDINGS A-472, ai.generic). It is `retryable`:
+/// nothing was done, and the person's IO brings the message again. The agent's entry in the
+/// message's trace says it refused the turn (`busy`, docs/message-trace-v1.md §5), so the trace
+/// alone tells a refusal from an answer, and cognition takes the turn out of its thread's history
+/// (FINDINGS A-292). `state` completes "The AI runtime is …".
+pub fn busy_reply(msg: &Message, state: &str) -> Option<Message> {
     let mut reply = error_reply(
         msg,
         CODE_AI_RUNTIME_BUSY,
