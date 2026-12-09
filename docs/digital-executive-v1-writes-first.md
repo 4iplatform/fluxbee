@@ -1,7 +1,7 @@
 # The Digital Executive v1: it writes first (A-114)
 
-**Status:** PROPOSED, 2026-12-09, for the operator's word on §7. No code yet. Read against the code
-of 0.1.196 the same day.
+**Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; in code for 0.1.197.
+Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
@@ -29,6 +29,9 @@ router and SY.admin change in nothing.
   avanza"*): the ED may write to it when the address is written in the mail of whoever asks. The
   software checks it, so the model cannot make one up. The person is registered as when someone new
   writes. Until then a person not registered refused the task (2026-12-03).
+- **The design, approved** (the operator, 2026-12-09: *"oka lo que decis de hacer"*), with §7's three
+  points decided: an ED may write to another ED, a file waits, and anyone who writes may ask for an
+  address nobody registered.
 
 ---
 
@@ -183,7 +186,8 @@ io.email.imap changes in nothing.
 
 - **Another channel:** WhatsApp needs a template past 24 hours. With two channels, the ED would
   choose one.
-- **A file:** a task keeps text alone (§7, question 2).
+- **A file:** a task keeps text alone. Pending, since sending files as attachments will be needed
+  (§7.2, FINDINGS A-473).
 - **A WF that writes first:** it opens the same way when a WF-driven IO exists (decided 2026-10-27).
 
 ---
@@ -196,22 +200,20 @@ io.email.imap changes in nothing.
 
 ---
 
-## 7. To decide (the operator)
+## 7. The three points, decided (the operator, 2026-12-09)
 
-1. **To another ED.** Juan: *"Escribile a Pedro, el ED de compras"*. Mail already allows it: an ED
-   answers another ED's first mail as anyone's, and the loop bound (5 answers in 10 minutes) stays.
-   By name, among the EDs of its tenant; by address, any ED. **Proposed:** allowed.
-2. **A file.** Juan: *"Mandale a Ana este PDF"*. A task keeps text alone, so the file would need a
-   place to wait. **Proposed:** not in v1. The ED says it cannot send a file in a new mail yet.
-3. **Who may ask for an address nobody registered.** Anyone who writes to the ED can put an address
-   in their mail. A stranger: *"Pedile presupuesto a ventas@otra.example"*, and Laura writes to
-   ventas@. It is one mail, which the ED writes, within what it deals with.
-   - **As decided:** anyone who writes.
-   - **Or:** only a person registered in the ED's tenant.
-
-   **Proposed:** as decided. A colleague who writes to the ED is often not registered, and the ED's
-   `deals_with` already leaves aside what is not its own. If it is abused, a bound of new addresses
-   a day comes later.
+1. **To another ED: allowed.** Juan: *"Escribile a Pedro, el ED de compras"*. By name, among the EDs
+   of its tenant; by address, any ED. Mail already allows it: an ED answers another ED's first mail
+   as anyone's, and the loop bound (5 answers in 10 minutes) stays. *"si, un ED puede contactar a
+   otro ED, despues veremos si entran en loop"*: whether two EDs loop is watched later.
+2. **A file: not in v1, written down as pending** (FINDINGS A-473). Juan: *"Mandale a Ana este
+   PDF"*. A task keeps text alone, so the file would need a place to wait; the ED says it cannot send
+   a file in a new mail yet. *"ok, para no hacer ahora, pero dejalo escrito como pendiente, porque
+   mandar files va a ser necesraio como attaachment"*.
+3. **Anyone who writes may ask for an address nobody registered.** A stranger: *"Pedile presupuesto
+   a ventas@otra.example"*, and Laura writes to ventas@. *"si, que pueda escribir a cualquiera, no
+   podemos registrar a todos los correos externos"*. If it is abused, a bound of new addresses a
+   day comes later.
 
 ---
 
