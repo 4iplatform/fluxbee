@@ -2140,7 +2140,7 @@ Set yourself a task: something to do at a date and time, kept in a fixed templat
 - **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
-  - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` up to 200.
+  - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` and `to` up to 200.
   - When due, it runs as a turn in the conversation it was set in, and your answer goes to that person.
   - The id, when it was set and its conversation are written for you.
   - `same_person`: your other pending tasks for that person. If one is the same thing, close it or move it: one task per thing.
@@ -2150,9 +2150,14 @@ Set yourself a task: something to do at a date and time, kept in a fixed templat
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
   - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
   - `too_far`: `due` is more than 366 days ahead.
-  - `too_long`: `what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it.
+  - `too_long`: `what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it.
   - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+  - `no_mailbox`: You have no mailbox of your own that writes first, so no task with `to` is set: tell whoever asked.
+  - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you are answering: ask for it to be written there.
+  - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
+  - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them. Write the person's address in `to` if you know it, else ask for it.
+  - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent or set. `retryable` says whether trying again may help.
 
 Input:
 
@@ -2161,11 +2166,16 @@ Input:
   "additionalProperties": false,
   "properties": {
     "due": {
-      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
+      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line. With `to`, leave it out to write now.",
       "type": "string"
     },
     "for": {
       "description": "Whom it concerns, as you know them: a name, an address. Leave it out for a task of your own.",
+      "maxLength": 200,
+      "type": "string"
+    },
+    "to": {
+      "description": "Whom to write to first, a name or an address, as you know them: when someone asks you to write to a person, or you must write first. A name finds only people registered with one; an address, anyone who has one. The task's conversation is then a new one with them, through your own mailbox; leave `due` out to write now. When it is due, your answer is a new mail: its first line is `Subject: …`. An address nobody registered goes only if it is written in the message you are answering. To tell whoever asked what came of it, set a task in their conversation too; when the person answers, note it in EVENTS.md and move that task to a minute from now (task_move). Leave `to` out for a task in this conversation.",
       "maxLength": 200,
       "type": "string"
     },
@@ -2177,7 +2187,6 @@ Input:
     }
   },
   "required": [
-    "due",
     "what"
   ],
   "type": "object"
@@ -2279,7 +2288,7 @@ Close a pending task of yours: done, or no longer needed, with what came of it.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
   - `not_found`: No pending task has that id: it was due already, was closed, or never was. task_list shows yours.
-  - `too_long`: `what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it.
+  - `too_long`: `what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
 
 Input:

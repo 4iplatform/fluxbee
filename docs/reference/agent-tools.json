@@ -2036,7 +2036,7 @@
       "summary": "Set yourself a task: something to do at a date and time, kept in a fixed template.",
       "when_to_use": "When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it.",
       "limits": [
-        "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` up to 200.",
+        "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` and `to` up to 200.",
         "When due, it runs as a turn in the conversation it was set in, and your answer goes to that person.",
         "The id, when it was set and its conversation are written for you.",
         "`same_person`: your other pending tasks for that person. If one is the same thing, close it or move it: one task per thing."
@@ -2046,11 +2046,16 @@
         "additionalProperties": false,
         "properties": {
           "due": {
-            "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
+            "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line. With `to`, leave it out to write now.",
             "type": "string"
           },
           "for": {
             "description": "Whom it concerns, as you know them: a name, an address. Leave it out for a task of your own.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "to": {
+            "description": "Whom to write to first, a name or an address, as you know them: when someone asks you to write to a person, or you must write first. A name finds only people registered with one; an address, anyone who has one. The task's conversation is then a new one with them, through your own mailbox; leave `due` out to write now. When it is due, your answer is a new mail: its first line is `Subject: …`. An address nobody registered goes only if it is written in the message you are answering. To tell whoever asked what came of it, set a task in their conversation too; when the person answers, note it in EVENTS.md and move that task to a minute from now (task_move). Leave `to` out for a task in this conversation.",
             "maxLength": 200,
             "type": "string"
           },
@@ -2062,7 +2067,6 @@
           }
         },
         "required": [
-          "due",
           "what"
         ],
         "type": "object"
@@ -2114,7 +2118,7 @@
         },
         {
           "code": "too_long",
-          "meaning": "`what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it."
+          "meaning": "`what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it."
         },
         {
           "code": "limit",
@@ -2123,6 +2127,26 @@
         {
           "code": "timer_unavailable",
           "meaning": "SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help."
+        },
+        {
+          "code": "no_mailbox",
+          "meaning": "You have no mailbox of your own that writes first, so no task with `to` is set: tell whoever asked."
+        },
+        {
+          "code": "not_registered",
+          "meaning": "Nobody registered the address in `to`, and it is not written in the message you are answering: ask for it to be written there."
+        },
+        {
+          "code": "several_people",
+          "meaning": "Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one."
+        },
+        {
+          "code": "no_such_person",
+          "meaning": "Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them. Write the person's address in `to` if you know it, else ask for it."
+        },
+        {
+          "code": "not_opened",
+          "meaning": "Your mailbox did not open the conversation, or did not answer: nothing was sent or set. `retryable` says whether trying again may help."
         }
       ]
     },
@@ -2237,7 +2261,7 @@
         },
         {
           "code": "too_long",
-          "meaning": "`what` is over 1000 characters, or `for` or `outcome` over 200: the message names which. Shorten it."
+          "meaning": "`what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it."
         },
         {
           "code": "timer_unavailable",
