@@ -356,8 +356,8 @@ fn by_name(
         [] => Err(refused(
             NO_SUCH_PERSON,
             format!(
-                "nobody you can write to is named {to:?}: ask whoever asked for their address, and \
-                 write it in `to`"
+                "nobody you can write to is named {to:?}: a name finds only people registered with \
+                 one. If you know their address, write it in `to`; else ask whoever asked for it"
             ),
         )),
         [one] => Ok(Recipient {

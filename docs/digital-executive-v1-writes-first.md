@@ -40,6 +40,8 @@ router and SY.admin change in nothing.
   - a task with `to` is due a minute and 5 s after the open at the soonest, a `due` written with it
     too (§2);
   - an address that is no mail address, or the ED's own, is `no_such_person` (§2.2);
+  - a name finds only people registered with one: someone who only wrote has no name in identity,
+    and is reached by address (§2.2);
   - §2.5's guidance goes in `to`'s own description: the card's text is at its bound.
 
 ---
@@ -120,7 +122,10 @@ Read from identity's shared memory, never asked of SY.identity. The ED itself is
   - **One:** that one.
   - **Several:** refused, `several_people`, naming up to 5 as `Ana Lopez (ana@papelera.example)`,
     so the ED picks one or asks.
-  - **None:** refused, `no_such_person`.
+  - **None:** refused, `no_such_person`. The refusal says to write the address if the ED knows it.
+  - **Only people registered with a name** have one in identity: Fluxbee Cloud's, an ED, a person
+    frontdesk completed. Someone who only wrote has none, since the IO registers a writer without
+    the name in `From`, which is the writer's own word. The ED reaches them by their address.
 - **On a task's own turn,** when it is due, there is no message of whoever asks: only a person
   identity already holds.
 

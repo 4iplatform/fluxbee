@@ -152,7 +152,8 @@ const ADD_DUE_INPUT: &str = "`YYYY-MM-DD HH:MM` on your clock, in the zone of yo
 /// `to`, and what goes with it (docs/digital-executive-v1-writes-first.md §2.5): in its input's
 /// description, which the model reads with the card, since the card's own text is at its bound.
 const TO_INPUT: &str = "Whom to write to first, a name or an address, as you know them: when \
-    someone asks you to write to a person, or you must write first. The task's conversation is \
+    someone asks you to write to a person, or you must write first. A name finds only people \
+    registered with one; an address, anyone who has one. The task's conversation is \
     then a new one with them, through your own mailbox; leave `due` out to write now. When it is \
     due, your answer is a new mail: its first line is `Subject: …`. An address nobody registered \
     goes only if it is written in the message you are answering. To tell whoever asked what came \
@@ -195,8 +196,9 @@ const NOT_REGISTERED_MEANING: &str =
     "Nobody registered the address in `to`, and it is not written \
     in the message you are answering: ask for it to be written there.";
 
-const NO_SUCH_PERSON_MEANING: &str = "Nobody you can write to has the name in `to`, or `to` is no \
-    address one writes to (yours among them): ask for the person's address.";
+const NO_SUCH_PERSON_MEANING: &str = "Nobody you can write to has the name in `to` (a name finds \
+    only people registered with one), or `to` is no address one writes to, yours among them. Write \
+    the person's address in `to` if you know it, else ask for it.";
 
 const NOT_OPENED_MEANING: &str = "Your mailbox did not open the conversation, or did not answer: \
     nothing was sent or set. `retryable` says whether trying again may help.";
