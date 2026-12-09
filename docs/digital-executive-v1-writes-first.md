@@ -1,0 +1,242 @@
+# The Digital Executive v1: it writes first (A-114)
+
+**Status:** PROPOSED, 2026-12-09, for the operator's word on §7. No code yet. Read against the code
+of 0.1.196 the same day.
+
+**What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
+it or when it must. It does so with a task, whose conversation the software opens when the task is
+set. Through the ED's own mailbox, with the person found by the software, never by the model.
+
+**What it leaves working:** every other node. The IO's `CONVERSATION_OPEN` and io.email.imap's
+`open` are built and stay as they are, but for the two points of §4. SY.timer, SY.identity, the
+router and SY.admin change in nothing.
+
+---
+
+## 0. Decided
+
+- **Writing first is the ED's, with a task** (the operator, 2026-12-03,
+  [stage 2 of the IO skeleton](io/io-skeleton-v1-stage-2.md) §4): *"esto es ED no IO…
+  mantengamos ciertos órdenes de ownership… me suena más a tareas el poder de iniciar esto"*. The
+  ED decides whom to write and when; the IO only delivers.
+- **The task opens the conversation when it is set.** The software finds the person in identity's
+  shared memory, never the model. SY.timer's minute is fine: *"por los 60 sec no veo problema"*.
+- **Built on 2026-12-03:** the skeleton's `CONVERSATION_OPEN` (a person's ILK in, the conversation
+  out, nothing sent), io.email.imap's `open` (a new thread) and a new mail's subject as the ED's
+  first line, `Subject: …` ([io.email.imap](io/io-email-imap-v1.md) §11). Not built: the ED's
+  side.
+- **An address nobody registered** (the operator, 2026-12-09: *"ok … a lo de las direcciones,
+  avanza"*): the ED may write to it when the address is written in the mail of whoever asks. The
+  software checks it, so the model cannot make one up. The person is registered as when someone new
+  writes. Until then a person not registered refused the task (2026-12-03).
+
+---
+
+## 1. What it looks like
+
+**A person the ED knows.** Juan writes to Laura, an ED, at 10:02:
+
+> Laura, escribile a Ana y pedile el contrato firmado de la orden 767C9.
+
+1. In that turn Laura sets two tasks:
+   - `to: "Ana"`, with no `due`: *ask Ana for the signed contract of order 767C9; Juan asked for
+     it.* The software finds Ana Lopez (ana@papelera.example) and opens a new conversation with her
+     through Laura's mailbox. The task is due a minute later.
+   - In Juan's conversation, in two days: *tell Juan what Ana answered about the contract of order
+     767C9, and chase her if she did not.*
+2. Laura answers Juan: *"Listo, le escribo ahora a Ana."*
+3. At 10:03 the first task is due. Laura writes, and Ana gets a new mail:
+
+   > **Subject:** Contrato firmado, orden 767C9
+   >
+   > Hola Ana, ¿me podrás mandar el contrato firmado de la orden 767C9? Gracias. Laura
+
+4. Ana answers in that thread with the contract. Laura's turn there has what she wrote. Laura notes
+   it, and moves Juan's task to now.
+5. A minute later Juan gets, in his thread: *"Ana mandó el contrato firmado de la orden 767C9."*
+
+**An address nobody registered.** Juan writes: *"Pedile presupuesto a ventas@papelera.example"*. The
+address is in his mail, so the task is set, and the mailbox registers ventas@papelera.example as it
+registers someone new who writes. Ventas gets a new mail from Laura a minute later.
+
+**Refused, in that same turn:**
+
+- *"Escribile a Carlos"*, and no Carlos is known: Laura tells Juan she does not know him, and asks
+  for his address.
+- *"Escribile a ventas@otra.example"*, an address nobody registered that is not in Juan's mail
+  because Laura misread it: refused. Laura tells Juan she needs it in his mail.
+- *"Escribile a Ana"*, and two people are named Ana: Laura asks Juan which one, naming both.
+
+---
+
+## 2. The ED's side: `task_add` with `to`
+
+- **One more input, `to`, optional:** whom to write to, a name or an address, as the ED knows them.
+  At most 200 characters, as `for`.
+- **With `to`, `due` may be left out:** the task is due now, which is SY.timer's minute.
+- **`for`** is the person, as the software found them, unless the ED wrote one.
+
+### 2.1 The ED's mailbox
+
+The node that owns the ED's own address on the channel: the ICH entry of the ED's ILK whose
+`owner_l2_name` is an IO (`IO.imap.ed5nybg43t@worker1`). The IO wrote it when it registered the
+address (A-448). Read from identity's shared memory.
+
+- **The channel is email in v1,** the only one that opens a conversation.
+- **No mailbox:** refused, `no_mailbox`. The ED has no connection that writes first.
+
+### 2.2 Who `to` is
+
+Read from identity's shared memory, never asked of SY.identity. The ED itself is never one.
+
+- **An address** (it has an `@`): the person who holds it, in the order an arrival's writer is found
+  in (`known_writer`, nodes/io/skeleton/src/inbound.rs; FINDINGS A-455):
+  1. an ED, whose address is in the root scope;
+  2. a Fluxbee Cloud account, by its login;
+  3. a person of the ED's tenant.
+
+  If nobody holds it, the task is set only when the address is written in the message of the turn:
+  its subject, `From`, `To`, `Cc` and body, as the IO wrote them. The runtime checks it, never the
+  model. Then the mailbox registers it (§3). Else refused, `not_registered`.
+- **A name:** the people of the ED's tenant with an address the ED's mailbox can reach, in the same
+  order. A person matches when each word of `to` starts a word of their name; letter case and
+  accents do not count.
+  - **One:** that one.
+  - **Several:** refused, `several_people`, naming up to 5 as `Ana Lopez (ana@papelera.example)`,
+    so the ED picks one or asks.
+  - **None:** refused, `no_such_person`.
+- **On a task's own turn,** when it is due, there is no message of whoever asks: only a person
+  identity already holds.
+
+### 2.3 The open
+
+- **The software sends `CONVERSATION_OPEN`** to the ED's mailbox, naming the person's ILK, or the
+  address of §2.2 when nobody holds it. It waits for the answer up to 60 s: the IO opens through its
+  send queue, at most 60 s a send.
+- **Refused by the IO:** `no_address` is `not_registered`. Any other refusal, or no answer, is
+  `not_opened`, retryable, with the IO's words. For email nothing was sent and nothing is kept, so
+  an open whose answer was lost costs nothing.
+- **The task's conversation is the open's:** its thread, the person's ILK, the IO and the context an
+  answer carries. It has the shape a turn's conversation has, so when due, the answer goes there with
+  no change. Ana's answer falls in that thread.
+
+### 2.4 The template
+
+One more line, written by the software, for a task set with `to`:
+
+```text
+Task t7k2qm · due Wed 2026-12-09 10:03 (America/Argentina/Buenos_Aires) · set Wed 2026-12-09 10:02
+What: ask Ana for the signed contract of order 767C9; Juan asked for it
+For: Ana Lopez (ana@papelera.example)
+To: Ana Lopez (ana@papelera.example), a new mail
+```
+
+### 2.5 The card
+
+`task_add`'s card gains `to` and what goes with it:
+
+- **When:** someone asks you to write to a person, or you must write first. Leave `due` out to
+  write now.
+- **The mail:** its first line is `Subject: …`.
+- **An address nobody registered** goes only if it is written in the message you are answering.
+- **Telling whoever asked:** set a task in their conversation too. When the person answers, note it
+  and move that task to now.
+
+---
+
+## 3. Telling whoever asked
+
+Nothing new is built for it. Laura's two tasks of §1 do it with what is live:
+
+- the task in Juan's conversation is set in Juan's turn, so it is due in his thread;
+- in Ana's turn, Laura notes Ana's answer in `EVENTS.md` and moves Juan's task to now
+  (`task_move`);
+- that task's turn sees `EVENTS.md`'s open lines ([tasks](digital-executive-v1-tasks.md) §3.6), so
+  Laura tells Juan.
+
+The gate proves it (§8). If the model does not do it reliably, the way out is a new mail to Juan
+with `to`.
+
+---
+
+## 4. The skeleton's side
+
+Two changes, both in the skeleton, for every channel:
+
+- **The person's address, in SY.identity's order** (`person_address`, nodes/io/skeleton/src/open.rs).
+  Today it looks only in the IO's tenant, so an ED, or a person Fluxbee Cloud registered who never
+  wrote, gives `no_address`. It becomes the arrival's order the other way around:
+  1. an ED's address in the root scope;
+  2. for email, a Fluxbee Cloud account's login;
+  3. the address in the IO's tenant, the primary first.
+- **`CONVERSATION_OPEN` with an address** in place of a person's ILK. The IO finds who holds it as it
+  finds a writer, or registers it as it registers a new writer (`ILK_PROVISION` in its tenant), and
+  then opens. The answer names the person's ILK, in both cases.
+
+Who may ask stays §5 of stage 2: the IO's `io.dst_node` alone.
+
+io.email.imap changes in nothing.
+
+---
+
+## 5. What stays out of v1
+
+- **Another channel:** WhatsApp needs a template past 24 hours. With two channels, the ED would
+  choose one.
+- **A file:** a task keeps text alone (§7, question 2).
+- **A WF that writes first:** it opens the same way when a WF-driven IO exists (decided 2026-10-27).
+
+---
+
+## 6. The bounds
+
+- `to`: 200 characters.
+- The open's wait: 60 s.
+- The people a refusal names: 5.
+
+---
+
+## 7. To decide (the operator)
+
+1. **To another ED.** Juan: *"Escribile a Pedro, el ED de compras"*. Mail already allows it: an ED
+   answers another ED's first mail as anyone's, and the loop bound (5 answers in 10 minutes) stays.
+   By name, among the EDs of its tenant; by address, any ED. **Proposed:** allowed.
+2. **A file.** Juan: *"Mandale a Ana este PDF"*. A task keeps text alone, so the file would need a
+   place to wait. **Proposed:** not in v1. The ED says it cannot send a file in a new mail yet.
+3. **Who may ask for an address nobody registered.** Anyone who writes to the ED can put an address
+   in their mail. A stranger: *"Pedile presupuesto a ventas@otra.example"*, and Laura writes to
+   ventas@. It is one mail, which the ED writes, within what it deals with.
+   - **As decided:** anyone who writes.
+   - **Or:** only a person registered in the ED's tenant.
+
+   **Proposed:** as decided. A colleague who writes to the ED is often not registered, and the ED's
+   `deals_with` already leaves aside what is not its own. If it is abused, a bound of new addresses
+   a day comes later.
+
+---
+
+## 8. The gate (8.x)
+
+With `scratchpad/gate-tools/ed_gate.py`, a new gate ED; about 20 model turns.
+
+1. **A-472, with the same ED:** mailed as soon as it is `active`, it answers the mail, never the
+   unconfigured JSON.
+2. **A person the ED knows:** Juan asks Laura to write to Ana. Ana gets a new mail within 2 minutes,
+   with its subject; she answers; Laura tells Juan in his thread.
+3. **An address nobody registered, in Juan's mail:** Carlos gets a new mail. He is a person of the
+   tenant afterwards, `temporary`.
+4. **An address nobody registered, not in the mail:** refused; Laura tells Juan.
+5. **Two people with the same name:** Laura asks Juan which one.
+6. **A person Fluxbee Cloud registered who never wrote:** found by name; the mail goes to her login.
+7. **Another ED,** if §7.1 is allowed: the standing ED gets a mail, answers once, and no loop starts.
+
+---
+
+## 9. How it ships (METHOD §9)
+
+- **Two branches,** CI on each: the skeleton's (§4) and the AI SDK's (§2, with ai.generic if it
+  needs the turn's message).
+- **With A-472,** already in code: 0.1.197, one build, one deploy, one gate.
+- **The docs:** this one; stage 2 §4 of the skeleton; [io-skeleton-v1](io/io-skeleton-v1.md) (the
+  open with an address); [io.email.imap](io/io-email-imap-v1.md) §11; the tasks doc §3.3; the IO
+  guide and Fluxbee Cloud's page.
