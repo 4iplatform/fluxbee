@@ -31,7 +31,7 @@ use crate::contract::Reach;
 use crate::control::{
     Control, CredentialReader, NoIdentity, VaultReader, BACKOFF_MAX, BACKOFF_MIN, CONTROL_VERBS,
 };
-use crate::inbound::{Inbound, InboundHandle};
+use crate::inbound::{identity_timeout, Inbound, InboundHandle};
 use crate::listen::Request;
 use crate::message::Outbound;
 use crate::open::{
@@ -207,6 +207,7 @@ async fn run_node<C: Channel>() -> anyhow::Result<()> {
                 control: Arc::clone(&control),
                 dispatcher: Arc::clone(&dispatcher),
                 blobs: BlobToolkit::new(BlobConfig::default())?,
+                inbound: inbound.clone(),
             },
             work_queue,
             stop.clone(),
@@ -621,11 +622,13 @@ async fn send_worker<C: Channel>(
     }
 }
 
-/// What the send worker sends with.
+/// What the send worker sends with. The inbound finds who holds an address a conversation is opened
+/// to.
 struct Sends<C> {
     control: Arc<Control<C>>,
     dispatcher: Arc<RouterDispatcher>,
     blobs: BlobToolkit,
+    inbound: InboundHandle,
 }
 
 impl<C: Channel> Sends<C> {
@@ -695,8 +698,35 @@ impl<C: Channel> Sends<C> {
                     .await;
             }
             Work::Open(request) => {
-                let payload =
-                    open_through(&*instance, &address, channel, request, SEND_DEADLINE).await;
+                let person = match &request.person {
+                    Some(person) => person.clone(),
+                    None => {
+                        let config = control.state().effective_config.unwrap_or_default();
+                        let holder = self
+                            .inbound
+                            .holder(&request.address, identity_timeout(&config))
+                            .await;
+                        match holder {
+                            Ok(person) => person,
+                            Err(refusal) => {
+                                tracing::warn!(node_name = %node, code = %refusal.code,
+                                    detail = %refusal.message, "CONVERSATION_OPEN refused");
+                                answer_open(dispatcher, &request.msg, refused_payload(&refusal))
+                                    .await;
+                                return;
+                            }
+                        }
+                    }
+                };
+                let payload = open_through(
+                    &*instance,
+                    &address,
+                    channel,
+                    &request.address,
+                    &person,
+                    SEND_DEADLINE,
+                )
+                .await;
                 if payload["ok"] == true {
                     tracing::info!(node_name = %node, "a conversation was opened to write first");
                 } else {

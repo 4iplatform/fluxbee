@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
 use crate::message::{Arrival, Conversation, NotTaken, Reply, Writer, STOPPED};
+use crate::open::{refused, OpenRefused};
 use crate::outbound::AnsweredError;
 use crate::sent::{SentAction, SentEntry, SentMemory};
 
@@ -55,9 +56,9 @@ const IDENTITY_TARGET: &str = "SY.identity@motherbee";
 /// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 /// The channel of a mail address, in identity.
-const EMAIL_CHANNEL: &str = "email";
+pub(crate) const EMAIL_CHANNEL: &str = "email";
 /// The channel of a Fluxbee Cloud login, whose address is the account's email.
-const CLOUD_CHANNEL: &str = "cloud";
+pub(crate) const CLOUD_CHANNEL: &str = "cloud";
 /// How long a channel has to mark an arrival the skeleton took, before the node stops.
 const MARK_WAIT: Duration = Duration::from_millis(500);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
@@ -99,11 +100,7 @@ impl Origin {
                 .and_then(|io| io.get("dst_node"))
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            identity_timeout: config
-                .pointer("/identity/timeout_ms")
-                .and_then(Value::as_u64)
-                .map(Duration::from_millis)
-                .unwrap_or(IDENTITY_TIMEOUT_DEFAULT),
+            identity_timeout: identity_timeout(config),
             consolidate: match arrives {
                 Arrives::InPieces => Some(Duration::from_secs(consolidate_seconds(config))),
                 Arrives::Whole => None,
@@ -114,6 +111,15 @@ impl Origin {
                 .map(str::to_string),
         }
     }
+}
+
+/// `identity.timeout_ms`, or its default: how long a request to SY.identity waits.
+pub(crate) fn identity_timeout(config: &Value) -> Duration {
+    config
+        .pointer("/identity/timeout_ms")
+        .and_then(Value::as_u64)
+        .map(Duration::from_millis)
+        .unwrap_or(IDENTITY_TIMEOUT_DEFAULT)
 }
 
 /// `io.consolidate_seconds`, or its default.
@@ -553,9 +559,13 @@ impl Inbound {
     }
 
     /// The writer's ILK: identity's shared memory, a writer provisioned in the last minute, or a new
-    /// provision by SY.identity. Without an answer, the arrival is not taken (the operator,
-    /// 2026-12-01: a message never goes with no writer).
-    async fn writer_ilk(&self, writer: &Writer, origin: &Origin) -> Result<String, NotTaken> {
+    /// provision by SY.identity, waited for `identity_timeout`. Without an answer, the arrival is not
+    /// taken (the operator, 2026-12-01: a message never goes with no writer).
+    async fn writer_ilk(
+        &self,
+        writer: &Writer,
+        identity_timeout: Duration,
+    ) -> Result<String, NotTaken> {
         let address = writer.address.trim();
         let known = known_writer(&self.channel, &self.tenant, |channel, scope| {
             resolve_identity_option_from_hive_id(&self.hive, channel, address, scope)
@@ -593,7 +603,7 @@ impl Inbound {
                 request_msg: MSG_ILK_PROVISION,
                 response_msg: MSG_ILK_PROVISION_RESPONSE,
                 payload,
-                timeout: origin.identity_timeout,
+                timeout: identity_timeout,
             })
             .await
             .map_err(|error| {
@@ -997,6 +1007,31 @@ impl ArrivalSink for InboundHandle {
 }
 
 impl InboundHandle {
+    /// Who holds `address` in the channel, for a `CONVERSATION_OPEN` that names an address
+    /// (docs/digital-executive-v1-writes-first.md §4): found as a writer is, or registered as a new
+    /// writer is, a person of the IO's tenant, waiting `identity_timeout` for SY.identity. Not found,
+    /// the conversation is not opened, with why.
+    pub(crate) async fn holder(
+        &self,
+        address: &str,
+        identity_timeout: Duration,
+    ) -> Result<String, OpenRefused> {
+        self.0
+            .writer_ilk(&Writer::person(address), identity_timeout)
+            .await
+            .map_err(|not_taken| {
+                let code = if not_taken.reason.starts_with("identity_refused") {
+                    "identity_refused"
+                } else {
+                    "identity_unavailable"
+                };
+                refused(
+                    code,
+                    format!("who holds the address is not known: {}", not_taken.reason),
+                )
+            })
+    }
+
     async fn take_one(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
         let inbound = &self.0;
         if !inbound.dispatcher.sender_snapshot().is_connected() {
@@ -1035,7 +1070,11 @@ impl InboundHandle {
         let writer_ilk = if open {
             None
         } else {
-            Some(inbound.writer_ilk(&arrival.from, origin).await?)
+            Some(
+                inbound
+                    .writer_ilk(&arrival.from, origin.identity_timeout)
+                    .await?,
+            )
         };
         let (stored, left_out) = inbound.store_files(&arrival)?;
         // `None`: its window closed while the files were stored, and the writer is known now.
@@ -1106,7 +1145,9 @@ impl InboundHandle {
 
     async fn send_whole(&self, arrival: &Arrival, origin: &Origin) -> Result<(), NotTaken> {
         let inbound = &self.0;
-        let writer_ilk = inbound.writer_ilk(&arrival.from, origin).await?;
+        let writer_ilk = inbound
+            .writer_ilk(&arrival.from, origin.identity_timeout)
+            .await?;
         let (stored, left_out) = inbound.store_files(arrival)?;
         let mut window = Window::new(arrival, writer_ilk);
         window.add(

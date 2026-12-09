@@ -721,8 +721,8 @@ impl<C: Channel> Control<C> {
         }
     }
 
-    /// A send failed: the channel's `Failed`, its tries spent, or past its time. `trace_id` is its
-    /// message's.
+    /// A send failed: the channel's `Failed`, its tries spent, past its time, or its `Later` (it
+    /// waits for a fix). `trace_id` is its message's.
     pub fn send_failed(&self, reason: &str, trace_id: &str) {
         if lock(&self.sends).not_ok(Instant::now(), reason, Some(trace_id)) {
             tracing::warn!(node_name = %self.settings.node_name, in_a_row = IN_A_ROW,
@@ -948,7 +948,9 @@ mod tests {
     use super::*;
     use crate::contract::Kind;
     use crate::listen::Listen;
-    use crate::message::{Arrival, Conversation, NotTaken, Opening, Outbound, Reply, Sent};
+    use crate::message::{
+        Arrival, Conversation, NotTaken, Opening, Outbound, Reply, Sent, ADDRESS_MAX_BYTES,
+    };
     use crate::open::open_through;
     use crate::outbound::own_reply;
     use crate::runtime::not_running;
@@ -1313,10 +1315,15 @@ mod tests {
 
     /// A `CONVERSATION_OPEN` from `sender` for `person`.
     fn open_from(sender: &str, person: &str) -> Message {
+        open_naming(sender, json!({"person_ilk": person}))
+    }
+
+    /// A `CONVERSATION_OPEN` from `sender` whose payload is `payload`.
+    fn open_naming(sender: &str, payload: Value) -> Message {
         let mut msg = for_the_channel(sender);
         msg.meta.msg_type = SYSTEM_KIND.to_string();
         msg.meta.msg = Some("CONVERSATION_OPEN".to_string());
-        msg.payload = json!({"person_ilk": person});
+        msg.payload = payload;
         msg
     }
 
@@ -1345,10 +1352,19 @@ mod tests {
             .open_request(&open_from("AI.sales@motherbee", "ilk:ana"), ana_in_fake)
             .expect("an open");
         assert_eq!(request.address, "ana@acme.example");
+        assert_eq!(request.person.as_deref(), Some("ilk:ana"));
         let (instance, own) = control.current_instance().expect("the channel runs");
-        let payload =
-            open_through(&*instance, &own, "fake", &request, Duration::from_secs(5)).await;
+        let payload = open_through(
+            &*instance,
+            &own,
+            "fake",
+            &request.address,
+            "ilk:ana",
+            Duration::from_secs(5),
+        )
+        .await;
         assert_eq!(payload["ok"], true, "{payload}");
+        assert_eq!(payload["person_ilk"], "ilk:ana", "{payload}");
         assert!(payload["thread_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty()));
@@ -1367,6 +1383,35 @@ mod tests {
             .open_request(&open_from("AI.sales@motherbee", "ilk:bob"), ana_in_fake)
             .unwrap_err();
         assert_eq!(nobody.code, "no_address");
+
+        // An address nobody may hold yet passes the door: the send worker finds who holds it, or
+        // registers it (docs/digital-executive-v1-writes-first.md §4).
+        let unheld = control
+            .open_request(
+                &open_naming(
+                    "AI.sales@motherbee",
+                    json!({"address": " ventas@papelera.example "}),
+                ),
+                || Err("never read".to_string()),
+            )
+            .expect("an open to an address");
+        assert_eq!(unheld.address, "ventas@papelera.example");
+        assert_eq!(unheld.person, None);
+        for payload in [
+            json!({}),
+            json!({"person_ilk": "ilk:ana", "address": "ana@acme.example"}),
+            json!({"person_ilk": "ana"}),
+            json!({"address": "ana @acme.example"}),
+            json!({"address": "a".repeat(ADDRESS_MAX_BYTES + 1)}),
+        ] {
+            let refusal = control
+                .open_request(
+                    &open_naming("AI.sales@motherbee", payload.clone()),
+                    ana_in_fake,
+                )
+                .unwrap_err();
+            assert_eq!(refusal.code, "invalid_request", "{payload}");
+        }
         control.stop();
     }
 

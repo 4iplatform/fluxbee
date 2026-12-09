@@ -127,10 +127,11 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
 
 **The skeleton's part: opening a conversation.**
 
-- **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK.
-- **The address:** looked up in identity's shared memory, as writers are, the other way around. The
-  ILK's addresses of the IO's channel type, in the IO's tenant, enabled, the primary first. Nothing
-  is asked of SY.identity.
+- **A request,** `CONVERSATION_OPEN`, from the IO's `io.dst_node` only (§5), naming a person's ILK,
+  or, since 0.1.197, an address (below).
+- **The address:** looked up in identity's shared memory, as writers are, the other way around.
+  Nothing is asked of SY.identity. Until 0.1.196, the ILK's addresses of the IO's channel type, in
+  the IO's tenant, enabled, the primary first; since 0.1.197, in SY.identity's order (below).
 - **The channel opens it its own way:** a new trait method, `open(address)`, which answers the
   conversation and the reply. A new mail's thread, WhatsApp's pair, a Slack DM
   (`conversations.open`). Nothing is sent to the person at the open.
@@ -161,6 +162,22 @@ ED decides whom to write and when, with a task; the IO only delivers. It is for 
   needs: `invalid_request` (no `person_ilk`), `identity_unavailable` (its shared memory not read),
   `node_busy` (the send queue full), and why the channel does not run (`not_configured`,
   `channel_not_running`).
+
+**Changed in 0.1.197** for the ED's side (A-114, [the ED writes first](../digital-executive-v1-writes-first.md)
+§4), in the skeleton, for every channel:
+
+- **The person's address, in SY.identity's order,** the order an arrival's writer is found in
+  (`known_writer`), from the person to the address: an ED's address, in the root scope; for mail, a
+  Fluxbee Cloud account's login; then the address in the IO's tenant. In each, enabled, the primary
+  first, then the lowest `ich_id`. So an ED, or a person Fluxbee Cloud registered who never wrote,
+  has an address.
+- **An address in place of a person's ILK,** `{"address": "<address>"}`, for one nobody may hold
+  yet. The request names one of the two, or it is `invalid_request`; an address takes at most 255
+  bytes, with no space or control character. The send worker finds who holds it as it finds a
+  writer, or registers it as it registers a new writer (`ILK_PROVISION`, a person of the IO's
+  tenant), and then the channel opens. Without SY.identity's answer, `identity_unavailable`; refused
+  by it, `identity_refused`. Nothing is opened then.
+- **The answer names the person,** `person_ilk`, in both cases.
 
 ## 5. Who may make an IO send (A-421)
 

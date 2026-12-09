@@ -474,17 +474,23 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - With the send queue full (1,024 messages), or the node stopping (row 12), the sender gets
     `NOT_TAKEN` `node_busy`, retryable.
 - **Writing first** ([stage 2](io-skeleton-v1-stage-2.md) §4): the IO's `io.dst_node` sends
-  `CONVERSATION_OPEN` with a person's ILK (`person_ilk`), a `system` message.
-  - The person's address is read from identity's shared memory: of the channel's type, in the IO's
-    tenant, enabled, with that ILK; the primary first, then the lowest `ich_id`.
+  `CONVERSATION_OPEN`, a `system` message, with a person's ILK (`person_ilk`) or, since 0.1.197, an
+  address (`address`), one of the two.
+  - A person's address is read from identity's shared memory, in SY.identity's order: an ED's
+    address, in the root scope; for mail, a Fluxbee Cloud account's login; then the address in the
+    IO's tenant. In each, of the channel's type, enabled, with that ILK; the primary first, then the
+    lowest `ich_id`.
+  - An address, at most 255 bytes with no space or control character, has its holder found as a
+    writer's is, or registered as a new writer is (`ILK_PROVISION` in the IO's tenant), by the send
+    worker, before the channel opens.
   - The channel's `open` makes the conversation, through the send queue, within 60 s, and sends
     nothing to the person.
-  - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, context: {io: {channel, entrypoint,
-    conversation, reply_target}}}`. The message then goes as any answer does, and the person's
-    answers fall in the same thread.
+  - `CONVERSATION_OPEN_RESPONSE` answers `{ok, thread_id, person_ilk, context: {io: {channel,
+    entrypoint, conversation, reply_target}}}`. The message then goes as any answer does, and the
+    person's answers fall in the same thread.
   - Refused, with `{ok: false, error: {code, message}}` and a WARN: `not_allowed`, `no_address`,
-    `not_opened`, `invalid_request`, `identity_unavailable`, `node_busy`, or why the channel does not
-    run (`not_configured`, `channel_not_running`).
+    `not_opened`, `invalid_request`, `identity_unavailable`, `identity_refused`, `node_busy`, or why
+    the channel does not run (`not_configured`, `channel_not_running`).
 - **Failing:** a `Failed` send, one whose five tries ran out, or one past its 60 s, is told to the
   message's sender as `NOT_TAKEN` `not_sent`, on its trace. The IO logs a WARN with the trace, and
   counts it in `extensions.sends`: three in a row mark the node `DEGRADED` (row 4).
