@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.196** | 2026-12-09 | `d19d1dd0` | motherbee + spokes (core): an answer whose mail server refuses the ED's password waits for the new one, for the agent's hour, as one whose server is down does (A-459's part left); it is the IO skeleton's, so every channel has it | ✅ live, its gate: 6 PASS; a reminder due while the login was refused arrived once after the new password, where on 0.1.195 it was lost; it found A-472 | snapshot `pre-loginwait-0-1-196` |
 | **0.1.195** | 2026-12-08 | `2b48658a` | motherbee + spokes (core): an answer the mail server does not take for a minute goes again for an hour (A-459); with the motherbee down an ED goes on with its last AI key (A-466), and so does SY.cognition (A-468) | ✅ live, its gate with the motherbee's machine shut down in the middle: 19 PASS, and 2 FAIL of the tool's own; it found A-469 to A-471, low | snapshot `pre-sendagain-0-1-195` |
 | **0.1.194** | 2026-12-07 | `3ea61e96` | motherbee + spokes (core): identity's shared memory is no longer closed to its readers while it is rewritten, so an ED keeps its person (A-467); a restart of the motherbee leaves every mailbox connected (A-465); an agent's turn waits for its key (A-466) | ✅ live, the short gate with what 0.1.193 did not pass: 16 PASS, 0 FAIL; it found A-468, low | snapshot `pre-keepperson-0-1-194` |
 | **0.1.193** | 2026-12-07 | `5ab17611` | motherbee + spokes (core): a mail that comes while another is taken is read at once (A-462); an ED closes in its notes what it finished (A-458); a call of `no_answer` with no reason is refused (A-464); a node that stops no longer fills its log (A-463) | ✅ live, the ED's gate: 45 PASS, 1 FAIL (a line 0.1.192 had left open); two steps written after it found A-465, A-466 and A-467, older bugs, fixed in 0.1.194 | snapshot `pre-mailnow-0-1-193` |
@@ -204,6 +205,51 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.196 — an answer whose mail server refuses the ED's password waits for the new one (A-459)
+
+- **Date:** 2026-12-09 (13:19Z) · **Previous version:** 0.1.195 · **Commit:** `d19d1dd0`.
+- **Scope:** motherbee and the three spokes (core); what changed is the IO skeleton and io.email.imap. Branch
+  `coa/a459-later` (`d19d1dd0`), CI green.
+- **Why:** A-459's part that 0.1.195 left, with the operator's OK: *"ok a los dos arreglos y a lo de las
+  direcciones, avanza"*.
+- **What changed:**
+  - **A channel's send has a fourth answer, `Later`:** it did not go, and it may go once a person fixes the
+    channel. The skeleton gives it back to its agent at once, retryable, with none of its five tries, and the
+    agent sends it again for its hour, as it does one whose server is down.
+  - **io.email.imap answers `Later`** for a login its server refuses, and for every send after it until a
+    credential is saved again; and for a server whose certificate it does not trust. Both come before
+    `MAIL FROM`, so nothing went. Until now the answer was lost at once.
+- **Build:** on fb-build 13:07:01–13:18:24Z (11.4 min); published in 16 s.
+- **The deploy:** the mark at 13:19:37Z; `ops deploy 0.1.196 --snapshot pre-loginwait-0-1-196 --drop
+  pre-sendagain-0-1-195` in 251 s: snapshots 29.6 s, the motherbee's apt 137.3 s, its admin on the version
+  17.8 s, the spokes answering 9.3 s, the installation update call 31.1 s, the hives on the target 5.5 s
+  (worker1 last, 35.4 s after the call), health 10.9 s, clean. The timeline: no ERROR, 48 WARN, the deploy's
+  usual.
+- **The standing ED around it:** a mail sent while it ran (13:21:49Z) was answered once, 2 s later; its two nodes
+  were on 0.1.196 at 13:23:08Z, the mailbox connected; the next mail in 12.3 s.
+- **Checked on 8.x (13:24:52–13:31:55Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 6 PASS):**
+  - **The smoke:** a throwaway node RUNNING in 4.6 s on 0.1.196 (`run_node` 3.2 s), stopped; the stopped
+    `AI.gate0233` reads STOPPED; Cloud's door lists `email-imap` 2 in 0.56 s.
+  - **A reminder that comes due while the mail server refuses the ED's password.** Juan asked the gate ED for
+    one in 2 minutes; a wrong password was saved for its mailbox, and the IO read `auth_failed` 5 s later. The
+    right one was saved 90 s after the reminder was due. The same was run on 0.1.195 before the deploy:
+
+    | The reminder | On 0.1.195 | On 0.1.196 |
+    | --- | --- | --- |
+    | Due with the login refused | lost at once | tried again 5, 10, 20 and 40 s apart, then each minute |
+    | After the right password | nothing came | arrived once, 35 s after it was saved, 128 s after it was due |
+
+  - **The mailbox's node** read DEGRADED meanwhile, `auth_failed`, and `sends_failing` after three sends in a row
+    did not go. It read HEALTHY once the right password was saved, since a new credential starts a new instance
+    of the channel.
+  - **The two nodes' logs:** only what the test caused, and the restart's lost connection.
+  - **Found** in the first run on 0.1.195: an ED just born answers a person with a JSON that says it is not
+    configured (A-472, medium). Fixed in code for 0.1.197.
+- **Clean:** the gate ED with its deployments, its mailbox and the person who wrote to it; the throwaway node; the
+  lab's mailboxes emptied. The key `gate-laura` stays in `pruebas`' vault. The standing ED answered after it, in
+  10.8 s.
+- **Rollback:** snapshot `pre-loginwait-0-1-196`.
 
 ## 0.1.195 — an ED goes on while its mail server (A-459) or the motherbee (A-466) is down
 
