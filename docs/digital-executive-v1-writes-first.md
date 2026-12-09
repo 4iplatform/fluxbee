@@ -2,7 +2,8 @@
 
 **Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; built for 0.1.197,
 with what the code refined in §0; a person's address fixed for 0.1.198, by what 0.1.197's gate found
-(§0). Read against the code of 0.1.196.
+(§0). **Live in 0.1.198** (2026-12-09): its gate passed by name, by address and to another ED; the ED told
+Juan in a new mail, not in his thread (§3; FINDINGS A-475). Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is

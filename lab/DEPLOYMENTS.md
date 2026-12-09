@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.198** | 2026-12-09 | `28ea161a` | motherbee + spokes (core): a person's address is found whether identity enabled it or not, so an ED writes first to a person by name (A-114); a mail an ED writes first to another ED is answered, not taken as a copy (A-474); and the first capability in Archi's store, `oeeasy-support` 1, offered to every tenant | ✅ live; its gate, 30 PASS and 5 FAIL: by name, between two of a name, by address and to another ED whole; the asker told in a new mail, not in their thread (A-475); one first mail's subject was the model's note (A-476); two EDs traded thanks three rounds (A-477); the capability released, in every tenant's catalog, deployed and asked; 2 FAIL were the package's draft, 1 the gate's clean (B-21) | snapshot `pre-edfix-0-1-198` |
 | **0.1.197** | 2026-12-09 | `0daed2f7` | motherbee + spokes (core): an ED just born answers busy until its definition is there, and its IO brings the mail again (A-472); an ED writes first: `task_add`'s `to` opens a new conversation through its own mailbox, to a name or an address (A-114) | ⚠️ live; its gate, 17 PASS and 6 FAIL: A-472 whole; A-114 by address whole (a person who wrote, an address nobody held, one said in words refused); by name it found nobody (`person_address` took only enabled entries, A-114), and another ED took a new mail as a copy (A-474); 3 FAIL of the gate's own; both fixed on branches, for 0.1.198 on the operator's word | snapshot `pre-writefirst-0-1-197` |
 | **0.1.196** | 2026-12-09 | `d19d1dd0` | motherbee + spokes (core): an answer whose mail server refuses the ED's password waits for the new one, for the agent's hour, as one whose server is down does (A-459's part left); it is the IO skeleton's, so every channel has it | ✅ live, its gate: 6 PASS; a reminder due while the login was refused arrived once after the new password, where on 0.1.195 it was lost; it found A-472 | snapshot `pre-loginwait-0-1-196` |
 | **0.1.195** | 2026-12-08 | `2b48658a` | motherbee + spokes (core): an answer the mail server does not take for a minute goes again for an hour (A-459); with the motherbee down an ED goes on with its last AI key (A-466), and so does SY.cognition (A-468) | ✅ live, its gate with the motherbee's machine shut down in the middle: 19 PASS, and 2 FAIL of the tool's own; it found A-469 to A-471, low | snapshot `pre-sendagain-0-1-195` |
@@ -206,6 +207,75 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.198 — a person's address, enabled or not (A-114); an ED's first mail to another ED answered (A-474); the capability `oeeasy-support`
+
+- **Date:** 2026-12-09 (21:37Z) · **Previous version:** 0.1.197 · **Commit:** `28ea161a`.
+- **Scope:** motherbee and the three spokes (core); what changed is the SDK's `person_address` and io.email.imap.
+  Branches `coa/a114-address` and `coa/a474-ed-to-ed`, CI green on each, and on `28ea161a` once both were on the
+  working branch.
+- **Why:** 0.1.197's gate failed by name and to another ED, and both were fixed on branches; the operator's OK to
+  ship them: *"SI ,hace esto, despues vemos que pendientes hay con ED para terminarlo"*.
+- **What changed:**
+  - **A person's address, enabled or not** (`person_address`, the SDK, for the IO and the ED), as a writer is found,
+    the enabled first in each tier. Identity enables only an address an IO serves for an ED, so a person registered
+    as Fluxbee Cloud does it was found by nobody.
+  - **An ED's first mail to another ED** (io.email.imap): with no `In-Reply-To`, a last reference of the writer's
+    own answers nothing, so A-456's rule no longer reads a new mail's root as an answer to someone else.
+- **Build:** on fb-build, 61.8 min where 0.1.197's took 28.4: the root workspace alone took 44m07s, against 12m21s
+  then, and the other workspaces what they took then; the cause is not known (FINDINGS B-20). Published in 14 s.
+- **The deploy:** `ops deploy 0.1.198 --snapshot pre-edfix-0-1-198 --drop pre-writefirst-0-1-197`, from 21:37:06Z,
+  in 282 s: snapshots 32.9 s, the motherbee's apt 137.8 s, its admin on the version 41.6 s, the spokes answering
+  11.9 s, the installation update call 23.1 s, the hives on the target 20.0 s (worker1 last, 41.4 s after the
+  call), health 6.8 s, clean. The timeline (21:37-21:43Z): no ERROR, 66 WARN, the deploy's usual.
+- **The standing ED around it:** a mail sent while the deploy ran was answered once, in 2 s; the next one in 3.4 s,
+  with its files; after the gate's clean, in 3.3 s.
+- **Checked on 8.x (21:43:17-22:12:15Z; `scratchpad/gate-tools/ed_gate.py` and `oeeasy_gate.py`, git-ignored;
+  30 PASS, 5 FAIL):**
+  - **The smoke:** a throwaway node RUNNING in 4.3 s on 0.1.198 (`run_node` 2.8 s), stopped; the stopped
+    `AI.gate0233` reads STOPPED; Cloud's door lists `email-imap` 2 in 2.00 s.
+  - **The birth:** the gate ED active 2.5 s after its order; its mailbox 16.4 s after its own, connected at 12.7 s,
+    where 0.1.197's took 5.8 and 4.8 s: the connection's check alone took 11.5 s. One run.
+  - **A-114, by name and to another ED:**
+
+    | Juan asks the ED to write to | What it did | The new mail |
+    | --- | --- | --- |
+    | Carlos Medina, registered as Fluxbee Cloud does it, who never wrote | found him by name, and told Juan in 8 s | 72 s after, a subject of its own |
+    | Sofia, two people of that name | asked Juan which one, naming both, in 3 s | none |
+    | Pedro, the standing ED | told Juan in 5 s | 69 s after; Pedro answered it (A-474) |
+    | ana@lab.test, Juan saying he need not be told | left his mail unanswered, saying why (A-457) | 70 s after; its subject was the model's note (A-476) |
+
+  - **Telling whoever asked failed** (`toname`): when Carlos answered, the ED closed the task in Juan's thread and
+    told him in a new mail, where it had said *"te aviso por acá"* (FINDINGS A-475).
+  - **A-474 validated:** the standing ED answered the gate ED's new mail: it has no access to that stock. Then the
+    two thanked each other, three mails of each in that thread, and the gate ED left the third unanswered; the loop
+    bound (5 answers in 10 minutes) was not reached (FINDINGS A-477).
+  - **A-456 kept** (`two`): a mail of Juan's to both EDs was answered once by each, in 2 and 1 s; each took the
+    other's answer as a copy and sent nothing more.
+  - **The capability `oeeasy-support` 1,** on the operator's word: *"crea tambien una capacidad para todos los
+    tenants, para que se vea y cloud la pueda deployar ... y no borres la capacidad despues"*:
+    - a door (a WF, `capability.oeeasy_support`, one request, `support_question`) and an agent (`ai.generic`, Sonnet
+      5.5) with a role and a guide to OEEasy's support in 9 sections; no key of its own: it uses its tenant's;
+    - worker1's SY.wf-rules refused the door twice while it was written (a known option written with a
+      description; an `idle_timeout` under an hour), and passed it the third time;
+    - released through Archi's `release_package`, with its confirmation: in `pruebas`' catalog through Cloud's
+      door 42.6 s after the ask, and in each of the five tenants';
+    - deployed into the gate ED through Cloud's door: active in 8.9 s;
+    - asked by mail three questions: the ED used it for one, a performance above 100% (the door, the agent and back
+      in 7 s; the answer in 12 s), and answered the other two by itself: a shift's OEE against its hours' average,
+      in 8 s, and a license's date and price, in 2 s, saying it has no access to them;
+    - its agent warns at each request, since the door's message names no person (FINDINGS A-478).
+    - It stays in Archi's store, offered to every tenant; the gate ED's copy went with the gate ED.
+  - **The clean failed, and purged the gate ED's person under its nodes** (FINDINGS B-21): from 22:07:36Z, for
+    about 4 min, `ops admin`'s calls through the guest agent got no answer, and SY.admin logged none of them. The
+    clean read the deployments' list as empty, sent no removal, waited 244.5 s, and purged the people it had made,
+    the gate ED's among them. Repaired by hand: the removal sent again (all removed in about 4 s), the three
+    deployments forgotten, the four nodes' ILKs and the temporary Juan purged. The tool now stops at a listing or a
+    removal that is not ok, and purges nothing until every state is `removed`.
+- **Clean:** the gate ED with its deployments (its mailbox, its capability), Carlos, the two Sofias and the
+  temporary Juan; the throwaway node; the lab's mailboxes emptied. Ana stays, and the key `gate-laura`; the package
+  `oeeasy-support` 1 stays in the store.
+- **Rollback:** snapshot `pre-edfix-0-1-198`.
 
 ## 0.1.197 — an ED just born answers busy (A-472); an ED writes first, by address (A-114)
 
