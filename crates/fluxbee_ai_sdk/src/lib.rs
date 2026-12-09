@@ -24,6 +24,7 @@ pub mod text_payload;
 pub mod thread_state;
 pub mod thread_state_tools;
 pub mod usage;
+pub mod write_first;
 
 pub use agent::Agent;
 pub use capabilities::{
@@ -106,7 +107,7 @@ pub use tasks::{
     task_mark, PendingTasks, Task, TaskId, TaskOrigin, TaskPayload, TASK_CLIENT_REF_PREFIX,
     TASK_DUE_MAX, TASK_DUE_MIN, TASK_FOR_MAX_CHARS, TASK_KIND, TASK_LATE_AFTER, TASK_LIST_SHOWN,
     TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN,
-    TASK_SCHEMA, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
+    TASK_SCHEMA, TASK_TO_MAX_CHARS, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
 };
 pub use tasks_tools::{
     TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,

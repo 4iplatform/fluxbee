@@ -9,6 +9,8 @@
 //!   (`crate::tasks_tools`).
 //! - **The ED writes three things,** `due`, `what` and `for`; the software writes the rest: the id,
 //!   when it was set and in which zone, and the conversation (`TaskOrigin`), never the model's.
+//!   With a fourth, `to`, the task writes first: its conversation is a new one, opened with the
+//!   person the software found (`crate::write_first`, docs/digital-executive-v1-writes-first.md).
 //! - **It always reads the same** (`Task::render`), listed or due.
 //! - **When it is due,** SY.timer's `TIMER_FIRED` brings it back (`task_fire_of`): the runtime runs
 //!   it as a turn of a confirmed ED's conscious, the node shows it to the model
@@ -26,7 +28,7 @@ use fluxbee_sdk::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::capabilities::CapabilityConversation;
+use crate::capabilities::{capability_result_of, CapabilityConversation};
 use crate::ed_time::EdZone;
 use crate::message::build_reply_message_runtime_src;
 
@@ -44,6 +46,9 @@ pub const TASK_WHAT_MAX_CHARS: usize = 1_000;
 
 /// A task's `for`, in characters: a name and an address (§4).
 pub const TASK_FOR_MAX_CHARS: usize = 200;
+
+/// `task_add`'s `to`, in characters, as `for` (docs/digital-executive-v1-writes-first.md §6).
+pub const TASK_TO_MAX_CHARS: usize = 200;
 
 /// `task_close`'s `outcome`, in characters: a line in the log (§4).
 pub const TASK_OUTCOME_MAX_CHARS: usize = 200;
@@ -160,6 +165,12 @@ pub struct TaskPayload {
     /// The conversation it was set in, its answer's when it is due; None for a task of the ED's
     /// own.
     pub conversation: Option<CapabilityConversation>,
+    /// Whom it writes to first, as the software found them, `Ana Lopez (ana@papelera.example)`:
+    /// its conversation is the one opened with them when it was set
+    /// (docs/digital-executive-v1-writes-first.md §2.4). None for any other task, and absent then
+    /// from what SY.timer holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 impl TaskPayload {
@@ -193,6 +204,7 @@ impl TaskPayload {
                 .unwrap_or_default(),
             zone: text("zone").unwrap_or_default(),
             conversation,
+            to: text("to"),
         }
     }
 }
@@ -262,12 +274,15 @@ impl Task {
         })
     }
 
-    /// Its template (§3.2), its times in `zone`, the ED's, which its due time's line names:
+    /// Its template (§3.2), its times in `zone`, the ED's, which its due time's line names; a task
+    /// that writes first has a fourth line, whom to, written by the software
+    /// (docs/digital-executive-v1-writes-first.md §2.4):
     ///
     /// ```text
     /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
     /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
     /// For: Pedro (pedro@client.example)
+    /// To: Pedro (pedro@client.example), a new mail
     /// ```
     pub fn render(&self, zone: EdZone) -> String {
         let for_whom = self
@@ -277,7 +292,7 @@ impl Task {
             .map(one_line)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| NONE.to_string());
-        format!(
+        let mut text = format!(
             "Task {} · due {} ({}) · set {}\nWhat: {}\nFor: {}",
             self.id,
             zone.day_date_time(instant(self.due_utc_ms)),
@@ -285,7 +300,36 @@ impl Task {
             zone.day_date_time(instant(self.payload.set_at_utc_ms)),
             one_line(&self.payload.what),
             for_whom,
-        )
+        );
+        if let Some(to) = self.to() {
+            text.push_str(&format!("\nTo: {to}, {}", self.first_writing()));
+        }
+        text
+    }
+
+    /// Whom it writes to first (`TaskPayload::to`), on one line; None for any other task.
+    pub fn to(&self) -> Option<String> {
+        self.payload
+            .to
+            .as_deref()
+            .map(one_line)
+            .filter(|to| !to.is_empty())
+    }
+
+    /// What a task that writes first writes: a new mail on mail, a new conversation on any other
+    /// channel.
+    fn first_writing(&self) -> &'static str {
+        let mail = self
+            .payload
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.channel.as_deref())
+            .is_some_and(|channel| channel.eq_ignore_ascii_case("email"));
+        if mail {
+            "a new mail"
+        } else {
+            "a new conversation"
+        }
     }
 }
 
@@ -298,6 +342,11 @@ pub struct TaskOrigin {
     pub conversation: Option<CapabilityConversation>,
     /// The task this turn is due for, on its own turn (`of_task`); None on any other turn.
     pub due: Option<Task>,
+    /// The message of the turn as an IO wrote it, a person's (its subject, `From`, `To`, `Cc` and
+    /// body), where an address nobody registered may be written for `task_add`'s `to`
+    /// (docs/digital-executive-v1-writes-first.md §2.2): kept by `set_written`. None on a task's
+    /// own turn, and on a turn no IO wrote.
+    pub written: Option<String>,
 }
 
 impl TaskOrigin {
@@ -307,7 +356,22 @@ impl TaskOrigin {
         Self {
             conversation: CapabilityConversation::of_turn(msg),
             due: None,
+            written: None,
         }
+    }
+
+    /// Keeps `text`, the message of the turn `msg` as the node read it, where an address nobody
+    /// registered may be written (`written`): only a person's message an IO wrote, never a
+    /// capability's result or another node's message.
+    pub fn set_written(&mut self, msg: &Message, text: &str) {
+        let by_an_io = msg.meta.msg_type.eq_ignore_ascii_case("user")
+            && capability_result_of(msg).is_none()
+            && msg
+                .routing
+                .src_l2_name
+                .as_deref()
+                .is_some_and(|node| node.trim().starts_with("IO."));
+        self.written = by_an_io.then(|| text.to_string());
     }
 
     /// The origin on the turn a task is due in: the task's own, so a task set or a capability
@@ -317,6 +381,7 @@ impl TaskOrigin {
         Self {
             conversation: task.payload.conversation.clone(),
             due: Some(task.clone()),
+            written: None,
         }
     }
 }
@@ -422,7 +487,10 @@ pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> S
     } else {
         "A task of yours is due now:".to_string()
     };
-    let last = if task.answer_can_go() {
+    let last = if task.answer_can_go() && task.to().is_some() {
+        "Your answer goes to that conversation, as the first message in it: on mail, a new mail \
+         whose first line is `Subject: …`. Do the task now, or move it (task_move)."
+    } else if task.answer_can_go() {
         "Your answer goes to that conversation. Do the task now, or move it (task_move)."
     } else {
         "Nothing you write here is sent to anyone: this task has no conversation an answer can \
@@ -492,6 +560,7 @@ mod tests {
                 set_at_utc_ms: ms(2026, 11, 30, 15, 25),
                 zone: BUENOS_AIRES.to_string(),
                 conversation: Some(conversation()),
+                to: None,
             },
         }
     }
@@ -666,6 +735,7 @@ mod tests {
                 set_at_utc_ms: 0,
                 zone: String::new(),
                 conversation: None,
+                to: None,
             }
         );
         for (field, value) in [
@@ -719,6 +789,7 @@ mod tests {
             TaskOrigin {
                 conversation: None,
                 due: None,
+                written: None,
             }
         );
         // On a task's own turn, the task's, and the task.
@@ -727,8 +798,48 @@ mod tests {
             TaskOrigin {
                 conversation: Some(conversation()),
                 due: Some(pedros_quote()),
+                written: None,
             }
         );
+    }
+
+    /// docs/digital-executive-v1-writes-first.md §2.2: the text an address nobody registered may be
+    /// written in is a person's message an IO wrote, never another node's.
+    #[test]
+    fn the_written_text_is_a_persons_message_an_io_wrote() {
+        let mail = turn_with(None);
+        let mut origin = TaskOrigin::of_turn(&mail);
+        origin.set_written(&mail, "Pedile presupuesto a ventas@papelera.example");
+        assert_eq!(
+            origin.written.as_deref(),
+            Some("Pedile presupuesto a ventas@papelera.example")
+        );
+        let mut other = turn_with(None);
+        other.routing.src_l2_name = Some("WF.billing.ed4qm7k2xa@worker1".to_string());
+        origin.set_written(&other, "ventas@papelera.example");
+        assert_eq!(origin.written, None);
+    }
+
+    /// docs/digital-executive-v1-writes-first.md §2.4: a task that writes first names whom to, a
+    /// fourth line the software writes, and its due turn says the answer is a new mail.
+    #[test]
+    fn a_task_that_writes_first_names_whom_to() {
+        let mut task = pedros_quote();
+        task.payload.to = Some("Pedro (pedro@client.example)".to_string());
+        assert!(
+            task.render(zone()).ends_with(
+                "\nFor: Pedro (pedro@client.example)\nTo: Pedro (pedro@client.example), a new mail"
+            ),
+            "{}",
+            task.render(zone())
+        );
+        let value = serde_json::to_value(&task.payload).expect("json");
+        assert_eq!(value["to"], json!("Pedro (pedro@client.example)"));
+        assert_eq!(TaskPayload::read(&value), task.payload);
+        let other = serde_json::to_value(pedros_quote().payload).expect("json");
+        assert!(other.get("to").is_none(), "absent for any other task");
+        let block = task_due_prompt_block(&task, zone(), instant(task.due_utc_ms));
+        assert!(block.contains("`Subject: …`"), "{block}");
     }
 
     fn timer_of(task: &Task, metadata: Value) -> TimerInfo {

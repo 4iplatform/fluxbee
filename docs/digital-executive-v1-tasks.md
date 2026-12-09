@@ -213,10 +213,14 @@ They are base tools of the AI SDK, offered as the own-file tools are: to a node 
 `speaks_as`. They answer `not_confirmed` until identity confirms the ED, and they reach only the
 timers marked as tasks.
 
-- **`task_add {due, what, for?}`:** schedules the task, and answers it in the template.
-  - **Refusals:** `invalid_due` (no such date and time, or one the zone skips at a clock change),
-    `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and `timer_unavailable` (SY.timer
-    did not answer, retryable).
+- **`task_add {due?, what, for?, to?}`:** schedules the task, and answers it in the template.
+  - **Refusals:** `invalid_due` (no such date and time, or one the zone skips at a clock change, or
+    none with no `to`), `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and
+    `timer_unavailable` (SY.timer did not answer, retryable).
+  - **`to` writes first** (since 0.1.197, [its design](digital-executive-v1-writes-first.md)): the
+    task's conversation is a new one, opened through the ED's mailbox with the person the software
+    finds by a name or an address; with no `due` it is due a minute after. Its own refusals:
+    `no_mailbox`, `not_registered`, `several_people`, `no_such_person` and `not_opened`.
 - **`task_list {}`:** the pending tasks in the template, the soonest first. It shows at most 50,
   with a line that counts the rest. The count is exact: it reads every pending timer of the
   conscious, up to 1,000 at a time, and counts those marked as tasks.

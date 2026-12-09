@@ -14,20 +14,25 @@
 //!   try again (`retryable`).
 //! - **Their cards** say when to set a task, that `what` holds what the ED will need then, and that
 //!   a due task runs as a turn in the conversation it was set in.
+//! - **`task_add`'s `to`** writes first (docs/digital-executive-v1-writes-first.md): the task's
+//!   conversation is a new one, opened when it is set with the person the software finds
+//!   (`crate::write_first`), and with no `due` it is due now, SY.timer's minute.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use fluxbee_sdk::identity::IdentityIchOption;
 use fluxbee_sdk::{
-    timer_node_name, MissedPolicy, RouterDispatcher, TimerClient, TimerClientConfig,
-    TimerClientError, TimerListFilter, TimerSchedulePayload, TimerStatus, TimerStatusFilter,
-    TIMER_LIST_MAX_LIMIT,
+    list_ich_options_from_hive_id, timer_node_name, MissedPolicy, RouterDispatcher, TimerClient,
+    TimerClientConfig, TimerClientError, TimerListFilter, TimerSchedulePayload, TimerStatus,
+    TimerStatusFilter, TIMER_LIST_MAX_LIMIT,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::capabilities::CapabilityConversation;
 use crate::ed_time::EdZone;
 use crate::function_calling::{
     AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
@@ -35,7 +40,12 @@ use crate::function_calling::{
 use crate::tasks::{
     one_line, task_mark, PendingTasks, Task, TaskId, TaskOrigin, TaskPayload, TASK_DUE_MAX,
     TASK_DUE_MIN, TASK_FOR_MAX_CHARS, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX,
-    TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
+    TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN, TASK_TO_MAX_CHARS, TASK_TURN_SHOWN,
+    TASK_WHAT_MAX_CHARS,
+};
+use crate::write_first::{
+    mailbox_of, open_conversation, resolve_to, Recipient, ToRefused, NOT_OPENED, NOT_REGISTERED,
+    NO_MAILBOX, NO_SUCH_PERSON, SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
 };
 use crate::{AiSdkError, Result};
 
@@ -58,6 +68,10 @@ const TIMER_UNAVAILABLE: &str = "timer_unavailable";
 /// How many ids `task_add` draws before it gives up: each clash with a pending timer of the
 /// conscious is drawn again, and one in 33 million clashes.
 const TASK_ID_DRAWS: usize = 8;
+
+/// How far past SY.timer's minute a task that writes now is due: it reaches SY.timer a moment after
+/// it is set, still a minute ahead (docs/digital-executive-v1-writes-first.md §2).
+const WRITE_NOW_MARGIN: Duration = Duration::from_secs(5);
 
 /// How many lists of up to `TIMER_LIST_MAX_LIMIT` timers `task_list` reads at most: the conscious
 /// holds at most `TASK_PENDING_MAX` pending ones.
@@ -132,6 +146,20 @@ const MOVE_RETURNS: &str = "`{status: \"ok\", id, task}`: the task at its new ti
 
 const DUE_INPUT: &str = "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.";
 
+const ADD_DUE_INPUT: &str = "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` \
+    line. With `to`, leave it out to write now.";
+
+/// `to`, and what goes with it (docs/digital-executive-v1-writes-first.md §2.5): in its input's
+/// description, which the model reads with the card, since the card's own text is at its bound.
+const TO_INPUT: &str = "Whom to write to first, a name or an address, as you know them: when \
+    someone asks you to write to a person, or you must write first. The task's conversation is \
+    then a new one with them, through your own mailbox; leave `due` out to write now. When it is \
+    due, your answer is a new mail: its first line is `Subject: …`. An address nobody registered \
+    goes only if it is written in the message you are answering. To tell whoever asked what came \
+    of it, set a task in their conversation too; when the person answers, note it in EVENTS.md and \
+    move that task to a minute from now (task_move). Leave `to` out for a task in this \
+    conversation.";
+
 const WHAT_INPUT: &str = "What to do, with all you will need then.";
 
 const FOR_INPUT: &str = "Whom it concerns, as you know them: a name, an address. Leave it out for \
@@ -160,6 +188,26 @@ const NOT_FOUND_MEANING: &str = "No pending task has that id: it was due already
 const TIMER_UNAVAILABLE_MEANING: &str = "SY.timer did not answer, or failed: nothing was changed. \
     `retryable` says whether trying again may help.";
 
+const NO_MAILBOX_MEANING: &str = "You have no mailbox of your own that writes first, so no task \
+    with `to` is set: tell whoever asked.";
+
+const NOT_REGISTERED_MEANING: &str =
+    "Nobody registered the address in `to`, and it is not written \
+    in the message you are answering: ask for it to be written there.";
+
+const NO_SUCH_PERSON_MEANING: &str = "Nobody you can write to has the name in `to`, or `to` is no \
+    address one writes to (yours among them): ask for the person's address.";
+
+const NOT_OPENED_MEANING: &str = "Your mailbox did not open the conversation, or did not answer: \
+    nothing was sent or set. `retryable` says whether trying again may help.";
+
+fn several_people_meaning() -> String {
+    format!(
+        "Several people have the name in `to`: the message names up to {TO_PEOPLE_NAMED}, each \
+         with an address. Write `to` with the address of the one you mean, or ask which one."
+    )
+}
+
 /// How many days `TASK_DUE_MAX` is, as the cards say it.
 fn due_max_days() -> u64 {
     TASK_DUE_MAX.as_secs() / (24 * 60 * 60)
@@ -181,7 +229,7 @@ fn too_far_meaning() -> String {
 
 fn too_long_meaning() -> String {
     format!(
-        "`what` is over {TASK_WHAT_MAX_CHARS} characters, or `for` or `outcome` over \
+        "`what` is over {TASK_WHAT_MAX_CHARS} characters, or `for`, `to` or `outcome` over \
          {TASK_FOR_MAX_CHARS}: the message names which. Shorten it."
     )
 }
@@ -239,7 +287,14 @@ pub struct TaskTimers {
     timer: String,
     /// How long a turn, or `task_add`, waits for the pending tasks it shows (`TASK_READ_WITHIN`).
     read_within: Duration,
+    /// Identity's entries, read from the shared memory of the node's hive when a task writes first
+    /// (`crate::write_first`); the tests' own in the tests.
+    entries: IdentityEntries,
 }
+
+/// Reads identity's ICH entries, or why not.
+type IdentityEntries =
+    Arc<dyn Fn() -> std::result::Result<Vec<IdentityIchOption>, String> + Send + Sync>;
 
 impl TaskTimers {
     /// The tasks of the node named `node_name` (`AI.ed4qm7k2xa@worker1`), its own timers on
@@ -251,11 +306,15 @@ impl TaskTimers {
             .map(|(_, hive)| hive.trim())
             .filter(|hive| !hive.is_empty())?;
         let timer = timer_node_name(hive).ok()?;
+        let shared = hive.to_string();
+        let entries: IdentityEntries =
+            Arc::new(move || list_ich_options_from_hive_id(&shared).map_err(|err| err.to_string()));
         Some(Self {
             router,
             node_name,
             timer,
             read_within: TASK_READ_WITHIN,
+            entries,
         })
     }
 
@@ -690,6 +749,35 @@ impl TaskAccess {
     fn node_name(&self) -> &str {
         self.timers.node_name()
     }
+
+    /// The conversation a task with `to` is set in (docs/digital-executive-v1-writes-first.md §2):
+    /// the ED's mailbox and whom `to` names, read from identity's shared memory, and the
+    /// conversation opened with them through the mailbox; or why not.
+    async fn write_first(
+        &self,
+        to: &str,
+    ) -> std::result::Result<(CapabilityConversation, Recipient), ToRefused> {
+        let ed = self.ed.as_deref().unwrap_or_default();
+        let entries = (self.timers.entries)().map_err(|err| ToRefused {
+            code: NOT_OPENED,
+            message: format!(
+                "identity's shared memory was not read: {err}. Nothing was opened; try again."
+            ),
+            retryable: true,
+        })?;
+        let mailbox = mailbox_of(&entries, ed)?;
+        let recipient = resolve_to(&entries, ed, &mailbox, to, self.origin.written.as_deref())?;
+        let conversation = open_conversation(&self.timers.router, &mailbox, &recipient).await?;
+        tracing::info!(
+            node_name = %self.node_name(),
+            op = TASK_ADD_TOOL,
+            mailbox = %mailbox.io_node,
+            by_address = recipient.by_address,
+            registered = recipient.person.is_some(),
+            "a conversation was opened to write first"
+        );
+        Ok((conversation, recipient))
+    }
 }
 
 /// `task_add`: sets a task.
@@ -759,10 +847,13 @@ impl FunctionToolProvider for TaskToolsProvider {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TaskAddArgs {
-    due: String,
+    #[serde(default)]
+    due: Option<String>,
     what: String,
     #[serde(rename = "for", default)]
     for_whom: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -842,7 +933,7 @@ impl AgentTool for TaskAddTool {
             when_to_use: ADD_WHEN.to_string(),
             limits: vec![
                 format!(
-                    "{} `what` up to {TASK_WHAT_MAX_CHARS} characters, `for` up to \
+                    "{} `what` up to {TASK_WHAT_MAX_CHARS} characters, `for` and `to` up to \
                      {TASK_FOR_MAX_CHARS}.",
                     due_limit()
                 ),
@@ -854,7 +945,7 @@ impl AgentTool for TaskAddTool {
             input: json!({
                 "type": "object",
                 "properties": {
-                    "due": due_input(),
+                    "due": {"type": "string", "description": ADD_DUE_INPUT},
                     "what": {
                         "type": "string",
                         "minLength": 1,
@@ -865,9 +956,14 @@ impl AgentTool for TaskAddTool {
                         "type": "string",
                         "maxLength": TASK_FOR_MAX_CHARS,
                         "description": FOR_INPUT
+                    },
+                    "to": {
+                        "type": "string",
+                        "maxLength": TASK_TO_MAX_CHARS,
+                        "description": TO_INPUT
                     }
                 },
-                "required": ["due", "what"],
+                "required": ["what"],
                 "additionalProperties": false
             }),
             output: {
@@ -887,13 +983,19 @@ impl AgentTool for TaskAddTool {
                 ToolErrorCode::new(TOO_LONG, too_long_meaning()),
                 ToolErrorCode::new(LIMIT, LIMIT_MEANING),
                 timer_unavailable_error(),
+                ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
+                ToolErrorCode::new(NOT_REGISTERED, NOT_REGISTERED_MEANING),
+                ToolErrorCode::new(SEVERAL_PEOPLE, several_people_meaning()),
+                ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
+                ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
             ],
         }
     }
 
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
-        let args: TaskAddArgs = arguments(TASK_ADD_TOOL, "{due, what, for?}", arguments_value)?;
+        let args: TaskAddArgs =
+            arguments(TASK_ADD_TOOL, "{due?, what, for?, to?}", arguments_value)?;
         let access = &self.access;
         if let Err(error) = access.confirmed(TASK_ADD_TOOL) {
             return Ok(error);
@@ -904,30 +1006,87 @@ impl AgentTool for TaskAddTool {
                 "{TASK_ADD_TOOL}: `what` is empty: say what to do"
             )));
         }
-        let for_whom = args
-            .for_whom
-            .as_deref()
-            .map(one_line)
-            .filter(|for_whom| !for_whom.is_empty());
-        let checked = within(TASK_ADD_TOOL, "what", &what, TASK_WHAT_MAX_CHARS).and_then(|()| {
-            within(
-                TASK_ADD_TOOL,
-                "for",
-                for_whom.as_deref().unwrap_or_default(),
-                TASK_FOR_MAX_CHARS,
-            )
-        });
+        let written = |text: &Option<String>| {
+            text.as_deref()
+                .map(one_line)
+                .filter(|text| !text.is_empty())
+        };
+        let for_whom = written(&args.for_whom);
+        let to = written(&args.to);
+        let checked = within(TASK_ADD_TOOL, "what", &what, TASK_WHAT_MAX_CHARS)
+            .and_then(|()| {
+                within(
+                    TASK_ADD_TOOL,
+                    "for",
+                    for_whom.as_deref().unwrap_or_default(),
+                    TASK_FOR_MAX_CHARS,
+                )
+            })
+            .and_then(|()| {
+                within(
+                    TASK_ADD_TOOL,
+                    "to",
+                    to.as_deref().unwrap_or_default(),
+                    TASK_TO_MAX_CHARS,
+                )
+            });
         let now = Utc::now();
-        let due = match checked.and_then(|()| due_at(TASK_ADD_TOOL, access.zone, &args.due, now)) {
+        // `due` as written; with `to` it may be left out, and the task is due now, SY.timer's
+        // minute, counted once its conversation is open.
+        let due = match checked.and_then(|()| {
+            match args
+                .due
+                .as_deref()
+                .map(str::trim)
+                .filter(|due| !due.is_empty())
+            {
+                Some(due) => due_at(TASK_ADD_TOOL, access.zone, due, now).map(Some),
+                None if to.is_some() => Ok(None),
+                None => Err(tool_error(
+                    TASK_ADD_TOOL,
+                    INVALID_DUE,
+                    "`due` is missing: write when the task is due, or name `to` to write now.",
+                    false,
+                )),
+            }
+        }) {
             Ok(due) => due,
             Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
         };
+        // A task that writes first: its conversation is a new one, opened now with the person the
+        // software finds (docs/digital-executive-v1-writes-first.md §2).
+        let (conversation, recipient) = match to.as_deref() {
+            Some(to) => match access.write_first(to).await {
+                Ok((conversation, recipient)) => (Some(conversation), Some(recipient)),
+                Err(refusal) => {
+                    let error = tool_error(
+                        TASK_ADD_TOOL,
+                        refusal.code,
+                        &refusal.message,
+                        refusal.retryable,
+                    );
+                    return Ok(refused(access, TASK_ADD_TOOL, None, error, started));
+                }
+            },
+            None => (access.origin.conversation.clone(), None),
+        };
+        // A task that writes first is due SY.timer's minute after its conversation opened at the
+        // soonest: the open may take a while.
+        let soonest =
+            Utc::now().timestamp_millis() + (TASK_DUE_MIN + WRITE_NOW_MARGIN).as_millis() as i64;
+        let due = match (due, recipient.is_some()) {
+            (Some(due), false) => due,
+            (Some(due), true) => due.max(soonest),
+            (None, _) => soonest,
+        };
+        let to = recipient.as_ref().map(Recipient::line);
         let payload = TaskPayload {
             what,
-            for_whom,
+            for_whom: for_whom.or_else(|| to.clone()),
             set_at_utc_ms: now.timestamp_millis(),
             zone: access.zone.name().to_string(),
-            conversation: access.origin.conversation.clone(),
+            conversation,
+            to,
         };
         match access.timers.add(due, payload).await {
             Ok(task) => {
@@ -940,6 +1099,7 @@ impl AgentTool for TaskAddTool {
                     task = %task.id,
                     due = %access.zone.stamp(DateTime::<Utc>::from_timestamp_millis(due).unwrap_or_default()),
                     conversation = task.payload.conversation.is_some(),
+                    writes_first = task.payload.to.is_some(),
                     same_person = ?same_person.as_ref().map(Vec::len),
                     latency_ms = started.elapsed().as_millis() as u64,
                     "a task set"
@@ -1257,16 +1417,23 @@ mod tests {
     use fluxbee_sdk::protocol::{Destination, Message, Meta, Routing};
     use fluxbee_sdk::{
         OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcherTestHarness, TimerId,
-        TimerInfo, TimerKind, MSG_TIMER_RESPONSE,
+        TimerInfo, TimerKind, DEFAULT_ROOT_TENANT_ID, MSG_TIMER_RESPONSE,
     };
 
     use super::*;
-    use crate::capabilities::CapabilityConversation;
     use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
+    use crate::write_first::{MSG_CONVERSATION_OPEN, MSG_CONVERSATION_OPEN_RESPONSE};
 
     const NODE: &str = "AI.ed4qm7k2xa@worker1";
     const ED: &str = "ilk:7a1f0c3e-1111-4c2b-9d3e-0123456789ab";
     const BUENOS_AIRES: &str = "America/Argentina/Buenos_Aires";
+    /// The ED's tenant, and its mailbox: the IO node that owns its address.
+    const TENANT: &str = "tnt:7a1f0c3e-2222-4c2b-9d3e-0123456789ab";
+    const MAILBOX: &str = "IO.imap.ed4qm7k2xa@worker1";
+    /// Ana López, of the ED's tenant.
+    const ANA: &str = "ilk:7a1f0c3e-5555-4c2b-9d3e-0123456789ab";
+    /// The person the mailbox provisions for an address nobody registered.
+    const PROVISIONED: &str = "ilk:7a1f0c3e-9999-4c2b-9d3e-0123456789ab";
 
     fn zone() -> EdZone {
         EdZone::named(Some(BUENOS_AIRES)).expect("a zone")
@@ -1298,6 +1465,11 @@ mod tests {
         page: usize,
         /// It takes the requests and answers none, as a SY.timer that hangs.
         silent: bool,
+        /// Identity's entries, as the tools read them when a task writes first.
+        entries: Vec<IdentityIchOption>,
+        /// What the ED's mailbox answers a `CONVERSATION_OPEN` with, when scripted; else it opens a
+        /// conversation with whom the request names (`opened`).
+        open: Option<Value>,
     }
 
     /// SY.timer as the tests script it (docs/nodes/sy-timer.md, "Messages"): the timers of the
@@ -1343,6 +1515,8 @@ mod tests {
             });
             let mut timers = TaskTimers::new(router, NODE).expect("timers");
             timers.read_within = read_within;
+            let identity = self.clone();
+            timers.entries = Arc::new(move || Ok(identity.state().entries.clone()));
             Arc::new(timers)
         }
 
@@ -1365,6 +1539,14 @@ mod tests {
             }
             if state.unreachable {
                 return Some(unreachable(request));
+            }
+            // The ED's mailbox, over the same dispatcher.
+            if verb == MSG_CONVERSATION_OPEN {
+                let answer = state
+                    .open
+                    .clone()
+                    .unwrap_or_else(|| opened(&state.entries, &request.payload));
+                return Some(open_response(request, answer));
             }
             let refused = |code: &str| json!({"ok": false, "verb": verb, "error": {"code": code, "message": "scripted"}});
             if let Some((_, code)) = state.refuse.clone().filter(|(refused, _)| *refused == verb) {
@@ -1481,6 +1663,70 @@ mod tests {
         }
     }
 
+    /// The ED's mailbox's answer to `request`, a `CONVERSATION_OPEN`.
+    fn open_response(request: &Message, payload: Value) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-of-the-mailbox".to_string(),
+                src_l2_name: Some(MAILBOX.to_string()),
+                dst: Destination::Unicast(request.routing.src.clone()),
+                ttl: 16,
+                trace_id: request.routing.trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: "system".to_string(),
+                msg: Some(MSG_CONVERSATION_OPEN_RESPONSE.to_string()),
+                ..Meta::default()
+            },
+            payload,
+        }
+    }
+
+    /// A new conversation the mailbox opens with whom `request` names: the person, the holder of
+    /// the address in `entries`, or the one it provisions for an address nobody registered
+    /// (docs/io/io-skeleton-v1-stage-2.md §4).
+    fn opened(entries: &[IdentityIchOption], request: &Value) -> Value {
+        let holder = request["address"].as_str().and_then(|address| {
+            entries
+                .iter()
+                .find(|entry| entry.address.eq_ignore_ascii_case(address))
+                .and_then(|entry| entry.ilks.first())
+                .map(|ilk| ilk.ilk_id.as_str())
+        });
+        json!({
+            "ok": true,
+            "thread_id": "thread:sha256:nueva",
+            "person_ilk": request["person_ilk"].as_str().or(holder).unwrap_or(PROVISIONED),
+            "context": {"io": {
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "conversation": {"kind": "thread", "id": "thread:sha256:nueva"},
+                "reply_target": {"kind": "mail_new", "params": {"thread": "thread:sha256:nueva"}}
+            }}
+        })
+    }
+
+    /// Identity's entries: the ED's own address, which its mailbox owns, and Ana López's, of the
+    /// ED's tenant.
+    fn entries() -> Vec<IdentityIchOption> {
+        let holder = |ilk: &str, name: &str, is_virtual: bool| {
+            json!({"ilk_id": ilk, "tenant_id": TENANT, "display_name": name,
+                   "handler_node": null, "registration_status": "complete",
+                   "ilk_type": "human", "virtual": is_virtual})
+        };
+        [
+            json!({"ich_id": "ich:laura", "channel_type": "email", "address": "laura@acme.example",
+                   "scope": DEFAULT_ROOT_TENANT_ID, "is_primary": true, "owner_l2_name": MAILBOX,
+                   "enabled": true, "ilks": [holder(ED, "Laura Gómez", true)]}),
+            json!({"ich_id": "ich:ana", "channel_type": "email", "address": "ana@papelera.example",
+                   "scope": TENANT, "is_primary": true, "owner_l2_name": null,
+                   "enabled": true, "ilks": [holder(ANA, "Ana López", false)]}),
+        ]
+        .into_iter()
+        .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
+        .collect()
+    }
+
     /// The router's UNREACHABLE for `request`: SY.timer is not there.
     fn unreachable(request: &Message) -> Message {
         Message {
@@ -1553,6 +1799,7 @@ mod tests {
         TaskOrigin {
             conversation: Some(conversation()),
             due: None,
+            written: None,
         }
     }
 
@@ -1595,7 +1842,12 @@ mod tests {
                 TOO_FAR,
                 TOO_LONG,
                 LIMIT,
-                TIMER_UNAVAILABLE
+                TIMER_UNAVAILABLE,
+                NO_MAILBOX,
+                NOT_REGISTERED,
+                SEVERAL_PEOPLE,
+                NO_SUCH_PERSON,
+                NOT_OPENED
             ]
         );
         assert_eq!(
@@ -1632,7 +1884,7 @@ mod tests {
             "it runs as a turn in the conversation it was set in",
             "`YYYY-MM-DD HH:MM` on your clock",
             "from 1 minute to 366 days ahead",
-            "`what` up to 1000 characters, `for` up to 200",
+            "`what` up to 1000 characters, `for` and `to` up to 200",
         ] {
             assert!(add.contains(said), "{said}: {add}");
         }
@@ -1775,6 +2027,7 @@ mod tests {
             TaskOrigin {
                 conversation: None,
                 due: None,
+                written: None,
             },
         );
         let answer = call(
@@ -1795,8 +2048,9 @@ mod tests {
     }
 
     /// §3.3, §4: a due time that is no date and time on the ED's clock, one the clock skips, one
-    /// less than a minute ahead or more than 366 days, and a `what` or a `for` past its bound are
-    /// refused before SY.timer is asked; an empty `what` is an argument error.
+    /// less than a minute ahead or more than 366 days, none with no `to`, and a `what`, a `for` or
+    /// a `to` past its bound are refused before SY.timer is asked; an empty `what` is an argument
+    /// error.
     #[tokio::test]
     async fn task_add_refuses_a_due_out_of_bounds_and_a_text_too_long() {
         let sy_timer = SyTimer::new();
@@ -1826,6 +2080,12 @@ mod tests {
             ),
             (
                 json!({"due": good_due, "what": "x", "for": "y".repeat(TASK_FOR_MAX_CHARS + 1)}),
+                TOO_LONG,
+            ),
+            (json!({"what": "x"}), INVALID_DUE),
+            (json!({"due": " ", "what": "x"}), INVALID_DUE),
+            (
+                json!({"what": "x", "to": "y".repeat(TASK_TO_MAX_CHARS + 1)}),
                 TOO_LONG,
             ),
         ] {
@@ -2366,5 +2626,222 @@ mod tests {
         .await;
         assert_eq!(answer["status"], json!("ok"), "{answer}");
         assert_eq!(answer.get("same_person"), None, "{answer}");
+    }
+
+    /// docs/digital-executive-v1-writes-first.md §2: a task with `to` is set in a new conversation,
+    /// opened through the ED's mailbox with the person its name finds; with no `due` it is due
+    /// SY.timer's minute from now, its `for` is whom it writes to, and its template says it writes a
+    /// new mail. A due written with it is kept.
+    #[tokio::test]
+    async fn a_task_with_to_writes_first_through_the_eds_mailbox() {
+        let sy_timer = SyTimer::new();
+        sy_timer.state().entries = entries();
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let before = Utc::now().timestamp_millis();
+        let answer = call(
+            &add,
+            json!({"what": "ask for the signed quote, as Pedro asked", "to": " ana lopez "}),
+        )
+        .await;
+        let after = Utc::now().timestamp_millis();
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+
+        let opened = sy_timer.requests(MSG_CONVERSATION_OPEN);
+        assert_eq!(opened.len(), 1);
+        assert!(matches!(
+            &opened[0].routing.dst,
+            Destination::Unicast(dst) if dst == MAILBOX
+        ));
+        assert_eq!(opened[0].payload, json!({"person_ilk": ANA}));
+
+        let scheduled = sy_timer.requests("TIMER_SCHEDULE");
+        assert_eq!(scheduled.len(), 1);
+        let soonest = (TASK_DUE_MIN + WRITE_NOW_MARGIN).as_millis() as i64;
+        let due = scheduled[0].payload["fire_at_utc_ms"]
+            .as_i64()
+            .expect("a due");
+        assert!(due >= before + soonest && due <= after + soonest, "{due}");
+        let payload = &scheduled[0].payload["payload"];
+        assert_eq!(payload["to"], json!("Ana López (ana@papelera.example)"));
+        assert_eq!(payload["for"], payload["to"], "whom it writes to");
+        let conversation = &payload["conversation"];
+        assert_eq!(conversation["thread_id"], json!("thread:sha256:nueva"));
+        assert_eq!(conversation["person_ilk"], json!(ANA));
+        assert_eq!(conversation["io_node"], json!(MAILBOX));
+        assert_eq!(conversation["channel"], json!("email"));
+        assert_eq!(
+            conversation["reply_target"],
+            json!({"kind": "mail_new", "params": {"thread": "thread:sha256:nueva"}})
+        );
+        let template = answer["task"].as_str().unwrap();
+        assert!(
+            template.ends_with(
+                "\nFor: Ana López (ana@papelera.example)\n\
+                 To: Ana López (ana@papelera.example), a new mail"
+            ),
+            "{template}"
+        );
+
+        let later = due_ahead(zone(), chrono::Duration::days(2));
+        let answer = call(
+            &add,
+            json!({"due": later, "what": "ask again if she did not answer", "to": "Ana"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            sy_timer.requests("TIMER_SCHEDULE")[1].payload["fire_at_utc_ms"],
+            json!(zone().instant_of(&later).unwrap().timestamp_millis())
+        );
+        assert_eq!(
+            answer["same_person"].as_array().map(Vec::len),
+            Some(1),
+            "the first one, to the same person: {answer}"
+        );
+    }
+
+    /// §2.2: an address someone holds is theirs, and goes as it is written; one nobody registered
+    /// goes only when it is written in the message the ED answers. Otherwise nothing is opened or
+    /// set.
+    #[tokio::test]
+    async fn an_address_in_to_is_its_holders_or_written_in_the_message() {
+        let sy_timer = SyTimer::new();
+        sy_timer.state().entries = entries();
+        let mut asked = mail_origin();
+        asked.written = Some(
+            "Subject: the quote Please write to Ventas@Papelera.example for the signed copy."
+                .to_string(),
+        );
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), asked),
+        };
+        let answer = call(
+            &add,
+            json!({"what": "ask for the signed copy", "to": "ventas@papelera.example"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            sy_timer.requests(MSG_CONVERSATION_OPEN)[0].payload,
+            json!({"address": "ventas@papelera.example"})
+        );
+        let payload = &sy_timer.requests("TIMER_SCHEDULE")[0].payload["payload"];
+        assert_eq!(payload["to"], json!("ventas@papelera.example"));
+        assert_eq!(payload["conversation"]["person_ilk"], json!(PROVISIONED));
+
+        let answer = call(
+            &add,
+            json!({"what": "send her the copy", "to": "<Ana@Papelera.example>"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            sy_timer.requests(MSG_CONVERSATION_OPEN)[1].payload,
+            json!({"address": "Ana@Papelera.example"})
+        );
+        let payload = &sy_timer.requests("TIMER_SCHEDULE")[1].payload["payload"];
+        assert_eq!(payload["to"], json!("Ana López (Ana@Papelera.example)"));
+        assert_eq!(payload["conversation"]["person_ilk"], json!(ANA));
+
+        let unasked = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        for (add, to) in [
+            (&add, "compras@papelera.example"),
+            (&unasked, "ventas@papelera.example"),
+        ] {
+            let answer = call(add, json!({"what": "x", "to": to})).await;
+            assert_eq!(
+                answer["error_code"],
+                json!(NOT_REGISTERED),
+                "{to}: {answer}"
+            );
+            assert_eq!(answer["retryable"], json!(false));
+        }
+        assert_eq!(sy_timer.requests(MSG_CONVERSATION_OPEN).len(), 2);
+        assert_eq!(sy_timer.requests("TIMER_SCHEDULE").len(), 2);
+    }
+
+    /// §2.4: with no mailbox of the ED's, a name nobody has, the ED's own address, and a mailbox
+    /// that refuses, answers no conversation or is not there, nothing is set: the refusal says why,
+    /// and whether trying again may help.
+    #[tokio::test]
+    async fn task_add_with_to_says_why_it_did_not_write() {
+        let no_mailbox = entries()
+            .into_iter()
+            .filter(|entry| entry.owner_l2_name.is_none())
+            .collect::<Vec<_>>();
+        let refusal =
+            |code: &str| Some(json!({"ok": false, "error": {"code": code, "message": "scripted"}}));
+        for (entries, open, unreachable, to, code, retryable) in [
+            (no_mailbox, None, false, "Ana López", NO_MAILBOX, false),
+            (entries(), None, false, "Mariana", NO_SUCH_PERSON, false),
+            (
+                entries(),
+                None,
+                false,
+                "laura@acme.example",
+                NO_SUCH_PERSON,
+                false,
+            ),
+            (
+                entries(),
+                refusal("no_address"),
+                false,
+                "Ana",
+                NOT_REGISTERED,
+                false,
+            ),
+            (
+                entries(),
+                refusal("not_allowed"),
+                false,
+                "Ana",
+                NOT_OPENED,
+                false,
+            ),
+            (
+                entries(),
+                refusal("node_busy"),
+                false,
+                "Ana",
+                NOT_OPENED,
+                true,
+            ),
+            (
+                entries(),
+                Some(json!({"ok": true})),
+                false,
+                "Ana",
+                NOT_OPENED,
+                true,
+            ),
+            (entries(), None, true, "Ana", NOT_OPENED, true),
+        ] {
+            let sy_timer = SyTimer::new();
+            {
+                let mut state = sy_timer.state();
+                state.entries = entries;
+                state.open = open;
+                state.unreachable = unreachable;
+            }
+            let add = TaskAddTool {
+                access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+            };
+            let answer = call(&add, json!({"what": "ask for the signed quote", "to": to})).await;
+            assert_eq!(answer["status"], json!("error"), "{to}: {answer}");
+            assert_eq!(answer["error_code"], json!(code), "{to}: {answer}");
+            assert_eq!(answer["retryable"], json!(retryable), "{to}: {answer}");
+            assert!(
+                sy_timer
+                    .state()
+                    .requests
+                    .iter()
+                    .all(|request| request.meta.msg.as_deref() == Some(MSG_CONVERSATION_OPEN)),
+                "nothing reaches SY.timer: {to}"
+            );
+        }
     }
 }

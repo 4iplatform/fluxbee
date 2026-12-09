@@ -404,9 +404,9 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   `References` start with the root, falls in the thread the open made: the open and an arrival
   compute it with one function, `conversation_ids`. A reminder in the same conversation works with
   no state.
-- **The ED does not write first yet:** `CONVERSATION_OPEN` is the skeleton's alone, and no AI node
-  sends it. The ED's side is A-114's own design (a task for a person), whose card says that a new
-  mail starts with `Subject:`.
+- **The ED writes first** since 0.1.197 (A-114, [its design](../digital-executive-v1-writes-first.md)):
+  `task_add` with `to` opens the conversation through the ED's mailbox with `CONVERSATION_OPEN`,
+  and its card says that a new mail starts with `Subject:`.
 
 ## 12. The certificates (B6)
 
@@ -613,7 +613,6 @@ turns.
   agent to use Google's MCP servers, not the Gmail API, from 2027-02-01
   ([the terms](https://workspace.google.com/terms/ai-tools)), so the way in is to be decided then.
 - **io.email.outlook.**
-- **The ED writing first** (A-114).
 - **A forged `From`** (A-443, §13).
 - **A pin per server,** when a case needs one.
 - **What a real cPanel mailbox shows:** its headers, its Sent folder, its certificate, and its SMTP

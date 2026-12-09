@@ -1,7 +1,7 @@
 # The Digital Executive v1: it writes first (A-114)
 
-**Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; in code for 0.1.197.
-Read against the code of 0.1.196.
+**Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; built for 0.1.197,
+with what the code refined in §0. Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
@@ -32,6 +32,15 @@ router and SY.admin change in nothing.
 - **The design, approved** (the operator, 2026-12-09: *"oka lo que decis de hacer"*), with §7's three
   points decided: an ED may write to another ED, a file waits, and anyone who writes may ask for an
   address nobody registered.
+- **Refined in code** (2026-12-09):
+  - an address in `to` opens with that address even when someone holds it, so the mail goes to the
+    address written, never to another of the same person's; a name opens with the person's ILK
+    (§2.3);
+  - the IO and the ED pick a person's address with the same code, `person_address` in the SDK (§4);
+  - a task with `to` is due a minute and 5 s after the open at the soonest, a `due` written with it
+    too (§2);
+  - an address that is no mail address, or the ED's own, is `no_such_person` (§2.2);
+  - §2.5's guidance goes in `to`'s own description: the card's text is at its bound.
 
 ---
 
@@ -76,7 +85,8 @@ registers someone new who writes. Ventas gets a new mail from Laura a minute lat
 
 - **One more input, `to`, optional:** whom to write to, a name or an address, as the ED knows them.
   At most 200 characters, as `for`.
-- **With `to`, `due` may be left out:** the task is due now, which is SY.timer's minute.
+- **With `to`, `due` may be left out:** the task is due now, which is SY.timer's minute: a minute and
+  5 s after the conversation opened. A `due` written with `to` is kept, never sooner than that.
 - **`for`** is the person, as the software found them, unless the ED wrote one.
 
 ### 2.1 The ED's mailbox
@@ -101,6 +111,9 @@ Read from identity's shared memory, never asked of SY.identity. The ED itself is
   If nobody holds it, the task is set only when the address is written in the message of the turn:
   its subject, `From`, `To`, `Cc` and body, as the IO wrote them. The runtime checks it, never the
   model. Then the mailbox registers it (§3). Else refused, `not_registered`.
+
+  An address that is no mail address (`name@domain.example`), or the ED's own: refused,
+  `no_such_person`.
 - **A name:** the people of the ED's tenant with an address the ED's mailbox can reach, in the same
   order. A person matches when each word of `to` starts a word of their name; letter case and
   accents do not count.
@@ -113,9 +126,10 @@ Read from identity's shared memory, never asked of SY.identity. The ED itself is
 
 ### 2.3 The open
 
-- **The software sends `CONVERSATION_OPEN`** to the ED's mailbox, naming the person's ILK, or the
-  address of §2.2 when nobody holds it. It waits for the answer up to 60 s: the IO opens through its
-  send queue, at most 60 s a send.
+- **The software sends `CONVERSATION_OPEN`** to the ED's mailbox. When `to` is an address it names
+  that address, whoever holds it, so the mail goes to the address written and never to another of
+  the same person's; when `to` is a name, the person's ILK. It waits for the answer up to 60 s: the
+  IO opens through its send queue, at most 60 s a send.
 - **Refused by the IO:** `no_address` is `not_registered`. Any other refusal, or no answer, is
   `not_opened`, retryable, with the IO's words. For email nothing was sent and nothing is kept, so
   an open whose answer was lost costs nothing.
@@ -136,7 +150,8 @@ To: Ana Lopez (ana@papelera.example), a new mail
 
 ### 2.5 The card
 
-`task_add`'s card gains `to` and what goes with it:
+`task_add`'s card gains `to` and what goes with it, in `to`'s own description, which the model reads
+with the card (the card's own text is at its bound, 1024 characters):
 
 - **When:** someone asks you to write to a person, or you must write first. Leave `due` out to
   write now.
@@ -166,7 +181,8 @@ with `to`.
 
 Two changes, both in the skeleton, for every channel:
 
-- **The person's address, in SY.identity's order** (`person_address`, nodes/io/skeleton/src/open.rs).
+- **The person's address, in SY.identity's order** (`person_address`, crates/fluxbee_sdk/src/identity.rs,
+  the IO's and the ED's).
   Today it looks only in the IO's tenant, so an ED, or a person Fluxbee Cloud registered who never
   wrote, gives `no_address`. It becomes the arrival's order the other way around:
   1. an ED's address in the root scope;

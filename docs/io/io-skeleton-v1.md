@@ -719,7 +719,8 @@ No test runs the node whole, with a router. That is the live gates' part.
 - messages in pieces, and their window (rows 6 and 7);
 - a channel called in through SY.edge (row 11);
 - an IO that works for no person;
-- `CONVERSATION_OPEN` (row 8), which no AI node sends until the ED's side is built (FINDINGS A-114).
+- `CONVERSATION_OPEN` (row 8), which the ED sends to write first since 0.1.197 (FINDINGS A-114):
+  that release's gate is its first live run.
 
 The skeleton's first live run found two failures its tests had not (A-447 and A-448). So the first
 channel that uses one of these proves it on 8.x before more is built on it.
@@ -780,8 +781,6 @@ again (row 8, A-459). And with the motherbee's machine shut down, no channel was
 
 ## 10. Later
 
-- The ED's side of writing first, a task for a person (FINDINGS A-114). The skeleton's part is built
-  (row 8).
 - An endpoint of the node's own (row 11), with the first node that needs it.
 - Groups in a channel, with the IO that brings them ([stage 2](io-skeleton-v1-stage-2.md) §9).
 - `NODE_HELP`.

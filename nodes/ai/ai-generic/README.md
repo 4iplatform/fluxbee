@@ -677,11 +677,17 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     not confirm the person they answer `not_confirmed`. The AI SDK's `own_files_tools` module
     holds them.
   - `task_add`, `task_list`, `task_close` and `task_move` on the same node, with the same ED, in
-    the ED's zone ([The ED's tasks](#the-eds-tasks)). `task_add {due, what, for?}` sets a task due
-    at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a minute to 366 days ahead (`invalid_due`
-    for no such time or one the clock skips at a change of time, `too_soon`, `too_far`); `what` is
-    up to 1,000 characters and `for` up to 200 (`too_long`), each kept on one line; an id that a
-    pending timer holds is drawn again; SY.timer's own limit is `limit`. Its answer's
+    the ED's zone ([The ED's tasks](#the-eds-tasks)). `task_add {due?, what, for?, to?}` sets a
+    task due at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a minute to 366 days ahead
+    (`invalid_due` for no such time, one the clock skips at a change of time, or none with no `to`;
+    `too_soon`, `too_far`); `what` is up to 1,000 characters, `for` and `to` up to 200
+    (`too_long`), each kept on one line; an id that a pending timer holds is drawn again; SY.timer's
+    own limit is `limit`. With `to`, a name or an address, the task writes first
+    (docs/digital-executive-v1-writes-first.md): its conversation is opened through the ED's
+    mailbox (`CONVERSATION_OPEN`), `due` may be left out (a minute after the open), and it refuses
+    `no_mailbox`, `not_registered`, `several_people`, `no_such_person` or `not_opened`; the runner
+    keeps a person's message as its IO wrote it (`TaskOrigin::set_written`), where an address
+    nobody registered must be written. Its answer's
     `same_person` holds the other pending tasks of the person the task concerns (its
     conversation's `person_ilk`), the 5 soonest, in their template, never the new task itself:
     absent for a task that names no person, or when they could not be read within 2 s; its card

@@ -2198,8 +2198,13 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
   `cd_tree`). A task is a pending timer whose `metadata` is `{"kind": "task", "schema": 1}` and
   whose `client_ref` is `task:<id>` (`task:t7k2qm`, the id the ED's template shows): its
   `fire_at_utc_ms` is when it is due, and its `payload` holds `what`, `for`, `set_at_utc_ms`,
-  `zone`, `from` and the `conversation` its answer goes into. Any other timer of the conscious is no
+  `zone`, the `conversation` its answer goes into, and `to` for a task that writes first. Any other timer of the conscious is no
   task. The list is SY.timer's own page (10.1.1).
+- **An ED writes first** with a task (docs/digital-executive-v1-writes-first.md): ask it to write to
+  someone, by a name it knows or an address. It opens a new conversation through its own mailbox and
+  writes a new mail about a minute later; the person's answer falls in that thread. An address
+  nobody registered goes only if it is written in the message that asks. An ED with no mailbox of
+  its own says so.
 - **A correction goes through the ED:** tell it, in a conversation with it, to move, close or set a
   task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
 - **A task not done is logged:** a fire SY.timer could not deliver within its hour is its

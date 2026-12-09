@@ -636,14 +636,15 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
 
 - **A task** (`Task`): its id (`TaskId`, `t` and five of a-z and 2-7, drawn at random), its due time
   (its timer's `fire_at_utc_ms`) and its payload (`TaskPayload`: `what`, `for`, `set_at_utc_ms`,
-  `zone`, `conversation`). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
+  `zone`, `conversation`, and `to` for a task that writes first). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
   `{"kind": "task", "schema": 1}` (`task_mark`, `is_task_mark`), its missed policy `fire`. Bounds:
-  `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS` and `TASK_OUTCOME_MAX_CHARS` (200),
+  `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS`, `TASK_TO_MAX_CHARS` and
+  `TASK_OUTCOME_MAX_CHARS` (200),
   `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days), `TASK_PENDING_MAX` (10,000, SY.timer's per
   owner), `TASK_LIST_SHOWN` (50).
 - **Its template** (`Task::render(zone)`), listed or due: `Task t7k2qm · due Fri 2026-12-04 09:00
   (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: …`, each value on
-  one line, `none` for a `for` there is none of.
+  one line, `none` for a `for` there is none of; a task that writes first adds `To: …, a new mail`.
 - **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation
   (`CapabilityConversation::of_turn`), with the three its IO takes the answer by, `channel`,
   `entrypoint` and `reply_target`, as the IO wrote them (FINDINGS A-422). A subject links nothing:
@@ -653,16 +654,24 @@ conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_to
   longer has, as an older task's `from`). `Task::answer_can_go` says whether the answer can reach a
   person: such a conversation, with a `reply_target`.
 - **The tools** (`TaskToolsProvider::new(timers, ed, zone, origin)`, their cards in [the tool
-  catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, for?}`, `task_list {}`,
+  catalog](../../docs/reference/agent-tools.md)): `task_add {due?, what, for?, to?}`, `task_list {}`,
   `task_close {task, outcome}` and `task_move {task, due}`. The node keeps one
   `TaskTimers::new(router, node_name)`, which reaches SY.timer of its hive with fluxbee-sdk's
   `TimerClient` over the node's dispatcher, and makes the tools per turn as it makes the own-file
   tools, with the ED its runtime confirms then (None: `not_confirmed`), the store's zone and the
   turn's origin. They reach only timers marked as tasks. Refusals: `invalid_due`, `too_soon`,
   `too_far`, `too_long`, `limit`, `not_found` and `timer_unavailable` (SY.timer did not answer;
-  `retryable` when asking again may help). An id a pending timer holds is drawn again. In the turn a
+  `retryable` when asking again may help); `task_add`'s `to` adds `no_mailbox`, `not_registered`,
+  `several_people`, `no_such_person` and `not_opened`. An id a pending timer holds is drawn again. In the turn a
   task is due in, its timer has fired: `task_move` of that task (the origin's `due`) sets it again,
   a new one-shot under its id, its payload as it was.
+- **Writing first** (`src/write_first.rs`, docs/digital-executive-v1-writes-first.md): `task_add`
+  with `to` finds the ED's mailbox (`mailbox_of`, the IO node that owns the ED's mail address) and
+  whom `to` names (`resolve_to`) in identity's entries, which `TaskTimers` reads from its hive's
+  shared memory, and opens the task's conversation through the mailbox (`open_conversation`,
+  `CONVERSATION_OPEN`, waited up to `OPEN_WAIT`, 60 s). A name is one person of the ED's tenant
+  whom the mailbox reaches; an address is its holder's, in SY.identity's order, or, held by nobody,
+  written in the turn's message as its IO wrote it (`TaskOrigin::written`).
 - **What the ED sees of them** (§3.7, FINDINGS A-408): `TaskTimers::pending_for_turn()` reads the
   pending tasks as `task_list` does (one scan of the conscious's pending timers, the soonest first,
   counted exactly), within `TASK_READ_WITHIN` (2 s), None with a WARN when SY.timer does not answer

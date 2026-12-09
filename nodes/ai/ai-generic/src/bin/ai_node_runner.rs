@@ -961,7 +961,7 @@ impl AiNode for GenericAiNode {
         {
             return Ok(Some(refusal));
         }
-        let behavior_ctx = BehaviorContext::of_message(&msg);
+        let mut behavior_ctx = BehaviorContext::of_message(&msg);
         if msg.meta.msg_type.eq_ignore_ascii_case("user") {
             let src_ilk_source = src_ilk_source(&msg);
             if behavior_ctx.src_ilk.is_none() {
@@ -1022,6 +1022,13 @@ impl AiNode for GenericAiNode {
             } else {
                 (extract_text(&msg.payload).unwrap_or_default(), None)
             };
+        // The message as its IO wrote it, its attachments aside: where an address nobody registered
+        // may be written for `task_add`'s `to` (docs/digital-executive-v1-writes-first.md §2.2).
+        if let Some(resolved) = resolved_user_input.as_ref() {
+            behavior_ctx
+                .task_origin
+                .set_written(&msg, &resolved.main_text);
+        }
         // A confirmed ED's conscious reads its MEMORY.md as the turn starts, a block of its own
         // first; a notice that runs says, right after it, that nothing is sent
         // (docs/digital-executive-v1-memory.md §3, §7). After a capability's result comes what the
