@@ -33,7 +33,7 @@ pub mod vault;
 
 pub use identity::{
     deterministic_system_ilk_id, identity_shm_name_for_hive, list_ich_options_from_hive_config,
-    list_ich_options_from_hive_id, list_ich_options_from_shm_name, load_hive_id,
+    list_ich_options_from_hive_id, list_ich_options_from_shm_name, load_hive_id, person_address,
     read_self_ilk_from_env, read_self_tenant_from_env, resolve_identity_option_from_hive_config,
     resolve_identity_option_from_hive_id, resolve_identity_option_from_shm_name,
     resolve_ilk_from_hive_config, resolve_ilk_from_hive_id, resolve_ilk_from_shm_name,

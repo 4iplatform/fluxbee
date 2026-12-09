@@ -6,14 +6,13 @@
 
 use std::time::Duration;
 
-use fluxbee_sdk::identity::{IdentityIchOption, IdentityIlkOption};
+use fluxbee_sdk::identity::{person_address, IdentityIchOption};
 use fluxbee_sdk::protocol::Message;
-use fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
 use serde_json::{json, Value};
 
 use crate::channel::Channel;
 use crate::control::Control;
-use crate::inbound::{conversation_context, conversation_ids, CLOUD_CHANNEL, EMAIL_CHANNEL};
+use crate::inbound::{conversation_context, conversation_ids};
 use crate::message::ADDRESS_MAX_BYTES;
 use crate::runtime::not_running;
 
@@ -50,46 +49,6 @@ pub(crate) fn refused_payload(refused: &OpenRefused) -> Value {
     json!({"ok": false, "error": {"code": refused.code, "message": refused.message}})
 }
 
-/// The person's address in the channel, from identity's ICH entries, in SY.identity's order: the
-/// order an arrival's writer is found in (`known_writer`), from the person to the address. An ED's
-/// address, in the root scope; for mail, a Fluxbee Cloud account's login; then the address in the
-/// IO's tenant. Each enabled and held by the person; in each, the primary first, then the lowest
-/// `ich_id`, so the same entries always give the same address.
-pub(crate) fn person_address(
-    options: &[IdentityIchOption],
-    channel: &str,
-    tenant: &str,
-    person: &str,
-) -> Option<String> {
-    let held = |channel: &str, scope: &str, fits: fn(&IdentityIlkOption) -> bool| {
-        options
-            .iter()
-            .filter(|option| {
-                option.enabled
-                    && option.channel_type.eq_ignore_ascii_case(channel)
-                    && option.scope.eq_ignore_ascii_case(scope)
-                    && option
-                        .ilks
-                        .iter()
-                        .any(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person) && fits(ilk))
-            })
-            .min_by(|a, b| (!a.is_primary, &a.ich_id).cmp(&(!b.is_primary, &b.ich_id)))
-            .map(|option| option.address.clone())
-    };
-    let ed = held(channel, DEFAULT_ROOT_TENANT_ID, |ilk| ilk.is_virtual);
-    let login = || {
-        if channel == EMAIL_CHANNEL {
-            held(CLOUD_CHANNEL, DEFAULT_ROOT_TENANT_ID, |ilk| {
-                ilk.ilk_type.trim() == "human"
-            })
-        } else {
-            None
-        }
-    };
-    ed.or_else(login)
-        .or_else(|| held(channel, tenant, |_| true))
-}
-
 /// What a request's payload names under `key`: a string, trimmed, not empty.
 fn named<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload
@@ -120,7 +79,8 @@ fn open_address(address: &str) -> Result<String, OpenRefused> {
 impl<C: Channel> Control<C> {
     /// The door of a `CONVERSATION_OPEN`: its sender is the IO's `io.dst_node` (stage 2 §5), the
     /// channel runs, and the request names one of two: a person, who has an address in the channel,
-    /// read from identity's shared memory (`options`), never asked of SY.identity; or an address,
+    /// read from identity's shared memory (`options`) in SY.identity's order (`person_address`),
+    /// never asked of SY.identity; or an address,
     /// whose holder the send worker finds or registers (docs/digital-executive-v1-writes-first.md
     /// §4).
     pub fn open_request(
@@ -213,109 +173,5 @@ pub(crate) async fn open_through<C: Channel>(
             "not_opened",
             format!("the conversation has no thread id: {error:#}"),
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ich(ich_id: &str, channel: &str, address: &str, scope: &str, ilk: &str) -> Value {
-        json!({
-            "ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
-            "is_primary": false, "owner_l2_name": null, "enabled": true,
-            "ilks": [{"ilk_id": ilk, "tenant_id": scope, "display_name": null, "handler_node": null,
-                      "registration_status": "complete", "ilk_type": "human"}]
-        })
-    }
-
-    fn parsed(entries: Vec<Value>) -> Vec<IdentityIchOption> {
-        entries
-            .into_iter()
-            .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
-            .collect()
-    }
-
-    #[test]
-    fn the_persons_address_is_the_primary_one_in_the_channel_and_tenant() {
-        let mut primary = ich("ich:b", "email", "ana@acme.example", "tnt:1", "ilk:ana");
-        primary["is_primary"] = json!(true);
-        let mut disabled = ich("ich:0", "email", "old@acme.example", "tnt:1", "ilk:ana");
-        disabled["enabled"] = json!(false);
-        let options = parsed(vec![
-            ich(
-                "ich:a",
-                "email",
-                "ana.other@acme.example",
-                "tnt:1",
-                "ilk:ana",
-            ),
-            primary,
-            disabled,
-            ich(
-                "ich:1",
-                "email",
-                "ana@elsewhere.example",
-                "tnt:2",
-                "ilk:ana",
-            ),
-            ich("ich:2", "whatsapp", "+5491100000000", "tnt:1", "ilk:ana"),
-            ich("ich:3", "email", "bob@acme.example", "tnt:1", "ilk:bob"),
-        ]);
-        let address = |person: &str| person_address(&options, "email", "tnt:1", person);
-        assert_eq!(address("ilk:ana").as_deref(), Some("ana@acme.example"));
-        assert_eq!(address("ilk:bob").as_deref(), Some("bob@acme.example"));
-        assert_eq!(address("ilk:carla"), None);
-
-        let no_primary: Vec<IdentityIchOption> = options
-            .iter()
-            .filter(|option| option.ich_id != "ich:b")
-            .cloned()
-            .collect();
-        assert_eq!(
-            person_address(&no_primary, "email", "tnt:1", "ilk:ana").as_deref(),
-            Some("ana.other@acme.example"),
-            "the lowest ich_id"
-        );
-    }
-
-    /// SY.identity's order (docs/digital-executive-v1-writes-first.md §4): an ED's address in the
-    /// root scope, then a Fluxbee Cloud login for mail, then the tenant's.
-    #[test]
-    fn an_eds_address_and_a_cloud_login_come_before_the_tenants() {
-        const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
-        let mut ed = ich("ich:9", "email", "laura@ed.example", ROOT, "ilk:laura");
-        ed["ilks"][0]["virtual"] = json!(true);
-        let options = parsed(vec![
-            ich("ich:1", "email", "laura@acme.example", "tnt:1", "ilk:laura"),
-            ed,
-            ich(
-                "ich:2",
-                "email",
-                "juan.home@acme.example",
-                "tnt:1",
-                "ilk:juan",
-            ),
-            ich("ich:5", "cloud", "juan@acme.example", ROOT, "ilk:juan"),
-            ich("ich:0", "email", "juan@root.example", ROOT, "ilk:juan"),
-            ich("ich:6", "cloud", "pedro@acme.example", ROOT, "ilk:pedro"),
-        ]);
-        let address =
-            |channel: &str, person: &str| person_address(&options, channel, "tnt:1", person);
-        assert_eq!(
-            address("email", "ilk:laura").as_deref(),
-            Some("laura@ed.example"),
-            "an ED's address"
-        );
-        assert_eq!(
-            address("email", "ilk:juan").as_deref(),
-            Some("juan@acme.example"),
-            "a Fluxbee Cloud login; a root address that is no ED's is not one"
-        );
-        assert_eq!(
-            address("email", "ilk:pedro").as_deref(),
-            Some("pedro@acme.example")
-        );
-        assert_eq!(address("whatsapp", "ilk:pedro"), None, "a login is mail");
     }
 }

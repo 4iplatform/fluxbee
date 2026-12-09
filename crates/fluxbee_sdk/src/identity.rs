@@ -761,6 +761,52 @@ pub fn list_ich_options_from_hive_id(
     list_ich_options_from_shm_name(&shm_name)
 }
 
+/// The channel of a mail address, in identity's entries.
+const EMAIL_CHANNEL_TYPE: &str = "email";
+
+/// A person's address in `channel`, from identity's ICH entries (`list_ich_options_*`), in
+/// SY.identity's order: the order an arrival's writer is found in, from the person to the address
+/// (docs/digital-executive-v1-writes-first.md §4). An ED's address, in the root scope; for mail, a
+/// Fluxbee Cloud account's login; then the address in `tenant`. Each enabled and held by `person`;
+/// in each, the primary first, then the lowest `ich_id`, so the same entries always give the same
+/// address. An IO opens a conversation to it, and the ED that asks for the open names it.
+pub fn person_address(
+    options: &[IdentityIchOption],
+    channel: &str,
+    tenant: &str,
+    person: &str,
+) -> Option<String> {
+    let held = |channel: &str, scope: &str, fits: fn(&IdentityIlkOption) -> bool| {
+        options
+            .iter()
+            .filter(|option| {
+                option.enabled
+                    && option.channel_type.eq_ignore_ascii_case(channel)
+                    && option.scope.eq_ignore_ascii_case(scope)
+                    && option
+                        .ilks
+                        .iter()
+                        .any(|ilk| ilk.ilk_id.eq_ignore_ascii_case(person) && fits(ilk))
+            })
+            .min_by(|a, b| (!a.is_primary, &a.ich_id).cmp(&(!b.is_primary, &b.ich_id)))
+            .map(|option| option.address.clone())
+    };
+    let ed = held(channel, DEFAULT_ROOT_TENANT_ID, |ilk| ilk.is_virtual);
+    let login = || {
+        if channel.eq_ignore_ascii_case(EMAIL_CHANNEL_TYPE) {
+            held(
+                crate::cloud::CLOUD_DOOR_CHANNEL_TYPE,
+                DEFAULT_ROOT_TENANT_ID,
+                |ilk| ilk.ilk_type.trim() == "human",
+            )
+        } else {
+            None
+        }
+    };
+    ed.or_else(login)
+        .or_else(|| held(channel, tenant, |_| true))
+}
+
 /// List active ICH entries from identity SHM using `hive.yaml` from config dir.
 pub fn list_ich_options_from_hive_config(
     config_dir: &Path,
@@ -1802,6 +1848,105 @@ fn parse_prefixed_uuid(value: &str, prefix: &str) -> Result<Uuid, IdentityShmErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ich(ich_id: &str, channel: &str, address: &str, scope: &str, ilk: &str) -> Value {
+        serde_json::json!({
+            "ich_id": ich_id, "channel_type": channel, "address": address, "scope": scope,
+            "is_primary": false, "owner_l2_name": null, "enabled": true,
+            "ilks": [{"ilk_id": ilk, "tenant_id": scope, "display_name": null, "handler_node": null,
+                      "registration_status": "complete", "ilk_type": "human"}]
+        })
+    }
+
+    fn parsed(entries: Vec<Value>) -> Vec<IdentityIchOption> {
+        entries
+            .into_iter()
+            .map(|entry| serde_json::from_value(entry).expect("an ICH option"))
+            .collect()
+    }
+
+    #[test]
+    fn a_persons_address_is_the_primary_one_in_the_channel_and_tenant() {
+        let mut primary = ich("ich:b", "email", "ana@acme.example", "tnt:1", "ilk:ana");
+        primary["is_primary"] = serde_json::json!(true);
+        let mut disabled = ich("ich:0", "email", "old@acme.example", "tnt:1", "ilk:ana");
+        disabled["enabled"] = serde_json::json!(false);
+        let options = parsed(vec![
+            ich(
+                "ich:a",
+                "email",
+                "ana.other@acme.example",
+                "tnt:1",
+                "ilk:ana",
+            ),
+            primary,
+            disabled,
+            ich(
+                "ich:1",
+                "email",
+                "ana@elsewhere.example",
+                "tnt:2",
+                "ilk:ana",
+            ),
+            ich("ich:2", "whatsapp", "+5491100000000", "tnt:1", "ilk:ana"),
+            ich("ich:3", "email", "bob@acme.example", "tnt:1", "ilk:bob"),
+        ]);
+        let address = |person: &str| person_address(&options, "email", "tnt:1", person);
+        assert_eq!(address("ilk:ana").as_deref(), Some("ana@acme.example"));
+        assert_eq!(address("ilk:bob").as_deref(), Some("bob@acme.example"));
+        assert_eq!(address("ilk:carla"), None);
+
+        let no_primary: Vec<IdentityIchOption> = options
+            .iter()
+            .filter(|option| option.ich_id != "ich:b")
+            .cloned()
+            .collect();
+        assert_eq!(
+            person_address(&no_primary, "email", "tnt:1", "ilk:ana").as_deref(),
+            Some("ana.other@acme.example"),
+            "the lowest ich_id"
+        );
+    }
+
+    /// SY.identity's order (docs/digital-executive-v1-writes-first.md §4): an ED's address in the
+    /// root scope, then a Fluxbee Cloud login for mail, then the tenant's.
+    #[test]
+    fn an_eds_address_and_a_cloud_login_come_before_the_tenants() {
+        const ROOT: &str = DEFAULT_ROOT_TENANT_ID;
+        let mut ed = ich("ich:9", "email", "laura@ed.example", ROOT, "ilk:laura");
+        ed["ilks"][0]["virtual"] = serde_json::json!(true);
+        let options = parsed(vec![
+            ich("ich:1", "email", "laura@acme.example", "tnt:1", "ilk:laura"),
+            ed,
+            ich(
+                "ich:2",
+                "email",
+                "juan.home@acme.example",
+                "tnt:1",
+                "ilk:juan",
+            ),
+            ich("ich:5", "cloud", "juan@acme.example", ROOT, "ilk:juan"),
+            ich("ich:0", "email", "juan@root.example", ROOT, "ilk:juan"),
+            ich("ich:6", "cloud", "pedro@acme.example", ROOT, "ilk:pedro"),
+        ]);
+        let address =
+            |channel: &str, person: &str| person_address(&options, channel, "tnt:1", person);
+        assert_eq!(
+            address("email", "ilk:laura").as_deref(),
+            Some("laura@ed.example"),
+            "an ED's address"
+        );
+        assert_eq!(
+            address("email", "ilk:juan").as_deref(),
+            Some("juan@acme.example"),
+            "a Fluxbee Cloud login; a root address that is no ED's is not one"
+        );
+        assert_eq!(
+            address("email", "ilk:pedro").as_deref(),
+            Some("pedro@acme.example")
+        );
+        assert_eq!(address("whatsapp", "ilk:pedro"), None, "a login is mail");
+    }
 
     /// Shared with the Go SDK (go/fluxbee-go-sdk/testdata/system_ilk): a node that derives its own
     /// ILK in Go must get the one SY.identity seeds here, untrimmed.

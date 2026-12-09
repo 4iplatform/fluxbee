@@ -56,9 +56,9 @@ const IDENTITY_TARGET: &str = "SY.identity@motherbee";
 /// `ILK_ADD_CHANNEL`'s answer, as SY.identity names it (the SDK names only the request).
 const MSG_ILK_ADD_CHANNEL_RESPONSE: &str = "ILK_ADD_CHANNEL_RESPONSE";
 /// The channel of a mail address, in identity.
-pub(crate) const EMAIL_CHANNEL: &str = "email";
+const EMAIL_CHANNEL: &str = "email";
 /// The channel of a Fluxbee Cloud login, whose address is the account's email.
-pub(crate) const CLOUD_CHANNEL: &str = "cloud";
+const CLOUD_CHANNEL: &str = "cloud";
 /// How long a channel has to mark an arrival the skeleton took, before the node stops.
 const MARK_WAIT: Duration = Duration::from_millis(500);
 /// How often the person an IO works for is checked against identity until it is confirmed. SY.deploy
