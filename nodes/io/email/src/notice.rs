@@ -167,12 +167,18 @@ impl Mail {
     /// Whether another ED wrote it in answer to someone else: its Message-ID carries the mark of its
     /// writer's address (§9), and what it answers is no mail of this ED's. Two EDs in one mail each
     /// answer everyone, so each gets the other's answer in `To`, and answered it (FINDINGS A-456).
+    /// A new mail an ED writes first answers nothing: its `References` name its conversation's root
+    /// alone, an id of its writer's that no mail carries (§11), so the ED it goes to answers it
+    /// (FINDINGS A-474).
     fn is_eds_answer_to_another(&self, ed: &str) -> bool {
         let by_an_ed = self
             .message_id
             .as_deref()
             .is_some_and(|id| is_own(id, &self.writer.address));
         let answered = match self.references.last() {
+            Some(last) if self.in_reply_to.is_empty() && is_own(last, &self.writer.address) => {
+                &[][..]
+            }
             Some(last) if self.in_reply_to.is_empty() => std::slice::from_ref(last),
             _ => self.in_reply_to.as_slice(),
         };

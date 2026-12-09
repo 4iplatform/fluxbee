@@ -278,7 +278,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
     answers everyone, so each gets the other's answer in `To`, and they answered each other.
     - Another ED wrote it when its Message-ID carries the mark of its own writer's address (§9).
     - It answers someone else when what it answers (`In-Reply-To`, else the last of `References`) is no
-      mail of this ED's.
+      mail of this ED's. A first mail answers nothing: its `References` name its conversation's root
+      alone, an id of its writer's (§11; FINDINGS A-474).
     - Another ED's answer to this ED, or its first mail to it, is answered as anyone's.
   - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
     to answer ventas@, ventas@ is an ED's address.

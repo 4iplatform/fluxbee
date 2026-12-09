@@ -255,9 +255,12 @@ fn another_eds_answer_to_someone_else_is_a_copy() {
     assert_eq!(place(&pedro, &reply_to(&anas)), Some(Place::EdAnswer));
     let references = [format!("References: {lauras} {anas}")];
     assert_eq!(place(&pedro, &references), Some(Place::EdAnswer));
-    // What answers Laura, or opens a thread with her, is hers to answer.
+    // What answers Laura, or opens a thread with her, is hers to answer: a new mail Pedro writes
+    // first names his conversation's root alone (FINDINGS A-474).
     assert_eq!(place(&pedro, &reply_to(&lauras)), None);
     assert_eq!(place(&pedro, &[]), None);
+    let root = format!("References: <{}>", make_id("pedro@lab.test"));
+    assert_eq!(place(&pedro, &[root]), None);
     // A person's answer is never one, whoever else it answers.
     assert_eq!(place("Message-ID: <p1@lab.test>", &reply_to(&anas)), None);
 }
