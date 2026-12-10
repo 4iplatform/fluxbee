@@ -21,6 +21,10 @@ const ANSWER_PEOPLE_MAX: usize = 50;
 /// The longest subject a new mail's first line makes (§11).
 const SUBJECT_FROM_LINE_MAX_CHARS: usize = 78;
 
+/// Among how many of a new mail's first lines with text its `Subject:` line is looked for (§11,
+/// FINDINGS A-476).
+const SUBJECT_LINE_WITHIN: usize = 5;
+
 /// How an answer replies to a mail: the params of the arrival's reply (§7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyParams {
@@ -143,19 +147,28 @@ pub fn answer(answer: &Answer) -> Built {
     )
 }
 
-/// A new mail: its subject from its first line, `Subject: …`, which leaves its text (§11).
+/// A new mail: its subject from its line `Subject: …`, which leaves its text with whatever came
+/// before it (§11).
 pub fn new_mail(mail: &NewMail) -> Built {
     let mut warnings = Vec::new();
-    let (subject, text) = match split_subject(mail.text) {
-        (Some(subject), text) if !subject.is_empty() => (subject, text),
-        (_, text) => {
+    let (subject, text, before) = new_mail_subject(mail.text);
+    if before > 0 {
+        warnings.push(format!(
+            "the new mail's text had {before} line(s) before its 'Subject:' line: left out of \
+             the mail"
+        ));
+    }
+    let (subject, text) = match subject {
+        Some(subject) if !subject.is_empty() => (subject, text),
+        _ => {
             let first = text
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
                 .unwrap_or_default();
             warnings.push(
-                "the new mail's text has no 'Subject:' first line: its first line is the subject"
+                "the new mail's text gives no subject on a 'Subject:' line: its first line is \
+                 the subject"
                     .to_string(),
             );
             let subject: String = first.chars().take(SUBJECT_FROM_LINE_MAX_CHARS).collect();
@@ -285,13 +298,42 @@ fn strip_reply_mark(subject: &str) -> Option<&str> {
 fn split_subject(text: &str) -> (Option<String>, &str) {
     let start = text.trim_start_matches(['\r', '\n']);
     let (first, rest) = start.split_once('\n').unwrap_or((start, ""));
-    let line = first.trim();
+    match subject_of(first.trim()) {
+        Some(subject) => (Some(subject), rest.trim_start_matches(['\r', '\n'])),
+        None => (None, text),
+    }
+}
+
+/// A new mail's `Subject:` line, on one of its first `SUBJECT_LINE_WITHIN` lines with text (§11):
+/// its subject, the text after it, and how many lines with text came before it. Those are the
+/// model's own note, never the mail's, and leave with the line (FINDINGS A-476). Without such a
+/// line: no subject, the text whole.
+fn new_mail_subject(text: &str) -> (Option<String>, &str, usize) {
+    let mut before = 0;
+    let mut rest = text;
+    while before < SUBJECT_LINE_WITHIN && !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        let line = line.trim();
+        if !line.is_empty() {
+            if let Some(subject) = subject_of(line) {
+                return (
+                    Some(subject),
+                    after.trim_start_matches(['\r', '\n']),
+                    before,
+                );
+            }
+            before += 1;
+        }
+        rest = after;
+    }
+    (None, text, 0)
+}
+
+/// What a trimmed `line` says as a `Subject:` line, when it is one.
+fn subject_of(line: &str) -> Option<String> {
     match line.get(..8) {
-        Some(label) if label.eq_ignore_ascii_case("subject:") => (
-            Some(line[8..].trim().to_string()),
-            rest.trim_start_matches(['\r', '\n']),
-        ),
-        _ => (None, text),
+        Some(label) if label.eq_ignore_ascii_case("subject:") => Some(line[8..].trim().to_string()),
+        _ => None,
     }
 }
 
@@ -495,5 +537,34 @@ mod tests {
         assert_eq!(text, "Hola Juan,\nte recuerdo…");
         let (subject, text) = split_subject("Hola Juan");
         assert_eq!((subject, text), (None, "Hola Juan"));
+    }
+
+    /// FINDINGS A-476: the model's own note above a new mail's `Subject:` line leaves with it.
+    #[test]
+    fn a_new_mails_subject_line_may_follow_a_note_which_leaves_with_it() {
+        let text =
+            "Escribo el mail; la línea de EVENTS sigue abierta.\n\nSubject: Factura BB4EF\n\n\
+                    Hola Ana,\nte escribo por la factura.";
+        assert_eq!(
+            new_mail_subject(text),
+            (
+                Some("Factura BB4EF".to_string()),
+                "Hola Ana,\nte escribo por la factura.",
+                1
+            )
+        );
+        assert_eq!(
+            new_mail_subject("\r\nSubject: Recordatorio\r\n\r\nHola"),
+            (Some("Recordatorio".to_string()), "Hola", 0)
+        );
+        // On the fifth line with text, still; past it, the text has none.
+        assert_eq!(
+            new_mail_subject("1\n2\n\n3\n4\nSubject: X\nHola"),
+            (Some("X".to_string()), "Hola", 4)
+        );
+        let late = "1\n2\n3\n4\n5\nSubject: X\nHola";
+        assert_eq!(new_mail_subject(late), (None, late, 0));
+        assert_eq!(new_mail_subject("Hola Juan"), (None, "Hola Juan", 0));
+        assert_eq!(new_mail_subject(""), (None, "", 0));
     }
 }

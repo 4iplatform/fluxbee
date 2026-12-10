@@ -3,7 +3,8 @@
 **Status:** APPROVED, 2026-12-09, with §7's three points decided the same day; built for 0.1.197,
 with what the code refined in §0; a person's address fixed for 0.1.198, by what 0.1.197's gate found
 (§0). **Live in 0.1.198** (2026-12-09): its gate passed by name, by address and to another ED; the ED told
-Juan in a new mail, not in his thread (§3; FINDINGS A-475). Read against the code of 0.1.196.
+Juan in a new mail, not in his thread (§3; FINDINGS A-475). A first mail that began with the model's own
+note is fixed for 0.1.199 (§2.4; FINDINGS A-476). Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
@@ -158,6 +159,20 @@ What: ask Ana for the signed contract of order 767C9; Juan asked for it
 For: Ana Lopez (ana@papelera.example)
 To: Ana Lopez (ana@papelera.example), a new mail
 ```
+
+In the turn it is due in, the task's block ends saying where the answer goes. Since 0.1.199 it says
+the answer is sent as written, so the model writes the mail alone (FINDINGS A-476, the operator's OK
+of 2026-12-10):
+
+```text
+Your answer is the first message in that conversation, sent as you write it: on mail, a new mail
+whose first line is `Subject: …`. Write only that message, with no note of yours before or after
+it: your notes go in EVENTS.md. Do the task now, or move it (task_move).
+```
+
+0.1.198's gate saw one first mail of four begin with the model's note above its `Subject:` line.
+io.email.imap now leaves out a note above that line ([§11](io/io-email-imap-v1.md)); this line makes
+a note rarer, where it would come with no `Subject:` line after it, or after the mail.
 
 ### 2.5 The card
 

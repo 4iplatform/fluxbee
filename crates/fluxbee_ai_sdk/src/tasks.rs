@@ -471,7 +471,9 @@ fn lateness(late_ms: i64) -> String {
 /// The task's block in the turn it is due in (§3.4), after MEMORY.md's: the task in its template,
 /// in `zone`; how late it is, past `TASK_LATE_AFTER`, by the node's clock `now`; and where the
 /// answer goes: into the task's conversation when it can reach a person there
-/// (`Task::answer_can_go`), or else to no one.
+/// (`Task::answer_can_go`), or else to no one. With `to`, the answer is the first message of a new
+/// conversation, sent as written: that message alone, the model's notes in EVENTS.md (FINDINGS
+/// A-476).
 ///
 /// ```text
 /// A task of yours is due now:
@@ -488,8 +490,10 @@ pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> S
         "A task of yours is due now:".to_string()
     };
     let last = if task.answer_can_go() && task.to().is_some() {
-        "Your answer goes to that conversation, as the first message in it: on mail, a new mail \
-         whose first line is `Subject: …`. Do the task now, or move it (task_move)."
+        "Your answer is the first message in that conversation, sent as you write it: on mail, a \
+         new mail whose first line is `Subject: …`. Write only that message, with no note of \
+         yours before or after it: your notes go in EVENTS.md. Do the task now, or move it \
+         (task_move)."
     } else if task.answer_can_go() {
         "Your answer goes to that conversation. Do the task now, or move it (task_move)."
     } else {
@@ -840,6 +844,12 @@ mod tests {
         assert!(other.get("to").is_none(), "absent for any other task");
         let block = task_due_prompt_block(&task, zone(), instant(task.due_utc_ms));
         assert!(block.contains("`Subject: …`"), "{block}");
+        // FINDINGS A-476: the message alone, as written; the model's notes elsewhere.
+        assert!(block.contains("sent as you write it"), "{block}");
+        assert!(
+            block.contains("Write only that message, with no note of yours before or after it"),
+            "{block}"
+        );
     }
 
     fn timer_of(task: &Task, metadata: Value) -> TimerInfo {
