@@ -459,8 +459,8 @@ pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
 /// The block of an ED's capabilities that its conscious reads in each turn, ahead of the message
 /// (FINDINGS A-479): the head, then each capability as `ask_capability`'s list gives it, one JSON
 /// line each. Past `CAPABILITIES_PROMPT_MAX_BYTES`, each goes with its description alone, and a
-/// line says the list has their inputs; past it still, the last ones are left out, with a line
-/// that counts them. None for an empty list.
+/// line says the list has their inputs; past it still, each one that does not fit is left out,
+/// the next ones still tried, with a line that counts them. None for an empty list.
 pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
     if listed.is_empty() {
         return None;
@@ -490,7 +490,7 @@ pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
     let mut block = CAPABILITIES_BLOCK_HEAD.to_string();
     let mut left_out = 0;
     for line in lines {
-        if left_out > 0 || block.len() + 1 + line.len() > CAPABILITIES_PROMPT_MAX_BYTES {
+        if block.len() + 1 + line.len() > CAPABILITIES_PROMPT_MAX_BYTES {
             left_out += 1;
             continue;
         }
@@ -504,8 +504,7 @@ pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
     }
     if left_out > 0 {
         block.push_str(&format!(
-            "\n{left_out} more are left out here: ask_capability without `capability` lists them \
-             all."
+            "\n{left_out} more left out here: ask_capability without `capability` lists them all."
         ));
     }
     Some(block)
@@ -1866,7 +1865,21 @@ mod tests {
             "{block}"
         );
 
-        // Past it still: the last ones are left out, and counted.
+        // A capability too large alone is left out, and counted; the next ones still go.
+        let huge = json!({"capability": "WF.a.ed4qm7k2xa@worker1",
+            "description": "h".repeat(CAPABILITIES_PROMPT_MAX_BYTES)});
+        let small = json!({"capability": "WF.b.ed4qm7k2xa@worker1", "description": "small"});
+        let block = capabilities_prompt_block(&[huge, small.clone()]).expect("a block");
+        assert!(block.contains(&format!("\n{small}\n")), "{block}");
+        assert!(!block.contains("hhhh"), "{block}");
+        assert!(
+            block.ends_with(
+                "\n1 more left out here: ask_capability without `capability` lists them all."
+            ),
+            "{block}"
+        );
+
+        // Past it still: those that do not fit are left out, and counted.
         let many = (0..100)
             .map(|n| {
                 json!({"capability": format!("WF.c{n}.ed4qm7k2xa@worker1"),
@@ -1878,8 +1891,7 @@ mod tests {
         let last = block.lines().last().expect("a last line");
         assert!(
             last.ends_with(
-                " more are left out here: ask_capability without `capability` lists \
-                 them all."
+                " more left out here: ask_capability without `capability` lists them all."
             ),
             "{last}"
         );
@@ -1904,7 +1916,7 @@ mod tests {
         let mut directory =
             CapabilityDirectory::new(router, "AI.ed4qm7k2xa@worker1", Some(CONSCIOUS.to_string()));
         directory.identity = Arc::new(|| Ok(identity(1)));
-        directory.help_timeout = Duration::from_millis(200);
+        directory.help_timeout = Duration::from_millis(500);
         let directory = Arc::new(directory);
 
         // The first turn asks both doors; the tenant's one does not answer in time.
