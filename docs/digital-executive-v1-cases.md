@@ -2,7 +2,8 @@
 
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
-operator's OK: step 0 done, step 1 in code. Read against the code of 0.1.199.
+operator's OK: steps 0 and 1 done (the registry is in the code, released with step 2). Read against
+the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -197,7 +198,8 @@ Read later by the root, the two registries tell the whole case and who asked who
   - how it joined: where the case was asked, or opened for it.
 
   A message that arrives in a conversation renews that conversation's reply route, so the ED answers
-  the last message.
+  the last message. Only the person the conversation is with renews it: someone else's message in
+  the same thread renews nothing, so the case keeps writing to its person.
 - **Its log:** dated lines in the ED's zone.
   - The software's: it wrote to Carlos, Carlos answered, Juan was told, an alarm was set or came due, a
     child case, closed.
@@ -238,7 +240,10 @@ Read later by the root, the two registries tell the whole case and who asked who
   - Past that, `case_open` and the tools that open a case are refused (`too_many_cases`).
   - The card says to close what is done.
 - **20 people and 20 conversations per case.**
-- **Text:** `what` up to 1,000 characters; a note and an outcome up to 500.
+- **20 child cases recorded per case** (§4.3): a reference is anyone's to write, so past them none is
+  recorded, with a WARN.
+- **Text:** `what` up to 1,000 characters; a note and an outcome up to 500. The ED's text past them is
+  refused; the software's lines are cut at 500 and a person's label at 200.
 - **The log** keeps its last 200 lines; a turn shows the last 10.
 - **A turn's case blocks** together take up to 8 KiB, as the capabilities' block does (A-479). What
   does not fit is named by id, for `case_read`.
@@ -356,8 +361,8 @@ The tree names cases by their ids; what travels is their references.
 - **A case opened in a turn whose message brought a reference** takes that `ref` as its parent and that
   root as its root. The tool's answer says so.
 - **A child case is recorded.** A message may arrive in a conversation of an open case, bringing a
-  reference with the same root and another `ref`. That reference is that case's child, and a line of
-  the case's log records it.
+  reference with the same root and another `ref` that is not the case's parent. That reference is that
+  case's child, and a line of the case's log records it, once.
 - **A reference never picks a case.**
   - A case is found only by the ED's own data: the conversation its IO gave, or the person identity
     knows.
@@ -482,7 +487,8 @@ Checked in the code of 0.1.199. Each piece is removed, moved or kept, in the ste
 - The tell-asker draft deleted.
 - FINDINGS' A-475 points here.
 
-**Step 1 — the registry** (`coa/cases-store`, fluxbee_ai_sdk).
+**Step 1 — the registry** (`coa/cases-store`, fluxbee_ai_sdk). Done: `crates/fluxbee_ai_sdk/src/cases.rs`
+(f93f60e5), with its tests.
 - `cases.db` and what reads and writes it: §2 and §5 whole.
   - open a case; its people, conversations, log and alarms; close;
   - the lookups by conversation and by person, and the map;
