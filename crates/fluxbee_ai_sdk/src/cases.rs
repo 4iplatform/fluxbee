@@ -2377,7 +2377,7 @@ mod tests {
         );
         assert_eq!(map.open[2].for_label.as_deref(), Some("Juan Perez"));
 
-        let map = store.map(2, &[e.clone()]).expect("store");
+        let map = store.map(2, std::slice::from_ref(&e)).expect("store");
         let order: Vec<&CaseId> = map.open.iter().map(|summary| &summary.id).collect();
         assert_eq!(order, vec![&b, &a]);
         assert_eq!(map.more, 2);
