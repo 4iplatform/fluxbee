@@ -1,7 +1,8 @@
 # The Digital Executive v1: its cases (A-475)
 
-**Status:** PROPOSED, 2026-12-10, after the talk of A-475 the same day (§0). The plan of §7 runs step
-by step, each step on the operator's OK. Read against the code of 0.1.199.
+**Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
+decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
+operator's OK: step 0 done, step 1 in code. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -19,8 +20,8 @@ whoever asked. A task only wakes it for a case.
 **What it leaves working:**
 - Identity, SY.timer, the router, cognition, the WF nodes, SY.admin and Fluxbee Cloud's API change
   in nothing.
-- The IO skeleton and io.email.imap carry a case's reference (§4, step 3) and lose A-476's five-line
-  search (§6).
+- The IO skeleton carries a case's reference for every IO, and io.email.imap writes and reads it as a
+  header (§4, step 3). io.email.imap loses A-476's five-line search (§6).
 
 ---
 
@@ -77,6 +78,22 @@ thread (A-475).
 
 *"¿alguna DB embebida? ¿no mejora la gestión de esto?"*: SQLite, as SY.cognition keeps its state (§5).
 
+### Every IO, not only mail
+
+*"con esta herramienta que es general no solo pensemos en los email como IO, también tiene que
+funcionar para mensajes de otros IO, pero creo que email es el más complicado"*.
+
+- **Nothing in a case is mail's:** its conversations are kept as their IO gave them (§2.1), and a
+  case is found by conversation and by person, whatever the channel.
+- **What is a channel's stays in its IO:** how a first message is written (on mail, its subject),
+  and where a case's reference travels (§4.2).
+- **The examples are mail's,** the hardest case and today's only IO. Any other IO built on the
+  skeleton works the same.
+
+### The plan and its three points (the operator, 2026-12-10)
+
+*"si, arrancá el paso 1, ok a los tres puntos"*: §9 holds them as decided.
+
 ## 1. What it looks like
 
 Laura is an ED (laura@ed.fluxbee.ai). Juan writes to her in his thread "Entrega": conversation A.
@@ -88,8 +105,7 @@ Laura is an ED (laura@ed.fluxbee.ai). Juan writes to her in his thread "Entrega"
 **Juan's turn, in A:**
 
 1. The ED calls `case_write {to: "Carlos", text: "Subject: Entrega del 15\n\nHola Carlos, …"}`.
-   - It names no case, so the software opens `c4m2xa` in this conversation, for Juan (open point 1,
-     §9).
+   - It names no case, so the software opens `c4m2xa` in this conversation, for Juan (§9.1).
    - The software finds Carlos, opens conversation B through Laura's mailbox, sends the mail now, and
      adds Carlos and B to the case.
    - The tool answers: `Case c4m2xa opened, for Juan Perez (juan@acme.example), in this conversation.
@@ -157,7 +173,7 @@ Read later by the root, the two registries tell the whole case and who asked who
 > Recordame mañana a las 9 que llame a Pedro.
 
 1. The ED calls `task_add {due: "2026-12-11 09:00", what: "Remind Juan to call Pedro"}`. It opens a
-   case for Juan and says so (open point 1).
+   case for Juan and says so (§9.1).
 2. At 9 the task's turn runs in A and shows the task and the case. The ED's answer reminds Juan, and it
    calls `case_close`.
 
@@ -200,12 +216,12 @@ Read later by the root, the two registries tell the whole case and who asked who
 ### 2.3 Open, closed, and its time
 
 - **Opened by the ED:** with `case_open`, or with a tool that needs a case and was given none (§3.2;
-  open point 1).
+  §9.1).
 - **Closed by the ED,** with what came of it (`case_close`). Its pending alarms are canceled on SY.timer.
 - **Closed by the software** after 30 days without a line in its log: the operator's cap.
   - It is closed as `expired`, and its alarms are canceled.
   - The ED's next turn names it once, so the ED can tell whom it owes, if anyone.
-- **A closed case is deleted** 30 days after it closed (open point 2). Its lines stay in the node's log.
+- **A closed case is deleted** 30 days after it closed (§9.2). Its lines stay in the node's log.
 - **Its time is the ED's:** the alarms it sets. The software sets none, except for the cap.
 
 ### 2.4 What it never holds
@@ -252,7 +268,7 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 | Tool | What it does |
 |---|---|
 | `case_open {what}` | Opens a case for the person of this conversation, or a case of the ED's own on a turn with no person. Answers the case's id and the same person's other open cases, so the ED sees one that is the same thing: A-408's check, moved here. |
-| `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own mailbox, sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`, `case_closed`). |
+| `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own IO for that channel (today, its mailbox), sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`, `case_closed`). |
 | `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when it is this conversation: the turn's answer goes there. |
 | `case_note {case, line}` | Adds a line to the case's log. |
 | `case_read {case}` | Gives the whole case: one in the map, or one the block cut. |
@@ -266,8 +282,9 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
   - It is stamped as the ED while identity confirms it (`address_to_conversation`, capabilities.rs).
   - It is kept and sent again for an hour if the IO does not take it (sent_answers.rs, A-454, A-459).
 - **No task and no 65 s for a first mail:** it is written in the turn that holds the whole request.
-- **The text is the message as it goes.**
-  - A mail's text starts with its `Subject: …` line, as decided for io.email.imap (B5.3).
+- **The text is the message as it goes.** A first message follows its channel's rule, which its IO
+  keeps:
+  - on mail, the text starts with its `Subject: …` line, as decided for io.email.imap (B5.3);
   - A-476's five-line search leaves (§6).
 - **The reference:** each message carries its case's reference (§4.2).
 
@@ -322,15 +339,17 @@ The tree names cases by their ids; what travels is their references.
   case:
   - always, from `case_write` and `case_tell`;
   - on a turn's answer, when its conversation is in exactly one open case.
-- **In a mail:** io.email.imap writes it as one header, `X-Fluxbee-Case: ref=<ref>; root=<root>`, as
-  it writes `Auto-Submitted` (compose.rs).
-  - A mail that arrives with it brings it in `meta.context.io.case`, the arrival's own data (skeleton
-    stage 2 §3).
-  - A header of any other form is dropped, with a WARN.
-  - The skeleton carries `case` from the message to its channel (`Outbound`), as it carries the
-    thread id.
-- **What people see:** their mail programs ignore the header. It holds random letters only: no name,
-  ILK, tenant or hive.
+- **Through any IO:** the skeleton carries `case` from the message to its channel (`Outbound`), as it
+  carries the thread id. A message that arrives with one brings it in `meta.context.io.case`, the
+  arrival's own data (skeleton stage 2 §3). One of any other form is dropped, with a WARN.
+- **Each channel writes it where it can:**
+  - on mail, io.email.imap writes one header, `X-Fluxbee-Case: ref=<ref>; root=<root>`, as it writes
+    `Auto-Submitted` (compose.rs), and reads it on a mail that arrives;
+  - a channel with a place of its own for data, as an API's body or a chat's message metadata, uses
+    that place;
+  - a channel with nowhere to put it carries none, and the case at the other end opens with no parent.
+- **What people see:** nothing. Their mail programs ignore the header. It holds random letters only:
+  no name, ILK, tenant or hive.
 
 ### 4.3 How it is used
 
@@ -527,16 +546,13 @@ Checked in the code of 0.1.199. Each piece is removed, moved or kept, in the ste
 - **The reference on channels other than mail.**
 - **Cases on agents that are not EDs.**
 
-## 9. Open points
+## 9. The three points, decided (the operator, 2026-12-10)
 
-1. **A tool given no case** (`case_write`, `task_add`).
-   - **Proposed:** it opens one in this conversation, for its person, and says so in its answer. That
-     is one call where two would be: 0.1.199's gate showed the model skipping a second step.
-   - **Or:** it is refused until `case_open`.
-2. **A closed case.**
-   - **Proposed:** deleted 30 days after it closed, reading the cap as cleanup.
-   - **Or:** kept longer.
-3. **The header to people.**
-   - **Proposed:** on every mail of a case, to people too. It holds random letters only, and an ED in
-     another installation can link too.
-   - **Or:** only to EDs identity knows.
+*"ok a los tres puntos"*:
+
+1. **A tool given no case** (`case_write`, `task_add`) opens one in this conversation, for its
+   person, and says so in its answer. That is one call where two would be: 0.1.199's gate showed the
+   model skipping a second step.
+2. **A closed case is deleted** 30 days after it closed: the cap read as cleanup.
+3. **The reference goes on every message of a case,** to people too, wherever its channel can carry
+   it (§4.2). It holds random letters only, and an ED in another installation can link too.
