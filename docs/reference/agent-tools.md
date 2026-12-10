@@ -1719,7 +1719,7 @@ Output:
 
 Ask one of your executive's capabilities for data or an action, and get its answer.
 
-- **When to use:** When the person asks for something a system behind you holds or does (an invoice, an order, a record): call it without `capability` to list your capabilities, what each does and its input; then call it with one of them and that input.
+- **When to use:** When the person asks for something a system behind you holds, does or answers (an invoice, an order, a record, a support answer): your turn lists your capabilities, what each does and its input; call it with one of them and that input. Without `capability`, it lists them again.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it lists or asks a capability only while identity confirms that person
 - **Limits:**
   - Only the capabilities of the executive you speak as, while identity confirms it.

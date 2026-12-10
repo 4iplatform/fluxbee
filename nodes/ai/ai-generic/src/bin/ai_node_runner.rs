@@ -1063,12 +1063,15 @@ impl AiNode for GenericAiNode {
             contract.as_ref().and_then(MessageContract::menu),
         );
         let capability_block = capability_result_prompt_block(&msg);
+        let capabilities_block = self.capabilities_prompt_block().await;
         // What the model reads before the message: a confirmed ED's MEMORY.md, a notice's block,
-        // the memory block, the message's trace, the WF's block, a capability's result with what
-        // the ED has open, then who sent the message, named as the recent turns name a speaker.
+        // the ED's capabilities, the memory block, the message's trace, the WF's block, a
+        // capability's result with what the ED has open, then who sent the message, named as the
+        // recent turns name a speaker.
         let prompt_blocks = [
             own_memory_block.as_deref(),
             notice_block.as_deref(),
+            capabilities_block.as_deref(),
             cognition_block.as_deref(),
             trace_block.as_deref(),
             wf_block.as_deref(),
@@ -1093,6 +1096,7 @@ impl AiNode for GenericAiNode {
                 memory_package = msg.meta.memory_package.is_some(),
                 own_memory = own_memory_block.is_some(),
                 notice = notice_block.is_some(),
+                capabilities = capabilities_block.is_some(),
                 wf_block = wf_block.is_some(),
                 capability_result = capability_result.is_some(),
                 input_len = input.len(),
@@ -1462,6 +1466,15 @@ impl GenericAiNode {
             .filter(|_| self.runtime_load.speaks_as_person().is_some())
     }
 
+    /// The block of the ED's capabilities, which its conscious reads in each turn (FINDINGS
+    /// A-479): none on any other node, while identity does not confirm the person this agent
+    /// speaks as, or when that ED has none.
+    async fn capabilities_prompt_block(&self) -> Option<String> {
+        let directory = self.capabilities.as_ref()?;
+        let ed = self.runtime_load.speaks_as_person()?;
+        directory.prompt_block(&ed).await
+    }
+
     /// One of the ED's own files as it is when the turn starts. One that cannot be read is a WARN.
     async fn own_file_for_turn(&self, files: &OwnFiles, file: OwnFile) -> Option<OwnFileState> {
         files
@@ -1521,11 +1534,11 @@ impl GenericAiNode {
     }
 
     /// The turn of a task that is due (docs/digital-executive-v1-tasks.md §3.4). Its blocks are the
-    /// MEMORY.md block, the time now first, then the task's (`task_due_prompt_block`): the task in
-    /// its template, how late it is, and whether the answer goes to its conversation; then what the
-    /// ED has open. Nothing of the conversation's memory comes with it (the operator's A, §9): a
-    /// fire has no thread for the router. Its tools are any turn's, in the task's conversation
-    /// (`BehaviorContext::of_task`).
+    /// MEMORY.md block, the time now first, the ED's capabilities (FINDINGS A-479), then the task's
+    /// (`task_due_prompt_block`): the task in its template, how late it is, and whether the answer
+    /// goes to its conversation; then what the ED has open. Nothing of the conversation's memory
+    /// comes with it (the operator's A, §9): a fire has no thread for the router. Its tools are any
+    /// turn's, in the task's conversation (`BehaviorContext::of_task`).
     /// Its answer is a `user` message (`build_task_answer`), which the AI runtime sends into that
     /// conversation, or to no one. A turn that cannot run or fails answers nothing, with a WARN: a
     /// task's turn never answers an error, which would reach a person who did not write.
@@ -1566,9 +1579,11 @@ impl GenericAiNode {
             ),
             None => (None, None),
         };
+        let capabilities_block = self.capabilities_prompt_block().await;
         let task_block = task_due_prompt_block(&task, zone, now);
         let prompt_blocks = [
             own_memory_block.as_deref(),
+            capabilities_block.as_deref(),
             Some(task_block.as_str()),
             open_events_block.as_deref(),
         ]
@@ -1583,6 +1598,7 @@ impl GenericAiNode {
             late_ms = now.timestamp_millis().saturating_sub(task.due_utc_ms),
             conversation = ctx.conversation.is_some(),
             own_memory = own_memory_block.is_some(),
+            capabilities = capabilities_block.is_some(),
             input_len = input.len(),
             "a task is due: its turn runs"
         );

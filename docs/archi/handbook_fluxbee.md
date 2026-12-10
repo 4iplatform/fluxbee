@@ -1170,6 +1170,10 @@ never talks with people.
 - **The help is the interface.** The conscious reads `WF_HELP`: the `description`, the
   `input_schema` and the `request_actions`, each `{"name": "invoice_state", "description": "..."}`
   as `input.action` names it. Write them for the conscious's model.
+  - It reads them in every turn, ahead of the message (since 0.1.199), so the `description` is
+    what decides whether the conscious asks: say what the capability covers and when to ask it.
+  - For a field the model also knows (a product's support, a policy), say to ask it every
+    question of that field, even one it could answer itself: otherwise it answers alone.
 - **A failed state** may hold both a `reply` and a `notify` of the error, each with `on_error:
   continue`. The one that fits goes.
 

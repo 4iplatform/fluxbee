@@ -1605,7 +1605,7 @@
     {
       "name": "ask_capability",
       "summary": "Ask one of your executive's capabilities for data or an action, and get its answer.",
-      "when_to_use": "When the person asks for something a system behind you holds or does (an invoice, an order, a record): call it without `capability` to list your capabilities, what each does and its input; then call it with one of them and that input.",
+      "when_to_use": "When the person asks for something a system behind you holds, does or answers (an invoice, an order, a record, a support answer): your turn lists your capabilities, what each does and its input; call it with one of them and that input. Without `capability`, it lists them again.",
       "limits": [
         "Only the capabilities of the executive you speak as, while identity confirms it.",
         "It waits up to 60 s. `pending` means the result comes later, as a new message in this conversation: tell the person you will let them know.",

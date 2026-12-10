@@ -3,7 +3,7 @@
 **Status:** the build design, 2026-11-28, consolidated from the talk of the same day
 ([notes](digital-executive-v1.md) §33–§40), reviewed and decided by the operator. **Built and live:**
 3A in 0.1.162, 3B in 0.1.163, 3C in 0.1.164; each release's gate passed (lab/DEPLOYMENTS.md). Stage 3
-is complete.
+is complete. Since 0.1.199 the conscious reads its capabilities in each turn (§6; FINDINGS A-479).
 
 **What it builds:**
 
@@ -150,6 +150,17 @@ external system; `capability` (5), a capability's entry WF.
     §11); a timeout or an error comes back as the tool's error, and the conscious answers the
     person with what it can.
 - **Only for its own ED's capabilities,** and only while `speaks_as` is confirmed.
+- **Each turn lists them** (since 0.1.199; FINDINGS A-479, the operator's OK of 2026-12-10): the
+  turn of a message and the turn of a task carry a block, after MEMORY.md's, with the list the tool
+  gives, one JSON line each. So the model knows what each capability covers without asking for the
+  list, and its door's description reaches it in every turn. 0.1.198's gate showed why: the model
+  listed them only for what looked like a system's data, so it answered a question about OEEasy by
+  itself with `oeeasy-support` behind it.
+  - The block's head says when to ask one: when a message asks for what it holds, does or answers.
+  - The help is the list's, kept until the SHM moves; a turn waits for a door's help 2 s at most,
+    and a door that has not answered goes by its name, asked again in the next turn.
+  - Past 8 KiB, each capability goes with its description alone, and the tool's list has the rest.
+  - An ED with no capability, or not confirmed, gets no block.
 
 ## 6.1 A result that comes later
 
@@ -192,8 +203,8 @@ Decided (the operator, 2026-11-28): a request that takes long reaches the person
 
 A person asks the ED for an invoice's state. The conscious, in its turn:
 
-1. lists its capabilities and reads `WF.billing.ed4qm7k2xa@worker1`'s help: "invoices: state of an
-   invoice, by number";
+1. reads its capabilities in the turn's block (since 0.1.199; before, it listed them first), with
+   `WF.billing.ed4qm7k2xa@worker1`'s help: "invoices: state of an invoice, by number";
 2. calls `ask_capability` with `{capability: billing, input: {action: "invoice_state", number:
    "A-1032"}}`;
 3. the WF starts an instance, asks its agent `AI.billing.ed4qm7k2xa@worker1`, which reads the CRM

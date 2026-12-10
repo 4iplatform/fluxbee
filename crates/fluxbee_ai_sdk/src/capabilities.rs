@@ -10,6 +10,9 @@
 //!   sequence moves), and sends a door a `CAPABILITY_REQUEST` within the turn, carrying the turn's
 //!   conversation (`CapabilityConversation`), which the model never writes. Its result is the
 //!   door's `CAPABILITY_REQUEST_RESPONSE`.
+//! - **Each turn of the conscious lists them** (`CapabilityDirectory::prompt_block`, FINDINGS
+//!   A-479): the same list, a block ahead of the message, so the model knows what each covers
+//!   without asking for the list first.
 //! - **A result that comes later** is a `user` message from the door carrying
 //!   `meta.context.capability_result`. The runtime takes it only from one of the ED's capabilities
 //!   (`screen_capability_result`); the turn runs in the person's conversation, and its answer goes
@@ -58,6 +61,21 @@ pub const CAPABILITY_RESULT_KEY: &str = "capability_result";
 
 /// How much of a result's JSON the model reads (`capability_result_prompt_block`), as a WF's vars.
 pub const CAPABILITY_RESULT_PROMPT_MAX_BYTES: usize = 8 * 1024;
+
+/// How much the head and the capabilities' lines take in the block of an ED's capabilities, in each
+/// turn of its conscious (`capabilities_prompt_block`, FINDINGS A-479); past it, each capability
+/// goes with its description alone. A line or two that say what was left out may follow.
+pub const CAPABILITIES_PROMPT_MAX_BYTES: usize = 8 * 1024;
+
+/// How long a turn waits for a door's help, for that block: a door that has not answered by then
+/// goes by its name alone, and is asked again in the next turn.
+pub const CAPABILITIES_BLOCK_HELP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The block's head: what the capabilities are and when the model asks one.
+const CAPABILITIES_BLOCK_HEAD: &str = "Your capabilities:\nThe systems behind you, as \
+    ask_capability lists them. When a message asks for what one of them holds, does or answers, \
+    ask that one with ask_capability (its `capability`, and an `input` by its input_schema) \
+    before you answer.";
 
 /// What `ask_capability` names its failures with (its card's `errors`).
 const NO_CAPABILITIES: &str = "no_capabilities";
@@ -438,6 +456,61 @@ pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The block of an ED's capabilities that its conscious reads in each turn, ahead of the message
+/// (FINDINGS A-479): the head, then each capability as `ask_capability`'s list gives it, one JSON
+/// line each. Past `CAPABILITIES_PROMPT_MAX_BYTES`, each goes with its description alone, and a
+/// line says the list has their inputs; past it still, the last ones are left out, with a line
+/// that counts them. None for an empty list.
+pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
+    if listed.is_empty() {
+        return None;
+    }
+    let whole = listed.iter().map(Value::to_string).collect::<Vec<_>>();
+    let fits = |lines: &[String]| {
+        CAPABILITIES_BLOCK_HEAD.len() + lines.iter().map(|line| line.len() + 1).sum::<usize>()
+            <= CAPABILITIES_PROMPT_MAX_BYTES
+    };
+    let (lines, short) = if fits(&whole) {
+        (whole, false)
+    } else {
+        let short = listed
+            .iter()
+            .map(|entry| {
+                let mut kept = Map::new();
+                for key in ["capability", "description", "help_error"] {
+                    if let Some(value) = entry.get(key) {
+                        kept.insert(key.to_string(), value.clone());
+                    }
+                }
+                Value::Object(kept).to_string()
+            })
+            .collect::<Vec<_>>();
+        (short, true)
+    };
+    let mut block = CAPABILITIES_BLOCK_HEAD.to_string();
+    let mut left_out = 0;
+    for line in lines {
+        if left_out > 0 || block.len() + 1 + line.len() > CAPABILITIES_PROMPT_MAX_BYTES {
+            left_out += 1;
+            continue;
+        }
+        block.push('\n');
+        block.push_str(&line);
+    }
+    if short {
+        block.push_str(
+            "\nTheir inputs are left out here: ask_capability without `capability` lists them.",
+        );
+    }
+    if left_out > 0 {
+        block.push_str(&format!(
+            "\n{left_out} more are left out here: ask_capability without `capability` lists them \
+             all."
+        ));
+    }
+    Some(block)
+}
+
 /// What `ask_capability` keeps across turns: the node's link to its router, its name and its own
 /// ILK, and each door's help, kept until the identity region's sequence moves or the ED changes.
 /// A help that could not be read is asked again at the next listing.
@@ -491,9 +564,37 @@ impl CapabilityDirectory {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The block of `ed`'s capabilities for a turn of its conscious (`capabilities_prompt_block`,
+    /// FINDINGS A-479), from the list `ask_capability` gives, each door's help waited for at most
+    /// `CAPABILITIES_BLOCK_HELP_TIMEOUT`. None when the ED has none, or identity cannot be read
+    /// (a WARN).
+    pub async fn prompt_block(&self, ed: &str) -> Option<String> {
+        let help_timeout = self.help_timeout.min(CAPABILITIES_BLOCK_HELP_TIMEOUT);
+        match self.listing_within(ed, help_timeout).await {
+            Ok(listed) => capabilities_prompt_block(&listed),
+            Err(reason) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    reason = %reason,
+                    "the ED's capabilities could not be read: this turn goes without their block"
+                );
+                None
+            }
+        }
+    }
+
     /// Every capability of `ed`, each with its help (its description, input schema and actions),
     /// or why its help could not be read.
     async fn listing(&self, ed: &str) -> std::result::Result<Vec<Value>, String> {
+        self.listing_within(ed, self.help_timeout).await
+    }
+
+    /// `listing`, each door's help waited for at most `help_timeout`.
+    async fn listing_within(
+        &self,
+        ed: &str,
+        help_timeout: Duration,
+    ) -> std::result::Result<Vec<Value>, String> {
         let (seq, doors) = self.doors(ed)?;
         let (mut known, missing) = {
             let mut cache = self.lock();
@@ -523,7 +624,7 @@ impl CapabilityDirectory {
         let mut asks = JoinSet::new();
         for door in missing {
             let router = self.router.clone();
-            let timeout = self.help_timeout;
+            let timeout = help_timeout;
             asks.spawn(async move {
                 let help = ask_help(&router, &door, timeout).await;
                 (door, help)
@@ -771,10 +872,10 @@ impl AgentTool for AskCapabilityTool {
             summary: "Ask one of your executive's capabilities for data or an action, and get its \
                 answer."
                 .to_string(),
-            when_to_use: "When the person asks for something a system behind you holds or does \
-                (an invoice, an order, a record): call it without `capability` to list your \
-                capabilities, what each does and its input; then call it with one of them and \
-                that input."
+            when_to_use: "When the person asks for something a system behind you holds, does or \
+                answers (an invoice, an order, a record, a support answer): your turn lists your \
+                capabilities, what each does and its input; call it with one of them and that \
+                input. Without `capability`, it lists them again."
                 .to_string(),
             limits: [
                 "Only the capabilities of the executive you speak as, while identity confirms \
@@ -1728,6 +1829,130 @@ mod tests {
                 "{arguments}"
             );
         }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(50))
+            .await
+            .is_none());
+    }
+
+    /// FINDINGS A-479: the turn's block lists each capability as the tool's list gives it; past
+    /// its bound, each with its description alone; past it still, the last ones are counted.
+    #[test]
+    fn the_turns_block_lists_each_capability_within_its_bound() {
+        assert_eq!(capabilities_prompt_block(&[]), None);
+        let billing = json!({"capability": DOOR, "workflow_type": "billing",
+            "description": "billing: what it does",
+            "input_schema": {"type": "object", "properties": {"number": {"type": "string"}}}});
+        let failed = json!({"capability": DOOR_FOR_ALL,
+            "help_error": "it did not answer its help: timeout"});
+        let block = capabilities_prompt_block(&[billing.clone(), failed.clone()]).expect("a block");
+        assert_eq!(
+            block,
+            format!("{CAPABILITIES_BLOCK_HEAD}\n{billing}\n{failed}")
+        );
+        assert!(block.starts_with("Your capabilities:\n"), "{block}");
+
+        // Past the bound: each with its description alone, and a line that says so.
+        let mut big = billing.clone();
+        big["input_schema"]["description"] = json!("x".repeat(CAPABILITIES_PROMPT_MAX_BYTES));
+        let block = capabilities_prompt_block(&[big, failed.clone()]).expect("a block");
+        let short = json!({"capability": DOOR, "description": "billing: what it does"});
+        assert!(block.contains(&format!("\n{short}\n{failed}\n")), "{block}");
+        assert!(!block.contains("\"input_schema\""), "{block}");
+        assert!(
+            block.ends_with(
+                "\nTheir inputs are left out here: ask_capability without `capability` lists them."
+            ),
+            "{block}"
+        );
+
+        // Past it still: the last ones are left out, and counted.
+        let many = (0..100)
+            .map(|n| {
+                json!({"capability": format!("WF.c{n}.ed4qm7k2xa@worker1"),
+                    "description": "d".repeat(200)})
+            })
+            .collect::<Vec<_>>();
+        let block = capabilities_prompt_block(&many).expect("a block");
+        let listed = block.lines().filter(|line| line.starts_with('{')).count();
+        let last = block.lines().last().expect("a last line");
+        assert!(
+            last.ends_with(
+                " more are left out here: ask_capability without `capability` lists \
+                 them all."
+            ),
+            "{last}"
+        );
+        let left_out: usize = last.split(' ').next().unwrap().parse().expect("a count");
+        assert_eq!(listed + left_out, 100);
+        assert!(listed > 0 && left_out > 0, "{listed} {left_out}");
+        let kept = block
+            .lines()
+            .filter(|line| !line.ends_with("lists them.") && !line.ends_with("lists them all."))
+            .map(|line| line.len() + 1)
+            .sum::<usize>();
+        assert!(kept <= CAPABILITIES_PROMPT_MAX_BYTES + 1, "{kept}");
+    }
+
+    /// FINDINGS A-479: a turn's block reads each door's help as the list does, keeps it while the
+    /// identity region stays, waits for a door no longer than it should, and asks it again in the
+    /// next turn.
+    #[tokio::test]
+    async fn a_turns_block_reads_the_helps_as_the_list_does() {
+        let (router, mut harness) =
+            RouterDispatcherTestHarness::new("AI.ed4qm7k2xa@worker1", profile());
+        let mut directory =
+            CapabilityDirectory::new(router, "AI.ed4qm7k2xa@worker1", Some(CONSCIOUS.to_string()));
+        directory.identity = Arc::new(|| Ok(identity(1)));
+        directory.help_timeout = Duration::from_millis(200);
+        let directory = Arc::new(directory);
+
+        // The first turn asks both doors; the tenant's one does not answer in time.
+        let block = {
+            let directory = directory.clone();
+            tokio::spawn(async move { directory.prompt_block(ED).await })
+        };
+        for _ in 0..2 {
+            let ask = harness.next_outgoing().await.expect("a help request");
+            assert_eq!(ask.meta.msg.as_deref(), Some(MSG_WF_HELP));
+            if ask.routing.dst_name().as_deref() == Some(DOOR) {
+                harness
+                    .inject(answer_to(&ask, MSG_WF_HELP_RESPONSE, help_of("billing")))
+                    .await
+                    .unwrap();
+            }
+        }
+        let block = block.await.unwrap().expect("a block");
+        assert!(block.starts_with(CAPABILITIES_BLOCK_HEAD), "{block}");
+        assert!(
+            block.contains(r#""description":"billing: what it does""#),
+            "{block}"
+        );
+        assert!(
+            block.contains(DOOR_FOR_ALL) && block.contains("help_error"),
+            "{block}"
+        );
+
+        // The next turn asks only the door that did not answer.
+        let block = {
+            let directory = directory.clone();
+            tokio::spawn(async move { directory.prompt_block(ED).await })
+        };
+        let ask = harness.next_outgoing().await.expect("the one that failed");
+        assert_eq!(ask.routing.dst_name().as_deref(), Some(DOOR_FOR_ALL));
+        harness
+            .inject(answer_to(&ask, MSG_WF_HELP_RESPONSE, help_of("calendar")))
+            .await
+            .unwrap();
+        let block = block.await.unwrap().expect("a block");
+        assert!(
+            block.contains(r#""description":"calendar: what it does""#),
+            "{block}"
+        );
+        assert!(!block.contains("help_error"), "{block}");
+
+        // Both kept: a turn asks nothing.
+        assert!(directory.prompt_block(ED).await.is_some());
         assert!(harness
             .next_outgoing_within(Duration::from_millis(50))
             .await

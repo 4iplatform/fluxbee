@@ -28,9 +28,10 @@ pub mod write_first;
 
 pub use agent::Agent;
 pub use capabilities::{
-    capabilities_of, capability_result_of, capability_result_prompt_block, AskCapabilityTool,
-    CapabilityConversation, CapabilityDirectory, CapabilityDoor, CapabilityResult,
-    ASK_CAPABILITY_TOOL, CAPABILITY_REQUEST_TIMEOUT, CAPABILITY_RESULT_KEY, CAPABILITY_WORK_ROLE,
+    capabilities_of, capabilities_prompt_block, capability_result_of,
+    capability_result_prompt_block, AskCapabilityTool, CapabilityConversation, CapabilityDirectory,
+    CapabilityDoor, CapabilityResult, ASK_CAPABILITY_TOOL, CAPABILITIES_PROMPT_MAX_BYTES,
+    CAPABILITY_REQUEST_TIMEOUT, CAPABILITY_RESULT_KEY, CAPABILITY_WORK_ROLE,
     MSG_CAPABILITY_REQUEST, MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
 };
 pub use control_plane::{
