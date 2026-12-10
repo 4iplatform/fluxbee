@@ -82,8 +82,9 @@ pub const TASK_READ_WITHIN: Duration = Duration::from_secs(2);
 /// What a template writes for a `for` there is none of.
 const NONE: &str = "none";
 
-/// The characters of a task's id after its `t`: base32's, lowercase.
-const TASK_ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+/// The characters of a task's id after its `t`: base32's, lowercase. A case's id and reference
+/// are of them too (`crate::cases`).
+pub(crate) const TASK_ID_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// A task's id, `t` and 5 characters of a-z and 2-7: `t7k2qm`. Its timer's `client_ref` is
 /// `task:<id>`.

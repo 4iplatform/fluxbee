@@ -2134,6 +2134,7 @@ dependencies = [
  "gov-common",
  "mail-parser",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",

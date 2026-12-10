@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod capabilities;
+pub mod cases;
 pub mod control_plane;
 pub mod ed_time;
 pub mod errors;
@@ -33,6 +34,14 @@ pub use capabilities::{
     CapabilityDoor, CapabilityResult, ASK_CAPABILITY_TOOL, CAPABILITIES_PROMPT_MAX_BYTES,
     CAPABILITY_REQUEST_TIMEOUT, CAPABILITY_RESULT_KEY, CAPABILITY_WORK_ROLE,
     MSG_CAPABILITY_REQUEST, MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
+};
+pub use cases::{
+    Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId, CaseJoin,
+    CaseJoined, CaseJoining, CaseLine, CaseMap, CasePerson, CaseRef, CaseReference, CaseRefusal,
+    CaseRole, CaseStore, CaseStoreError, CaseSummary, CasesSwept, ExpiredCase, NewCase,
+    CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX,
+    CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT,
+    CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
 };
 pub use control_plane::{
     control_caller_authorized, control_request, is_infrastructure_message, is_vault_secret_changed,

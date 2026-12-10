@@ -27,6 +27,9 @@ base64 = "0.22"
 # library uses: 1.x asks for Rust 1.98, past CI's toolchain. full_encoding: every charset.
 mail-parser = { version = "0.11.9", features = ["full_encoding"] }
 uuid = { version = "1", features = ["v4"] }
+# An ED's cases, one SQLite file in its conscious's directory (docs/digital-executive-v1-cases.md
+# §5). The version the workspace already locks for SY.cognition and SY.vault, SQLite built in.
+rusqlite = { version = "0.31", features = ["bundled"] }
 
 [dev-dependencies]
 serde_yaml = "0.9"
