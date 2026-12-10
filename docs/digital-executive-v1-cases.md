@@ -1,0 +1,542 @@
+# The Digital Executive v1: its cases (A-475)
+
+**Status:** PROPOSED, 2026-12-10, after the talk of A-475 the same day (§0). The plan of §7 runs step
+by step, each step on the operator's OK. Read against the code of 0.1.199.
+
+**What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
+people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
+on its conscious node. The ED writes to anyone in a case at once, in their own conversation, including
+whoever asked. A task only wakes it for a case.
+
+**What it replaces:**
+- writing first with a task (`task_add`'s `to`, [writes-first](digital-executive-v1-writes-first.md)
+  §2, §3);
+- the pending tasks in each turn;
+- what EVENTS.md holds open.
+
+§6 lists every piece built for them, removed, moved or kept, so that none stays as a second way.
+
+**What it leaves working:**
+- Identity, SY.timer, the router, cognition, the WF nodes, SY.admin and Fluxbee Cloud's API change
+  in nothing.
+- The IO skeleton and io.email.imap carry a case's reference (§4, step 3) and lose A-476's five-line
+  search (§6).
+
+---
+
+## 0. Decided (the operator, 2026-12-10)
+
+### Why
+
+An ED was asked to write to someone and to tell the asker the answer. It never reached the asker's
+thread (A-475).
+
+- **Everything of a conversation hangs on its thread:** the IO's id and route, cognition's memory per
+  thread and agent, and a task's one conversation.
+- **Nothing joins two conversations.** `task_add` with `to` is the one moment the software held both,
+  and it kept only the new one. No tool of the ED wrote into another conversation.
+- **The model knew what to do.** In both gates (0.1.198, 0.1.199) it knew it had to tell Juan, and had
+  no way to.
+
+### Three ways turned down
+
+- **A `tell_asker` in `task_add`,** with a payload that SY.timer rewrites: *"me parece algo muy hecho a
+  medida para este ejemplo"*.
+- **A WF.** None stands on an ED's mail path, because its IO delivers to its conscious. A WF would have
+  to front every ED, or own a capability's mailbox.
+- **A task that waits for a person's next message:** *"no me cierra para nada, es peligroso por
+  complicado y además lento"*.
+
+### The frame
+
+- *"por el hecho de ser el ED el router contra el humano, él tiene la estructura de la conversación
+  con los interlocutores, ED tiene que guardar interlocutores y relaciones para darle un mapa de la
+  conversación que él orquesta, guardarlo para tenerlo hasta cerrar la conversación de alguna manera,
+  ya sea por timeout o por resolución del caso, esta estructura es de ED (no de cualquier agente por lo
+  que veo), y debería ser parte de su tarea mantenerlo"*
+- *"no sirve guardar en tasks esta estructura compleja porque es distribuir ese orden"*
+- *"por 'caso' porque el thread creo que no alcanza"*
+- *"si necesita despertarse para verlo, un task"*
+- *"quisimos usar tasks para algo más complejo"*
+
+### Four points, decided
+
+1. **Writing to someone is part of a case, and the cleanup comes first** (§6, §7): *"hay que revisar
+   todo lo que se hizo tratando de armar esto, porque sino van a quedar como basura o caminos
+   secundarios. es revisar y limpiar lo primero"*.
+2. **Between EDs, each case has its own id, its parent's and a shared root** (§4): *"de alguna manera
+   entre EDs se deben relacionar los casos"*. On the proposal: *"si, me cierra"*.
+3. **A 30-day cap in the software; the rest of a case's time is the ED's** (§2.3): *"yo pondría un
+   tope por soft de 30 días, es limpieza sana.. y el tiempo de lo propio del ED lo maneja el mismo,
+   sus casos, sus tiempos"*.
+4. **What the ED promised and what it waits for go to its cases, and everything else relates to a
+   case** (§3.4, §3.5): *"no quiero centralizar todo pero podría ser… mi sensación a priori es que si,
+   todo iría a casos para englobar todo bajo ese orden"*.
+
+### Asked, and proposed
+
+*"¿alguna DB embebida? ¿no mejora la gestión de esto?"*: SQLite, as SY.cognition keeps its state (§5).
+
+## 1. What it looks like
+
+Laura is an ED (laura@ed.fluxbee.ai). Juan writes to her in his thread "Entrega": conversation A.
+
+### 1.1 Asked to ask someone
+
+> Preguntale a Carlos si puede entregar el 15 y avisame.
+
+**Juan's turn, in A:**
+
+1. The ED calls `case_write {to: "Carlos", text: "Subject: Entrega del 15\n\nHola Carlos, …"}`.
+   - It names no case, so the software opens `c4m2xa` in this conversation, for Juan (open point 1,
+     §9).
+   - The software finds Carlos, opens conversation B through Laura's mailbox, sends the mail now, and
+     adds Carlos and B to the case.
+   - The tool answers: `Case c4m2xa opened, for Juan Perez (juan@acme.example), in this conversation.
+     Your mail to Carlos Medina (carlos@proveedor.example) went, in a new conversation of the case.`
+2. The ED calls `task_add {case: "c4m2xa", due: "2026-12-11 10:30", what: "If Carlos has not
+   answered, tell Juan and write to Carlos again."}`. The deadline is the ED's own; when nobody said
+   when, the card suggests the next day at the same time.
+3. Its answer goes to Juan, in A: *"Le escribí a Carlos; cuando conteste te aviso por acá."*
+
+**Carlos's answer, in B.** The turn reads:
+
+```text
+Your cases in this conversation:
+Case c4m2xa · open since Thu 2026-12-10 10:30 (America/Argentina/Buenos_Aires)
+What: whether Carlos can deliver on the 15th
+For: Juan Perez (juan@acme.example), in his conversation "Entrega" (email)
+Asked: Carlos Medina (carlos@proveedor.example), in this conversation
+Alarm: t7k2qm, Fri 2026-12-11 10:30
+Last: Thu 10:31 · you wrote to Carlos Medina
+```
+
+1. The ED calls `case_tell {case: "c4m2xa", whom: "juan@acme.example", text: "Carlos confirma que
+   entrega el 15."}`. It is sent now, in A, as an answer in Juan's thread.
+2. The ED calls `case_close {case: "c4m2xa", outcome: "Carlos delivers on the 15th; Juan told"}`. Its
+   alarm is canceled.
+3. Its answer goes to Carlos, in B: *"¡Gracias, Carlos!"*
+
+If Carlos writes a new mail instead, in another thread, the case shows all the same: Carlos is one of
+its people (§3.1).
+
+### 1.2 Nobody answers
+
+The alarm `t7k2qm` comes due at 10:30 the next day. Its turn runs in A, where it was set, and shows the
+task and its whole case. The ED decides what to do:
+- tell Juan there is no answer yet (its answer, in A);
+- write to Carlos again (`case_tell`, in B);
+- move the alarm;
+- or close the case.
+
+After 30 days without a line in its log, the software closes the case (§2.3).
+
+### 1.3 Several people
+
+> Coordiná una reunión el jueves con Carlos y Sofía.
+
+This is one case with three conversations: Juan's, and one opened with each of the others
+(`case_write` twice). Each turn of the three shows the whole case: who answered what, and who is still
+awaited.
+
+### 1.4 Another ED
+
+> Preguntale a la ED de Pedro cuánto stock hay de la pieza 4471.
+
+1. Laura's `case_write` opens `c4m2xa`. Her mail to Pedro's ED carries the case's reference (§4).
+2. Pedro's ED has to ask its warehouse. Its `case_write` to Sofía opens its own case, `c9p7qd`, whose
+   parent is Laura's case and whose root is Laura's root. It answers Laura: *"Lo consulto y te aviso."*
+3. Sofía answers, and Pedro's ED tells Laura with `case_tell`. Its mail carries `c9p7qd`'s reference,
+   and Laura's case records `c9p7qd` as its child.
+4. Laura tells Juan, and each ED closes its own case.
+
+Read later by the root, the two registries tell the whole case and who asked whom.
+
+### 1.5 A reminder
+
+> Recordame mañana a las 9 que llame a Pedro.
+
+1. The ED calls `task_add {due: "2026-12-11 09:00", what: "Remind Juan to call Pedro"}`. It opens a
+   case for Juan and says so (open point 1).
+2. At 9 the task's turn runs in A and shows the task and the case. The ED's answer reminds Juan, and it
+   calls `case_close`.
+
+## 2. A case
+
+### 2.1 What it holds
+
+- **The case:**
+  - its ids (§2.2);
+  - `what` it is about;
+  - whom it is `for`: the person of the conversation it opened in, or none for the ED's own;
+  - its state, open or closed, with its `outcome` and who closed it;
+  - when it opened and when it last moved.
+- **Its people:** each by ILK, with a role and a label.
+  - The role is `for`, or `asked`: someone the ED wrote to for the case.
+  - The label is what the turn shows: identity's name, else the name their message gave, else their
+    address.
+- **Its conversations,** each as the IO gave it:
+  - the shape tasks and capabilities keep (`CapabilityConversation`: thread id, IO node, person,
+    channel, entrypoint, reply route);
+  - how it joined: where the case was asked, or opened for it.
+
+  A message that arrives in a conversation renews that conversation's reply route, so the ED answers
+  the last message.
+- **Its log:** dated lines in the ED's zone.
+  - The software's: it wrote to Carlos, Carlos answered, Juan was told, an alarm was set or came due, a
+    child case, closed.
+  - The ED's own notes (`case_note`).
+- **Its alarms:** the tasks set for it, by id and due. The tasks themselves stay on SY.timer, as today.
+
+### 2.2 Its ids
+
+- **`id`, the model's:** `c` and five letters or digits of the tasks' alphabet (`c4m2xa`). It is
+  unique in its ED.
+- **`ref`, its name outside the ED:** 26 random characters of the same alphabet (130 bits). The model
+  never sees it.
+- **`parent`:** the `ref` of the case that asked for this one (§4.3). None when nobody did.
+- **`root`:** its parent's root, or its own `ref` when it has no parent.
+
+### 2.3 Open, closed, and its time
+
+- **Opened by the ED:** with `case_open`, or with a tool that needs a case and was given none (§3.2;
+  open point 1).
+- **Closed by the ED,** with what came of it (`case_close`). Its pending alarms are canceled on SY.timer.
+- **Closed by the software** after 30 days without a line in its log: the operator's cap.
+  - It is closed as `expired`, and its alarms are canceled.
+  - The ED's next turn names it once, so the ED can tell whom it owes, if anyone.
+- **A closed case is deleted** 30 days after it closed (open point 2). Its lines stay in the node's log.
+- **Its time is the ED's:** the alarms it sets. The software sets none, except for the cap.
+
+### 2.4 What it never holds
+
+- **The words of its conversations:** cognition keeps them, per conversation, and the case points at
+  the conversations.
+- **People's names and addresses as a store of its own:** identity has them. The case keeps ILKs and
+  a label.
+- **Secrets and files.**
+
+### 2.5 The bounds
+
+- **200 open cases per ED.**
+  - Past that, `case_open` and the tools that open a case are refused (`too_many_cases`).
+  - The card says to close what is done.
+- **20 people and 20 conversations per case.**
+- **Text:** `what` up to 1,000 characters; a note and an outcome up to 500.
+- **The log** keeps its last 200 lines; a turn shows the last 10.
+- **A turn's case blocks** together take up to 8 KiB, as the capabilities' block does (A-479). What
+  does not fit is named by id, for `case_read`.
+
+## 3. The ED's side
+
+### 3.1 What a turn reads
+
+- **Your cases in this conversation:** up to three cases, each whole, as in §1.1:
+  - first, the open cases this conversation belongs to;
+  - then, the open cases of the person writing (by their ILK) in other conversations.
+- **Your open cases:** all the others, one line each: the id, what it is about, whom it is for, and
+  its next alarm.
+  - Soonest alarm first, up to 10, and how many more.
+  - It takes the place of the pending tasks' block, which read SY.timer over the network in each turn
+    (`pending_for_turn`, up to 2 s).
+- **On a task's due turn:** the task, then its whole case.
+- **On a capability's result:** its case, when the capability was asked within one (§4.4). It takes
+  the place of EVENTS.md's open lines in that turn (A-458).
+- **Where in the turn:** where today's pending tasks are, after the `Now:` line in MEMORY.md's block.
+
+### 3.2 The tools
+
+The tools exist only on an ED's conscious, while identity confirms the ED, as its tasks and files do:
+*"esta estructura es de ED"*. Their cards are written with step 2.
+
+| Tool | What it does |
+|---|---|
+| `case_open {what}` | Opens a case for the person of this conversation, or a case of the ED's own on a turn with no person. Answers the case's id and the same person's other open cases, so the ED sees one that is the same thing: A-408's check, moved here. |
+| `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own mailbox, sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`, `case_closed`). |
+| `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when it is this conversation: the turn's answer goes there. |
+| `case_note {case, line}` | Adds a line to the case's log. |
+| `case_read {case}` | Gives the whole case: one in the map, or one the block cut. |
+| `case_close {case, outcome}` | Closes the case and cancels its alarms. |
+| `task_add {due, what, case?}` | Sets an alarm for a case (§3.4). `to` and `for` leave it. `task_move`, `task_close` and `task_list` stay as they are. |
+
+### 3.3 Writing now
+
+- **During the turn:** `case_write` and `case_tell` send as a turn's answer is sent.
+  - The message goes to the conversation's IO, for its person.
+  - It is stamped as the ED while identity confirms it (`address_to_conversation`, capabilities.rs).
+  - It is kept and sent again for an hour if the IO does not take it (sent_answers.rs, A-454, A-459).
+- **No task and no 65 s for a first mail:** it is written in the turn that holds the whole request.
+- **The text is the message as it goes.**
+  - A mail's text starts with its `Subject: …` line, as decided for io.email.imap (B5.3).
+  - A-476's five-line search leaves (§6).
+- **The reference:** each message carries its case's reference (§4.2).
+
+### 3.4 Tasks: the alarm
+
+- **A task belongs to a case.** `task_add` given none opens one, as `case_write` does (open point 1).
+- **Its conversation is still the one it was set in,** where its due turn's answer goes
+  ([tasks](digital-executive-v1-tasks.md) §3.4).
+  - The ED sets an alarm in the conversation it will answer, and writes to anyone else of the case with
+    `case_tell`.
+  - The ED always answers when a task comes due (decided 2026-12-08).
+- **`for` and `to` leave the task.** The case says whom it concerns, and writing first is
+  `case_write`'s.
+- **Closing a case cancels its pending tasks,** whether the ED closes it or the cap does.
+- **SY.timer changes in nothing.**
+
+### 3.5 EVENTS.md
+
+- **What the ED promised and what it waits for go to its cases** (point 4): the `[open]` and `[closed]`
+  lines.
+- **EVENTS.md keeps what happened that matters,** for the short term. MEMORY.md is unchanged.
+- **Their cards change with step 2.**
+
+## 4. Between EDs
+
+### 4.1 One case per ED, joined by reference
+
+- **Each ED owns its cases:** its registry, its ids, its time. No ED writes in another's registry.
+- **An ED asked by another is no special kind.** For it, the ED that asked is the person its case is
+  for, as Juan is for Laura.
+
+```text
+Juan → Laura: c4m2xa (root)
+         ├─ Pedro's ED: c9p7qd (parent: c4m2xa, root: c4m2xa)
+         │    └─ Sofía's ED: c2s8wn (parent: c9p7qd, root: c4m2xa)
+         └─ Carlos, a person: no case
+```
+
+The tree names cases by their ids; what travels is their references.
+
+- **The root is the id they share:** with it, every ED's part of one case is found.
+- **The parent keeps the shape:** who asked whom.
+- **Why not one id for all:**
+  - two EDs would share one id for two lives: Laura closes hers while Pedro's ED works on;
+  - with a third ED, nobody could tell who asked whom;
+  - an id that comes from outside must never pick a case (§4.3).
+- **Why not only the parent:** a case would be rebuilt hop by hop, and one missing hop would cut it.
+
+### 4.2 How the reference travels
+
+- **In a message:** `meta.context.case = {"ref": …, "root": …}` on each message the ED writes within a
+  case:
+  - always, from `case_write` and `case_tell`;
+  - on a turn's answer, when its conversation is in exactly one open case.
+- **In a mail:** io.email.imap writes it as one header, `X-Fluxbee-Case: ref=<ref>; root=<root>`, as
+  it writes `Auto-Submitted` (compose.rs).
+  - A mail that arrives with it brings it in `meta.context.io.case`, the arrival's own data (skeleton
+    stage 2 §3).
+  - A header of any other form is dropped, with a WARN.
+  - The skeleton carries `case` from the message to its channel (`Outbound`), as it carries the
+    thread id.
+- **What people see:** their mail programs ignore the header. It holds random letters only: no name,
+  ILK, tenant or hive.
+
+### 4.3 How it is used
+
+- **A case opened in a turn whose message brought a reference** takes that `ref` as its parent and that
+  root as its root. The tool's answer says so.
+- **A child case is recorded.** A message may arrive in a conversation of an open case, bringing a
+  reference with the same root and another `ref`. That reference is that case's child, and a line of
+  the case's log records it.
+- **A reference never picks a case.**
+  - A case is found only by the ED's own data: the conversation its IO gave, or the person identity
+    knows.
+  - A reference that arrives is recorded, never looked up. Anyone can write any header, and the worst
+    it does is record a wrong parent.
+- **An ED that answers without opening a case** has no child case: its answer is in the asker's case
+  anyway.
+- **No reference arrives** on a forwarded mail, or on a channel with no such header: the case opens
+  with no parent.
+
+### 4.4 A capability's result
+
+- **The request carries the case.** `ask_capability`, in a conversation that is in exactly one open
+  case, sends the case's `id` inside its request's conversation (`CapabilityConversation` gains
+  `case`).
+- **The WF needs no change.** It keeps the conversation as it came, and gives it back with the result
+  (wf-generic, capability.go: `Conversation json.RawMessage`).
+- **When the result comes,** the case is taken only if it is open and holds that conversation. Then the
+  turn shows the case, and its log records the result.
+
+### 4.5 Rebuilding a case
+
+- **Each line of a case's log also goes to the node's log,** with the case's `id`, `ref` and `root`.
+- **One case across EDs** is every line with its root, in each ED's registry or log. `parent` gives the
+  shape.
+- **A tool, or Archi, to show it at once:** later (§8).
+
+## 5. Where it is kept
+
+- **One SQLite file, `cases.db`,** in the conscious's own directory, beside its `config.json`,
+  MEMORY.md and EVENTS.md (own_files.rs). A purge of the node takes it too, as it takes a WF node's
+  `wf_instances.db`.
+- **Kept as SY.cognition keeps its own state** (`cognition.db`, src/bin/sy_cognition/state_store.rs):
+  - rusqlite, with SQLite built in (already a workspace dependency);
+  - WAL;
+  - the directory 0700, and the file and its sidecars 0600 from their creation;
+  - only the node reads it.
+- **Its tables:** cases; people (found by case and by ILK); conversations (found by case and by thread
+  id); log; alarms.
+- **Each tool call writes once,** in one transaction, after what it sent or opened went. A mail that
+  went is in its case, or an ERROR says it is not.
+  - An ED runs up to four turns at once (`worker_pool_size`), so two of them may write to one case
+    together. The transactions keep each write whole.
+- **Each turn reads it once,** indexed and local: its conversation's cases, its person's cases and the
+  map. This takes the place of the network read of SY.timer that each turn does today.
+- **The cap runs in that read and at start.**
+  - Cases past 30 days without movement close.
+  - Closed cases past 30 days are deleted.
+  - No timer, no polling.
+- **Its shape has a version** (`PRAGMA user_version`).
+  - It is raised only by additions that an older reader can ignore.
+  - A version that cannot read the file says so in a WARN, and the turn says its cases could not be
+    read.
+- **Why not a file:**
+  - a case is several records that change together: a case, a person, a conversation, a line;
+  - they are found by conversation and by person in every turn;
+  - turns run at once.
+
+  A file would need its own lock, its own index, and writes that never leave half a case. SQLite has
+  them.
+
+## 6. What it replaces: the cleanup
+
+Checked in the code of 0.1.199. Each piece is removed, moved or kept, in the step given.
+
+| What | Where (0.1.199) | With cases | Step |
+|---|---|---|---|
+| **Removed** | | | |
+| `task_add`'s `to`: its input's card (`TO_INPUT`), the open in `task_add`, `WRITE_NOW_MARGIN` and the due it sets | fluxbee_ai_sdk tasks_tools.rs | `case_write` | 2 |
+| A task's `to`: `TaskPayload.to`, `Task::to`, the template's `To:` line | tasks.rs | — | 2 |
+| The due turn's line for a first mail (A-476's (b)) | tasks.rs, `task_due_prompt_block` | — | 2 |
+| `task_add`'s `for` (`FOR_INPUT`) and the template's `For:` line | tasks_tools.rs, tasks.rs | the case's people | 2 |
+| The pending tasks in each turn: `pending_for_turn`, `pending_tasks_block`, `TASK_TURN_SHOWN` | tasks_tools.rs, tasks.rs, the runner's `own_memory_prompt_block` | the open cases' map | 2 |
+| EVENTS.md's `[open]` and `[closed]` lines: their part of the cards (`READ_WHEN`, `EDIT_EVENTS_LINE_LIMIT`) and the block of open lines (`open_events_block`, A-458) | own_files_tools.rs, the runner's `open_events_prompt_block` | the case's block | 2 |
+| A new mail's `Subject:` line looked for among its first five lines (A-476's (a): `SUBJECT_LINE_WITHIN`, `new_mail_subject`) | nodes/io/email/src/compose.rs | the first line only, as in an answer | 2 |
+| The draft docs/digital-executive-v1-tell-asker.md | never committed | deleted | 0 |
+| **Moved** | | | |
+| The same person's other pending tasks on `task_add` (`same_person`, A-408) | tasks_tools.rs | the same person's open cases on `case_open` | 2 |
+| The turn's message as its IO wrote it (`TaskOrigin.written`, `set_written`) | tasks.rs, the runner | the turn's origin, shared by tasks and cases: `case_write`'s rule for an unregistered address | 2 |
+| Finding the person and opening the conversation (`resolve_to`, `mailbox_of`, `open_conversation`) | write_first.rs | used by `case_write`, as it is | 2 |
+| **Kept** | | | |
+| `CONVERSATION_OPEN`, `person_address`'s order, io.email.imap's open, A-474's rule | the IO skeleton, fluxbee_sdk, io-email | as they are | — |
+| A mail's first line `Subject: …` (B5.3) | io-email | as it is | — |
+| `address_to_conversation`, the answers sent again (sent_answers.rs) | fluxbee_ai_sdk | used by the case tools too | — |
+| `task_move`, `task_close`, `task_list`; SY.timer | | as they are | — |
+
+**Docs, pages and the lab.** Each step changes its own; step 4 checks that nothing is left.
+- **Docs:**
+  - writes-first: its ED side (§2, §3) is replaced by this doc; its IO side (§4) stays;
+  - tasks: §3.3's `to` and `for`, §3.7's pending block;
+  - memory: §2's EVENTS.md lines, A-458's block;
+  - digital-executive-v1.md;
+  - the handbook's ED chapter (docs/archi/handbook_fluxbee.md, the tasks and writing first);
+  - io.email.imap §11: the subject and the header;
+  - io-skeleton stage 2: `case` in and out;
+  - docs/reference/agent-tools.json and .md, regenerated with the catalog.
+- **FINDINGS:**
+  - A-475 is closed by this;
+  - A-114's ED side is replaced;
+  - A-408 and A-458 are moved;
+  - A-476's (a) and (b) go with the path they guarded.
+- **Pages:** Fluxbee Cloud's page and the IO guide: writing first, the subject rule, A-475's known
+  issue.
+- **The gate tools:** ed_gate.py's steps `toname`, `toaddress`, `tonew`, `tonotwritten`, `toseveral`,
+  `toed` and the notes' steps, rewritten for cases.
+
+## 7. The plan, step by step
+
+**The rules of every step:**
+- **The operator's OK before its code,** on its part of this doc, read again against the code.
+- **One branch per change,** `coa/<item>`.
+  - CI runs on GitHub; nothing is compiled on the Mac.
+  - The branch is integrated by rebase and fast-forward, then deleted.
+- **A step's removals ship in the same release as what replaces them.** PROD never has a hole, nor two
+  ways. Each branch starts with its removals.
+- **Each release has its gate on 8.x.**
+  - Times are measured.
+  - Around it run run_node's smoke and the standing ED, before, during and after.
+
+**Step 0 — this plan (now, docs only).**
+- This doc.
+- The tell-asker draft deleted.
+- FINDINGS' A-475 points here.
+
+**Step 1 — the registry** (`coa/cases-store`, fluxbee_ai_sdk).
+- `cases.db` and what reads and writes it: §2 and §5 whole.
+  - open a case; its people, conversations, log and alarms; close;
+  - the lookups by conversation and by person, and the map;
+  - the cap, and the shape's version.
+- Its tests.
+- Nothing calls it yet: it is integrated, and released with step 2.
+
+**Step 2 — one ED's cases, and their cleanup.**
+- **Branches:** `coa/cases-ed` (fluxbee_ai_sdk and ai.generic) and `coa/cases-subject` (io-email).
+- **First, the removals and moves:** §6's rows for step 2.
+- **Then:**
+  - the tools (§3.2);
+  - the blocks (§3.1);
+  - writing now (§3.3);
+  - tasks as alarms (§3.4);
+  - EVENTS.md (§3.5).
+- **The tools' catalog is regenerated.**
+- **Its docs:** tasks, memory, writes-first, the handbook's chapter, io.email.imap §11.
+- **Release 0.1.200 = steps 1 and 2.** Its gate:
+  - Juan is told in his thread (§1.1);
+  - the alarm comes due, and the ED decides (§1.2);
+  - two people in one case (§1.3);
+  - a reminder (§1.5);
+  - Carlos answers in a new mail;
+  - `case_write`'s refusals;
+  - the catalog has neither `to` nor `for`;
+  - timed: a first mail's seconds (65 s or more until now), and each turn's read of its cases.
+
+**Step 3 — between EDs.**
+- **Branches:** `coa/cases-ref` (fluxbee_ai_sdk and ai.generic) and `coa/cases-header` (the IO
+  skeleton and io-email).
+- **What it builds:** §4 whole.
+  - the reference in messages;
+  - the header;
+  - parent and root when a case opens;
+  - the child recorded;
+  - a capability's case.
+- **Its docs:** io-skeleton stage 2, io.email.imap, the handbook.
+- **Release 0.1.201.** Its gate:
+  - §1.4 with the standing ED: it opens a case whose parent is the gate ED's;
+  - the gate ED records the child;
+  - both cases are found by their root;
+  - a mail with a forged header changes no case;
+  - a capability's result lands in its case;
+  - the gate closes the cases it left on the standing ED.
+
+**Step 4 — the sweep (docs and the lab).**
+- The code is searched for every name §6 removed.
+- FINDINGS:
+  - A-475 is closed;
+  - A-114's ED side, A-408, A-458 and A-476 get their notes.
+- Fluxbee Cloud's page and the IO guide.
+- Whatever it finds goes in the next release.
+
+## 8. Out of v1
+
+- **Archi reading an ED's cases,** the operator's interface: a control message, as CONFIG_GET reads the
+  own files. It is its own talk.
+- **One view of a case across EDs or installations** (§4.5).
+- **Files in a case's new mail** (A-473).
+- **The reference on channels other than mail.**
+- **Cases on agents that are not EDs.**
+
+## 9. Open points
+
+1. **A tool given no case** (`case_write`, `task_add`).
+   - **Proposed:** it opens one in this conversation, for its person, and says so in its answer. That
+     is one call where two would be: 0.1.199's gate showed the model skipping a second step.
+   - **Or:** it is refused until `case_open`.
+2. **A closed case.**
+   - **Proposed:** deleted 30 days after it closed, reading the cap as cleanup.
+   - **Or:** kept longer.
+3. **The header to people.**
+   - **Proposed:** on every mail of a case, to people too. It holds random letters only, and an ED in
+     another installation can link too.
+   - **Or:** only to EDs identity knows.
