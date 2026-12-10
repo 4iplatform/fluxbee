@@ -3,7 +3,8 @@
 **Status:** the build design, 2026-11-28, consolidated from the talk of the same day
 ([notes](digital-executive-v1.md) §33–§40), reviewed and decided by the operator. **Built and live:**
 3A in 0.1.162, 3B in 0.1.163, 3C in 0.1.164; each release's gate passed (lab/DEPLOYMENTS.md). Stage 3
-is complete. Since 0.1.199 the conscious reads its capabilities in each turn (§6; FINDINGS A-479).
+is complete. Since 0.1.199 the conscious reads its capabilities in each turn (§6; FINDINGS A-479),
+live and validated on 8.x on 2026-12-10: the four questions the capability's guide answers went to it.
 
 **What it builds:**
 

@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.199** | 2026-12-10 | `cf6d8862` | motherbee + spokes (core): each turn of an ED's conscious lists its capabilities, so it asks them what they answer (A-479); a note above a first mail's `Subject:` line is left out, and the due task asks for the message alone (A-476); and `oeeasy-support` 2 in Archi's store | ✅ live; its gate, 39 PASS and 1 FAIL: the capabilities' block in each turn, and the four OEEasy questions its guide answers went to `oeeasy-support` 2 (A-479); the four first mails began with the mail itself (A-476); the asker was not told of Carlos's answer (A-475, the FAIL) | snapshot `pre-capblock-0-1-199` |
 | **0.1.198** | 2026-12-09 | `28ea161a` | motherbee + spokes (core): a person's address is found whether identity enabled it or not, so an ED writes first to a person by name (A-114); a mail an ED writes first to another ED is answered, not taken as a copy (A-474); and the first capability in Archi's store, `oeeasy-support` 1, offered to every tenant | ✅ live; its gate, 30 PASS and 5 FAIL: by name, between two of a name, by address and to another ED whole; the asker told in a new mail, not in their thread (A-475); one first mail's subject was the model's note (A-476); two EDs traded thanks three rounds (A-477); the capability released, in every tenant's catalog, deployed and asked; 2 FAIL were the package's draft, 1 the gate's clean (B-21) | snapshot `pre-edfix-0-1-198` |
 | **0.1.197** | 2026-12-09 | `0daed2f7` | motherbee + spokes (core): an ED just born answers busy until its definition is there, and its IO brings the mail again (A-472); an ED writes first: `task_add`'s `to` opens a new conversation through its own mailbox, to a name or an address (A-114) | ⚠️ live; its gate, 17 PASS and 6 FAIL: A-472 whole; A-114 by address whole (a person who wrote, an address nobody held, one said in words refused); by name it found nobody (`person_address` took only enabled entries, A-114), and another ED took a new mail as a copy (A-474); 3 FAIL of the gate's own; both fixed on branches, for 0.1.198 on the operator's word | snapshot `pre-writefirst-0-1-197` |
 | **0.1.196** | 2026-12-09 | `d19d1dd0` | motherbee + spokes (core): an answer whose mail server refuses the ED's password waits for the new one, for the agent's hour, as one whose server is down does (A-459's part left); it is the IO skeleton's, so every channel has it | ✅ live, its gate: 6 PASS; a reminder due while the login was refused arrived once after the new password, where on 0.1.195 it was lost; it found A-472 | snapshot `pre-loginwait-0-1-196` |
@@ -207,6 +208,74 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.199 — an ED's capabilities in each turn (A-479); a first mail goes as written (A-476); `oeeasy-support` 2
+
+- **Date:** 2026-12-10 (04:46Z) · **Previous version:** 0.1.198 · **Commit:** `cf6d8862`.
+- **Scope:** motherbee and the three spokes (core); what changed is the AI SDK, ai.generic and io.email.imap.
+  Branches `coa/a476-subject` and `coa/a479-capabilities-turn`, CI green on each, and on `cf6d8862` once both were
+  on the working branch.
+- **Why:** 0.1.198's gate found a first mail that began with the model's note (A-476), and an ED that answered by
+  itself what its capability answers (A-479). The operator's word: *"si, armá la v2 de oeeasy-support y no dejemos
+  fuera el A476, si es necesario charlemoslo"*, and then *"si, armá 0.1.199 con (a)+(b) con el bloque de
+  capacidades del ED en cada turno"*.
+- **What changed:**
+  - **An ED's capabilities in each turn** (A-479; the AI SDK and ai.generic): each turn of the conscious, a
+    message's or a due task's, carries a block *"Your capabilities:"* with what `ask_capability` lists, within 8 KiB.
+    Their helps are read as the list reads them, again only when identity changes, waiting 2 s at most; a turn whose
+    block cannot be read goes without it, with a warning. `ask_capability`'s card says the turn lists them.
+  - **A note above a first mail's `Subject:` line** (A-476 (a); io.email.imap): the line is looked for among a new
+    mail's first five lines with text, and what is above it is left out of the mail, with a warning.
+  - **The due task asks for the message alone** (A-476 (b); the AI SDK): the line of a task that writes first says
+    the answer is sent as written, with no note of the model's before or after it.
+- **Build:** on fb-build, 25.6 min (04:19:59-04:45:36Z), its root workspace 13m06s: 0.1.198's 61.8 min was not seen
+  again (FINDINGS B-20). Published in 11 s.
+- **The deploy:** `ops deploy 0.1.199 --snapshot pre-capblock-0-1-199 --drop pre-edfix-0-1-198`, from 04:46:27Z,
+  in 379 s: snapshots 34.7 s, the motherbee's apt 230.1 s, its admin on the version 47.2 s, the spokes answering
+  11.0 s, the installation update call 26.1 s, the hives on the target 14.9 s (worker1 last, 39.6 s after the
+  call), health 7.7 s, clean. The apt phase was the longest of the last fifteen releases (112-160 s): `apt-get
+  update` and the download took 141 s, where 0.1.198's took about 47, and dpkg 66 s, against 76. Once; not looked
+  into further. The timeline (04:46-04:56Z): no ERROR, 71 WARN, the deploy's usual.
+- **The standing ED after it:** both mails answered, the second with its two files. The gate tool measured 11.3 and
+  12.9 s; by the mail server's log, the IO took each mail 0.8 s after the server stored it, and the answers were
+  stored 3.1 and 5.7 s after the mails: the tool reads the mailbox every 6 s.
+- **Checked on 8.x (04:56:57-05:22:41Z; `scratchpad/gate-tools/ed_gate.py` and `oeeasy_gate.py`, git-ignored;
+  39 PASS, 1 FAIL):**
+  - **The smoke:** a throwaway node RUNNING in 2.8 s on 0.1.199 (`run_node` 1.4 s), stopped; the stopped
+    `AI.gate0233` reads STOPPED; Cloud's door lists `email-imap` 2 in 0.56 s.
+  - **`oeeasy-support` 2** (a description that tells the ED to ask it every OEEasy question, even one it could
+    answer, and the door last in the node order): released through Archi's `release_package`, with its
+    confirmation, in 49.3 s and two model calls; in each of the five tenants' catalogs, with the 1.
+  - **The birth:** the gate ED active 2.4 s after its order; its mailbox 8.0 s after its own, connected at 4.2 s.
+    The capability deployed into it in 8.2 s.
+  - **A-479 validated:** five OEEasy questions by mail, each turn with its block of capabilities. The four the
+    guide answers went to the capability (the door, the agent and back in 5 to 7 s; the answers in 12 to 15 s); the
+    fifth, a license's date and price, which the door says it cannot know, the ED answered by itself in 3 s. In
+    0.1.198's gate it had asked one question of three. Its agent warned at each request, as before (FINDINGS A-478).
+  - **A-476 validated:** the four first mails began with the mail itself, under a subject of its own, 71 to 74 s
+    after the ask:
+
+    | Juan asks the ED to write to | The new mail's subject | How it begins |
+    | --- | --- | --- |
+    | ana@lab.test, Juan saying he need not be told | Factura A5BA3 | *"Hola Ana: Te escribo de parte de Juan..."* |
+    | robot@lab.test, an address nobody held | Presupuesto 09703 - 500 resmas A4 | *"Hola, buen día: Les escribo de parte de Juan..."* |
+    | Carlos Medina, registered as Fluxbee Cloud does it | Remito firmado orden BBB82 | *"Hola Carlos: Te escribo de parte de Juan..."* |
+    | pedro@lab.test, the standing ED | Consulta de stock – resmas ref. 4959C | *"Hola Pedro: Te escribo de parte de Juan..."* |
+
+  - **Telling whoever asked failed** (`toname`, the FAIL): the ED set no task in Juan's thread; when Carlos answered,
+    it called `task_add` with a name for Juan, refused `no_such_person` (someone who only wrote has no name in
+    identity), and did not try his address. Juan was never told (FINDINGS A-475). In `toed`, where Juan said he
+    need not be told, Pedro answered that he has no access to the stock, and the ED asked Juan in a new mail whom to
+    ask.
+  - **Between the two EDs** (`toed`): the gate ED thanked Pedro once, and the standing ED left it unanswered.
+  - **The gate ED's errors:** two warnings at its birth, its person not yet confirmed and its definition not yet
+    on the hive (A-472's window); none from its mailbox.
+- **Clean:** the gate ED with its three deployments (removed in 8.1 s, forgotten), its four nodes' ILKs, its person,
+  Carlos and the temporary Juan and robot purged; the throwaway node purged; the lab's mailboxes emptied. Ana stays,
+  and the key `gate-laura`; `oeeasy-support` 1 and 2 stay in the store, offered to every tenant. The gate's state
+  of 0.1.198 was archived first (`ed_gate.0198.state.json`): its gate ED had been removed by hand after B-21.
+- **The standing ED after the clean:** answered in 3.3 s.
+- **Rollback:** snapshot `pre-capblock-0-1-199`.
 
 ## 0.1.198 — a person's address, enabled or not (A-114); an ED's first mail to another ED answered (A-474); the capability `oeeasy-support`
 

@@ -4,7 +4,9 @@
 with what the code refined in §0; a person's address fixed for 0.1.198, by what 0.1.197's gate found
 (§0). **Live in 0.1.198** (2026-12-09): its gate passed by name, by address and to another ED; the ED told
 Juan in a new mail, not in his thread (§3; FINDINGS A-475). A first mail that began with the model's own
-note is fixed for 0.1.199 (§2.4; FINDINGS A-476). Read against the code of 0.1.196.
+note is fixed in 0.1.199 (§2.4; FINDINGS A-476), validated on 8.x on 2026-12-10: its gate's four first
+mails began with the mail itself. In the same gate Juan was not told of Carlos's answer at all (§3;
+FINDINGS A-475). Read against the code of 0.1.196.
 
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
