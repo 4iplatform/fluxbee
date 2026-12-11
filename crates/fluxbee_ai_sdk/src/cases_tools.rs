@@ -3013,7 +3013,7 @@ mod tests {
             Some(json!({"kind": "mail_reply", "params": {"message_id": "<ana@x>"}}));
         assert_eq!(
             case_arrival(&store, &answered, now_ms).unwrap(),
-            [id.clone()]
+            vec![id.clone()]
         );
         let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
         assert_eq!(case.conversations[1].conversation, answered);
@@ -3025,7 +3025,7 @@ mod tests {
         let lines = case.log.len();
         assert_eq!(
             case_arrival(&store, &conversation(), now_ms).unwrap(),
-            [id.clone()]
+            vec![id.clone()]
         );
         let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
         assert_eq!(case.log.len(), lines);

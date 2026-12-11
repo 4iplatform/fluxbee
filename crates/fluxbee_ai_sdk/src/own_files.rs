@@ -257,8 +257,8 @@ impl OwnFileRefusal {
                 bound,
             } => format!(
                 "{name} is {bytes} bytes, and this change would make it {would_be}, past its bound \
-                 of {bound}: nothing was written. Make room first: remove what is closed or no \
-                 longer serves, merge what repeats; then redo the change."
+                 of {bound}: nothing was written. Make room first: remove what no longer serves, \
+                 merge what repeats; then redo the change."
             ),
             OwnFileRefusal::NotFound => format!(
                 "old is not in {name} now: nothing was written. Read it again and redo the change \
@@ -1044,7 +1044,10 @@ mod tests {
         assert_eq!(refused.code(), "too_large");
         let message = refused.message(OwnFile::Memory);
         assert!(message.contains("12288"), "{message}");
-        assert!(message.contains("remove what is closed"), "{message}");
+        assert!(
+            message.contains("remove what no longer serves"),
+            "{message}"
+        );
         assert_eq!(files.read(OwnFile::Memory).await.expect("read"), fits);
 
         // Making room works at the wall.
