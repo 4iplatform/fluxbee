@@ -17,7 +17,10 @@ Commands
                                    the router stream lost, usage records lost or rejected, the
                                    lines of WAN frames dropped as foreign_source (UTC); then the
                                    edge certificate (edge-cert) and the web door (web)
-  build VERSION [--wait]           pull and build the .deb on the build VM (log /root/build-V.log)
+  build VERSION [--wait]           pull and build the .deb on the build VM (log /root/build-V.log);
+                                   the VM gets its whole memory first, and gives it back at the end
+                                   (--wait), at `publish`, or at `build-done`
+  build-done                       the build VM's memory given back (FINDINGS B-20)
   publish VERSION                  publish the built .deb to the apt repo on the build VM; the
                                    repo keeps the newest 10 versions, dist/ drops the older .debs
   deploy VERSION --snapshot NAME [--drop OLD]
@@ -83,6 +86,37 @@ def hives():
 
 def build_vm():
     return os.environ.get("FLUXBEE_BUILD_VM", "110")
+
+
+# The build VM's memory (FINDINGS B-20). Its balloon may shrink it to IDLE_FLOOR_MB, and Proxmox shrinks the VMs
+# that allow it while the host's memory is over 80% used, and grows them only under it: so a build could run in
+# 2.5 GB of the 8 and go to swap (0.1.198's and 0.1.203's builds, 54-62 min). A build raises the floor and is given
+# the whole VM at once; its end lowers the floor again, so Proxmox takes back what the host needs between builds.
+# A target set by hand lasts only seconds below 80%: Proxmox sets them itself (measured 2026-12-11).
+BUILD_MEMORY_MB = 8192
+BUILD_FLOOR_MB = 7168
+IDLE_FLOOR_MB = 2048
+
+
+def build_memory(floor_mb):
+    """The build VM's balloon floor; when it is the build's, the whole VM given to it at once (QMP `balloon`)."""
+    n, vm = pve.node(), build_vm()
+    pve.api("PUT", "/nodes/%s/qemu/%s/config" % (n, vm), {"balloon": floor_mb})
+    raising = floor_mb > IDLE_FLOOR_MB
+    if raising:
+        pve.api("POST", "/nodes/%s/qemu/%s/monitor" % (n, vm), {"command": "balloon %d" % BUILD_MEMORY_MB})
+    t0, actual = time.time(), 0
+    while True:
+        data = pve.api("GET", "/nodes/%s/qemu/%s/status/current" % (n, vm))
+        data = data.get("data", data) if isinstance(data, dict) else {}
+        actual = (data.get("balloon") or 0) // 2 ** 20
+        if not raising or actual >= floor_mb or time.time() - t0 > 60:
+            break
+        time.sleep(3)
+    print("  vm%s memory: floor %d MB, %d MB now%s" % (vm, floor_mb, actual, " (%.0f s)" % (time.time() - t0) if raising else
+                                                       ", Proxmox takes back what the host needs"))
+    if raising and actual < floor_mb:
+        print("  WARNING: the build VM has %d MB, under its floor: the build may go to swap" % actual)
 
 
 def vm_exec(vm, argv, quiet=False):
@@ -374,21 +408,31 @@ def cmd_build(a):
         "echo \"=== BUILD START $(date -Is) commit $(git rev-parse --short HEAD)\"; "
         "bash packaging/build-deb.sh %s; echo \"=== BUILD END rc=$? $(date -Is)\"' "
         "> %s 2>&1 < /dev/null & sleep 2; head -1 %s" % (v, log, log))
+    build_memory(BUILD_FLOOR_MB)
     code, out, _ = vm_bash(build_vm(), script)
     print(out.strip())
     if code:
+        build_memory(IDLE_FLOOR_MB)
         sys.exit("the build did not start (git pull or launch failed)")
     if not a.wait:
+        print("  the build keeps its memory until `ops publish`, or `ops build-done`")
         return
     while True:
         _, out, _ = vm_bash(build_vm(), "test -f %s || echo NO-LOG; grep '=== BUILD END' %s || true"
                             % (log, log), quiet=True)
         if "NO-LOG" in out:
+            build_memory(IDLE_FLOOR_MB)
             sys.exit("%s is gone: the build is not running" % log)
         if out.strip():
             print(out.strip())
+            build_memory(IDLE_FLOOR_MB)
             sys.exit(0 if "rc=0" in out else 1)
         time.sleep(15)
+
+
+def cmd_build_done(_a):
+    """The build VM's memory given back, when a build ran without --wait and nothing was published."""
+    build_memory(IDLE_FLOOR_MB)
 
 
 # Versions the apt repo keeps: `apt install fluxbee=<v>` reaches that far back (a VM's one
@@ -412,6 +456,7 @@ def cmd_publish(a):
               % (deb, REPO_KEEP, log, log, log, prune_dist))
     code, out, _ = vm_bash(build_vm(), script)
     print(out.strip())
+    build_memory(IDLE_FLOOR_MB)
     sys.exit(code or 0)
 
 
@@ -943,6 +988,7 @@ def main():
     s = sub.add_parser("build"); s.add_argument("version"); s.add_argument("--wait", action="store_true")
     s.set_defaults(fn=cmd_build)
     s = sub.add_parser("publish"); s.add_argument("version"); s.set_defaults(fn=cmd_publish)
+    sub.add_parser("build-done").set_defaults(fn=cmd_build_done)
     s = sub.add_parser("deploy"); s.add_argument("version")
     s.add_argument("--snapshot", required=True, help="name of the snapshot taken on every VM first")
     s.add_argument("--drop", help="the snapshot to delete where a VM already has its one")

@@ -723,7 +723,7 @@ A-161 with A-162 in 0.1.105 (2026-11-07), each checked on 8.x.
 ### Infrastructure and the lab (section B)
 
 - B-14 🟡 The PROD VMs boot slowly (lab only).
-- B-20 🔵 its cause found 2026-12-11: fb-build runs out of memory. The host takes it back (ballooning, 8 GB down to 2.5) when its own is 80% used, so two large binaries compiled at once go to swap. 0.1.198's build took 61.8 min, 0.1.197's 28.4 (lab only).
+- B-20 🟡 fixed in `lab/ops.py` 2026-12-11, to check at the next build: fb-build ran out of memory. The host takes it back (ballooning, 8 GB down to 2.5) when its own is 80% used, so two large binaries compiled at once go to swap. 0.1.198's build took 61.8 min, 0.1.197's 28.4 (lab only).
 - B-21 🔵 For about 4 min `ops admin` got no answer, and the gate's clean took it as nothing to remove (lab only; the tool fixed).
 
 ---
@@ -13473,7 +13473,7 @@ router reviews.
     Spamhaus, and an address then looks clean: ask Spamhaus's name servers, with `127.0.0.2` as the proof.
   - The address has no history, so the first weeks it should send little.
 
-### B-20 🔵 OPEN (found 2026-12-09; its cause on 2026-12-11) — 0.1.198's build took twice as long as 0.1.197's, in its root workspace
+### B-20 🟡 FIXED IN THE LAB'S TOOL, TO CHECK (found 2026-12-09; its cause and fix on 2026-12-11) — 0.1.198's build took twice as long as 0.1.197's, in its root workspace
 
 - **Seen:** 0.1.198's build on fb-build took 61.8 min, where 0.1.197's took 28.4. The root workspace alone took
   44m07s, against 12m21s; the other workspaces took what they took then.
@@ -13489,8 +13489,16 @@ router reviews.
   - VM 110 may be shrunk to 2 GB (`balloon: 2048`), and Proxmox shrinks the VMs that allow it when the host's memory
     is 80% used. It was: 22.0 of 27.4 GB, with 31 GB promised to the VMs that run.
   - So a build's time depends on what the other VMs hold at that moment.
-- **What would fix it,** not done (the host is also the hive's, and a release was going in): a higher minimum for VM 110
-  (5 GB), with the memory taken from a VM that does not use its own; or one large binary at a time.
+- **Where the host's memory goes** (2026-12-11, 18:57Z): the VMs hold 19.0 GB of the host's 21.8 used. The motherbee
+  holds 5.9 GB and uses 0.8: the rest is its disk cache, which ballooning does not give back while it has free memory
+  to give first. Nothing needed deleting.
+- **Measured:** with the floor at 7 GB, 5.5 GB filled in the build VM kept its 8 GB, the host went to 25.4 GB, and
+  Proxmox took the room from the motherbee's and worker1's balloons. Freed in the guest, it stayed on the host (no free
+  page reporting), and a target set by hand lasted seconds: Proxmox sets them itself while the host is under 80%.
+- **Fixed in `lab/ops.py` (2026-12-11):** `ops build` raises the build VM's floor to 7 GB and gives it the whole 8 at
+  once; its end (`--wait`), `ops publish` or `ops build-done` lowers the floor to 2 GB again, so Proxmox takes back what
+  the host needs between builds. Always on, the floor would keep the host at about 84% and squeeze the other VMs,
+  Cloud's own build machine among them. To check with the next build's times.
 
 ### B-21 🔵 OPEN (found 2026-12-09) — For about 4 min `ops admin` got no answer, and the gate's clean took it as nothing to remove
 
