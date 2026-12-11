@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail still to try | snapshot `pre-caseroute-0-1-202` |
+| **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203` |
+| **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live, then 0.1.203; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail tried on it | snapshot `pre-caseroute-0-1-202`, dropped |
 | **0.1.201** | 2026-12-11 | `e28b5273` | motherbee + spokes (core): each mail placed in its conversation by an index of the mailbox (A-481); a conversation the ED opens goes on as one thread, its later mails answering the last one, and a subject line at an answer's head left out (A-482) | ✅ live for 80 min, then 0.1.202; its gate, 75 PASS and 5 FAIL: one Gmail thread, replies that name only their parent placed, forwards read whole; 3 FAIL are A-484, an older bug it found, one the cases' design (A-485), one the gate's own | snapshot `pre-mailthreads-0-1-201`, dropped |
 | **0.1.200** | 2026-12-10 | `e6460630` | motherbee + spokes (core): the ED's cases (A-475, steps 1 and 2): a registry in the ED's own node, six case tools, each turn's cases, tasks as a case's alarms, and the plan's cleanup; a new mail's `Subject:` line is its first line only | ✅ live; its gate, 62 PASS and 2 FAIL, both the gate's own: the asker told in their thread 3 s after the answer (A-475 validated), two people in one case, an alarm come due, a reminder; first mails 1-6 s after the ask; it found A-481 and A-482 | snapshot `pre-cases-0-1-200` |
 | **0.1.199** | 2026-12-10 | `cf6d8862` | motherbee + spokes (core): each turn of an ED's conscious lists its capabilities, so it asks them what they answer (A-479); a note above a first mail's `Subject:` line is left out, and the due task asks for the message alone (A-476); and `oeeasy-support` 2 in Archi's store | ✅ live; its gate, 39 PASS and 1 FAIL: the capabilities' block in each turn, and the four OEEasy questions its guide answers went to `oeeasy-support` 2 (A-479); the four first mails began with the mail itself (A-476); the asker was not told of Carlos's answer (A-475, the FAIL) | snapshot `pre-capblock-0-1-199` |
@@ -211,6 +212,61 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.203 — a closed case opens again (A-485)
+
+- **Date:** 2026-12-11 (18:26Z) · **Previous version:** 0.1.202 · **Commit:** `f4b812a7`.
+- **Scope:** motherbee and the three spokes (core); what changed is the AI SDK's cases and one log line of ai.generic.
+  On `coa/case-reopen`, CI green.
+- **Why:** 0.1.201's gate (FINDINGS A-485). Once the ED closed a case, what it wrote to that person began a new thread,
+  and a correction that came after the close told the ED nothing of whom it was for. The operator's word: *"si, me
+  cierra, que se reabra solo"*, *"si, hacelo así, escribilo en el diseño y programalo"*, then *"si, armá la 0.1.203 y
+  probala en 8.x"*.
+- **What changed** ([the cases' design](../docs/digital-executive-v1-cases.md) §1.6, §2.3, §3.1):
+  - Each turn shows up to ten closed cases, one line each: its conversation's first, then its person's.
+  - New work in a closed case (`case_tell`, `case_write` in it, an alarm) opens it again in the same write, and the tool
+    says so; it needs room among the 200 open ones, asked before anything is sent.
+  - A message that arrives renews a closed case's route and opens nothing; `case_note` and `case_close` refuse one.
+- **Build:** on fb-build, 54.0 min (17:31:02-18:25:00Z), its root workspace 40m28s: the build VM short of memory
+  (FINDINGS B-20, its cause found while it built). Published in 17 s.
+- **The deploy:** `ops deploy 0.1.203 --snapshot pre-casereopen-0-1-203 --drop pre-caseroute-0-1-202`, from 18:26:11Z,
+  in 261 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 29.9 s |
+  | the motherbee's apt | 126.7 s |
+  | its admin on the version | 39.2 s |
+  | the spokes answering | 8.3 s |
+  | the installation update call | 25.5 s |
+  | the hives on the target | 17.9 s (worker1 last, 42.2 s after the call) |
+  | health | 5.6 s |
+
+  The timeline (18:26-18:37Z): no ERROR, the deploy's usual WARN.
+- **The standing ED:** the mail sent during the deploy (18:27:39Z) was answered once, 1 s later, still on 0.1.202. After
+  it, both nodes on 0.1.203 with the mailbox connected, a new mail answered in 12.4 s, and a PDF and an Excel file sent
+  attached and readable.
+- **Shown on 0.1.202 first** (17:31-17:42Z, a new gate ED; 4 FAIL, as expected):
+  - `onemore`: after the close, Juan asked for one more thing. The ED opened a second thread with Carlos and a second
+    case, and asked him again what he had answered.
+  - `corrects`: after the close, Carlos thanked, then corrected himself. Juan was never told.
+- **Checked on 8.x** (18:30-18:46Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 64 PASS, 0 FAIL):
+  - **`onemore`:** the message went in Carlos's thread 2 s after Juan's mail, and the case opened again, the only one.
+  - **`corrects`:** his thanks left the case closed and Juan untold; his correction reached Juan in his thread 4 s
+    after, the case opened again and closed.
+  - **A case closed on 0.1.202,** its file written by the old version: Carlos's correction in its thread reached Juan
+    3 s after, the case opened again and no other was made.
+  - **`another`:** a new matter for Carlos is a case of its own; the closed one stays closed.
+  - **Again:** `smoke` (a throwaway node RUNNING in 4.4 s), `newmail`, `several`, `remind`, `alarm`, `catalog`.
+  - **Each turn's cases read** in 8 ms (median; 52 ms at most), 2716 bytes (6922 at most), three or four closed cases
+    shown.
+  - **What a stranger is told** (FINDINGS A-486, measured with open cases): nothing of another person's matter.
+- **The operator's own Gmail** (17:49-18:04Z, on 0.1.202, the second ED `laura@ed.fluxbee.ai`): a first mail, a reply, a
+  reminder the ED sent by itself and a forward, all one conversation; the last point of the mail threads' gate. It
+  found A-486: the ED took the operator for the party of another case of their company's.
+- **Left on 8.x:** the gate ED and its people removed and purged; the lab's mailboxes emptied. The second ED, its
+  mailbox and the key `gate-laura-ed` stay until the operator's word.
+- **Rollback:** snapshot `pre-casereopen-0-1-203`, or `apt install fluxbee=0.1.202`.
 
 ## 0.1.202 — a machine's mail leaves a case's route (A-484)
 

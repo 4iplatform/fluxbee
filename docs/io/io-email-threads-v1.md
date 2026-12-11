@@ -1,7 +1,7 @@
 # io.email.imap: each mail in its conversation, by an index
 
 **Status: approved (the operator, 2026-12-11: §8's points 1 to 5); stages 1 and 2 live in 0.1.201
-(2026-12-11), their gate passed on 8.x but for one point: the operator's own Gmail, still to be tried.**
+(2026-12-11), their gate passed on 8.x, the operator's own Gmail included (the same day, on 0.1.202).**
 Stage 3, forwards the ED sends, waits for its talk. It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
@@ -346,7 +346,10 @@ most, as today.
 - **The index lost:** the node stopped, the file removed, the node started: it is built again, and
   a reply to an older mail is placed.
 - **A restart:** nothing taken twice, the index kept.
-- **The operator's Gmail, once:** a real client.
+- **The operator's Gmail, once:** a real client. Done 2026-12-11 on 0.1.202, from Gmail on the web:
+  a first mail, a reply, a reminder the ED sent by itself and a forward of one of its mails, all
+  one conversation, each answer the next one's `In-Reply-To`, with the whole chain; the forward
+  read whole and answered in 18 s. Every mail of the ED reached them.
 - **Timings:** a mail's placement, a send's record, the build per thousand mails.
 
 ### Stage 3: forwards the ED sends (§5)

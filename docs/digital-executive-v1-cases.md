@@ -4,7 +4,7 @@
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
 in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. A closed case
-that opens again (A-485) is built, for the version after 0.1.202. Read against the code of 0.1.199.
+that opens again (A-485) is live in 0.1.203 (2026-12-11), its gate passed on 8.x. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
