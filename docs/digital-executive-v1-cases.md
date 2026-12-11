@@ -669,7 +669,9 @@ docs. Its tests bound the turn's block and the catalog: the packaged compact cat
 - **Archi reading an ED's cases,** the operator's interface: a control message, as CONFIG_GET reads the
   own files. It is its own talk.
 - **One view of a case across EDs or installations** (§4.5).
-- **Files in a case's new mail** (A-473).
+- **Files in a case's new mail** (A-473). A forward of the turn's message carries its files
+  ([forwards](digital-executive-v1-forwards.md), designed 2026-12-11, an option of `case_write` and
+  `case_tell`).
 - **The reference on channels other than mail.**
 - **Cases on agents that are not EDs.**
 

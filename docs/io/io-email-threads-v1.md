@@ -2,7 +2,9 @@
 
 **Status: approved (the operator, 2026-12-11: §8's points 1 to 5); stages 1 and 2 live in 0.1.201
 (2026-12-11), their gate passed on 8.x, the operator's own Gmail included (the same day, on 0.1.202).**
-Stage 3, forwards the ED sends, waits for its talk. It answers
+Stage 3, forwards the ED sends, was talked on 2026-12-11: its design is
+[digital-executive-v1-forwards](../digital-executive-v1-forwards.md), for every channel, and waits for the
+operator's read. It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
@@ -354,12 +356,13 @@ most, as today.
 
 ### Stage 3: forwards the ED sends (§5)
 
-After its own talk.
+Talked on 2026-12-11; its design and gate are in
+[digital-executive-v1-forwards](../digital-executive-v1-forwards.md).
 
 ## 8. Decided by the operator
 
 Points 1 to 5, as proposed (2026-12-11: *"respecto de los puntos concuerdo"*), with the size in mind
-(§2.3). Point 6 is open.
+(§2.3). Point 6 was decided in its own talk.
 
 1. **How long the index keeps a conversation:** 400 days after its last mail. Past it, a reply is
    placed by its root, as today.
@@ -371,4 +374,6 @@ Points 1 to 5, as proposed (2026-12-11: *"respecto de los puntos concuerdo"*), w
    in bold or not: from an answer or a follow-up, the line goes; in a new mail, it is the subject.
 4. **A follow-up quotes the conversation's last mail,** as a client's reply does.
 5. **Stages 1 and 2 in one release.**
-6. **Forwards the ED sends:** when their talk comes, and how the ED names the mail it forwards. Open.
+6. **Forwards the ED sends:** decided in their talk (2026-12-11). The ED forwards the message of the turn
+   alone, as an option `forward` of `case_write` and `case_tell`, for every channel and across channels
+   ([digital-executive-v1-forwards](../digital-executive-v1-forwards.md) §0).
