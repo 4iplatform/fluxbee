@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.200** | 2026-12-10 | `e6460630` | motherbee + spokes (core): the ED's cases (A-475, steps 1 and 2): a registry in the ED's own node, six case tools, each turn's cases, tasks as a case's alarms, and the plan's cleanup; a new mail's `Subject:` line is its first line only | ✅ live; its gate, 62 PASS and 2 FAIL, both the gate's own: the asker told in their thread 3 s after the answer (A-475 validated), two people in one case, an alarm come due, a reminder; first mails 1-6 s after the ask; it found A-481 and A-482 | snapshot `pre-cases-0-1-200` |
 | **0.1.199** | 2026-12-10 | `cf6d8862` | motherbee + spokes (core): each turn of an ED's conscious lists its capabilities, so it asks them what they answer (A-479); a note above a first mail's `Subject:` line is left out, and the due task asks for the message alone (A-476); and `oeeasy-support` 2 in Archi's store | ✅ live; its gate, 39 PASS and 1 FAIL: the capabilities' block in each turn, and the four OEEasy questions its guide answers went to `oeeasy-support` 2 (A-479); the four first mails began with the mail itself (A-476); the asker was not told of Carlos's answer (A-475, the FAIL) | snapshot `pre-capblock-0-1-199` |
 | **0.1.198** | 2026-12-09 | `28ea161a` | motherbee + spokes (core): a person's address is found whether identity enabled it or not, so an ED writes first to a person by name (A-114); a mail an ED writes first to another ED is answered, not taken as a copy (A-474); and the first capability in Archi's store, `oeeasy-support` 1, offered to every tenant | ✅ live; its gate, 30 PASS and 5 FAIL: by name, between two of a name, by address and to another ED whole; the asker told in a new mail, not in their thread (A-475); one first mail's subject was the model's note (A-476); two EDs traded thanks three rounds (A-477); the capability released, in every tenant's catalog, deployed and asked; 2 FAIL were the package's draft, 1 the gate's clean (B-21) | snapshot `pre-edfix-0-1-198` |
 | **0.1.197** | 2026-12-09 | `0daed2f7` | motherbee + spokes (core): an ED just born answers busy until its definition is there, and its IO brings the mail again (A-472); an ED writes first: `task_add`'s `to` opens a new conversation through its own mailbox, to a name or an address (A-114) | ⚠️ live; its gate, 17 PASS and 6 FAIL: A-472 whole; A-114 by address whole (a person who wrote, an address nobody held, one said in words refused); by name it found nobody (`person_address` took only enabled entries, A-114), and another ED took a new mail as a copy (A-474); 3 FAIL of the gate's own; both fixed on branches, for 0.1.198 on the operator's word | snapshot `pre-writefirst-0-1-197` |
@@ -208,6 +209,98 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.200 — the ED's cases (A-475, steps 1 and 2)
+
+- **Date:** 2026-12-10 (02:12Z of the 11th) · **Previous version:** 0.1.199 · **Commit:** `e6460630`.
+- **Scope:** motherbee and the three spokes (core); what changed is the AI SDK, ai.generic and io.email.imap.
+  Step 1 (the registry) on `coa/cases-store`; step 2 on `coa/cases-ed` and `coa/cases-subject`. CI green on each,
+  and on `e6460630` once both were on the working branch.
+- **Why:** 0.1.199's gate: the asker was not told of Carlos's answer (A-475). The operator's word: the cases
+  (*"esto requiere un registro de relaciones nuevo … por 'caso'"*), the plan with its cleanup (*"si, me cierra, arma
+  el plan de limpieza junto con el de programacion"*), then *"si, arrancá el paso 1, ok a los tres puntos"* and
+  *"si, arrancá el paso 2"*.
+- **What changed** ([the plan](../docs/digital-executive-v1-cases.md)):
+  - **The ED's cases** (the AI SDK): one SQLite file, `cases.db`, in the conscious's own directory. A case holds its
+    people, its conversations as their IO gave them, its log and its alarms; nothing of one channel, so every IO.
+  - **Six case tools:** `case_open`, `case_write`, `case_tell`, `case_note`, `case_read` and `case_close`. A message
+    written to someone goes in the turn, as its answer goes.
+  - **Each turn's cases:** the due task's case, this conversation's, this person's, then a map of ten, within 8 KiB.
+  - **Tasks are a case's alarms:** `task_add {due, what, case?}`, with `to` and `for` gone; closing a case cancels
+    its tasks.
+  - **The cleanup (§6):**
+    - the block of pending tasks, which read SY.timer over the network each turn;
+    - EVENTS.md's open and closed lines;
+    - the due turn's line for a first mail;
+    - A-476's five-line search.
+  - **io.email.imap:** a new mail's `Subject:` line is its first line only, as an answer's.
+- **Build:** on fb-build, 28.1 min (01:42:57-02:11:00Z), its root workspace 12m23s. Published in 13 s.
+- **The deploy:** `ops deploy 0.1.200 --snapshot pre-cases-0-1-200 --drop pre-capblock-0-1-199`, from 02:12:23Z,
+  in 290 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 31.1 s |
+  | the motherbee's apt | 142.0 s |
+  | its admin on the version | 47.0 s |
+  | the spokes answering | 8.8 s |
+  | the installation update call | 29.4 s |
+  | the hives on the target | 14.1 s (the spokes 42.2 s after the call) |
+  | health | 9.1 s |
+
+  The timeline (02:12-02:20Z): no ERROR, 63 WARN, the deploy's usual.
+- **The standing ED:** the mail sent during the deploy (02:13:31Z) was answered once, 2 s later, still on 0.1.199.
+  After it, both nodes were on 0.1.200 with the mailbox connected, and a new mail was answered in 12.7 s.
+- **Checked on 8.x (02:19:19-02:53Z; `scratchpad/gate-tools/ed_gate.py`, git-ignored; 62 PASS and 2 FAIL in three
+  runs, neither FAIL the product's):**
+  - **The smoke:** a throwaway node RUNNING in 10.9 s on 0.1.200 (`run_node` 1.7 s), stopped; the stopped
+    `AI.gate0233` reads STOPPED; Cloud's door lists `email-imap` 2 in 2.0 s.
+  - **The birth:** the gate ED active 2.5 s after its order; its mailbox 10.6 s after its own, connected at 5.2 s.
+    A mail right after it was answered in 16 s: the ED's definition reached worker1 20 s after its agent started, so
+    the agent refused the mail once and the IO brought it again (A-472's window).
+  - **A-475 validated, the cases:**
+
+    | Step | What happened |
+    | --- | --- |
+    | `toname` | Juan asked the ED to write to Carlos Medina, whom Cloud registered and who never wrote: the mail went 1 s after Juan's. Carlos answered in that thread, and Juan was told in his own 3 s later. |
+    | `newmail` | Carlos answered in a new mail, not in the case's thread: Juan was told in his thread 3 s later. |
+    | `alarm` | robot never answers: the case's alarm came due after 3 min, in Juan's conversation, and the ED told him and closed the case. |
+    | `several` | Carlos and Ana asked in one case, each answering in their thread: Juan was told of both 7 s after their answers, and asked whether to move the meeting to 12:00 (its second run, below). |
+    | `remind` | a reminder in 2 min opened its case, and Juan was reminded in his thread 117 s after his mail (A-482). |
+    | `tasks` | a reminder set, listed and moved from another thread, and closed from its own, with its case. |
+
+  - **Writing first is now `case_write`:**
+    - to ana@lab.test by address (5 s after the ask);
+    - to robot@lab.test (5 s);
+    - to pedro@lab.test, the standing ED (1 s): Pedro answered once, and no loop started;
+    - an address said in words was refused `not_registered`;
+    - between two Sofias the ED asked which (`several_people`).
+  - **The catalog:** 31 tools in the gate ED's NODE_HELP and in ai.generic's catalog. `task_add` takes `case`, `due`
+    and `what`, and the six case tools are there.
+  - **Timed:**
+    - each first mail went 1 to 6 s after the ask (65 to 74 s in 0.1.199);
+    - 21 turns read their cases in 4 ms median and 19 ms at most, the block 839 bytes median and 2,382 at most;
+    - no turn failed to read them.
+  - **The two FAILs, both the gate's:**
+    - `several`, its first run: the gate's replies named only the mail they answered. The IO took Carlos's and Ana's
+      answers for other conversations (A-481), and the ED's next messages to them went as new mails. The ED had moved
+      the meeting to 12:00 on Ana's word and waited for Carlos before telling Juan. When Carlos said yes to 12:00 (by
+      hand), Juan was told 5 s later and the case closed. With the gate's replies given the chain a client gives, the
+      step was run again and passed.
+    - `tonew`: `alarm` had already written to robot@lab.test and made it a temporary person; its case's log names it by
+      its address then. The step's check that nobody held it failed on the order of the gate's steps.
+  - **The gate ED's errors:**
+    - two warnings at its birth (A-472's window);
+    - the IO's arrival brought again, above;
+    - the IO's warning of a new mail whose first line was its subject (A-481).
+- **Clean:**
+  - the gate ED removed in 3.2 s and its two deployments forgotten;
+  - its ILKs, Carlos, the two Sofias and the temporary Juan and robot purged;
+  - the throwaway node purged and the lab's mailboxes emptied.
+
+  Ana stays, and the key `gate-laura`. 0.1.199's gate state was archived first (`ed_gate.0199.state.json`).
+- **The standing ED after the clean:** answered in 12.7 s.
+- **Rollback:** snapshot `pre-cases-0-1-200`.
 
 ## 0.1.199 — an ED's capabilities in each turn (A-479); a first mail goes as written (A-476); `oeeasy-support` 2
 

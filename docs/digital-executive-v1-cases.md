@@ -2,8 +2,9 @@
 
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
-operator's OK: steps 0, 1 and 2 done, built for 0.1.200 with what the code refined (§3.1, §3.2,
-§7); its gate on 8.x comes with the release. Read against the code of 0.1.199.
+operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
+in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. Read against
+the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -541,6 +542,10 @@ docs. Its tests bound the turn's block and the catalog: the packaged compact cat
   - `case_write`'s refusals;
   - the catalog has neither `to` nor `for`;
   - timed: a first mail's seconds (65 s or more until now), and each turn's read of its cases.
+- **Live in 0.1.200 (2026-12-10).** Its gate passed each point: Juan told in his thread 3 s after the
+  answer; each first mail 1 to 6 s after the ask; a turn's read of its cases 4 ms median. It found
+  FINDINGS A-481 (a reply whose `References` lack an opened conversation's root is taken for another
+  conversation) and A-482 (a reminder that began with a subject line in the person's language).
 
 **Step 3 — between EDs.**
 - **Branches:** `coa/cases-ref` (fluxbee_ai_sdk and ai.generic) and `coa/cases-header` (the IO
