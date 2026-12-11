@@ -4,7 +4,7 @@
 (2026-12-11), their gate passed on 8.x, the operator's own Gmail included (the same day, on 0.1.202).**
 Stage 3, forwards the ED sends, was talked on 2026-12-11: its design is
 [digital-executive-v1-forwards](../digital-executive-v1-forwards.md), for every channel; live in 0.1.205
-(2026-12-11), its gate passed on 8.x but for a forward's subject (FINDINGS A-488, fixed for 0.1.206). It answers
+(2026-12-11), its gate passed on 8.x but for a forward's subject (FINDINGS A-488, fixed in 0.1.206). It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 

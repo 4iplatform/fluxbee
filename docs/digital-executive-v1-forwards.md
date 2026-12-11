@@ -2,8 +2,8 @@
 
 **Status:** the four points were decided in the talk of 2026-12-11 (§0), built the same day and **live in
 0.1.205** (2026-12-11; the operator: *"si, arrancá así con A-483 y A-487 en la misma versión"*); what reading
-the code settled is in §7. Its gate on 8.x passed but for one forward's subject (FINDINGS A-488), fixed for
-0.1.206. It is stage 3 of the mail threads
+the code settled is in §7. Its gate on 8.x passed but for one forward's subject (FINDINGS A-488), fixed and
+live in 0.1.206. It is stage 3 of the mail threads
 ([io-email-threads-v1](io/io-email-threads-v1.md) §5, §8 point 6). It is not a mail feature alone: it works
 the same for every channel.
 

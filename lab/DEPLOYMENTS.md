@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.205** | 2026-12-11 | `513c97d2` | motherbee + spokes (core): an ED forwards the message it answers, with its files, to someone new (`case_write`) or to someone of the case in their thread (`case_tell`), across channels; a person with no name has none in identity's shared memory (A-483); `list_hives`' tenant refusal names no exposure (A-487) | ✅ live; its gate, 38 PASS and 2 FAIL: the forwards whole with their PDFs, a 150 KiB mail whole, none of a machine's mail or a bounce; one FAIL the gate tool's, one A-488 (a forward under the ED's own subject, without `Fwd: `) | snapshot `pre-forwards-0-1-205` |
+| **0.1.206** | 2026-12-11 | `1090ca40` | motherbee + spokes (core): a forward the ED writes to someone new always goes as `Fwd: ` and the forwarded subject, the ED's `Subject:` line left out (A-488) | ✅ live; its gate, 15 PASS and 0 FAIL: the forward to the gate's Gmail mailbox as `Fwd: Catalogo 92B23`, `fwdask` again | snapshot `pre-fwdsubject-0-1-206` |
+| **0.1.205** | 2026-12-11 | `513c97d2` | motherbee + spokes (core): an ED forwards the message it answers, with its files, to someone new (`case_write`) or to someone of the case in their thread (`case_tell`), across channels; a person with no name has none in identity's shared memory (A-483); `list_hives`' tenant refusal names no exposure (A-487) | ✅ live, then 0.1.206; its gate, 38 PASS and 2 FAIL: the forwards whole with their PDFs, a 150 KiB mail whole, none of a machine's mail or a bounce; one FAIL the gate tool's, one A-488 (a forward under the ED's own subject, without `Fwd: `) | snapshot `pre-forwards-0-1-205`, dropped |
 | **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live, then 0.1.205; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204`, dropped |
 | **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live, then 0.1.204; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203`, dropped |
 | **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live, then 0.1.203; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail tried on it | snapshot `pre-caseroute-0-1-202`, dropped |
@@ -214,6 +215,47 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.206 — A forward's subject is always `Fwd: ` and the forwarded one's (A-488)
+
+- **Date:** 2026-12-11 (23:17Z) · **Previous version:** 0.1.205 · **Commit:** `1090ca40`.
+- **Scope:** motherbee and the three spokes (core); only io.email.imap's mail changed, on `coa/a488-fwd-subject`, CI
+  green.
+- **Why:** 0.1.205's gate saw a forward to the gate's Gmail mailbox go under the ED's own `Subject:` line, without
+  `Fwd: ` (FINDINGS A-488). The operator: *"si, que el IO ponga siempre Fwd: y el asunto"*.
+- **What changed** ([the forwards' design](../docs/digital-executive-v1-forwards.md) §4): a new mail that forwards a
+  message with a subject goes as `Fwd: ` and that subject, and a `Subject:` line of the ED's is left out, with a
+  warning. A message with no subject of its own (another channel's) takes the ED's line, or its first line, after the
+  `Fwd: `.
+- **Build:** on fb-build, 8.3 min (23:08:19-23:16:36Z; only the mail's crates changed). Published in 14 s.
+- **The deploy:** `ops deploy 0.1.206 --snapshot pre-fwdsubject-0-1-206 --drop pre-forwards-0-1-205`, from 23:17:21Z,
+  in 221 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 30.1 s |
+  | the motherbee's apt | 113.9 s |
+  | its admin on the version | 24.5 s |
+  | the spokes answering | 14.8 s |
+  | the installation update call | 12.7 s |
+  | the hives on the target | 10.0 s (worker1 last, 21.6 s after the call) |
+  | health | 6.8 s |
+
+  The timeline (23:17-23:23Z) has no ERROR, and 52 WARN, the deploy's usual ones. The hives' own records show no
+  `settled` line: the orchestrator's binary did not change, so it did not restart itself, and that line is written at
+  its start; SY.admin got `settled` from each hive.
+- **The standing ED:**
+  - The mail sent during the deploy (23:17:24Z) was answered once.
+  - After the deploy, both nodes were on 0.1.206 with the mailbox connected.
+  - A new mail was answered in 3.6 s.
+- **Checked on 8.x** (23:22-23:25Z; `ed_gate.py`, git-ignored; 15 PASS, 0 FAIL):
+  - **`smoke`:** a throwaway node RUNNING in 5.2 s on 0.1.206, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **`fwdgmail`:** the second ED forwarded Ana's mail and its PDF to the gate's Gmail mailbox, which got it 15 s later
+    as `Fwd: Catalogo 92B23`, in the inbox, the block and the PDF right.
+  - **`fwdask`:** Carlos got `Fwd: Pedido F1F3C` 2 s after Juan's mail, the block, the mail and the PDF.
+  - **By hand:** Juan asked for a forward *"con el asunto 'Para revisar hoy'"*; Carlos got `Fwd: Planilla E5BD8` 4 s
+    later. The ED wrote no `Subject:` line in any of the three (no warning), so the line's leaving out is proven by the
+    mail's tests, not live.
 
 ## 0.1.205 — The ED forwards the message it answers (stage 3 of the mail threads), A-483, A-487
 
