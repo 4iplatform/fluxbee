@@ -15,8 +15,8 @@
 //!   answers the identity reads in `CLOUD_LOCAL_OPS` itself;
 //! - every op on a tenant acts on the tenant at the envelope root, never the root tenant
 //!   (`claimed_tenant`), and SY.admin re-checks that server-side;
-//! - the exposure ops act on the installation and refuse an envelope tenant (`refuse_tenant`,
-//!   docs/io-web-v2-stage-2-1.md §5.3);
+//! - the installation's ops, the exposures' and `list_hives`, refuse an envelope tenant
+//!   (`refuse_tenant`, docs/io-web-v2-stage-2-1.md §5.3);
 //! - SY.deploy's orders (`cd_*`, docs/digital-executive-v1-stage-2.md §2) carry the claimed tenant
 //!   and only the params the SDK lists for each (`cloud_deploy_op_params`).
 //!
@@ -728,12 +728,13 @@ fn envelope_tenant(request: &Value) -> Option<String> {
     }
 }
 
-/// The exposure ops act on the installation (docs/io-web-v2-stage-2-1.md §5.3): an envelope
-/// tenant, any one, is refused rather than ignored, so a client that sends one finds out.
+/// The ops of the installation, the exposures' (docs/io-web-v2-stage-2-1.md §5.3) and
+/// `list_hives`, act on no tenant: an envelope tenant, any one, is refused rather than ignored, so a
+/// client that sends one finds out. The reason names no exposure, as it serves both (FINDINGS A-487).
 fn refuse_tenant(tenant_id: Option<&str>, op: &str) -> Result<(), Value> {
     match tenant_id {
         Some(_) => Err(cloud_error(&format!(
-            "{op} takes no tenant_id: an exposure is the installation's, not a tenant's"
+            "{op} takes no tenant_id: it is the installation's, not a tenant's"
         ))),
         None => Ok(()),
     }
@@ -904,7 +905,7 @@ fn split_nodes(
 
 /// Pure translation of a Cloud op into the admin `(action, params)`, injecting the tenant claim.
 /// Returns `Err(error_payload)` for a missing/unknown op, a missing tenant, or a tenant on an op
-/// that takes none (the exposures', `refuse_tenant`). Kept pure (no admin call) so it is
+/// that takes none (the exposures' and `list_hives`, `refuse_tenant`). Kept pure (no admin call) so it is
 /// unit-testable; the op→action pairs are pinned to the shared source
 /// `fluxbee_sdk::cloud::CLOUD_OP_ACTIONS` (which SY.admin's relay allowlist also derives from) by
 /// `translate_cloud_op_actions_match_the_shared_sdk_vocabulary`.
@@ -3191,7 +3192,11 @@ mod tests {
     #[test]
     fn cloud_sees_each_hive_and_whether_it_runs_never_how_to_reach_it() {
         let tenant = "tnt:11111111-1111-4111-8111-111111111111";
-        assert!(translate_cloud_op("list_hives", Some(tenant), &json!({})).is_err());
+        let refused = translate_cloud_op("list_hives", Some(tenant), &json!({})).unwrap_err();
+        assert_eq!(
+            refused["error_detail"],
+            "list_hives takes no tenant_id: it is the installation's, not a tenant's"
+        );
         assert_eq!(
             translate_cloud_op("list_hives", None, &json!({})).unwrap(),
             ("list_hives", json!({}))
@@ -3478,9 +3483,7 @@ mod tests {
                 assert_eq!(err["error_code"], "INVALID_REQUEST", "{op} {tenant:?}");
                 assert_eq!(
                     err["error_detail"],
-                    format!(
-                        "{op} takes no tenant_id: an exposure is the installation's, not a tenant's"
-                    )
+                    format!("{op} takes no tenant_id: it is the installation's, not a tenant's")
                 );
             }
             // The hive's answer reaches Cloud untouched, a link's url included.

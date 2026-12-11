@@ -6609,6 +6609,15 @@ fn identification_str<'a>(identification: &'a Value, key: &str) -> Option<&'a st
         .filter(|value| !value.is_empty())
 }
 
+/// The name an ILK has in the shared memory: its `display_name`, else its `node_name`; none, empty,
+/// when it has neither, as a person not registered yet. Never its id: a reader takes the name for a
+/// name (FINDINGS A-483).
+fn shm_name(ilk: &IlkRecord) -> &str {
+    identification_str(&ilk.identification, "display_name")
+        .or_else(|| identification_str(&ilk.identification, "node_name"))
+        .unwrap_or_default()
+}
+
 /// Merge of a registration into an ilk that already has identification data: fill what `target`
 /// lacks from `incoming` and never overwrite a value already there. Objects merge key by key; a
 /// value is missing when it is absent, null, a blank string or an empty object or list.
@@ -6812,10 +6821,7 @@ fn identity_shm_entries(store: &IdentityStore) -> Result<IdentityShmEntries, Ide
         apply_definition_to_ilk_entry(&mut ilk_entry, &ilk.definition)?;
         apply_work_relation_to_ilk_entry(&mut ilk_entry, ilk);
         apply_document_hash_to_ilk_entry(&mut ilk_entry, ilk);
-        let display_name = identification_str(&ilk.identification, "display_name")
-            .or_else(|| identification_str(&ilk.identification, "node_name"))
-            .unwrap_or(ilk.ilk_id.as_str());
-        copy_bytes_with_len(&mut ilk_entry.display_name, display_name);
+        copy_bytes_with_len(&mut ilk_entry.display_name, shm_name(ilk));
         if let Some(handler_node) = identification_str(&ilk.identification, "node_name") {
             copy_bytes_with_len(&mut ilk_entry.handler_node, handler_node);
         }
@@ -7084,10 +7090,7 @@ fn ilk_entry_from_record(ilk: &IlkRecord) -> Result<IlkEntry, IdentityError> {
     apply_definition_to_ilk_entry(&mut entry, &ilk.definition)?;
     apply_work_relation_to_ilk_entry(&mut entry, ilk);
     apply_document_hash_to_ilk_entry(&mut entry, ilk);
-    let display_name = identification_str(&ilk.identification, "display_name")
-        .or_else(|| identification_str(&ilk.identification, "node_name"))
-        .unwrap_or(ilk.ilk_id.as_str());
-    copy_bytes_with_len(&mut entry.display_name, display_name);
+    copy_bytes_with_len(&mut entry.display_name, shm_name(ilk));
     if let Some(handler_node) = identification_str(&ilk.identification, "node_name") {
         copy_bytes_with_len(&mut entry.handler_node, handler_node);
     }
@@ -17406,6 +17409,43 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A person with no name has none in the shared memory, never their ILK, which a reader would take
+    /// for a name (FINDINGS A-483); a name, or else a node's name, is written as it is.
+    #[test]
+    fn the_shm_entry_of_a_person_with_no_name_has_no_name() {
+        let mut store = rg_store();
+        let laura = ed_laura(&mut store);
+        let ana = rg_with_ana(&mut store);
+        store.ilks.get_mut(&ana).expect("Ana").identification = json!({});
+        let name_of = |entry: &IlkEntry| {
+            let end = entry
+                .display_name
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(entry.display_name.len());
+            String::from_utf8_lossy(&entry.display_name[..end]).into_owned()
+        };
+
+        let entry = ilk_entry_from_record(&store.ilks[&ana]).expect("Ana's entry");
+        assert_eq!(name_of(&entry), "");
+        let entry = ilk_entry_from_record(&store.ilks[&laura]).expect("Laura's entry");
+        assert_eq!(name_of(&entry), "Laura");
+        let mut node = store.ilks[&ana].clone();
+        node.identification = json!({"node_name": "AI.sales@worker1"});
+        let entry = ilk_entry_from_record(&node).expect("the node's entry");
+        assert_eq!(name_of(&entry), "AI.sales@worker1");
+
+        // The full rebuild writes the same.
+        let entries = identity_shm_entries(&store).expect("region entries");
+        let uuid = *parse_prefixed_uuid(&ana, "ilk").unwrap().as_bytes();
+        let entry = entries
+            .ilks
+            .iter()
+            .find(|entry| entry.ilk_id == uuid)
+            .expect("Ana's entry in the region");
+        assert_eq!(name_of(entry), "");
     }
 
     #[test]

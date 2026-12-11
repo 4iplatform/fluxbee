@@ -165,9 +165,9 @@ pub fn ilk_facts(hive_id: &str, ilk: &str) -> Option<IlkFacts> {
     facts
 }
 
-/// What the identity memory says of `ilk`, its type and display name. The identity writes an ILK's
-/// own id as its display name when it has no name (a person not registered yet,
-/// `ilk_entry_from_record` in SY.identity): that is no name.
+/// What the identity memory says of `ilk`, its type and display name. A person with no name has an
+/// empty one there (SY.identity's `shm_name`, FINDINGS A-483), and a name that is the ILK's own id
+/// is no name either.
 fn facts_of(ilk: &str, ilk_type: String, display_name: Option<String>) -> IlkFacts {
     IlkFacts {
         ilk_type,

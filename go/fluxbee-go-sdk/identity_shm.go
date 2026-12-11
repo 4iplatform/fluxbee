@@ -393,8 +393,8 @@ func lookupIlkAt(path, ilkID string) (IlkFacts, bool, error) {
 	if err != nil || !read || !found {
 		return IlkFacts{}, false, err
 	}
-	// The identity writes an ILK's own id as its display name when it has no name (a person not
-	// registered yet): that is no name.
+	// A person with no name has an empty one in the identity memory (FINDINGS A-483); a name that is
+	// the ILK's own id is no name either.
 	if strings.EqualFold(facts.Name, "ilk:"+wanted.String()) {
 		facts.Name = ""
 	}
