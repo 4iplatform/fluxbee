@@ -1714,7 +1714,7 @@ Options (b), a label over several agents, and (c), one node that does everything
   not only mail.
   - Between EDs, each keeps its own case, joined by a reference.
   - A case nothing moves in for 30 days is closed by the software; a closed case is deleted 30 days
-    later.
+    later, and opens again until then when the ED writes or sets an alarm in it (A-485).
 - **Built for 0.1.200,** steps 1 and 2:
   - the registry, and six tools: `case_open`, `case_write`, `case_tell`, `case_note`, `case_read`,
     `case_close`;

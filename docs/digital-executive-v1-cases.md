@@ -3,8 +3,8 @@
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
-in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. Read against
-the code of 0.1.199.
+in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. A closed case
+that opens again (A-485) is built, for the version after 0.1.202. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -91,6 +91,23 @@ funcionar para mensajes de otros IO, pero creo que email es el más complicado"*
   and where a case's reference travels (§4.2).
 - **The examples are mail's,** the hardest case and today's only IO. Any other IO built on the
   skeleton works the same.
+
+### A closed case opens again (the operator, 2026-12-11, A-485)
+
+In 0.1.201's gate an ED closed a case, was asked for one more thing, and wrote to that person in a new
+conversation: a second thread of one matter. Reading the code showed the worse half: when someone of a
+closed case writes again, nothing tells the ED whom it was for.
+
+- *"si, me cierra, que se reabra solo"*, then *"como conectaria los casos? por los canales y
+  involucrados? tema? o relee todos los casos?"*: by the conversation and the people, which the case
+  holds; the software finds them, and the ED tells by the matter (§3.1).
+- *"no estara cerrando los casos muy rapido? si los dejas abiertos 30 dias … al final cae por
+  timeout.. pero no se si es mejor o peor"*: weighed and turned down. With every case open for 30 days:
+  - the ED cannot tell what it owes from what it did (A-458 showed it, in its notes);
+  - the finished ones take the place of the pending ones in its turn;
+  - 200 open cases are fewer than 7 new ones a day.
+- **Decided** (*"si, hacelo así"*): the ED closes as soon as it is done, and a closed case stays in
+  sight and opens again for the 30 days it is kept (§2.3).
 
 ### The plan and its three points (the operator, 2026-12-10)
 
@@ -179,6 +196,30 @@ Read later by the root, the two registries tell the whole case and who asked who
 2. At 9 the task's turn runs in A and shows the task and the case. The ED's answer reminds Juan, and it
    calls `case_close`.
 
+### 1.6 After it closed
+
+Carlos said yes to the 15th, Juan was told and `c4m2xa` closed. The next day:
+
+**Juan, in A:** *"Decile también que venga con remito."* His turn reads:
+
+```text
+You have no open cases.
+
+Closed cases, this conversation's first, then its person's. If this message goes on with one, use its
+id: writing to someone of it (case_tell), or a task in it (task_add), opens it again.
+- c4m2xa · whether Carlos can deliver on the 15th · for Juan Perez (juan@acme.example) · asked Carlos
+  Medina (carlos@proveedor.example) · closed Thu 2026-12-10 10:45: Carlos delivers on the 15th; Juan told
+```
+
+1. The ED calls `case_tell {case: "c4m2xa", whom: "Carlos", text: "…"}`. It goes in B, the thread Carlos
+   has, and the case is open again: the tool's answer says so.
+2. It answers Juan, and closes the case once that is done.
+
+**Carlos, in B:** *"Me equivoqué, es el 16."* His turn shows the same line, so the ED knows it was for
+Juan and tells him in A (`case_tell`). Before this, nothing said so.
+
+**Carlos, in B:** *"Gracias."* The ED answers or not, and the case stays closed.
+
 ## 2. A case
 
 ### 2.1 What it holds
@@ -202,7 +243,7 @@ Read later by the root, the two registries tell the whole case and who asked who
   the last message. Only the person the conversation is with renews it: someone else's message in
   the same thread renews nothing, so the case keeps writing to its person. Nor does a message that
   takes no answer, as a machine's mail (an out-of-office answer): the case keeps the route it had, and
-  its next message still goes (A-484).
+  its next message still goes (A-484). A closed case's routes are renewed too: it may open again (§2.3).
 - **Its log:** dated lines in the ED's zone.
   - The software's: it wrote to Carlos, Carlos answered, Juan was told, an alarm was set or came due, a
     child case, closed.
@@ -226,6 +267,14 @@ Read later by the root, the two registries tell the whole case and who asked who
 - **Closed by the software** after 30 days without a line in its log: the operator's cap.
   - It is closed as `expired`, and its alarms are canceled.
   - The ED's next turn names it once, so the ED can tell whom it owes, if anyone.
+- **A closed case opens again with new work in it** (A-485): the ED writes to someone for it
+  (`case_tell`, `case_write`) or sets an alarm in it (`task_add`, `task_move`).
+  - It is the same write: no tool of its own, since the model skips a second step (§9.1).
+  - Its log says *"Opened again."*, and so does the tool's answer (`reopened`; `task_move`'s shows the
+    task in its case). It keeps its people, its conversations and its log. The ED closes it again when
+    that is done, else the 30 days do.
+  - It needs room among the open ones (§2.5): `too_many_cases` past them, before anything is sent.
+  - Nothing else opens it: not a message that comes in its conversation, nor a note (`case_closed`).
 - **A closed case is deleted** 30 days after it closed (§9.2). Its lines stay in the node's log.
 - **Its time is the ED's:** the alarms it sets. The software sets none, except for the cap.
 
@@ -263,6 +312,13 @@ Read later by the root, the two registries tell the whole case and who asked who
   - Soonest alarm first, up to 10, and how many more.
   - It takes the place of the pending tasks' block, which read SY.timer over the network in each turn
     (`pending_for_turn`, up to 2 s).
+- **The closed cases the message may go on with** (A-485): up to ten, one line each: what it was about,
+  whom it was for, who was asked, when it closed and what came of it.
+  - The software finds them by what each case holds: this conversation's first, then those its person is
+    in, whatever the channel; the last closed first in each.
+  - The ED tells by the matter whether the message goes on with one. A case past the ten is not shown: the
+    ED opens a new one, and the message goes in a new conversation.
+  - They take what the open ones leave of the 8 KiB, and are left out of a task's due turn.
 - **On a task's due turn:** the task, then its whole case.
 - **On a capability's result:** its case, when the capability was asked within one (§4.4). It takes
   the place of EVENTS.md's open lines in that turn (A-458).
@@ -287,12 +343,12 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 | Tool | What it does |
 |---|---|
 | `case_open {what}` | Opens a case for the person of this conversation, or a case of the ED's own on a turn with no person. Answers the case's id and the same person's other open cases, so the ED sees one that is the same thing: A-408's check, moved here. |
-| `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own IO for that channel (today, its mailbox), sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`, `case_closed`). |
-| `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when the turn's answer goes to it, this conversation's. |
+| `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own IO for that channel (today, its mailbox), sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`). A closed case opens again (§2.3). |
+| `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when the turn's answer goes to it, this conversation's. A closed case opens again (§2.3). |
 | `case_note {case, line}` | Adds a line to the case's log. |
 | `case_read {case}` | Gives the whole case: one in the map, or one the block cut. |
 | `case_close {case, outcome}` | Closes the case and cancels its alarms. |
-| `task_add {due, what, case?}` | Sets an alarm for a case (§3.4). `to` and `for` leave it. `task_move`, `task_close` and `task_list` stay as they are. |
+| `task_add {due, what, case?}` | Sets an alarm for a case (§3.4); a closed one opens again (§2.3). `to` and `for` leave it. `task_move`, `task_close` and `task_list` stay as they are. |
 
 **What the code refined** (step 2):
 - **`case_write {to, text, case?, what?}`:** with no case it opens one about `what` (§9.1), refused
@@ -593,6 +649,7 @@ docs. Its tests bound the turn's block and the catalog: the packaged compact cat
 1. **A tool given no case** (`case_write`, `task_add`) opens one in this conversation, for its
    person, and says so in its answer. That is one call where two would be: 0.1.199's gate showed the
    model skipping a second step.
-2. **A closed case is deleted** 30 days after it closed: the cap read as cleanup.
+2. **A closed case is deleted** 30 days after it closed: the cap read as cleanup. Until then it may open
+   again (§2.3).
 3. **The reference goes on every message of a case,** to people too, wherever its channel can carry
    it (§4.2). It holds random letters only, and an ED in another installation can link too.

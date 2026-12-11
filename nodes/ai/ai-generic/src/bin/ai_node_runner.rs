@@ -1534,6 +1534,7 @@ impl GenericAiNode {
                 tracing::info!(
                     node_name = %self.node_name,
                     whole = turn.whole.len(),
+                    closed = turn.closed.len(),
                     capped = turn.expired.len(),
                     bytes = turn.block.len(),
                     read_ms = started.elapsed().as_millis() as u64,
@@ -1569,8 +1570,8 @@ impl GenericAiNode {
         });
     }
 
-    /// A person's message arrived in `conversation`: each open case that holds it with them takes
-    /// its route as it came, and logs who wrote where they were asked (`case_arrival`,
+    /// A person's message arrived in `conversation`: each case that holds it with them takes its
+    /// route as it came, and an open one logs who wrote where they were asked (`case_arrival`,
     /// docs/digital-executive-v1-cases.md §2.1). It records what happened, so it runs whether or not
     /// identity confirms the ED now. A store that cannot be written is a WARN: the routes stay.
     fn note_arrival(&self, conversation: &CapabilityConversation) {

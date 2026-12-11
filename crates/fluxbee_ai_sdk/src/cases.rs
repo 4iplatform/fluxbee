@@ -72,6 +72,9 @@ pub const CASE_CLOSED_KEPT_DAYS: i64 = 30;
 /// The outcome of a case the cap closed (§2.3).
 pub const CASE_EXPIRED_OUTCOME: &str = "expired";
 
+/// The software's line in the log of a closed case that opens again (§2.3).
+const CASE_REOPENED_LINE: &str = "Opened again.";
+
 /// The characters of a case's reference (§2.2): 26 of the tasks' 32, 130 bits.
 pub const CASE_REF_LEN: usize = 26;
 
@@ -464,7 +467,7 @@ pub struct NewCase {
     pub lines: Vec<String>,
 }
 
-/// What joins an open case in one write (§5): a person, a conversation, the software's line.
+/// What joins a case in one write (§5): a person, a conversation, the software's line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CaseJoining {
     pub person: Option<CasePerson>,
@@ -477,6 +480,8 @@ pub struct CaseJoining {
 pub struct CaseJoined {
     pub person: bool,
     pub conversation: bool,
+    /// Whether the case was closed, and opened again with it (§2.3).
+    pub reopened: bool,
 }
 
 /// A case in one line of the map (§3.1): what it is about, whom it is for, its next alarm.
@@ -563,8 +568,9 @@ impl CaseRefusal {
             CaseRefusal::NoSuchCase => "No case of yours has that id: nothing was done. This turn \
                                         shows your open cases; case_read gives one whole."
                 .to_string(),
-            CaseRefusal::CaseClosed => "That case is closed: nothing was done. If there is more to \
-                                        do, open a new case."
+            CaseRefusal::CaseClosed => "That case is closed: nothing was done. Writing to someone \
+                                        of it (case_tell), or a task in it (task_add), opens it \
+                                        again."
                 .to_string(),
             CaseRefusal::TooLong { field, chars, max } => format!(
                 "The {field} is {chars} characters, past its {max}: nothing was written. Say it \
@@ -672,12 +678,7 @@ impl CaseStore {
             .filter_map(|line| software_line(line))
             .collect::<Vec<_>>();
         self.write(|tx| {
-            let open: usize = tx.query_row(
-                "SELECT COUNT(*) FROM cases WHERE closed_at_ms IS NULL",
-                [],
-                |row| row.get(0),
-            )?;
-            if open >= OPEN_CASES_MAX {
+            if open_cases(tx)? >= OPEN_CASES_MAX {
                 return Ok(Err(CaseRefusal::TooManyCases));
             }
             let id = free_id(tx)?;
@@ -732,12 +733,7 @@ impl CaseStore {
     /// How many cases the ED keeps open (§2.5): a tool that would open one asks before it sends or
     /// sets anything.
     pub fn open_count(&self) -> Result<usize, CaseStoreError> {
-        let conn = self.connection();
-        Ok(conn.query_row(
-            "SELECT COUNT(*) FROM cases WHERE closed_at_ms IS NULL",
-            [],
-            |row| row.get(0),
-        )?)
+        open_cases(&self.connection())
     }
 
     /// The case `id` names, whole, with the last `log_lines` lines of its log; None when the ED has
@@ -750,15 +746,18 @@ impl CaseStore {
         whole_case(&conn, raw, log_lines).map(Some)
     }
 
-    /// Adds to an open case, in one write: a person, a conversation, the software's line (§5). A
-    /// person or a conversation the case holds already is kept, with the label and the route given
-    /// now. Refused for a case that is not open, and past the case's bounds: then nothing of it is
-    /// written.
+    /// Adds to a case, in one write: a person, a conversation, the software's line (§5). A person or
+    /// a conversation the case holds already is kept, with the label and the route given now. A
+    /// closed case opens again with it (§2.3). Refused for a case the ED has not, past the case's
+    /// bounds, and for a closed one past `OPEN_CASES_MAX`: then nothing of it is written.
     pub fn join(&self, id: &CaseId, joining: &CaseJoining, now_ms: i64) -> Refusable<CaseJoined> {
         let line = joining.line.as_deref().and_then(software_line);
         self.write(|tx| {
-            let case = or_refuse!(open_case_row(tx, id)?);
-            let mut joined = CaseJoined::default();
+            let (case, reopened) = or_refuse!(working_case_row(tx, id, now_ms)?);
+            let mut joined = CaseJoined {
+                reopened,
+                ..CaseJoined::default()
+            };
             if let Some(person) = &joining.person {
                 joined.person = or_refuse!(add_person(tx, &case, person)?);
             }
@@ -772,8 +771,20 @@ impl CaseStore {
         })
     }
 
-    /// The software's line in an open case's log: someone answered, someone was told. Cut past
-    /// `CASE_LINE_MAX_CHARS`, never refused for its length.
+    /// A message to someone of the case went (`case_tell`): the software's line, in its log. A closed
+    /// case opens again with it (§2.3): true then. Refused as `join` is.
+    pub fn told(&self, id: &CaseId, line: &str, now_ms: i64) -> Refusable<bool> {
+        let joining = CaseJoining {
+            line: Some(line.to_string()),
+            ..CaseJoining::default()
+        };
+        Ok(self
+            .join(id, &joining, now_ms)?
+            .map(|joined| joined.reopened))
+    }
+
+    /// The software's line in an open case's log: someone wrote. Cut past `CASE_LINE_MAX_CHARS`,
+    /// never refused for its length.
     pub fn log(&self, id: &CaseId, line: &str, now_ms: i64) -> Refusable<()> {
         let Some(line) = software_line(line) else {
             return Ok(Err(CaseRefusal::EmptyText { field: "line" }));
@@ -796,8 +807,9 @@ impl CaseStore {
         })
     }
 
-    /// Sets `task` as an alarm of an open case, due at `due_ms`, with the software's line (§3.4). A
-    /// task that was another case's alarm is this one's now.
+    /// Sets `task` as an alarm of a case, due at `due_ms`, with the software's line (§3.4). A task
+    /// that was another case's alarm is this one's now. A closed case opens again with it (§2.3):
+    /// true then. Refused as `join` is.
     pub fn set_alarm(
         &self,
         id: &CaseId,
@@ -805,15 +817,15 @@ impl CaseStore {
         due_ms: i64,
         line: Option<&str>,
         now_ms: i64,
-    ) -> Refusable<()> {
+    ) -> Refusable<bool> {
         let line = line.and_then(software_line);
         self.write(|tx| {
-            let case = or_refuse!(open_case_row(tx, id)?);
+            let (case, reopened) = or_refuse!(working_case_row(tx, id, now_ms)?);
             put_alarm(tx, &case.id, task, due_ms)?;
             if let Some(line) = &line {
                 add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
             }
-            Ok(Ok(()))
+            Ok(Ok(reopened))
         })
     }
 
@@ -922,6 +934,28 @@ impl CaseStore {
         )
     }
 
+    /// The closed cases a message may go on with (§3.1), up to `limit`: the ones its conversation is
+    /// in, by its thread, then the ones its person is in, by their ILK; in each, the last closed
+    /// first.
+    pub fn closed_of(
+        &self,
+        thread_id: Option<&str>,
+        ilk: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CaseId>, CaseStoreError> {
+        let conn = self.connection();
+        case_ids(
+            &conn,
+            "SELECT id FROM (SELECT c.id AS id, c.closed_at_ms AS closed_at_ms, \
+             EXISTS (SELECT 1 FROM case_conversations v \
+             WHERE v.case_id = c.id AND v.thread_id = ?1) AS here, \
+             EXISTS (SELECT 1 FROM case_people p WHERE p.case_id = c.id AND p.ilk = ?2) AS theirs \
+             FROM cases c WHERE c.closed_at_ms IS NOT NULL) \
+             WHERE here OR theirs ORDER BY here DESC, closed_at_ms DESC, id LIMIT ?3",
+            params![thread_id, ilk.map(str::trim), limit],
+        )
+    }
+
     /// The ED's open cases but `except`, the soonest alarm first and up to `limit`, with how many
     /// more there are; and up to `limit` of the cases the cap closed that no map gave yet, which
     /// this one gives once, the rest left for the next (§2.3, §3.1).
@@ -949,10 +983,11 @@ impl CaseStore {
         })
     }
 
-    /// A message arrived in `conversation`: each open case that holds it with the same person takes
-    /// its route as it came now, so the ED answers the last message (§2.1); one that takes no answer
-    /// (a machine's mail) leaves the route they have (`route_given`). Someone else's message in the
-    /// same thread renews nothing. The cases they wrote in.
+    /// A message arrived in `conversation`: each case that holds it with the same person takes its
+    /// route as it came now, so the ED answers the last message (§2.1), a closed one too, which may
+    /// open again (§2.3); one that takes no answer (a machine's mail) leaves the route they have
+    /// (`route_given`). Someone else's message in the same thread renews nothing. The cases they
+    /// wrote in.
     pub fn arrived(
         &self,
         conversation: &CapabilityConversation,
@@ -963,8 +998,7 @@ impl CaseStore {
             let renewed = case_ids(
                 tx,
                 "SELECT c.id FROM cases c JOIN case_conversations v ON v.case_id = c.id \
-                 WHERE v.thread_id = ?1 AND c.closed_at_ms IS NULL \
-                 AND (v.person_ilk IS NULL OR v.person_ilk IS ?2) \
+                 WHERE v.thread_id = ?1 AND (v.person_ilk IS NULL OR v.person_ilk IS ?2) \
                  ORDER BY c.moved_at_ms DESC, c.id",
                 params![conversation.thread_id, person],
             )?;
@@ -1286,6 +1320,43 @@ fn open_case_row(conn: &Connection, id: &CaseId) -> Refusable<CaseRow> {
         return Ok(Err(CaseRefusal::CaseClosed));
     }
     Ok(Ok(case))
+}
+
+/// The case `id` names, for new work in it: a closed one opens again (§2.3), with its line, and
+/// whether it did. Refused for none, and for a closed one past `OPEN_CASES_MAX`.
+fn working_case_row(conn: &Connection, id: &CaseId, now_ms: i64) -> Refusable<(CaseRow, bool)> {
+    let Some(raw) = raw_case(conn, id)? else {
+        return Ok(Err(CaseRefusal::NoSuchCase));
+    };
+    let mut case = raw.row()?;
+    if case.closed.take().is_none() {
+        return Ok(Ok((case, false)));
+    }
+    if open_cases(conn)? >= OPEN_CASES_MAX {
+        return Ok(Err(CaseRefusal::TooManyCases));
+    }
+    conn.execute(
+        "UPDATE cases SET closed_at_ms = NULL, closed_by = NULL, outcome = NULL, cap_seen = 1 \
+         WHERE id = ?1",
+        params![case.id.as_str()],
+    )?;
+    add_line(
+        conn,
+        &case,
+        CaseAuthor::Software,
+        CASE_REOPENED_LINE,
+        now_ms,
+    )?;
+    Ok(Ok((case, true)))
+}
+
+/// How many cases are open.
+fn open_cases(conn: &Connection) -> Result<usize, CaseStoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM cases WHERE closed_at_ms IS NULL",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// An id no case of the ED's has.
@@ -2093,7 +2164,8 @@ mod tests {
             store.join(&id, &carlos, T0 + 1).expect("store"),
             Ok(CaseJoined {
                 person: true,
-                conversation: true
+                conversation: true,
+                reopened: false
             })
         );
         // The same person again: one, with the label given now, and the role kept. A join with no
@@ -2192,20 +2264,12 @@ mod tests {
             }]
         );
 
-        // Nothing joins a case that is not open.
+        // Nothing joins a case the ED has not.
         assert_eq!(
             store
                 .join(&CaseId::parse("c22222").expect("id"), &carlos, T0)
                 .expect("store"),
             Err(CaseRefusal::NoSuchCase)
-        );
-        store
-            .close(&id, "met", T0 + 8)
-            .expect("store")
-            .expect("closed");
-        assert_eq!(
-            store.join(&id, &carlos, T0 + 9).expect("store"),
-            Err(CaseRefusal::CaseClosed)
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2356,12 +2420,6 @@ mod tests {
             Err(CaseRefusal::CaseClosed)
         );
         assert_eq!(
-            store
-                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, None, T0 + 6)
-                .expect("store"),
-            Err(CaseRefusal::CaseClosed)
-        );
-        assert_eq!(
             store.close(&id, "again", T0 + 6).expect("store"),
             Err(CaseRefusal::CaseClosed)
         );
@@ -2375,6 +2433,225 @@ mod tests {
             Err(CaseRefusal::NoSuchCase)
         );
         assert_eq!(store.case(&nobody, CASE_LOG_SHOWN).expect("store"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// §2.3: a closed case opens again with new work in it, in the same write, with all it held: a
+    /// message to someone of it, an alarm, someone who joins. Whoever closed it, its outcome goes,
+    /// and it may close again.
+    #[test]
+    fn a_closed_case_opens_again_with_new_work_in_it() {
+        let dir = temp_dir("reopen");
+        let store = CaseStore::open(&dir).expect("open");
+        let new = NewCase {
+            people: vec![
+                person("ilk:juan", CaseRole::For, "Juan Perez"),
+                person("ilk:carlos", CaseRole::Asked, "Carlos Medina"),
+            ],
+            conversations: vec![
+                in_case("thread-a", "ilk:juan", CaseJoin::AskedIn),
+                in_case("thread-b", "ilk:carlos", CaseJoin::Opened),
+            ],
+            ..new_case("whether Carlos can deliver on the 15th")
+        };
+        let id = store.open_case(&new, T0).expect("store").expect("opened");
+        let close = |at: i64| {
+            store
+                .close(&id, "Carlos delivers", at)
+                .expect("store")
+                .expect("closed");
+        };
+        let last_lines = |count: usize| {
+            let log = whole(&store, &id).log;
+            log[log.len() - count..]
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>()
+        };
+        // An open one is only written in.
+        assert_eq!(
+            store
+                .told(&id, "You wrote to Carlos Medina.", T0 + 1)
+                .expect("store"),
+            Ok(false)
+        );
+
+        close(T0 + 2);
+        assert_eq!(
+            store
+                .told(&id, "You wrote to Carlos Medina.", T0 + 3)
+                .expect("store"),
+            Ok(true)
+        );
+        let case = whole(&store, &id);
+        assert_eq!(case.closed, None);
+        assert_eq!(case.moved_at_ms, T0 + 3);
+        assert_eq!((case.people.len(), case.conversations.len()), (2, 2));
+        assert_eq!(
+            last_lines(3),
+            [
+                "Closed: Carlos delivers",
+                "Opened again.",
+                "You wrote to Carlos Medina."
+            ]
+        );
+        assert_eq!(
+            store.of_conversation("thread-b").expect("store"),
+            vec![id.clone()]
+        );
+        assert_eq!(store.open_count().expect("store"), 1);
+
+        close(T0 + 4);
+        assert_eq!(
+            store
+                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, Some("Set."), T0 + 5)
+                .expect("store"),
+            Ok(true)
+        );
+        assert_eq!(last_lines(2), ["Opened again.", "Set."]);
+        assert_eq!(
+            store.case_of_alarm(&task("tagain")).expect("store"),
+            Some(id.clone())
+        );
+
+        close(T0 + 6);
+        let sofia = CaseJoining {
+            person: Some(person("ilk:sofia", CaseRole::Asked, "Sofía")),
+            conversation: Some(in_case("thread-s", "ilk:sofia", CaseJoin::Opened)),
+            line: None,
+        };
+        assert_eq!(
+            store.join(&id, &sofia, T0 + 7).expect("store"),
+            Ok(CaseJoined {
+                person: true,
+                conversation: true,
+                reopened: true
+            })
+        );
+        assert_eq!(last_lines(1), ["Opened again."]);
+
+        // One the cap closed, before a map named it: no map says it closed once it is open.
+        let capped = T0 + 7 + CASE_IDLE_DAYS * DAY_MS;
+        assert_eq!(store.sweep(capped).expect("store").expired.len(), 1);
+        assert_eq!(
+            store
+                .told(&id, "You wrote to Carlos Medina.", capped + 1)
+                .expect("store"),
+            Ok(true)
+        );
+        assert!(store.map(10, &[]).expect("store").expired.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// §2.3: opening again takes room among the open ones, and a write that is refused leaves the
+    /// case closed.
+    #[test]
+    fn a_refused_write_leaves_the_case_closed() {
+        let dir = temp_dir("stays-closed");
+        let store = CaseStore::open(&dir).expect("open");
+        let full = NewCase {
+            conversations: (0..CASE_CONVERSATIONS_MAX)
+                .map(|n| in_case(&format!("thread-{n}"), "ilk:someone", CaseJoin::Opened))
+                .collect(),
+            ..new_case("a long matter")
+        };
+        let id = store.open_case(&full, T0).expect("store").expect("opened");
+        store
+            .close(&id, "done", T0 + 1)
+            .expect("store")
+            .expect("closed");
+        let closed = whole(&store, &id);
+        let one_more = CaseJoining {
+            conversation: Some(in_case("thread-more", "ilk:someone", CaseJoin::Opened)),
+            ..CaseJoining::default()
+        };
+        assert_eq!(
+            store.join(&id, &one_more, T0 + 2).expect("store"),
+            Err(CaseRefusal::CaseFull {
+                holds: "conversations",
+                max: CASE_CONVERSATIONS_MAX
+            })
+        );
+        assert_eq!(whole(&store, &id), closed);
+
+        for n in 0..OPEN_CASES_MAX {
+            opened(&store, &format!("case {n}"), T0 + 3);
+        }
+        assert_eq!(
+            store.told(&id, "You wrote.", T0 + 4).expect("store"),
+            Err(CaseRefusal::TooManyCases)
+        );
+        assert_eq!(
+            store
+                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, None, T0 + 4)
+                .expect("store"),
+            Err(CaseRefusal::TooManyCases)
+        );
+        assert_eq!(whole(&store, &id), closed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// §3.1: the closed cases a message may go on with: its conversation's first, then its person's,
+    /// the last closed first in each; the open ones are not among them.
+    #[test]
+    fn a_message_finds_the_closed_cases_it_may_go_on_with() {
+        let dir = temp_dir("closed-of");
+        let store = CaseStore::open(&dir).expect("open");
+        let with_juan = |what: &str, thread: &str, closed_at: Option<i64>| {
+            let new = NewCase {
+                people: vec![person("ilk:juan", CaseRole::For, "Juan Perez")],
+                conversations: vec![in_case(thread, "ilk:juan", CaseJoin::AskedIn)],
+                ..new_case(what)
+            };
+            let id = store.open_case(&new, T0).expect("store").expect("opened");
+            if let Some(at) = closed_at {
+                store
+                    .close(&id, "done", at)
+                    .expect("store")
+                    .expect("closed");
+            }
+            id
+        };
+        let elsewhere_last = with_juan("a quote", "thread-x", Some(T0 + 9));
+        let here_first = with_juan("the delivery", "thread-a", Some(T0 + 1));
+        let here_last = with_juan("the invoice", "thread-a", Some(T0 + 5));
+        let elsewhere_first = with_juan("a meeting", "thread-y", Some(T0 + 2));
+        with_juan("still open", "thread-a", None);
+        let other = opened(&store, "nobody's", T0);
+        store
+            .close(&other, "done", T0 + 10)
+            .expect("store")
+            .expect("closed");
+
+        let all = vec![
+            here_last.clone(),
+            here_first.clone(),
+            elsewhere_last.clone(),
+            elsewhere_first,
+        ];
+        assert_eq!(
+            store
+                .closed_of(Some("thread-a"), Some("ilk:juan"), 10)
+                .expect("store"),
+            all
+        );
+        assert_eq!(
+            store
+                .closed_of(Some("thread-a"), Some("ilk:juan"), 3)
+                .expect("store"),
+            all[..3]
+        );
+        // With no person, the conversation's alone; with no conversation, the person's; with
+        // neither, none.
+        assert_eq!(
+            store.closed_of(Some("thread-a"), None, 10).expect("store"),
+            vec![here_last, here_first]
+        );
+        assert_eq!(
+            store.closed_of(None, Some("ilk:juan"), 1).expect("store"),
+            vec![elsewhere_last]
+        );
+        assert!(store.closed_of(None, None, 10).expect("store").is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2742,16 +3019,17 @@ mod tests {
         assert!(store.arrived(&ana).expect("store").is_empty());
         assert_eq!(held(&store).conversation, renewed);
 
-        // Nor does a message in a closed case's conversation.
+        // A closed case takes it too, as it may open again, and stays closed (§2.3).
         store
             .close(&id, "answered", T0 + 1)
             .expect("store")
             .expect("closed");
-        assert!(store
-            .arrived(&conversation("thread-b", "ilk:carlos"))
-            .expect("store")
-            .is_empty());
-        assert_eq!(held(&store).conversation, renewed);
+        let closed = whole(&store, &id).closed;
+        let mut last = conversation("thread-b", "ilk:carlos");
+        last.reply_target = Some(json!({"message_id": "<fourth@mail.example>"}));
+        assert_eq!(store.arrived(&last).expect("store"), vec![id.clone()]);
+        assert_eq!(held(&store).conversation, last);
+        assert_eq!(whole(&store, &id).closed, closed);
         let _ = fs::remove_dir_all(&dir);
     }
 

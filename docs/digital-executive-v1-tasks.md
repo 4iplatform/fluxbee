@@ -231,11 +231,11 @@ timers marked as tasks.
     `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and `timer_unavailable` (SY.timer
     did not answer, retryable).
   - **Its case** (since 0.1.200, [the ED's cases](digital-executive-v1-cases.md) §3.4, §9.1): `case`
-    names an open one, and the task is its alarm. Without it, a case about `what` opens in this
+    names it, and the task is its alarm; a closed one opens again (cases §2.3). Without it, a case about `what` opens in this
     conversation, for its person, with the task as its alarm, and the answer says so in `opened`:
     `Case c4m2xa opened, for Pedro Ruiz (pedro@client.example), in this conversation.` The case is
     asked before SY.timer, so a task its case cannot keep is seldom set. Its refusals: `no_such_case`,
-    `case_closed`, `too_many_cases` (200 open) and `cases_unavailable`.
+    `too_many_cases` (200 open) and `cases_unavailable`.
   - **Writing first left it** with `to` (0.1.197 to 0.1.199, [its
     design](digital-executive-v1-writes-first.md)): `case_write` writes now, in the turn that holds
     the request (cases §3.3).

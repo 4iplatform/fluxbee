@@ -2143,7 +2143,7 @@ Output:
 
 Open a case: work you carry for someone, with its people, conversations, log and alarms.
 
-- **When to use:** When someone asks for something that outlasts this answer: asking someone else, a wait, a reminder. One case per thing: if one of your cases is it already, use that one. case_write and task_add open one by themselves when given no case.
+- **When to use:** When someone asks for something that outlasts this answer: asking someone else, a wait, a reminder. One case per thing: if one of your cases is it already, open or closed, use that one. case_write and task_add open one by themselves when given no case.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - It opens in this conversation, for its person; on a turn with no person, it is your own.
@@ -2211,20 +2211,19 @@ Output:
 
 Write to someone new for a case: open a conversation with them and send your message now.
 
-- **When to use:** When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, use case_tell.
+- **When to use:** When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, open or closed, use case_tell.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.
   - `to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
   - It goes through your own connection for that channel: today, your mailbox.
-- **Returns:** `{status: "ok", case, to, sent, opened?}`: its case, whom it went to, and the case it opened.
+- **Returns:** `{status: "ok", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the case it opened, or opened again.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `what_missing`: With no `case` a new case opens: write in `what` what it is about.
   - `too_long`: A text is past its bound: the message names which. Shorten it.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
-  - `case_closed`: That case is closed: open a new one if there is more to do.
   - `case_full`: The case holds 20 people or 20 conversations already.
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
   - `no_mailbox`: You have no connection of your own that writes first: tell whoever asked.
@@ -2276,12 +2275,15 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", case, to, sent, opened?}`: its case, whom it went to, and the case it opened.",
+  "description": "`{status: \"ok\", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the case it opened, or opened again.",
   "properties": {
     "case": {
       "type": "string"
     },
     "opened": {
+      "type": "string"
+    },
+    "reopened": {
       "type": "string"
     },
     "sent": {
@@ -2313,12 +2315,13 @@ Write now to someone of a case, in the conversation the case has with them.
 - **Limits:**
   - `whom` is one of its people, as the case's block names them: a name or an address.
   - `text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.
-- **Returns:** `{status: "ok", case, to, sent}`: whom it went to, and where.
+  - A closed case opens again with it: close it once that is done.
+- **Returns:** `{status: "ok", case, to, sent, reopened?}`: whom it went to, and where; `reopened` when the case was closed.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `too_long`: A text is past its bound: the message names which. Shorten it.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
-  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
   - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them that takes an answer: case_write writes to them in a new one.
   - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
   - `this_conversation`: `whom` is this conversation's person, whom your answer goes to: write it there.
@@ -2363,9 +2366,12 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", case, to, sent}`: whom it went to, and where.",
+  "description": "`{status: \"ok\", case, to, sent, reopened?}`: whom it went to, and where; `reopened` when the case was closed.",
   "properties": {
     "case": {
+      "type": "string"
+    },
+    "reopened": {
       "type": "string"
     },
     "sent": {
@@ -2401,7 +2407,7 @@ Add a line of your own to a case's log.
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `too_long`: A text is past its bound: the message names which. Shorten it.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
-  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `case_closed`: That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 
 Input:
@@ -2517,13 +2523,13 @@ Close a case with what came of it; its pending tasks are canceled.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `outcome` up to 500 characters.
-  - A case nothing moves in for 30 days closes by itself; a closed case is deleted 30 days later.
+  - A case nothing moves in for 30 days closes by itself; a closed case is deleted 30 days later. Until then it opens again with a message to someone of it, or a task in it.
 - **Returns:** `{status: "ok", case, outcome, canceled, not_canceled?}`: its tasks canceled, and those SY.timer did not cancel.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `too_long`: A text is past its bound: the message names which. Shorten it.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
-  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `case_closed`: That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 
 Input:
@@ -2599,8 +2605,8 @@ Set yourself a task: something to do at a date and time, an alarm of one of your
 - **Limits:**
   - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.
   - When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.
-  - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
-- **Returns:** `{status: "ok", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if any.
+  - `case` is the case it is for; a closed one opens again. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
+- **Returns:** `{status: "ok", id, task, case, opened?, reopened?}`: the task in its template, and its case.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
@@ -2610,7 +2616,6 @@ Set yourself a task: something to do at a date and time, an alarm of one of your
   - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
-  - `case_closed`: That case is closed: open a new one if there is more to do.
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 
@@ -2647,7 +2652,7 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if any.",
+  "description": "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its template, and its case.",
   "properties": {
     "case": {
       "type": "string"
@@ -2657,6 +2662,10 @@ Output:
     },
     "opened": {
       "description": "The case it opened, and for whom; absent when `case` named it.",
+      "type": "string"
+    },
+    "reopened": {
+      "description": "The closed case `case` named, open again.",
       "type": "string"
     },
     "status": {

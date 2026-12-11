@@ -2034,7 +2034,7 @@
     {
       "name": "case_open",
       "summary": "Open a case: work you carry for someone, with its people, conversations, log and alarms.",
-      "when_to_use": "When someone asks for something that outlasts this answer: asking someone else, a wait, a reminder. One case per thing: if one of your cases is it already, use that one. case_write and task_add open one by themselves when given no case.",
+      "when_to_use": "When someone asks for something that outlasts this answer: asking someone else, a wait, a reminder. One case per thing: if one of your cases is it already, open or closed, use that one. case_write and task_add open one by themselves when given no case.",
       "limits": [
         "It opens in this conversation, for its person; on a turn with no person, it is your own.",
         "`what` up to 1000 characters. You keep up to 200 open cases."
@@ -2104,7 +2104,7 @@
     {
       "name": "case_write",
       "summary": "Write to someone new for a case: open a conversation with them and send your message now.",
-      "when_to_use": "When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, use case_tell.",
+      "when_to_use": "When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, open or closed, use case_tell.",
       "limits": [
         "`text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.",
         "`to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.",
@@ -2144,12 +2144,15 @@
         "type": "object"
       },
       "output": {
-        "description": "`{status: \"ok\", case, to, sent, opened?}`: its case, whom it went to, and the case it opened.",
+        "description": "`{status: \"ok\", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the case it opened, or opened again.",
         "properties": {
           "case": {
             "type": "string"
           },
           "opened": {
+            "type": "string"
+          },
+          "reopened": {
             "type": "string"
           },
           "sent": {
@@ -2186,10 +2189,6 @@
         {
           "code": "no_such_case",
           "meaning": "No case of yours has that id: your turn shows your open cases."
-        },
-        {
-          "code": "case_closed",
-          "meaning": "That case is closed: open a new one if there is more to do."
         },
         {
           "code": "case_full",
@@ -2239,7 +2238,8 @@
       "when_to_use": "To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them, except on a notice.",
       "limits": [
         "`whom` is one of its people, as the case's block names them: a name or an address.",
-        "`text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`."
+        "`text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.",
+        "A closed case opens again with it: close it once that is done."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person",
       "input": {
@@ -2271,9 +2271,12 @@
         "type": "object"
       },
       "output": {
-        "description": "`{status: \"ok\", case, to, sent}`: whom it went to, and where.",
+        "description": "`{status: \"ok\", case, to, sent, reopened?}`: whom it went to, and where; `reopened` when the case was closed.",
         "properties": {
           "case": {
+            "type": "string"
+          },
+          "reopened": {
             "type": "string"
           },
           "sent": {
@@ -2308,8 +2311,8 @@
           "meaning": "No case of yours has that id: your turn shows your open cases."
         },
         {
-          "code": "case_closed",
-          "meaning": "That case is closed: open a new one if there is more to do."
+          "code": "too_many_cases",
+          "meaning": "You keep 200 open cases: close the ones that are done first."
         },
         {
           "code": "not_in_case",
@@ -2397,7 +2400,7 @@
         },
         {
           "code": "case_closed",
-          "meaning": "That case is closed: open a new one if there is more to do."
+          "meaning": "That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again."
         },
         {
           "code": "cases_unavailable",
@@ -2468,7 +2471,7 @@
       "when_to_use": "When the case is done or dropped, after you told whom it is for.",
       "limits": [
         "`outcome` up to 500 characters.",
-        "A case nothing moves in for 30 days closes by itself; a closed case is deleted 30 days later."
+        "A case nothing moves in for 30 days closes by itself; a closed case is deleted 30 days later. Until then it opens again with a message to someone of it, or a task in it."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person",
       "input": {
@@ -2540,7 +2543,7 @@
         },
         {
           "code": "case_closed",
-          "meaning": "That case is closed: open a new one if there is more to do."
+          "meaning": "That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again."
         },
         {
           "code": "cases_unavailable",
@@ -2555,7 +2558,7 @@
       "limits": [
         "`due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.",
         "When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.",
-        "`case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so."
+        "`case` is the case it is for; a closed one opens again. Without it, a case about `what` opens in this conversation, for its person: the answer says so."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person",
       "input": {
@@ -2583,7 +2586,7 @@
         "type": "object"
       },
       "output": {
-        "description": "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if any.",
+        "description": "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its template, and its case.",
         "properties": {
           "case": {
             "type": "string"
@@ -2593,6 +2596,10 @@
           },
           "opened": {
             "description": "The case it opened, and for whom; absent when `case` named it.",
+            "type": "string"
+          },
+          "reopened": {
+            "description": "The closed case `case` named, open again.",
             "type": "string"
           },
           "status": {
@@ -2643,10 +2650,6 @@
         {
           "code": "no_such_case",
           "meaning": "No case of yours has that id: your turn shows your open cases."
-        },
-        {
-          "code": "case_closed",
-          "meaning": "That case is closed: open a new one if there is more to do."
         },
         {
           "code": "too_many_cases",

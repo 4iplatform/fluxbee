@@ -2197,6 +2197,8 @@ beside its `config.json`, and opens, writes in and closes them with its own tool
 `case_write`, `case_tell`, `case_note`, `case_read`, `case_close`). Every turn of the ED shows the
 cases of its conversation and of the person writing, whole, and a one-line map of the rest. A case
 nothing moves in for 30 days is closed by the conscious, and a closed case is deleted 30 days later.
+Until then the ED sees it in its people's turns, and it opens again when the ED writes to someone of it
+or sets an alarm in it.
 Removing the ED takes its cases with its conscious.
 
 - **Archi does not read them yet:** reading an ED's cases is its own talk (the doc's §8). To know

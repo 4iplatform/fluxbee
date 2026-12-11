@@ -36,9 +36,9 @@ use serde_json::{json, Value};
 
 use crate::cases::{CaseAlarm, CaseId, Cases};
 use crate::cases_tools::{
-    case_closed_error, case_named, cases_unavailable_error, no_such_case_error, opened_sentence,
-    read_entries, refusal_error, room_for_a_case, store_error, too_many_cases_error, turn_case,
-    CASE_INPUT,
+    case_named, cases_unavailable_error, no_such_case_error, opened_sentence, read_entries,
+    refusal_error, reopened_sentence, room_for_a_case, store_error, too_many_cases_error,
+    turn_case, CASE_INPUT,
 };
 use crate::ed_time::EdZone;
 use crate::function_calling::{
@@ -94,11 +94,13 @@ const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it
     its case, and your answer goes to that person.";
 
 /// A task belongs to a case (docs/digital-executive-v1-cases.md §3.4, §9.1).
-const ADD_CASE_LIMIT: &str = "`case` is the case it is for. Without it, a case about `what` opens \
-    in this conversation, for its person: the answer says so.";
+const ADD_CASE_LIMIT: &str =
+    "`case` is the case it is for; a closed one opens again. Without it, a \
+    case about `what` opens in this conversation, for its person: the answer says so.";
 
-const ADD_RETURNS: &str = "`{status: \"ok\", id, task, case, opened?}`: the task in its \
-    template, its case, and the case it opened, if any.";
+const ADD_RETURNS: &str =
+    "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its \
+    template, and its case.";
 
 const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
 
@@ -705,9 +707,9 @@ impl TaskAccess {
     }
 
     /// The task this turn is due for was set again at `due_ms` (`task_move`): it is again an alarm
-    /// of the case it was one of (`TurnOrigin::due_case`), with `line` in the case's log, while the
-    /// case is open. The case, if it keeps it; a refusal or a store that failed is a WARN, and the
-    /// task comes due with no case.
+    /// of the case it was one of (`TurnOrigin::due_case`), with `line` in the case's log; a case
+    /// closed in this turn opens again (cases §2.3). The case, if it keeps it; a refusal or a store
+    /// that failed is a WARN, and the task comes due with no case.
     fn alarm_again(&self, task: &TaskId, due_ms: i64, line: &str) -> Option<CaseId> {
         let case = self.origin.due_case.as_ref()?;
         let kept = self.cases.store().and_then(|store| {
@@ -720,7 +722,7 @@ impl TaskAccess {
             )
         });
         let why = match kept {
-            Ok(Ok(())) => return Some(case.clone()),
+            Ok(Ok(_)) => return Some(case.clone()),
             Ok(Err(refusal)) => refusal.code().to_string(),
             Err(err) => err.to_string(),
         };
@@ -928,6 +930,10 @@ impl AgentTool for TaskAddTool {
                     "type": "string",
                     "description": "The case it opened, and for whom; absent when `case` named it."
                 });
+                output["properties"]["reopened"] = json!({
+                    "type": "string",
+                    "description": "The closed case `case` named, open again."
+                });
                 output["required"] = json!(["status", "id", "task", "case"]);
                 output
             },
@@ -940,7 +946,6 @@ impl AgentTool for TaskAddTool {
                 ToolErrorCode::new(LIMIT, LIMIT_MEANING),
                 timer_unavailable_error(),
                 no_such_case_error(),
-                case_closed_error(),
                 too_many_cases_error(),
                 cases_unavailable_error(),
             ],
@@ -967,8 +972,9 @@ impl AgentTool for TaskAddTool {
             Ok(due) => due,
             Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
         };
-        // Its case: the one named, while it is open, or room for the one it opens (cases §9.1).
-        // Asked before SY.timer, so a task its case cannot keep is seldom set.
+        // Its case: the one named, with room among the open ones when it was closed, or room for the
+        // one it opens (cases §2.3, §9.1). Asked before SY.timer, so a task its case cannot keep is
+        // seldom set.
         let named = args
             .case
             .as_deref()
@@ -1012,7 +1018,12 @@ impl AgentTool for TaskAddTool {
         let kept = match case {
             Some(case) => store
                 .set_alarm(&case, &task.id, due, Some(&line), now_ms)
-                .map(|kept| kept.map(|()| (case, None))),
+                .map(|kept| {
+                    kept.map(|reopened| {
+                        let reopened = reopened.then(|| reopened_sentence(&case));
+                        (case, None, reopened)
+                    })
+                }),
             None => {
                 let ed = access.ed.as_deref().unwrap_or_default();
                 let entries = read_entries(&access.timers);
@@ -1025,12 +1036,13 @@ impl AgentTool for TaskAddTool {
                 store.open_case(&new, now_ms).map(|kept| {
                     kept.map(|case| {
                         let opened = opened_sentence(&case, for_label.as_deref());
-                        (case, Some(opened))
+                        (case, Some(opened), None)
                     })
                 })
             }
         };
-        let (case, opened) = match kept {
+        // Its case, and what the answer says of it when the task opened it, or opened it again.
+        let (case, opened, reopened) = match kept {
             Ok(Ok(kept)) => kept,
             Ok(Err(refusal)) => {
                 access.unset(&task.id).await;
@@ -1049,6 +1061,7 @@ impl AgentTool for TaskAddTool {
             task = %task.id,
             case = %case,
             opened = opened.is_some(),
+            reopened = reopened.is_some(),
             due = %access.zone.stamp(at(due)),
             conversation = task.payload.conversation.is_some(),
             latency_ms = started.elapsed().as_millis() as u64,
@@ -1062,6 +1075,9 @@ impl AgentTool for TaskAddTool {
         });
         if let Some(opened) = opened {
             answer["opened"] = json!(opened);
+        }
+        if let Some(reopened) = reopened {
+            answer["reopened"] = json!(reopened);
         }
         Ok(answer)
     }
@@ -1840,7 +1856,6 @@ pub(crate) mod tests {
                 LIMIT,
                 TIMER_UNAVAILABLE,
                 "no_such_case",
-                "case_closed",
                 "too_many_cases",
                 "cases_unavailable"
             ]
@@ -2110,9 +2125,10 @@ pub(crate) mod tests {
             .ends_with(&format!("\nWhat: check the stock\nCase: {case_id}")));
     }
 
-    /// Cases §3.4: `task_add` with a case sets its alarm there, with a line in its log, and opens
-    /// none. A case that is not the ED's or is closed, and no room for one more, refuse it before
-    /// SY.timer is asked; cases that cannot be read refuse it too, as worth trying again.
+    /// Cases §3.4, §2.3: `task_add` with a case sets its alarm there, with a line in its log, and
+    /// opens none; a closed one opens again with it, and the answer says so. A case that is not the
+    /// ED's, and no room for one more open, refuse it before SY.timer is asked; cases that cannot be
+    /// read refuse it too, as worth trying again.
     #[tokio::test]
     async fn task_add_with_a_case_sets_its_alarm_there() {
         let sy_timer = SyTimer::new();
@@ -2152,27 +2168,48 @@ pub(crate) mod tests {
             "{:?}",
             case.log
         );
+        assert_eq!(answer.get("reopened"), None, "it was open: {answer}");
         assert_eq!(store.open_count().unwrap(), 1, "no case opened");
 
-        for (case, code) in [
-            ("c22222", "no_such_case"),
-            ("not a case", "no_such_case"),
-            (closed.as_str(), "case_closed"),
-        ] {
+        let in_closed = json!({"due": due, "what": "ask again", "case": closed.as_str()});
+        let answer = call(&add, in_closed.clone()).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer["case"], json!(closed.as_str()));
+        assert_eq!(answer.get("opened"), None, "{answer}");
+        assert_eq!(
+            answer["reopened"],
+            json!(format!(
+                "Case {closed} was closed: it is open again. Close it once this is done."
+            ))
+        );
+        let case = store.case(&closed, 0).unwrap().expect("the case");
+        assert_eq!((case.closed, case.alarms.len()), (None, 1));
+
+        for case in ["c22222", "not a case"] {
             let answer = call(&add, json!({"due": due, "what": "x", "case": case})).await;
-            assert_eq!(answer["error_code"], json!(code), "{case}: {answer}");
+            assert_eq!(
+                answer["error_code"],
+                json!("no_such_case"),
+                "{case}: {answer}"
+            );
             assert_eq!(answer["case"], json!(case));
         }
-        // Past the open cases an ED keeps, a task given no case is refused.
+        // Past the open cases an ED keeps, a task given no case, or a closed one, is refused.
+        store
+            .close(&closed, "done", Utc::now().timestamp_millis())
+            .unwrap()
+            .unwrap();
         for index in 1..OPEN_CASES_MAX {
             a_case(&store, &format!("case {index}"));
         }
-        let answer = call(&add, json!({"due": due, "what": "x"})).await;
-        assert_eq!(answer["error_code"], json!("too_many_cases"), "{answer}");
+        for arguments in [json!({"due": due, "what": "x"}), in_closed] {
+            let answer = call(&add, arguments).await;
+            assert_eq!(answer["error_code"], json!("too_many_cases"), "{answer}");
+        }
         assert_eq!(
             sy_timer.requests("TIMER_SCHEDULE").len(),
-            1,
-            "only the first reached SY.timer"
+            2,
+            "only the two that were set reached SY.timer"
         );
 
         // Cases that cannot be read: their directory is a file.
@@ -2194,7 +2231,7 @@ pub(crate) mod tests {
         let answer = call(&unreadable, json!({"due": due, "what": "x"})).await;
         assert_eq!(answer["error_code"], json!("cases_unavailable"), "{answer}");
         assert_eq!(answer["retryable"], json!(true));
-        assert_eq!(sy_timer.requests("TIMER_SCHEDULE").len(), 1);
+        assert_eq!(sy_timer.requests("TIMER_SCHEDULE").len(), 2);
     }
 
     /// §3.3, §4: a due time that is no date and time on the ED's clock, one the clock skips, one

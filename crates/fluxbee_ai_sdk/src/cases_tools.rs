@@ -15,6 +15,8 @@
 //!   ED answers. The conversation is opened through the ED's own IO for that channel: today, its
 //!   mailbox.
 //! - **A tool given no case opens one** (§9.1): in this conversation, for its person, and says so.
+//! - **A closed case opens again** (§2.3) with a message to someone for it or a task in it, and the
+//!   tool says so. A turn shows the closed cases its message may go on with.
 //! - **Each call writes once,** after what it sends: a message that went and was not recorded says
 //!   so (`not_recorded`), with an ERROR, and is never sent again by itself.
 
@@ -66,6 +68,9 @@ pub const CASES_TURN_WHOLE: usize = 3;
 /// The other open cases a turn's map shows, one line each, the soonest alarm first (§3.1).
 pub const CASES_MAP_SHOWN: usize = 10;
 
+/// The closed cases a turn shows, one line each: those its message may go on with (§3.1).
+pub const CASES_CLOSED_SHOWN: usize = 10;
+
 /// What a turn's case blocks take together (§2.5), as the capabilities' block (A-479): what does not
 /// fit is named by id, for `case_read`.
 pub const CASES_BLOCK_MAX_BYTES: usize = 8 * 1024;
@@ -83,8 +88,17 @@ pub const CASE_TEXT_MAX_CHARS: usize = 10_000;
 /// The same person's other open cases `case_open` answers.
 pub const CASE_SAME_PERSON_SHOWN: usize = 5;
 
-/// What a line of the map shows of what a case is about, in characters.
+/// What a line of the map shows of what a case is about, in characters; and a closed case's, of
+/// what came of it.
 const MAP_WHAT_CHARS: usize = 120;
+
+/// The people asked for a closed case its line names; the rest are counted.
+const CLOSED_ASKED_SHOWN: usize = 3;
+
+/// What heads a turn's closed cases (§3.1).
+const CLOSED_HEADING: &str = "Closed cases, this conversation's first, then its person's. If this \
+    message goes on with one, use its id: writing to someone of it (case_tell), or a task in it \
+    (task_add), opens it again.";
 
 /// What the tools name their refusals with (their cards' `errors`), beside the store's
 /// (`CaseRefusal::code`) and those of the person `case_write` finds (`crate::write_first`).
@@ -111,8 +125,8 @@ const OPEN_SUMMARY: &str =
     "Open a case: work you carry for someone, with its people, conversations, log and alarms.";
 
 const OPEN_WHEN: &str = "When someone asks for something that outlasts this answer: asking \
-    someone else, a wait, a reminder. One case per thing: if one of your cases is it already, use \
-    that one. case_write and task_add open one by themselves when given no case.";
+    someone else, a wait, a reminder. One case per thing: if one of your cases is it already, open \
+    or closed, use that one. case_write and task_add open one by themselves when given no case.";
 
 const OPEN_FOR_LIMIT: &str = "It opens in this conversation, for its person; on a turn with no \
     person, it is your own.";
@@ -125,7 +139,7 @@ const WRITE_SUMMARY: &str = "Write to someone new for a case: open a conversatio
 
 const WRITE_WHEN: &str = "When someone asks you to write to a person, or you must write first. \
     It goes now; their answer comes in its own conversation, which the case shows you. To write \
-    again to someone the case has, use case_tell.";
+    again to someone the case has, open or closed, use case_tell.";
 
 const WRITE_TEXT_LIMIT: &str = "`text` is the message as it goes: on mail, its first line is \
     `Subject: …`, then a blank line and the body.";
@@ -140,8 +154,8 @@ const WRITE_IO_LIMIT: &str = "It goes through your own connection for that chann
     mailbox.";
 
 const WRITE_RETURNS: &str =
-    "`{status: \"ok\", case, to, sent, opened?}`: its case, whom it went to, and the case it \
-    opened.";
+    "`{status: \"ok\", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the \
+    case it opened, or opened again.";
 
 const TELL_SUMMARY: &str =
     "Write now to someone of a case, in the conversation the case has with them.";
@@ -156,7 +170,10 @@ const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, as the case's block 
 const TELL_TEXT_LIMIT: &str = "`text` is the message as it goes. Where they have not written yet, \
     it is a first message again: on mail, its first line is `Subject: …`.";
 
-const TELL_RETURNS: &str = "`{status: \"ok\", case, to, sent}`: whom it went to, and where.";
+const TELL_CLOSED_LIMIT: &str = "A closed case opens again with it: close it once that is done.";
+
+const TELL_RETURNS: &str = "`{status: \"ok\", case, to, sent, reopened?}`: whom it went to, and \
+    where; `reopened` when the case was closed.";
 
 const NOTE_SUMMARY: &str = "Add a line of your own to a case's log.";
 
@@ -199,7 +216,8 @@ const CASES_UNAVAILABLE_MEANING: &str = "Your cases could not be read or written
 
 const NO_SUCH_CASE_MEANING: &str = "No case of yours has that id: your turn shows your open cases.";
 
-const CASE_CLOSED_MEANING: &str = "That case is closed: open a new one if there is more to do.";
+const CASE_CLOSED_MEANING: &str = "That case is closed already: writing to someone of it \
+    (case_tell), or a task in it (task_add), opens it again.";
 
 const WHAT_MISSING_MEANING: &str =
     "With no `case` a new case opens: write in `what` what it is about.";
@@ -259,7 +277,7 @@ pub(crate) fn no_such_case_error() -> ToolErrorCode {
     ToolErrorCode::new(NO_SUCH_CASE, NO_SUCH_CASE_MEANING)
 }
 
-pub(crate) fn case_closed_error() -> ToolErrorCode {
+fn case_closed_error() -> ToolErrorCode {
     ToolErrorCode::new(CASE_CLOSED, CASE_CLOSED_MEANING)
 }
 
@@ -299,9 +317,10 @@ pub(crate) fn store_error(tool: &str, err: &CaseStoreError) -> Value {
     )
 }
 
-/// The open case `named` names, as the model wrote its id, whole with no log; or the refusal:
-/// `no_such_case`, `case_closed`, or `cases_unavailable`.
-fn open_case_of(tool: &str, store: &CaseStore, named: &str) -> std::result::Result<Case, Value> {
+/// The case `named` names, as the model wrote its id, for new work in it, whole with no log. A closed
+/// one opens again with that work (§2.3), so it needs room among the open ones. Or the refusal:
+/// `no_such_case`, `too_many_cases`, or `cases_unavailable`.
+fn case_to_work_in(tool: &str, store: &CaseStore, named: &str) -> std::result::Result<Case, Value> {
     let refused = |refusal: CaseRefusal| {
         let mut error = refusal_error(tool, &refusal);
         error["case"] = json!(named.trim());
@@ -312,22 +331,22 @@ fn open_case_of(tool: &str, store: &CaseStore, named: &str) -> std::result::Resu
     };
     match store.case(&id, 0) {
         Ok(Some(case)) if case.closed.is_none() => Ok(case),
-        Ok(Some(_)) => Err(refused(CaseRefusal::CaseClosed)),
+        Ok(Some(case)) => room_for_a_case(tool, store).map(|()| case),
         Ok(None) => Err(refused(CaseRefusal::NoSuchCase)),
         Err(err) => Err(store_error(tool, &err)),
     }
 }
 
-/// The id of the open case `named` names (`open_case_of`).
+/// The id of the case `named` names, for a task in it (`case_to_work_in`).
 pub(crate) fn case_named(
     tool: &str,
     store: &CaseStore,
     named: &str,
 ) -> std::result::Result<CaseId, Value> {
-    open_case_of(tool, store, named).map(|case| case.id)
+    case_to_work_in(tool, store, named).map(|case| case.id)
 }
 
-/// Whether one more case opens (§2.5): `too_many_cases` past `OPEN_CASES_MAX`.
+/// Whether one more case opens, or opens again (§2.5): `too_many_cases` past `OPEN_CASES_MAX`.
 pub(crate) fn room_for_a_case(tool: &str, store: &CaseStore) -> std::result::Result<(), Value> {
     match store.open_count() {
         Ok(open) if open < OPEN_CASES_MAX => Ok(()),
@@ -445,6 +464,11 @@ pub(crate) fn opened_sentence(id: &CaseId, for_label: Option<&str>) -> String {
         Some(label) => format!("Case {id} opened, for {label}, in this conversation."),
         None => format!("Case {id} opened, of your own."),
     }
+}
+
+/// How a tool's answer says the closed case it worked in is open again (§2.3).
+pub(crate) fn reopened_sentence(id: &CaseId) -> String {
+    format!("Case {id} was closed: it is open again. Close it once this is done.")
 }
 
 /// A conversation's channel, as a case's lines name it.
@@ -643,6 +667,47 @@ fn whole_case_line(case: &Case, zone: EdZone) -> String {
     )
 }
 
+/// A closed case in one line, as a turn shows it (§3.1): `- c4m2xa · whether Carlos can deliver… ·
+/// for Juan Perez (juan@acme.example) · asked Carlos Medina (carlos@proveedor.example) · closed Thu
+/// 2026-12-10 10:45: Carlos delivers on the 15th; Juan told`.
+fn closed_line(case: &Case, zone: EdZone) -> String {
+    let of = |role: CaseRole| {
+        case.people
+            .iter()
+            .filter(|person| person.role == role)
+            .map(|person| person.label.as_str())
+            .collect::<Vec<_>>()
+    };
+    let mut line = format!(
+        "- {} · {} · {}",
+        case.id,
+        shortened(&case.what, MAP_WHAT_CHARS),
+        match of(CaseRole::For).first() {
+            Some(label) => format!("for {label}"),
+            None => "your own".to_string(),
+        }
+    );
+    let asked = of(CaseRole::Asked);
+    if !asked.is_empty() {
+        line.push_str(" · asked ");
+        line.push_str(&asked[..asked.len().min(CLOSED_ASKED_SHOWN)].join(", "));
+        if asked.len() > CLOSED_ASKED_SHOWN {
+            line.push_str(&format!(" and {} more", asked.len() - CLOSED_ASKED_SHOWN));
+        }
+    }
+    if let Some(closed) = &case.closed {
+        let when = zone.day_date_time(at(closed.at_ms));
+        line.push_str(&match closed.by {
+            CaseCloser::Ed => format!(
+                " · closed {when}: {}",
+                shortened(&closed.outcome, MAP_WHAT_CHARS)
+            ),
+            CaseCloser::Cap => format!(" · closed by the software {when}"),
+        });
+    }
+    line
+}
+
 /// What a turn reads of its cases (§3.1), and what the read did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TurnCases {
@@ -652,6 +717,8 @@ pub struct TurnCases {
     pub expired: Vec<ExpiredCase>,
     /// The cases the block shows whole.
     pub whole: Vec<CaseId>,
+    /// The closed cases the block shows, one line each.
+    pub closed: Vec<CaseId>,
 }
 
 /// Where a case shown whole belongs in a turn's block.
@@ -671,10 +738,11 @@ enum Shown {
 /// - the open cases of the turn's conversation;
 /// - the open cases of its person in other conversations;
 ///
-/// up to `CASES_TURN_WHOLE` of the last two. Then the map of the other open cases, the soonest
-/// alarm first, up to `CASES_MAP_SHOWN`; and the cases the cap closed, named once. Together within
-/// `CASES_BLOCK_MAX_BYTES`: the map first, then each case that fits; one that does not is named by
-/// id.
+/// up to `CASES_TURN_WHOLE` of the last two. Then, but on a task's due turn, the closed cases its
+/// message may go on with (`CaseStore::closed_of`), one line each, up to `CASES_CLOSED_SHOWN`. Then
+/// the map of the other open cases, the soonest alarm first, up to `CASES_MAP_SHOWN`; and the cases
+/// the cap closed, named once. Together within `CASES_BLOCK_MAX_BYTES`: the map first, then each case
+/// that fits, one that does not being named by id; then the closed ones, as many as fit.
 pub fn cases_turn_block(
     store: &CaseStore,
     zone: EdZone,
@@ -804,6 +872,25 @@ pub fn cases_turn_block(
         whole_ids.push(case.id.clone());
         sections[section].push(text);
     }
+    // The closed ones take what is left, the first that does not fit and the rest left out.
+    let candidates = match origin.due {
+        None => store.closed_of(here, person, CASES_CLOSED_SHOWN)?,
+        Some(_) => Vec::new(),
+    };
+    let mut closed_text = CLOSED_HEADING.to_string();
+    let mut closed = Vec::new();
+    for id in candidates {
+        let Some(case) = store.case(&id, 0)? else {
+            continue;
+        };
+        let line = closed_line(&case, zone);
+        if closed_text.len() + 1 + line.len() + 2 > room {
+            break;
+        }
+        closed_text.push('\n');
+        closed_text.push_str(&line);
+        closed.push(id);
+    }
     let mut parts = Vec::new();
     for (heading, texts) in headings.iter().zip(&sections) {
         if !texts.is_empty() {
@@ -813,6 +900,9 @@ pub fn cases_turn_block(
     if !cut.is_empty() {
         parts.push(cut_line(&cut));
     }
+    if !closed.is_empty() {
+        parts.push(closed_text);
+    }
     parts.extend(map_text);
     if whole.is_empty() && others == 0 {
         parts.insert(0, "You have no open cases.".to_string());
@@ -821,6 +911,7 @@ pub fn cases_turn_block(
         block: parts.join("\n\n"),
         expired: swept.expired,
         whole: whole_ids,
+        closed,
     })
 }
 
@@ -832,9 +923,9 @@ fn cut_line(cut: &[String]) -> String {
     )
 }
 
-/// A person's message arrived in `conversation` (§2.1): each open case that holds it with them
-/// takes its route as it came now (`CaseStore::arrived`), and each where they were asked logs that
-/// they wrote. The cases renewed.
+/// A person's message arrived in `conversation` (§2.1): each case that holds it with them takes its
+/// route as it came now (`CaseStore::arrived`), and each open one where they were asked logs that
+/// they wrote. A closed one logs nothing: a message does not open it (§2.3). The cases renewed.
 pub fn case_arrival(
     store: &CaseStore,
     conversation: &CapabilityConversation,
@@ -850,7 +941,7 @@ pub fn case_arrival(
         return Ok(renewed);
     };
     for id in &renewed {
-        let Some(case) = store.case(id, 0)? else {
+        let Some(case) = store.case(id, 0)?.filter(|case| case.closed.is_none()) else {
             continue;
         };
         let Some(asked) = case
@@ -1287,7 +1378,7 @@ impl AgentTool for CaseWriteTool {
             }),
             output: output(
                 WRITE_RETURNS,
-                &["case", "to", "sent", "opened"],
+                &["case", "to", "sent", "opened", "reopened"],
                 &["case", "to", "sent"],
             ),
             errors: vec![
@@ -1295,7 +1386,6 @@ impl AgentTool for CaseWriteTool {
                 ToolErrorCode::new(WHAT_MISSING, WHAT_MISSING_MEANING),
                 cases_too_long_error(),
                 no_such_case_error(),
-                case_closed_error(),
                 ToolErrorCode::new(CASE_FULL, case_full_meaning()),
                 too_many_cases_error(),
                 ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
@@ -1354,10 +1444,10 @@ impl AgentTool for CaseWriteTool {
             Ok(store) => store,
             Err(error) => return Ok(refused(error)),
         };
-        // Its case: the one named, open, with room for one more conversation; or room for the one
-        // it opens, about `what`.
+        // Its case: the one named, with room for one more conversation, and among the open ones when
+        // it was closed; or room for the one it opens, about `what`.
         let case = match named {
-            Some(named) => match open_case_of(tool, &store, named) {
+            Some(named) => match case_to_work_in(tool, &store, named) {
                 Ok(case) if case.conversations.len() >= CASE_CONVERSATIONS_MAX => {
                     let refusal = CaseRefusal::CaseFull {
                         holds: "conversations",
@@ -1462,7 +1552,13 @@ impl AgentTool for CaseWriteTool {
                     },
                     now_ms,
                 )
-                .map(|joined| joined.map(|_| (case.id.clone(), None))),
+                .map(|joined| {
+                    joined.map(|joined| WrittenCase {
+                        id: case.id.clone(),
+                        opened: None,
+                        reopened: joined.reopened,
+                    })
+                }),
             None => {
                 let what = what.as_deref().unwrap_or_default();
                 let (mut new, for_label) = turn_case(&entries, &ed, &access.origin, what);
@@ -1470,16 +1566,17 @@ impl AgentTool for CaseWriteTool {
                 new.conversations.push(joined);
                 new.lines.push(line);
                 store.open_case(&new, now_ms).map(|opened| {
-                    opened.map(|id| {
-                        let opened = opened_sentence(&id, for_label.as_deref());
-                        (id, Some(opened))
+                    opened.map(|id| WrittenCase {
+                        opened: Some(opened_sentence(&id, for_label.as_deref())),
+                        id,
+                        reopened: false,
                     })
                 })
             }
         };
         let sent = format!("Your message to {label} went, in a new conversation of the case.");
-        let (id, opened) = match recorded {
-            Ok(Ok(recorded)) => recorded,
+        let written = match recorded {
+            Ok(Ok(written)) => written,
             Ok(Err(refusal)) => {
                 let case = case.as_ref().map(|case| &case.id);
                 return Ok(access.not_recorded(tool, case, &sent, &refusal.message()));
@@ -1492,8 +1589,9 @@ impl AgentTool for CaseWriteTool {
         tracing::info!(
             node_name = %access.node_name(),
             op = tool,
-            case = %id,
-            opened = opened.is_some(),
+            case = %written.id,
+            opened = written.opened.is_some(),
+            reopened = written.reopened,
             io_node = %conversation.io_node,
             channel = %channel,
             by_address = recipient.by_address,
@@ -1503,15 +1601,27 @@ impl AgentTool for CaseWriteTool {
         );
         let mut answer = json!({
             "status": "ok",
-            "case": id.as_str(),
+            "case": written.id.as_str(),
             "to": label,
             "sent": sent,
         });
-        if let Some(opened) = opened {
+        if let Some(opened) = written.opened {
             answer["opened"] = json!(opened);
+        }
+        if written.reopened {
+            answer["reopened"] = json!(reopened_sentence(&written.id));
         }
         Ok(answer)
     }
+}
+
+/// The case a `case_write` recorded its message in.
+struct WrittenCase {
+    id: CaseId,
+    /// What its answer says of the case it opened.
+    opened: Option<String>,
+    /// Whether the case was closed, and is open again with it.
+    reopened: bool,
 }
 
 /// The part of a person's label that is their address, `juan@acme.example` in
@@ -1580,7 +1690,11 @@ impl AgentTool for CaseTellTool {
             name: CASE_TELL_TOOL.to_string(),
             summary: TELL_SUMMARY.to_string(),
             when_to_use: TELL_WHEN.to_string(),
-            limits: vec![TELL_WHOM_LIMIT.to_string(), TELL_TEXT_LIMIT.to_string()],
+            limits: vec![
+                TELL_WHOM_LIMIT.to_string(),
+                TELL_TEXT_LIMIT.to_string(),
+                TELL_CLOSED_LIMIT.to_string(),
+            ],
             present_when: CASES_PRESENT_WHEN.to_string(),
             input: json!({
                 "type": "object",
@@ -1599,14 +1713,14 @@ impl AgentTool for CaseTellTool {
             }),
             output: output(
                 TELL_RETURNS,
-                &["case", "to", "sent"],
+                &["case", "to", "sent", "reopened"],
                 &["case", "to", "sent"],
             ),
             errors: vec![
                 not_confirmed_error(),
                 cases_too_long_error(),
                 no_such_case_error(),
-                case_closed_error(),
+                too_many_cases_error(),
                 ToolErrorCode::new(NOT_IN_CASE, NOT_IN_CASE_MEANING),
                 ToolErrorCode::new(SEVERAL_PEOPLE, TELL_SEVERAL_MEANING),
                 ToolErrorCode::new(THIS_CONVERSATION, THIS_CONVERSATION_MEANING),
@@ -1638,7 +1752,7 @@ impl AgentTool for CaseTellTool {
         let case = match within(tool, "whom", &whom, CASE_TO_MAX_CHARS)
             .and_then(|()| within(tool, "text", &text, CASE_TEXT_MAX_CHARS))
             .and_then(|()| access.store(tool))
-            .and_then(|store| open_case_of(tool, &store, named).map(|case| (store, case)))
+            .and_then(|store| case_to_work_in(tool, &store, named).map(|case| (store, case)))
         {
             Ok(found) => found,
             Err(error) => return Ok(refused(error)),
@@ -1749,30 +1863,35 @@ impl AgentTool for CaseTellTool {
             "You wrote to {}, in their conversation ({channel}).",
             person.label
         );
-        match store.log(&case.id, &line, Utc::now().timestamp_millis()) {
-            Ok(Ok(())) => {}
+        let reopened = match store.told(&case.id, &line, Utc::now().timestamp_millis()) {
+            Ok(Ok(reopened)) => reopened,
             Ok(Err(refusal)) => {
                 return Ok(access.not_recorded(tool, Some(&case.id), &sent, &refusal.message()))
             }
             Err(err) => {
                 return Ok(access.not_recorded(tool, Some(&case.id), &sent, &err.to_string()))
             }
-        }
+        };
         tracing::info!(
             node_name = %access.node_name(),
             op = tool,
             case = %case.id,
+            reopened,
             io_node = %conversation.io_node,
             channel = %channel,
             latency_ms = started.elapsed().as_millis() as u64,
             "a case's message went, in its person's conversation"
         );
-        Ok(json!({
+        let mut answer = json!({
             "status": "ok",
             "case": case.id.as_str(),
             "to": person.label,
             "sent": sent,
-        }))
+        });
+        if reopened {
+            answer["reopened"] = json!(reopened_sentence(&case.id));
+        }
+        Ok(answer)
     }
 }
 
@@ -1929,7 +2048,8 @@ impl AgentTool for CaseCloseTool {
                 format!("`outcome` up to {CASE_LINE_MAX_CHARS} characters."),
                 format!(
                     "A case nothing moves in for {CASE_IDLE_DAYS} days closes by itself; a closed \
-                     case is deleted {CASE_CLOSED_KEPT_DAYS} days later."
+                     case is deleted {CASE_CLOSED_KEPT_DAYS} days later. Until then it opens again \
+                     with a message to someone of it, or a task in it."
                 ),
             ],
             present_when: CASES_PRESENT_WHEN.to_string(),
@@ -2053,6 +2173,7 @@ mod tests {
     use super::*;
     use crate::cases::{CaseAlarm, CASE_LOG_KEPT};
     use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
+    use crate::tasks::Task;
     use crate::tasks_tools::tests::{
         a_case, call, conversation, entries, mail_origin, timer, zone, SyTimer, ANA, ED, MAILBOX,
         PEDRO, PROVISIONED,
@@ -2179,7 +2300,7 @@ mod tests {
             "on mail, its first line is `Subject: …`",
             "An address nobody registered goes only if it is written in the message you answer",
             "Without it, a case about `what` opens in this conversation, for its person",
-            "To write again to someone the case has, use case_tell",
+            "To write again to someone the case has, open or closed, use case_tell",
         ] {
             assert!(write.contains(said), "{said}: {write}");
         }
@@ -2203,7 +2324,6 @@ mod tests {
                 WHAT_MISSING,
                 TOO_LONG,
                 NO_SUCH_CASE,
-                CASE_CLOSED,
                 CASE_FULL,
                 TOO_MANY_CASES,
                 NO_MAILBOX,
@@ -2222,7 +2342,7 @@ mod tests {
                 NOT_CONFIRMED,
                 TOO_LONG,
                 NO_SUCH_CASE,
-                CASE_CLOSED,
+                TOO_MANY_CASES,
                 NOT_IN_CASE,
                 SEVERAL_PEOPLE,
                 THIS_CONVERSATION,
@@ -2231,6 +2351,16 @@ mod tests {
                 CASES_UNAVAILABLE
             ]
         );
+        // A closed case refuses a note and a second close, and nothing that works in it (§2.3).
+        for card in all_cards() {
+            let refuses = [CASE_NOTE_TOOL, CASE_CLOSE_TOOL].contains(&card.name.as_str());
+            let name = card.name.clone();
+            assert_eq!(
+                codes(card).contains(&CASE_CLOSED.to_string()),
+                refuses,
+                "{name}"
+            );
+        }
         // The store's codes are the cards'.
         for (refusal, code) in [
             (CaseRefusal::TooManyCases, TOO_MANY_CASES),
@@ -2504,8 +2634,8 @@ mod tests {
     }
 
     /// §3.2: with no mailbox of the ED's, a name nobody has, the ED's own address, a mailbox that
-    /// refuses, answers no conversation or is not there, a case that is not the ED's or is
-    /// closed, and a runtime that does not send, nothing is recorded: the refusal says why, and
+    /// refuses, answers no conversation or is not there, a case that is not the ED's, and a
+    /// runtime that does not send, nothing is recorded: the refusal says why, and
     /// whether trying again may help.
     #[tokio::test]
     async fn case_write_says_why_it_did_not_write() {
@@ -2582,17 +2712,13 @@ mod tests {
 
         let sy_timer = SyTimer::new();
         let store = sy_timer.store();
-        let closed = a_case(&store, "done");
-        store
-            .close(&closed, "done", Utc::now().timestamp_millis())
-            .unwrap()
-            .unwrap();
         let (access, _sent) = tools_of(&sy_timer, Some(ED), mail_origin());
-        let write = CaseWriteTool { access };
-        for (case, code) in [("c22222", NO_SUCH_CASE), (closed.as_str(), CASE_CLOSED)] {
-            let answer = call(&write, json!({"to": "Ana", "text": "Hola", "case": case})).await;
-            assert_eq!(answer["error_code"], json!(code), "{case}: {answer}");
-        }
+        let answer = call(
+            &CaseWriteTool { access },
+            json!({"to": "Ana", "text": "Hola", "case": "c22222"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NO_SUCH_CASE), "{answer}");
         assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
 
         // A runtime that does not run sends nothing, and nothing is recorded.
@@ -2695,16 +2821,104 @@ mod tests {
         .await;
         assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
         assert!(sent.try_recv().is_err(), "nothing more went");
-        store
-            .close(&id, "done", Utc::now().timestamp_millis())
-            .unwrap()
-            .unwrap();
+    }
+
+    /// §2.3: writing in a closed case opens it again, to someone it has (`case_tell`) or to someone
+    /// new (`case_write`): the message goes, and the answer and its log say the case is open. A
+    /// refusal leaves it closed; and with no room among the open ones nothing goes.
+    #[tokio::test]
+    async fn writing_in_a_closed_case_opens_it_again() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let close = || {
+            store
+                .close(&id, "Ana delivers", Utc::now().timestamp_millis())
+                .unwrap()
+                .unwrap();
+        };
+        let held = || store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        let last_lines = || {
+            let log = held().log;
+            log[log.len() - 2..]
+                .iter()
+                .map(|line| line.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let tell = CaseTellTool {
+            access: access.clone(),
+        };
+        let write = CaseWriteTool { access };
+
+        close();
         let answer = call(
             &tell,
-            json!({"case": id.as_str(), "whom": "Pedro Ruiz", "text": "x"}),
+            json!({"case": id.as_str(), "whom": "Mariana", "text": "x"}),
         )
         .await;
-        assert_eq!(answer["error_code"], json!(CASE_CLOSED), "{answer}");
+        assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
+        assert!(held().closed.is_some(), "a refusal leaves it closed");
+
+        // Pedro asks for one more thing: Ana reads it in the conversation she has.
+        let told = json!({"case": id.as_str(), "whom": "Ana", "text": "Vení con remito."});
+        let reopened = json!(format!(
+            "Case {id} was closed: it is open again. Close it once this is done."
+        ));
+        let answer = call(&tell, told.clone()).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer["reopened"], reopened);
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(
+            message.meta.thread_id.as_deref(),
+            Some("thread:sha256:nueva")
+        );
+        assert_eq!(held().closed, None);
+        assert_eq!(
+            last_lines(),
+            [
+                "Opened again.",
+                "You wrote to Ana López (ana@papelera.example), in their conversation (email)."
+            ]
+        );
+        // Open, the answer says nothing of it.
+        let answer = call(&tell, told.clone()).await;
+        assert_eq!(answer.get("reopened"), None, "{answer}");
+        assert!(sent.try_recv().is_ok(), "the second went");
+
+        close();
+        let answer = call(
+            &write,
+            json!({"to": "Ana", "text": "Subject: Copia\n\nHola", "case": id.as_str()}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer["case"], json!(id.as_str()));
+        assert_eq!(answer.get("opened"), None, "{answer}");
+        assert_eq!(answer["reopened"], reopened);
+        assert!(sent.try_recv().is_ok(), "it went");
+        assert_eq!(held().closed, None);
+        assert_eq!(last_lines()[0], "Opened again.");
+        assert_eq!(store.open_count().unwrap(), 1, "no second case");
+
+        close();
+        for index in 0..OPEN_CASES_MAX {
+            a_case(&store, &format!("case {index}"));
+        }
+        let opened = sy_timer.requests(MSG_CONVERSATION_OPEN).len();
+        for answer in [
+            call(&tell, told).await,
+            call(
+                &write,
+                json!({"to": "Ana", "text": "Hola", "case": id.as_str()}),
+            )
+            .await,
+        ] {
+            assert_eq!(answer["error_code"], json!(TOO_MANY_CASES), "{answer}");
+        }
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert_eq!(sy_timer.requests(MSG_CONVERSATION_OPEN).len(), opened);
+        assert!(held().closed.is_some());
     }
 
     /// FINDINGS A-484: after a machine's mail in Ana's conversation (an out-of-office answer), the
@@ -2999,6 +3213,170 @@ mod tests {
             .contains("\n\nYour other open cases (4, the soonest alarm first):\n"));
     }
 
+    /// §1.6, §3.1: a turn shows the closed cases its message may go on with, one line each: to whom
+    /// it was for and to whom was asked, each in their conversation, and by their person in another;
+    /// to no one else, nor on a task's due turn.
+    #[test]
+    fn a_turn_shows_the_closed_cases_its_message_may_go_on_with() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-closed-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let id = pedros_case(&store);
+        store
+            .close(
+                &id,
+                "Ana delivers on the 15th; Pedro told",
+                T0 + 10 * MINUTE,
+            )
+            .unwrap()
+            .unwrap();
+        let read =
+            |origin: &TurnOrigin| cases_turn_block(&store, zone(), at(T0 + DAY), origin).unwrap();
+        let in_another = CapabilityConversation {
+            thread_id: "thread:sha256:otra".to_string(),
+            ..new_conversation(ANA)
+        };
+        for origin in [
+            mail_origin(),
+            origin_in(new_conversation(ANA)),
+            origin_in(in_another),
+        ] {
+            let turn = read(&origin);
+            assert_eq!(
+                turn.block,
+                format!(
+                    "You have no open cases.\n\n\
+                     Closed cases, this conversation's first, then its person's. If this message \
+                     goes on with one, use its id: writing to someone of it (case_tell), or a task \
+                     in it (task_add), opens it again.\n\
+                     - {id} · whether Ana can deliver on the 15th · for Pedro Ruiz \
+                     (pedro@client.example) · asked Ana López (ana@papelera.example) · closed Mon \
+                     2026-11-30 12:35: Ana delivers on the 15th; Pedro told"
+                )
+            );
+            assert_eq!(turn.closed, [id.clone()]);
+            assert!(turn.whole.is_empty());
+        }
+
+        let stranger = CapabilityConversation {
+            thread_id: "thread:sha256:otra".to_string(),
+            ..new_conversation("ilk:7a1f0c3e-7777-4c2b-9d3e-0123456789ab")
+        };
+        let due = Task::of_timer(&timer("task:t7k2qm", DUE, "ask Ana again")).expect("a task");
+        for origin in [
+            origin_in(stranger),
+            TurnOrigin {
+                conversation: Some(conversation()),
+                ..TurnOrigin::of_task(&due)
+            },
+        ] {
+            let turn = read(&origin);
+            assert_eq!(turn.block, "You have no open cases.");
+            assert!(turn.closed.is_empty());
+        }
+    }
+
+    /// §3.1, §2.5: up to ten closed cases, the last closed first, each in one line however long its
+    /// texts and however many were asked; and within what the open ones leave of the 8 KiB.
+    #[test]
+    fn the_closed_cases_shown_are_few_and_short() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-closed-few-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let here = CaseConversation {
+            conversation: conversation(),
+            joined: CaseJoin::AskedIn,
+        };
+        let mut closed = Vec::new();
+        for index in 0..CASES_CLOSED_SHOWN as i64 + 2 {
+            let people = (0..5)
+                .map(|asked| CasePerson {
+                    ilk: format!("ilk:asked-{asked}"),
+                    role: CaseRole::Asked,
+                    label: format!("asked{asked}@papelera.example"),
+                })
+                .collect();
+            let new = NewCase {
+                what: "w".repeat(CASE_WHAT_MAX_CHARS),
+                people,
+                conversations: vec![here.clone()],
+                ..NewCase::default()
+            };
+            let id = store.open_case(&new, T0).unwrap().unwrap();
+            store
+                .close(&id, &"o".repeat(CASE_LINE_MAX_CHARS), T0 + index * MINUTE)
+                .unwrap()
+                .unwrap();
+            closed.insert(0, id);
+        }
+        let read = || cases_turn_block(&store, zone(), at(T0 + DAY), &mail_origin()).unwrap();
+        let turn = read();
+        assert_eq!(turn.closed, closed[..CASES_CLOSED_SHOWN]);
+        let line = turn.block.lines().last().expect("a line");
+        assert!(
+            line.contains(
+                "… · your own · asked asked0@papelera.example, asked1@papelera.example, \
+                 asked2@papelera.example and 2 more · closed "
+            ),
+            "{line}"
+        );
+        assert!(line.chars().count() < 450, "{line}");
+
+        // Two open ones, long: the closed ones take what is left.
+        for index in 0..2 {
+            let new = NewCase {
+                what: format!("big {index}"),
+                conversations: vec![here.clone()],
+                ..NewCase::default()
+            };
+            let id = store.open_case(&new, T0 + DAY).unwrap().unwrap();
+            for _ in 0..CASE_LOG_SHOWN {
+                store
+                    .note(&id, &"x".repeat(CASE_LINE_MAX_CHARS), T0 + DAY)
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        let turn = read();
+        assert!(
+            turn.block.len() <= CASES_BLOCK_MAX_BYTES,
+            "{}",
+            turn.block.len()
+        );
+        assert_eq!(turn.whole.len(), 1, "one fits");
+        assert!(
+            (1..CASES_CLOSED_SHOWN).contains(&turn.closed.len()),
+            "{}",
+            turn.closed.len()
+        );
+        assert_eq!(turn.closed, closed[..turn.closed.len()]);
+
+        // One the cap closed says so.
+        let forgotten = store
+            .open_case(
+                &NewCase {
+                    what: "forgotten".to_string(),
+                    ..NewCase::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .unwrap();
+        store.sweep(T0 + CASE_IDLE_DAYS * DAY).unwrap();
+        let case = store.case(&forgotten, 0).unwrap().expect("the case");
+        assert_eq!(
+            closed_line(&case, zone()),
+            format!(
+                "- {forgotten} · forgotten · your own · closed by the software {}",
+                zone().day_date_time(at(T0 + CASE_IDLE_DAYS * DAY))
+            )
+        );
+    }
+
     /// §2.5, §2.3: the blocks keep within 8 KiB, the map first, and a case that does not fit is
     /// named by id; a case the cap closed is named once, its alarms given back to cancel.
     #[test]
@@ -3075,9 +3453,9 @@ mod tests {
         assert!(again.expired.is_empty());
     }
 
-    /// §2.1: a person's message renews the route of each open case that holds their conversation
-    /// with them, and where they were asked, the case logs that they wrote; someone else's message
-    /// in the same thread renews nothing.
+    /// §2.1: a person's message renews the route of each case that holds their conversation with
+    /// them, and where they were asked, an open case logs that they wrote; someone else's message in
+    /// the same thread renews nothing.
     #[test]
     fn a_persons_message_renews_their_cases_and_logs_who_wrote() {
         let dir = std::env::temp_dir().join(format!(
@@ -3115,5 +3493,17 @@ mod tests {
         assert!(case_arrival(&store, &stranger, now_ms).unwrap().is_empty());
         let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
         assert_eq!(case.conversations[1].conversation, answered);
+        // Ana, once it closed: the route is renewed, and the case stays closed with no new line.
+        store.close(&id, "done", now_ms).unwrap().unwrap();
+        let closed = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        answered.reply_target =
+            Some(json!({"kind": "mail_reply", "params": {"message_id": "<ana-2@x>"}}));
+        assert_eq!(
+            case_arrival(&store, &answered, now_ms).unwrap(),
+            vec![id.clone()]
+        );
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.conversations[1].conversation, answered);
+        assert_eq!((&case.closed, &case.log), (&closed.closed, &closed.log));
     }
 }
