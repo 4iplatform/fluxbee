@@ -1416,6 +1416,12 @@ fn translate_cloud_op(
             refuse_tenant(tenant_id, op)?;
             Ok(("list_exposures", json!({})))
         }
+        // The installation's hives (docs/io-cloud-api.md §5.10), never a tenant's: no tenant, no
+        // params; `cloud_view` keeps what each is and whether it runs.
+        "list_hives" => {
+            refuse_tenant(tenant_id, op)?;
+            Ok(("list_hives", json!({})))
+        }
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): each relays to SY.admin's
         // action of its own name, for the claimed tenant, which SY.admin carries to SY.deploy as
         // the caller's (SY.deploy answers NOT_FOUND for another tenant's), with the params the SDK
@@ -1674,6 +1680,33 @@ fn cloud_view(op: &str, payload: Value) -> Value {
                 view.insert("state".to_string(), json!("deleted"));
             }
             Value::Object(view)
+        }
+        // The installation's hives (docs/io-cloud-api.md §5.10): which, what each is and whether it
+        // runs now, never how a hive is reached (its address, SSH user, Syncthing device, join).
+        "list_hives" => {
+            let hives: Vec<Value> = payload
+                .get("hives")
+                .and_then(Value::as_array)
+                .map(|hives| {
+                    hives
+                        .iter()
+                        .filter(|hive| hive.get("hive_id").is_some_and(Value::is_string))
+                        .map(|hive| {
+                            let field = |key: &str| hive.get(key).cloned().unwrap_or(Value::Null);
+                            json!({
+                                "hive_id": field("hive_id"),
+                                "role": field("role"),
+                                "alive": field("alive"),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "status": payload.get("status").cloned().unwrap_or_else(|| json!("ok")),
+                "count": hives.len(),
+                "hives": hives,
+            })
         }
         _ => payload,
     }
@@ -2394,8 +2427,9 @@ mod tests {
                 deploy_op if cloud_deploy_op_params(deploy_op).is_some() => json!({}),
                 _ => params.clone(),
             };
-            // An exposure is the installation's: its ops refuse a tenant (docs/io-cloud-api.md §5.8).
-            let claimed = (!EXPOSURE_OPS.contains(op)).then_some(tenant);
+            // An exposure is the installation's: its ops refuse a tenant (docs/io-cloud-api.md §5.8);
+            // so do the hives (§5.10).
+            let claimed = (!EXPOSURE_OPS.contains(op) && *op != "list_hives").then_some(tenant);
             let (action, _) = translate_cloud_op(op, claimed, &op_params)
                 .unwrap_or_else(|e| panic!("op {op} should translate: {e:?}"));
             assert_eq!(&action, expected_action, "op {op} action drift");
@@ -3150,6 +3184,41 @@ mod tests {
         assert_eq!(status["node_status"]["kind"], "IO");
         // Any other op answers as the hive does.
         assert_eq!(cloud_view("list_tokens", json!({"x": 1})), json!({"x": 1}));
+    }
+
+    /// The installation's hives (docs/io-cloud-api.md §5.10): what each is and whether it runs,
+    /// never how a hive is reached; a tenant is refused, and SY.admin gets no params.
+    #[test]
+    fn cloud_sees_each_hive_and_whether_it_runs_never_how_to_reach_it() {
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        assert!(translate_cloud_op("list_hives", Some(tenant), &json!({})).is_err());
+        assert_eq!(
+            translate_cloud_op("list_hives", None, &json!({})).unwrap(),
+            ("list_hives", json!({}))
+        );
+        let listed = cloud_view(
+            "list_hives",
+            json!({"status": "ok", "hives": [
+                {"hive_id": "motherbee", "role": "motherbee", "status": "alive", "is_local": true,
+                 "alive": true},
+                {"hive_id": "worker1", "role": "worker", "status": "connected",
+                 "address": "192.0.2.10", "ssh_user": "root", "syncthing_device_id": "ABC",
+                 "join": {"nat": {"public_ip": "198.51.100.7"}}, "created_at": "2026-01-01T00:00:00Z",
+                 "alive": false},
+                {"hive_id": "joining1"},
+                {"role": "worker"},
+            ]}),
+        );
+        assert_eq!(
+            listed,
+            json!({"status": "ok", "count": 3, "hives": [
+                {"hive_id": "motherbee", "role": "motherbee", "alive": true},
+                {"hive_id": "worker1", "role": "worker", "alive": false},
+                {"hive_id": "joining1", "role": null, "alive": null},
+            ]})
+        );
+        let empty = cloud_view("list_hives", json!({"status": "ok"}));
+        assert_eq!(empty, json!({"status": "ok", "count": 0, "hives": []}));
     }
 
     /// Stage 4: the tenant reads and the node lifecycle go to the admin, scoped to the claimed

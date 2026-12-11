@@ -104,6 +104,10 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     // `set_person_document`, which SY.admin takes from SY.cloud for a virtual person of the tenant
     // Cloud claims alone, never the whole document (`enforce_cloud_relay_content`).
     ("set_ed_settings", "set_person_document"),
+    // The installation's hives (docs/io-cloud-api.md §5.10): which there are, what each is and
+    // whether it runs now, never how to reach one. Like an exposure, the installation's: SY.cloud
+    // refuses an envelope tenant_id.
+    ("list_hives", "list_hives"),
 ];
 
 /// The params each of SY.deploy's orders takes from Fluxbee Cloud (docs/digital-executive-v1-stage-2.md
@@ -185,6 +189,7 @@ pub const CLOUD_EXPOSED_ACTIONS: &[&str] = &[
     "cd_catalog",
     "cd_tree",
     "set_person_document",
+    "list_hives",
 ];
 
 /// The [`CLOUD_EXPOSED_ACTIONS`] set computed from [`CLOUD_OP_ACTIONS`] (deduped, first-seen order).
@@ -313,7 +318,9 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "set_ed_settings", "category": "relay",
           "summary": "Change the settings of an ED of YOUR tenant (the envelope tenant_id), never who it is: params.ilk_id (the ED's, as cd_tree lists it) + params.settings, at least one of timezone (a zone as the IANA database spells it, such as Europe/Madrid), country_code (where the ED works), region_code, primary_language (the language it speaks by default), each text of at most 64 bytes, and deals_with (what the ED deals with, one paragraph of at most 1024 bytes: it answers that and leaves the rest to others); null removes region_code or deals_with. Identity writes a new version of the ED's document, which cd_tree shows; its conscious takes the settings within about 10 s, with no restart, and its pending tasks keep their instants, shown in the new zone. Returns {status, ilk_id, document_hash, file}; the same settings again change nothing. An ILK that is no ED of your tenant answers ILK_NOT_FOUND. INVALID_REQUEST: a zone the IANA database does not name so, a field it does not take, or an ED whose birth has not written its document yet. DOCUMENT_WRITE_FAILED, DB_NOT_READY and IDENTITY_UNAVAILABLE (retryable): send it again." },
         { "op": "cd_tree", "category": "relay",
-          "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Never a secret. No params." }
+          "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Never a secret. No params." },
+        { "op": "list_hives", "category": "relay",
+          "summary": "The installation's hives: {hives: [{hive_id, role, alive}], count}. role: motherbee, worker, ingress or egress (null while a hive's join is being accepted); alive: true while it runs and the main machine reaches it, false otherwise, null when the main machine cannot tell now. cd_deploy's params.hive takes a worker that is alive. Never an address or how a hive is reached. No envelope tenant_id, no params." }
     ])
 }
 
@@ -399,7 +406,8 @@ mod tests {
                 "cd_remove",
                 "cd_catalog",
                 "cd_tree",
-                "set_person_document"
+                "set_person_document",
+                "list_hives"
             ]
         );
     }

@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.195** (2026-12-08). Read from the code,
+> Contract as of **fluxbee 0.1.204** (2026-12-11). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -126,6 +126,7 @@ An error of the service comes back as `status:"error"` with the service's `error
   `list_cloud_actions`, `get_ilk` and `get_ilk_details`, and `delete_ilk` and `restore_ilk`.
 - **The exposure ops refuse one** (§5.8): an exposure is the installation's, not a tenant's, so any
   envelope `tenant_id` but `null` answers `INVALID_REQUEST` there (`null` reads as absent).
+  `list_hives` refuses one the same way (§5.10): the hives are the installation's.
 
 The hive's admin checks rule 3 again on its side for every relayed op, and the vault and the
 identity registry refuse anything of another tenant themselves.
@@ -252,6 +253,7 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `cd_catalog` | relay | yes | the packages your tenant is offered, with their forms and a connection's sheet |
 | `cd_tree` | relay | yes | your tenant's Digital Executives, their parts, connections and deployments |
 | `set_ed_settings` | relay | yes | change one of your EDs' settings: its zone, country, region and default language (from 0.1.184, §5.9) |
+| `list_hives` | relay | refused | the installation's hives: what each is and whether it runs now (from 0.1.204, §5.10) |
 
 *relay* = SY.cloud turns it into a hive admin action; *local* = SY.cloud answers it itself, the fast
 identity reads straight from the hive's registry in memory. *refused*: the op takes no tenant and
@@ -1989,6 +1991,36 @@ code: SY.cloud passes the hive's text as `error_detail` (§5.4), never the rest 
   answers `RUNTIME_NOT_AVAILABLE` from 0.1.180 (FINDINGS A-413; `RUNTIME_NOT_PRESENT` in 0.1.179):
   do not retry it, the runtime is not there. Every Fluxbee release says when a channel IO ships.
 
+### 5.10 Hives
+
+`list_hives` (from 0.1.204): the installation's hives, what each is, and whether it runs now. It
+is the installation's, not a tenant's: no envelope `tenant_id` (one is refused, §3) and no params.
+
+```bash
+post '{"op":"list_hives"}'
+```
+
+```json
+{"status": "ok", "op": "list_hives", "request_id": "…",
+ "result": {"status": "ok", "count": 4, "hives": [
+   {"hive_id": "egress1",   "role": "egress",    "alive": true},
+   {"hive_id": "ingress1",  "role": "ingress",   "alive": true},
+   {"hive_id": "motherbee", "role": "motherbee", "alive": true},
+   {"hive_id": "worker1",   "role": "worker",    "alive": true}]}}
+```
+
+| Field | Meaning |
+|---|---|
+| `hive_id` | the hive's name, the one `cd_deploy`'s `params.hive` takes |
+| `role` | `motherbee` (the main machine), `worker` (where nodes and EDs run), `ingress` or `egress` (the installation's ways in and out). `null` while a new hive's join is being accepted |
+| `alive` | `true` while the hive runs and the main machine reaches it; `false` when it does not (stopped, cut off, or its link older than the hive allows); `null` when the main machine cannot tell now (read it again) |
+
+**Where an ED can go:** a `worker` that is `alive`. Without `params.hive`, `cd_deploy` takes the
+live worker with the most room; one that is not alive answers `HIVE_UNAVAILABLE`.
+
+Never in the answer: how a hive is reached (its address, its SSH user, its Syncthing device, its
+join's details). A read; never `BUSY`.
+
 ---
 
 ## 6. Timeouts and retries
@@ -2175,6 +2207,12 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.204
+
+- **New op `list_hives`** (§5.10): the installation's hives, each with its `hive_id`, its `role` and
+  whether it is `alive`. No tenant, no params. A `worker` that is `alive` is where `cd_deploy`'s
+  `params.hive` can send a new ED. Nothing else changed.
 
 ### 0.1.195
 

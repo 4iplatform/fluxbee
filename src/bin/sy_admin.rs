@@ -12126,6 +12126,10 @@ fn enforce_cloud_relay_content(
         "list_tenants" => {
             only_fields(Some(params), &["limit", "cursor"])?;
         }
+        // The installation's hives (docs/io-cloud-api.md §5.10): no params, no tenant.
+        "list_hives" => {
+            only_fields(Some(params), &[])?;
+        }
         // The claimed tenant's LLM usage (docs/router-stream-v1.md §7.6), never every tenant's:
         // the root tenant's spending (Archi, the admin's executor) stays with the operator.
         "get_llm_usage" => {
@@ -16875,7 +16879,60 @@ async fn handle_admin_query(
     // /versions carries the installation's update (docs/hive-config-update-v1.md §7, stage 4).
     let response =
         installation_update::with_update_summary(&ctx.installation_update, action, response);
+    let response = with_hive_liveness(ctx, action, response);
     Ok(build_admin_http_response(action, response))
+}
+
+/// `list_hives` says which hives run now (`alive`): this one, and each the router's link state
+/// holds as fresh, as SY.deploy reads a worker it may deploy to (`alive_hives_from_lsa`). The
+/// registry's `status` is the join's, never whether the hive runs. A link state that cannot be
+/// read marks this hive alone, and the others `alive: null`: not known now.
+fn with_hive_liveness(
+    ctx: &AdminContext,
+    action: &str,
+    response: Result<serde_json::Value, AdminError>,
+) -> Result<serde_json::Value, AdminError> {
+    if action != "list_hives" {
+        return response;
+    }
+    let mut answer = response?;
+    mark_alive_hives(
+        &mut answer,
+        &ctx.hive_id,
+        alive_hives_from_lsa(ctx).as_deref(),
+    );
+    Ok(answer)
+}
+
+/// Each hive of a `list_hives` answer gets its `alive`: true for this hive; for every other,
+/// whether `alive` holds it, or null when the link state was not read (`None`).
+fn mark_alive_hives(answer: &mut serde_json::Value, this_hive: &str, alive: Option<&[String]>) {
+    let Some(hives) = answer
+        .get_mut("hives")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for hive in hives {
+        let Some(hive_id) = hive
+            .get("hive_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let value = if hive_id == this_hive {
+            serde_json::Value::Bool(true)
+        } else {
+            match alive {
+                Some(alive) => serde_json::Value::Bool(alive.contains(&hive_id)),
+                None => serde_json::Value::Null,
+            }
+        };
+        if let Some(entry) = hive.as_object_mut() {
+            entry.insert("alive".to_string(), value);
+        }
+    }
 }
 
 /// `list_nodes`, `list_tenant_nodes` and `list_versions` (FINDINGS A-198): the orchestrator answers
@@ -17003,6 +17060,7 @@ async fn handle_admin_query_with_payload(
     .await;
     let response =
         installation_update::with_update_summary(&ctx.installation_update, action, response);
+    let response = with_hive_liveness(ctx, action, response);
     Ok(build_admin_http_response(action, response))
 }
 
@@ -17750,7 +17808,7 @@ fn admin_action_summary(action: &str) -> &'static str {
             "List the public pages that are up, newest first: each one's publication_id (what unpublish_artifact takes), status, file name, content type, size, tenant, publisher, edge, and when it went up and expires. Never a link's key."
         }
         "hive_status" => "Read the local hive status summary.",
-        "list_hives" => "List all known hives.",
+        "list_hives" => "List all known hives: each one's registry entry, and alive (true while it runs and this hive reaches it, false otherwise, null when the router's link state cannot be read).",
         "get_hive" => "Read one hive definition.",
         "list_nodes" => {
             "List nodes for one hive only. Use inventory for system-wide node visibility."
@@ -29863,6 +29921,12 @@ fn remote_hive_is_stale(entry: &RemoteHiveEntry, now: u64) -> bool {
 }
 
 fn topology_hives_from_lsa(ctx: &AdminContext) -> Vec<String> {
+    alive_hives_from_lsa(ctx).unwrap_or_else(|| vec![ctx.hive_id.clone()])
+}
+
+/// The hives that run now: this one, and each the router's link state holds as fresh (neither
+/// deleted, nor stale, nor past `HEARTBEAT_STALE_MS`); `None` when the link state cannot be read.
+fn alive_hives_from_lsa(ctx: &AdminContext) -> Option<Vec<String>> {
     let mut hives = HashSet::new();
     hives.insert(ctx.hive_id.clone());
 
@@ -29870,20 +29934,15 @@ fn topology_hives_from_lsa(ctx: &AdminContext) -> Vec<String> {
     let reader = match LsaRegionReader::open_read_only(&shm_name) {
         Ok(reader) => reader,
         Err(err) => {
-            tracing::warn!(error = %err, "failed to open lsa region for OPA expected hives");
-            let mut fallback: Vec<String> = hives.into_iter().collect();
-            fallback.sort();
-            return fallback;
+            tracing::warn!(error = %err, "the router's link state cannot be opened: the hives that run are unknown");
+            return None;
         }
     };
-    let snapshot = match reader.read_snapshot() {
-        Some(snapshot) => snapshot,
-        None => {
-            tracing::warn!("lsa snapshot unavailable for OPA expected hives");
-            let mut fallback: Vec<String> = hives.into_iter().collect();
-            fallback.sort();
-            return fallback;
-        }
+    let Some(snapshot) = reader.read_snapshot() else {
+        tracing::warn!(
+            "the router's link state cannot be read now: the hives that run are unknown"
+        );
+        return None;
     };
     let now = now_epoch_ms();
     for entry in &snapshot.hives {
@@ -29896,7 +29955,7 @@ fn topology_hives_from_lsa(ctx: &AdminContext) -> Vec<String> {
     }
     let mut out: Vec<String> = hives.into_iter().collect();
     out.sort();
-    out
+    Some(out)
 }
 
 #[derive(Debug, Clone)]
@@ -30720,6 +30779,78 @@ mod tests {
         assert!(enforce_cloud_relay_content(relay, "get_ilk", &ilk).is_ok());
         // the operator (caller None) is not scoped
         assert!(enforce_cloud_relay_content(None, "delete_ilk", &ilk).is_ok());
+    }
+
+    /// The installation's hives through Cloud's door (docs/io-cloud-api.md §5.10): no params, no
+    /// tenant; the operator's own `list_hives` is not narrowed.
+    #[test]
+    fn cloud_relay_lists_the_hives_with_no_params() {
+        let relay = Some("SY.cloud@motherbee");
+        assert!(enforce_cloud_relay_content(relay, "list_hives", &json!({})).is_ok());
+        for params in [
+            json!({"tenant_id": "tnt:11111111-1111-4111-8111-111111111111"}),
+            json!({"hive_id": "worker1"}),
+        ] {
+            assert!(
+                enforce_cloud_relay_content(relay, "list_hives", &params).is_err(),
+                "{params}"
+            );
+        }
+        assert!(enforce_cloud_relay_content(None, "list_hives", &json!({"x": 1})).is_ok());
+    }
+
+    /// `list_hives` marks each hive alive or not from the router's link state: this hive always;
+    /// the others as the link state holds them, or null when it cannot be read.
+    #[test]
+    fn list_hives_says_which_hives_run_now() {
+        let answer = || {
+            json!({"status": "ok", "hives": [
+                {"hive_id": "egress1", "role": "egress", "status": "connected"},
+                {"hive_id": "joining1"},
+                {"hive_id": "motherbee", "role": "motherbee", "status": "alive", "is_local": true},
+                {"hive_id": "worker1", "role": "worker", "status": "connected"},
+                {"role": "worker"},
+            ]})
+        };
+        let alive_of = |answer: &serde_json::Value| -> Vec<serde_json::Value> {
+            answer["hives"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hive| hive.get("alive").cloned().unwrap_or(json!("absent")))
+                .collect()
+        };
+        let mut read = answer();
+        let alive = vec!["motherbee".to_string(), "worker1".to_string()];
+        mark_alive_hives(&mut read, "motherbee", Some(&alive));
+        assert_eq!(
+            alive_of(&read),
+            vec![
+                json!(false),
+                json!(false),
+                json!(true),
+                json!(true),
+                json!("absent")
+            ]
+        );
+        // The registry's entry stays as it is: alive is added beside its status.
+        assert_eq!(read["hives"][3]["status"], json!("connected"));
+        let mut unread = answer();
+        mark_alive_hives(&mut unread, "motherbee", None);
+        assert_eq!(
+            alive_of(&unread),
+            vec![
+                json!(null),
+                json!(null),
+                json!(true),
+                json!(null),
+                json!("absent")
+            ]
+        );
+        // An error answer has no hives, and stays as it is.
+        let mut error = json!({"status": "error", "error_code": "X"});
+        mark_alive_hives(&mut error, "motherbee", Some(&alive));
+        assert_eq!(error, json!({"status": "error", "error_code": "X"}));
     }
 
     #[test]
@@ -32233,6 +32364,8 @@ mod tests {
             // An ED's settings, SY.cloud's set_ed_settings (docs/digital-executive-v1-cloud-asks.md
             // §1.4).
             "set_person_document",
+            // The installation's hives (docs/io-cloud-api.md §5.10).
+            "list_hives",
         ]
         .into_iter()
         .collect();
