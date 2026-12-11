@@ -120,9 +120,11 @@ The case has Carlos on WhatsApp, and Juan asks by mail to forward his mail to Ca
 ## 4. io.email.imap
 
 - **The mail:**
-  - **Subject:** with `case_write`, a new conversation: `Fwd: ` and the forwarded message's subject. A
-    `Subject:` line at the head of the ED's text wins, as today. With `case_tell`, a mail of the
-    conversation: `Re: ` and its subject ([the mail threads](io/io-email-threads-v1.md) §4.3).
+  - **Subject:** with `case_write`, a new conversation: always `Fwd: ` and the forwarded message's subject;
+    a `Subject:` line at the head of the ED's text is left out (A-488, the operator: *"si, que el IO ponga
+    siempre Fwd: y el asunto"*). A message with no subject of its own (another channel's) takes the ED's
+    line, or its first line, after the `Fwd: `. With `case_tell`, a mail of the conversation: `Re: ` and its
+    subject ([the mail threads](io/io-email-threads-v1.md) §4.3).
   - **Body:** the ED's text, then the block *"---------- Forwarded message ---------"*: `From`, `Date`,
     `Subject`, `To` and `Cc` as the message had them. Then the forwarded body whole, never cut.
   - **Files:** the forwarded message's files and the ED's own, together.
@@ -178,9 +180,11 @@ Three parts on one branch, `coa/forwards`, since none works without the other tw
   - **With `case_tell`, the forward takes the quote's place.** A mail of the conversation quotes the mail it
     answers; with a forward, the forwarded message goes below the ED's text instead, so the mail carries one
     history, not two.
-  - **The subject with `case_write`:** the card asks for a `Subject:` line, which wins. So `forward`'s own
-    description tells the ED to leave it out on mail: the mail then goes as `Fwd: ` and the forwarded subject
-    (a `Fwd:` or `Fw:` it carried is not repeated).
+  - **The subject with `case_write`:** the card asks for a `Subject:` line, which won in 0.1.205. So
+    `forward`'s own description tells the ED to leave it out on mail: the mail then goes as `Fwd: ` and the
+    forwarded subject (a `Fwd:` or `Fw:` it carried is not repeated). 0.1.205's gate saw the ED write one in 1
+    forward of 3, so the mail went under the original subject without `Fwd: ` (FINDINGS A-488); since 0.1.206
+    the IO leaves the ED's line out and always gives `Fwd: ` and the forwarded subject (§4).
   - **The size:** the forwarded text goes inline up to 16 KiB and by its blob past it, so the ED's message
     stays within a router frame (128 KiB). No new bound on a mail.
 - **The skeleton** ([stage 2](io/io-skeleton-v1-stage-2.md) §10): `meta.context.io.forward` carries the

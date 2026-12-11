@@ -306,29 +306,39 @@ pub fn answer(answer: &Answer) -> Built {
 
 /// A new mail: its subject from its first line, `Subject: …`, as an answer's (§11, B5.3), which
 /// leaves its text; without one, its first line with text is the subject, and the text is whole.
+/// A forward's subject is always `Fwd: ` and the forwarded message's subject, and a `Subject:`
+/// line of the ED's is left out; only a message with no subject of its own (one of another
+/// channel) takes the ED's line, or its first line, after the `Fwd: ` (A-488).
 pub fn new_mail(mail: &NewMail) -> Built {
     let mut warnings = Vec::new();
-    let (subject, text) = split_subject(mail.text);
+    let (own, text) = split_subject(mail.text);
+    let own = own.filter(|subject| !subject.is_empty());
     let forwarded_subject = mail
         .forwarded
         .and_then(|forwarded| forwarded.subject.as_deref())
-        .map(forward_subject);
-    let (subject, text) = match (subject, forwarded_subject) {
-        (Some(subject), _) if !subject.is_empty() => (subject, text),
-        (_, Some(subject)) => (subject, text),
-        _ => {
-            let first = text
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty())
-                .unwrap_or_default();
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty());
+    let subject = match (mail.forwarded, forwarded_subject, own) {
+        (Some(_), Some(forwarded), own) => {
+            if own.is_some() {
+                warnings.push(
+                    "a forward's subject is 'Fwd: ' and the forwarded message's: the text's \
+                     'Subject:' line is left out"
+                        .to_string(),
+                );
+            }
+            forward_subject(forwarded)
+        }
+        (Some(_), None, Some(own)) => forward_subject(&own),
+        (Some(_), None, None) => forward_subject(&first_line(text)),
+        (None, _, Some(own)) => own,
+        (None, _, None) => {
             warnings.push(
                 "the new mail's text gives no subject on a 'Subject:' line: its first line is \
                  the subject"
                     .to_string(),
             );
-            let subject: String = first.chars().take(SUBJECT_FROM_LINE_MAX_CHARS).collect();
-            (subject.trim().to_string(), text)
+            first_line(text)
         }
     };
     let to = alone(Addr::new(mail.to, None), mail.ed.address);
@@ -351,6 +361,17 @@ pub fn new_mail(mail: &NewMail) -> Built {
     };
     let below = mail.forwarded.map_or(Below::Nothing, Below::Forwarded);
     finish(builder, text, mail.files, below, follow, warnings)
+}
+
+/// A text's first line with text, cut at `SUBJECT_FROM_LINE_MAX_CHARS`, as a subject.
+fn first_line(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let subject: String = first.chars().take(SUBJECT_FROM_LINE_MAX_CHARS).collect();
+    subject.trim().to_string()
 }
 
 /// `Fwd: ` and `subject` without the `Fwd:` or `Fw:` it carried.

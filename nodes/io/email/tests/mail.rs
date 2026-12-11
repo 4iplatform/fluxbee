@@ -737,20 +737,50 @@ fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
         .expect("the PDF");
     assert!(pdf.contents().starts_with(b"%PDF-1.4"));
 
-    // A `Subject:` line of the ED's wins.
+    // A `Subject:` line of the ED's is left out: a forward's subject is always `Fwd: ` and the
+    // forwarded mail's (A-488).
     let named = new_mail(&NewMail {
         ed,
         to: "carlos@acme.example",
         params: &NewParams::open(ED),
-        text: "Subject: El pedido de Juan\n\nCarlos, va lo de Juan.",
+        text: "Subject: Pedido 1BFDF\n\nCarlos, va lo de Juan.",
         files: &[],
         first: true,
         forwarded: Some(&forwarded),
     });
+    assert_eq!(named.warnings.len(), 1, "{:?}", named.warnings);
     let message = MessageParser::default()
         .parse(&named.raw)
         .expect("the mail");
-    assert_eq!(message.subject(), Some("El pedido de Juan"));
+    assert_eq!(message.subject(), Some("Fwd: Pedido 1BFDF"));
+    let text = message
+        .body_text(0)
+        .expect("a text part")
+        .replace("\r\n", "\n");
+    assert!(text.starts_with("Carlos, va lo de Juan."), "{text}");
+
+    // A message of another channel has no subject: the ED's line, after `Fwd: `.
+    let chat = Forwarded::of_text(
+        "Carlos Medina <+5491155550000> (whatsapp)".to_string(),
+        Some("Fri, 11 Dec 2026 13:30:00 +0000".to_string()),
+        "Ya firmé el remito.",
+        false,
+        Vec::new(),
+    );
+    let from_chat = new_mail(&NewMail {
+        ed,
+        to: "juan@client.example",
+        params: &NewParams::open(ED),
+        text: "Subject: Remito firmado\n\nJuan, Carlos firmó el remito.",
+        files: &[],
+        first: true,
+        forwarded: Some(&chat),
+    });
+    assert!(from_chat.warnings.is_empty(), "{:?}", from_chat.warnings);
+    let message = MessageParser::default()
+        .parse(&from_chat.raw)
+        .expect("the mail");
+    assert_eq!(message.subject(), Some("Fwd: Remito firmado"));
 }
 
 /// docs/digital-executive-v1-forwards.md §4: to someone of a case, a mail of their conversation,
