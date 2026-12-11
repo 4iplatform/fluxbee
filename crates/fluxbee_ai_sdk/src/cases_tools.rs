@@ -3256,7 +3256,7 @@ mod tests {
                      2026-11-30 12:35: Ana delivers on the 15th; Pedro told"
                 )
             );
-            assert_eq!(turn.closed, [id.clone()]);
+            assert_eq!(turn.closed, vec![id.clone()]);
             assert!(turn.whole.is_empty());
         }
 
