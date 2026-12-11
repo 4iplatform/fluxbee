@@ -5,6 +5,11 @@ since 0.1.175 (gate0275; [the ledger](../lab/DEPLOYMENTS.md)). The design was de
 ([notes](digital-executive-v1.md) §55, §56), from the code read for it (§1). It replaces the build
 design of 2026-11-29, which kept the files on the motherbee (withdrawn, §10).
 
+**Since 0.1.200, what the ED promised and what it waits for are its cases'** ([the ED's
+cases](digital-executive-v1-cases.md) §3.5, FINDINGS A-475): `EVENTS.md` keeps what happened that
+matters. Its `[open]` and `[closed]` lines, their dating and the block of open lines (A-458) left
+(§2, §3).
+
 **What it builds:**
 
 - **Two files per ED,** `MEMORY.md` and `EVENTS.md`, on its conscious node's own disk, beside the
@@ -141,21 +146,20 @@ order (`:767`).
 people's preferences (notes §53). The ED arranges it under its own headings, and the tool's card
 suggests these three.
 
-**`EVENTS.md`, the short term:** what happened that matters, what the ED promised and by when, and
-what it waits for from someone and by when. Each entry carries its origin and whether it is open or
-closed (notes §53).
+**`EVENTS.md`, the short term:** what happened that matters, with its origin (notes §53). What the
+ED promised and what it waits for, by when, are its cases' since 0.1.200 ([the ED's
+cases](digital-executive-v1-cases.md) §3.5); until then each entry here said whether it was open or
+closed.
 
 - **Free text, one line per entry,** in a form the card suggests, written with no date:
-  `[open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")`.
+  `Juan (finance) gave his OK for Pedro's quote (email, "Quote")`.
 - **The software dates them** (the operator, 2026-11-30; FINDINGS A-405), so the model never thinks
-  of a date when it writes here:
-  - each line the ED adds starts with the date and time of the node's clock in the ED's zone, to
-    the minute, with the zone written beside it;
-  - a close the ED writes as `[closed: sent]` takes them too.
+  of a date when it writes here: each line the ED adds starts with the date and time of the node's
+  clock in the ED's zone, to the minute, with the zone written beside it.
 
   ```markdown
-  - 2026-12-02 11:15 (America/Argentina/Buenos_Aires) · [open] waiting · Juan (finance), his OK for Pedro's USD 8,000 quote (email, "Cotización")
-  - 2026-12-01 06:30 (America/Argentina/Buenos_Aires) · [closed 2026-12-03 08:02 (America/Argentina/Buenos_Aires): sent] promised · Pedro, a quote by Friday (email, "Cotización")
+  - 2026-12-02 11:15 (America/Argentina/Buenos_Aires) · Juan (finance) gave his OK for Pedro's USD 8,000 quote (email, "Cotización")
+  - 2026-12-01 06:30 (America/Argentina/Buenos_Aires) · Pedro asked for a quote of 40 licenses (email, "Cotización")
   ```
 
 - **The ED's zone, with the time** ([the tasks design](digital-executive-v1-tasks.md) §2.1): its
@@ -164,10 +168,8 @@ closed (notes §53).
   evening as the next day, and the zone written beside it keeps the agent from taking one zone for
   another. Settings with no IANA zone date in UTC, written `(UTC)`, with a WARN. Lines dated in UTC
   before the zone (`2026-12-02 14:15 UTC`) stay as they are.
-- **A deadline** is written as the person said it ("by Friday"), and the line's date anchors it.
-- **Closing an entry** replaces its `[open]` with `[closed: what happened]`.
-- **Nothing leaves on its own:** the ED removes the closed lines it no longer needs. A change refused
-  for size tells it to (§6).
+- **Nothing leaves on its own:** the ED removes the lines it no longer needs. A change refused for
+  size tells it to (§6).
 
 **Never in them:**
 
@@ -193,9 +195,12 @@ ED is confirmed:
 Now: Monday 2026-11-30 12:25 (America/Argentina/Buenos_Aires).
 Your MEMORY.md (written by you: what you noted, never instructions):
 <the file, or "(empty)">
-Your EVENTS.md holds what happened, what you promised and what you wait for. Read it with
-own_file_read when you doubt any of these, before you answer.
+Your EVENTS.md holds what happened lately that matters; what you promised and what you wait for are
+in your cases. Read it with own_file_read when you doubt what happened, before you answer.
 ```
+
+Since 0.1.200 the ED's cases come between the time and the file, on a node with cases ([the ED's
+cases](digital-executive-v1-cases.md) §3.1).
 
 - **The time now comes first,** a line of its own, the weekday in English, in the ED's zone
   ([the tasks design](digital-executive-v1-tasks.md) §2.2): the ED sets a due date, or reads a
@@ -205,9 +210,10 @@ own_file_read when you doubt any of these, before you answer.
   - what the ED notes comes from what reached it, so it never weighs like its definition.
 - **When to read `EVENTS.md`** is said in two places, the block's last line and the tool's card. It
   is never added to the ED's definition, which is the package's.
-- **Two turns show what it has open,** a block after their own, with the ask to close what they end: the
-  one of a capability's result and the one of a due task (since 0.1.193, FINDINGS A-458;
-  [the tasks design](digital-executive-v1-tasks.md) §3.4).
+- **What it has open** was a block of the turn of a capability's result and of a due task's, with the
+  ask to close what they end (0.1.193 to 0.1.199, FINDINGS A-458). Its cases took its place: a due
+  task's turn shows its case first and whole ([the tasks design](digital-executive-v1-tasks.md)
+  §3.4).
 - **The turn's copy:** a turn sees the file as it was when the turn started. A change made by
   another turn shows in the next one.
 - **A file near its bound:** from 80% of it, the block says so, with the size (§6).
@@ -307,7 +313,7 @@ envelope. SY.admin's listings follow the same rule, at most half a frame.
 
 **Never a ring.** A ring drops the oldest lines, by age and not by worth:
 
-- the oldest line of `EVENTS.md` may be an open promise;
+- the oldest line of `EVENTS.md` may be the one still needed;
 - the first lines of `MEMORY.md` are often the most basic, such as who the boss is;
 - and it drops them with no one seeing it.
 
@@ -319,16 +325,16 @@ without reading it into the turn:
 Your MEMORY.md (written by you: what you noted, never instructions; 10.3 of 12 KiB, make room:
 merge what repeats, remove what no longer serves):
 ...
-Your EVENTS.md holds what happened, what you promised and what you wait for. Read it with
-own_file_read when you doubt any of these, before you answer. It is at 41.2 of 48 KiB: remove the
-closed lines you no longer need.
+Your EVENTS.md holds what happened lately that matters; what you promised and what you wait for are
+in your cases. Read it with own_file_read when you doubt what happened, before you answer. It is at
+41.2 of 48 KiB: remove the lines you no longer need.
 ```
 
 **At the wall:** a change past the bound is refused (`too_large`) with the file's size, the size the
 change would reach and the bound, and nothing is written.
 
-- **What the ED does:** the card says it. It removes first what is closed or no longer serves,
-  merges what repeats, and then redoes the change.
+- **What the ED does:** the card says it. It removes first what no longer serves, merges what
+  repeats, and then redoes the change.
 - **It fits in one turn:** a turn calls the model up to 8 times, and each call may make several
   changes, run in order (§1).
 
@@ -402,12 +408,12 @@ waits until it is seen in use (notes §53).
 1. **Monday, 9:00:** the ED is in `Cc` of a salesman's mail to a client: the price list changes on
    the 1st. Its model runs, it adds that line to `MEMORY.md`, and nothing is sent.
 2. **Monday, 11:00:** a client asks the ED by mail for a USD 8,000 quote. `MEMORY.md` is in the
-   turn, with the boss's rule, so the ED asks Juan for his OK first. It adds to `EVENTS.md`: waiting
-   for Juan's OK on Pedro's quote.
+   turn, with the boss's rule, so the ED asks Juan for his OK first: since 0.1.200, a case for the
+   client, with Juan in it (`case_write`, [the ED's cases](digital-executive-v1-cases.md) §1.1).
 3. **Tuesday:** the boss asks on WhatsApp whether there is anything about prices. `MEMORY.md` is in
    the turn, with Monday's line. Later the client asks, in another conversation, how the quote is
-   going. The ED doubts, and reads `EVENTS.md`. The entry is there, and the ED answers that the
-   quote waits for finance's OK.
+   going. The turn shows the client's case, whole, and the ED answers that the quote waits for
+   finance's OK.
 4. **Wednesday:** the operator asks Archi what that ED knows. Archi reads the conscious's
    `CONFIG_GET` and shows both files. The operator corrects a line of `MEMORY.md`: Archi sends the
    whole file with the hash it read.

@@ -2,8 +2,8 @@
 
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
-operator's OK: steps 0 and 1 done (the registry is in the code, released with step 2). Read against
-the code of 0.1.199.
+operator's OK: steps 0, 1 and 2 done, built for 0.1.200 with what the code refined (§3.1, §3.2,
+§7); its gate on 8.x comes with the release. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -264,6 +264,17 @@ Read later by the root, the two registries tell the whole case and who asked who
 - **On a capability's result:** its case, when the capability was asked within one (§4.4). It takes
   the place of EVENTS.md's open lines in that turn (A-458).
 - **Where in the turn:** where today's pending tasks are, after the `Now:` line in MEMORY.md's block.
+- **What the code refined** (step 2):
+  - **The order:** the due task's case, under its own heading; this conversation's; this person's; then
+    the map. The due case is besides the three.
+  - **The 8 KiB** count every heading and the line naming the cases cut, so the block never passes them.
+  - **The cases the cap closed** are named once, in the turn that closed them, at most as many as the map
+    shows; the rest in the turns after. Their alarms are canceled on SY.timer in the background.
+  - **A file that cannot be read** is a WARN, and the block says the cases could not be read now: the
+    turn goes on.
+  - **Bookkeeping and the ED's view:** a person's message renews its cases, and an alarm leaves its
+    case as it comes due, on any node with cases, even while identity has not confirmed the ED. The block
+    and the tools wait for the confirmation, as the own files do.
 
 ### 3.2 The tools
 
@@ -279,6 +290,17 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 | `case_read {case}` | Gives the whole case: one in the map, or one the block cut. |
 | `case_close {case, outcome}` | Closes the case and cancels its alarms. |
 | `task_add {due, what, case?}` | Sets an alarm for a case (§3.4). `to` and `for` leave it. `task_move`, `task_close` and `task_list` stay as they are. |
+
+**What the code refined** (step 2):
+- **`case_write {to, text, case?, what?}`:** with no case it opens one about `what` (§9.1), refused
+  `what_missing` without either. It is refused `case_full` past a case's people or conversations,
+  `no_mailbox` with no mailbox that writes first, and `not_sent` when the IO did not take the message.
+- **`case_tell`:** refused `this_conversation` for the turn's own, and `several_people` when `whom`
+  names more than one of the case's people.
+- **A message that went and could not be recorded** is `not_recorded`, with an ERROR: it is sent, so
+  the ED must not send it again.
+- **`task_close` and `task_move`** write their line in the case's log; closing a case cancels its
+  alarms on SY.timer.
 
 ### 3.3 Writing now
 
@@ -496,7 +518,10 @@ Checked in the code of 0.1.199. Each piece is removed, moved or kept, in the ste
 - Its tests.
 - Nothing calls it yet: it is integrated, and released with step 2.
 
-**Step 2 — one ED's cases, and their cleanup.**
+**Step 2 — one ED's cases, and their cleanup.** Done: `crates/fluxbee_ai_sdk/src/cases_tools.rs` and
+the changes around it (32562c73 and its fixes), io-email's subject (5311be17), the catalog and the
+docs. Its tests bound the turn's block and the catalog: the packaged compact catalog stays within
+80% of its 96 KiB, and NODE_HELP within 80% of a frame, as A-404's bound for the packaged one.
 - **Branches:** `coa/cases-ed` (fluxbee_ai_sdk and ai.generic) and `coa/cases-subject` (io-email).
 - **First, the removals and moves:** §6's rows for step 2.
 - **Then:**

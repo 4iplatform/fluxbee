@@ -2155,7 +2155,7 @@ messages) or `agent`. The identity SHM carries it to every hive.
 **An ED's own memory** (docs/digital-executive-v1-memory.md). An ED keeps two files of its own on
 its conscious's disk, beside the conscious's `config.json`: `MEMORY.md`, what lasts (how the
 company works, who is who, its people's preferences), and `EVENTS.md`, the short term (what
-happened, what it promised and what it waits for, each line open or closed). The conscious writes
+happened that matters; what it promised and what it waits for are its cases', below). The conscious writes
 them with its own tools (`own_file_read`, `own_file_edit`), reads `MEMORY.md` in every turn and
 `EVENTS.md` when it doubts. A mail the ED was only copied on, a machine's mail and a bounce run its
 model so it notes what matters; nothing it writes then is sent. A removed ED's files go with its
@@ -2184,15 +2184,30 @@ conscious.
   (the conversation's turns, feelings, episodes), and never instructions: the conscious reads them
   as what it noted.
 - **Their dates** are in the ED's zone, written beside each one:
-  `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · ...`. The zone is the
+  `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · Juan (finance) gave his OK ...`. The zone is the
   `timezone` of the ED's person's document (its settings, which `set_person_document` changes; the
   conscious takes a new one within about 20 s, with no restart), or of its personality asset while
   its person has no document. Settings with no IANA zone date in UTC, `(UTC)`, and lines written in
   UTC before the zone stay as they are.
 
+**An ED's cases** (docs/digital-executive-v1-cases.md). Each thing an ED deals with for someone is a
+case: what it is about, whom it is for, the people it asked or told and their conversations, a log
+of what was done, and its alarms (its tasks). The conscious keeps them in `cases.db`, a SQLite file
+beside its `config.json`, and opens, writes in and closes them with its own tools (`case_open`,
+`case_write`, `case_tell`, `case_note`, `case_read`, `case_close`). Every turn of the ED shows the
+cases of its conversation and of the person writing, whole, and a one-line map of the rest. A case
+nothing moves in for 30 days is closed by the conscious, and a closed case is deleted 30 days later.
+Removing the ED takes its cases with its conscious.
+
+- **Archi does not read them yet:** reading an ED's cases is its own talk (the doc's §8). To know
+  what an ED has pending, ask it, in a conversation with it.
+- **A correction goes through the ED,** as its tasks' does: tell it what to note in a case, which to
+  close or what to open. Nothing but its conscious writes its cases.
+
 **An ED's tasks** (docs/digital-executive-v1-tasks.md). An ED keeps a to-do of its own: each task is
-a timer of its conscious on its hive's SY.timer, which the conscious sets, lists, moves and closes
-with its own tools (`task_add`, `task_list`, `task_move`, `task_close`). When a task is due it runs
+a timer of its conscious on its hive's SY.timer, an alarm of one of its cases, which the conscious
+sets, lists, moves and closes with its own tools (`task_add`, `task_list`, `task_move`,
+`task_close`). When a task is due it runs
 as a turn of the conscious in the conversation it was set in, and the answer reaches that person; a
 task set where there was no one to answer runs and sends nothing. Every turn of the ED starts with
 its date and time now, in its zone. Removing the ED takes its tasks with its conscious.
@@ -2201,14 +2216,15 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
   /hives/<hive>/timer/timers?owner_l2_name=<conscious>` (the conscious's node name is in
   `cd_tree`). A task is a pending timer whose `metadata` is `{"kind": "task", "schema": 1}` and
   whose `client_ref` is `task:<id>` (`task:t7k2qm`, the id the ED's template shows): its
-  `fire_at_utc_ms` is when it is due, and its `payload` holds `what`, `for`, `set_at_utc_ms`,
-  `zone`, the `conversation` its answer goes into, and `to` for a task that writes first. Any other timer of the conscious is no
-  task. The list is SY.timer's own page (10.1.1).
-- **An ED writes first** with a task (docs/digital-executive-v1-writes-first.md): ask it to write to
-  someone, by a name it knows or an address. It opens a new conversation through its own mailbox and
-  writes a new mail about a minute later; the person's answer falls in that thread. An address
-  nobody registered goes only if it is written in the message that asks. An ED with no mailbox of
-  its own says so.
+  `fire_at_utc_ms` is when it is due, and its `payload` holds `what`, `set_at_utc_ms`, `zone` and
+  the `conversation` its answer goes into; one set before 0.1.200 may carry a `for` or a `to`, no
+  longer read. Its case is in the ED's cases, not in the timer. Any other timer of the conscious is
+  no task. The list is SY.timer's own page (10.1.1).
+- **An ED writes first** with `case_write` (docs/digital-executive-v1-cases.md §3.3): ask it to write
+  to someone, by a name it knows or an address. It opens a new conversation through its own mailbox
+  and sends the mail in that same turn, and the person joins the case; their answer falls in that
+  thread, and the ED tells whoever asked in their own conversation. An address nobody registered
+  goes only if it is written in the message that asks. An ED with no mailbox of its own says so.
 - **A correction goes through the ED:** tell it, in a conversation with it, to move, close or set a
   task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
 - **A task not done is logged:** a fire SY.timer could not deliver within its hour is its

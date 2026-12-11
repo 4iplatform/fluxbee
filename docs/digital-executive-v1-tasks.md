@@ -5,6 +5,11 @@ operator's calls of 2026-11-30 ([notes](digital-executive-v1.md) §58) and the c
 reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408. A-406 and
 A-407 fixed in 0.1.177; A-408's fix, §3.7, LIVE in 0.1.178 (gate0278).
 
+**Since 0.1.200 a task is an alarm of one of the ED's cases** ([the ED's
+cases](digital-executive-v1-cases.md) §3.4, FINDINGS A-475): `task_add` takes `case`, and its `for`
+and `to` left it (§3.2, §3.3); the block of pending tasks became the map of open cases (§3.7); a due
+task's turn reads its case, whole, where it read the open lines of `EVENTS.md` (§3.4).
+
 **What it builds:**
 
 - **The ED's time:**
@@ -153,14 +158,16 @@ One SY.timer one-shot per task:
 - **`payload`** (§3.2), at most a few KiB, well inside SY.timer's 32:
 
   ```json
-  {"what": "...", "for": "...", "set_at_utc_ms": 0, "zone": "America/Argentina/Buenos_Aires",
+  {"what": "...", "set_at_utc_ms": 0, "zone": "America/Argentina/Buenos_Aires",
    "conversation": {"thread_id": "...", "person_ilk": "...", "io_node": "...", "channel": "email",
                     "entrypoint": {"kind": "address", "id": "..."}, "reply_target": {}}}
   ```
 
   A payload is read field by field: a task set before 2026-12-05 still carries a `from`, passed
   over, and a conversation without `channel` and `entrypoint`, whose answer the IO skeleton does not
-  take (FINDINGS A-422).
+  take (FINDINGS A-422); one set before 0.1.200 may carry a `for` or a `to`, passed over too.
+  **Its case is not in it:** the ED's cases keep their alarms, by the task's id, in the node's own
+  file (cases §2.1, §5).
 
 - **`missed_policy`: `fire`.** A task due while SY.timer was down fires when SY.timer starts again.
 - **Its due time is the timer's own** (`fire_at_utc_ms`), shown in the zone. So `task_move` changes
@@ -170,18 +177,20 @@ One SY.timer one-shot per task:
 
 ### 3.2 The template
 
-**The ED writes three things:**
+**The ED writes two things, and may name a case:**
 
 | Field | What | Bound |
 | --- | --- | --- |
 | `due` | `YYYY-MM-DD HH:MM`, in its zone | 1 minute to 366 days ahead |
 | `what` | what to do, with what it will need then | 1,000 characters |
-| `for` | whom it concerns, as the ED knows them; optional | 200 characters |
+| `case` | the case it is an alarm of, open; optional (§3.3) | its id, `c4m2xa` |
 
 - **`due` is exactly `YYYY-MM-DD HH:MM`**, on the ED's clock. A time the clock skips at a change of
   time is `invalid_due`; one it passes twice, as it turns back, is its first.
-- **`what` and `for` are kept on one line,** each run of whitespace or control characters one space,
-  so the template stays three lines. The bounds count characters.
+- **`what` is kept on one line,** each run of whitespace or control characters one space, so the
+  template stays three lines. The bound counts characters.
+- **Until 0.1.200** the ED wrote a third thing, `for`, whom the task concerned, on a `For:` line. The
+  case's people say it now ([the ED's cases](digital-executive-v1-cases.md) §3.4).
 
 **The software writes the rest:**
 
@@ -204,8 +213,11 @@ subject.
 ```text
 Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
-For: Pedro (pedro@client.example)
+Case: c4m2xa
 ```
+
+The `Case:` line is read from the ED's cases as the task is shown: a task of no case, set before
+0.1.200, has none.
 
 ### 3.3 The four functions
 
@@ -213,23 +225,31 @@ They are base tools of the AI SDK, offered as the own-file tools are: to a node 
 `speaks_as`. They answer `not_confirmed` until identity confirms the ED, and they reach only the
 timers marked as tasks.
 
-- **`task_add {due?, what, for?, to?}`:** schedules the task, and answers it in the template.
-  - **Refusals:** `invalid_due` (no such date and time, or one the zone skips at a clock change, or
-    none with no `to`), `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and
-    `timer_unavailable` (SY.timer did not answer, retryable).
-  - **`to` writes first** (since 0.1.197, [its design](digital-executive-v1-writes-first.md)): the
-    task's conversation is a new one, opened through the ED's mailbox with the person the software
-    finds by a name or an address; with no `due` it is due a minute after. Its own refusals:
-    `no_mailbox`, `not_registered`, `several_people`, `no_such_person` and `not_opened`.
+- **`task_add {due, what, case?}`:** schedules the task, and answers it in the template, with its
+  case.
+  - **Refusals:** `invalid_due` (no such date and time, or one the zone skips at a clock change),
+    `too_soon`, `too_far`, `too_long`, `limit` (10,000 pending) and `timer_unavailable` (SY.timer
+    did not answer, retryable).
+  - **Its case** (since 0.1.200, [the ED's cases](digital-executive-v1-cases.md) §3.4, §9.1): `case`
+    names an open one, and the task is its alarm. Without it, a case about `what` opens in this
+    conversation, for its person, with the task as its alarm, and the answer says so in `opened`:
+    `Case c4m2xa opened, for Pedro Ruiz (pedro@client.example), in this conversation.` The case is
+    asked before SY.timer, so a task its case cannot keep is seldom set. Its refusals: `no_such_case`,
+    `case_closed`, `too_many_cases` (200 open) and `cases_unavailable`.
+  - **Writing first left it** with `to` (0.1.197 to 0.1.199, [its
+    design](digital-executive-v1-writes-first.md)): `case_write` writes now, in the turn that holds
+    the request (cases §3.3).
 - **`task_list {}`:** the pending tasks in the template, the soonest first. It shows at most 50,
   with a line that counts the rest. The count is exact: it reads every pending timer of the
   conscious, up to 1,000 at a time, and counts those marked as tasks.
 - **`task_close {task, outcome}`:** cancels the task's timer. `outcome` is at most 200 characters on
   one line, such as "done: sent" or "dropped: Pedro got it elsewhere".
-  - It goes to the node's log and to the answer.
-  - The card asks the ED to close its line in `EVENTS.md` too, if it has one. Nothing does it on
-    its own.
-- **`task_move {task, due}`:** moves the timer, with the same checks as `task_add`.
+  - It goes to the node's log, to the answer and to its case's log:
+    `The alarm t7k2qm was closed: done: sent`.
+  - The card says: when the whole case is done, close the case instead (`case_close`), and its
+    tasks go with it.
+- **`task_move {task, due}`:** moves the timer, with the same checks as `task_add`. Its case's alarm
+  moves with it, with a line in its log: `The alarm t7k2qm moved to Fri 2026-12-04 09:00.`
   - **In the turn a task is due in,** its timer has already fired: SY.timer saves a one-shot as
     fired before it sends it. `task_move` of that task sets it again: a new one-shot under its id
     (a `client_ref` is unique among the pending only), its payload as it was, when it was set
@@ -261,30 +281,39 @@ timers marked as tasks.
     0.1.192, FINDINGS A-454).
 - **Any other `TIMER_FIRED`** is handled as today.
 
-**The turn's blocks:** the `MEMORY.md` block with its time (§2.2), the task's, then what the ED has
-open in `EVENTS.md`:
+**The turn's blocks** (since 0.1.200): the `MEMORY.md` block with its time (§2.2) and the ED's
+cases, the task's case first and whole ([the ED's cases](digital-executive-v1-cases.md) §3.1), then
+the task's:
 
 ```text
+Now: Friday 2026-12-04 09:00 (America/Argentina/Buenos_Aires).
+The case of your task due now:
+Case c4m2xa · open since Mon 2026-11-30 12:25 (America/Argentina/Buenos_Aires)
+What: send Pedro the updated quote for 40 licenses, after Juan's OK
+For: Pedro Ruiz (pedro@client.example), in this conversation
+Alarms: none
+Log, its last 2 lines:
+- Wed 2026-12-02 15:10 · Your note: Juan gave his OK for the quote
+- Fri 2026-12-04 09:00 · The alarm t7k2qm came due.
+…
 A task of yours is due now:
 Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 What: send Pedro the updated quote for 40 licenses, after Juan's OK
-For: Pedro (pedro@client.example)
+Case: c4m2xa
 Your answer goes to that conversation. Do the task now, or move it (task_move).
-
-What you have open in EVENTS.md:
-- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · Pedro, the quote on Friday
-If this turn finishes one of them, close its line before you answer, with own_file_edit: nothing does that on its own.
 ```
 
 - **A late fire** says by how much, past a minute late, by the node's clock at the turn's start.
 - **The line after the task** says the answer goes to that conversation only when it can reach a person
   there: the conversation names an IO node and carries a `reply_target`. Otherwise it says that nothing
   written here is sent.
-- **What it has open** is there since 0.1.193 (FINDINGS A-458), in this turn and in the one of a
-  capability's result, since each ends something the ED had noted. It had left open in its notes what it
-  had already done, and told a person it was still pending. 0.1.192 only asked it to close the line if
-  it had one, and one time in three it answered without looking. The lines are as the file holds them,
-  the newest within 4 KiB; with none open, the block is not there.
+- **The alarm leaves its case** as the fire is taken, before anything else the turn does, with the line
+  `The alarm t7k2qm came due.`: the case shows what is still pending. `task_move` in that turn sets
+  the task again, and it is the case's alarm again.
+- **Its case, whole,** took the place of what the ED had open in `EVENTS.md` (FINDINGS A-458, 0.1.193
+  to 0.1.199), in this turn and in the one of a capability's result. It had left open in its notes
+  what it had already done, and told a person it was still pending. The case's log says what was
+  done.
 
 **Its answer** goes into the task's conversation, as a capability's result's does
 (`address_to_conversation`): to the IO node, for the person, in the thread, with the conversation's
@@ -302,8 +331,8 @@ If this turn finishes one of them, close its line before you answer, with own_fi
   engine) or fails answers nothing, with a WARN, since an error would reach a person who did not
   write. The runtime sends only a `user` answer that is no error.
 
-**After it fires,** the one-shot is `fired`, so it leaves the list by itself. The ED notes in
-`EVENTS.md` whatever it sees fit.
+**After it fires,** the one-shot is `fired`, so it leaves the list by itself, and the alarm its case.
+The ED notes in the case what came of it (`case_note`), or closes it (`case_close`).
 
 ### 3.5 Who else reaches the tasks
 
@@ -318,8 +347,8 @@ If this turn finishes one of them, close its line before you answer, with own_fi
 
 A fire has no thread for the router, so the task's turn does not get cognition's package (§1).
 
-- **What the turn does see:** `MEMORY.md`, the task, and what `EVENTS.md` has open; the rest of it, if
-  the ED reads it.
+- **What the turn does see:** `MEMORY.md`, the task and its case, whole (since 0.1.200); `EVENTS.md`,
+  if the ED reads it.
 - **What it does not see:** the conversation's last turns.
 
 This is point 1 for the operator's review (§9).
@@ -333,6 +362,11 @@ a second task instead of moving the first. Its turn held no trace of the earlier
 alone did not make it list first.
 
 **Decided (the operator, 2026-11-30):** both of the two ways.
+
+**Since 0.1.200 both moved to the ED's cases** ([the ED's cases](digital-executive-v1-cases.md) §3.1,
+§3.2, §6): the block of pending tasks is the map of the ED's open cases, each with its next alarm,
+read from the node's own file instead of SY.timer; `same_person` is `case_open`'s, the same person's
+open cases. What follows is how it was from 0.1.178 to 0.1.199.
 
 **1. Its pending tasks in every turn,** right after the `Now:` line of the `MEMORY.md` block, on a
 confirmed ED's conscious, in the template:
@@ -367,7 +401,6 @@ read within the same 2 s.
 | What | Bound | Why |
 | --- | --- | --- |
 | A task's `what` | 1,000 characters | it holds what the ED will need |
-| A task's `for` | 200 characters | a name and an address |
 | `task_close`'s `outcome` | 200 characters | a line in the log |
 | Due | 1 minute to 366 days ahead | SY.timer's own |
 | Pending tasks | 10,000 per conscious | SY.timer's per owner |
@@ -380,17 +413,15 @@ read within the same 2 s.
 1. **Monday 12:25 (Buenos Aires):** Pedro asks the ED by mail for the updated quote, for Friday.
    The ED needs Juan's OK first.
    - It answers Pedro.
-   - It adds to `EVENTS.md`: `- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open]
-     promised · Pedro, the updated quote by Friday (email, "Cotización")`.
    - It sets `task_add {due: "2026-12-04 09:00", what: "send Pedro the updated quote for 40
-     licenses, after Juan's OK", for: "Pedro (pedro@client.example)"}`. The turn's line "Now:
-     Monday 2026-11-30 12:25" gave it the date.
-2. **Wednesday:** Juan gives his OK. The ED notes it in `EVENTS.md`, and its task stays.
-3. **Friday 09:00:** the task fires. The ED's turn has `MEMORY.md`, the task and the time. It reads
-   `EVENTS.md`, finds Juan's OK, and answers. The answer reaches Pedro as a reply in the
+     licenses, after Juan's OK"}`. The turn's line "Now: Monday 2026-11-30 12:25" gave it the date.
+     With no `case`, a case about it opens in Pedro's conversation, for Pedro, with the task as its
+     alarm (since 0.1.200, [the ED's cases](digital-executive-v1-cases.md) §3.4).
+2. **Wednesday:** Juan gives his OK. The ED notes it in the case (`case_note`), and its task stays.
+3. **Friday 09:00:** the task fires. The ED's turn has the time, `MEMORY.md`, the task and its case,
+   whole, with Juan's OK in its log. It answers. The answer reaches Pedro as a reply in the
    "Cotización" thread.
-4. **Then:** the ED closes the line in `EVENTS.md`:
-   `[closed 2026-12-04 09:01 (America/Argentina/Buenos_Aires): sent]`.
+4. **Then:** the ED closes the case: `case_close {case: "c4m2xa", outcome: "sent"}`.
 
 ---
 

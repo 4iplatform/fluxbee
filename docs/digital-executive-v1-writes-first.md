@@ -8,6 +8,13 @@ note is fixed in 0.1.199 (§2.4; FINDINGS A-476), validated on 8.x on 2026-12-10
 mails began with the mail itself. In the same gate Juan was not told of Carlos's answer at all (§3;
 FINDINGS A-475). Read against the code of 0.1.196.
 
+**Since 0.1.200 the ED writes first with `case_write`** ([the ED's
+cases](digital-executive-v1-cases.md) §3.2, §3.3; FINDINGS A-475): it sends now, in the turn that
+holds the request, and adds the person and the conversation to a case. `task_add`'s `to` and `for`
+left, with the due turn's line for a first mail (§2.4) and io.email.imap's search for a note above
+`Subject:`. §2.1 to §2.3 hold for `case_write`'s `to` as written; the rest of §2, and §3, are how
+0.1.197 to 0.1.199 did it. The skeleton's side (§4) stays.
+
 **What it builds:** an ED writes to a person who did not write to it: a new mail, when someone asks
 it or when it must. It does so with a task, whose conversation the software opens when the task is
 set. Through the ED's own mailbox, with the person found by the software, never by the model.
@@ -93,6 +100,10 @@ registers someone new who writes. Ventas gets a new mail from Laura a minute lat
 ---
 
 ## 2. The ED's side: `task_add` with `to`
+
+**Since 0.1.200, `case_write`'s `to`** ([the ED's cases](digital-executive-v1-cases.md) §3.2): §2.1
+to §2.3 hold for it as written, its refusals included. It sends now, so there is no task and no due:
+the first lines below, §2.4 and §2.5 are 0.1.197 to 0.1.199's.
 
 - **One more input, `to`, optional:** whom to write to, a name or an address, as the ED knows them.
   At most 200 characters, as `for`.
@@ -191,6 +202,10 @@ with the card (the card's own text is at its bound, 1024 characters):
 ---
 
 ## 3. Telling whoever asked
+
+**Since 0.1.200** Juan is told with `case_tell`, in his conversation, from Ana's turn, where their case
+shows him ([the ED's cases](digital-executive-v1-cases.md) §1.1). What follows is 0.1.198's way,
+which failed in both its gates (FINDINGS A-475).
 
 Nothing new is built for it. Laura's two tasks of §1 do it with what is live:
 

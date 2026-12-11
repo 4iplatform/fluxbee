@@ -1700,3 +1700,28 @@ Options (b), a label over several agents, and (c), one node that does everything
 - **The operator wrote to an ED on `ed.fluxbee.ai`** from their own mailbox: *"funciono perfecto"*. It was a test's,
   and was deleted with 0.1.195's gate, as they asked.
 - **Next, a talk each:** the ED writing first (A-114), and a mailbox born with its ED.
+
+## 66. Notes, 2026-12-10: the ED's cases
+
+- **Writing first** is live since 0.1.198 ([its design](digital-executive-v1-writes-first.md)), with a
+  task's `to`. Its two gates found the ED did not tell whoever asked (FINDINGS A-475): Juan was told
+  in a new mail, then not at all.
+- **The operator's way:** *"esto requiere un registro de relaciones nuevo … ED tiene que guardar
+  interlocutores y relaciones … por 'caso'"*, not a task per message: *"peligroso por complicado y
+  además lento"*.
+- **Decided** ([the ED's cases](digital-executive-v1-cases.md) §0, §9): a case for each thing the ED
+  deals with, kept in a SQLite file of its conscious's node, with tools of its own, for every IO and
+  not only mail.
+  - Between EDs, each keeps its own case, joined by a reference.
+  - A case nothing moves in for 30 days is closed by the software; a closed case is deleted 30 days
+    later.
+- **Built for 0.1.200,** steps 1 and 2:
+  - the registry, and six tools: `case_open`, `case_write`, `case_tell`, `case_note`, `case_read`,
+    `case_close`;
+  - each turn shows the cases of its conversation and of its person, whole, and a map of the rest;
+  - a task is an alarm of a case, `task_add {due, what, case?}`;
+  - `case_write` writes now, in the turn that holds the request: no task, and no 65 s for a first mail.
+  - **What left:** `task_add`'s `to` and `for`, the block of pending tasks (A-408), EVENTS.md's
+    `[open]` and `[closed]` lines with their block (A-458), and A-476's search for a note above a new
+    mail's `Subject:`.
+- **Next:** step 3, between EDs (0.1.201), on the operator's OK.
