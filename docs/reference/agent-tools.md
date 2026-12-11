@@ -2461,7 +2461,7 @@ Output:
 
 Read a case whole: its people, conversations, alarms and log.
 
-- **When to use:** When your turn names a case without showing it whole, or you need more of its log.
+- **When to use:** When your turn names a case without showing it whole, or you need more of its log. What you read of a case is for its own people alone.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - The last 50 lines of its log. A closed case is read until it is deleted, 30 days after it closed.

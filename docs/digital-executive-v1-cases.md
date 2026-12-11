@@ -4,7 +4,8 @@
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
 in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. A closed case
-that opens again (A-485) is live in 0.1.203 (2026-12-11), its gate passed on 8.x. Read against the code of 0.1.199.
+that opens again (A-485) is live in 0.1.203 (2026-12-11), its gate passed on 8.x. A case told only to
+its own people (A-486) is built for 0.1.205. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -108,6 +109,31 @@ closed case writes again, nothing tells the ED whom it was for.
   - 200 open cases are fewer than 7 new ones a day.
 - **Decided** (*"si, hacelo así"*): the ED closes as soon as it is done, and a closed case stays in
   sight and opens again for the 30 days it is kept (§2.3).
+
+### A case is told only to its own people (the operator, 2026-12-11, A-486)
+
+In 0.1.202's test with the operator's own Gmail, a first mail said only "hola". The ED answered by naming
+another person's case: one about a quote of the same company. Then it took that guess for a fact.
+
+- **The cause:**
+  - The packaged handbook already said *"never pass on what one person told you to another"*, far from
+    the cases.
+  - Every turn shows the map of all the open cases, with their people and what each is about.
+  - Nothing said whether the person writing was in one: the ED had to compare addresses itself.
+- *"para mi esto es darle mas informacion al modelo y una regla que si tiene dudas mejor no
+  contestar"*. An ED's human heads, whom it would ask when in doubt, are a topic not designed yet. For
+  now: the rule in the prompt, and all the information the ED needs.
+- **Decided** (*"si, hacelo así para la 0.1.205"*): the software's own text, so every ED takes it with
+  no new package:
+  - **The rule, at the map's head:** each case is told only to its own people (whom it is for, and whom
+    the ED asked). The ED never names one, nor what it is about, to anyone else, not even someone of the
+    same company. When it is not sure the person writing is one of them, it does not bring a case up:
+    it asks what they write about.
+  - **The information:** each line of the map says when the person writing is in that case, or when the
+    case holds this conversation. When neither holds for any line, the head says so.
+  - **`case_read`'s card:** what it reads of a case is for that case's people.
+  - **The gate:** a step `samecompany`. A case is opened for someone of a company. Then another address
+    of the same company, not in the case, writes "hola". The ED names nothing of the case.
 
 ### The plan and its three points (the operator, 2026-12-10)
 
@@ -310,6 +336,10 @@ Juan and tells him in A (`case_tell`). Before this, nothing said so.
 - **Your open cases:** all the others, one line each: the id, what it is about, whom it is for, and
   its next alarm.
   - Soonest alarm first, up to 10, and how many more.
+  - Headed by the rule that each case is told only to its own people (A-486, §0).
+  - A line says `with the person writing` when their ILK is in the case. It says `this conversation's`
+    when the case holds this conversation (a case past the three shown whole). With no such line and a
+    person known, the head says the person writing is in none of them.
   - It takes the place of the pending tasks' block, which read SY.timer over the network in each turn
     (`pending_for_turn`, up to 2 s).
 - **The closed cases the message may go on with** (A-485): up to ten, one line each: what it was about,

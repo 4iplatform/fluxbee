@@ -15847,10 +15847,17 @@ mod tests {
                 && lines[2].ends_with(" (America/Argentina/Buenos_Aires)"),
             "{block}"
         );
+        // The map, headed by the rule that a case is told only to its own people (A-486).
+        assert!(
+            block.contains(
+                "\n\nYour other open cases (1, the soonest alarm first):\nEach is told only to its \
+                 own people: "
+            ),
+            "{block}"
+        );
         assert!(
             block.contains(&format!(
-                "\n\nYour other open cases (1, the soonest alarm first):\n- {other} · check the \
-                 stock · your own · no alarm\nYour MEMORY.md (written by you"
+                "\n- {other} · check the stock · your own · no alarm\nYour MEMORY.md (written by you"
             )),
             "{block}"
         );

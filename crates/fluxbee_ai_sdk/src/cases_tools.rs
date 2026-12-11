@@ -95,6 +95,22 @@ const MAP_WHAT_CHARS: usize = 120;
 /// The people asked for a closed case its line names; the rest are counted.
 const CLOSED_ASKED_SHOWN: usize = 3;
 
+/// What heads the map, under its first line (A-486, the cases' §0): a case is told only to its own
+/// people.
+const TOLD_TO_ITS_PEOPLE: &str =
+    "Each is told only to its own people: whom it is for and whom you \
+    asked. Never name one, nor what it is about, to anyone else, not even someone of the same \
+    company. When you are not sure the person writing is one of them, do not bring it up: ask what \
+    they write about.";
+
+/// What the map adds when the turn's person is in none of its cases (A-486).
+const IN_NONE_OF_THEM: &str = "The person writing is in none of them.";
+
+/// What a map's line ends with when the turn's person is in its case, or when the case holds the
+/// turn's conversation (A-486).
+const WITH_THE_PERSON_WRITING: &str = " · with the person writing";
+const THIS_CONVERSATIONS: &str = " · this conversation's";
+
 /// What heads a turn's closed cases (§3.1).
 const CLOSED_HEADING: &str = "Closed cases, this conversation's first, then its person's. If this \
     message goes on with one, use its id: writing to someone of it (case_tell), or a task in it \
@@ -185,7 +201,7 @@ const NOTE_RETURNS: &str = "`{status: \"ok\", case}`: the line is in its log.";
 const READ_SUMMARY: &str = "Read a case whole: its people, conversations, alarms and log.";
 
 const READ_WHEN: &str = "When your turn names a case without showing it whole, or you need more \
-    of its log.";
+    of its log. What you read of a case is for its own people alone.";
 
 const READ_RETURNS: &str = "`{status: \"ok\", case, text}`: the case, whole.";
 
@@ -768,23 +784,27 @@ pub fn cases_turn_block(
             whole.push((Shown::Due, case));
         }
     }
-    let mut candidates = Vec::new();
-    for id in match here {
+    // The open cases of the turn's conversation and of its person: shown whole up to the three,
+    // and marked in the map past them (A-486).
+    let of_here = match here {
         Some(thread) => store.of_conversation(thread)?,
         None => Vec::new(),
-    } {
-        if !seen.contains(&id) {
-            seen.push(id.clone());
-            candidates.push((Shown::Here, id));
-        }
-    }
-    for id in match person {
+    };
+    let of_person = match person {
         Some(ilk) => store.of_person(ilk)?,
         None => Vec::new(),
-    } {
-        if !seen.contains(&id) {
+    };
+    let mut candidates = Vec::new();
+    for id in &of_here {
+        if !seen.contains(id) {
             seen.push(id.clone());
-            candidates.push((Shown::Person, id));
+            candidates.push((Shown::Here, id.clone()));
+        }
+    }
+    for id in &of_person {
+        if !seen.contains(id) {
+            seen.push(id.clone());
+            candidates.push((Shown::Person, id.clone()));
         }
     }
     let mut shown: Vec<CaseId> = whole.iter().map(|(_, case)| case.id.clone()).collect();
@@ -800,12 +820,35 @@ pub fn cases_turn_block(
     let mut map_text = Vec::new();
     let others = map.open.len() + map.more;
     if others > 0 {
-        let mut lines = vec![if whole.is_empty() {
-            format!("Your open cases ({others}, the soonest alarm first):")
-        } else {
-            format!("Your other open cases ({others}, the soonest alarm first):")
-        }];
-        lines.extend(map.open.iter().map(|summary| summary_line(summary, zone)));
+        // Whether the turn's person is in any case of the map, those past its lines included: the
+        // ones of the conversation or the person the block does not show whole.
+        let theirs_in_map = of_here
+            .iter()
+            .chain(&of_person)
+            .any(|id| !shown.contains(id));
+        let mut rule = TOLD_TO_ITS_PEOPLE.to_string();
+        if person.is_some() && !theirs_in_map {
+            rule.push(' ');
+            rule.push_str(IN_NONE_OF_THEM);
+        }
+        let mut lines = vec![
+            if whole.is_empty() {
+                format!("Your open cases ({others}, the soonest alarm first):")
+            } else {
+                format!("Your other open cases ({others}, the soonest alarm first):")
+            },
+            rule,
+        ];
+        lines.extend(map.open.iter().map(|summary| {
+            let mark = if of_person.contains(&summary.id) {
+                WITH_THE_PERSON_WRITING
+            } else if of_here.contains(&summary.id) {
+                THIS_CONVERSATIONS
+            } else {
+                ""
+            };
+            format!("{}{mark}", summary_line(summary, zone))
+        }));
         if map.more > 0 {
             lines.push(format!("and {} more, with later alarms or none.", map.more));
         }
@@ -3099,7 +3142,9 @@ mod tests {
 
     /// §3.1: a turn reads, whole, the case of its due task, then its conversation's cases, then
     /// its person's in other conversations, up to three; then the map of the others, the soonest
-    /// alarm first; and the cases the cap closed, once. With none: it says so.
+    /// alarm first, headed by the rule that a case is told only to its own people, and each line
+    /// marked when the person writing is in it or it holds this conversation (A-486); and the
+    /// cases the cap closed, once. With none: it says so.
     #[test]
     fn a_turn_reads_its_cases() {
         let dir = std::env::temp_dir().join(format!(
@@ -3161,8 +3206,9 @@ mod tests {
         );
         assert!(
             block.ends_with(&format!(
-                "\n\nYour other open cases (2, the soonest alarm first):\n- {soon} · check the \
-                 stock · your own · alarm {}\n- {idle} · someday · your own · no alarm",
+                "\n\nYour other open cases (2, the soonest alarm first):\n{TOLD_TO_ITS_PEOPLE} \
+                 {IN_NONE_OF_THEM}\n- {soon} · check the stock · your own · alarm {}\n- {idle} · \
+                 someday · your own · no alarm",
                 zone().day_date_time(at(now_ms + DAY))
             )),
             "{block}"
@@ -3180,9 +3226,14 @@ mod tests {
             "{}",
             turn.block
         );
-        assert!(turn
-            .block
-            .contains("\n\nYour other open cases (3, the soonest alarm first):\n"));
+        // No person: the rule, and nothing said of whom the cases are with.
+        assert!(
+            turn.block.contains(&format!(
+                "\n\nYour other open cases (3, the soonest alarm first):\n{TOLD_TO_ITS_PEOPLE}\n- "
+            )),
+            "{}",
+            turn.block
+        );
 
         // More than three in this conversation: three whole, the rest in the map.
         for index in 0..3 {
@@ -3211,6 +3262,25 @@ mod tests {
         assert!(turn
             .block
             .contains("\n\nYour other open cases (4, the soonest alarm first):\n"));
+        // Past the three, Pedro's other case and one of this conversation's are in the map, each
+        // marked: the head does not say the person writing is in none of them.
+        assert!(
+            turn.block.contains(&format!(
+                "\n- {elsewhere} · Pedro's invoice · for Pedro Ruiz (pedro@client.example) · no \
+                 alarm · with the person writing"
+            )),
+            "{}",
+            turn.block
+        );
+        // The fourth case of this conversation, Pedro's own or another, is marked too.
+        assert_eq!(
+            turn.block.matches(" · this conversation's").count()
+                + turn.block.matches(WITH_THE_PERSON_WRITING).count(),
+            2,
+            "{}",
+            turn.block
+        );
+        assert!(!turn.block.contains(IN_NONE_OF_THEM), "{}", turn.block);
     }
 
     /// §1.6, §3.1: a turn shows the closed cases its message may go on with, one line each: to whom
