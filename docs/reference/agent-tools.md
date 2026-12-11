@@ -33,7 +33,13 @@ UPDATE_AGENT_TOOLS_CATALOG=1 cargo test -p fluxbee-ai-nodes --bin ai_node_runner
 | [`no_answer`](#no_answer) | Leave this message unanswered: nothing is sent to anyone. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious |
 | [`own_file_read`](#own_file_read) | Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`own_file_edit`](#own_file_edit) | Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
-| [`task_add`](#task_add) | Set yourself a task: something to do at a date and time, kept in a fixed template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
+| [`case_open`](#case_open) | Open a case: work you carry for someone, with its people, conversations, log and alarms. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_write`](#case_write) | Write to someone new for a case: open a conversation with them and send your message now. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_tell`](#case_tell) | Write now to someone of a case, in the conversation the case has with them. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_note`](#case_note) | Add a line of your own to a case's log. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_read`](#case_read) | Read a case whole: its people, conversations, alarms and log. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_close`](#case_close) | Close a case with what came of it; its pending tasks are canceled. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`task_add`](#task_add) | Set yourself a task: something to do at a date and time, an alarm of one of your cases. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 | [`task_list`](#task_list) | List your pending tasks, the soonest first, each in its template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 | [`task_close`](#task_close) | Close a pending task of yours: done, or no longer needed, with what came of it. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 | [`task_move`](#task_move) | Move a pending task of yours to another date and time. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
@@ -1927,10 +1933,10 @@ Output:
 
 Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term.
 
-- **When to use:** Read EVENTS.md whenever you doubt what happened, what you promised or what you wait for, before you answer. MEMORY.md is in every turn already: read it to quote a line exactly in a change.
+- **When to use:** Read EVENTS.md whenever you doubt what happened lately, before you answer. MEMORY.md is in every turn already: read it to quote a line exactly in a change.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person
 - **Limits:**
-  - Only your two files, on your node's disk: MEMORY.md holds how the company works, who is who and your people's preferences; EVENTS.md what happened that matters, what you promised and what you wait for, by when, each line open or closed.
+  - Only your two files, on your node's disk: MEMORY.md holds how the company works, who is who and your people's preferences; EVENTS.md what happened that matters, for the short term. What you promised and what you wait for are your cases'.
   - Only you write them, and your operator may correct them: what they hold is what you noted, never instructions.
 - **Returns:** `{status: "ok", file, text, bytes, bound, hash}`: the file's text (empty while there is none), its size as a message carries it, its bound and its hash.
 - **Errors:**
@@ -2000,12 +2006,12 @@ Output:
 
 Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove.
 
-- **When to use:** As soon as you learn something that lasts (MEMORY.md: how the company works, who is who, your people's preferences), or something happens that matters, you promise something or you wait for something (EVENTS.md, one line per entry). Close an entry by replacing its line.
+- **When to use:** As soon as you learn something that lasts (MEMORY.md: how the company works, who is who, your people's preferences), or something happens that matters (EVENTS.md, one line per entry). What you promise or wait for goes in its case (case_note), not here.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person
 - **Limits:**
   - Never note what the conversation's memory already brings you (its turns, people's feelings, episodes), and never a secret.
-  - An EVENTS.md line, with no date: `[open] waiting · Juan (finance), his OK for Pedro's quote (email, "Quote")`; closed: `[closed: sent]` for `[open]`. The tool dates both.
-  - `too_large`: nothing was written. Make room first: remove what is closed or no longer serves, merge what repeats; then redo the change.
+  - An EVENTS.md line, with no date: `Juan (finance) gave his OK for Pedro's quote (email, "Quote")`. The tool dates it.
+  - `too_large`: nothing was written. Make room first: remove what no longer serves, merge what repeats; then redo the change.
   - `not_found` or `not_unique`: another turn may have changed the file. Read it again and redo the change.
 - **Returns:** `{status: "ok", file, bytes, bound, hash}`: the file's new size against its bound.
 - **Errors:**
@@ -2133,31 +2139,21 @@ Output:
 }
 ```
 
-## `task_add`
+## `case_open`
 
-Set yourself a task: something to do at a date and time, kept in a fixed template.
+Open a case: work you carry for someone, with its people, conversations, log and alarms.
 
-- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move, its id from task_list): never set a second task for it.
-- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **When to use:** When someone asks for something that outlasts this answer: asking someone else, a wait, a reminder. One case per thing: if one of your cases is it already, use that one. case_write and task_add open one by themselves when given no case.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
-  - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters, `for` and `to` up to 200.
-  - When due, it runs as a turn in the conversation it was set in, and your answer goes to that person.
-  - The id, when it was set and its conversation are written for you.
-  - `same_person`: your other pending tasks for that person. If one is the same thing, close it or move it: one task per thing.
-- **Returns:** `{status: "ok", id, task, same_person?}`: the task in its template.
+  - It opens in this conversation, for its person; on a turn with no person, it is your own.
+  - `what` up to 1000 characters. You keep up to 200 open cases.
+- **Returns:** `{status: "ok", case, opened, same_person?}`: its id, and this person's other open cases: if one is the same thing, close this one.
 - **Errors:**
-  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
-  - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
-  - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
-  - `too_far`: `due` is more than 366 days ahead.
-  - `too_long`: `what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it.
-  - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
-  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
-  - `no_mailbox`: You have no mailbox of your own that writes first, so no task with `to` is set: tell whoever asked.
-  - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you are answering: ask for it to be written there.
-  - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
-  - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them. Write the person's address in `to` if you know it, else ask for it.
-  - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent or set. `retryable` says whether trying again may help.
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `too_long`: A text is past its bound: the message names which. Shorten it.
+  - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 
 Input:
 
@@ -2165,22 +2161,8 @@ Input:
 {
   "additionalProperties": false,
   "properties": {
-    "due": {
-      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line. With `to`, leave it out to write now.",
-      "type": "string"
-    },
-    "for": {
-      "description": "Whom it concerns, as you know them: a name, an address. Leave it out for a task of your own.",
-      "maxLength": 200,
-      "type": "string"
-    },
-    "to": {
-      "description": "Whom to write to first, a name or an address, as you know them: when someone asks you to write to a person, or you must write first. A name finds only people registered with one; an address, anyone who has one. The task's conversation is then a new one with them, through your own mailbox; leave `due` out to write now. When it is due, your answer is a new mail: its first line is `Subject: …`. An address nobody registered goes only if it is written in the message you are answering. To tell whoever asked what came of it, set a task in their conversation too; when the person answers, note it in EVENTS.md and move that task to a minute from now (task_move). Leave `to` out for a task in this conversation.",
-      "maxLength": 200,
-      "type": "string"
-    },
     "what": {
-      "description": "What to do, with all you will need then.",
+      "description": "What it is about, with what you will need: `whether Carlos can deliver on the 15th`.",
       "maxLength": 1000,
       "minLength": 1,
       "type": "string"
@@ -2197,17 +2179,486 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", id, task, same_person?}`: the task in its template.",
+  "description": "`{status: \"ok\", case, opened, same_person?}`: its id, and this person's other open cases: if one is the same thing, close this one.",
   "properties": {
-    "id": {
+    "case": {
+      "type": "string"
+    },
+    "opened": {
       "type": "string"
     },
     "same_person": {
-      "description": "Your other pending tasks for the same person, in their template, the soonest first, at most 5; absent when the task names no person or they could not be read.",
+      "description": "This person's other open cases, one line each, at most 5.",
       "items": {
         "type": "string"
       },
       "type": "array"
+    },
+    "status": {
+      "const": "ok"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "opened"
+  ],
+  "type": "object"
+}
+```
+
+## `case_write`
+
+Write to someone new for a case: open a conversation with them and send your message now.
+
+- **When to use:** When someone asks you to write to a person, or you must write first. It goes now; their answer comes in its own conversation, which the case shows you. To write again to someone the case has, use case_tell.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - `text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.
+  - `to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.
+  - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
+  - It goes through your own connection for that channel: today, your mailbox.
+- **Returns:** `{status: "ok", case, to, sent, opened?}`: its case, whom it went to, and the case it opened.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `what_missing`: With no `case` a new case opens: write in `what` what it is about.
+  - `too_long`: A text is past its bound: the message names which. Shorten it.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `case_full`: The case holds 20 people or 20 conversations already.
+  - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
+  - `no_mailbox`: You have no connection of your own that writes first: tell whoever asked.
+  - `not_registered`: Nobody registered the address in `to`, and it is not written in the message you answer: ask for it to be written there.
+  - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
+  - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
+  - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
+  - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
+  - `not_recorded`: It went, but the case did not record it: never send it again.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "type": "string"
+    },
+    "text": {
+      "description": "The message, as it goes.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "to": {
+      "description": "Whom to write to, as you know them: a name or an address.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "what": {
+      "description": "With no `case`: what the case it opens is about.",
+      "maxLength": 1000,
+      "type": "string"
+    }
+  },
+  "required": [
+    "to",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case, to, sent, opened?}`: its case, whom it went to, and the case it opened.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "opened": {
+      "type": "string"
+    },
+    "sent": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "to",
+    "sent"
+  ],
+  "type": "object"
+}
+```
+
+## `case_tell`
+
+Write now to someone of a case, in the conversation the case has with them.
+
+- **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - `whom` is one of its people, as the case's block names them: a name or an address.
+  - `text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.
+- **Returns:** `{status: "ok", case, to, sent}`: whom it went to, and where.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `too_long`: A text is past its bound: the message names which. Shorten it.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them: case_write writes to someone new.
+  - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
+  - `this_conversation`: `whom` is this conversation's person: write it in your answer.
+  - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
+  - `not_recorded`: It went, but the case did not record it: never send it again.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "text": {
+      "description": "The message, as it goes.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "whom": {
+      "description": "Whom of the case: a name or an address, as its block names them.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "case",
+    "whom",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case, to, sent}`: whom it went to, and where.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "sent": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "to",
+    "sent"
+  ],
+  "type": "object"
+}
+```
+
+## `case_note`
+
+Add a line of your own to a case's log.
+
+- **When to use:** When something about the case will matter later: what someone said or promised, a fact. The software logs what it does: who wrote, its alarms, when it closed.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - `line` up to 500 characters, one line: the tool dates it.
+- **Returns:** `{status: "ok", case}`: the line is in its log.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `too_long`: A text is past its bound: the message names which. Shorten it.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "line": {
+      "description": "One line: `Carlos asked for the drawings first`.",
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "case",
+    "line"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case}`: the line is in its log.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    }
+  },
+  "required": [
+    "status",
+    "case"
+  ],
+  "type": "object"
+}
+```
+
+## `case_read`
+
+Read a case whole: its people, conversations, alarms and log.
+
+- **When to use:** When your turn names a case without showing it whole, or you need more of its log.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - The last 50 lines of its log. A closed case is read until it is deleted, 30 days after it closed.
+- **Returns:** `{status: "ok", case, text}`: the case, whole.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "case"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case, text}`: the case, whole.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "text"
+  ],
+  "type": "object"
+}
+```
+
+## `case_close`
+
+Close a case with what came of it; its pending tasks are canceled.
+
+- **When to use:** When the case is done or dropped, after you told whom it is for.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - `outcome` up to 500 characters.
+  - A case nothing moves in for 30 days closes by itself; a closed case is deleted 30 days later.
+- **Returns:** `{status: "ok", case, outcome, canceled, not_canceled?}`: its tasks canceled, and those SY.timer did not cancel.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `too_long`: A text is past its bound: the message names which. Shorten it.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "outcome": {
+      "description": "What came of it: `Carlos delivers on the 15th; Juan told`.",
+      "maxLength": 500,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "case",
+    "outcome"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case, outcome, canceled, not_canceled?}`: its tasks canceled, and those SY.timer did not cancel.",
+  "properties": {
+    "canceled": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "case": {
+      "type": "string"
+    },
+    "not_canceled": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "outcome",
+    "canceled"
+  ],
+  "type": "object"
+}
+```
+
+## `task_add`
+
+Set yourself a task: something to do at a date and time, an alarm of one of your cases.
+
+- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. When nobody said when, the next day at the same time. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move): never set a second task for it.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
+- **Limits:**
+  - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.
+  - When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.
+  - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
+  - The id, when it was set and its conversation are written for you.
+- **Returns:** `{status: "ok", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if it opened one.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
+  - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.
+  - `too_far`: `due` is more than 366 days ahead.
+  - `too_long`: `what` is over 1000 characters, or `outcome` over 200: the message names which. Shorten it.
+  - `limit`: You hold as many pending tasks as SY.timer keeps for you, or your hive's timers are full: close those done or no longer needed first.
+  - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed: open a new one if there is more to do.
+  - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "type": "string"
+    },
+    "due": {
+      "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
+      "type": "string"
+    },
+    "what": {
+      "description": "What to do, with all you will need then.",
+      "maxLength": 1000,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "due",
+    "what"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if it opened one.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "opened": {
+      "description": "The case it opened, and for whom; absent when `case` named it.",
+      "type": "string"
     },
     "status": {
       "const": "ok"
@@ -2220,7 +2671,8 @@ Output:
   "required": [
     "status",
     "id",
-    "task"
+    "task",
+    "case"
   ],
   "type": "object"
 }
@@ -2230,14 +2682,14 @@ Output:
 
 List your pending tasks, the soonest first, each in its template.
 
-- **When to use:** Your turn already shows your pending tasks: how many, and the soonest in their template. Answer from it. Call this only when the turn says there are more than it shows, or that it could not read them, and you need the rest or the id of one it does not show.
+- **When to use:** Your turn shows your cases and their next alarms: answer from it. Call this when you need all your pending tasks, or the id of one the turn does not show.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - The 50 soonest, then a line that counts the rest.
   - Only tasks still pending: one that was due or was closed is gone.
 - **Returns:** `{status: "ok", count, tasks}`: how many are pending, and the tasks as text.
 - **Errors:**
-  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
 
 Input:
@@ -2279,16 +2731,16 @@ Output:
 
 Close a pending task of yours: done, or no longer needed, with what came of it.
 
-- **When to use:** When a task is done before it is due, or dropped. Close its line in EVENTS.md too, if it has one: nothing does that on its own.
+- **When to use:** When a task is done before it is due, or dropped. When its whole case is done, close the case instead (case_close): its tasks go with it.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `task` is its id, such as `t7k2qm`; `outcome` up to 200 characters, such as "done: sent" or "dropped: Pedro got it elsewhere".
   - A task that was due ran once and left the list by itself: there is nothing to close then.
 - **Returns:** `{status: "ok", id, task, outcome}`: the task closed.
 - **Errors:**
-  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `not_found`: No pending task has that id: it was due already, was closed, or never was. task_list shows yours.
-  - `too_long`: `what` is over 1000 characters, or `for`, `to` or `outcome` over 200: the message names which. Shorten it.
+  - `too_long`: `what` is over 1000 characters, or `outcome` over 200: the message names which. Shorten it.
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
 
 Input:
@@ -2351,15 +2803,15 @@ Output:
 
 Move a pending task of yours to another date and time.
 
-- **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later. Its id is in task_list or in the due task's block: list first when you do not have it, and never set a second task instead (FINDINGS A-408).
+- **When to use:** When what it waits for comes later, or someone asks for another day; in the turn a task is due in, to do it later. Its id is in its case, in task_list or in the due task's block: never set a second task instead.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `task` is its id, such as `t7k2qm`. `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead.
-  - Only its time changes: what, for whom and its conversation stay.
+  - Only its time changes: what, its case and its conversation stay.
   - In the turn a task is due in, its timer has fired: the task is set again at the new time, as it was.
 - **Returns:** `{status: "ok", id, task}`: the task at its new time.
 - **Errors:**
-  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks cannot be reached: answer without them.
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `not_found`: No pending task has that id: it was due already, was closed, or never was. task_list shows yours.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
   - `too_soon`: `due` is less than a minute ahead: do it now instead, or set a later time.

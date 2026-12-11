@@ -1071,10 +1071,10 @@ impl AiNode for GenericAiNode {
         );
         let capability_block = capability_result_prompt_block(&msg);
         let capabilities_block = self.capabilities_prompt_block().await;
-        // What the model reads before the message: a confirmed ED's MEMORY.md, a notice's block,
-        // the ED's capabilities, the memory block, the message's trace, the WF's block, a
-        // capability's result with what the ED has open, then who sent the message, named as the
-        // recent turns name a speaker.
+        // What the model reads before the message: a confirmed ED's MEMORY.md with its cases, a
+        // notice's block, the ED's capabilities, the memory block, the message's trace, the WF's
+        // block, a capability's result, then who sent the message, named as the recent turns name
+        // a speaker.
         let prompt_blocks = [
             own_memory_block.as_deref(),
             notice_block.as_deref(),
