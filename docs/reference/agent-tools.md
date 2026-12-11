@@ -2594,14 +2594,13 @@ Output:
 
 Set yourself a task: something to do at a date and time, an alarm of one of your cases.
 
-- **When to use:** When you promise something or wait for something by a date: set it then, so it comes back to you when due, even if no one writes. When nobody said when, the next day at the same time. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move): never set a second task for it.
+- **When to use:** When you promise or wait for something by a date: set it then, so it comes back when due, even if no one writes. When nobody said when, the next day at the same time. Write in `what` all you will need then (the facts, names and numbers): the conversation's memory does not come back with it. To change a pending task's time, move it (task_move): never set a second task for it.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person
 - **Limits:**
   - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.
   - When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
-  - The id, when it was set and its conversation are written for you.
-- **Returns:** `{status: "ok", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if it opened one.
+- **Returns:** `{status: "ok", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if any.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
@@ -2648,7 +2647,7 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if it opened one.",
+  "description": "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case it opened, if any.",
   "properties": {
     "case": {
       "type": "string"

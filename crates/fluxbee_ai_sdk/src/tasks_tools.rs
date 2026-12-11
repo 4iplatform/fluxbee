@@ -1875,7 +1875,7 @@ pub(crate) mod tests {
     fn the_cards_say_when_to_set_a_task_and_where_it_runs() {
         let add = TaskAddTool::card().model_definition().description;
         for said in [
-            "When you promise something or wait for something by a date",
+            "When you promise or wait for something by a date",
             "When nobody said when, the next day at the same time",
             "Write in `what` all you will need then",
             "it runs as a turn in the conversation it was set in, with its case",
