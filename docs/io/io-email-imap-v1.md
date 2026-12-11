@@ -615,6 +615,8 @@ turns.
 
 ## 18. Later
 
+- **Each mail in its conversation, by an index** (FINDINGS A-481, the grouping §17 left open, and
+  forwards): [io-email-threads-v1](io-email-threads-v1.md), proposed 2026-12-11.
 - **io.email.gmail,** Google by OAuth, with Cloud's OAuth credentials shared into the tenant's vault
   (*"para el email de google vamos por oauth"*). **On hold** (the operator, 2026-12-07: *"Deja el io de
   Google por ahora"*): finishing the ED comes first. Google's terms of 2026-11-24 ask an external AI
