@@ -524,10 +524,10 @@ fn a_new_mail_takes_its_subject_from_its_first_line_and_falls_in_the_opens_threa
     assert_eq!(message.subject().map(|s| s.chars().count()), Some(78));
 }
 
-/// FINDINGS A-476, as 0.1.198's gate saw it: the model's note above the `Subject:` line is
-/// neither the subject nor in the mail; a WARN counts it.
+/// docs/digital-executive-v1-cases.md §3.3: a new mail's `Subject:` line is its first line, as an
+/// answer's (B5.3); one further down is the text's, and the first line is the subject.
 #[test]
-fn a_new_mail_leaves_out_a_note_above_its_subject_line() {
+fn a_new_mails_subject_line_is_its_first_line_only() {
     let params = NewParams::open(ED);
     let built = new_mail(&NewMail {
         ed: Ed {
@@ -536,22 +536,19 @@ fn a_new_mail_leaves_out_a_note_above_its_subject_line() {
         },
         to: "ana@papelera.example",
         params: &params,
-        text: "Escribo el mail; la línea de EVENTS sigue abierta porque espero la respuesta de \
-               Ana.\nSubject: Factura BB4EF\n\nHola Ana, ¿me mandás la factura BB4EF firmada?",
+        text: "Hola Ana,\nSubject: Factura BB4EF\n\n¿me mandás la factura BB4EF firmada?",
         files: &[],
     });
     assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
     assert!(
-        built.warnings[0].contains("1 line(s) before its 'Subject:' line"),
+        built.warnings[0].contains("gives no subject on a 'Subject:' line"),
         "{:?}",
         built.warnings
     );
     let message = MessageParser::default()
         .parse(&built.raw)
         .expect("the mail");
-    assert_eq!(message.subject(), Some("Factura BB4EF"));
-    assert_eq!(
-        message.body_text(0).as_deref().map(str::trim),
-        Some("Hola Ana, ¿me mandás la factura BB4EF firmada?")
-    );
+    assert_eq!(message.subject(), Some("Hola Ana,"));
+    let body = message.body_text(0).expect("its text");
+    assert!(body.contains("Subject: Factura BB4EF"), "{body}");
 }

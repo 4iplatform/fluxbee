@@ -398,11 +398,11 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   body. Without it, the subject is the text's first line cut at 78 characters, with a WARN: no mail
   goes without a subject. text/v1 carries only text and files, so neither the skeleton nor the SDK
   changes.
-  - **A note above it** (FINDINGS A-476, since 0.1.199): the `Subject:` line is looked for among
-    the text's first five lines with text. What comes before it is the model's own note, never the
-    mail's: it leaves with the line, and a WARN counts its lines, never quoting them. 0.1.198's gate
-    saw it: a first mail began *"Escribo el mail; la línea de EVENTS sigue abierta…"*, then
-    `Subject: Factura BB4EF`, and its person got the note as the subject and at the mail's head.
+  - **Its first line only** (since 0.1.200, [the ED's cases](../digital-executive-v1-cases.md) §3.3),
+    as an answer's. 0.1.199 looked for it among the text's first five lines with text, for the
+    model's note above it (FINDINGS A-476's (a)): the note now has its own tool, `case_note`, so
+    that search left. A `Subject:` line further down is the text's own: the first line is the
+    subject, with the WARN, and the mail goes whole.
   - An answer's text, which asks for no subject, loses only a first line `Subject: …`.
 - **`open(address)`** makes the conversation's root, a Message-ID with the ED's mark that no mail
   carries. It answers `Conversation::channel(root)` and the reply `mail_new` to the person's
@@ -411,9 +411,10 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   `References` start with the root, falls in the thread the open made: the open and an arrival
   compute it with one function, `conversation_ids`. A reminder in the same conversation works with
   no state.
-- **The ED writes first** since 0.1.197 (A-114, [its design](../digital-executive-v1-writes-first.md)):
-  `task_add` with `to` opens the conversation through the ED's mailbox with `CONVERSATION_OPEN`,
-  and its card says that a new mail starts with `Subject:`.
+- **The ED writes first** since 0.1.197 (A-114, [its design](../digital-executive-v1-writes-first.md)),
+  with `case_write` since 0.1.200 ([the ED's cases](../digital-executive-v1-cases.md) §3.3): its
+  `to` opens the conversation through the ED's mailbox with `CONVERSATION_OPEN`, and its card says
+  that a new mail starts with `Subject:`.
 
 ## 12. The certificates (B6)
 
