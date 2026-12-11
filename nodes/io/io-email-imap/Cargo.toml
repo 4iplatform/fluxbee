@@ -16,6 +16,8 @@ futures-util = "0.3"
 io-email = { path = "../email" }
 io-skeleton = { path = "../skeleton" }
 lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "tokio1", "tokio1-rustls", "rustls-native-certs", "ring", "hostname"] }
+# As the root workspace has it, for the ED's cases.
+rusqlite = { version = "0.31", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde_json.workspace = true

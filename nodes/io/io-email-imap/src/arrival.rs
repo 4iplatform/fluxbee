@@ -8,6 +8,7 @@ use io_email::{Loops, Mail, Notice};
 use io_skeleton::serde_json::{self, Value};
 use io_skeleton::{Arrival, Conversation, File, Writer};
 
+use crate::index::Found;
 use crate::smtp::Refused;
 
 /// The reply kind of an answer to a mail (§7).
@@ -25,29 +26,48 @@ pub(crate) struct Place {
     pub internal: Option<DateTime<FixedOffset>>,
 }
 
-/// `mail`, read from the ED's mailbox `ed`, as the skeleton takes it: its notice when it has one,
-/// else `loop_bound` from `loops`; and how to answer it, unless its notice says nothing goes to it.
+impl Place {
+    /// When the server took the mail, in ms: now, when it does not say.
+    pub(crate) fn at_ms(&self) -> i64 {
+        self.internal
+            .map_or_else(|| Utc::now().timestamp_millis(), |at| at.timestamp_millis())
+    }
+}
+
+/// The mail's id: its `Message-ID`, or one of its place in the ED's mailbox `ed` when it has none.
+pub(crate) fn mail_id(mail: &Mail, ed: &str, place: &Place) -> String {
+    mail.message_id.clone().unwrap_or_else(|| {
+        let domain = ed.rsplit_once('@').map_or(ed, |(_, domain)| domain);
+        format!("{}.{}@{domain}", place.uid_validity, place.uid)
+    })
+}
+
+/// `mail`, read from the ED's mailbox `ed` with the id `id`, as the skeleton takes it, in the
+/// conversation it was `found` in: its notice when it has one, else `loop_bound` from `loops`; and
+/// how to answer it, unless its notice says nothing goes to it.
 pub(crate) fn arrival(
     mail: Mail,
     ed: &str,
+    id: &str,
     place: &Place,
+    found: &Found,
     loops: &mut Loops,
     now: Instant,
 ) -> Arrival {
-    let id = mail.message_id.clone().unwrap_or_else(|| {
-        let domain = ed.rsplit_once('@').map_or(ed, |(_, domain)| domain);
-        format!("{}.{}@{domain}", place.uid_validity, place.uid)
-    });
-    let root = mail.root().unwrap_or(&id).to_string();
     let answer_to = mail.reply_address().address.clone();
     let notice = mail
         .notice(ed)
-        .or_else(|| loops.bound(&root, &answer_to, now));
+        .or_else(|| loops.bound(&found.key, &answer_to, now));
     let mut writer = Writer::person(&mail.writer.address);
     if let Some(name) = mail.writer.name.as_deref() {
         writer = writer.named(name);
     }
-    let mut arrival = Arrival::new(writer, Conversation::channel(&root), &id, &mail.text(ed));
+    let mut arrival = Arrival::new(
+        writer,
+        Conversation::channel(&found.key),
+        id,
+        &mail.text(found.remembered),
+    );
     if let Some(at) = mail
         .at()
         .or_else(|| place.internal.map(|internal| utc(&internal)))
@@ -55,7 +75,7 @@ pub(crate) fn arrival(
         arrival = arrival.at(&at);
     }
     if notice.as_ref().is_none_or(Notice::answerable) {
-        let params = serde_json::to_value(mail.reply_params(&id, ed)).unwrap_or(Value::Null);
+        let params = serde_json::to_value(mail.reply_params(id, ed)).unwrap_or(Value::Null);
         arrival = arrival.reply(MAIL_REPLY, &answer_to).reply_params(params);
     }
     if let Some(notice) = &notice {
@@ -73,11 +93,11 @@ pub(crate) fn arrival(
     arrival
 }
 
-/// The notice of a recipient the server refused at a send (§10): a bounce in the thread `root`,
+/// The notice of a recipient the server refused at a send (§10): a bounce in the conversation `key`,
 /// its writer the ED's own address, with no reply. `subject` is the mail's that did not reach it.
 pub(crate) fn refused(
     ed: &str,
-    root: &str,
+    key: &str,
     message_id: &str,
     subject: Option<&str>,
     refused: &Refused,
@@ -92,7 +112,7 @@ pub(crate) fn refused(
     ));
     let id = format!("{message_id}#refused:{}", refused.recipient);
     let notice = Notice::refused(&refused.recipient, &refused.reply);
-    let mut arrival = Arrival::new(Writer::person(ed), Conversation::channel(root), &id, &text)
+    let mut arrival = Arrival::new(Writer::person(ed), Conversation::channel(key), &id, &text)
         .at(&utc(&Utc::now().fixed_offset()));
     if let Ok(value) = serde_json::to_value(notice) {
         arrival = arrival.data(NOTICE, value);
@@ -125,6 +145,16 @@ mod tests {
         io_email::read(raw.replace('\n', "\r\n").as_bytes()).unwrap()
     }
 
+    /// The arrival of a mail placed by its root.
+    fn arrived(mail: Mail, loops: &mut Loops, now: Instant) -> Arrival {
+        let id = mail_id(&mail, ED, &place());
+        let found = Found {
+            key: mail.root().unwrap_or(&id).to_string(),
+            remembered: false,
+        };
+        arrival(mail, ED, &id, &place(), &found, loops, now)
+    }
+
     #[test]
     fn a_mail_is_an_arrival_in_its_thread() {
         let mail = read(
@@ -139,7 +169,7 @@ mod tests {
              \n\
              Hola Laura, va el informe.\n",
         );
-        let made = arrival(mail, ED, &place(), &mut Loops::new(), Instant::now());
+        let made = arrived(mail, &mut Loops::new(), Instant::now());
         assert_eq!(made.id, "b2@example.com");
         assert_eq!(made.conversation, Conversation::channel("root@example.com"));
         assert_eq!(made.from.address, "juan@example.com");
@@ -173,7 +203,7 @@ mod tests {
              \n\
              Sin id ni fecha.\n",
         );
-        let made = arrival(mail, ED, &place(), &mut Loops::new(), Instant::now());
+        let made = arrived(mail, &mut Loops::new(), Instant::now());
         assert_eq!(made.id, "7.31@lab.test");
         assert_eq!(made.conversation, Conversation::channel("7.31@lab.test"));
         assert_eq!(made.at.as_deref(), Some("2026-12-05T17:00:00Z"));
@@ -189,7 +219,7 @@ mod tests {
              \n\
              Pedido 42.\n",
         );
-        let made = arrival(machine, ED, &place(), &mut Loops::new(), Instant::now());
+        let made = arrived(machine, &mut Loops::new(), Instant::now());
         assert!(made.reply.is_none());
         assert_eq!(made.data["notice"]["kind"], "machine");
 
@@ -202,7 +232,7 @@ mod tests {
              \n\
              Ana, mira esto.\n",
         );
-        let made = arrival(copy, ED, &place(), &mut Loops::new(), Instant::now());
+        let made = arrived(copy, &mut Loops::new(), Instant::now());
         assert!(made.reply.is_some());
         assert_eq!(
             made.data["notice"],
@@ -226,7 +256,7 @@ mod tests {
              \n\
              Recibido.\n",
         );
-        let made = arrival(mail, ED, &place(), &mut loops, now);
+        let made = arrived(mail, &mut loops, now);
         assert!(made.reply.is_none());
         assert_eq!(made.data["notice"]["kind"], "loop_bound");
     }

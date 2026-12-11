@@ -51,6 +51,8 @@ io-skeleton = { path = "../skeleton" }
 **2. Its channel,** one trait in `src/main.rs`, and the skeleton's main:
 
 ```rust
+use std::path::Path;
+
 use io_skeleton::{anyhow, async_trait, Arrival, Channel, Config, Connection, Contract, Conversation,
                   Kind, Listen, Outbound, Sent, Writer};
 
@@ -65,7 +67,7 @@ impl Channel for Chat {
             .dials_out()                                // or .called_in() for calls through SY.edge
             // .whole_messages()                        // its messages arrive whole, as a mail does
     }
-    async fn start(config: &Config) -> anyhow::Result<Self> {
+    async fn start(config: &Config, _dir: &Path) -> anyhow::Result<Self> {
         let token = config.secret("auth")?.text("token")?;
         Ok(Chat { client: ChatClient::new(token), room: config.text("room")?.to_owned() })
     }
@@ -99,6 +101,11 @@ fn main() { io_skeleton::run::<Chat>() }
 - `Writer`'s address names who wrote, never where: one person in two conversations has one address.
 - The channel's config lives under its own key (`chat.*`). `io.*` and `identity.*` are the
   skeleton's: `io.dst_node`, `io.person_ilk`, `io.consolidate_seconds`, `identity.timeout_ms`.
+- What the channel must find again after a restart is kept in `start`'s `dir`, the node's own
+  directory, in files of its own (0600). It goes with the node, so build it again from the server when
+  it is missing, and go on without it when it cannot be written: `status` says so.
+- `status` says what the channel's own work keeps or lacks (the spec's row 4): `data` in the status's
+  `extensions.channel`, and a `problem`, which marks the node `DEGRADED`, while the channel goes on.
 - `listen` returns only to be started again: the skeleton starts it again with a backoff.
 - A server that tells of something new only once, as a mail server does, may do it while the node takes
   the one before: look at what it told before waiting again (FINDINGS A-462).

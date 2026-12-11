@@ -9,7 +9,7 @@ use mail_parser::{
 
 use crate::address::{is_ed, local_part, Addr, ADDRESS_MAX_BYTES};
 use crate::compose::ReplyParams;
-use crate::ids::{bare, is_own, thread_ids};
+use crate::ids::{bare, is_own, nearest_first, thread_ids};
 
 /// The largest inline image left out of a mail's files: a logo, a signature's icons (§7). A larger
 /// one, a pasted screenshot, is taken.
@@ -53,8 +53,26 @@ pub struct Report {
     pub action: Option<String>,
     /// And its `Status`.
     pub status: Option<String>,
-    /// The root of the thread of the mail it returns, from the headers it returns.
-    pub returned_root: Option<String>,
+    /// The mail it returns, whole or by its headers, when it returns one.
+    pub returned: Option<Returned>,
+}
+
+/// The ids of the mail a delivery report returns: what says which conversation it was in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Returned {
+    pub message_id: Option<String>,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+}
+
+impl Returned {
+    fn root(&self) -> Option<&str> {
+        root(
+            &self.references,
+            &self.in_reply_to,
+            self.message_id.as_deref(),
+        )
+    }
 }
 
 /// A mail read: what the ED reads of it and what answers it.
@@ -159,7 +177,8 @@ impl Mail {
     pub fn root(&self) -> Option<&str> {
         self.report
             .as_ref()
-            .and_then(|report| report.returned_root.as_deref())
+            .and_then(|report| report.returned.as_ref())
+            .and_then(Returned::root)
             .or_else(|| {
                 root(
                     &self.references,
@@ -167,6 +186,33 @@ impl Mail {
                     self.message_id.as_deref(),
                 )
             })
+    }
+
+    /// The ids it names, each once, the nearest first: those of the mail it answers, then its
+    /// thread's from the last to the first; before them, for a delivery report, the mail it returns
+    /// and those that one names. What finds its conversation among the mails known
+    /// (docs/io/io-email-threads-v1.md §3.1).
+    pub fn named(&self) -> Vec<String> {
+        let mut named: Vec<String> = Vec::new();
+        let returned = self.report.as_ref().and_then(|r| r.returned.as_ref());
+        let of_returned = returned.into_iter().flat_map(|returned| {
+            returned
+                .message_id
+                .iter()
+                .cloned()
+                .chain(nearest_first(&returned.in_reply_to, &returned.references))
+        });
+        for id in of_returned.chain(nearest_first(&self.in_reply_to, &self.references)) {
+            if !named.contains(&id) {
+                named.push(id);
+            }
+        }
+        named
+    }
+
+    /// Whether it forwards a mail, by its subject or by the line over the mail it forwards.
+    pub fn forwards(&self) -> bool {
+        crate::text::is_forward(self.subject.as_deref(), &self.body)
     }
 
     /// Its time in UTC, as RFC 3339 (§7). None when `Date` is missing or cannot be read: the
@@ -184,7 +230,8 @@ impl Mail {
     }
 
     /// Whether its thread carries one of the ED's own mails, one of its Message-IDs in
-    /// `References` or `In-Reply-To` (§7): the turns the ED's memory holds.
+    /// `References` or `In-Reply-To` (§7): the turns the ED's memory holds, as far as the mail
+    /// alone can say.
     pub fn carries_own(&self, ed: &str) -> bool {
         self.references
             .iter()
@@ -193,9 +240,10 @@ impl Mail {
     }
 
     /// What the ED reads of it (§7): its subject and people, then its body, the quoted history cut
-    /// when the thread carries one of the ED's own mails.
-    pub fn text(&self, ed: &str) -> String {
-        crate::text::arrival_text(self, self.carries_own(ed))
+    /// when the ED's memory holds it (`remembered`). A forward is never cut: what it forwards is new
+    /// to the ED.
+    pub fn text(&self, remembered: bool) -> String {
+        crate::text::arrival_text(self, remembered && !self.forwards())
     }
 
     /// The params of the reply that answers it (§7): `message_id` is its `Message-ID`, or the one
@@ -548,7 +596,7 @@ fn delivery_report(message: &Message) -> Option<Report> {
         failed_recipients,
         action,
         status,
-        returned_root: returned_root(message),
+        returned: returned(message),
     })
 }
 
@@ -600,11 +648,11 @@ fn short(value: &str) -> String {
         .collect()
 }
 
-/// The root of the mail a report returns, whole or by its headers.
-fn returned_root(message: &Message) -> Option<String> {
+/// The ids of the mail a report returns, whole or by its headers.
+fn returned(message: &Message) -> Option<Returned> {
     message.parts.iter().find_map(|part| {
         if let Some(returned) = part.message() {
-            return thread_root(returned);
+            return returned_ids(returned);
         }
         let mime = mime(part)?;
         let headers = matches!(
@@ -619,13 +667,20 @@ fn returned_root(message: &Message) -> Option<String> {
             return None;
         }
         let returned = MessageParser::default().parse_headers(part.contents())?;
-        thread_root(&returned)
+        returned_ids(&returned)
     })
 }
 
-fn thread_root(message: &Message) -> Option<String> {
-    let references = id_list(message.references());
-    let in_reply_to = id_list(message.in_reply_to());
-    let own = message.message_id().map(bare).filter(|id| !id.is_empty());
-    root(&references, &in_reply_to, own).map(str::to_string)
+/// None for one with no id at all.
+fn returned_ids(message: &Message) -> Option<Returned> {
+    let returned = Returned {
+        message_id: message
+            .message_id()
+            .map(bare)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string),
+        in_reply_to: id_list(message.in_reply_to()),
+        references: id_list(message.references()),
+    };
+    returned.root().is_some().then_some(returned)
 }

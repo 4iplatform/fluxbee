@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 mod arrival;
+mod catch_up;
 mod imap;
+mod index;
 mod mailbox;
 mod reading;
 mod settings;

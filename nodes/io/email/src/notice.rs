@@ -272,7 +272,7 @@ mod tests {
                 .collect(),
             action: Some("failed".to_string()),
             status: Some("5.1.1".to_string()),
-            returned_root: None,
+            returned: None,
         };
         let Notice::Bounce(Bounce::Report {
             failed_recipients, ..

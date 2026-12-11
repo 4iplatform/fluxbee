@@ -25,6 +25,59 @@ const OUTLOOK_FROM: [&str; 2] = ["from", "de"];
 const OUTLOOK_SENT: [&str; 5] = ["sent", "enviado", "enviado el", "enviado em", "enviada em"];
 const OUTLOOK_SUBJECT: [&str; 3] = ["subject", "asunto", "assunto"];
 
+/// The marks a forward's subject starts with, in English, then Outlook's in Spanish, Portuguese,
+/// French, German and Italian.
+const FORWARD_MARKS: [&str; 7] = ["fwd", "fw", "rv", "enc", "tr", "wg", "i"];
+
+/// What Gmail, Thunderbird and others write between dashes over the mail they forward. Gmail writes it
+/// in English in every language.
+const FORWARD_BETWEEN_DASHES: [&str; 7] = [
+    "forwarded message",
+    "mensaje reenviado",
+    "mensagem encaminhada",
+    "mensagem reencaminhada",
+    "message transféré",
+    "weitergeleitete nachricht",
+    "messaggio inoltrato",
+];
+
+/// Apple Mail's line over the mail it forwards.
+const FORWARD_LINES: [&str; 8] = [
+    "begin forwarded message:",
+    "inicio del mensaje reenviado:",
+    "início da mensagem encaminhada:",
+    "início da mensagem reencaminhada:",
+    "début du message transféré :",
+    "début du message réexpédié :",
+    "anfang der weitergeleiteten nachricht:",
+    "inizio messaggio inoltrato:",
+];
+
+/// Whether a mail forwards another (docs/io/io-email-threads-v1.md §3.3): its subject starts with a
+/// forward's mark, or its body carries the line over a forwarded mail. Below the quoted history's
+/// start that line is the history's: the mail answers one that forwarded.
+pub(crate) fn is_forward(subject: Option<&str>, body: &str) -> bool {
+    if subject.is_some_and(has_forward_mark) {
+        return true;
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    lines
+        .iter()
+        .position(|line| is_forward_line(line))
+        .is_some_and(|at| history_start(&lines[..at]).is_none())
+}
+
+fn has_forward_mark(subject: &str) -> bool {
+    subject
+        .split_once(':')
+        .is_some_and(|(mark, _)| FORWARD_MARKS.contains(&normalized(mark).as_str()))
+}
+
+fn is_forward_line(line: &str) -> bool {
+    between_dashes(line).is_some_and(|words| FORWARD_BETWEEN_DASHES.contains(&words.as_str()))
+        || FORWARD_LINES.contains(&normalized(line).as_str())
+}
+
 /// The text an arrival carries: `Subject`, `From`, `To` and `Cc`, a blank line, then the body; the
 /// quoted history cut when `cut`.
 pub(crate) fn arrival_text(mail: &Mail, cut: bool) -> String {
@@ -166,10 +219,13 @@ fn is_attribution(line: &str) -> bool {
 
 /// `-----Original Message-----` and its translations.
 fn is_outlook_marker(line: &str) -> bool {
+    between_dashes(line).is_some_and(|words| OUTLOOK_MARKERS.contains(&words.as_str()))
+}
+
+/// The words of a line that has them between dashes, `---- Like these ----`, in lowercase.
+fn between_dashes(line: &str) -> Option<String> {
     let line = line.trim();
-    line.starts_with("--")
-        && line.ends_with("--")
-        && OUTLOOK_MARKERS.contains(&normalized(line.trim_matches('-')).as_str())
+    (line.starts_with("--") && line.ends_with("--")).then(|| normalized(line.trim_matches('-')))
 }
 
 /// A `From:` line with a `Sent:` line and a `Subject:` line in the few that follow it.
@@ -317,6 +373,35 @@ mod tests {
     fn a_quote_that_ends_the_body_with_no_attribution_is_cut() {
         let body = "Dale.\n\n> ¿Lo podés ver?\n> Juan\n";
         assert_eq!(cut_history(body), "Dale.");
+    }
+
+    #[test]
+    fn a_forward_is_told_by_its_subject_or_by_the_line_over_what_it_forwards() {
+        for subject in [
+            "Fwd: Informe",
+            "FW: Informe",
+            "RV: RE: Informe",
+            "TR : Rapport",
+        ] {
+            assert!(is_forward(Some(subject), "Para vos."), "{subject}");
+        }
+        for subject in ["Re: Fwd: Informe", "Informe", "Trámite: alta"] {
+            assert!(!is_forward(Some(subject), "Para vos."), "{subject}");
+        }
+        // Gmail's, measured 2026-12-11; Thunderbird's and Apple Mail's.
+        for line in [
+            "---------- Forwarded message ---------",
+            "-------- Mensaje reenviado --------",
+            "Begin forwarded message:",
+            "Début du message transféré\u{a0}:",
+        ] {
+            let body = format!("Para vos.\n\n{line}\nFrom: Laura\nSubject: Informe\n\nHola.\n");
+            assert!(is_forward(Some("Informe"), &body), "{line}");
+        }
+        // An answer whose quoted history holds a forward forwards nothing.
+        let answer = "Dale.\n\nEl lun, 5 dic 2026 a las 14:02, Juan (<juan@client.example>) \
+                      escribió:\n\n---------- Forwarded message ---------\nFrom: Ana\n";
+        assert!(!is_forward(Some("Re: Informe"), answer));
     }
 
     #[test]

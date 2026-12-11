@@ -100,8 +100,9 @@ pub trait Channel: Sized + Send + Sync + 'static {
     /// taken.
     fn check(config: &Config) -> anyhow::Result<()> { let _ = config; Ok(()) }
     /// The channel, from a config that passed `check`, whose credentials the skeleton has read. A
-    /// new instance is started on each config or credential change.
-    async fn start(config: &Config) -> anyhow::Result<Self>;
+    /// new instance is started on each config or credential change, while the one before still runs.
+    /// `dir` is the node's own directory (row 3).
+    async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
     /// The node's own address in its channel: a room, a number, a mailbox.
     fn address(&self) -> String;
     /// Runs while the node is CONFIGURED. Hands each arrival to the skeleton; a channel that is
@@ -109,6 +110,8 @@ pub trait Channel: Sized + Send + Sync + 'static {
     async fn listen(&self, io: Listen) -> anyhow::Result<()>;
     /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
+    /// What the channel says of its own work, in the node's status (row 4). By default: nothing.
+    fn status(&self) -> ChannelStatus { ChannelStatus::default() }
     /// Opens a conversation with a person's address, so the node the config names can write first
     /// (stage 2 §4). Nothing is sent. Called once at a time, with `send`. By default: not opened.
     async fn open(&self, address: &str) -> Result<Opening, String> { /* not opened */ }
@@ -129,7 +132,7 @@ impl Channel for Chat {
             .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
             .dials_out()                                // it reports its connection
     }
-    async fn start(config: &Config) -> anyhow::Result<Self> {
+    async fn start(config: &Config, _dir: &Path) -> anyhow::Result<Self> {
         let token = config.secret("auth")?.text("token")?;
         Ok(Chat { client: ChatClient::new(token), room: config.text("room")?.to_owned() })
     }
@@ -270,6 +273,15 @@ The rows of [io-family-v1](io-family-v1.md) §7.
 
   The nodes that answer the IO come from the SDK's constants (R6).
 
+- **The node's own directory:** `start` gets it
+  (`/var/lib/fluxbee/nodes/IO/<node>/`, where the orchestrator keeps the node's `config.json`).
+  - What a channel must find again after a restart is kept there, in files of its own, 0600, as an ED
+    keeps its cases beside its config. The mail IO keeps its conversations' index
+    ([io-email-threads-v1](io-email-threads-v1.md) §2), the first that needed it.
+  - It goes with the node: one made again starts with an empty directory, so a channel that can
+    build what it keeps from its server does so.
+  - Two instances may have it open for a moment, the new one started before the old one stops.
+
 ### Row 4: its status
 
 - **`NODE_STATUS_GET`** is answered on the control lane, so it never waits behind a send or an
@@ -295,9 +307,12 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     6 and 7). One not taken for the moment is not counted, since the channel brings it again. While
     one waits so, `waiting` says it: its `reason`, `since_ms_ago` and `tries` (FINDINGS A-454). It
     marks nothing, and it is gone once an arrival is taken.
+  - `extensions.channel`, what the channel says of its own work (`Channel::status`, its `data`), in
+    the channel's terms; left out when it says nothing. The mail IO says its index's state and
+    counts.
 - **Health** (the operator, 2026-12-01):
   - `HEALTHY`: `CONFIGURED`, its credentials read, `listen` running, for a channel that dials out
-    `connected`, its sends not failing, and its arrivals not refused.
+    `connected`, its sends not failing, its arrivals not refused, and no problem of the channel's own.
   - Otherwise `DEGRADED`, with `last_error` saying why. A channel that does not run says that first.
   - **A refused login** (the operator, 2026-12-05; row 5): `last_error` is `auth_failed`, and its
     message is the channel's detail followed by *"not tried again until its credential is saved
@@ -320,6 +335,9 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `arrivals_refused`, since nothing then reaches its destination. Its message says how many, how
     long ago the last one, and why. Three in a row taken, or a new instance, clear it. A refusal
     between arrivals taken is counted and marks nothing. It lives in memory.
+  - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
+    `DEGRADED` with its `code` and `detail` in `last_error`, after any of the reasons above. The
+    channel goes on: one that cannot go on returns from `listen`.
   - A channel called in has no connection of its own, so it is `HEALTHY` without one.
 
 ### Row 5: its credentials
@@ -698,7 +716,7 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
   waits, and its writer told once; an error told once.
 - **The stop:** nothing new taken, what is in hand waited for, and given back past its time.
 - **Status:** the connection's state, also between two tries; three failed sends or refused arrivals
-  in a row, and what clears them; an arrival that waits in its channel.
+  in a row, and what clears them; an arrival that waits in its channel; what a channel says of itself.
 - **Writing first and calls in:** the person's address, a conversation opened, a call answered once.
 
 No test runs the node whole, with a router. That is the live gates' part.

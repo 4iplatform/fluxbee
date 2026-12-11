@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use async_imap::types::UnsolicitedResponse;
+use chrono::Utc;
 use io_skeleton::anyhow::{anyhow, Error, Result};
 use io_skeleton::Listen;
 use tokio::sync::watch;
 
 use crate::arrival::{self, Place};
 use crate::imap::{self, step, Inbox, Session};
+use crate::index::{Entry, Found};
 use crate::mailbox::{lock, Inner};
 
 /// IDLE's renewal (RFC 2177 asks for one within 29 minutes).
@@ -94,6 +96,7 @@ pub(crate) async fn run(
         count: Some(mailbox.exists),
     };
     loop {
+        inner.index.tend(Utc::now().timestamp_millis());
         // What was told before the search is in its view.
         told.news();
         let next = match round(inner, &mut session, &inbox, io, halt).await? {
@@ -150,12 +153,19 @@ async fn round(
                     uid,
                     internal,
                 };
+                let ed = &settings.address;
+                let id = arrival::mail_id(&mail, ed, &place);
+                let entry = Entry::of(&mail, &id, place.at_ms(), false);
+                let found = inner.index.place(&entry).unwrap_or_else(|| Found {
+                    key: entry.root,
+                    remembered: mail.carries_own(ed),
+                });
                 let arrival = {
                     let mut loops = lock(&inner.loops);
-                    arrival::arrival(mail, &settings.address, &place, &mut loops, Instant::now())
+                    arrival::arrival(mail, ed, &id, &place, &found, &mut loops, Instant::now())
                 };
                 match io.arrived(arrival).await {
-                    Ok(()) => {}
+                    Ok(()) => inner.index.taken(&id),
                     Err(refusal) if refusal.lasting => {
                         tracing::warn!(uid, reason = %refusal.reason,
                             "a mail refused for good: marked, it stays in INBOX for a person");
@@ -212,7 +222,7 @@ async fn wait(session: Session, wait: Wait, told: &mut Told, halt: &mut Halt) ->
 }
 
 /// A halt that came, if one did.
-fn halted(halt: &mut Halt) -> Option<Error> {
+pub(crate) fn halted(halt: &mut Halt) -> Option<Error> {
     if halt.has_changed().unwrap_or(false) {
         if let Some(reason) = halt.borrow_and_update().clone() {
             return Some(anyhow!("{reason}"));

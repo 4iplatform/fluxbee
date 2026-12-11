@@ -43,6 +43,17 @@ pub(crate) fn bare(id: &str) -> &str {
         .trim()
 }
 
+/// The ids a mail names, the nearest first: the mail it answers, then its thread's from the last to
+/// the first. Of a long thread, those an answer's `References` would keep.
+pub(crate) fn nearest_first(in_reply_to: &[String], references: &[String]) -> Vec<String> {
+    let answered = thread_ids(in_reply_to.iter().map(String::as_str));
+    let thread = thread_ids(references.iter().map(String::as_str));
+    answered
+        .into_iter()
+        .chain(thread.into_iter().rev())
+        .collect()
+}
+
 /// `ids` each once, in their order, without the empty ones; past 20, the first and the last 19.
 pub(crate) fn thread_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::new();

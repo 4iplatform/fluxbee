@@ -106,6 +106,23 @@ pub struct Opening {
     pub reply: Reply,
 }
 
+/// What a channel says of its own work (docs/io/io-skeleton-v1.md §4, row 4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChannelStatus {
+    /// The status's `extensions.channel`, left out when empty.
+    pub data: Map<String, Value>,
+    /// What of it does not work while the channel goes on: the node reads `DEGRADED` with it.
+    pub problem: Option<ChannelProblem>,
+}
+
+/// Something of a channel's own that does not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelProblem {
+    /// Its name, the status's `last_error.code`: lowercase words joined by `_`.
+    pub code: String,
+    pub detail: String,
+}
+
 /// A file that came in, or goes out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {

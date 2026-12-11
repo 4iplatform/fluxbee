@@ -12,6 +12,7 @@ use fluxbee_sdk::managed_control_plane::{
     persist_effective_config_private_with_root, ContractError, ControlPlaneErrorInfo,
     ManagedControlPlaneState, ManagedNodeConfigContract, ManagedNodeLifecycleState,
 };
+use fluxbee_sdk::managed_node::managed_node_instance_dir_with_root;
 use fluxbee_sdk::node_config::{
     parse_node_config_request, NodeConfigControlRequest, NODE_CONFIG_APPLY_MODE_REPLACE,
 };
@@ -406,7 +407,12 @@ impl<C: Channel> Control<C> {
         secrets: BTreeMap<String, Secret>,
     ) -> Result<C, ControlPlaneErrorInfo> {
         let config = Config::new(channel_part(&self.contract, config), secrets);
-        C::start(&config)
+        let dir = managed_node_instance_dir_with_root(
+            &self.settings.node_name,
+            &self.settings.nodes_root,
+        )
+        .map_err(|error| problem("channel_start_failed", error.to_string()))?;
+        C::start(&config, &dir)
             .await
             .map_err(|error| problem("channel_start_failed", format!("{error:#}")))
     }
@@ -732,19 +738,28 @@ impl<C: Channel> Control<C> {
     }
 
     /// `NODE_STATUS_GET`'s answer: the SDK's payload for the config's state; `DEGRADED` with the
-    /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440) or
-    /// its arrivals are refused (A-442); the connection of a channel that dials out; and how its
-    /// sends and its arrivals go.
+    /// reason while the channel does not run or, running, while its sends fail (FINDINGS A-440), its
+    /// arrivals are refused (A-442) or something of its own does not work (`Channel::status`); the
+    /// connection of a channel that dials out; how its sends and its arrivals go; and what the
+    /// channel says of itself.
     pub fn status_payload(&self) -> Value {
         let state = self.state();
         let mut payload =
             build_node_status_response_payload(state.current_state, state.last_error.as_ref());
         let now = Instant::now();
+        let instance = lock(&self.slot)
+            .running
+            .as_ref()
+            .map(|running| Arc::clone(&running.instance));
+        let own = instance
+            .map(|instance| instance.status())
+            .unwrap_or_default();
         if state.current_state == ManagedNodeLifecycleState::Configured {
             let problem = self
                 .channel_problem()
                 .or_else(|| lock(&self.sends).problem(now))
-                .or_else(|| lock(&self.arrivals).problem(now));
+                .or_else(|| lock(&self.arrivals).problem(now))
+                .or_else(|| own.problem.map(|own| problem(&own.code, own.detail)));
             if let Some(problem) = problem {
                 payload["health_state"] = json!("DEGRADED");
                 payload["last_error"] = json!(problem);
@@ -752,6 +767,9 @@ impl<C: Channel> Control<C> {
         }
         payload["extensions"]["sends"] = lock(&self.sends).status(now);
         payload["extensions"]["arrivals"] = lock(&self.arrivals).status(now);
+        if !own.data.is_empty() {
+            payload["extensions"]["channel"] = Value::Object(own.data);
+        }
         if self.contract.reports_connection() {
             let slot = lock(&self.slot);
             if let Some(running) = slot.running.as_ref() {
@@ -949,12 +967,14 @@ mod tests {
     use crate::contract::Kind;
     use crate::listen::Listen;
     use crate::message::{
-        Arrival, Conversation, NotTaken, Opening, Outbound, Reply, Sent, ADDRESS_MAX_BYTES,
+        Arrival, ChannelProblem, ChannelStatus, Conversation, NotTaken, Opening, Outbound, Reply,
+        Sent, ADDRESS_MAX_BYTES,
     };
     use crate::open::open_through;
     use crate::outbound::own_reply;
     use crate::runtime::not_running;
     use fluxbee_sdk::identity::IdentityIchOption;
+    use std::path::{Path, PathBuf};
 
     struct NoInbound;
 
@@ -975,11 +995,13 @@ mod tests {
     }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
 
-    /// A channel whose `start` fails for a room named "broken" or a token "bad", and whose server
-    /// refuses the login for a token "refused".
+    /// A channel whose `start` fails for a room named "broken" or a token "bad", whose server
+    /// refuses the login for a token "refused", and whose notebook cannot be written in a room
+    /// named "unwritten".
     struct Fake {
         room: String,
         token: String,
+        dir: PathBuf,
     }
 
     /// How many times `listen` started, by room.
@@ -1007,12 +1029,16 @@ mod tests {
                 .field("room", Kind::Text)
                 .secret("auth", "fake")
         }
-        async fn start(config: &Config) -> anyhow::Result<Self> {
+        async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self> {
             let room = config.text("room")?.to_string();
             let token = config.secret("auth")?.text("token")?.to_string();
             anyhow::ensure!(room != "broken", "the room is broken");
             anyhow::ensure!(token != "bad", "the token is malformed");
-            Ok(Fake { room, token })
+            Ok(Fake {
+                room,
+                token,
+                dir: dir.to_path_buf(),
+            })
         }
         fn address(&self) -> String {
             self.room.clone()
@@ -1036,6 +1062,17 @@ mod tests {
         }
         async fn send(&self, _out: Outbound) -> Sent {
             Sent::Done(None)
+        }
+        fn status(&self) -> ChannelStatus {
+            let mut status = ChannelStatus::default();
+            status.data.insert("notebook".to_string(), json!(self.dir));
+            if self.room == "unwritten" {
+                status.problem = Some(ChannelProblem {
+                    code: "notebook_unavailable".to_string(),
+                    detail: "the disk is full".to_string(),
+                });
+            }
+            status
         }
         async fn open(&self, address: &str) -> Result<Opening, String> {
             Ok(Opening {
@@ -1671,5 +1708,35 @@ mod tests {
         assert_eq!(status["extensions"]["sends"]["state"], "ok");
         assert_eq!(status["extensions"]["sends"]["sent"], 3);
         assert_eq!(status["extensions"]["sends"]["failed"], 6);
+    }
+
+    #[tokio::test]
+    async fn a_channel_has_the_nodes_directory_and_the_status_says_what_it_says_of_itself() {
+        let control = control("own-status");
+        assert!(control.status_payload()["extensions"]["channel"].is_null());
+        control
+            .config_set(&config_set(2, "general", "fake-token"))
+            .await;
+        tokio::task::yield_now().await;
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "HEALTHY", "{status}");
+        let notebook = status["extensions"]["channel"]["notebook"]
+            .as_str()
+            .unwrap();
+        assert!(
+            notebook.ends_with("IO/IO.fake.main@motherbee"),
+            "{notebook}"
+        );
+
+        // Something of its own that does not work degrades the node, which goes on.
+        control
+            .config_set(&config_set(3, "unwritten", "fake-token"))
+            .await;
+        tokio::task::yield_now().await;
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED", "{status}");
+        assert_eq!(status["last_error"]["code"], "notebook_unavailable");
+        assert_eq!(status["last_error"]["message"], "the disk is full");
+        assert!(lock(&control.slot).running.is_some());
     }
 }

@@ -1,7 +1,8 @@
 # io.email.imap: each mail in its conversation, by an index
 
-**Status: proposed (2026-12-11), for the operator's review.** Nothing of it is built. Stage 0's first
-half is measured: Gmail groups what this design sends (§7). It answers
+**Status: approved (the operator, 2026-12-11: §8's points 1 to 5); in build.** Stage 0 is measured:
+Gmail groups what this design sends, and its forwards name the mail they forward (§7). Stage 1 is
+built; stage 2 follows, and both go in one release. It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
@@ -13,7 +14,7 @@ on the operator's premise:
 
 It stands on io-email-imap-v1 and changes its §7 (a mail's conversation, the history's cut), §8
 (bounces, `ed_answer`), §9 (the quote) and §11 (a mail the ED writes first). What it does not name
-stays as v1 says. §8 lists what the operator decides.
+stays as v1 says. §8 lists what the operator decided.
 
 ## 1. Why
 
@@ -76,56 +77,75 @@ conversation's subject, for which the IO must know the mails before it.
   crates/fluxbee_ai_sdk/src/cases.rs): the directory 0700, the file 0600 before SQLite opens it,
   WAL, one connection behind a lock. rusqlite 0.31 with its bundled SQLite, as the root workspace
   has it.
-- **The skeleton gives a channel its directory.** `Channel::start` gets only its `Config` today
-  (nodes/io/skeleton/src/channel.rs), while the skeleton knows the directory: `nodes_root` and the
-  node's name (`managed_node_instance_dir_with_root`). A channel's own data is no gap of the mail's
-  alone (a WhatsApp IO keeps a session), so it is the skeleton's, written in
-  [the IO spec](io-skeleton-v1.md): a gap of the skeleton is redefined in the skeleton.
+- **Each node has its own.** Nothing is central: an IO node serves one mailbox, and its index is that
+  mailbox's alone. An index of another mailbox (the node's address changed) is emptied and built
+  again.
+- **The skeleton gives a channel its directory,** `Channel::start`'s `dir`, and shows what the channel
+  says of itself in the node's status (`Channel::status`). Neither is a gap of the mail's alone (a
+  WhatsApp IO keeps a session), so both are the skeleton's, written in
+  [the IO spec](io-skeleton-v1.md) (rows 3 and 4).
 - **It goes with the node.** A node made again for the same mailbox builds it from the mailbox
-  (§2.4).
+  (§2.4). So does one whose file is broken, or of another shape.
 - **The marks stay** (v1 §6): `$FluxbeeDone` says a mail was taken; the index says which
   conversation it is in.
 
 ### 2.2 What it keeps
 
-- **Each mail the IO took or sent:**
+- **Each mail of INBOX and of the Sent folder:**
   - its id: the `Message-ID` as the IO uses it, without `<>`, or the one the IO made for a mail
     with none;
-  - its conversation; whether it came or went; its date (`Date`, else INTERNALDATE; for one the ED
-    sent, the send's);
-  - what continuing from it takes: its subject, its people (`From` or `Reply-To`, `To`, `Cc`, at
-    most 51 as a reply's) and its chain (`References`, else `In-Reply-To`, cut at 20 as v1 §9
-    cuts it);
-  - where it is: INBOX's UIDVALIDITY and UID for a mail that came; the Sent folder for one the ED
-    sent;
-  - for the ED's own, whether it went (§4.4).
-- **Each id a mail names** (`In-Reply-To`, `References`) that is no mail of the index: the
+  - its conversation;
+  - whether the ED's memory has it: a mail the ED was given, or one it sent. One from before the
+    ED's connection is in the mailbox and not in its memory (§3.3).
+- **Each id a mail names** (`In-Reply-To`, `References`) that is no mail of the mailbox: the
   conversation of the first mail that named it. A reply that names only an older mail of the
   thread, one the ED never got, finds its conversation too.
 - **Each conversation:** its key, which is the root as today (the skeleton's
-  `Conversation::channel(key)`), and its last mail.
+  `Conversation::channel(key)`), and when its last mail came or went.
+- **Of each conversation's last mail, and of no other** (stage 2), what continuing from it takes:
+  its subject, its people (`From` or `Reply-To`, `To`, `Cc`, at most 51 as a reply's), its chain
+  (`References`, else `In-Reply-To`, cut at 20 as v1 §9 cuts it) and where it is, for the quote
+  (§4.5). A follow-up answers the last mail alone, so the others' would never be read.
 - **No body and no file:** the mail stays in the mailbox. *"que el IO mantenga los emails que le
-  llegan me parece demasiado para un IO"*: the index keeps where each mail is and which
-  conversation it is in.
-- **Personal data:** addresses, names and subjects, as the mailbox itself holds them.
+  llegan me parece demasiado para un IO"*: the index keeps which conversation each mail is in.
+- **Personal data:** ids; and of each conversation's last mail its addresses, names and subject, as
+  the mailbox itself holds them.
 
 ### 2.3 Its size
 
-- About 1 KB a mail: 100 mails a day are some 36 MB a year.
-- A conversation quiet for 400 days leaves the index, once a day (§8, point 1). A reply to a mail
-  that left is placed by the root, as today.
-- The status counts its mails and conversations.
+- **The operator's bound:** *"pensa que cada casilla de correo guarda 400*50 ... sino baja la cantidad
+  de dias"*, for each node keeps its own. 50 mails a day over 400 days are 20,000 mails.
+- **Measured** on a file of 20,000 mails (synthetic: ids of 75 characters), with what §2.2 keeps of
+  the last mail of each conversation, and with the same kept of every mail, as first proposed:
+
+  | The mails | The last mail's alone | Every mail's |
+  |---|---|---|
+  | conversations of 4, with 3 people | 9 MB | 20 MB |
+  | every mail its own conversation (notices) | 13 MB | 18 MB |
+  | conversations of 30, with 12 people | 8 MB | 100 MB |
+
+  So some 10 MB a mailbox at that rate, and 1 GB for 100 of them on one hive. 400 days stay.
+- A conversation quiet for 400 days leaves the index, looked at once a day (§8, point 1). A reply to a
+  mail that left is placed by the root, as today.
+- The status counts its mails and conversations (`extensions.channel.threads`).
 
 ### 2.4 Built from the mailbox
 
-- **When the file is not there at the start:** the first start of each node on the release, a node
-  made again, a disk lost.
+- **Whole when the file is new:** the first start of each node on the release, a node made again, a
+  disk lost.
+- **What it misses, at each start of an instance:** from a day before the last time it had it all. It
+  costs little, and it heals by itself what the index could have missed: a mail sent as the node died,
+  a disk that was full, a machine put back to an older snapshot, a mail a person sent from the mailbox
+  by hand.
 - **From the headers** of INBOX and of the Sent folder (on Gmail, the folder it marks `\Sent`), of
-  the last 400 days, the oldest first, each placed by §3's rule. No body is read
-  (`BODY.PEEK[HEADER.FIELDS (…)]`).
+  the last 400 days at most, the oldest first, 500 at a time, each placed by §3's rule. No body is
+  read (`BODY.PEEK[HEADER.FIELDS (…)]`) and nothing is marked. One cut short goes on from where it
+  was.
 - **Before INBOX is read:** a mail that comes meanwhile waits in the mailbox.
-- **Said once:** an INFO with the mails, the conversations and the seconds, and the status says it
-  while it builds (§8, point 2).
+- **Never in INBOX's way:** it is tried three times, each with a new session; then the node goes on
+  with what the index has, and its status says so (`DEGRADED`, `index_incomplete`).
+- **Said once:** an INFO with the mails, the conversations and the time, and the status says
+  `building` while it lasts (§8, point 2).
 - **The keys come out as they were** while the mailbox holds the mails. A conversation the ED opens
   keeps its key even on a server with no Sent folder: its key is its first mail's id (§4.2), which
   every reply names.
@@ -133,7 +153,8 @@ conversation's subject, for which the IO must know the mails before it.
 ### 2.5 When it cannot be written
 
 A full disk, a file the IO cannot open: the IO goes on by the root alone, as today, with a WARN and
-the status `DEGRADED` (`index_unavailable`), until a start finds it writable.
+the status `DEGRADED` (`index_unavailable`), until a start finds it writable. That start reads what
+was missed meanwhile (§2.4).
 
 ## 3. A mail that comes: its conversation
 
@@ -155,26 +176,30 @@ the status `DEGRADED` (`index_unavailable`), until a start finds it writable.
 
 - **A delivery report** (v1 §8's bounce): the mail it returns is one of the ED's, which the index
   has, so the report goes in that mail's conversation. Else in the root of the headers it returns,
-  as today.
+  as today. The ids of the mail it returns count as the nearest it names.
 - **`loop_bound`'s count and the notice of a recipient refused at the send** (v1 §10) take the
   conversation's key from the index. The root a send computes today (the first of the answered
   mail's chain) would be another once §3.1 places a mail by an id it names.
 
 ### 3.3 The history's cut
 
-- **Cut when the mail names a mail the index has,** one that came or one the ED sent: the ED's
-  memory holds that conversation's turns. Today it is cut when the mail names one of the ED's own
-  (`carries_own`), so a reply that names only the person's mail before keeps its whole history, and
+- **Cut when the mail names one the ED's memory has, in the conversation it falls in:** a mail the ED
+  was given, or one it sent. Before the index it was cut when the mail named one of the ED's own
+  (`carries_own`), so a reply that named only the person's mail before kept its whole history, and
   one that started another conversation (A-481) lost it.
+  - The index has the mails from before the ED's connection too, so it can place a reply to them.
+    The ED never read them: a mail that names only those keeps its history.
 - **Whole otherwise,** as today: someone adding the ED to a thread.
 - **A forward is never cut:** what it forwards is new to the ED. A forward is a mail whose subject
   starts with a forward's mark (`Fwd:`, `Fw:`, `RV:`, `Enc:`, `TR:`, `WG:`, `I:`: the quoted
   history's six languages), or whose body carries a forward's line (Gmail's
   `---------- Forwarded message ---------`, Thunderbird's `-------- Forwarded Message --------`,
-  Apple Mail's `Begin forwarded message:`, and their translations).
+  Apple Mail's `Begin forwarded message:`, and their translations). That line below the start of the
+  quoted history is the history's: the mail answers one that forwarded.
 - **A forward's conversation is §3.1's:** one that names a mail of a conversation joins it, and one
-  that names none starts its own. What Gmail and Outlook write in a forward's headers is measured
-  (§7), not assumed.
+  that names none starts its own. Gmail names the mail it forwards, and its whole thread (§7), so
+  forwarding to the ED a mail of its own conversation stays in it, and two forwards of one thread the
+  ED never saw fall in one conversation. Outlook's is not measured.
 
 ## 4. A mail the ED sends
 
@@ -252,7 +277,7 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
 - The AI SDK, the cases and their routes, the tasks.
 - The reply kinds and their params: `mail_reply`'s, and `mail_new`'s `{root}`.
 - The thread id's function, so the ED's memory per thread holds across the release.
-- The skeleton, but for the channel's directory (§2.1).
+- The skeleton, but for the channel's directory and what it says of itself (§2.1).
 - The notices but `ed_answer` (§4.6); the files, the body, the copy in Sent (v1 §9); the sends'
   outcomes (v1 §10).
 
@@ -273,14 +298,20 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
     which this design never sends.
   - The four came to the inbox, with DKIM, SPF and DMARC passed. B-19 stays open: it is one
     mailbox.
-- **What Gmail on the web writes in a forward,** pending: the operator forwards a mail to the test
-  ED's mailbox once; its headers are read with A-481's tools.
+- **What Gmail on the web writes in a forward,** measured 2026-12-11: the operator forwarded to the
+  test ED's mailbox a mail that ED had sent them.
+  - The subject takes `Fwd: `, and the body `---------- Forwarded message ---------` over the mail's
+    `From`, `Date`, `Subject` and `To`: §3.3 tells it by either.
+  - `In-Reply-To` names the mail forwarded, and `References` its whole chain and itself, as a reply's
+    do. So the headers alone do not tell a forward from a reply, and §3.1 places it with no rule of
+    its own.
 
 ### Stage 1: the index and §3
 
-- The skeleton's directory for a channel; `threads.db`; its build from the mailbox (§2.4); §3's
-  rule, what follows it, and the cut.
-- On its own branch.
+- The skeleton's directory for a channel and its own word in the status; `threads.db`; its build from
+  the mailbox (§2.4); §3's rule, what follows it, and the cut. A mail the ED sent is recorded once it
+  went; §4.4's order is stage 2's.
+- On its own branch, `coa/mail-index`.
 
 ### Stage 2: what the ED sends
 
@@ -316,17 +347,19 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
 
 After its own talk.
 
-## 8. For the operator to decide
+## 8. Decided by the operator
 
-1. **How long the index keeps a conversation:** 400 days after its last mail, proposed. Past it, a
-   reply is placed by its root, as today.
+Points 1 to 5, as proposed (2026-12-11: *"respecto de los puntos concuerdo"*), with the size in mind
+(§2.3). Point 6 is open.
+
+1. **How long the index keeps a conversation:** 400 days after its last mail. Past it, a reply is
+   placed by its root, as today.
 2. **The build at the start when the index is missing,** with no one asking but said in the log and
-   the status, over the last 400 days: proposed. Without it, every node starts the release with an
-   empty index, and its conversations before it rely on the root as today.
+   the status, over the last 400 days. Without it, every node would start the release with an empty
+   index, and its conversations before it would rely on the root as today.
 3. **A-482, here:** the IO takes out a first line that is a subject line in the quoted history's
    languages (`Asunto:`, `Assunto:`, `Objet :`, `Betreff:`, `Oggetto:`, besides `Subject:`): from an
-   answer or a follow-up, the line goes; in a new mail, it is the subject. Proposed; otherwise A-482
-   stays with the AI side.
-4. **A follow-up quotes the conversation's last mail,** as a client's reply does: proposed.
-5. **Stages 1 and 2 in one release:** proposed.
-6. **Forwards the ED sends:** when their talk comes, and how the ED names the mail it forwards.
+   answer or a follow-up, the line goes; in a new mail, it is the subject.
+4. **A follow-up quotes the conversation's last mail,** as a client's reply does.
+5. **Stages 1 and 2 in one release.**
+6. **Forwards the ED sends:** when their talk comes, and how the ED names the mail it forwards. Open.

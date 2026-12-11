@@ -1,22 +1,26 @@
 //! The channel (docs/io/io-email-imap-v1.md): an ED's mailbox, read by IMAP and written by SMTP with
 //! one login and the mailbox's password.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use chrono::Utc;
 use io_email::{Answer, Built, Ed, Loops, Mail, NewMail, NewParams, ReplyParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
-    async_trait, Channel, Config, Connection, Contract, Conversation, Kind, Listen, Opening,
-    Outbound, Reply, Sent,
+    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Conversation, Kind, Listen,
+    Opening, Outbound, Reply, Sent,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::arrival::{self, MAIL_NEW, MAIL_REPLY};
+use crate::catch_up;
 use crate::imap::{self, SentPlace, Session};
+use crate::index::{Entry, Index};
 use crate::reading;
 use crate::settings::{self, Settings};
 use crate::smtp::{self, Login, Refused, Undelivered};
@@ -45,6 +49,8 @@ pub(crate) struct Inner {
     trust: Trust,
     /// The `Listen` of the running `listen`, for what a send reports: a state, a notice.
     listen: Mutex<Option<Listen>>,
+    /// Which conversation each mail is in (docs/io/io-email-threads-v1.md).
+    pub index: Index,
     /// The answers sent, for `loop_bound` (§8).
     pub loops: Mutex<Loops>,
     /// The server refused the login, on IMAP or SMTP: nothing logs in again in this instance,
@@ -81,7 +87,7 @@ impl Channel for Mailbox {
         Settings::read(config).map(|_| ())
     }
 
-    async fn start(config: &Config) -> Result<Self> {
+    async fn start(config: &Config, dir: &Path) -> Result<Self> {
         let settings = Settings::read(config)?;
         let password = config.secret("password")?.text("password")?.to_string();
         let trust = Trust::new(settings.pin.clone())?;
@@ -92,6 +98,7 @@ impl Channel for Mailbox {
                 password,
                 trust,
                 listen: Mutex::new(None),
+                index: Index::open(dir),
                 loops: Mutex::new(Loops::new()),
                 refused: Mutex::new(None),
                 halt,
@@ -127,7 +134,18 @@ impl Channel for Mailbox {
             inner.smtp_checked.store(true, Ordering::SeqCst);
         }
         io.connection(Connection::Connected);
+        if inner.index.wants_catch_up() {
+            if let Err(error) = catch_up::run(inner, &mut session, &mut halt).await {
+                inner.index.catch_up_failed(&format!("{error:#}"));
+                // With a new session: an answer may still be on its way in this one.
+                return Err(error.context("reading the mailbox for the index of its conversations"));
+            }
+        }
         reading::run(inner, session, &io, &mut halt).await
+    }
+
+    fn status(&self) -> ChannelStatus {
+        self.inner.index.status()
     }
 
     async fn send(&self, out: Outbound) -> Sent {
@@ -212,7 +230,9 @@ impl Inner {
                 bytes: file.bytes.clone(),
             })
             .collect();
-        let (built, root, side) = match out.reply.kind.as_str() {
+        // The mail built, the ids it names, the nearest first, its thread's root as it says it, and
+        // the quote's session.
+        let (built, named, root, side) = match out.reply.kind.as_str() {
             MAIL_REPLY => {
                 let params: ReplyParams = match serde_json::from_value(out.reply.params.clone()) {
                     Ok(params) => params,
@@ -242,7 +262,9 @@ impl Inner {
                     .first()
                     .cloned()
                     .unwrap_or_else(|| params.message_id.clone());
-                (built, root, side)
+                let mut named = vec![params.message_id];
+                named.extend(params.references.into_iter().rev());
+                (built, named, root, side)
             }
             MAIL_NEW => {
                 let params: NewParams = match serde_json::from_value(out.reply.params.clone()) {
@@ -260,13 +282,22 @@ impl Inner {
                     text: &out.text,
                     files: &files,
                 });
-                (built, params.root, None)
+                (built, vec![params.root.clone()], params.root, None)
             }
             other => return Sent::Failed(format!("'{other}' is not a reply this channel makes")),
         };
         for warning in &built.warnings {
             tracing::warn!(warning = %warning, "the mail was built with a warning");
         }
+        let entry = Entry {
+            id: built.message_id.clone(),
+            named,
+            root,
+            at_ms: Utc::now().timestamp_millis(),
+            // The skeleton's notice is no turn of the ED's.
+            turn: out.notice.is_none(),
+        };
+        let key = self.index.key(&entry);
         let sent = smtp::send(
             &settings.smtp,
             &self.trust,
@@ -279,8 +310,9 @@ impl Inner {
         .await;
         match sent {
             Ok(refused) => {
-                lock(&self.loops).answered(&root, &out.reply.address, std::time::Instant::now());
-                self.tell_refused(&root, &built, refused);
+                self.index.place(&entry);
+                lock(&self.loops).answered(&key, &out.reply.address, std::time::Instant::now());
+                self.tell_refused(&key, &built, refused);
                 self.keep_copy(side, built.raw);
                 Sent::Done(Some(built.message_id))
             }
@@ -293,7 +325,7 @@ impl Inner {
                     "the server refused every recipient: {}",
                     recipients.join(", ")
                 );
-                self.tell_refused(&root, &built, refused);
+                self.tell_refused(&key, &built, refused);
                 Sent::Failed(reason)
             }
             Err(Undelivered::Trouble(trouble)) => match trouble {
@@ -336,7 +368,7 @@ impl Inner {
 
     /// The notices of the recipients the server refused (§10), through the running `listen`'s
     /// `Listen`, in a task of its own.
-    fn tell_refused(&self, root: &str, built: &Built, refused: Vec<Refused>) {
+    fn tell_refused(&self, key: &str, built: &Built, refused: Vec<Refused>) {
         if refused.is_empty() {
             return;
         }
@@ -348,7 +380,7 @@ impl Inner {
             .map(|refused| {
                 arrival::refused(
                     &self.settings.address,
-                    root,
+                    key,
                     &built.message_id,
                     subject.as_deref(),
                     refused,
@@ -475,6 +507,11 @@ mod tests {
         })
     }
 
+    async fn mailbox(label: &str) -> Mailbox {
+        let dir = crate::index::tests::dir(&format!("mailbox-{label}"));
+        Mailbox::start(&config(fields()), &dir).await.unwrap()
+    }
+
     #[test]
     fn the_contract_is_the_package_s() {
         let contract = Mailbox::contract();
@@ -500,7 +537,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_makes_a_thread_and_sends_nothing() {
-        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        let mailbox = mailbox("open").await;
         assert_eq!(mailbox.address(), "laura@lab.test");
         let opening = mailbox.open(" Juan@Example.com ").await.unwrap();
         assert_eq!(opening.reply.kind, MAIL_NEW);
@@ -514,7 +551,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_of_another_kind_fails() {
-        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        let mailbox = mailbox("kind").await;
         let sent = mailbox
             .send(Outbound {
                 text: "hola".to_string(),
@@ -539,7 +576,7 @@ mod tests {
     /// once a credential is saved (A-459).
     #[tokio::test]
     async fn a_send_after_a_refused_login_may_go_later() {
-        let mailbox = Mailbox::start(&config(fields())).await.unwrap();
+        let mailbox = mailbox("refused").await;
         *lock(&mailbox.inner.refused) = Some("the server refused the login".to_string());
         let sent = mailbox
             .send(Outbound {

@@ -59,7 +59,7 @@ fn a_mail_reads_into_its_thread_its_people_and_its_text() {
     assert!(mail.carries_own(ED));
     // The ED is in To by its + form: no notice.
     assert_eq!(mail.notice(ED), None);
-    let text = mail.text(ED);
+    let text = mail.text(true);
     assert!(
         text.starts_with(
             "Subject: Re: Informe\nFrom: Juan Pérez <juan@client.example>\n\
@@ -68,8 +68,13 @@ fn a_mail_reads_into_its_thread_its_people_and_its_text() {
         ),
         "{text}"
     );
-    // The thread carries the ED's mail, so the history its memory holds is cut.
+    // The history the ED's memory holds is cut.
     assert!(!text.contains("Te paso el informe"), "{text}");
+    assert!(mail.text(false).contains("Te paso el informe"));
+    assert_eq!(
+        mail.named(),
+        [eds_id.clone(), "root-1@client.example".to_string()]
+    );
     let params = mail.reply_params("CAF-juan-1@mail.gmail.com", ED);
     assert_eq!(
         params.references,
@@ -81,7 +86,7 @@ fn a_mail_reads_into_its_thread_its_people_and_its_text() {
 }
 
 #[test]
-fn a_mail_in_a_thread_without_the_eds_mails_keeps_its_history() {
+fn a_forward_keeps_what_it_forwards_whatever_the_ed_remembers() {
     let raw = mail(&[
         "From: juan@client.example",
         "To: laura@lab.test",
@@ -96,7 +101,8 @@ fn a_mail_in_a_thread_without_the_eds_mails_keeps_its_history() {
     ]);
     let mail = read(&raw).expect("a mail");
     assert!(!mail.carries_own(ED));
-    assert!(mail.text(ED).contains("> El presupuesto es 10."));
+    assert!(mail.forwards());
+    assert!(mail.text(true).contains("> El presupuesto es 10."));
 }
 
 #[test]
@@ -154,6 +160,15 @@ fn a_delivery_report_is_a_bounce_in_the_thread_of_the_mail_it_returns() {
     let report = mail.report.as_ref().expect("a delivery report");
     assert_eq!(report.failed_recipients, vec!["nadie@lab.test"]);
     assert_eq!(mail.root(), Some("root-7@client.example"));
+    // What finds its conversation: the mail it returns first, then what that one names.
+    assert_eq!(
+        mail.named(),
+        [
+            eds_id,
+            "x@client.example".to_string(),
+            "root-7@client.example".to_string()
+        ]
+    );
     // Its machine parts are not the ED's files.
     assert!(mail.files.is_empty(), "{:?}", mail.files);
     let notice = mail.notice(ED).expect("a notice");

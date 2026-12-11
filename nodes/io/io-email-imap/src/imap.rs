@@ -27,6 +27,8 @@ pub(crate) type Session = async_imap::Session<Stream>;
 pub(crate) const STEP: Duration = Duration::from_secs(15);
 /// The time to read one mail whole, attachments and all.
 const BODY_STEP: Duration = Duration::from_secs(300);
+/// The time to read some hundreds of mails' headers.
+const HEADERS_STEP: Duration = Duration::from_secs(60);
 /// The keyword that marks a mail the node took (§6).
 pub(crate) const DONE: &str = "$FluxbeeDone";
 /// The answers to a refused login that say "not now" rather than "not this password" (RFC 5530).
@@ -171,15 +173,23 @@ impl Inbox {
         }
     }
 
-    /// The search for the mails not taken, since a day before `since`: SINCE reads days, in the
-    /// server's zone.
+    /// The search for the mails not taken, since a day before `since`.
     pub(crate) fn search(&self, since: DateTime<Utc>) -> String {
-        let day = (since - TimeDelta::days(1)).format("%-d-%b-%Y");
+        let since = since_day(since);
         if self.keywords {
-            format!("UNKEYWORD {DONE} SINCE {day}")
+            format!("UNKEYWORD {DONE} {since}")
         } else {
-            format!("UNSEEN SINCE {day}")
+            format!("UNSEEN {since}")
         }
+    }
+
+    /// Whether `flags` carry the mark of a mail taken.
+    fn is_marked<'a>(&self, mut flags: impl Iterator<Item = Flag<'a>>) -> bool {
+        flags.any(|flag| match flag {
+            Flag::Custom(name) => self.keywords && name.eq_ignore_ascii_case(DONE),
+            Flag::Seen => !self.keywords,
+            _ => false,
+        })
     }
 
     /// The store that marks a mail taken.
@@ -190,6 +200,16 @@ impl Inbox {
             "+FLAGS.SILENT (\\Seen)".to_string()
         }
     }
+}
+
+/// `SINCE` a day before `since`: it reads days, in the server's zone.
+pub(crate) fn since_day(since: DateTime<Utc>) -> String {
+    format!("SINCE {}", (since - TimeDelta::days(1)).format("%-d-%b-%Y"))
+}
+
+/// Opens a folder to read it, with nothing in it marked.
+pub(crate) async fn examine(session: &mut Session, folder: &str) -> Result<Mailbox> {
+    step("EXAMINE", session.examine(folder)).await
 }
 
 /// The UIDs a search found, in order: the oldest first.
@@ -244,6 +264,48 @@ pub(crate) async fn body(
         }))
 }
 
+/// A mail's headers that say which conversation it is in.
+pub(crate) struct Headers {
+    pub uid: u32,
+    /// They alone, as a mail with no body.
+    pub raw: Vec<u8>,
+    /// Its INTERNALDATE.
+    pub internal: Option<DateTime<FixedOffset>>,
+    /// Whether the node marked it taken.
+    pub marked: bool,
+}
+
+/// The headers of the mails `uids` of the folder `opened`, unmarked (`BODY.PEEK`), with no body read.
+pub(crate) async fn headers(
+    session: &mut Session,
+    opened: &Inbox,
+    uids: &[u32],
+) -> Result<Vec<Headers>> {
+    let fetched = within(HEADERS_STEP, "the headers", async {
+        session
+            .uid_fetch(
+                uid_set(uids),
+                "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS \
+                 (FROM DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])",
+            )
+            .await?
+            .try_collect::<Vec<_>>()
+            .await
+    })
+    .await?;
+    Ok(fetched
+        .iter()
+        .filter_map(|fetch| {
+            Some(Headers {
+                uid: fetch.uid?,
+                raw: fetch.header()?.to_vec(),
+                internal: fetch.internal_date(),
+                marked: opened.is_marked(fetch.flags()),
+            })
+        })
+        .collect())
+}
+
 /// Marks a mail taken.
 pub(crate) async fn mark(session: &mut Session, uid: u32, store: &str) -> Result<()> {
     step("the mark", async {
@@ -266,7 +328,7 @@ pub(crate) async fn find(session: &mut Session, message_id: &str) -> Result<Opti
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Ok(None);
     }
-    step("EXAMINE INBOX", session.examine("INBOX")).await?;
+    examine(session, "INBOX").await?;
     let quoted = id.replace('\\', "\\\\").replace('"', "\\\"");
     let found = search(session, &format!("HEADER Message-ID \"{quoted}\"")).await?;
     let Some(uid) = found.last() else {
@@ -285,13 +347,21 @@ pub(crate) enum SentPlace {
     Nowhere,
 }
 
-/// Where this mailbox keeps the mails it sends: none on Gmail (`X-GM-EXT-1`); else the folder the
-/// server marks `\Sent` (SPECIAL-USE), else `Sent`, else `INBOX.Sent` (cPanel's).
+/// Where this mailbox keeps the mails it sends: none on Gmail (`X-GM-EXT-1`); else its folder of the
+/// mails sent.
 pub(crate) async fn sent_place(session: &mut Session) -> Result<SentPlace> {
     let capabilities = step("CAPABILITY", session.capabilities()).await?;
     if capabilities.has_str("X-GM-EXT-1") {
         return Ok(SentPlace::Server);
     }
+    Ok(sent_folder(session)
+        .await?
+        .map_or(SentPlace::Nowhere, SentPlace::Folder))
+}
+
+/// The folder of the mails sent: the one the server marks `\Sent` (SPECIAL-USE), Gmail's too; else
+/// `Sent`, else `INBOX.Sent` (cPanel's).
+pub(crate) async fn sent_folder(session: &mut Session) -> Result<Option<String>> {
     let folders = step("LIST", async {
         session
             .list(Some(""), Some("*"))
@@ -306,14 +376,14 @@ pub(crate) async fn sent_place(session: &mut Session) -> Result<SentPlace> {
             .iter()
             .any(|attribute| matches!(attribute, NameAttribute::Sent))
     }) {
-        return Ok(SentPlace::Folder(folder.name().to_string()));
+        return Ok(Some(folder.name().to_string()));
     }
     for name in ["Sent", "INBOX.Sent"] {
         if folders.iter().any(|folder| folder.name() == name) {
-            return Ok(SentPlace::Folder(name.to_string()));
+            return Ok(Some(name.to_string()));
         }
     }
-    Ok(SentPlace::Nowhere)
+    Ok(None)
 }
 
 /// A set of UIDs, its runs as ranges: `3:5,9`.
@@ -370,6 +440,11 @@ mod tests {
             "UNKEYWORD $FluxbeeDone SINCE 4-Dec-2026"
         );
         assert_eq!(keywords.mark(), "+FLAGS.SILENT ($FluxbeeDone)");
+        let done = || Flag::Custom(Cow::Borrowed("$fluxbeedone"));
+        assert!(keywords.is_marked([Flag::Seen, done()].into_iter()));
+        assert!(!keywords.is_marked([Flag::Seen].into_iter()));
+        assert!(plain.is_marked([Flag::Seen].into_iter()));
+        assert!(!plain.is_marked([done()].into_iter()));
         mailbox.permanent_flags = vec![Flag::Custom(Cow::Borrowed(DONE))];
         assert!(Inbox::of(&mailbox).keywords);
     }

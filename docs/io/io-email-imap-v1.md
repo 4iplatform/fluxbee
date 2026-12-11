@@ -202,10 +202,12 @@ decided:
 - **No sender** (no address in `From`, or one past 255 bytes): no arrival. The node marks it and
   leaves it in the inbox for a person, with a WARN. It stays outside `extensions.arrivals`, where
   three in a row would read `DEGRADED`.
-- **The conversation:** the thread's root, `Conversation::channel(root)`.
-  - The root is the first of `References`, else `In-Reply-To`, else the mail's own `Message-ID`.
-  - The thread id comes from the mailbox and the root (the skeleton's `conversation_ids`), so
-    nothing is kept, and the answers to a mail the ED wrote first fall in its thread (§11).
+- **The conversation:** the one the IO's index has the mail, or a mail it names, in
+  ([io-email-threads-v1](io-email-threads-v1.md) §3.1); else the thread's root,
+  `Conversation::channel(root)`.
+  - The root is the first of `References`, else `In-Reply-To`, else the mail's own `Message-ID`. It
+    is the key of the conversation its mail starts, and the key never changes.
+  - The thread id comes from the mailbox and the key (the skeleton's `conversation_ids`).
 - **The id:** the `Message-ID`; without one, one made of the mailbox's UIDVALIDITY and the UID.
 - **The time:** `Date` in UTC, else the server's INTERNALDATE.
 - **The text:** `Subject`, `From`, `To` and `Cc` first (at most 20 addresses a line, then "and N
@@ -214,8 +216,8 @@ decided:
 - **The quoted history** (`>` lines; "On … wrote:" in English, Spanish, Portuguese, French, German
   and Italian; Outlook's "-----Original Message-----" and its block of `From`, `Sent`, `To` and
   `Subject`, in English, Spanish and Portuguese):
-  - cut only when the thread carries one of the ED's own mails, one of its Message-IDs (§9) in
-    `References` or `In-Reply-To`, since the ED's memory holds those turns;
+  - cut only when the mail names one the ED's memory has in that conversation, one it was given or
+    one it wrote ([io-email-threads-v1](io-email-threads-v1.md) §3.3); a forward, never;
   - otherwise whole, the only history the ED has of the thread: a person adding the ED to a thread
     (*"te sumo a Laura, ¿lo podés ver?"*);
   - the cut: the attribution and its `>` lines go, and what the person wrote above or below them
@@ -617,8 +619,8 @@ turns.
 
 ## 18. Later
 
-- **Each mail in its conversation, by an index** (FINDINGS A-481, the grouping §17 left open, and
-  forwards): [io-email-threads-v1](io-email-threads-v1.md), proposed 2026-12-11.
+- **The ED's later mails of a conversation, as answers to its last one** (the grouping §17 left
+  open), and forwards the ED sends: [io-email-threads-v1](io-email-threads-v1.md), its stages 2 and 3.
 - **io.email.gmail,** Google by OAuth, with Cloud's OAuth credentials shared into the tenant's vault
   (*"para el email de google vamos por oauth"*). **On hold** (the operator, 2026-12-07: *"Deja el io de
   Google por ahora"*): finishing the ED comes first. Google's terms of 2026-11-24 ask an external AI

@@ -21,5 +21,5 @@ pub use ids::{is_own, make_id};
 pub use notice::{
     At, Bounce, Copied, LoopBound, Loops, Machine, Notice, Place, LOOP_ANSWERS, LOOP_MINUTES,
 };
-pub use read::{read, File, Mail, NotRead, Report, INLINE_IMAGE_SKIPPED_MAX_BYTES};
+pub use read::{read, File, Mail, NotRead, Report, Returned, INLINE_IMAGE_SKIPPED_MAX_BYTES};
 pub use text::LINE_ADDRESSES_MAX;

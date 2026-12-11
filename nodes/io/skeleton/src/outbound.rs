@@ -280,6 +280,7 @@ mod tests {
     use async_trait::async_trait;
     use fluxbee_sdk::protocol::{Destination, Meta, Routing};
     use serde_json::json;
+    use std::path::Path;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A channel whose sends answer what its text asks for.
@@ -292,7 +293,7 @@ mod tests {
         fn contract() -> Contract {
             Contract::new("chat", "chat")
         }
-        async fn start(_config: &Config) -> anyhow::Result<Self> {
+        async fn start(_config: &Config, _dir: &Path) -> anyhow::Result<Self> {
             Ok(Scripted {
                 tries: AtomicU32::new(0),
             })

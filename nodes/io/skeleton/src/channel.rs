@@ -1,11 +1,13 @@
 //! The one trait an IO node writes (docs/io/io-skeleton-v1.md §3).
 
+use std::path::Path;
+
 use async_trait::async_trait;
 
 use crate::config::Config;
 use crate::contract::Contract;
 use crate::listen::Listen;
-use crate::message::{Opening, Outbound, Sent};
+use crate::message::{ChannelStatus, Opening, Outbound, Sent};
 
 /// A channel: everything an IO node writes. The skeleton does the rest.
 #[async_trait]
@@ -22,8 +24,10 @@ pub trait Channel: Sized + Send + Sync + 'static {
     }
 
     /// The channel, from a config that passed `check`, whose credentials the skeleton has read. A new
-    /// instance is started on each config or credential change.
-    async fn start(config: &Config) -> anyhow::Result<Self>;
+    /// instance is started on each config or credential change, while the one before still runs.
+    /// `dir` is the node's own directory, where the channel keeps what it must find again after a
+    /// restart: it goes with the node, and only this node writes in it.
+    async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
 
     /// The node's own address in its channel: a room, a number, a mailbox.
     fn address(&self) -> String;
@@ -34,6 +38,12 @@ pub trait Channel: Sized + Send + Sync + 'static {
 
     /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
+
+    /// What the channel says of its own work, in the node's status. Asked at each status, so it answers
+    /// at once. A channel with nothing to say keeps this answer.
+    fn status(&self) -> ChannelStatus {
+        ChannelStatus::default()
+    }
 
     /// Opens a conversation with `address`, a person's address in the channel, so the node the
     /// config names (`io.dst_node`) can write first (stage 2 §4): the conversation, as the person's
