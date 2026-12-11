@@ -256,6 +256,11 @@
   - **By hand:** Juan asked for a forward *"con el asunto 'Para revisar hoy'"*; Carlos got `Fwd: Planilla E5BD8` 4 s
     later. The ED wrote no `Subject:` line in any of the three (no warning), so the line's leaving out is proven by the
     mail's tests, not live.
+  - **The operator's own Gmail** (23:41Z, on the second ED): they asked, with a PDF of 1.8 MB, for their mail to go
+    to another address of theirs. The forward went 8 s later as `Fwd: ` and their subject, the block with `From`,
+    `Date`, `Subject` and `To`, their text whole and the PDF byte for byte; their answer came 3 s after it, in
+    their thread; the case opened and closed in that turn. The operator read it in Gmail on the web: *"lo vi como
+    funciono"*.
 
 ## 0.1.205 — The ED forwards the message it answers (stage 3 of the mail threads), A-483, A-487
 
