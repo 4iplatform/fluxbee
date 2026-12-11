@@ -147,7 +147,7 @@ const TELL_SUMMARY: &str =
     "Write now to someone of a case, in the conversation the case has with them.";
 
 const TELL_WHEN: &str = "To tell someone of a case what came of it, or ask them again, from \
-    another conversation. Never for whom your answer goes to: this conversation's person, except on \
+    another conversation. Never for this conversation's person: your answer goes to them, except on \
     a notice.";
 
 const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, as the case's block names them: a \
@@ -2185,7 +2185,9 @@ mod tests {
         }
         let tell = CaseTellTool::card().model_definition().description;
         assert!(
-            tell.contains("Never for this conversation's person"),
+            tell.contains(
+                "Never for this conversation's person: your answer goes to them, except on a notice."
+            ),
             "{tell}"
         );
         let codes = |card: ToolCard| {

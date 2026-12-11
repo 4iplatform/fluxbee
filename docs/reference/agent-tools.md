@@ -2308,7 +2308,7 @@ Output:
 
 Write now to someone of a case, in the conversation the case has with them.
 
-- **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for whom your answer goes to: this conversation's person, except on a notice.
+- **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them, except on a notice.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `whom` is one of its people, as the case's block names them: a name or an address.
