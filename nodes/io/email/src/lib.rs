@@ -16,7 +16,9 @@ mod read;
 mod text;
 
 pub use address::{is_ed, Addr, ADDRESS_MAX_BYTES};
-pub use compose::{answer, new_mail, Answer, Built, Ed, NewMail, NewParams, ReplyParams};
+pub use compose::{
+    answer, new_mail, Answer, Built, Ed, Forwarded, NewMail, NewParams, ReplyParams,
+};
 pub use ids::{is_own, make_id};
 pub use notice::{
     At, Bounce, Copied, LoopBound, Loops, Machine, Notice, Place, LOOP_ANSWERS, LOOP_MINUTES,

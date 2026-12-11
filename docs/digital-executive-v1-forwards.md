@@ -1,7 +1,8 @@
 # The Digital Executive v1: forwards
 
-**Status:** the four points were decided in the talk of 2026-12-11 (§0). The rest is proposed and waits for
-the operator's read before any code (§6). It is stage 3 of the mail threads
+**Status:** the four points were decided in the talk of 2026-12-11 (§0), and built the same day for 0.1.205
+(the operator: *"si, arrancá así con A-483 y A-487 en la misma versión"*); what reading the code settled is in
+§7. It is stage 3 of the mail threads
 ([io-email-threads-v1](io/io-email-threads-v1.md) §5, §8 point 6). It is not a mail feature alone: it works
 the same for every channel.
 
@@ -165,3 +166,32 @@ The case has Carlos on WhatsApp, and Juan asks by mail to forward his mail to Ca
   - **`fwdlong`:** a mail of 150 KiB forwarded whole.
   - **Again:** the cases' steps (`toname`, `several`, `samecompany`) and the release's smoke.
 - **The operator's Gmail, once:** a forward the ED makes, read in Gmail on the web.
+
+## 7. Built (2026-12-11, for 0.1.205)
+
+Three parts on one branch, `coa/forwards`, since none works without the other two.
+
+- **Settled while reading the code:**
+  - **A window of several messages:** none. A mail arrives whole, so each mail is one message and one
+    turn; a chat's pieces from one writer make one message. The forward carries the turn's message.
+  - **With `case_tell`, the forward takes the quote's place.** A mail of the conversation quotes the mail it
+    answers; with a forward, the forwarded message goes below the ED's text instead, so the mail carries one
+    history, not two.
+  - **The subject with `case_write`:** the card asks for a `Subject:` line, which wins. So `forward`'s own
+    description tells the ED to leave it out on mail: the mail then goes as `Fwd: ` and the forwarded subject
+    (a `Fwd:` or `Fw:` it carried is not repeated).
+  - **The size:** the forwarded text goes inline up to 16 KiB and by its blob past it, so the ED's message
+    stays within a router frame (128 KiB). No new bound on a mail.
+- **The skeleton** ([stage 2](io/io-skeleton-v1-stage-2.md) §10): `meta.context.io.forward` carries the
+  turn's `channel`, `entrypoint`, `sender`, `message` (`id`, `timestamp`) and `payload`, copied from the
+  turn by the AI SDK. The IO gets `Outbound.forward`, or the plain forward folded into the text when its
+  channel makes none (`Channel::forwards`). One it cannot read is refused `not_forwardable`.
+- **The AI SDK:** `TurnOrigin.forwardable`, set only from a person's message an IO wrote that takes an
+  answer and is no notice. `case_write` and `case_tell` take `forward`, refuse `not_forwardable` before
+  anything goes or opens, and their answer and the case's line end *", forwarding the message of Juan Perez
+  (juan@acme.example)"*.
+- **io.email.imap:** Gmail's block, `---------- Forwarded message ---------` with `From`, `Date`, `Subject`,
+  `To` and `Cc`, then the body whole, its HTML too, and the files after the ED's. A mail of the same mailbox
+  is read from INBOX by its Message-ID (10 s); otherwise, or when it is not found, the text the ED got, whose
+  `Subject`, `To` and `Cc` lines fill the block. Another channel's writer goes in `From` with the channel.
+

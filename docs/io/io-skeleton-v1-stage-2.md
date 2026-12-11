@@ -315,3 +315,35 @@ with its state.
 - Groups in a channel: the ED decides; with the IO that brings them.
 - A WF that writes first, with the first WF-driven IO.
 - From the spec's §10: an endpoint of the node's own, and `NODE_HELP`.
+
+## 10. Forwards (2026-12-11)
+
+**Decided (the operator, 2026-12-11)** in [the ED's forwards](../digital-executive-v1-forwards.md) §0:
+the ED forwards the message it is answering, to someone new (`case_write`) or to someone of a case
+(`case_tell`), and across channels too (*"si, va (ii), entre canales también"*). The skeleton carries
+the message; each IO makes its channel's forward.
+
+- **What the ED's message carries:** `meta.context.io.forward`, beside the conversation's three
+  (§5):
+  - `channel` and `entrypoint`: the conversation the forwarded message came in, as its IO wrote them;
+  - `sender` and `message` (`id`, `timestamp`): as that IO wrote them at its arrival (§3);
+  - `payload`: its `text/v1`, as the ED got it. Its files are blobs already; a text past 16 KiB goes
+    by its blob, as a turn's long text does.
+
+  The AI SDK copies them from the turn, never from the model, only from a person's message an IO
+  wrote that takes an answer and is no notice (§5's rule: a destination and what it carries are made
+  by the IOs alone).
+- **What the channel is given:** `Outbound.forward`, a `Forward`: its writer (address and name),
+  time, channel, the address of the node it came by, its id, its text and its files read from their
+  blobs as the message's own are, and `own`: it came by this very node (the same channel and
+  address), so the channel may take the original from its own source.
+- **A channel that makes its own** says so (`Channel::forwards`). One that does not gets the
+  skeleton's plain forward, folded into the message: after its text, `Forwarded from <writer>
+  (<channel>), <time>:` and the forwarded text; its files after the message's.
+- **One that cannot be read** (no writer, no id, a message that is not `text/v1`, a text's blob not
+  read) is refused, `NOT_TAKEN` `not_forwardable`, and nothing goes. A file that cannot be read is
+  named in a line, as a message's own (the operator, 2026-12-01).
+- **Not proven live but by mail:** io.email.imap is the one channel IO on the skeleton, and it makes
+  its own forwards. The plain one is proven by the skeleton's tests until a channel without its own
+  ships.
+

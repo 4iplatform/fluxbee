@@ -298,6 +298,18 @@ impl Outbox {
         conversation: &CapabilityConversation,
         payload: Value,
     ) -> Result<String> {
+        self.send_forwarding(conversation, payload, None).await
+    }
+
+    /// `send_into`, with the message it forwards (docs/digital-executive-v1-forwards.md §2): its
+    /// `meta.context.io.forward`, which the IO makes its channel's forward of. An error, with
+    /// nothing sent, when the conversation takes no answer.
+    pub async fn send_forwarding(
+        &self,
+        conversation: &CapabilityConversation,
+        payload: Value,
+        forward: Option<Value>,
+    ) -> Result<String> {
         let send = self.metrics.tool_send.get().ok_or_else(|| {
             AiSdkError::Protocol("the AI runtime does not run: nothing was sent".to_string())
         })?;
@@ -317,6 +329,20 @@ impl Outbox {
             payload,
         };
         address_to_conversation(&mut message, conversation);
+        if let Some(forward) = forward {
+            let io = message
+                .meta
+                .context
+                .as_mut()
+                .and_then(|context| context.get_mut("io"))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    AiSdkError::Protocol(
+                        "the conversation takes no answer: nothing was sent".to_string(),
+                    )
+                })?;
+            io.insert("forward".to_string(), forward);
+        }
         let to = conversation.io_node.clone();
         match timeout(OUTBOX_WAIT, send.send(to, message, self.metrics.clone())).await {
             Ok(sent) => sent.map(|()| trace_id),

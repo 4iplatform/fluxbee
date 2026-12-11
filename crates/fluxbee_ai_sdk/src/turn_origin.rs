@@ -2,6 +2,9 @@
 //! §3): the conversation the turn is in, never the model's; on a task's due turn, that task and its
 //! case; and the message as its IO wrote it. The tools of tasks and of cases share it.
 
+use fluxbee_sdk::payload::TextV1Payload;
+use serde_json::{Map, Value};
+
 use crate::capabilities::{capability_result_of, CapabilityConversation};
 use crate::cases::CaseId;
 use crate::message::Message;
@@ -29,6 +32,69 @@ pub struct TurnOrigin {
     /// Whether the message is a notice (`meta.context.io.notice`: a copy, a machine's mail, a
     /// bounce), whose turn's answer is never sent (docs/digital-executive-v1-memory.md §7).
     pub notice: bool,
+    /// The message of the turn as `case_write` and `case_tell` forward it
+    /// (docs/digital-executive-v1-forwards.md §2): a person's message an IO wrote, no notice, in a
+    /// conversation that takes an answer. None on any other turn.
+    pub forwardable: Option<Forwardable>,
+}
+
+/// A message that may be forwarded: what its IO wrote of it in `meta.context.io` (its conversation's
+/// `channel` and `entrypoint`, its `sender`, and its `message`'s `id` and `timestamp`), and its
+/// `text/v1` payload, whose files are blobs already.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forwardable {
+    /// The `meta.context.io` names the forward carries, as its IO wrote them.
+    pub io: Map<String, Value>,
+    /// Its payload, `text/v1`.
+    pub payload: Value,
+    /// Its writer as a case's line names them: `Juan Perez (juan@acme.example)`, or the address.
+    pub writer: String,
+}
+
+impl Forwardable {
+    /// The message of `msg`, when it may be forwarded: a person's an IO wrote (`by_a_person`), no
+    /// notice, whose conversation takes an answer, that names its writer, its id, its channel and
+    /// the IO's address, and whose payload is `text/v1`.
+    pub fn of_turn(msg: &Message) -> Option<Self> {
+        if !TurnOrigin::by_a_person(msg) || notice_kind(msg) != Ok(None) {
+            return None;
+        }
+        let io = msg.meta.context.as_ref()?.get("io")?;
+        io.get("reply_target").filter(|target| !target.is_null())?;
+        let text = |pointer: &str| {
+            io.pointer(pointer)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let address = text("/sender/id")?;
+        text("/message/id")?;
+        text("/channel")?;
+        text("/entrypoint/id")?;
+        TextV1Payload::from_value(&msg.payload).ok()?;
+        let writer = match text("/sender/name") {
+            Some(name) if name != address => format!("{name} ({address})"),
+            _ => address.to_string(),
+        };
+        let mut message = Map::new();
+        for key in ["id", "timestamp"] {
+            if let Some(value) = io.pointer(&format!("/message/{key}")) {
+                message.insert(key.to_string(), value.clone());
+            }
+        }
+        let mut kept = Map::new();
+        for key in ["channel", "entrypoint", "sender"] {
+            if let Some(value) = io.get(key) {
+                kept.insert(key.to_string(), value.clone());
+            }
+        }
+        kept.insert("message".to_string(), Value::Object(message));
+        Some(Self {
+            io: kept,
+            payload: msg.payload.clone(),
+            writer,
+        })
+    }
 }
 
 impl TurnOrigin {
@@ -37,6 +103,7 @@ impl TurnOrigin {
         Self {
             conversation: CapabilityConversation::of_turn(msg),
             notice: matches!(notice_kind(msg), Ok(Some(_))),
+            forwardable: Forwardable::of_turn(msg),
             ..Self::default()
         }
     }
@@ -162,6 +229,7 @@ mod tests {
                 due_case: None,
                 written: None,
                 notice: false,
+                forwardable: None,
             }
         );
     }
@@ -209,5 +277,65 @@ mod tests {
         let mut control = turn_with(None);
         control.meta.msg_type = "system".to_string();
         assert!(!TurnOrigin::by_a_person(&control));
+    }
+
+    /// docs/digital-executive-v1-forwards.md §0, point 3: only a person's message that takes an
+    /// answer may be forwarded; a notice (a copy, a bounce, a machine's mail) never, nor a message
+    /// another node wrote.
+    #[test]
+    fn only_a_persons_message_that_takes_an_answer_is_forwardable() {
+        let io = |notice: Value, reply_target: Value| {
+            turn_with(Some(json!({"io": {
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "conversation": {"thread_id": "thread:sha256:cotizacion"},
+                "sender": {"kind": "user", "id": "pedro@client.example", "name": "Pedro Díaz"},
+                "message": {"id": "q@x", "parts": 1, "timestamp": "2026-12-11T13:30:00Z"},
+                "reply_target": reply_target,
+                "notice": notice
+            }})))
+        };
+        let route = json!({"kind": "mail_reply", "params": {"message_id": "q@x"}});
+        let mail = io(Value::Null, route.clone());
+        let forwardable = TurnOrigin::of_turn(&mail)
+            .forwardable
+            .expect("a person's mail");
+        assert_eq!(forwardable.writer, "Pedro Díaz (pedro@client.example)");
+        assert_eq!(forwardable.payload, mail.payload);
+        assert_eq!(
+            Value::Object(forwardable.io),
+            json!({
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "sender": {"kind": "user", "id": "pedro@client.example", "name": "Pedro Díaz"},
+                "message": {"id": "q@x", "timestamp": "2026-12-11T13:30:00Z"}
+            })
+        );
+        for (why, msg) in [
+            ("a copy", io(json!({"kind": "copy"}), route.clone())),
+            ("a bounce", io(json!({"kind": "bounce"}), Value::Null)),
+            (
+                "a machine's mail",
+                io(json!({"kind": "machine"}), Value::Null),
+            ),
+            ("no answer taken", io(Value::Null, Value::Null)),
+        ] {
+            assert_eq!(TurnOrigin::of_turn(&msg).forwardable, None, "{why}");
+        }
+        let mut other = io(Value::Null, route.clone());
+        other.routing.src_l2_name = Some("WF.billing.ed4qm7k2xa@worker1".to_string());
+        assert_eq!(
+            TurnOrigin::of_turn(&other).forwardable,
+            None,
+            "another node's"
+        );
+        let mut image = io(Value::Null, route);
+        image.payload = json!({"type": "image"});
+        assert_eq!(TurnOrigin::of_turn(&image).forwardable, None, "no text/v1");
+        assert_eq!(
+            TurnOrigin::of_task(&task()).forwardable,
+            None,
+            "a task's turn"
+        );
     }
 }

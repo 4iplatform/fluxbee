@@ -2218,6 +2218,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.
   - `case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
   - It goes through your own connection for that channel: today, your mailbox.
+  - `forward` only when the writer of the message you answer asks for it.
 - **Returns:** `{status: "ok", case, to, sent, opened?, reopened?}`: its case, whom it went to, and the case it opened, or opened again.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
@@ -2231,6 +2232,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
   - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
+  - `not_forwardable`: Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
@@ -2244,6 +2246,10 @@ Input:
     "case": {
       "description": "The case's id, as your turn writes it: `c4m2xa`.",
       "type": "string"
+    },
+    "forward": {
+      "description": "true: the message you are answering goes too, whole, with its files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
+      "type": "boolean"
     },
     "text": {
       "description": "The message, as it goes.",
@@ -2316,6 +2322,7 @@ Write now to someone of a case, in the conversation the case has with them.
   - `whom` is one of its people, as the case's block names them: a name or an address.
   - `text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.
   - A closed case opens again with it: close it once that is done.
+  - `forward` sends them the message you are answering, with its files: when what it says or carries is theirs to have.
 - **Returns:** `{status: "ok", case, to, sent, reopened?}`: whom it went to, and where; `reopened` when the case was closed.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
@@ -2325,6 +2332,7 @@ Write now to someone of a case, in the conversation the case has with them.
   - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them that takes an answer: case_write writes to them in a new one.
   - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
   - `this_conversation`: `whom` is this conversation's person, whom your answer goes to: write it there.
+  - `not_forwardable`: Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
@@ -2339,6 +2347,10 @@ Input:
       "description": "The case's id, as your turn writes it: `c4m2xa`.",
       "minLength": 1,
       "type": "string"
+    },
+    "forward": {
+      "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation.",
+      "type": "boolean"
     },
     "text": {
       "description": "The message, as it goes.",

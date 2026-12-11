@@ -2,8 +2,8 @@
 //! mails: read, answered, and the answer read back.
 
 use io_email::{
-    answer, is_own, make_id, new_mail, read, Addr, Answer, Ed, File, NewMail, NewParams, Notice,
-    Place,
+    answer, is_own, make_id, new_mail, read, Addr, Answer, Ed, File, Forwarded, NewMail, NewParams,
+    Notice, Place,
 };
 use mail_parser::{HeaderValue, MessageParser, MimeHeaders};
 
@@ -365,6 +365,7 @@ fn an_answer_writes_to_all_but_the_ed_in_its_thread_with_the_quote() {
         files: &files,
         quote: Some(&original),
         notice: false,
+        forwarded: None,
     });
     assert!(is_own(&built.message_id, ED));
     assert_eq!(
@@ -468,6 +469,7 @@ fn past_50_people_an_answer_goes_to_its_writer_alone_and_a_notice_always_does() 
             files: &[],
             quote: Some(&original),
             notice,
+            forwarded: None,
         })
     };
     let built = reply(false);
@@ -501,6 +503,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         text: "Subject: Recordatorio\n\nHola Juan, te recuerdo la reunión.",
         files: &[],
         first: true,
+        forwarded: None,
     });
     assert!(built.warnings.is_empty(), "{:?}", built.warnings);
     assert_eq!(built.recipients, vec!["juan@client.example"]);
@@ -525,6 +528,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         files: &[],
         quote: None,
         notice: false,
+        forwarded: None,
     });
     let message = MessageParser::default().parse(&next.raw).expect("the mail");
     assert_eq!(message.subject(), Some("Re: Recordatorio"));
@@ -548,6 +552,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         text: "Hola Juan, te recuerdo la reunión del lunes a las 10 en la oficina de la calle Florida.",
         files: &[],
         first: false,
+        forwarded: None,
     });
     assert_ne!(without.message_id, params.root);
     assert_eq!(without.warnings.len(), 1);
@@ -584,6 +589,7 @@ fn a_later_mail_goes_to_the_people_of_the_mail_it_answers() {
         files: &[],
         quote: None,
         notice: false,
+        forwarded: None,
     });
     assert_eq!(
         built.recipients,
@@ -615,6 +621,7 @@ fn a_new_mails_subject_line_is_its_first_line_only() {
         text: "Hola Ana,\nSubject: Factura BB4EF\n\n¿me mandás la factura BB4EF firmada?",
         files: &[],
         first: true,
+        forwarded: None,
     });
     assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
     assert!(
@@ -628,4 +635,200 @@ fn a_new_mails_subject_line_is_its_first_line_only() {
     assert_eq!(message.subject(), Some("Hola Ana,"));
     let body = message.body_text(0).expect("its text");
     assert!(body.contains("Subject: Factura BB4EF"), "{body}");
+}
+
+/// Juan's mail with a PDF, as the mailbox has it: forwarded whole.
+fn juans_mail_with_a_pdf() -> Vec<u8> {
+    mail(&[
+        "From: =?UTF-8?Q?Juan_P=C3=A9rez?= <juan@client.example>",
+        "To: Laura <laura@lab.test>",
+        "Cc: Ana <ana@client.example>",
+        "Subject: Fw: Pedido 1BFDF",
+        "Date: Fri, 11 Dec 2026 10:30:00 -0300",
+        "Message-ID: <CAF-juan-9@mail.gmail.com>",
+        "MIME-Version: 1.0",
+        "Content-Type: multipart/mixed; boundary=\"m1\"",
+        "",
+        "--m1",
+        "Content-Type: text/plain; charset=\"UTF-8\"",
+        "",
+        "Laura, reenviale esto a Carlos.",
+        "",
+        "On Wed, Dec 10, 2026 at 9:00 AM Ventas <ventas@papelera.example> wrote:",
+        "> El pedido 1BFDF sale el viernes.",
+        "",
+        "--m1",
+        "Content-Type: application/pdf; name=\"pedido.pdf\"",
+        "Content-Disposition: attachment; filename=\"pedido.pdf\"",
+        "Content-Transfer-Encoding: base64",
+        "",
+        "JVBERi0xLjQgcGVkaWRv",
+        "--m1--",
+        "",
+    ])
+}
+
+/// docs/digital-executive-v1-forwards.md §4: a forward to someone new is a new mail, `Fwd: ` and the
+/// forwarded subject, the ED's text, then Gmail's block and the forwarded mail whole, history and
+/// all, its PDF beside the ED's files.
+#[test]
+fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
+    let original = read(&juans_mail_with_a_pdf()).expect("a mail");
+    let forwarded = Forwarded::of_mail(original);
+    let params = NewParams::open(ED);
+    let ed = Ed {
+        address: ED,
+        name: Some("Laura"),
+    };
+    let own = [File {
+        name: "foto.jpg".to_string(),
+        mime: Some("image/jpeg".to_string()),
+        bytes: vec![255, 216, 255, 224],
+    }];
+    let built = new_mail(&NewMail {
+        ed,
+        to: "carlos@acme.example",
+        params: &params,
+        text: "Carlos, te reenvío lo que mandó Juan.",
+        files: &own,
+        first: true,
+        forwarded: Some(&forwarded),
+    });
+    assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+    assert_eq!(built.recipients, vec!["carlos@acme.example"]);
+    let message = MessageParser::default()
+        .parse(&built.raw)
+        .expect("the forward");
+    assert_eq!(message.subject(), Some("Fwd: Pedido 1BFDF"));
+    let text = message
+        .body_text(0)
+        .expect("a text part")
+        .replace("\r\n", "\n");
+    assert!(
+        text.starts_with("Carlos, te reenvío lo que mandó Juan."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "---------- Forwarded message ---------\nFrom: Juan Pérez <juan@client.example>\n\
+             Date: Fri, 11 Dec 2026 10:30:00 -0300\nSubject: Fw: Pedido 1BFDF\n\
+             To: Laura <laura@lab.test>\nCc: Ana <ana@client.example>\n\n\
+             Laura, reenviale esto a Carlos."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("> El pedido 1BFDF sale el viernes."),
+        "never cut: {text}"
+    );
+    let html = message.body_html(0).expect("an HTML part");
+    assert!(
+        html.contains("---------- Forwarded message ---------"),
+        "{html}"
+    );
+    let names: Vec<String> = message
+        .attachments()
+        .filter_map(|part| part.attachment_name().map(str::to_string))
+        .collect();
+    assert_eq!(names, vec!["foto.jpg", "pedido.pdf"]);
+    let pdf = message
+        .attachments()
+        .find(|part| part.attachment_name() == Some("pedido.pdf"))
+        .expect("the PDF");
+    assert!(pdf.contents().starts_with(b"%PDF-1.4"));
+
+    // A `Subject:` line of the ED's wins.
+    let named = new_mail(&NewMail {
+        ed,
+        to: "carlos@acme.example",
+        params: &NewParams::open(ED),
+        text: "Subject: El pedido de Juan\n\nCarlos, va lo de Juan.",
+        files: &[],
+        first: true,
+        forwarded: Some(&forwarded),
+    });
+    let message = MessageParser::default()
+        .parse(&named.raw)
+        .expect("the mail");
+    assert_eq!(message.subject(), Some("El pedido de Juan"));
+}
+
+/// docs/digital-executive-v1-forwards.md §4: to someone of a case, a mail of their conversation,
+/// `Re: ` and its subject, with the forwarded message in the quote's place.
+#[test]
+fn a_forward_in_a_conversation_answers_it_with_the_message_below() {
+    let eds_id = make_id(ED);
+    let original = read(&juans_answer(&eds_id)).expect("a mail");
+    let params = original.reply_params("CAF-juan-1@mail.gmail.com", ED);
+    // A message of another channel, as the ED got it.
+    let forwarded = Forwarded::of_text(
+        "Carlos Medina <+5491155550000> (whatsapp)".to_string(),
+        Some("Fri, 11 Dec 2026 13:30:00 +0000".to_string()),
+        "Ya firmé el remito.",
+        false,
+        vec![File {
+            name: "remito.pdf".to_string(),
+            mime: Some("application/pdf".to_string()),
+            bytes: b"%PDF-1.4 remito".to_vec(),
+        }],
+    );
+    let built = answer(&Answer {
+        ed: Ed {
+            address: ED,
+            name: None,
+        },
+        to: &original.reply_address().address,
+        params: &params,
+        text: "Juan, Carlos mandó el remito firmado.",
+        files: &[],
+        quote: Some(&original),
+        notice: false,
+        forwarded: Some(&forwarded),
+    });
+    let message = MessageParser::default()
+        .parse(&built.raw)
+        .expect("the answer");
+    assert_eq!(message.subject(), Some("Re: Informe"));
+    let text = message
+        .body_text(0)
+        .expect("a text part")
+        .replace("\r\n", "\n");
+    assert!(
+        text.contains(
+            "---------- Forwarded message ---------\nFrom: Carlos Medina <+5491155550000> \
+             (whatsapp)\nDate: Fri, 11 Dec 2026 13:30:00 +0000\n\nYa firmé el remito."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("Dale, lo veo mañana."), "no quote: {text}");
+    assert_eq!(message.attachments().count(), 1);
+}
+
+/// A mail's text as the IO writes it for the ED gives the forward its subject and people, when the
+/// mailbox no longer has the mail.
+#[test]
+fn a_mails_text_gives_the_forward_its_subject_and_people() {
+    let text = "Subject: Pedido 1BFDF\nFrom: Juan <juan@client.example>\nTo: laura@lab.test\n\n\
+                Laura, reenviale esto a Carlos.";
+    let forwarded = Forwarded::of_text(
+        "Juan <juan@client.example>".to_string(),
+        None,
+        text,
+        true,
+        Vec::new(),
+    );
+    assert_eq!(forwarded.subject.as_deref(), Some("Pedido 1BFDF"));
+    assert_eq!(forwarded.to.as_deref(), Some("laura@lab.test"));
+    assert_eq!(forwarded.cc, None);
+    assert_eq!(forwarded.body, "Laura, reenviale esto a Carlos.");
+    // Not a mail's head: the text whole.
+    let chat = Forwarded::of_text(
+        "x".to_string(),
+        None,
+        "Hola: qué tal\n\nbien",
+        true,
+        Vec::new(),
+    );
+    assert_eq!(chat.body, "Hola: qué tal\n\nbien");
+    assert_eq!(chat.subject, None);
 }

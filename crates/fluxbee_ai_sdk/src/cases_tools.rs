@@ -26,6 +26,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fluxbee_sdk::identity::{person_address, IdentityIchOption};
+use fluxbee_sdk::payload::TextV1Payload;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -45,7 +46,9 @@ use crate::tasks::{one_line, TaskId};
 use crate::tasks_tools::{
     arguments, not_confirmed_error, tool_error, within, TaskTimers, NOT_CONFIRMED, TOO_LONG,
 };
-use crate::text_payload::build_text_response;
+use crate::text_payload::{
+    build_text_response, build_text_response_with_options, TextResponseOptions,
+};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
     mailbox_of, name_matches, open_conversation, resolve_to, words_of, ToRefused, NOT_OPENED,
@@ -124,6 +127,7 @@ const NOT_IN_CASE: &str = "not_in_case";
 const THIS_CONVERSATION: &str = "this_conversation";
 const NOT_SENT: &str = "not_sent";
 const NOT_RECORDED: &str = "not_recorded";
+const NOT_FORWARDABLE: &str = "not_forwardable";
 const TOO_MANY_CASES: &str = "too_many_cases";
 const CASE_FULL: &str = "case_full";
 const NO_SUCH_CASE: &str = "no_such_case";
@@ -187,6 +191,27 @@ const TELL_TEXT_LIMIT: &str = "`text` is the message as it goes. Where they have
     it is a first message again: on mail, its first line is `Subject: …`.";
 
 const TELL_CLOSED_LIMIT: &str = "A closed case opens again with it: close it once that is done.";
+
+const WRITE_FORWARD_LIMIT: &str =
+    "`forward` only when the writer of the message you answer asks for it.";
+
+const TELL_FORWARD_LIMIT: &str = "`forward` sends them the message you are answering, with its \
+    files: when what it says or carries is theirs to have.";
+
+const WRITE_FORWARD_INPUT: &str = "true: the message you are answering goes too, whole, with its \
+    files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that \
+    message's subject.";
+
+const TELL_FORWARD_INPUT: &str = "true: the message you are answering goes too, whole, with its \
+    files, below your text, in their conversation.";
+
+const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forward: a task's \
+    turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write \
+    without `forward`, and tell in your text what they need.";
+
+/// The most bytes of a forwarded message's text that go inline beside the ED's message; past them,
+/// by its blob, as a turn's long text goes (docs/digital-executive-v1-forwards.md §2).
+const FORWARD_INLINE_MAX_BYTES: usize = 16 * 1024;
 
 const TELL_RETURNS: &str = "`{status: \"ok\", case, to, sent, reopened?}`: whom it went to, and \
     where; `reopened` when the case was closed.";
@@ -1062,13 +1087,44 @@ impl CaseAccess {
         error
     }
 
-    /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), or the tool's
-    /// `not_sent`.
+    /// The turn's message as its forward goes (docs/digital-executive-v1-forwards.md §2): what its
+    /// IO wrote of it, and its payload, a long text by its blob; with its writer, for the case's
+    /// line. The tool's `not_forwardable` on a turn with none, and `not_sent` when its text was not
+    /// stored.
+    fn forward(&self, tool: &str) -> std::result::Result<Forwarding, Value> {
+        let Some(forwardable) = &self.origin.forwardable else {
+            return Err(tool_error(
+                tool,
+                NOT_FORWARDABLE,
+                "your turn has no person's message to forward: a task's turn, a capability's \
+                 result, a notice, a bounce or a machine's mail. Nothing was sent.",
+                false,
+            ));
+        };
+        let payload = forward_payload(&forwardable.payload).map_err(|err| {
+            tool_error(
+                tool,
+                NOT_SENT,
+                &format!("the message to forward was not stored: {err}. Nothing was sent."),
+                true,
+            )
+        })?;
+        let mut forward = forwardable.io.clone();
+        forward.insert("payload".to_string(), payload);
+        Ok(Forwarding {
+            forward: Value::Object(forward),
+            writer: forwardable.writer.clone(),
+        })
+    }
+
+    /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), with the message it
+    /// forwards, or the tool's `not_sent`.
     async fn send(
         &self,
         tool: &str,
         conversation: &CapabilityConversation,
         text: &str,
+        forwarding: Option<&Forwarding>,
     ) -> std::result::Result<String, Value> {
         let not_sent = |err: &AiSdkError, retryable: bool| {
             tool_error(
@@ -1079,8 +1135,9 @@ impl CaseAccess {
             )
         };
         let payload = build_text_response(text).map_err(|err| not_sent(&err, false))?;
+        let forward = forwarding.map(|forwarding| forwarding.forward.clone());
         self.outbox
-            .send_into(conversation, payload)
+            .send_forwarding(conversation, payload, forward)
             .await
             .map_err(|err| not_sent(&err, true))
     }
@@ -1101,6 +1158,32 @@ impl CaseAccess {
             &format!("{sent} But the case did not record it: {why}. Never send it again."),
             false,
         )
+    }
+}
+
+/// The message a `case_write` or a `case_tell` forwards: as its IO takes it, and its writer.
+struct Forwarding {
+    forward: Value,
+    writer: String,
+}
+
+/// A forwarded message's `text/v1` payload as it goes: a text past `FORWARD_INLINE_MAX_BYTES` by its
+/// blob, so the ED's message stays within a frame; its files are blobs already.
+fn forward_payload(payload: &Value) -> Result<Value> {
+    let parsed =
+        TextV1Payload::from_value(payload).map_err(|err| AiSdkError::Protocol(err.to_string()))?;
+    match parsed.content {
+        Some(content) if content.len() > FORWARD_INLINE_MAX_BYTES => {
+            build_text_response_with_options(
+                content,
+                parsed.attachments,
+                &TextResponseOptions {
+                    max_message_bytes: FORWARD_INLINE_MAX_BYTES,
+                    ..TextResponseOptions::default()
+                },
+            )
+        }
+        _ => Ok(payload.clone()),
     }
 }
 
@@ -1211,6 +1294,8 @@ struct CaseWriteArgs {
     case: Option<String>,
     #[serde(default)]
     what: Option<String>,
+    #[serde(default)]
+    forward: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1219,6 +1304,8 @@ struct CaseTellArgs {
     case: String,
     whom: String,
     text: String,
+    #[serde(default)]
+    forward: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1397,6 +1484,7 @@ impl AgentTool for CaseWriteTool {
                 WRITE_TO_LIMIT.to_string(),
                 WRITE_CASE_LIMIT.to_string(),
                 WRITE_IO_LIMIT.to_string(),
+                WRITE_FORWARD_LIMIT.to_string(),
             ],
             present_when: CASES_PRESENT_WHEN.to_string(),
             input: json!({
@@ -1414,7 +1502,8 @@ impl AgentTool for CaseWriteTool {
                         "type": "string",
                         "maxLength": CASE_WHAT_MAX_CHARS,
                         "description": WRITE_WHAT_INPUT
-                    }
+                    },
+                    "forward": {"type": "boolean", "description": WRITE_FORWARD_INPUT}
                 },
                 "required": ["to", "text"],
                 "additionalProperties": false
@@ -1436,6 +1525,7 @@ impl AgentTool for CaseWriteTool {
                 ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
                 ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
                 ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
+                ToolErrorCode::new(NOT_FORWARDABLE, NOT_FORWARDABLE_MEANING),
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
                 cases_unavailable_error(),
@@ -1446,7 +1536,8 @@ impl AgentTool for CaseWriteTool {
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
         let tool = CASE_WRITE_TOOL;
-        let args: CaseWriteArgs = arguments(tool, "{to, text, case?, what?}", arguments_value)?;
+        let args: CaseWriteArgs =
+            arguments(tool, "{to, text, case?, what?, forward?}", arguments_value)?;
         let access = &self.access;
         let ed = match access.confirmed(tool) {
             Ok(ed) => ed.to_string(),
@@ -1485,6 +1576,11 @@ impl AgentTool for CaseWriteTool {
             .and_then(|()| access.store(tool));
         let store = match checked {
             Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        // The message it forwards: the turn's, when it has one to forward.
+        let forwarding = match args.forward.then(|| access.forward(tool)).transpose() {
+            Ok(forwarding) => forwarding,
             Err(error) => return Ok(refused(error)),
         };
         // Its case: the one named, with room for one more conversation, and among the open ones when
@@ -1567,13 +1663,19 @@ impl AgentTool for CaseWriteTool {
                 Err(refusal) => return Ok(refused(to_error(refusal))),
             };
         // It goes now.
-        if let Err(error) = access.send(tool, &conversation, &text).await {
+        if let Err(error) = access
+            .send(tool, &conversation, &text, forwarding.as_ref())
+            .await
+        {
             return Ok(refused(error));
         }
         // The case records it, in one write: the case named, or the one it opens with it.
         let label = recipient.line();
         let channel = channel_of(&conversation).to_string();
-        let line = format!("You wrote to {label}, in a new conversation ({channel}).");
+        let line = format!(
+            "You wrote to {label}, in a new conversation ({channel}){}.",
+            forwarded_part(forwarding.as_ref())
+        );
         let asked = conversation.person_ilk.clone().map(|ilk| CasePerson {
             ilk,
             role: CaseRole::Asked,
@@ -1617,7 +1719,10 @@ impl AgentTool for CaseWriteTool {
                 })
             }
         };
-        let sent = format!("Your message to {label} went, in a new conversation of the case.");
+        let sent = format!(
+            "Your message to {label} went, in a new conversation of the case{}.",
+            forwarded_part(forwarding.as_ref())
+        );
         let written = match recorded {
             Ok(Ok(written)) => written,
             Ok(Err(refusal)) => {
@@ -1639,6 +1744,7 @@ impl AgentTool for CaseWriteTool {
             channel = %channel,
             by_address = recipient.by_address,
             registered = recipient.person.is_some(),
+            forwarded = forwarding.is_some(),
             latency_ms = started.elapsed().as_millis() as u64,
             "a case's message went, in a new conversation"
         );
@@ -1656,6 +1762,14 @@ impl AgentTool for CaseWriteTool {
         }
         Ok(answer)
     }
+}
+
+/// What a message's answer and line add when it forwarded the turn's: `, forwarding the message of
+/// Juan Perez (juan@acme.example)`.
+fn forwarded_part(forwarding: Option<&Forwarding>) -> String {
+    forwarding.map_or_else(String::new, |forwarding| {
+        format!(", forwarding the message of {}", forwarding.writer)
+    })
 }
 
 /// The case a `case_write` recorded its message in.
@@ -1737,6 +1851,7 @@ impl AgentTool for CaseTellTool {
                 TELL_WHOM_LIMIT.to_string(),
                 TELL_TEXT_LIMIT.to_string(),
                 TELL_CLOSED_LIMIT.to_string(),
+                TELL_FORWARD_LIMIT.to_string(),
             ],
             present_when: CASES_PRESENT_WHEN.to_string(),
             input: json!({
@@ -1749,7 +1864,8 @@ impl AgentTool for CaseTellTool {
                         "maxLength": CASE_TO_MAX_CHARS,
                         "description": WHOM_INPUT
                     },
-                    "text": text_input()
+                    "text": text_input(),
+                    "forward": {"type": "boolean", "description": TELL_FORWARD_INPUT}
                 },
                 "required": ["case", "whom", "text"],
                 "additionalProperties": false
@@ -1767,6 +1883,7 @@ impl AgentTool for CaseTellTool {
                 ToolErrorCode::new(NOT_IN_CASE, NOT_IN_CASE_MEANING),
                 ToolErrorCode::new(SEVERAL_PEOPLE, TELL_SEVERAL_MEANING),
                 ToolErrorCode::new(THIS_CONVERSATION, THIS_CONVERSATION_MEANING),
+                ToolErrorCode::new(NOT_FORWARDABLE, NOT_FORWARDABLE_MEANING),
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
                 cases_unavailable_error(),
@@ -1777,7 +1894,7 @@ impl AgentTool for CaseTellTool {
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
         let tool = CASE_TELL_TOOL;
-        let args: CaseTellArgs = arguments(tool, "{case, whom, text}", arguments_value)?;
+        let args: CaseTellArgs = arguments(tool, "{case, whom, text, forward?}", arguments_value)?;
         let access = &self.access;
         if let Err(error) = access.confirmed(tool) {
             return Ok(error);
@@ -1801,6 +1918,11 @@ impl AgentTool for CaseTellTool {
             Err(error) => return Ok(refused(error)),
         };
         let (store, case) = case;
+        // The message it forwards: the turn's, when it has one to forward.
+        let forwarding = match args.forward.then(|| access.forward(tool)).transpose() {
+            Ok(forwarding) => forwarding,
+            Err(error) => return Ok(refused(error)),
+        };
         let people = named_people(&case.people, &whom);
         let person = match people.as_slice() {
             [] => {
@@ -1894,16 +2016,20 @@ impl AgentTool for CaseTellTool {
             return Ok(refused(error));
         };
         let conversation = &target.conversation;
-        if let Err(error) = access.send(tool, conversation, &text).await {
+        if let Err(error) = access
+            .send(tool, conversation, &text, forwarding.as_ref())
+            .await
+        {
             return Ok(refused(error));
         }
         let channel = channel_of(conversation);
+        let forwarded = forwarded_part(forwarding.as_ref());
         let sent = format!(
-            "Your message to {} went, in their conversation ({channel}).",
+            "Your message to {} went, in their conversation ({channel}){forwarded}.",
             person.label
         );
         let line = format!(
-            "You wrote to {}, in their conversation ({channel}).",
+            "You wrote to {}, in their conversation ({channel}){forwarded}.",
             person.label
         );
         let reopened = match store.told(&case.id, &line, Utc::now().timestamp_millis()) {
@@ -1922,6 +2048,7 @@ impl AgentTool for CaseTellTool {
             reopened,
             io_node = %conversation.io_node,
             channel = %channel,
+            forwarded = forwarding.is_some(),
             latency_ms = started.elapsed().as_millis() as u64,
             "a case's message went, in its person's conversation"
         );
@@ -2374,6 +2501,7 @@ mod tests {
                 SEVERAL_PEOPLE,
                 NO_SUCH_PERSON,
                 NOT_OPENED,
+                NOT_FORWARDABLE,
                 NOT_SENT,
                 NOT_RECORDED,
                 CASES_UNAVAILABLE
@@ -2389,6 +2517,7 @@ mod tests {
                 NOT_IN_CASE,
                 SEVERAL_PEOPLE,
                 THIS_CONVERSATION,
+                NOT_FORWARDABLE,
                 NOT_SENT,
                 NOT_RECORDED,
                 CASES_UNAVAILABLE
@@ -2864,6 +2993,121 @@ mod tests {
         .await;
         assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
         assert!(sent.try_recv().is_err(), "nothing more went");
+    }
+
+    /// Ana's mail with a PDF, as the turn of her conversation has it: one to forward.
+    fn anas_mail() -> crate::turn_origin::Forwardable {
+        crate::turn_origin::Forwardable {
+            io: json!({
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "sender": {"kind": "user", "id": "ana@papelera.example", "name": "Ana López"},
+                "message": {"id": "a1@papelera.example", "timestamp": "2026-12-11T13:30:00Z"}
+            })
+            .as_object()
+            .cloned()
+            .expect("an object"),
+            payload: json!({"type": "text",
+                "content": "Subject: Remito\nFrom: Ana López <ana@papelera.example>\n\nVa el remito firmado.",
+                "attachments": [{"type": "blob_ref", "blob_name": "remito_0123456789abcdef.pdf",
+                    "size": 10, "mime": "application/pdf", "filename_original": "remito.pdf",
+                    "spool_day": "2026-12-11"}]}),
+            writer: "Ana López (ana@papelera.example)".to_string(),
+        }
+    }
+
+    /// docs/digital-executive-v1-forwards.md §2: `forward` sends the turn's message below the ED's,
+    /// as its IO wrote it, with its files, and the case's line and the answer say so. On a turn with
+    /// none, nothing goes, nor any conversation opens.
+    #[tokio::test]
+    async fn the_turns_message_is_forwarded_only_when_it_has_one() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let origin = TurnOrigin {
+            forwardable: Some(anas_mail()),
+            ..origin_in(new_conversation(ANA))
+        };
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), origin);
+        let answer = call(
+            &CaseTellTool { access },
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "Pedro, Ana mandó el remito.",
+                   "forward": true}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Pedro Ruiz (pedro@client.example) went, in their conversation \
+                 (email), forwarding the message of Ana López (ana@papelera.example)."
+            )
+        );
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(message.meta.dst_ilk.as_deref(), Some(PEDRO));
+        assert_eq!(
+            message.payload["content"],
+            json!("Pedro, Ana mandó el remito.")
+        );
+        let io = &message.meta.context.as_ref().expect("a context")["io"];
+        assert!(io["reply_target"].is_object(), "Pedro's conversation: {io}");
+        let mut forward = Value::Object(anas_mail().io);
+        forward["payload"] = anas_mail().payload;
+        assert_eq!(io["forward"], forward);
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(
+            case.log.last().map(|line| line.text.as_str()),
+            Some(
+                "You wrote to Pedro Ruiz (pedro@client.example), in their conversation (email), \
+                 forwarding the message of Ana López (ana@papelera.example)."
+            )
+        );
+
+        // Without `forward`, nothing is forwarded.
+        let (access, mut sent) = tools_of(
+            &sy_timer,
+            Some(ED),
+            TurnOrigin {
+                forwardable: Some(anas_mail()),
+                ..origin_in(new_conversation(ANA))
+            },
+        );
+        let answer = call(
+            &CaseTellTool { access },
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "Pedro, ya está."}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let message = sent.try_recv().expect("the message");
+        let io = &message.meta.context.as_ref().expect("a context")["io"];
+        assert_eq!(io.get("forward"), None);
+
+        // A turn with no message to forward: a notice's, a task's.
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), origin_in(new_conversation(ANA)));
+        let answer = call(
+            &CaseTellTool {
+                access: access.clone(),
+            },
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "x", "forward": true}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_FORWARDABLE), "{answer}");
+        let answer = call(
+            &CaseWriteTool { access },
+            json!({"to": "ana lopez", "text": "x", "what": "y", "forward": true}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_FORWARDABLE), "{answer}");
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert!(
+            sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty(),
+            "nothing opened"
+        );
+        // A short text goes as it came; its files are blobs already.
+        assert_eq!(
+            forward_payload(&anas_mail().payload).unwrap(),
+            anas_mail().payload
+        );
     }
 
     /// §2.3: writing in a closed case opens it again, to someone it has (`case_tell`) or to someone

@@ -87,6 +87,7 @@ impl SentEntry {
                 reason: reason.to_string(),
             }),
             person_name: None,
+            forward: None,
         })
     }
 }

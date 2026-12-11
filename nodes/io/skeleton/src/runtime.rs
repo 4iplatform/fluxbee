@@ -680,18 +680,22 @@ impl<C: Channel> Sends<C> {
         };
         let channel = control.contract.channel();
         match work {
-            Work::Message(msg) => match outbound_of(msg, channel, &address, &self.blobs).await {
-                Err(refusal) => {
-                    refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
-                }
-                Ok(out) => {
-                    let trace_id = msg.routing.trace_id.as_str();
-                    if let Err(not_sent) = self.send(&instance, out, trace_id, "a message").await {
-                        let NotSent { why, may_go_later } = not_sent;
-                        refuse(dispatcher, msg, "not_sent", may_go_later, &why).await;
+            Work::Message(msg) => {
+                match outbound_of(msg, channel, &address, C::forwards(), &self.blobs).await {
+                    Err(refusal) => {
+                        refuse(dispatcher, msg, refusal.reason, false, &refusal.detail).await;
+                    }
+                    Ok(out) => {
+                        let trace_id = msg.routing.trace_id.as_str();
+                        if let Err(not_sent) =
+                            self.send(&instance, out, trace_id, "a message").await
+                        {
+                            let NotSent { why, may_go_later } = not_sent;
+                            refuse(dispatcher, msg, "not_sent", may_go_later, &why).await;
+                        }
                     }
                 }
-            },
+            }
             Work::Notice(out, trace_id) => {
                 let _ = self
                     .send(&instance, out.clone(), trace_id, "a writer's notice")

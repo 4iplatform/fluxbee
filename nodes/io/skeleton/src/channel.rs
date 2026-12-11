@@ -39,6 +39,14 @@ pub trait Channel: Sized + Send + Sync + 'static {
     /// One message for the channel. The skeleton calls it once at a time.
     async fn send(&self, out: Outbound) -> Sent;
 
+    /// Whether the channel makes forwards of its own from `Outbound::forward` (stage 2 §10), as a
+    /// mail's `Forwarded message` block. One that does not gets the skeleton's plain forward: after
+    /// the message's text, a line that names who wrote it, on which channel and when, then its text;
+    /// and its files beside the message's.
+    fn forwards() -> bool {
+        false
+    }
+
     /// What the channel says of its own work, in the node's status. Asked at each status, so it answers
     /// at once. A channel with nothing to say keeps this answer.
     fn status(&self) -> ChannelStatus {

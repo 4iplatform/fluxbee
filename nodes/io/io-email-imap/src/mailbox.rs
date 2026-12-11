@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
-use io_email::{Answer, Built, Ed, Loops, Mail, NewMail, NewParams};
+use io_email::{Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
-    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Conversation, Kind, Listen,
-    Opening, Outbound, Reply, Sent,
+    async_trait, Channel, ChannelStatus, Config, Connection, Contract, Conversation, Forward, Kind,
+    Listen, Opening, Outbound, Reply, Sent,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -29,8 +29,11 @@ use crate::trouble::Trouble;
 
 /// A send's time, within the skeleton's 60 s: past it, the skeleton fails the send with no retry.
 const SEND_TIME: Duration = Duration::from_secs(50);
-/// The quote's lookup (§9): not there, or slower, and the answer goes with no quote.
+/// The quote's lookup (§9): not there, or slower, and the answer goes with no quote. A forwarded
+/// mail's lookup too: then the forward takes the text the ED got.
 const QUOTE_TIME: Duration = Duration::from_secs(10);
+/// The channel whose messages are mails.
+const EMAIL: &str = "email";
 /// The copy in Sent, in a task of its own after the send (§9).
 const COPY_TIME: Duration = Duration::from_secs(60);
 /// How many times the notice of a refused recipient is given while it is not taken for the moment
@@ -150,6 +153,12 @@ impl Channel for Mailbox {
 
     async fn send(&self, out: Outbound) -> Sent {
         self.inner.send(out).await
+    }
+
+    /// A mail forwards with Gmail's block over the message, its body whole, its files attached
+    /// (docs/digital-executive-v1-forwards.md §4).
+    fn forwards() -> bool {
+        true
     }
 
     async fn open(&self, address: &str) -> Result<Opening, String> {
@@ -306,6 +315,14 @@ impl Inner {
             })
             .collect();
         let params = out.reply.params.clone();
+        // The message it forwards, and the session that looked for it in the mailbox.
+        let (forward_side, forwarded) = match &out.forward {
+            Some(forward) => {
+                let (side, forwarded) = self.forwarded(forward).await;
+                (side, Some(forwarded))
+            }
+            None => (None, None),
+        };
         let answered = match out.reply.kind.as_str() {
             MAIL_REPLY => Last {
                 params: serde_json::from_value(params)
@@ -325,15 +342,19 @@ impl Inner {
                             text: &out.text,
                             files: &files,
                             first: thread == Thread::New,
+                            forwarded: forwarded.as_ref(),
                         });
-                        return Ok((built, None));
+                        return Ok((built, forward_side));
                     }
                 }
             }
             other => return Err(format!("'{other}' is not a reply this channel makes")),
         };
-        // The skeleton's notice goes with no quote (§9).
-        let (side, quote) = if out.notice.is_none() {
+        // The skeleton's notice goes with no quote (§9), and a forward with the message it forwards
+        // in the quote's place.
+        let (side, quote) = if forwarded.is_some() {
+            (forward_side, None)
+        } else if out.notice.is_none() {
             self.quote(&answered).await
         } else {
             (None, None)
@@ -346,6 +367,7 @@ impl Inner {
             files: &files,
             quote: quote.as_ref(),
             notice: out.notice.is_some(),
+            forwarded: forwarded.as_ref(),
         });
         Ok((built, side))
     }
@@ -353,9 +375,57 @@ impl Inner {
     /// The mail answered, looked up by its Message-ID for 10 s at most (§9), in INBOX or in the folder
     /// of the mails sent, and the session that looked for it, kept for the copy in Sent.
     async fn quote(&self, answered: &Last) -> (Option<Session>, Option<Mail>) {
+        self.look_up(answered.sent, &answered.params.message_id)
+            .await
+    }
+
+    /// The message `forward` names, as the mail forwards it (docs/digital-executive-v1-forwards.md
+    /// §4): a mail of this mailbox read from INBOX whole, its files too, by its Message-ID for 10 s
+    /// at most; else, or when it was not found, as the ED got it, a mail's text giving its subject and
+    /// people. A message of another channel names it in `From`. With the session that looked.
+    async fn forwarded(&self, forward: &Forward) -> (Option<Session>, Forwarded) {
+        let date = forward.at.as_deref().map(|at| {
+            chrono::DateTime::parse_from_rfc3339(at)
+                .map_or_else(|_| at.to_string(), |at| at.to_rfc2822())
+        });
+        let mail = forward.channel == EMAIL;
+        let from = if mail {
+            forward.writer_line()
+        } else {
+            format!("{} ({})", forward.writer_line(), forward.channel)
+        };
+        let as_got = || {
+            let files = forward
+                .files
+                .iter()
+                .map(|file| io_email::File {
+                    name: file.name.clone(),
+                    mime: file.mime.clone(),
+                    bytes: file.bytes.clone(),
+                })
+                .collect();
+            Forwarded::of_text(from.clone(), date.clone(), &forward.text, mail, files)
+        };
+        if !forward.own {
+            return (None, as_got());
+        }
+        match self.look_up(false, &forward.id).await {
+            (side, Some(found)) => (side, Forwarded::of_mail(found)),
+            (side, None) => {
+                tracing::warn!(id = %forward.id,
+                    "the forwarded mail was not read from the mailbox in time: the forward takes the text the ED got");
+                (side, as_got())
+            }
+        }
+    }
+
+    /// The mail whose Message-ID is `message_id`, looked up for 10 s at most (§9), in INBOX or, when
+    /// `sent`, in the folder of the mails sent; and the session that looked, kept for the copy in
+    /// Sent.
+    async fn look_up(&self, sent: bool, message_id: &str) -> (Option<Session>, Option<Mail>) {
         let lookup = async {
             let mut session = self.imap_login().await.ok()?;
-            let folder = if answered.sent {
+            let folder = if sent {
                 self.sent_place(&mut session).await.ok()?.folder
             } else {
                 Some("INBOX".to_string())
@@ -363,7 +433,7 @@ impl Inner {
             let Some(folder) = folder else {
                 return Some((session, None));
             };
-            match imap::find(&mut session, &folder, &answered.params.message_id).await {
+            match imap::find(&mut session, &folder, message_id).await {
                 Ok(raw) => Some((session, raw.and_then(|raw| io_email::read(&raw).ok()))),
                 Err(_) => None,
             }
@@ -531,6 +601,52 @@ mod tests {
         assert_eq!(credentials, [("password", "imap")]);
     }
 
+    /// A forward of a mail that came by another mailbox, to someone new: `Fwd: ` and its subject,
+    /// its people from the text the ED got, and its file (docs/digital-executive-v1-forwards.md §4).
+    #[tokio::test]
+    async fn a_forward_of_another_mailboxs_mail_takes_the_text_the_ed_got() {
+        let mailbox = mailbox("forward").await;
+        let opening = mailbox.open("carlos@acme.example").await.unwrap();
+        let out = Outbound {
+            text: "Carlos, te reenvío lo de Juan.".to_string(),
+            files: Vec::new(),
+            reply: opening.reply,
+            thread_id: None,
+            notice: None,
+            person_name: None,
+            forward: Some(Forward {
+                writer: "juan@client.example".to_string(),
+                writer_name: Some("Juan".to_string()),
+                at: Some("2026-12-11T13:30:00Z".to_string()),
+                channel: "email".to_string(),
+                address: "ventas@lab.test".to_string(),
+                id: "CAF-juan-9@mail.gmail.com".to_string(),
+                own: false,
+                text: "Subject: Pedido 1BFDF\nFrom: Juan <juan@client.example>\n\
+                       To: ventas@lab.test\n\nEl pedido sale el viernes."
+                    .to_string(),
+                files: vec![io_skeleton::File {
+                    name: "pedido.pdf".to_string(),
+                    mime: Some("application/pdf".to_string()),
+                    bytes: b"%PDF-1.4 pedido".to_vec(),
+                }],
+            }),
+        };
+        let (built, side) = mailbox.inner.build(&out).await.unwrap();
+        assert!(side.is_none(), "nothing was looked up");
+        let mail = io_email::read(&built.raw).expect("the forward");
+        assert_eq!(mail.subject.as_deref(), Some("Fwd: Pedido 1BFDF"));
+        assert!(
+            mail.body.contains(
+                "From: Juan <juan@client.example>\nDate: Fri, 11 Dec 2026 13:30:00 +0000\n\
+                 Subject: Pedido 1BFDF\nTo: ventas@lab.test\n\nEl pedido sale el viernes."
+            ),
+            "{}",
+            mail.body
+        );
+        assert_eq!(mail.files.len(), 1);
+    }
+
     #[test]
     fn check_names_a_wrong_field() {
         assert!(Mailbox::check(&config(fields())).is_ok());
@@ -558,6 +674,7 @@ mod tests {
             thread_id: None,
             notice: None,
             person_name: None,
+            forward: None,
         };
         let inner = &mailbox.inner;
         for _ in 0..2 {
@@ -589,6 +706,7 @@ mod tests {
                 thread_id: None,
                 notice: None,
                 person_name: None,
+                forward: None,
             })
             .await;
         assert_eq!(
@@ -615,6 +733,7 @@ mod tests {
                 thread_id: None,
                 notice: None,
                 person_name: None,
+                forward: None,
             })
             .await;
         assert_eq!(

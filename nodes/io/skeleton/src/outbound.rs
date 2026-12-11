@@ -11,7 +11,7 @@ use fluxbee_sdk::rpc::may_answer_not_taken;
 use serde_json::Value;
 
 use crate::channel::Channel;
-use crate::message::{File, Outbound, Reply, Sent};
+use crate::message::{File, Forward, Outbound, Reply, Sent};
 use crate::open::OpenRequest;
 
 /// The longest a channel's `send` may take.
@@ -172,25 +172,78 @@ pub(crate) fn own_reply(msg: &Message, channel: &str, address: &str) -> Result<R
 
 /// A message for the channel made an `Outbound`: its reply (this node's), its text (a long one read
 /// from its blob) and its files. A file that cannot be read is named in a line, and the rest goes
-/// (the operator, 2026-12-01).
+/// (the operator, 2026-12-01). The message it forwards, when it carries one (stage 2 §10), is read
+/// the same way: given to a channel that `forwards`, else folded into the text and files
+/// (`fold_forward`); one that cannot be read is refused, and nothing goes.
 pub(crate) async fn outbound_of(
     msg: &Message,
     channel: &str,
     address: &str,
+    forwards: bool,
     blobs: &BlobToolkit,
 ) -> Result<Outbound, Refusal> {
     let reply = own_reply(msg, channel, address)?;
-    let payload = TextV1Payload::from_value(&msg.payload)
-        .map_err(|error| refusal("unsupported_payload", format!("not text/v1: {error}")))?;
+    let (text, files) = text_and_files(&msg.payload, blobs)
+        .await
+        .map_err(|why| match why {
+            Unread::Payload(why) => refusal("unsupported_payload", why),
+            Unread::Text(why) => refusal("not_sent", why),
+        })?;
+    let forward = match msg
+        .meta
+        .context
+        .as_ref()
+        .and_then(|context| context.pointer("/io/forward"))
+        .filter(|forward| !forward.is_null())
+    {
+        Some(forward) => Some(
+            forward_of(forward, channel, address, blobs)
+                .await
+                .map_err(|why| refusal(NOT_FORWARDABLE, why))?,
+        ),
+        None => None,
+    };
+    let mut out = Outbound {
+        text,
+        files,
+        reply,
+        thread_id: msg.meta.thread_id.clone(),
+        notice: None,
+        person_name: None,
+        forward,
+    };
+    if !forwards {
+        fold_forward(&mut out);
+    }
+    Ok(out)
+}
+
+/// The reason a message whose forward cannot be read is refused with (stage 2 §10).
+pub(crate) const NOT_FORWARDABLE: &str = "not_forwardable";
+
+/// Why a `text/v1` payload was not read.
+enum Unread {
+    /// It is not one.
+    Payload(String),
+    /// The blob of its text was not read.
+    Text(String),
+}
+
+/// A `text/v1` payload's text, a long one read from its blob, and its files. A file that cannot be
+/// read is named in a line of the text.
+async fn text_and_files(
+    payload: &Value,
+    blobs: &BlobToolkit,
+) -> Result<(String, Vec<File>), Unread> {
+    let payload = TextV1Payload::from_value(payload)
+        .map_err(|error| Unread::Payload(format!("not text/v1: {error}")))?;
     let mut text = match (&payload.content, &payload.content_ref) {
         (Some(content), _) => content.clone(),
         (None, Some(content_ref)) => {
             let bytes = blobs
                 .read_blob_with_retry(content_ref, ResolveRetryConfig::default())
                 .await
-                .map_err(|error| {
-                    refusal("not_sent", format!("the text's blob was not read: {error}"))
-                })?;
+                .map_err(|error| Unread::Text(format!("the text's blob was not read: {error}")))?;
             String::from_utf8_lossy(&bytes).into_owned()
         }
         (None, None) => String::new(),
@@ -218,14 +271,94 @@ pub(crate) async fn outbound_of(
             }
         }
     }
-    Ok(Outbound {
+    Ok((text, files))
+}
+
+/// The message `forward` names (`meta.context.io.forward`, stage 2 §10): as the ED got it, its
+/// conversation's `channel` and `entrypoint`, its `sender` and `message` as its arrival gave them,
+/// and its `payload`, `text/v1`. `channel` and `address` are this node's, to tell whether it came
+/// by this node. Why not, when it cannot be read.
+async fn forward_of(
+    forward: &Value,
+    channel: &str,
+    address: &str,
+    blobs: &BlobToolkit,
+) -> Result<Forward, String> {
+    let text_at = |pointer: &str| {
+        forward
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let needed = |pointer: &str, what: &str| {
+        text_at(pointer).ok_or_else(|| format!("the forward names no {what}"))
+    };
+    let writer = needed("/sender/id", "writer")?;
+    let id = needed("/message/id", "message id")?;
+    let from_channel = needed("/channel", "channel")?;
+    let from_address = needed("/entrypoint/id", "node address")?;
+    let payload = forward
+        .get("payload")
+        .ok_or_else(|| "the forward carries no message".to_string())?;
+    let (text, files) = text_and_files(payload, blobs)
+        .await
+        .map_err(|why| match why {
+            Unread::Payload(why) | Unread::Text(why) => format!("its message: {why}"),
+        })?;
+    Ok(Forward {
+        own: from_channel == channel && from_address == address,
+        writer,
+        writer_name: text_at("/sender/name"),
+        at: text_at("/message/timestamp"),
+        channel: from_channel,
+        address: from_address,
+        id,
         text,
         files,
-        reply,
-        thread_id: msg.meta.thread_id.clone(),
-        notice: None,
-        person_name: None,
     })
+}
+
+/// The skeleton's plain forward, for a channel that makes none of its own: after the message's
+/// text, `Forwarded from <writer> (<channel>), <time>:` and the forwarded text; its files after the
+/// message's (stage 2 §10).
+pub(crate) fn fold_forward(out: &mut Outbound) {
+    let Some(forward) = out.forward.take() else {
+        return;
+    };
+    let mut line = format!(
+        "Forwarded from {} ({})",
+        forward.writer_line(),
+        forward.channel
+    );
+    if let Some(at) = forward.at.as_deref() {
+        line.push_str(&format!(", {}", shown_time(at)));
+    }
+    line.push(':');
+    let mut text = out.text.trim_end().to_string();
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(&line);
+    let forwarded = forward.text.trim();
+    if !forwarded.is_empty() {
+        text.push('\n');
+        text.push_str(forwarded);
+    }
+    out.text = text;
+    out.files.extend(forward.files);
+}
+
+/// An RFC 3339 time in UTC as a line shows it, `2026-12-11 13:30 UTC`; any other as it is.
+fn shown_time(at: &str) -> String {
+    let utc = at.strip_suffix('Z').or_else(|| at.strip_suffix("+00:00"));
+    match utc.and_then(|at| at.split_once('T')) {
+        Some((day, time)) if day.len() == 10 && time.len() >= 5 => {
+            format!("{day} {} UTC", &time[..5])
+        }
+        _ => at.to_string(),
+    }
 }
 
 /// Why a message did not go out through the channel.
@@ -332,6 +465,7 @@ mod tests {
             thread_id: None,
             notice: None,
             person_name: None,
+            forward: None,
         }
     }
 
@@ -447,6 +581,152 @@ mod tests {
                 .reason,
             "no_reply_target"
         );
+    }
+
+    /// A blob store of its own in the temp dir, and a `text/v1` payload in it: a long text by its
+    /// blob, and a PDF.
+    fn forwarded_payload(tag: &str) -> (BlobToolkit, std::path::PathBuf, Value) {
+        let root =
+            std::env::temp_dir().join(format!("io-skeleton-forward-{tag}-{}", std::process::id()));
+        let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig {
+            blob_root: root.clone(),
+            ..fluxbee_sdk::blob::BlobConfig::default()
+        })
+        .expect("a blob store");
+        let text = blobs
+            .put_bytes(
+                "Subject: Remito\nFrom: Carlos <carlos@acme.example>\n\nAdjunto el remito."
+                    .as_bytes(),
+                "content.txt",
+                "text/plain",
+            )
+            .expect("the text");
+        blobs.promote(&text).expect("promoted");
+        let pdf = blobs
+            .put_bytes(b"%PDF-1.4 remito", "remito.pdf", "application/pdf")
+            .expect("the PDF");
+        blobs.promote(&pdf).expect("promoted");
+        let payload = fluxbee_sdk::payload::TextV1Payload::with_content_ref(text, vec![pdf])
+            .to_value()
+            .expect("a payload");
+        (blobs, root, payload)
+    }
+
+    fn forwarding(forward: Value) -> Message {
+        let mut msg = answer(json!({
+            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+            "reply_target": {"kind": "chat_post", "address": "room-1"},
+            "forward": forward,
+        }));
+        msg.payload = json!({"type": "text", "content": "Juan, Carlos mandó el remito."});
+        msg
+    }
+
+    /// A message the ED was answering, forwarded (stage 2 §10): a channel that makes its own forwards
+    /// gets it whole, its long text and its files read from their blobs, and whether it came by this
+    /// node; the message's own text stays as it is.
+    #[tokio::test]
+    async fn a_forward_reaches_a_channel_that_makes_its_own_whole() {
+        let (blobs, root, payload) = forwarded_payload("own");
+        let forward = json!({
+            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+            "sender": {"kind": "user", "id": "carlos@acme.example", "name": "Carlos Medina"},
+            "message": {"id": "m-77", "timestamp": "2026-12-11T13:30:00Z"},
+            "payload": payload,
+        });
+        let out = outbound_of(&forwarding(forward.clone()), "chat", "room-1", true, &blobs)
+            .await
+            .expect("an outbound");
+        assert_eq!(out.text, "Juan, Carlos mandó el remito.");
+        assert!(out.files.is_empty());
+        let made = out.forward.expect("its forward");
+        assert_eq!(made.writer, "carlos@acme.example");
+        assert_eq!(made.writer_name.as_deref(), Some("Carlos Medina"));
+        assert_eq!(made.writer_line(), "Carlos Medina <carlos@acme.example>");
+        assert_eq!(made.at.as_deref(), Some("2026-12-11T13:30:00Z"));
+        assert_eq!(
+            (made.channel.as_str(), made.address.as_str()),
+            ("chat", "room-1")
+        );
+        assert_eq!(made.id, "m-77");
+        assert!(made.own, "it came by this node");
+        assert!(made.text.ends_with("Adjunto el remito."), "{}", made.text);
+        assert_eq!(made.files.len(), 1);
+        assert_eq!(made.files[0].name, "remito.pdf");
+        assert_eq!(made.files[0].mime.as_deref(), Some("application/pdf"));
+
+        // By another node, of another channel: not its own.
+        let mut other = forward;
+        other["channel"] = json!("email");
+        other["entrypoint"]["id"] = json!("laura@ed.example");
+        let out = outbound_of(&forwarding(other), "chat", "room-1", true, &blobs)
+            .await
+            .expect("an outbound");
+        assert!(!out.forward.expect("its forward").own);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A channel that makes no forward of its own gets the skeleton's plain one: after the message's
+    /// text, who wrote it, on which channel and when, then its text; its files after the message's.
+    #[tokio::test]
+    async fn a_channel_with_no_forward_of_its_own_gets_the_plain_one() {
+        let (blobs, root, payload) = forwarded_payload("plain");
+        let forward = json!({
+            "channel": "email", "entrypoint": {"kind": "address", "id": "laura@ed.example"},
+            "sender": {"kind": "user", "id": "carlos@acme.example", "name": "Carlos Medina"},
+            "message": {"id": "<r@acme.example>", "timestamp": "2026-12-11T13:30:00Z"},
+            "payload": payload,
+        });
+        let out = outbound_of(&forwarding(forward), "chat", "room-1", false, &blobs)
+            .await
+            .expect("an outbound");
+        assert_eq!(out.forward, None);
+        assert_eq!(
+            out.text,
+            "Juan, Carlos mandó el remito.\n\nForwarded from Carlos Medina <carlos@acme.example> \
+             (email), 2026-12-11 13:30 UTC:\nSubject: Remito\nFrom: Carlos <carlos@acme.example>\n\n\
+             Adjunto el remito."
+        );
+        assert_eq!(out.files.len(), 1);
+        assert_eq!(out.files[0].name, "remito.pdf");
+        let _ = std::fs::remove_dir_all(root);
+
+        assert_eq!(
+            shown_time("2026-12-11T13:30:00+00:00"),
+            "2026-12-11 13:30 UTC"
+        );
+        assert_eq!(
+            shown_time("2026-12-11T10:30:00-03:00"),
+            "2026-12-11T10:30:00-03:00"
+        );
+    }
+
+    /// A forward that cannot be read is refused, and nothing goes: one with no writer, and one whose
+    /// message is not `text/v1`.
+    #[tokio::test]
+    async fn a_forward_that_cannot_be_read_is_refused() {
+        let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig::default()).expect("blobs");
+        let whole = json!({
+            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+            "sender": {"kind": "user", "id": "carlos@acme.example"},
+            "message": {"id": "m-77"},
+            "payload": {"type": "text", "content": "hola"},
+        });
+        let read = outbound_of(&forwarding(whole.clone()), "chat", "room-1", true, &blobs)
+            .await
+            .expect("an outbound");
+        assert_eq!(read.forward.expect("its forward").text, "hola");
+
+        let mut no_writer = whole.clone();
+        no_writer["sender"] = json!({"kind": "user"});
+        let mut not_text = whole;
+        not_text["payload"] = json!({"type": "image"});
+        for forward in [no_writer, not_text] {
+            let refused = outbound_of(&forwarding(forward), "chat", "room-1", true, &blobs)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.reason, NOT_FORWARDABLE, "{refused:?}");
+        }
     }
 
     #[test]

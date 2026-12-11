@@ -254,6 +254,47 @@ pub struct Outbound {
     /// FINDINGS A-444): for a channel that shows a name with each message, as a mail's `From`.
     /// The skeleton sets it at the send.
     pub person_name: Option<String>,
+    /// The message it forwards, below its text (stage 2 §10): only for a channel that makes forwards
+    /// of its own (`Channel::forwards`). Another gets it folded into `text` and `files`.
+    pub forward: Option<Forward>,
+}
+
+/// A message forwarded with a message for the channel (stage 2 §10;
+/// docs/digital-executive-v1-forwards.md §3): the one the ED was answering, as it reached the ED,
+/// by this node or by another, of any channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forward {
+    /// Its writer's address in its channel.
+    pub writer: String,
+    /// Its writer's name there, when it gave one.
+    pub writer_name: Option<String>,
+    /// When it was written, as RFC 3339, when its channel said.
+    pub at: Option<String>,
+    /// The channel it came by.
+    pub channel: String,
+    /// The address of the node it came by, in that channel: a room, a number, a mailbox.
+    pub address: String,
+    /// Its id in that channel, as its arrival gave it.
+    pub id: String,
+    /// Whether it came by this very node: the same channel and address, so the channel may take the
+    /// original from its own source (a mailbox, its mail whole).
+    pub own: bool,
+    /// Its text, as the ED got it.
+    pub text: String,
+    /// Its files, with the blobs already read.
+    pub files: Vec<File>,
+}
+
+impl Forward {
+    /// Its writer as a line shows them: `Juan Perez <juan@acme.example>`, or the address alone.
+    pub fn writer_line(&self) -> String {
+        match self.writer_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() && name != self.writer => {
+                format!("{name} <{}>", self.writer)
+            }
+            _ => self.writer.clone(),
+        }
+    }
 }
 
 /// How a send went.

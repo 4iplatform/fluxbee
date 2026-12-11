@@ -94,6 +94,8 @@ pub struct Answer<'a> {
     /// The skeleton's own notice rather than the ED's answer: to the writer alone, as an automatic
     /// answer goes (RFC 3834), with `Auto-Submitted: auto-replied` and no quote.
     pub notice: bool,
+    /// The message it forwards, below the ED's text, in the quote's place.
+    pub forwarded: Option<&'a Forwarded>,
 }
 
 /// A new mail in a conversation an open made (§11).
@@ -108,7 +110,150 @@ pub struct NewMail<'a> {
     /// Whether it is the conversation's first mail, which takes the conversation's root as its id and
     /// names no other. Where that is not known, it takes an id of its own and names the root.
     pub first: bool,
+    /// The message it forwards, below the ED's text: its subject, `Fwd: ` and the forwarded one's,
+    /// unless the text gives one.
+    pub forwarded: Option<&'a Forwarded>,
 }
+
+/// A message forwarded below the ED's text (docs/digital-executive-v1-forwards.md §4): the block
+/// Gmail writes over a forward, `---------- Forwarded message ---------` with its `From`, `Date`,
+/// `Subject`, `To` and `Cc`, then its body whole, never cut; its files go beside the ED's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Forwarded {
+    /// Its writer, as `From` shows them: `Juan Perez <juan@acme.example>`.
+    pub from: String,
+    pub date: Option<String>,
+    pub subject: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    /// Its body as text.
+    pub body: String,
+    /// Its HTML, when it has one.
+    pub html: Option<String>,
+    pub files: Vec<File>,
+}
+
+impl Forwarded {
+    /// A mail read from the mailbox: whole, its HTML and files too.
+    pub fn of_mail(mail: Mail) -> Self {
+        let people = |people: &[Addr]| {
+            (!people.is_empty()).then(|| {
+                people
+                    .iter()
+                    .map(Addr::display)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        };
+        Self {
+            from: mail.writer.display(),
+            date: mail.date.map(|date| date.to_rfc2822()),
+            subject: mail.subject.clone(),
+            to: people(&mail.to),
+            cc: people(&mail.cc),
+            body: mail.body,
+            html: mail.html,
+            files: mail.files,
+        }
+    }
+
+    /// A message as the ED got it, `text`, written by `from` at `date`. A mail's text, as the IO
+    /// writes it for the ED (`Subject`, `From`, `To` and `Cc` lines, a blank line, then its body),
+    /// gives its subject and people from those lines.
+    pub fn of_text(
+        from: String,
+        date: Option<String>,
+        text: &str,
+        mail: bool,
+        files: Vec<File>,
+    ) -> Self {
+        let mut forwarded = Self {
+            from,
+            date,
+            body: text.trim().to_string(),
+            files,
+            ..Self::default()
+        };
+        if !mail {
+            return forwarded;
+        }
+        let Some((head, body)) = text.trim_start().split_once("\n\n") else {
+            return forwarded;
+        };
+        let mut fields: Vec<(&str, &str)> = Vec::new();
+        for line in head.lines() {
+            match line.split_once(": ") {
+                Some((label @ ("Subject" | "From" | "To" | "Cc"), value)) => {
+                    fields.push((label, value.trim()))
+                }
+                _ => return forwarded,
+            }
+        }
+        if !fields.iter().any(|(label, _)| *label == "From") {
+            return forwarded;
+        }
+        for (label, value) in fields {
+            let value = Some(value.to_string()).filter(|value| !value.is_empty());
+            match label {
+                "Subject" => forwarded.subject = value,
+                "To" => forwarded.to = value,
+                "Cc" => forwarded.cc = value,
+                _ => {}
+            }
+        }
+        forwarded.body = body.trim().to_string();
+        forwarded
+    }
+
+    /// The block over it, its labels in English as Gmail writes them in every language.
+    fn head(&self) -> Vec<(&'static str, &str)> {
+        let mut head = vec![("From", self.from.as_str())];
+        for (label, value) in [
+            ("Date", &self.date),
+            ("Subject", &self.subject),
+            ("To", &self.to),
+            ("Cc", &self.cc),
+        ] {
+            if let Some(value) = value.as_deref() {
+                head.push((label, value));
+            }
+        }
+        head
+    }
+
+    fn text(&self) -> String {
+        let head: Vec<String> = self
+            .head()
+            .iter()
+            .map(|(label, value)| format!("{label}: {value}"))
+            .collect();
+        format!(
+            "{FORWARDED_LINE}\n{}\n\n{}",
+            head.join("\n"),
+            self.body.trim_end()
+        )
+    }
+
+    fn html(&self) -> String {
+        let head: Vec<String> = self
+            .head()
+            .iter()
+            .map(|(label, value)| format!("{label}: {}<br>", escape(value)))
+            .collect();
+        let inner = match &self.html {
+            Some(html) => inner_body(html).to_string(),
+            None => inner_body(&text_to_html(&self.body)).to_string(),
+        };
+        format!(
+            "<div class=\"gmail_quote\"><div class=\"gmail_attr\">{FORWARDED_LINE}<br>\n{}</div>\
+             <br>\n{inner}\n</div>",
+            head.join("\n")
+        )
+    }
+}
+
+/// The line over a forwarded message, as Gmail writes it.
+const FORWARDED_LINE: &str = "---------- Forwarded message ---------";
 
 /// The answer, as Gmail's and Outlook's reply-all make it (§9).
 pub fn answer(answer: &Answer) -> Built {
@@ -142,7 +287,9 @@ pub fn answer(answer: &Answer) -> Built {
     if answer.notice {
         builder = builder.header("Auto-Submitted", Raw::new("auto-replied"));
     }
-    let quote = answer.quote.filter(|_| !answer.notice);
+    let quote = answer
+        .quote
+        .filter(|_| !answer.notice && answer.forwarded.is_none());
     let follow = ReplyParams {
         message_id,
         references,
@@ -150,7 +297,11 @@ pub fn answer(answer: &Answer) -> Built {
         cc: cc.clone(),
         subject: Some(subject),
     };
-    finish(builder, text, answer.files, quote, follow, warnings)
+    let below = match answer.forwarded {
+        Some(forwarded) => Below::Forwarded(forwarded),
+        None => quote.map_or(Below::Nothing, Below::Quote),
+    };
+    finish(builder, text, answer.files, below, follow, warnings)
 }
 
 /// A new mail: its subject from its first line, `Subject: …`, as an answer's (§11, B5.3), which
@@ -158,8 +309,13 @@ pub fn answer(answer: &Answer) -> Built {
 pub fn new_mail(mail: &NewMail) -> Built {
     let mut warnings = Vec::new();
     let (subject, text) = split_subject(mail.text);
-    let (subject, text) = match subject {
-        Some(subject) if !subject.is_empty() => (subject, text),
+    let forwarded_subject = mail
+        .forwarded
+        .and_then(|forwarded| forwarded.subject.as_deref())
+        .map(forward_subject);
+    let (subject, text) = match (subject, forwarded_subject) {
+        (Some(subject), _) if !subject.is_empty() => (subject, text),
+        (_, Some(subject)) => (subject, text),
         _ => {
             let first = text
                 .lines()
@@ -193,7 +349,24 @@ pub fn new_mail(mail: &NewMail) -> Built {
         cc: Vec::new(),
         subject: Some(subject),
     };
-    finish(builder, text, mail.files, None, follow, warnings)
+    let below = mail.forwarded.map_or(Below::Nothing, Below::Forwarded);
+    finish(builder, text, mail.files, below, follow, warnings)
+}
+
+/// `Fwd: ` and `subject` without the `Fwd:` or `Fw:` it carried.
+fn forward_subject(subject: &str) -> String {
+    let mut rest = subject.trim();
+    while let Some((mark, after)) = rest.split_once(':') {
+        if !["fwd", "fw"].contains(&mark.trim().to_ascii_lowercase().as_str()) {
+            break;
+        }
+        rest = after.trim_start();
+    }
+    if rest.is_empty() {
+        "Fwd:".to_string()
+    } else {
+        format!("Fwd: {rest}")
+    }
 }
 
 /// The reply's address, with its name as the mail answered gives it, when the mailbox found it, else
@@ -364,23 +537,50 @@ fn list(people: &[Addr]) -> Address<'_> {
     )
 }
 
-/// The body, its images and files, and the quote; then the mail.
+/// What goes below the ED's text: the mail it answers, quoted, or a message it forwards.
+#[derive(Clone, Copy)]
+enum Below<'a> {
+    Nothing,
+    Quote(&'a Mail),
+    Forwarded(&'a Forwarded),
+}
+
+/// The body, its images and files, and what goes below it; then the mail. A forwarded message's
+/// files go after the ED's.
 fn finish(
     builder: MessageBuilder,
     text: &str,
     files: &[File],
-    quote: Option<&Mail>,
+    below: Below,
     follow: ReplyParams,
     mut warnings: Vec<String>,
 ) -> Built {
+    let forwarded_files: &[File] = match below {
+        Below::Forwarded(forwarded) => &forwarded.files,
+        _ => &[],
+    };
+    let all: Vec<File>;
+    let files: &[File] = if forwarded_files.is_empty() {
+        files
+    } else {
+        all = files.iter().chain(forwarded_files).cloned().collect();
+        &all
+    };
     let made = body(text);
     let pictured = images(&made.html, files);
     warnings.extend(pictured.warnings);
     let mut html = pictured.html;
     let mut plain = made.text;
-    if let Some(quote) = quote {
-        plain = format!("{}\n\n{}", plain.trim_end(), quote_text(quote));
-        html = with_quote(&html, &quote_html(quote));
+    match below {
+        Below::Nothing => {}
+        Below::Quote(quote) => {
+            plain = format!("{}\n\n{}", plain.trim_end(), quote_text(quote));
+            html = with_quote(&html, &quote_html(quote));
+        }
+        Below::Forwarded(forwarded) => {
+            plain = format!("{}\n\n{}", plain.trim_end(), forwarded.text());
+            html = with_quote(&html, &forwarded.html());
+        }
     }
     let html_part = MimePart::new("text/html", crlf(&html));
     let html_side = if pictured.inline.is_empty() {

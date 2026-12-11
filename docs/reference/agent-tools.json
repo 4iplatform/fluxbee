@@ -2109,7 +2109,8 @@
         "`text` is the message as it goes: on mail, its first line is `Subject: …`, then a blank line and the body.",
         "`to` is a name or an address: a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer.",
         "`case` is the case it is for. Without it, a case about `what` opens in this conversation, for its person: the answer says so.",
-        "It goes through your own connection for that channel: today, your mailbox."
+        "It goes through your own connection for that channel: today, your mailbox.",
+        "`forward` only when the writer of the message you answer asks for it."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person",
       "input": {
@@ -2118,6 +2119,10 @@
           "case": {
             "description": "The case's id, as your turn writes it: `c4m2xa`.",
             "type": "string"
+          },
+          "forward": {
+            "description": "true: the message you are answering goes too, whole, with its files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
+            "type": "boolean"
           },
           "text": {
             "description": "The message, as it goes.",
@@ -2219,6 +2224,10 @@
           "meaning": "Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help."
         },
         {
+          "code": "not_forwardable",
+          "meaning": "Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need."
+        },
+        {
           "code": "not_sent",
           "meaning": "It did not go, and nothing was recorded. `retryable` says whether trying again may help."
         },
@@ -2239,7 +2248,8 @@
       "limits": [
         "`whom` is one of its people, as the case's block names them: a name or an address.",
         "`text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.",
-        "A closed case opens again with it: close it once that is done."
+        "A closed case opens again with it: close it once that is done.",
+        "`forward` sends them the message you are answering, with its files: when what it says or carries is theirs to have."
       ],
       "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person",
       "input": {
@@ -2249,6 +2259,10 @@
             "description": "The case's id, as your turn writes it: `c4m2xa`.",
             "minLength": 1,
             "type": "string"
+          },
+          "forward": {
+            "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation.",
+            "type": "boolean"
           },
           "text": {
             "description": "The message, as it goes.",
@@ -2325,6 +2339,10 @@
         {
           "code": "this_conversation",
           "meaning": "`whom` is this conversation's person, whom your answer goes to: write it there."
+        },
+        {
+          "code": "not_forwardable",
+          "meaning": "Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need."
         },
         {
           "code": "not_sent",

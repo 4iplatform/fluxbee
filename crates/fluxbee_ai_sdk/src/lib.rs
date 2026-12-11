@@ -142,5 +142,5 @@ pub use thread_state::{LanceDbThreadStateStore, ThreadStateRecord, ThreadStateSt
 pub use thread_state_tools::{
     ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateToolsProvider,
 };
-pub use turn_origin::TurnOrigin;
+pub use turn_origin::{Forwardable, TurnOrigin};
 pub use usage::{AiAccount, UsageRecorder, UsageRecorderStats, USAGE_RECORDER_QUEUE};
