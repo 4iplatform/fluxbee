@@ -1538,7 +1538,7 @@ fn label_name(label: &str) -> Option<&str> {
 
 /// The people of `people` that `fits` takes.
 fn people_where(people: &[CasePerson], fits: impl Fn(&CasePerson) -> bool) -> Vec<&CasePerson> {
-    people.iter().filter(|person| fits(*person)).collect()
+    people.iter().filter(|person| fits(person)).collect()
 }
 
 /// The people of `people` that `whom` names (§3.2): by their ILK, by their label whole, by an
