@@ -5,7 +5,7 @@ decided and every IO in it, not only mail (§0). The plan of §7 runs step by st
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
 in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. A closed case
 that opens again (A-485) is live in 0.1.203 (2026-12-11), its gate passed on 8.x. A case told only to
-its own people (A-486) is built for 0.1.205. Read against the code of 0.1.199.
+its own people (A-486) is built for 0.1.204. Read against the code of 0.1.199.
 
 **What it builds:** an ED keeps its **cases**: the work it carries between people. Each case holds its
 people, its conversations, whom the ED owes what, and a log. They live in a registry of the ED's own,
@@ -123,8 +123,8 @@ another person's case: one about a quote of the same company. Then it took that 
 - *"para mi esto es darle mas informacion al modelo y una regla que si tiene dudas mejor no
   contestar"*. An ED's human heads, whom it would ask when in doubt, are a topic not designed yet. For
   now: the rule in the prompt, and all the information the ED needs.
-- **Decided** (*"si, hacelo así para la 0.1.205"*): the software's own text, so every ED takes it with
-  no new package:
+- **Decided** (*"si, hacelo así para la 0.1.205"*; it goes in 0.1.204 with Cloud's `list_hives`, both
+  ready at once): the software's own text, so every ED takes it with no new package:
   - **The rule, at the map's head:** each case is told only to its own people (whom it is for, and whom
     the ED asked). The ED never names one, nor what it is about, to anyone else, not even someone of the
     same company. When it is not sure the person writing is one of them, it does not bring a case up:
