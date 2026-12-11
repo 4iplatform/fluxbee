@@ -1894,9 +1894,9 @@ mod tests {
         let dir = temp_dir("open");
         let store = CaseStore::open(&dir).expect("open");
         let mut new = new_case("  whether Carlos\ncan deliver\t on the 15th ");
-        new.person = Some(person("ilk:juan", CaseRole::For, "Juan Perez"));
-        new.conversation = Some(in_case("thread-a", "ilk:juan", CaseJoin::AskedIn));
-        new.line = Some("Opened for Juan Perez.".to_string());
+        new.people = vec![person("ilk:juan", CaseRole::For, "Juan Perez")];
+        new.conversations = vec![in_case("thread-a", "ilk:juan", CaseJoin::AskedIn)];
+        new.lines = vec!["Opened for Juan Perez.".to_string()];
         let id = store.open_case(&new, T0).expect("store").expect("opened");
         let case = whole(&store, &id);
         assert_eq!(case.what, "whether Carlos can deliver on the 15th");
