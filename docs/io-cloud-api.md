@@ -2907,6 +2907,11 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.204:** on PROD, 2026-12-11 from 21:11Z (`lab/DEPLOYMENTS.md`, 0.1.204). `list_cloud_actions` answered its
+41 ops in 0.71 s, `list_hives` among them. `list_hives` answered in 0.54 s: the four hives (egress1, ingress1,
+motherbee, worker1), each `alive: true`, with no address. With an envelope `tenant_id` it answered
+`INVALID_REQUEST`.
+
 **0.1.195:** on PROD, 2026-12-08 from 06:58Z (`lab/DEPLOYMENTS.md`, 0.1.195). `list_cloud_actions` answered its
 40 ops in 0.72 s; an order of `plain-ed` 4 answered `SOURCE_NOT_FOUND`, nothing recorded. With an ED's mail server
 closed for 3 minutes, the answers to three people arrived once, 11 and 12 s after it opened; on 0.1.194 the three

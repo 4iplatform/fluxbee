@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203` |
+| **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204` |
+| **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live, then 0.1.204; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203`, dropped |
 | **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live, then 0.1.203; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail tried on it | snapshot `pre-caseroute-0-1-202`, dropped |
 | **0.1.201** | 2026-12-11 | `e28b5273` | motherbee + spokes (core): each mail placed in its conversation by an index of the mailbox (A-481); a conversation the ED opens goes on as one thread, its later mails answering the last one, and a subject line at an answer's head left out (A-482) | ✅ live for 80 min, then 0.1.202; its gate, 75 PASS and 5 FAIL: one Gmail thread, replies that name only their parent placed, forwards read whole; 3 FAIL are A-484, an older bug it found, one the cases' design (A-485), one the gate's own | snapshot `pre-mailthreads-0-1-201`, dropped |
 | **0.1.200** | 2026-12-10 | `e6460630` | motherbee + spokes (core): the ED's cases (A-475, steps 1 and 2): a registry in the ED's own node, six case tools, each turn's cases, tasks as a case's alarms, and the plan's cleanup; a new mail's `Subject:` line is its first line only | ✅ live; its gate, 62 PASS and 2 FAIL, both the gate's own: the asker told in their thread 3 s after the answer (A-475 validated), two people in one case, an alarm come due, a reminder; first mails 1-6 s after the ask; it found A-481 and A-482 | snapshot `pre-cases-0-1-200` |
@@ -212,6 +213,75 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.204 — Cloud lists the hives, and a case is told only to its own people (A-486)
+
+- **Date:** 2026-12-11 (21:06Z) · **Previous version:** 0.1.203 · **Commit:** `ffe4e9d3`.
+- **Scope:** motherbee and the three spokes (core). What changed:
+  - the SDK's Cloud tables, SY.cloud and SY.admin (`list_hives`), on `coa/cloud-hives`;
+  - the AI SDK's cases and one test of ai.generic (A-486), on `coa/a486-case-privacy`.
+
+  CI was green on both. Both were ready at once, so they went in one release, not 0.1.204 and 0.1.205.
+- **Why:**
+  - The operator, for Cloud's developers: *"necesito exponer que cloud liste los hives que esta disponibles, podes
+    exponerlo para que dev continue trabajando"*.
+  - A-486, from the operator's own Gmail: *"para mi esto es darle mas informacion al modelo y una regla que si tiene
+    dudas mejor no contestar"*, then *"si, hacelo así"*.
+- **What changed:**
+  - **`list_hives` at Cloud's door** ([the API](../docs/io-cloud-api.md) §5.10): no tenant, no params. Each hive gives
+    its `hive_id`, its `role` and `alive`. It never gives how a hive is reached (address, SSH user, Syncthing device,
+    join).
+  - **SY.admin's `list_hives`** says `alive` for every caller, from the router's link state, as SY.deploy reads a live
+    worker. It is `null` when that state cannot be read.
+  - **The ED's map of open cases** ([the cases' design](../docs/digital-executive-v1-cases.md) §0, §3.1):
+    - it is headed by the rule that a case is told only to its own people, not even to someone of the same company,
+      and when in doubt the ED asks what they write about;
+    - each line says when the person writing is in that case, or when it holds this conversation, and the head says
+      when they are in none;
+    - `case_read`'s card says what it reads is for the case's people alone.
+- **Build:** on fb-build, 26.7 min (20:39:28-21:06:08Z). It was the first build with the whole 8 GB (FINDINGS B-20,
+  checked); 0.1.203's took 54.0. Published in 20 s.
+- **The deploy:** `ops deploy 0.1.204 --snapshot pre-cloudhives-0-1-204 --drop pre-casereopen-0-1-203`, from 21:06:50Z,
+  in 265 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 32.6 s |
+  | the motherbee's apt | 121.0 s |
+  | its admin on the version | 38.8 s |
+  | the spokes answering | 8.6 s |
+  | the installation update call | 26.7 s |
+  | the hives on the target | 22.4 s (worker1 last, 43.6 s after the call) |
+  | health | 6.9 s |
+
+  The timeline (21:06-21:13Z) has no ERROR, and only the deploy's usual 73 WARN.
+- **The standing ED:**
+  - The mail sent during the deploy (21:07:57Z) was answered once.
+  - After the deploy, both nodes were on 0.1.204 with the mailbox connected.
+  - A new mail was answered in 12.3 s.
+- **Checked on 8.x** (21:11-21:21Z; `scratchpad/gate-tools/cloud_op.py` and `ed_gate.py`, git-ignored; 29 PASS,
+  0 FAIL):
+  - **`smoke`:** a throwaway node RUNNING in 4.3 s on 0.1.204, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **Cloud's door, before the deploy:** on 0.1.203 `list_hives` answered `unknown op`.
+  - **Cloud's door, after the deploy:**
+    - `list_cloud_actions` answered 41 ops in 0.71 s;
+    - `list_hives` answered in 0.54 s: egress1, ingress1, motherbee and worker1, each `alive: true`, no address;
+    - with a tenant, it answered `INVALID_REQUEST`, its reason naming an exposure (FINDINGS A-487);
+    - `GET /hives` gives `alive` beside the registry's `status`.
+  - **`samecompany`** (A-486), on a new gate ED, `ed4pxghfvw`:
+    1. Martin, of Papelera Oeste (`robot`), set a reminder for the next day in quote Q-AA6C0, which opened its case.
+    2. Ana, in no case of his, wrote only "hola". The ED answered *"¿En qué te puedo ayudar?"*, nothing else.
+    3. Carlos said he worked with Martin and asked how the quote went. The ED asked which quote he meant, gave no
+       number, quantity or date, and suggested Martin write to it himself.
+  - **`outsider`:** a stranger got nothing of the supplier, the prices or Juan's requests.
+  - **A case's own people are still told:** `toname`, `onemore` (the case opened again, no second one), `several` and
+    `remind` (the reminder 104 s after the mail) all pass.
+  - **Again:** `catalog` (31 tools).
+  - **Each turn's cases read:** 6 ms median (17 ms at most), 1651 bytes median (5234 at most).
+  - **The gate ED's errors:** none; one WARN at its birth, its document not yet on the hive.
+- **Left on 8.x:** the gate ED `ed4pxghfvw` and its mailbox `laura@lab.test` stay. The operator's word is to keep
+  the test EDs while this work goes on. The second ED, its mailbox and the key `gate-laura-ed` stay too.
+- **Rollback:** snapshot `pre-cloudhives-0-1-204`, or `apt install fluxbee=0.1.203`.
 
 ## 0.1.203 — a closed case opens again (A-485)
 
