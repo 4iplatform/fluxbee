@@ -21,6 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail still to try | snapshot `pre-caseroute-0-1-202` |
+| **0.1.201** | 2026-12-11 | `e28b5273` | motherbee + spokes (core): each mail placed in its conversation by an index of the mailbox (A-481); a conversation the ED opens goes on as one thread, its later mails answering the last one, and a subject line at an answer's head left out (A-482) | ✅ live for 80 min, then 0.1.202; its gate, 75 PASS and 5 FAIL: one Gmail thread, replies that name only their parent placed, forwards read whole; 3 FAIL are A-484, an older bug it found, one the cases' design (A-485), one the gate's own | snapshot `pre-mailthreads-0-1-201`, dropped |
 | **0.1.200** | 2026-12-10 | `e6460630` | motherbee + spokes (core): the ED's cases (A-475, steps 1 and 2): a registry in the ED's own node, six case tools, each turn's cases, tasks as a case's alarms, and the plan's cleanup; a new mail's `Subject:` line is its first line only | ✅ live; its gate, 62 PASS and 2 FAIL, both the gate's own: the asker told in their thread 3 s after the answer (A-475 validated), two people in one case, an alarm come due, a reminder; first mails 1-6 s after the ask; it found A-481 and A-482 | snapshot `pre-cases-0-1-200` |
 | **0.1.199** | 2026-12-10 | `cf6d8862` | motherbee + spokes (core): each turn of an ED's conscious lists its capabilities, so it asks them what they answer (A-479); a note above a first mail's `Subject:` line is left out, and the due task asks for the message alone (A-476); and `oeeasy-support` 2 in Archi's store | ✅ live; its gate, 39 PASS and 1 FAIL: the capabilities' block in each turn, and the four OEEasy questions its guide answers went to `oeeasy-support` 2 (A-479); the four first mails began with the mail itself (A-476); the asker was not told of Carlos's answer (A-475, the FAIL) | snapshot `pre-capblock-0-1-199` |
 | **0.1.198** | 2026-12-09 | `28ea161a` | motherbee + spokes (core): a person's address is found whether identity enabled it or not, so an ED writes first to a person by name (A-114); a mail an ED writes first to another ED is answered, not taken as a copy (A-474); and the first capability in Archi's store, `oeeasy-support` 1, offered to every tenant | ✅ live; its gate, 30 PASS and 5 FAIL: by name, between two of a name, by address and to another ED whole; the asker told in a new mail, not in their thread (A-475); one first mail's subject was the model's note (A-476); two EDs traded thanks three rounds (A-477); the capability released, in every tenant's catalog, deployed and asked; 2 FAIL were the package's draft, 1 the gate's clean (B-21) | snapshot `pre-edfix-0-1-198` |
@@ -209,6 +211,110 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.202 — a machine's mail leaves a case's route (A-484)
+
+- **Date:** 2026-12-11 (15:29Z) · **Previous version:** 0.1.201 · **Commit:** `8f738b3d`.
+- **Scope:** motherbee and the three spokes (core); what changed is the AI SDK's cases. On `coa/case-route`, CI green.
+- **Why:** 0.1.201's gate. An out-of-office answer, or any mail of a `no-reply` sender, took the route a case kept for
+  that person, so the ED's next message to them was lost while the ED said it had gone.
+- **What changed:**
+  - A message that takes no answer leaves the route the case has.
+  - In a notice's turn, whose answer is never sent, `case_tell` writes to that person in their conversation; it was
+    refused there, saying the answer reached them.
+  - `case_tell` is refused `not_in_case` when none of that person's conversations takes an answer.
+- **Build:** on fb-build, 24.5 min (15:03:31-15:28:00Z). Published in 18 s.
+- **The deploy:** `ops deploy 0.1.202 --snapshot pre-caseroute-0-1-202 --drop pre-mailthreads-0-1-201`, from 15:29:04Z,
+  in 265 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 29.8 s |
+  | the motherbee's apt | 121.5 s |
+  | its admin on the version | 39.0 s |
+  | the spokes answering | 8.2 s |
+  | the installation update call | 30.3 s |
+  | the hives on the target | 22.5 s (worker1 last, 51.6 s after the call) |
+  | health | 5.5 s |
+
+  The timeline (15:29-15:40Z): no ERROR, the deploy's usual WARN.
+- **The standing ED:** the mail sent during the deploy (15:30:28Z) was answered once, 3 s later, still on 0.1.201. After
+  it, both nodes on 0.1.202 with the mailbox connected, and a new mail answered in 12.6 s.
+- **Checked on 8.x** (15:33-15:41Z; the same tools; 25 PASS, 0 FAIL):
+  - **`away`,** which failed on 0.1.201: after Ana's out-of-office answer, the message Juan asked for reached her, in
+    her thread.
+  - **`gmail_after`,** which failed twice on 0.1.201: Gmail's answer and the ED's next mail, one Gmail thread.
+  - **Again:** `smoke` (a throwaway node RUNNING in 9.4 s), `index` on the three mailboxes, `several`, `remind`, `reads`.
+- **Not done:** the operator's own Gmail, the last point of the design's gate. The second ED (`laura@ed.fluxbee.ai`), its
+  mailbox and the key `gate-laura-ed` stay for it.
+- **Left on 8.x:** the gate ED and its people removed and purged; the lab's mailboxes emptied. The standing ED, Ana and
+  the key `gate-laura` stay.
+- **Rollback:** snapshot `pre-caseroute-0-1-202`, or `apt install fluxbee=0.1.201`.
+
+## 0.1.201 — a mail's conversation from an index of the mailbox (A-481), and follow-ups that answer it (A-482)
+
+- **Date:** 2026-12-11 (14:09Z) · **Previous version:** 0.1.200 · **Commit:** `e28b5273`.
+- **Scope:** motherbee and the three spokes (core); what changed is io.email.imap, its library io-email and the IO
+  skeleton's status. Stage 1 on `coa/mail-index`, stage 2 on `coa/mail-follow-ups`; CI green on both.
+- **Why:** 0.1.200's gate: a reply that names only the mail it answers was taken for another conversation (A-481). The
+  operator's word: *"tenemos que poder enviar y recibir emails con un FW o RE, lo que sea.. y si google no lo acepta
+  estamos muertos"*, then the design approved, and *"si, arrancá la etapa 2 y probala en 8.x"*.
+- **What changed** ([the design](../docs/io/io-email-threads-v1.md)):
+  - **The index:** `threads.db` (SQLite) in each mailbox node's own directory. Each mail is placed in its conversation by
+    any id it names; the file is built from the mailbox's headers, and read again at each start for what it misses.
+  - **A conversation the ED opens** begins with a mail that names nothing. Its later mails answer the last one, with
+    `Re:`, the chain and the quote, so a mail client shows one thread.
+  - **A forward is never cut,** and a quote is cut only where the ED's memory has what it says.
+  - **A subject line at an answer's head** is left out in six languages (A-482).
+- **Build:** on fb-build, 11.8 min (13:57:11-14:08:59Z). Published in 14 s.
+- **The deploy:** `ops deploy 0.1.201 --snapshot pre-mailthreads-0-1-201 --drop pre-cases-0-1-200`, from 14:09:43Z, in
+  244 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 30.0 s |
+  | the motherbee's apt | 135.2 s |
+  | its admin on the version | 24.8 s |
+  | the spokes answering | 10.1 s |
+  | the installation update call | 25.4 s |
+  | the hives on the target | 5.4 s (worker1 last, 29.5 s after the call) |
+  | health | 5.3 s |
+
+  The timeline (14:09-14:20Z): no ERROR, the deploy's usual WARN.
+- **The index, built at each node's first start:**
+
+  | Mailbox | Mails | Conversations | Time |
+  | --- | --- | --- | --- |
+  | the standing ED's | 98 | 39 | 807 ms |
+  | the gate ED's | 7 | 4 | 95 ms |
+  | the second ED's | 7 | 2 | 81 ms |
+- **The standing ED:** the mail sent during the deploy (14:11:01Z) was answered once, 2 s later; a new one in 12.4 s; a
+  PDF and an Excel file, attached and readable.
+- **Checked on 8.x** (to 14:56Z; `scratchpad/gate-tools/threads_gate.py` and `ed_gate.py`, git-ignored; 75 PASS and
+  5 FAIL):
+
+  | Step | What happened |
+  | --- | --- |
+  | `smoke` | a throwaway node RUNNING in 7.2 s on 0.1.201, then stopped; the stopped `AI.gate0233` reads STOPPED |
+  | `carried` | two conversations begun on 0.1.200 went on: a reply with `In-Reply-To` alone placed, and the ED's next mail answering the one it had sent |
+  | `rounds` | four rounds, the replies with the whole chain, `In-Reply-To` alone and the parent alone: 8 mails, one conversation |
+  | `gmail` | the first mail in Gmail's inbox 3 s after the ask; a `case_tell`, a reminder and Gmail's answer in one Gmail thread; DKIM, SPF and DMARC pass |
+  | `several` | 0.1.200's failed case: two people who answer naming the parent alone, both seen in their conversations, and `case_tell` in their threads |
+  | `twoeds`, `two`, `toed` | two mails before an answer, both answered; a mail to two EDs answered once by each; an ED asked by another |
+  | `bounce`, `refused` | each notice in its conversation; a refused first mail sent again as a first mail |
+  | `forwards` | Gmail's and Outlook's shapes, read whole |
+  | `lost`, `again` | the index's file removed: built again (80 mails in 187 ms) and an older mail's reply placed; a restart took nothing twice |
+  | `remind` | the reminder's text began with the reminder itself (A-482) |
+  | `reads` | 36 turns read their cases: 4 ms median, 22 ms at most |
+
+  **The 5 FAIL:**
+  - three are **A-484**, an older bug of the cases that this gate found: after a machine's mail in a case's
+    conversation, the ED's next message to that person is lost and the ED says it went (`gmail_after` twice, and `away`,
+    written to show it with a plain out-of-office answer). Fixed in 0.1.202;
+  - one is the cases' design (**A-485**): the ED had closed the case, so its next mail to Gmail began a conversation;
+  - one is the gate's own: a due time is set at a whole minute, so *"in 2 minutes"* came at 95 s.
+- **Rollback:** snapshot `pre-mailthreads-0-1-201`, dropped at 0.1.202's deploy; then `apt install fluxbee=0.1.200`. The
+  older IO leaves `threads.db` unread.
 
 ## 0.1.200 — the ED's cases (A-475, steps 1 and 2)
 

@@ -1,8 +1,8 @@
 # io.email.imap: each mail in its conversation, by an index
 
-**Status: approved (the operator, 2026-12-11: §8's points 1 to 5); in build.** Stage 0 is measured:
-Gmail groups what this design sends, and its forwards name the mail they forward (§7). Stages 1 and
-2 are built, and both go in one release. It answers
+**Status: approved (the operator, 2026-12-11: §8's points 1 to 5); stages 1 and 2 live in 0.1.201
+(2026-12-11), their gate passed on 8.x but for one point: the operator's own Gmail, still to be tried.**
+Stage 3, forwards the ED sends, waits for its talk. It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
