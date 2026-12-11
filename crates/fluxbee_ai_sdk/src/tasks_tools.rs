@@ -84,9 +84,9 @@ const TASKS_PRESENT_WHEN: &str = "the agent's config names the person it speaks 
 const ADD_SUMMARY: &str =
     "Set yourself a task: something to do at a date and time, an alarm of one of your cases.";
 
-const ADD_WHEN: &str = "When you promise something or wait for something by a date: set it then, \
-    so it comes back to you when due, even if no one writes. When nobody said when, the next day at \
-    the same time. Write in `what` all you will need then (the facts, names and numbers): the \
+const ADD_WHEN: &str = "When you promise or wait for something by a date: set it then, so it \
+    comes back when due, even if no one writes. When nobody said when, the next day at the same \
+    time. Write in `what` all you will need then (the facts, names and numbers): the \
     conversation's memory does not come back with it. To change a pending task's time, move it \
     (task_move): never set a second task for it.";
 
@@ -97,11 +97,8 @@ const ADD_RUNS_LIMIT: &str = "When due, it runs as a turn in the conversation it
 const ADD_CASE_LIMIT: &str = "`case` is the case it is for. Without it, a case about `what` opens \
     in this conversation, for its person: the answer says so.";
 
-const ADD_WRITTEN_LIMIT: &str = "The id, when it was set and its conversation are written for you.";
-
-const ADD_RETURNS: &str =
-    "`{status: \"ok\", id, task, case, opened?}`: the task in its template, its case, and the case \
-    it opened, if it opened one.";
+const ADD_RETURNS: &str = "`{status: \"ok\", id, task, case, opened?}`: the task in its \
+    template, its case, and the case it opened, if any.";
 
 const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
 
@@ -907,7 +904,6 @@ impl AgentTool for TaskAddTool {
                 ),
                 ADD_RUNS_LIMIT.to_string(),
                 ADD_CASE_LIMIT.to_string(),
-                ADD_WRITTEN_LIMIT.to_string(),
             ],
             present_when: TASKS_PRESENT_WHEN.to_string(),
             input: json!({
