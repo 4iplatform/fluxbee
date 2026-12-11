@@ -13,7 +13,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{
@@ -447,19 +447,21 @@ pub struct Case {
     pub alarms: Vec<CaseAlarm>,
 }
 
-/// A case to open (§2.3).
-#[derive(Debug, Clone, PartialEq)]
+/// A case to open, in one write (§2.3, §5): what it holds from its start.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct NewCase {
     pub what: String,
-    /// Whom it is for, as a person of role `for`: the person of the conversation it opens in. None
-    /// for the ED's own.
-    pub person: Option<CasePerson>,
-    /// The conversation it opens in.
-    pub conversation: Option<CaseConversation>,
+    /// Its people, in order: whom it is for first, the person of the conversation it opens in, as a
+    /// person of role `for` (none for the ED's own); then anyone written to as it opened.
+    pub people: Vec<CasePerson>,
+    /// Its conversations, in order: the one it opens in, then any opened for it.
+    pub conversations: Vec<CaseConversation>,
     /// The reference the message that asked for it brought: its parent and its root (§4.3).
     pub asked_within: Option<CaseReference>,
-    /// The software's first line in its log.
-    pub line: Option<String>,
+    /// An alarm set as it opened: a task set for no case opens one (§3.4).
+    pub alarm: Option<CaseAlarm>,
+    /// The software's first lines in its log.
+    pub lines: Vec<String>,
 }
 
 /// What joins an open case in one write (§5): a person, a conversation, the software's line.
@@ -658,13 +660,17 @@ impl CaseStore {
         &self.path
     }
 
-    /// Opens a case for `new.person`, in `new.conversation`, with its first line (§2.3). Its parent
-    /// and root are the reference the asking message brought, if it brought one; else it has no
-    /// parent and is its own root (§2.2). Refused past `OPEN_CASES_MAX` open cases, and for a
-    /// `what` that is empty or too long.
+    /// Opens a case with all `new` holds, in one write (§2.3, §5). Its parent and root are the
+    /// reference the asking message brought, if it brought one; else it has no parent and is its
+    /// own root (§2.2). Refused past `OPEN_CASES_MAX` open cases, past a case's bounds, and for a
+    /// `what` that is empty or too long: then nothing of it is written.
     pub fn open_case(&self, new: &NewCase, now_ms: i64) -> Refusable<CaseId> {
         let what = or_refuse!(text_within(&new.what, "what", CASE_WHAT_MAX_CHARS));
-        let line = new.line.as_deref().and_then(software_line);
+        let lines = new
+            .lines
+            .iter()
+            .filter_map(|line| software_line(line))
+            .collect::<Vec<_>>();
         self.write(|tx| {
             let open: usize = tx.query_row(
                 "SELECT COUNT(*) FROM cases WHERE closed_at_ms IS NULL",
@@ -699,11 +705,14 @@ impl CaseStore {
                 root,
                 closed: None,
             };
-            if let Some(person) = &new.person {
+            for person in &new.people {
                 or_refuse!(add_person(tx, &case, person)?);
             }
-            if let Some(entry) = &new.conversation {
+            for entry in &new.conversations {
                 or_refuse!(add_conversation(tx, &case, entry)?);
+            }
+            if let Some(alarm) = &new.alarm {
+                put_alarm(tx, &case.id, &alarm.task, alarm.due_ms)?;
             }
             tracing::info!(
                 case_id = %case.id,
@@ -713,11 +722,22 @@ impl CaseStore {
                 what = %what,
                 "an ED's case opened"
             );
-            if let Some(line) = &line {
+            for line in &lines {
                 add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
             }
             Ok(Ok(id))
         })
+    }
+
+    /// How many cases the ED keeps open (§2.5): a tool that would open one asks before it sends or
+    /// sets anything.
+    pub fn open_count(&self) -> Result<usize, CaseStoreError> {
+        let conn = self.connection();
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM cases WHERE closed_at_ms IS NULL",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     /// The case `id` names, whole, with the last `log_lines` lines of its log; None when the ED has
@@ -789,12 +809,7 @@ impl CaseStore {
         let line = line.and_then(software_line);
         self.write(|tx| {
             let case = or_refuse!(open_case_row(tx, id)?);
-            tx.execute(
-                "INSERT INTO case_alarms (task, case_id, due_ms) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (task) DO UPDATE SET case_id = excluded.case_id, \
-                 due_ms = excluded.due_ms",
-                params![task.as_str(), case.id.as_str(), due_ms],
-            )?;
+            put_alarm(tx, &case.id, task, due_ms)?;
             if let Some(line) = &line {
                 add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
             }
@@ -808,18 +823,31 @@ impl CaseStore {
         alarm_case(&conn, task)
     }
 
-    /// `task` moved to `due_ms` (`task_move`): its case's alarm moves with it. The case, if it has
-    /// one.
-    pub fn move_alarm(&self, task: &TaskId, due_ms: i64) -> Result<Option<CaseId>, CaseStoreError> {
+    /// `task` moved to `due_ms` (`task_move`): its case's alarm moves with it, with the software's
+    /// line if the case is open. The case, if it has one.
+    pub fn move_alarm(
+        &self,
+        task: &TaskId,
+        due_ms: i64,
+        line: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Option<CaseId>, CaseStoreError> {
+        let line = line.and_then(software_line);
         self.write_all(|tx| {
-            let case = alarm_case(tx, task)?;
-            if case.is_some() {
-                tx.execute(
-                    "UPDATE case_alarms SET due_ms = ?2 WHERE task = ?1",
-                    params![task.as_str(), due_ms],
-                )?;
+            let Some(id) = alarm_case(tx, task)? else {
+                return Ok(None);
+            };
+            tx.execute(
+                "UPDATE case_alarms SET due_ms = ?2 WHERE task = ?1",
+                params![task.as_str(), due_ms],
+            )?;
+            if let (Some(line), Some(case)) = (&line, raw_case(tx, &id)?) {
+                let case = case.row()?;
+                if case.closed.is_none() {
+                    add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
+                }
             }
-            Ok(case)
+            Ok(Some(id))
         })
     }
 
@@ -895,8 +923,8 @@ impl CaseStore {
     }
 
     /// The ED's open cases but `except`, the soonest alarm first and up to `limit`, with how many
-    /// more there are; and the cases the cap closed that no map gave yet, which this one gives once
-    /// (§2.3, §3.1).
+    /// more there are; and up to `limit` of the cases the cap closed that no map gave yet, which
+    /// this one gives once, the rest left for the next (§2.3, §3.1).
     pub fn map(&self, limit: usize, except: &[CaseId]) -> Result<CaseMap, CaseStoreError> {
         self.write_all(|tx| {
             let mut open: Vec<CaseSummary> = summaries(tx, "closed_at_ms IS NULL")?
@@ -905,8 +933,14 @@ impl CaseStore {
                 .collect();
             let more = open.len().saturating_sub(limit);
             open.truncate(limit);
-            let expired = summaries(tx, "closed_at_ms IS NOT NULL AND cap_seen = 0")?;
-            tx.execute("UPDATE cases SET cap_seen = 1 WHERE cap_seen = 0", [])?;
+            let mut expired = summaries(tx, "closed_at_ms IS NOT NULL AND cap_seen = 0")?;
+            expired.truncate(limit);
+            for summary in &expired {
+                tx.execute(
+                    "UPDATE cases SET cap_seen = 1 WHERE id = ?1",
+                    params![summary.id.as_str()],
+                )?;
+            }
             Ok(CaseMap {
                 open,
                 more,
@@ -1096,6 +1130,61 @@ impl CaseStore {
         tx.commit()?;
         Ok(done)
     }
+}
+
+/// An ED's cases on its conscious (§5): their file in the node's own directory, opened at its
+/// first use and kept open. A file that failed to open is tried again at the next use, with an
+/// ERROR each time: meanwhile the turn says its cases could not be read, and the case tools refuse.
+/// The node keeps one and shares it with its tools and its turns.
+#[derive(Debug)]
+pub struct Cases {
+    dir: PathBuf,
+    store: Mutex<Option<Arc<CaseStore>>>,
+}
+
+impl Cases {
+    /// The cases whose file is in `dir`, the conscious's own directory. Nothing is opened yet.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            store: Mutex::new(None),
+        }
+    }
+
+    /// The store, opened now if it was not yet.
+    pub fn store(&self) -> Result<Arc<CaseStore>, CaseStoreError> {
+        let mut kept = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = kept.as_ref() {
+            return Ok(store.clone());
+        }
+        let store = CaseStore::open(&self.dir)
+            .map(Arc::new)
+            .inspect_err(|err| {
+                tracing::error!(
+                    dir = %self.dir.display(),
+                    error = %err,
+                    "an ED's cases could not be opened: its turns say so, and its case tools refuse"
+                );
+            })?;
+        *kept = Some(store.clone());
+        Ok(store)
+    }
+}
+
+/// Sets `task` as an alarm of the case `id`, due at `due_ms`: a task that was another case's alarm
+/// is this one's now.
+fn put_alarm(
+    tx: &Transaction<'_>,
+    id: &CaseId,
+    task: &TaskId,
+    due_ms: i64,
+) -> Result<(), CaseStoreError> {
+    tx.execute(
+        "INSERT INTO case_alarms (task, case_id, due_ms) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (task) DO UPDATE SET case_id = excluded.case_id, due_ms = excluded.due_ms",
+        params![task.as_str(), id.as_str(), due_ms],
+    )?;
+    Ok(())
 }
 
 /// A case's own row, without what it holds.
@@ -1653,10 +1742,7 @@ mod tests {
     fn new_case(what: &str) -> NewCase {
         NewCase {
             what: what.to_string(),
-            person: None,
-            conversation: None,
-            asked_within: None,
-            line: None,
+            ..NewCase::default()
         }
     }
 
@@ -2113,8 +2199,8 @@ mod tests {
         let dir = temp_dir("find");
         let store = CaseStore::open(&dir).expect("open");
         let first = NewCase {
-            person: Some(person("ilk:juan", CaseRole::For, "Juan Perez")),
-            conversation: Some(in_case("thread-a", "ilk:juan", CaseJoin::AskedIn)),
+            people: vec![person("ilk:juan", CaseRole::For, "Juan Perez")],
+            conversations: vec![in_case("thread-a", "ilk:juan", CaseJoin::AskedIn)],
             ..new_case("whether Carlos can deliver")
         };
         let one = store.open_case(&first, T0).expect("store").expect("one");
@@ -2130,7 +2216,7 @@ mod tests {
         let two = store
             .open_case(
                 &NewCase {
-                    line: Some("Opened.".to_string()),
+                    lines: vec!["Opened.".to_string()],
                     ..first.clone()
                 },
                 T0 + 10,
@@ -2276,6 +2362,94 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// §5: a case opens with all it holds in one write, its alarm among them; refused, nothing of it
+    /// is written.
+    #[test]
+    fn a_case_opens_whole_in_one_write() {
+        let dir = temp_dir("whole");
+        let store = CaseStore::open(&dir).expect("open");
+        let alarm = CaseAlarm {
+            task: task("t7k2qm"),
+            due_ms: T0 + DAY_MS,
+        };
+        let new = NewCase {
+            people: vec![
+                person("ilk:juan", CaseRole::For, "Juan Perez"),
+                person("ilk:carlos", CaseRole::Asked, "Carlos Medina"),
+            ],
+            conversations: vec![
+                in_case("thread-a", "ilk:juan", CaseJoin::AskedIn),
+                in_case("thread-b", "ilk:carlos", CaseJoin::Opened),
+            ],
+            alarm: Some(alarm.clone()),
+            lines: vec![
+                "Opened in this conversation, for Juan Perez.".to_string(),
+                "You wrote to Carlos Medina.".to_string(),
+            ],
+            ..new_case("whether Carlos can deliver")
+        };
+        assert_eq!(store.open_count().expect("store"), 0);
+        let id = store.open_case(&new, T0).expect("store").expect("opened");
+        assert_eq!(store.open_count().expect("store"), 1);
+        let case = whole(&store, &id);
+        assert_eq!(
+            case.people
+                .iter()
+                .map(|person| person.ilk.as_str())
+                .collect::<Vec<_>>(),
+            ["ilk:juan", "ilk:carlos"]
+        );
+        assert_eq!(case.conversations.len(), 2);
+        assert_eq!(case.alarms, vec![alarm]);
+        assert_eq!(
+            case.log
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Opened in this conversation, for Juan Perez.",
+                "You wrote to Carlos Medina."
+            ]
+        );
+        assert_eq!(
+            store.case_of_alarm(&task("t7k2qm")).expect("store"),
+            Some(id)
+        );
+        // Past a case's bounds it is refused whole: no case, no alarm.
+        let crowded = NewCase {
+            people: (0..=CASE_PEOPLE_MAX)
+                .map(|n| person(&format!("ilk:p{n}"), CaseRole::Asked, "someone"))
+                .collect(),
+            alarm: Some(CaseAlarm {
+                task: task("tother"),
+                due_ms: T0,
+            }),
+            ..new_case("too many")
+        };
+        assert_eq!(
+            store.open_case(&crowded, T0).expect("store"),
+            Err(CaseRefusal::CaseFull {
+                holds: "people",
+                max: CASE_PEOPLE_MAX
+            })
+        );
+        assert_eq!(store.open_count().expect("store"), 1);
+        assert_eq!(store.case_of_alarm(&task("tother")).expect("store"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// §5: the node's handle opens the file at its first use, and keeps it open.
+    #[test]
+    fn the_cases_open_at_their_first_use() {
+        let dir = temp_dir("handle").join("instance");
+        let cases = Cases::new(&dir);
+        assert!(!dir.join(CASES_FILE_NAME).exists());
+        let store = cases.store().expect("open");
+        assert!(dir.join(CASES_FILE_NAME).exists());
+        assert!(Arc::ptr_eq(&store, &cases.store().expect("kept")));
+        let _ = fs::remove_dir_all(dir.parent().expect("its parent"));
+    }
+
     #[test]
     fn alarms_follow_their_tasks() {
         let dir = temp_dir("alarms");
@@ -2292,7 +2466,9 @@ mod tests {
             Some(one.clone())
         );
         assert_eq!(
-            store.move_alarm(&alarm, T0 + 2 * DAY_MS).expect("store"),
+            store
+                .move_alarm(&alarm, T0 + 2 * DAY_MS, Some("The alarm moved."), T0 + 5)
+                .expect("store"),
             Some(one.clone())
         );
         assert_eq!(
@@ -2302,6 +2478,12 @@ mod tests {
                 due_ms: T0 + 2 * DAY_MS
             }]
         );
+        let case = whole(&store, &one);
+        assert_eq!(
+            case.log.last().map(|line| line.text.as_str()),
+            Some("The alarm moved.")
+        );
+        assert_eq!(case.moved_at_ms, T0 + 5);
         // Set for another case, it is that case's now.
         store
             .set_alarm(&two, &alarm, T0 + 3 * DAY_MS, None, T0 + 1)
@@ -2327,7 +2509,7 @@ mod tests {
         );
         assert_eq!(case.moved_at_ms, T0 + 3 * DAY_MS);
         assert_eq!(store.alarm_gone(&alarm, None, T0).expect("store"), None);
-        assert_eq!(store.move_alarm(&alarm, T0).expect("store"), None);
+        assert_eq!(store.move_alarm(&alarm, T0, None, T0).expect("store"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2336,7 +2518,7 @@ mod tests {
         let dir = temp_dir("map");
         let store = CaseStore::open(&dir).expect("open");
         let first = NewCase {
-            person: Some(person("ilk:juan", CaseRole::For, "Juan Perez")),
+            people: vec![person("ilk:juan", CaseRole::For, "Juan Perez")],
             ..new_case("a")
         };
         let a = store.open_case(&first, T0).expect("store").expect("a");
@@ -2384,13 +2566,39 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// §2.3: a map names up to `limit` of the cases the cap closed; the next maps, the rest.
+    #[test]
+    fn a_map_names_the_capped_cases_a_few_at_a_time() {
+        let dir = temp_dir("cap-few");
+        let store = CaseStore::open(&dir).expect("open");
+        let mut capped = vec![
+            opened(&store, "first", T0),
+            opened(&store, "second", T0 + 1),
+        ];
+        let swept = store
+            .sweep(T0 + 1 + CASE_IDLE_DAYS * DAY_MS)
+            .expect("store");
+        assert_eq!(swept.expired.len(), 2);
+        let mut named = Vec::new();
+        for _ in 0..2 {
+            let map = store.map(1, &[]).expect("store");
+            assert_eq!(map.expired.len(), 1);
+            named.push(map.expired[0].id.clone());
+        }
+        assert!(store.map(1, &[]).expect("store").expired.is_empty());
+        named.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        capped.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        assert_eq!(named, capped);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_cap_closes_idle_cases_and_deletes_old_ones() {
         let dir = temp_dir("cap");
         let store = CaseStore::open(&dir).expect("open");
         let first = NewCase {
-            person: Some(person("ilk:juan", CaseRole::For, "Juan Perez")),
-            conversation: Some(in_case("thread-a", "ilk:juan", CaseJoin::AskedIn)),
+            people: vec![person("ilk:juan", CaseRole::For, "Juan Perez")],
+            conversations: vec![in_case("thread-a", "ilk:juan", CaseJoin::AskedIn)],
             ..new_case("idle")
         };
         let idle = store.open_case(&first, T0).expect("store").expect("idle");
@@ -2521,7 +2729,7 @@ mod tests {
             root: CaseRef::draw(),
         };
         let new = NewCase {
-            conversation: Some(in_case("thread-a", "ilk:laura-ed", CaseJoin::AskedIn)),
+            conversations: vec![in_case("thread-a", "ilk:laura-ed", CaseJoin::AskedIn)],
             asked_within: Some(asked.clone()),
             ..new_case("the stock of part 4471")
         };

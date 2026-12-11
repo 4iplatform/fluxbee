@@ -1,0 +1,173 @@
+//! Where a turn comes from (docs/digital-executive-v1-tasks.md §3.2, docs/digital-executive-v1-cases.md
+//! §3): the conversation the turn is in, never the model's; on a task's due turn, that task and its
+//! case; and the message as its IO wrote it. The tools of tasks and of cases share it.
+
+use crate::capabilities::{capability_result_of, CapabilityConversation};
+use crate::cases::CaseId;
+use crate::message::Message;
+use crate::tasks::Task;
+
+/// Where a turn comes from: the conversation of the turn, never the model's, with the three its IO
+/// takes an answer by (FINDINGS A-422); on the turn a task is due in, that task (`due`), which
+/// `task_move` sets again, its timer having fired (docs/digital-executive-v1-tasks.md §3.3), and the
+/// case it was an alarm of (`due_case`); and the message as its IO wrote it (`written`). A subject
+/// links nothing (docs/io/io-skeleton-v1-stage-2.md §1).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TurnOrigin {
+    pub conversation: Option<CapabilityConversation>,
+    /// The task this turn is due for, on its own turn (`of_task`); None on any other turn.
+    pub due: Option<Task>,
+    /// The case the due task was an alarm of, as the turn found it before the alarm left the case
+    /// (`CaseStore::alarm_gone`): `task_move` sets the alarm in it again. None on any other turn.
+    pub due_case: Option<CaseId>,
+    /// The message of the turn as an IO wrote it, a person's (its subject, `From`, `To`, `Cc` and
+    /// body), where an address nobody registered may be written for `case_write`'s `to`
+    /// (docs/digital-executive-v1-cases.md §3.2): kept by `set_written`. None on a task's own turn,
+    /// and on a turn no IO wrote.
+    pub written: Option<String>,
+}
+
+impl TurnOrigin {
+    /// The origin of the turn `msg`: its conversation (`CapabilityConversation::of_turn`).
+    pub fn of_turn(msg: &Message) -> Self {
+        Self {
+            conversation: CapabilityConversation::of_turn(msg),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `msg` is a person's message an IO wrote: a `user` message whose sender, as the router
+    /// stamps it, is an IO node, and no capability's result. Only such a message may hold an
+    /// address for `case_write` (`set_written`), and only it renews a case's conversation
+    /// (docs/digital-executive-v1-cases.md §2.1).
+    pub fn by_a_person(msg: &Message) -> bool {
+        msg.meta.msg_type.eq_ignore_ascii_case("user")
+            && capability_result_of(msg).is_none()
+            && msg
+                .routing
+                .src_l2_name
+                .as_deref()
+                .is_some_and(|node| node.trim().starts_with("IO."))
+    }
+
+    /// Keeps `text`, the message of the turn `msg` as the node read it, where an address nobody
+    /// registered may be written (`written`): only a person's message an IO wrote (`by_a_person`).
+    pub fn set_written(&mut self, msg: &Message, text: &str) {
+        self.written = Self::by_a_person(msg).then(|| text.to_string());
+    }
+
+    /// The origin on the turn a task is due in: the task's own, so a task set, a case opened or a
+    /// capability asked then belongs to the same conversation, and the task itself, which
+    /// `task_move` sets again. Its case is the node's to find (`due_case`).
+    pub fn of_task(task: &Task) -> Self {
+        Self {
+            conversation: task.payload.conversation.clone(),
+            due: Some(task.clone()),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fluxbee_sdk::protocol::{Destination, Meta, Routing};
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::tasks::{TaskId, TaskPayload};
+
+    fn conversation() -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: "thread:sha256:cotizacion".to_string(),
+            person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
+            io_node: "IO.imap.ed4qm7k2xa@worker1".to_string(),
+            channel: Some("email".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
+            reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
+        }
+    }
+
+    fn task() -> Task {
+        Task {
+            id: TaskId::parse("t7k2qm").expect("an id"),
+            due_utc_ms: 1_796_385_600_000,
+            payload: TaskPayload {
+                what: "send Pedro the updated quote".to_string(),
+                set_at_utc_ms: 1_796_052_300_000,
+                zone: "America/Argentina/Buenos_Aires".to_string(),
+                conversation: Some(conversation()),
+            },
+        }
+    }
+
+    fn turn_with(context: Option<Value>) -> Message {
+        Message {
+            routing: Routing {
+                src: "uuid-of-the-io".to_string(),
+                src_l2_name: Some("IO.imap.ed4qm7k2xa@worker1".to_string()),
+                dst: Destination::Unicast("uuid-of-the-conscious".to_string()),
+                ttl: 16,
+                trace_id: "trace-pedro".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                src_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
+                thread_id: Some("thread:sha256:cotizacion".to_string()),
+                context,
+                ..Meta::default()
+            },
+            payload: json!({"type": "text", "content": "the quote, by Friday?"}),
+        }
+    }
+
+    /// Where a turn comes from is the turn's, never the model's: its conversation, with the three
+    /// its IO takes the answer by (FINDINGS A-422), as the IO wrote them; its subject links nothing.
+    #[test]
+    fn a_turns_origin_is_its_conversation() {
+        let mail = turn_with(Some(json!({"io": {
+            "channel": "email",
+            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+            "conversation": {"thread_id": "thread:sha256:cotizacion", "subject": "Cotización\n 40"},
+            "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
+        }})));
+        let origin = TurnOrigin::of_turn(&mail);
+        assert_eq!(origin.conversation, Some(conversation()));
+        assert_eq!((origin.due, origin.due_case), (None, None));
+        // No conversation: none.
+        let mut threadless = turn_with(None);
+        threadless.meta.thread_id = None;
+        assert_eq!(TurnOrigin::of_turn(&threadless), TurnOrigin::default());
+        // On a task's own turn, the task's, and the task; its case is the node's to find.
+        assert_eq!(
+            TurnOrigin::of_task(&task()),
+            TurnOrigin {
+                conversation: Some(conversation()),
+                due: Some(task()),
+                due_case: None,
+                written: None,
+            }
+        );
+    }
+
+    /// docs/digital-executive-v1-cases.md §3.2: the text an address nobody registered may be written
+    /// in is a person's message an IO wrote, never another node's.
+    #[test]
+    fn the_written_text_is_a_persons_message_an_io_wrote() {
+        let mail = turn_with(None);
+        assert!(TurnOrigin::by_a_person(&mail));
+        let mut origin = TurnOrigin::of_turn(&mail);
+        origin.set_written(&mail, "Pedile presupuesto a ventas@papelera.example");
+        assert_eq!(
+            origin.written.as_deref(),
+            Some("Pedile presupuesto a ventas@papelera.example")
+        );
+        let mut other = turn_with(None);
+        other.routing.src_l2_name = Some("WF.billing.ed4qm7k2xa@worker1".to_string());
+        assert!(!TurnOrigin::by_a_person(&other));
+        origin.set_written(&other, "ventas@papelera.example");
+        assert_eq!(origin.written, None);
+        let mut control = turn_with(None);
+        control.meta.msg_type = "system".to_string();
+        assert!(!TurnOrigin::by_a_person(&control));
+    }
+}

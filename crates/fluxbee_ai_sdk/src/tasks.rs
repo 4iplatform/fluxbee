@@ -1,5 +1,7 @@
 //! A Digital Executive's tasks (docs/digital-executive-v1-tasks.md §3): a to-do with a due time,
 //! which its conscious sets itself in a fixed template, each one a SY.timer one-shot of its own.
+//! Each is an alarm of one of the ED's cases (docs/digital-executive-v1-cases.md §3.4): it wakes the
+//! ED for that case, which says whom it concerns.
 //!
 //! - **A task is a timer of the conscious** (`AI.<short_id>@<hive>`) on its hive's SY.timer: its
 //!   `client_ref` is `task:t<5 characters of a-z and 2-7>` (`TaskId`), its `metadata` the mark
@@ -7,10 +9,9 @@
 //!   missed policy `fire`, and its due time the timer's own `fire_at_utc_ms`, so moving it changes
 //!   the timer alone. The four functions reach only timers with the mark
 //!   (`crate::tasks_tools`).
-//! - **The ED writes three things,** `due`, `what` and `for`; the software writes the rest: the id,
-//!   when it was set and in which zone, and the conversation (`TaskOrigin`), never the model's.
-//!   With a fourth, `to`, the task writes first: its conversation is a new one, opened with the
-//!   person the software found (`crate::write_first`, docs/digital-executive-v1-writes-first.md).
+//! - **The ED writes two things,** `due` and `what`, and names its case; the software writes the
+//!   rest: the id, when it was set and in which zone, and the conversation (`TurnOrigin`), never
+//!   the model's. The case keeps the task as its alarm (`crate::cases`); the task holds no case.
 //! - **It always reads the same** (`Task::render`), listed or due.
 //! - **When it is due,** SY.timer's `TIMER_FIRED` brings it back (`task_fire_of`): the runtime runs
 //!   it as a turn of a confirmed ED's conscious, the node shows it to the model
@@ -28,7 +29,8 @@ use fluxbee_sdk::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::capabilities::{capability_result_of, CapabilityConversation};
+use crate::capabilities::CapabilityConversation;
+use crate::cases::CaseId;
 use crate::ed_time::EdZone;
 use crate::message::build_reply_message_runtime_src;
 
@@ -43,12 +45,6 @@ pub const TASK_SCHEMA: u64 = 1;
 
 /// A task's `what`, in characters: it holds what the ED will need then (§4).
 pub const TASK_WHAT_MAX_CHARS: usize = 1_000;
-
-/// A task's `for`, in characters: a name and an address (§4).
-pub const TASK_FOR_MAX_CHARS: usize = 200;
-
-/// `task_add`'s `to`, in characters, as `for` (docs/digital-executive-v1-writes-first.md §6).
-pub const TASK_TO_MAX_CHARS: usize = 200;
 
 /// `task_close`'s `outcome`, in characters: a line in the log (§4).
 pub const TASK_OUTCOME_MAX_CHARS: usize = 200;
@@ -67,20 +63,6 @@ pub const TASK_LIST_SHOWN: usize = 50;
 
 /// Past this, a task's turn says how late it fires (§3.4).
 pub const TASK_LATE_AFTER: Duration = Duration::from_secs(60);
-
-/// How many pending tasks every turn of a confirmed ED's conscious shows, the soonest (§3.7,
-/// FINDINGS A-408).
-pub const TASK_TURN_SHOWN: usize = 5;
-
-/// How many of the same person's other pending tasks `task_add` answers, the soonest (§3.7).
-pub const TASK_SAME_PERSON_SHOWN: usize = 5;
-
-/// How long a turn, or `task_add`, waits for the pending tasks it shows (§3.7): past it the turn
-/// goes on without them.
-pub const TASK_READ_WITHIN: Duration = Duration::from_secs(2);
-
-/// What a template writes for a `for` there is none of.
-const NONE: &str = "none";
 
 /// The characters of a task's id after its `t`: base32's, lowercase. A case's id and reference
 /// are of them too (`crate::cases`).
@@ -152,34 +134,26 @@ pub fn is_task_mark(metadata: &Value) -> bool {
     metadata.get("kind").and_then(Value::as_str) == Some(TASK_KIND)
 }
 
-/// What a task's timer holds as its payload (§3.1): what the ED wrote, `what` and `for`, and what
-/// the software wrote, when it was set, the zone and the conversation. Its due time is the timer's
-/// own.
+/// What a task's timer holds as its payload (§3.1): what the ED wrote, `what`, and what the
+/// software wrote, when it was set, the zone and the conversation. Its due time is the timer's own;
+/// its case keeps it as an alarm (docs/digital-executive-v1-cases.md §3.4).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TaskPayload {
     pub what: String,
-    #[serde(rename = "for")]
-    pub for_whom: Option<String>,
     pub set_at_utc_ms: i64,
     /// The ED's zone when it was set (`EdZone::name`).
     pub zone: String,
     /// The conversation it was set in, its answer's when it is due; None for a task of the ED's
     /// own.
     pub conversation: Option<CapabilityConversation>,
-    /// Whom it writes to first, as the software found them, `Ana Lopez (ana@papelera.example)`:
-    /// its conversation is the one opened with them when it was set
-    /// (docs/digital-executive-v1-writes-first.md §2.4). None for any other task, and absent then
-    /// from what SY.timer holds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
 }
 
 impl TaskPayload {
     /// The payload as SY.timer holds it, read field by field, so a task always reads: a field that
-    /// is missing or of another shape reads as absent, and one it no longer has (a task's `from`,
-    /// before FINDINGS A-422) is passed over. A conversation is one only with a thread and an IO
-    /// node (`IO.<name>@<hive>`), as a capability's result's is: the answer goes to that node, never
-    /// to another kind of node.
+    /// is missing or of another shape reads as absent, and one it no longer has is passed over (a
+    /// task's `from`, before FINDINGS A-422; its `for` and `to`, before the ED's cases). A
+    /// conversation is one only with a thread and an IO node (`IO.<name>@<hive>`), as a
+    /// capability's result's is: the answer goes to that node, never to another kind of node.
     pub fn read(value: &Value) -> Self {
         let text = |key: &str| {
             value
@@ -198,14 +172,12 @@ impl TaskPayload {
             .filter(names_an_io_node);
         Self {
             what: text("what").unwrap_or_default(),
-            for_whom: text("for"),
             set_at_utc_ms: value
                 .get("set_at_utc_ms")
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
             zone: text("zone").unwrap_or_default(),
             conversation,
-            to: text("to"),
         }
     }
 }
@@ -240,17 +212,6 @@ pub fn one_line(text: &str) -> String {
 }
 
 impl Task {
-    /// The person it concerns, as its conversation names them (`person_ilk`), trimmed; None for a
-    /// task set in no conversation or one that names no person.
-    pub fn person(&self) -> Option<&str> {
-        self.payload
-            .conversation
-            .as_ref()
-            .and_then(|conversation| conversation.person_ilk.as_deref())
-            .map(str::trim)
-            .filter(|person| !person.is_empty())
-    }
-
     /// Whether the answer of the turn it is due in can reach a person (§3.4): it was set in a
     /// conversation that names an IO node and carries that IO's `reply_target`.
     pub fn answer_can_go(&self) -> bool {
@@ -275,158 +236,28 @@ impl Task {
         })
     }
 
-    /// Its template (§3.2), its times in `zone`, the ED's, which its due time's line names; a task
-    /// that writes first has a fourth line, whom to, written by the software
-    /// (docs/digital-executive-v1-writes-first.md §2.4):
+    /// Its template (§3.2), its times in `zone`, the ED's, which its due time's line names, and the
+    /// case it is an alarm of, when it is one (docs/digital-executive-v1-cases.md §3.4):
     ///
     /// ```text
     /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
     /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
-    /// For: Pedro (pedro@client.example)
-    /// To: Pedro (pedro@client.example), a new mail
+    /// Case: c4m2xa
     /// ```
-    pub fn render(&self, zone: EdZone) -> String {
-        let for_whom = self
-            .payload
-            .for_whom
-            .as_deref()
-            .map(one_line)
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| NONE.to_string());
+    pub fn render(&self, zone: EdZone, case: Option<&CaseId>) -> String {
         let mut text = format!(
-            "Task {} · due {} ({}) · set {}\nWhat: {}\nFor: {}",
+            "Task {} · due {} ({}) · set {}\nWhat: {}",
             self.id,
             zone.day_date_time(instant(self.due_utc_ms)),
             zone.name(),
             zone.day_date_time(instant(self.payload.set_at_utc_ms)),
             one_line(&self.payload.what),
-            for_whom,
         );
-        if let Some(to) = self.to() {
-            text.push_str(&format!("\nTo: {to}, {}", self.first_writing()));
+        if let Some(case) = case {
+            text.push_str(&format!("\nCase: {case}"));
         }
         text
     }
-
-    /// Whom it writes to first (`TaskPayload::to`), on one line; None for any other task.
-    pub fn to(&self) -> Option<String> {
-        self.payload
-            .to
-            .as_deref()
-            .map(one_line)
-            .filter(|to| !to.is_empty())
-    }
-
-    /// What a task that writes first writes: a new mail on mail, a new conversation on any other
-    /// channel.
-    fn first_writing(&self) -> &'static str {
-        let mail = self
-            .payload
-            .conversation
-            .as_ref()
-            .and_then(|conversation| conversation.channel.as_deref())
-            .is_some_and(|channel| channel.eq_ignore_ascii_case("email"));
-        if mail {
-            "a new mail"
-        } else {
-            "a new conversation"
-        }
-    }
-}
-
-/// Where a task is set (§3.2): the conversation of the turn, never the model's, with the three its
-/// IO takes the answer by (FINDINGS A-422); and, on the turn a task is due in, that task (`due`),
-/// which `task_move` sets again, its timer having fired (§3.3). A subject links nothing: the task
-/// does not write where it was set (docs/io/io-skeleton-v1-stage-2.md §1).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct TaskOrigin {
-    pub conversation: Option<CapabilityConversation>,
-    /// The task this turn is due for, on its own turn (`of_task`); None on any other turn.
-    pub due: Option<Task>,
-    /// The message of the turn as an IO wrote it, a person's (its subject, `From`, `To`, `Cc` and
-    /// body), where an address nobody registered may be written for `task_add`'s `to`
-    /// (docs/digital-executive-v1-writes-first.md §2.2): kept by `set_written`. None on a task's
-    /// own turn, and on a turn no IO wrote.
-    pub written: Option<String>,
-}
-
-impl TaskOrigin {
-    /// The origin of a task set in the turn `msg`: its conversation
-    /// (`CapabilityConversation::of_turn`).
-    pub fn of_turn(msg: &Message) -> Self {
-        Self {
-            conversation: CapabilityConversation::of_turn(msg),
-            due: None,
-            written: None,
-        }
-    }
-
-    /// Keeps `text`, the message of the turn `msg` as the node read it, where an address nobody
-    /// registered may be written (`written`): only a person's message an IO wrote, never a
-    /// capability's result or another node's message.
-    pub fn set_written(&mut self, msg: &Message, text: &str) {
-        let by_an_io = msg.meta.msg_type.eq_ignore_ascii_case("user")
-            && capability_result_of(msg).is_none()
-            && msg
-                .routing
-                .src_l2_name
-                .as_deref()
-                .is_some_and(|node| node.trim().starts_with("IO."));
-        self.written = by_an_io.then(|| text.to_string());
-    }
-
-    /// The origin on the turn a task is due in: the task's own, so a task set or a capability
-    /// asked then belongs to the same conversation, and the task itself, which `task_move` sets
-    /// again.
-    pub fn of_task(task: &Task) -> Self {
-        Self {
-            conversation: task.payload.conversation.clone(),
-            due: Some(task.clone()),
-            written: None,
-        }
-    }
-}
-
-/// Pending tasks as a read finds them, in SY.timer's order, the soonest first: those it keeps, at
-/// most as many as it was asked for, and how many there are in all.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct PendingTasks {
-    pub soonest: Vec<Task>,
-    pub count: usize,
-}
-
-/// The pending tasks every turn of a confirmed ED's conscious shows (§3.7, FINDINGS A-408), right
-/// after the `Now:` line of its MEMORY.md block, in `zone`: a header that counts them, the
-/// `TASK_TURN_SHOWN` soonest in their template, and a line that counts the rest; `You have no
-/// pending tasks.` with none. `pending` None: they could not be read now, and the line says
-/// `task_list` shows them.
-///
-/// ```text
-/// Your pending tasks (7, the soonest first):
-/// Task t7k2qm · due Tue 2026-12-01 10:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 17:56
-/// What: remind Ana to review Acme's contract
-/// For: Ana (ana@lab.test)
-/// …
-/// and 2 more: task_list shows them
-/// ```
-pub fn pending_tasks_block(pending: Option<&PendingTasks>, zone: EdZone) -> String {
-    let Some(pending) = pending else {
-        return "Your pending tasks could not be read now: task_list shows them.".to_string();
-    };
-    if pending.count == 0 {
-        return "You have no pending tasks.".to_string();
-    }
-    let shown = &pending.soonest[..pending.soonest.len().min(TASK_TURN_SHOWN)];
-    let mut lines = vec![format!(
-        "Your pending tasks ({}, the soonest first):",
-        pending.count
-    )];
-    lines.extend(shown.iter().map(|task| task.render(zone)));
-    let rest = pending.count.saturating_sub(shown.len());
-    if rest > 0 {
-        lines.push(format!("and {rest} more: task_list shows them"));
-    }
-    lines.join("\n")
 }
 
 /// The task SY.timer brings due (§3.4): a `system` `TIMER_FIRED` whose sender, as the router stamps
@@ -470,38 +301,45 @@ fn lateness(late_ms: i64) -> String {
 }
 
 /// The task's block in the turn it is due in (§3.4), after MEMORY.md's: the task in its template,
-/// in `zone`; how late it is, past `TASK_LATE_AFTER`, by the node's clock `now`; and where the
-/// answer goes: into the task's conversation when it can reach a person there
-/// (`Task::answer_can_go`), or else to no one. With `to`, the answer is the first message of a new
-/// conversation, sent as written: that message alone, the model's notes in EVENTS.md (FINDINGS
-/// A-476).
+/// in `zone`, with `case`, the case it is an alarm of; how late it is, past `TASK_LATE_AFTER`, by
+/// the node's clock `now`; and where the answer goes: into the task's conversation when it can
+/// reach a person there (`Task::answer_can_go`), or else to no one. Its case is in the turn's cases
+/// block, first and whole (`cases_turn_block`, docs/digital-executive-v1-cases.md §3.1).
 ///
 /// ```text
 /// A task of yours is due now:
 /// Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
 /// What: send Pedro the updated quote for 40 licenses, after Juan's OK
-/// For: Pedro (pedro@client.example)
+/// Case: c4m2xa
 /// Your answer goes to that conversation. Do the task now, or move it (task_move).
 /// ```
-pub fn task_due_prompt_block(task: &Task, zone: EdZone, now: DateTime<Utc>) -> String {
+pub fn task_due_prompt_block(
+    task: &Task,
+    case: Option<&CaseId>,
+    zone: EdZone,
+    now: DateTime<Utc>,
+) -> String {
     let late_ms = now.timestamp_millis().saturating_sub(task.due_utc_ms);
     let first = if late_ms > TASK_LATE_AFTER.as_millis() as i64 {
         format!("A task of yours is due now, {} late:", lateness(late_ms))
     } else {
         "A task of yours is due now:".to_string()
     };
-    let last = if task.answer_can_go() && task.to().is_some() {
-        "Your answer is the first message in that conversation, sent as you write it: on mail, a \
-         new mail whose first line is `Subject: …`. Write only that message, with no note of \
-         yours before or after it: your notes go in EVENTS.md. Do the task now, or move it \
-         (task_move)."
-    } else if task.answer_can_go() {
+    let last = if task.answer_can_go() {
         "Your answer goes to that conversation. Do the task now, or move it (task_move)."
     } else {
         "Nothing you write here is sent to anyone: this task has no conversation an answer can \
          reach. Do the task now, or move it (task_move)."
     };
-    format!("{first}\n{}\n{last}", task.render(zone))
+    format!("{first}\n{}\n{last}", task.render(zone, case))
+}
+
+/// Pending tasks as `task_list` finds them, in SY.timer's order, the soonest first: those it
+/// keeps, at most as many as it shows, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PendingTasks {
+    pub soonest: Vec<Task>,
+    pub count: usize,
 }
 
 /// The answer to a task's fire, as a node gives it back to the runtime (§3.4): a `user` message,
@@ -561,81 +399,11 @@ mod tests {
             due_utc_ms: ms(2026, 12, 4, 12, 0),
             payload: TaskPayload {
                 what: "send Pedro the updated quote for 40 licenses, after Juan's OK".to_string(),
-                for_whom: Some("Pedro (pedro@client.example)".to_string()),
                 set_at_utc_ms: ms(2026, 11, 30, 15, 25),
                 zone: BUENOS_AIRES.to_string(),
                 conversation: Some(conversation()),
-                to: None,
             },
         }
-    }
-
-    /// The task `index` of a list: Pedro's quote under an id of its own, due `index` hours after
-    /// it.
-    fn nth_task(index: usize) -> Task {
-        let mut task = pedros_quote();
-        task.id =
-            TaskId::parse(&format!("t{}aaaa", char::from(b'a' + index as u8))).expect("an id");
-        task.due_utc_ms += index as i64 * 3_600_000;
-        task.payload.what = format!("task number {index}");
-        task
-    }
-
-    /// §3.7 (FINDINGS A-408): a turn shows its pending tasks after its `Now:` line: a header that
-    /// counts them, the 5 soonest in their template, and a line that counts the rest; a line of its
-    /// own with none, and another when they could not be read.
-    #[test]
-    fn a_turn_shows_its_pending_tasks_the_soonest_five() {
-        let pending = |count: usize| PendingTasks {
-            soonest: (0..count).map(nth_task).collect(),
-            count,
-        };
-        assert_eq!(
-            pending_tasks_block(Some(&pending(0)), zone()),
-            "You have no pending tasks."
-        );
-        assert_eq!(
-            pending_tasks_block(Some(&pending(3)), zone()),
-            format!(
-                "Your pending tasks (3, the soonest first):\n{}\n{}\n{}",
-                nth_task(0).render(zone()),
-                nth_task(1).render(zone()),
-                nth_task(2).render(zone())
-            )
-        );
-        let seven = pending_tasks_block(Some(&pending(7)), zone());
-        let lines = seven.lines().collect::<Vec<_>>();
-        assert_eq!(lines[0], "Your pending tasks (7, the soonest first):");
-        assert_eq!(lines.len(), 1 + TASK_TURN_SHOWN * 3 + 1, "{seven}");
-        assert_eq!(lines.last(), Some(&"and 2 more: task_list shows them"));
-        assert!(seven.contains("\nWhat: task number 4\n"), "{seven}");
-        assert!(!seven.contains("task number 5"), "{seven}");
-        // A read that kept the five soonest of seven reads the same.
-        let kept = PendingTasks {
-            soonest: (0..5).map(nth_task).collect(),
-            count: 7,
-        };
-        assert_eq!(pending_tasks_block(Some(&kept), zone()), seven);
-        assert_eq!(
-            pending_tasks_block(None, zone()),
-            "Your pending tasks could not be read now: task_list shows them."
-        );
-    }
-
-    #[test]
-    fn a_tasks_person_is_its_conversations() {
-        assert_eq!(
-            pedros_quote().person(),
-            Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab")
-        );
-        let mut own = pedros_quote();
-        own.payload.conversation = None;
-        assert_eq!(own.person(), None);
-        let mut nameless = pedros_quote();
-        if let Some(conversation) = nameless.payload.conversation.as_mut() {
-            conversation.person_ilk = Some(" ".to_string());
-        }
-        assert_eq!(nameless.person(), None);
     }
 
     #[test]
@@ -667,26 +435,26 @@ mod tests {
         }
     }
 
-    /// §3.2: the template, as the design writes it.
+    /// §3.2: the template, as the design writes it, with the case it is an alarm of
+    /// (docs/digital-executive-v1-cases.md §3.4).
     #[test]
     fn a_task_reads_in_its_template() {
+        let case = CaseId::parse("c4m2xa").expect("a case");
         assert_eq!(
-            pedros_quote().render(zone()),
+            pedros_quote().render(zone(), Some(&case)),
             "Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
              2026-11-30 12:25\n\
              What: send Pedro the updated quote for 40 licenses, after Juan's OK\n\
-             For: Pedro (pedro@client.example)"
+             Case: c4m2xa"
         );
-        // For no one, in no conversation, on lines that stay three.
+        // In no case and no conversation, on lines that stay two.
         let mut own = pedros_quote();
         own.payload.what = "check the stock\nof the 40 licenses\t\u{7}now".to_string();
-        own.payload.for_whom = None;
         own.payload.conversation = None;
         assert_eq!(
-            own.render(EdZone::UTC),
+            own.render(EdZone::UTC, None),
             "Task t7k2qm · due Fri 2026-12-04 12:00 (UTC) · set Mon 2026-11-30 15:25\n\
-             What: check the stock of the 40 licenses now\n\
-             For: none"
+             What: check the stock of the 40 licenses now"
         );
     }
 
@@ -699,7 +467,6 @@ mod tests {
             value,
             json!({
                 "what": "send Pedro the updated quote for 40 licenses, after Juan's OK",
-                "for": "Pedro (pedro@client.example)",
                 "set_at_utc_ms": ms(2026, 11, 30, 15, 25),
                 "zone": BUENOS_AIRES,
                 "conversation": {
@@ -714,9 +481,12 @@ mod tests {
         );
         assert_eq!(TaskPayload::read(&value), payload);
         // A task set before FINDINGS A-422 reads too: its `from` passed over, its conversation
-        // without the IO's channel and address.
+        // without the IO's channel and address; and one set before the ED's cases, its `for` and
+        // `to` passed over.
         let mut before = value.clone();
         before["from"] = json!("email, \"Cotización\"");
+        before["for"] = json!("Pedro (pedro@client.example)");
+        before["to"] = json!("Pedro (pedro@client.example)");
         for field in ["channel", "entrypoint"] {
             before["conversation"]
                 .as_object_mut()
@@ -736,11 +506,9 @@ mod tests {
             read,
             TaskPayload {
                 what: String::new(),
-                for_whom: None,
                 set_at_utc_ms: 0,
                 zone: String::new(),
                 conversation: None,
-                to: None,
             }
         );
         for (field, value) in [
@@ -751,106 +519,6 @@ mod tests {
             with["conversation"][field] = json!(value);
             assert_eq!(TaskPayload::read(&with).conversation, None, "{field}");
         }
-    }
-
-    fn turn_with(context: Option<Value>) -> Message {
-        Message {
-            routing: Routing {
-                src: "uuid-of-the-io".to_string(),
-                src_l2_name: Some("IO.imap.ed4qm7k2xa@worker1".to_string()),
-                dst: Destination::Unicast("uuid-of-the-conscious".to_string()),
-                ttl: 16,
-                trace_id: "trace-pedro".to_string(),
-            },
-            meta: Meta {
-                msg_type: "user".to_string(),
-                src_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
-                thread_id: Some("thread:sha256:cotizacion".to_string()),
-                context,
-                ..Meta::default()
-            },
-            payload: json!({"type": "text", "content": "the quote, by Friday?"}),
-        }
-    }
-
-    /// §3.2: where a task is set is the turn's, never the model's: its conversation, with the three
-    /// its IO takes the answer by (FINDINGS A-422), as the IO wrote them; its subject links nothing.
-    #[test]
-    fn a_tasks_origin_is_the_turns() {
-        let mail = turn_with(Some(json!({"io": {
-            "channel": "email",
-            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-            "conversation": {"thread_id": "thread:sha256:cotizacion", "subject": "Cotización\n 40"},
-            "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
-        }})));
-        let origin = TaskOrigin::of_turn(&mail);
-        assert_eq!(origin.conversation, Some(conversation()));
-        assert_eq!(origin.due, None);
-        // No conversation: none.
-        let mut threadless = turn_with(None);
-        threadless.meta.thread_id = None;
-        assert_eq!(
-            TaskOrigin::of_turn(&threadless),
-            TaskOrigin {
-                conversation: None,
-                due: None,
-                written: None,
-            }
-        );
-        // On a task's own turn, the task's, and the task.
-        assert_eq!(
-            TaskOrigin::of_task(&pedros_quote()),
-            TaskOrigin {
-                conversation: Some(conversation()),
-                due: Some(pedros_quote()),
-                written: None,
-            }
-        );
-    }
-
-    /// docs/digital-executive-v1-writes-first.md §2.2: the text an address nobody registered may be
-    /// written in is a person's message an IO wrote, never another node's.
-    #[test]
-    fn the_written_text_is_a_persons_message_an_io_wrote() {
-        let mail = turn_with(None);
-        let mut origin = TaskOrigin::of_turn(&mail);
-        origin.set_written(&mail, "Pedile presupuesto a ventas@papelera.example");
-        assert_eq!(
-            origin.written.as_deref(),
-            Some("Pedile presupuesto a ventas@papelera.example")
-        );
-        let mut other = turn_with(None);
-        other.routing.src_l2_name = Some("WF.billing.ed4qm7k2xa@worker1".to_string());
-        origin.set_written(&other, "ventas@papelera.example");
-        assert_eq!(origin.written, None);
-    }
-
-    /// docs/digital-executive-v1-writes-first.md §2.4: a task that writes first names whom to, a
-    /// fourth line the software writes, and its due turn says the answer is a new mail.
-    #[test]
-    fn a_task_that_writes_first_names_whom_to() {
-        let mut task = pedros_quote();
-        task.payload.to = Some("Pedro (pedro@client.example)".to_string());
-        assert!(
-            task.render(zone()).ends_with(
-                "\nFor: Pedro (pedro@client.example)\nTo: Pedro (pedro@client.example), a new mail"
-            ),
-            "{}",
-            task.render(zone())
-        );
-        let value = serde_json::to_value(&task.payload).expect("json");
-        assert_eq!(value["to"], json!("Pedro (pedro@client.example)"));
-        assert_eq!(TaskPayload::read(&value), task.payload);
-        let other = serde_json::to_value(pedros_quote().payload).expect("json");
-        assert!(other.get("to").is_none(), "absent for any other task");
-        let block = task_due_prompt_block(&task, zone(), instant(task.due_utc_ms));
-        assert!(block.contains("`Subject: …`"), "{block}");
-        // FINDINGS A-476: the message alone, as written; the model's notes elsewhere.
-        assert!(block.contains("sent as you write it"), "{block}");
-        assert!(
-            block.contains("Write only that message, with no note of yours before or after it"),
-            "{block}"
-        );
     }
 
     fn timer_of(task: &Task, metadata: Value) -> TimerInfo {
@@ -977,9 +645,16 @@ mod tests {
     fn the_task_block_says_where_the_answer_goes_and_how_late() {
         let task = pedros_quote();
         let due = instant(task.due_utc_ms);
-        let template = task.render(zone());
+        let case = CaseId::parse("c4m2xa").expect("a case");
+        let template = task.render(zone(), Some(&case));
+        assert!(template.ends_with("\nCase: c4m2xa"), "{template}");
         assert_eq!(
-            task_due_prompt_block(&task, zone(), due + chrono::Duration::seconds(59)),
+            task_due_prompt_block(
+                &task,
+                Some(&case),
+                zone(),
+                due + chrono::Duration::seconds(59)
+            ),
             format!(
                 "A task of yours is due now:\n{template}\nYour answer goes to that conversation. \
                  Do the task now, or move it (task_move)."
@@ -996,7 +671,7 @@ mod tests {
                 "3 d 4 h",
             ),
         ] {
-            let block = task_due_prompt_block(&task, zone(), due + late);
+            let block = task_due_prompt_block(&task, None, zone(), due + late);
             assert!(
                 block.starts_with(&format!("A task of yours is due now, {said} late:\n")),
                 "{said}: {block}"
@@ -1012,7 +687,7 @@ mod tests {
         }
         for cannot_go in [own, copy] {
             assert!(!cannot_go.answer_can_go());
-            let block = task_due_prompt_block(&cannot_go, zone(), due);
+            let block = task_due_prompt_block(&cannot_go, None, zone(), due);
             assert!(
                 block.ends_with(
                     "\nNothing you write here is sent to anyone: this task has no conversation an \

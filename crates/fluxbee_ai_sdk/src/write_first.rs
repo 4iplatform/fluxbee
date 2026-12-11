@@ -1,8 +1,8 @@
-//! The ED writes first (docs/digital-executive-v1-writes-first.md, FINDINGS A-114): `task_add`'s
-//! `to` names whom to write to, a name or an address, as the ED knows them. The software finds the
-//! person in identity's shared memory, never the model, and opens the conversation through the
-//! ED's own mailbox (`CONVERSATION_OPEN`). The task keeps it, so its answer, when due, is a new
-//! mail, and the person's answer falls in that thread.
+//! The ED writes first (docs/digital-executive-v1-writes-first.md, FINDINGS A-114, A-475):
+//! `case_write`'s `to` names whom to write to, a name or an address, as the ED knows them. The
+//! software finds the person in identity's shared memory, never the model, and opens the
+//! conversation through the ED's own mailbox (`CONVERSATION_OPEN`). The message goes now, and the
+//! case keeps the conversation, so the person's answer falls in that thread and the case shows it.
 //!
 //! - **The ED's mailbox** (§2.1): the IO node that owns the ED's own mail address, the ICH entry
 //!   of the ED's ILK whose `owner_l2_name` is an IO's (A-448). Mail alone in v1.
@@ -12,7 +12,7 @@
 //!   the mailbox reaches.
 //! - **The open** (§2.3): `CONVERSATION_OPEN` to the mailbox, naming the address `to` is, so the
 //!   mail goes to the one written, or the person a name found, waited for up to `OPEN_WAIT`. Its
-//!   answer is the task's conversation.
+//!   answer is the conversation the case keeps.
 
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ pub const OPEN_WAIT: Duration = Duration::from_secs(60);
 /// The most people a refusal of a name names (§6).
 pub const TO_PEOPLE_NAMED: usize = 5;
 
-/// What `task_add` names its refusals of `to` with (§6).
+/// What `case_write` names its refusals of `to` with (§6).
 pub const NO_MAILBOX: &str = "no_mailbox";
 pub const NOT_REGISTERED: &str = "not_registered";
 pub const SEVERAL_PEOPLE: &str = "several_people";
@@ -48,7 +48,7 @@ const CLOUD_CHANNEL: &str = "cloud";
 /// The longest address identity keeps, as the IO's door takes it.
 const ADDRESS_MAX_BYTES: usize = 255;
 
-/// Why a task with `to` was not set: its code, what it says, and whether trying again may help.
+/// Why `to` was not written to: its code, what it says, and whether trying again may help.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToRefused {
     pub code: &'static str,
@@ -132,7 +132,7 @@ pub struct Recipient {
 }
 
 impl Recipient {
-    /// How a task names them: `Ana Lopez (ana@papelera.example)`, or the address alone.
+    /// How a case names them: `Ana Lopez (ana@papelera.example)`, or the address alone.
     pub fn line(&self) -> String {
         match &self.name {
             Some(name) => format!("{name} ({})", self.address),
@@ -391,7 +391,7 @@ fn by_name(
 
 /// `text`'s words for a name's match: in lowercase, a Latin letter's accent left out, split at
 /// anything that is no letter or digit.
-fn words_of(text: &str) -> Vec<String> {
+pub(crate) fn words_of(text: &str) -> Vec<String> {
     text.chars()
         .flat_map(char::to_lowercase)
         .map(unaccented)
@@ -418,7 +418,7 @@ fn unaccented(c: char) -> char {
 }
 
 /// Whether each of `words` starts a word of `name`.
-fn name_matches(words: &[String], name: &str) -> bool {
+pub(crate) fn name_matches(words: &[String], name: &str) -> bool {
     let name_words = words_of(name);
     words.iter().all(|word| {
         name_words
@@ -428,8 +428,8 @@ fn name_matches(words: &[String], name: &str) -> bool {
 }
 
 /// Opens the conversation with `recipient` through `mailbox` (§2.3): `CONVERSATION_OPEN` over
-/// `router`, waited for up to `OPEN_WAIT`. The conversation a task keeps, its answer's when due; or
-/// why not (`conversation_of`). For mail, nothing is sent at the open and nothing is kept, so an
+/// `router`, waited for up to `OPEN_WAIT`. The conversation the case keeps, where the message goes
+/// now; or why not (`conversation_of`). For mail, nothing is sent at the open and nothing is kept, so an
 /// open whose answer was lost costs nothing.
 pub async fn open_conversation(
     router: &RouterDispatcher,
@@ -710,10 +710,10 @@ mod tests {
         assert!(!written_in(text, "as@papelera.example"));
     }
 
-    /// §2.3: the open's answer is the task's conversation; the IO's `no_address` is
+    /// §2.3: the open's answer is the case's conversation; the IO's `no_address` is
     /// `not_registered`, any other refusal `not_opened`.
     #[test]
-    fn the_opens_answer_is_the_tasks_conversation() {
+    fn the_opens_answer_is_the_cases_conversation() {
         let ana = to("Ana López", None).expect("Ana");
         let opened = json!({
             "ok": true, "thread_id": "thread:sha256:nuevo", "person_ilk": "ilk:ana",

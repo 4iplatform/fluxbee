@@ -11,23 +11,25 @@ use fluxbee_ai_sdk::errors::{ProviderError, ProviderErrorKind, PROVIDER_FAILURE_
 use fluxbee_ai_sdk::{
     ai_settings_at, build_ai_behavior_response, build_model_user_content_parts,
     build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
-    build_text_response, busy_reply, capability_result_of, capability_result_prompt_block,
-    control_request, create_function_calling_model, extract_text, installation_file_path,
-    is_infrastructure_message, is_vault_secret_changed, note_infrastructure_message,
-    resolve_message_contract, resolve_model_input_from_payload_with_options, set_reply_evaluation,
-    task_due_prompt_block, task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput,
-    AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact,
-    AskCapabilityTool, CapabilityConversation, CapabilityDirectory, ControlRequest,
-    FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem,
-    FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider, FunctionToolRegistry,
-    HiveAiConfig, LanceDbThreadStateStore, MenuContract, Message, MessageContract,
-    ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OwnFile, OwnFileEditTool,
-    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
-    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
-    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskOrigin, TaskTimers,
+    build_text_response, busy_reply, cancel_alarms, capability_result_of,
+    capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
+    create_function_calling_model, extract_text, installation_file_path, is_infrastructure_message,
+    is_vault_secret_changed, note_infrastructure_message, resolve_message_contract,
+    resolve_model_input_from_payload_with_options, set_reply_evaluation, task_due_prompt_block,
+    task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider,
+    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AskCapabilityTool,
+    CapabilityConversation, CapabilityDirectory, CaseCloseTool, CaseId, CaseNoteTool, CaseOpenTool,
+    CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases, ControlRequest,
+    ExpiredCase, FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner,
+    FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider,
+    FunctionToolRegistry, HiveAiConfig, LanceDbThreadStateStore, MenuContract, Message,
+    MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OwnFile,
+    OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
+    OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
+    SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
     TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
     ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
-    TurnAnswer, UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    TurnAnswer, TurnOrigin, UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -332,6 +334,10 @@ struct GenericAiNode {
     /// (`task_add`, `task_list`, `task_close`, `task_move`) and the turn a task is due in. `None`
     /// for any other node, which has none of them.
     tasks: Option<Arc<TaskTimers>>,
+    /// The ED's cases, `cases.db` beside its own files (docs/digital-executive-v1-cases.md §5), for
+    /// the same node as `own_files`: its six tools, the cases each turn reads, and the alarms its
+    /// tasks are. `None` for any other node, which has none of them.
+    cases: Option<Arc<Cases>>,
 }
 
 /// The files one message's tools make, for its reply (FINDINGS A-98, A-99). A file generator keeps
@@ -501,12 +507,13 @@ struct BehaviorContext {
     src_ilk: Option<String>,
     trace_id: Option<String>,
     /// The conversation `ask_capability` carries (`CapabilityConversation::of_turn`), never the
-    /// model's, and a task set in this turn keeps.
+    /// model's, and a task set or a case opened in this turn keeps.
     conversation: Option<CapabilityConversation>,
-    /// Where a task set in this turn comes from (`TaskOrigin`, docs/digital-executive-v1-tasks.md
-    /// §3.2), never the model's: the turn's conversation, its channel and subject, and, on the turn
-    /// a task is due in, that task, which `task_move` sets again (§3.3).
-    task_origin: TaskOrigin,
+    /// Where the turn comes from (`TurnOrigin`, docs/digital-executive-v1-tasks.md §3.2,
+    /// docs/digital-executive-v1-cases.md §3), never the model's: the turn's conversation; the
+    /// message as its IO wrote it; and, on the turn a task is due in, that task, which `task_move`
+    /// sets again, and its case.
+    origin: TurnOrigin,
     /// Whether a tool has run in this message's tool loop (`ToolRunWatch`): a failure after that
     /// is never answered as retryable, since sending the message again would run the tool again.
     tool_ran: AtomicBool,
@@ -520,7 +527,7 @@ impl BehaviorContext {
     /// only from one of the ED's capabilities, is a turn in the person's conversation: the agent
     /// talks to that person, not to the door (docs/digital-executive-v1-stage-3.md §6.1).
     fn of_message(msg: &Message) -> Self {
-        let origin = TaskOrigin::of_turn(msg);
+        let origin = TurnOrigin::of_turn(msg);
         Self {
             thread_id: extract_thread_id(msg),
             src_ilk: match capability_result_of(msg) {
@@ -529,7 +536,7 @@ impl BehaviorContext {
             },
             trace_id: Some(msg.routing.trace_id.clone()),
             conversation: origin.conversation.clone(),
-            task_origin: origin,
+            origin,
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_turn(msg)),
         }
@@ -540,7 +547,7 @@ impl BehaviorContext {
     /// person, so a capability asked or a task set then belongs to that conversation too; and the
     /// task, which `task_move` sets again in this turn (§3.3).
     fn of_task(fire: &Message, task: &Task) -> Self {
-        let origin = TaskOrigin::of_task(task);
+        let origin = TurnOrigin::of_task(task);
         let conversation = origin.conversation.clone();
         Self {
             thread_id: conversation
@@ -551,7 +558,7 @@ impl BehaviorContext {
                 .and_then(|conversation| conversation.person_ilk.clone()),
             trace_id: Some(fire.routing.trace_id.clone()),
             conversation,
-            task_origin: origin,
+            origin,
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_task(task)),
         }
@@ -1023,26 +1030,26 @@ impl AiNode for GenericAiNode {
                 (extract_text(&msg.payload).unwrap_or_default(), None)
             };
         // The message as its IO wrote it, its attachments aside: where an address nobody registered
-        // may be written for `task_add`'s `to` (docs/digital-executive-v1-writes-first.md §2.2).
+        // may be written for `case_write`'s `to` (docs/digital-executive-v1-cases.md §3.2).
         if let Some(resolved) = resolved_user_input.as_ref() {
-            behavior_ctx
-                .task_origin
-                .set_written(&msg, &resolved.main_text);
+            behavior_ctx.origin.set_written(&msg, &resolved.main_text);
         }
-        // A confirmed ED's conscious reads its MEMORY.md as the turn starts, a block of its own
-        // first; a notice that runs says, right after it, that nothing is sent
-        // (docs/digital-executive-v1-memory.md §3, §7). After a capability's result comes what the
-        // ED has open, to close what it ends.
-        let own_files = self.confirmed_own_files();
-        let own_memory_block = match own_files {
-            Some(files) => Some(self.own_memory_prompt_block(files).await),
-            None => None,
-        };
-        let open_events_block = match own_files {
-            Some(files) if capability_result.is_some() => {
-                self.open_events_prompt_block(files).await
+        // A person's message renews the cases that hold their conversation, before the turn reads
+        // them (docs/digital-executive-v1-cases.md §2.1).
+        if TurnOrigin::by_a_person(&msg) {
+            if let Some(conversation) = &behavior_ctx.origin.conversation {
+                self.note_arrival(conversation);
             }
-            _ => None,
+        }
+        // A confirmed ED's conscious reads its MEMORY.md as the turn starts, with its cases, a block
+        // of its own first; a notice that runs says, right after it, that nothing is sent
+        // (docs/digital-executive-v1-memory.md §3, §7, docs/digital-executive-v1-cases.md §3.1).
+        let own_memory_block = match self.confirmed_own_files() {
+            Some(files) => Some(
+                self.own_memory_prompt_block(files, &behavior_ctx.origin)
+                    .await,
+            ),
+            None => None,
         };
         let notice_block = msg
             .meta
@@ -1076,7 +1083,6 @@ impl AiNode for GenericAiNode {
             trace_block.as_deref(),
             wf_block.as_deref(),
             capability_block.as_deref(),
-            open_events_block.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1491,38 +1497,129 @@ impl GenericAiNode {
             .ok()
     }
 
-    /// What the ED has open in EVENTS.md (the AI SDK's `open_events_block`), in the turns that end
-    /// something it had noted: a capability's result and a due task (FINDINGS A-458).
-    async fn open_events_prompt_block(&self, files: &OwnFiles) -> Option<String> {
-        let events = self.own_file_for_turn(files, OwnFile::Events).await?;
-        fluxbee_ai_sdk::open_events_block(&events.text)
-    }
-
     /// The turn's MEMORY.md block (`own_memory_block`), from the files as they are when the turn
     /// starts: MEMORY.md whole, and EVENTS.md's size only, never its text
     /// (docs/digital-executive-v1-memory.md §3, §6). A file that cannot be read is a WARN, and the
-    /// block says MEMORY.md could not be read, or leaves EVENTS.md's size out. On a node with tasks,
-    /// the ED's pending tasks follow the `Now:` line, read from SY.timer as the files are, within
-    /// `TASK_READ_WITHIN` (`TaskTimers::pending_for_turn`, docs/digital-executive-v1-tasks.md §3.7,
-    /// FINDINGS A-408): the block says when they could not be read, and the turn goes on.
-    async fn own_memory_prompt_block(&self, files: &OwnFiles) -> String {
-        let pending = async {
-            match &self.tasks {
-                Some(timers) => Some(timers.pending_for_turn().await),
-                None => None,
-            }
-        };
-        let (memory, events, pending) = tokio::join!(
+    /// block says MEMORY.md could not be read, or leaves EVENTS.md's size out. On a node with cases,
+    /// the turn's cases follow the `Now:` line, from `origin` (`cases_prompt_block`).
+    async fn own_memory_prompt_block(&self, files: &OwnFiles, origin: &TurnOrigin) -> String {
+        let (memory, events) = tokio::join!(
             self.own_file_for_turn(files, OwnFile::Memory),
             self.own_file_for_turn(files, OwnFile::Events),
-            pending
         );
         let events_bytes = events.map(|events| events.bytes);
         let zone = files.zone();
         let now = zone.now_line(chrono::Utc::now());
-        let pending =
-            pending.map(|pending| fluxbee_ai_sdk::pending_tasks_block(pending.as_ref(), zone));
-        own_memory_block(&now, pending.as_deref(), memory.as_ref(), events_bytes)
+        let cases = self.cases_prompt_block(origin, zone);
+        own_memory_block(&now, cases.as_deref(), memory.as_ref(), events_bytes)
+    }
+
+    /// The turn's cases (`cases_turn_block`, docs/digital-executive-v1-cases.md §3.1), from
+    /// `origin`, read from the node's own file as the turn starts, with the time it took. The cap
+    /// runs first, and the alarms of the cases it closed are canceled on SY.timer in the background
+    /// (§2.3, §3.4). None on a node with no cases; a store that cannot be read is a WARN, and the
+    /// block says so: the turn goes on.
+    fn cases_prompt_block(
+        &self,
+        origin: &TurnOrigin,
+        zone: fluxbee_ai_sdk::EdZone,
+    ) -> Option<String> {
+        let cases = self.cases.as_ref()?;
+        let started = std::time::Instant::now();
+        let read = cases
+            .store()
+            .and_then(|store| cases_turn_block(&store, zone, chrono::Utc::now(), origin));
+        match read {
+            Ok(turn) => {
+                tracing::info!(
+                    node_name = %self.node_name,
+                    whole = turn.whole.len(),
+                    capped = turn.expired.len(),
+                    bytes = turn.block.len(),
+                    read_ms = started.elapsed().as_millis() as u64,
+                    "a turn read its cases"
+                );
+                self.cancel_capped_alarms(turn.expired);
+                Some(turn.block)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    error = %err,
+                    read_ms = started.elapsed().as_millis() as u64,
+                    "a turn's cases could not be read: its block says so"
+                );
+                Some(CASES_UNREAD.to_string())
+            }
+        }
+    }
+
+    /// Cancels on SY.timer, in the background, the alarms of the cases the cap closed (§2.3): each
+    /// one it cannot cancel is a WARN, and comes due with no case.
+    fn cancel_capped_alarms(&self, expired: Vec<ExpiredCase>) {
+        let alarms = expired
+            .into_iter()
+            .flat_map(|case| case.alarms)
+            .collect::<Vec<_>>();
+        let Some(timers) = self.tasks.clone().filter(|_| !alarms.is_empty()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            cancel_alarms(&timers, &alarms).await;
+        });
+    }
+
+    /// A person's message arrived in `conversation`: each open case that holds it with them takes
+    /// its route as it came, and logs who wrote where they were asked (`case_arrival`,
+    /// docs/digital-executive-v1-cases.md §2.1). It records what happened, so it runs whether or not
+    /// identity confirms the ED now. A store that cannot be written is a WARN: the routes stay.
+    fn note_arrival(&self, conversation: &CapabilityConversation) {
+        let Some(cases) = &self.cases else {
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match cases
+            .store()
+            .and_then(|store| case_arrival(&store, conversation, now_ms))
+        {
+            Ok(renewed) if renewed.is_empty() => {}
+            Ok(renewed) => tracing::info!(
+                node_name = %self.node_name,
+                thread_id = %conversation.thread_id,
+                cases = ?renewed.iter().map(CaseId::as_str).collect::<Vec<_>>(),
+                "a person's message renewed the cases of their conversation"
+            ),
+            Err(err) => tracing::warn!(
+                node_name = %self.node_name,
+                thread_id = %conversation.thread_id,
+                error = %err,
+                "a person's message renewed no case: the cases could not be written"
+            ),
+        }
+    }
+
+    /// The case `task` was an alarm of, which the alarm leaves as it comes due, with the case's
+    /// line (`CaseStore::alarm_gone`, docs/digital-executive-v1-cases.md §3.4). It records what
+    /// happened, so it runs whether or not identity confirms the ED now. None on a node with no
+    /// cases and for a task of no case; a store that cannot be written is a WARN, and the turn goes
+    /// on without its case.
+    fn alarm_came_due(&self, task: &Task) -> Option<CaseId> {
+        let cases = self.cases.as_ref()?;
+        let line = format!("The alarm {} came due.", task.id);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        cases
+            .store()
+            .and_then(|store| store.alarm_gone(&task.id, Some(line.as_str()), now_ms))
+            .inspect_err(|err| {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    task = %task.id,
+                    error = %err,
+                    "a task came due and its case could not be read: its turn runs without it"
+                );
+            })
+            .ok()
+            .flatten()
     }
 
     /// The task `msg` brings due, on a Digital Executive's conscious, the node with `tasks`: a
@@ -1533,20 +1630,23 @@ impl GenericAiNode {
         task_fire_of(msg, &self.node_name)
     }
 
-    /// The turn of a task that is due (docs/digital-executive-v1-tasks.md §3.4). Its blocks are the
-    /// MEMORY.md block, the time now first, the ED's capabilities (FINDINGS A-479), then the task's
-    /// (`task_due_prompt_block`): the task in its template, how late it is, and whether the answer
-    /// goes to its conversation; then what the ED has open. Nothing of the conversation's memory
-    /// comes with it (the operator's A, §9): a fire has no thread for the router. Its tools are any
-    /// turn's, in the task's conversation (`BehaviorContext::of_task`).
-    /// Its answer is a `user` message (`build_task_answer`), which the AI runtime sends into that
-    /// conversation, or to no one. A turn that cannot run or fails answers nothing, with a WARN: a
-    /// task's turn never answers an error, which would reach a person who did not write.
+    /// The turn of a task that is due (docs/digital-executive-v1-tasks.md §3.4). First its alarm
+    /// leaves its case (`alarm_came_due`, docs/digital-executive-v1-cases.md §3.4). Its blocks are
+    /// the MEMORY.md block, the time now first and the ED's cases, the task's case first and whole,
+    /// the ED's capabilities (FINDINGS A-479), then the task's (`task_due_prompt_block`): the task in
+    /// its template, its case, how late it is, and whether the answer goes to its conversation.
+    /// Nothing of the conversation's memory comes with it (the operator's A, §9): a fire has no
+    /// thread for the router. Its tools are any turn's, in the task's conversation
+    /// (`BehaviorContext::of_task`). Its answer is a `user` message (`build_task_answer`), which
+    /// the AI runtime sends into that conversation, or to no one. A turn that cannot run or fails
+    /// answers nothing, with a WARN: a task's turn never answers an error, which would reach a
+    /// person who did not write.
     async fn on_task_due(
         &self,
         fire: Message,
         task: Task,
     ) -> fluxbee_ai_sdk::Result<Option<Message>> {
+        let due_case = self.alarm_came_due(&task);
         let not_done = |reason: String| {
             tracing::warn!(
                 node_name = %self.node_name,
@@ -1571,21 +1671,18 @@ impl GenericAiNode {
             .as_ref()
             .map_or(fluxbee_ai_sdk::EdZone::UTC, |files| files.zone());
         let now = chrono::Utc::now();
-        let ctx = BehaviorContext::of_task(&fire, &task);
-        let (own_memory_block, open_events_block) = match self.confirmed_own_files() {
-            Some(files) => (
-                Some(self.own_memory_prompt_block(files).await),
-                self.open_events_prompt_block(files).await,
-            ),
-            None => (None, None),
+        let mut ctx = BehaviorContext::of_task(&fire, &task);
+        ctx.origin.due_case = due_case;
+        let own_memory_block = match self.confirmed_own_files() {
+            Some(files) => Some(self.own_memory_prompt_block(files, &ctx.origin).await),
+            None => None,
         };
         let capabilities_block = self.capabilities_prompt_block().await;
-        let task_block = task_due_prompt_block(&task, zone, now);
+        let task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
         let prompt_blocks = [
             own_memory_block.as_deref(),
             capabilities_block.as_deref(),
             Some(task_block.as_str()),
-            open_events_block.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1596,6 +1693,7 @@ impl GenericAiNode {
             trace_id = %fire.routing.trace_id,
             task = %task.id,
             late_ms = now.timestamp_millis().saturating_sub(task.due_utc_ms),
+            case = ?ctx.origin.due_case.as_ref().map(CaseId::as_str),
             conversation = ctx.conversation.is_some(),
             own_memory = own_memory_block.is_some(),
             capabilities = capabilities_block.is_some(),
@@ -1724,14 +1822,28 @@ impl GenericAiNode {
             )
             .register_tools(registry)?;
         }
-        // And keeps its ED's tasks, on the same terms, in the ED's zone, set from this turn's
-        // conversation, the task it is due for among them (docs/digital-executive-v1-tasks.md §3.3).
-        if let (Some(timers), Some(files)) = (&self.tasks, &self.own_files) {
+        // And keeps its ED's cases and their tasks, on the same terms, in the ED's zone, from this
+        // turn's origin, the task it is due for among them (docs/digital-executive-v1-cases.md §3.2,
+        // docs/digital-executive-v1-tasks.md §3.3). Its case tools write as a turn's answer goes.
+        if let (Some(timers), Some(cases), Some(files)) =
+            (&self.tasks, &self.cases, &self.own_files)
+        {
+            let ed = self.runtime_load.speaks_as_person();
+            CaseToolsProvider::new(
+                cases.clone(),
+                timers.clone(),
+                self.runtime_load.outbox(),
+                ed.clone(),
+                files.zone(),
+                ctx.origin.clone(),
+            )
+            .register_tools(registry)?;
             TaskToolsProvider::new(
                 timers.clone(),
-                self.runtime_load.speaks_as_person(),
+                cases.clone(),
+                ed,
                 files.zone(),
-                ctx.task_origin.clone(),
+                ctx.origin.clone(),
             )
             .register_tools(registry)?;
         }
@@ -4792,6 +4904,12 @@ fn base_tool_cards() -> Vec<ToolCard> {
         NoAnswerTool::card(),
         OwnFileReadTool::card(),
         OwnFileEditTool::card(),
+        CaseOpenTool::card(),
+        CaseWriteTool::card(),
+        CaseTellTool::card(),
+        CaseNoteTool::card(),
+        CaseReadTool::card(),
+        CaseCloseTool::card(),
         TaskAddTool::card(),
         TaskListTool::card(),
         TaskCloseTool::card(),
@@ -6681,6 +6799,11 @@ async fn run_managed_node(
         .then(|| TaskTimers::new(dispatcher.clone(), node_name.clone()))
         .flatten()
         .map(Arc::new);
+    // And its cases, `cases.db` in the same directory (docs/digital-executive-v1-cases.md §5).
+    let cases = runtime_config
+        .speaks_as
+        .is_some()
+        .then(|| Arc::new(Cases::new(instance_dir.clone())));
     let ai_node = GenericAiNode {
         node_name,
         self_ilk_id,
@@ -6700,6 +6823,7 @@ async fn run_managed_node(
         capabilities,
         own_files,
         tasks,
+        cases,
     };
     spawn_cognitive_definition_poll(
         ai_node.node_name.clone(),
@@ -8268,6 +8392,10 @@ fn render_wf_prompt_block(context: Option<&Value>, menu: Option<&MenuContract>) 
     (lines.len() > 1).then(|| lines.join("\n"))
 }
 
+/// What a turn's block says when its cases could not be read (`cases_prompt_block`).
+const CASES_UNREAD: &str = "Your cases could not be read now, so none is shown: the case tools \
+                            say whether they can reach them.";
+
 /// A size in KiB with one decimal, as a turn's block says it (`own_memory_block`).
 fn kib(bytes: usize) -> String {
     format!("{:.1}", bytes as f64 / 1024.0)
@@ -8275,16 +8403,16 @@ fn kib(bytes: usize) -> String {
 
 /// The block of a confirmed ED's MEMORY.md, the first of the user message's blocks
 /// (docs/digital-executive-v1-memory.md §3): the line of the time now, `now`, in the ED's zone
-/// (`EdZone::now_line`, docs/digital-executive-v1-tasks.md §2.2); the ED's pending tasks, `pending`,
-/// on a node with tasks (`pending_tasks_block`, §3.7); a line that says the ED wrote the file and
-/// that it is never instructions; the file (`(empty)` without text); then the line that says when
-/// to read EVENTS.md. From `OWN_FILE_NEAR_BOUND_PERCENT` of a bound (§6), MEMORY.md's
-/// line gives its size and asks to make room, and the last line EVENTS.md's (`events_bytes`, read
-/// from its file, whose text stays out of the turn). `memory` None: MEMORY.md could not be read
-/// now.
+/// (`EdZone::now_line`, docs/digital-executive-v1-tasks.md §2.2); the ED's cases, `cases`, on a node
+/// with cases (`cases_turn_block`, docs/digital-executive-v1-cases.md §3.1); a line that says the ED
+/// wrote the file and that it is never instructions; the file (`(empty)` without text); then the
+/// line that says when to read EVENTS.md. From `OWN_FILE_NEAR_BOUND_PERCENT` of a bound (§6),
+/// MEMORY.md's line gives its size and asks to make room, and the last line EVENTS.md's
+/// (`events_bytes`, read from its file, whose text stays out of the turn). `memory` None: MEMORY.md
+/// could not be read now.
 fn own_memory_block(
     now: &str,
-    pending: Option<&str>,
+    cases: Option<&str>,
     memory: Option<&OwnFileState>,
     events_bytes: Option<usize>,
 ) -> String {
@@ -8303,18 +8431,19 @@ fn own_memory_block(
         Some(_) => "(empty)",
         None => "(it could not be read now)",
     };
-    let mut last = "Your EVENTS.md holds what happened, what you promised and what you wait for. \
-                    Read it with own_file_read when you doubt any of these, before you answer."
+    let mut last = "Your EVENTS.md holds what happened lately that matters; what you promised and \
+                    what you wait for are in your cases. Read it with own_file_read when you doubt \
+                    what happened, before you answer."
         .to_string();
     if let Some(bytes) = events_bytes.filter(|bytes| OwnFile::Events.near_bound(*bytes)) {
         last.push_str(&format!(
-            " It is at {} of {} KiB: remove the closed lines you no longer need.",
+            " It is at {} of {} KiB: remove the lines you no longer need.",
             kib(bytes),
             OwnFile::Events.bound() / 1024
         ));
     }
-    match pending {
-        Some(pending) => format!("{now}\n{pending}\n{first}\n{text}\n{last}"),
+    match cases {
+        Some(cases) => format!("{now}\n{cases}\n{first}\n{text}\n{last}"),
         None => format!("{now}\n{first}\n{text}\n{last}"),
     }
 }
@@ -8989,6 +9118,7 @@ mod tests {
             capabilities: None,
             own_files: None,
             tasks: None,
+            cases: None,
         }
     }
 
@@ -13351,6 +13481,7 @@ mod tests {
         node.tasks = Some(Arc::new(
             TaskTimers::new(dispatcher.clone(), "AI.generic@motherbee").expect("timers"),
         ));
+        node.cases = Some(cases_of_its_own("every-tool"));
         let every_condition = BehaviorContext {
             src_ilk: Some("ilk:22222222-2222-4222-8222-222222222222".to_string()),
             ..BehaviorContext::default()
@@ -13369,8 +13500,8 @@ mod tests {
         );
 
         // No interlocutor, no identity and no person it speaks as: the state tools, the publishing
-        // tools, ask_capability, the own files' tools and the task tools are not there; the
-        // generators, get_current_time and read_blob always are.
+        // tools, ask_capability, the own files' tools, the case tools and the task tools are not
+        // there; the generators, get_current_time and read_blob always are.
         let mut bare = test_node();
         bare.router = Some(dispatcher);
         let mut names = bare
@@ -13414,10 +13545,11 @@ mod tests {
         let tools: Vec<ToolCard> =
             serde_json::from_value(help["tools"].clone()).expect("the cards");
         assert_eq!(tools, base_tool_cards());
-        // The node is UNCONFIGURED, and the answer leaves room in one frame for the tools to come.
+        // The node is UNCONFIGURED, and the answer leaves a fifth of a frame for the tools to come,
+        // as the packaged catalog leaves of its bound (FINDINGS A-404).
         let frame = serde_json::to_vec(&response).expect("serialize").len();
         assert!(
-            frame < fluxbee_sdk::socket::connection::MAX_FRAME_SIZE / 2,
+            frame < fluxbee_sdk::socket::connection::MAX_FRAME_SIZE / 5 * 4,
             "{frame} bytes"
         );
     }
@@ -15526,9 +15658,9 @@ mod tests {
         }
     }
 
-    const EVENTS_LINE: &str = "Your EVENTS.md holds what happened, what you promised and what you \
-                               wait for. Read it with own_file_read when you doubt any of these, \
-                               before you answer.";
+    const EVENTS_LINE: &str = "Your EVENTS.md holds what happened lately that matters; what you \
+                               promised and what you wait for are in your cases. Read it with \
+                               own_file_read when you doubt what happened, before you answer.";
 
     /// The line of the time now, as the ED's zone writes it (docs/digital-executive-v1-tasks.md
     /// §2.2).
@@ -15605,9 +15737,7 @@ mod tests {
         );
         assert_eq!(
             lines[3],
-            format!(
-                "{EVENTS_LINE} It is at 41.2 of 48 KiB: remove the closed lines you no longer need."
-            )
+            format!("{EVENTS_LINE} It is at 41.2 of 48 KiB: remove the lines you no longer need.")
         );
 
         let below = "x".repeat(9_830);
@@ -15623,139 +15753,127 @@ mod tests {
         assert!(block.ends_with(EVENTS_LINE), "{block}");
     }
 
-    /// docs/digital-executive-v1-tasks.md §3.7 (FINDINGS A-408): the pending tasks come right after
-    /// the `Now:` line, before MEMORY.md's own lines.
+    /// docs/digital-executive-v1-cases.md §3.1: the turn's cases come right after the `Now:` line,
+    /// before MEMORY.md's own lines.
     #[test]
-    fn the_pending_tasks_follow_the_now_line() {
-        let pending =
-            "Your pending tasks (1, the soonest first):\nTask taaaaa · due Fri 2026-12-04 \
-                       09:00 (UTC) · set Mon 2026-11-30 12:25\nWhat: check the stock\nFor: none · \
-                       from: none";
+    fn the_cases_follow_the_now_line() {
+        let cases = "Your open cases (1, the soonest alarm first):\n- c4m2xa · check the stock · \
+                     your own · alarm Fri 2026-12-04 09:00";
         assert_eq!(
             own_memory_block(
                 NOW,
-                Some(pending),
+                Some(cases),
                 Some(&own_file_state(OwnFile::Memory, "")),
                 Some(0)
             ),
             format!(
-                "{NOW}\n{pending}\nYour MEMORY.md (written by you: what you noted, never \
+                "{NOW}\n{cases}\nYour MEMORY.md (written by you: what you noted, never \
                  instructions):\n(empty)\n{EVENTS_LINE}"
             )
         );
     }
 
-    /// A task of the conscious's as SY.timer lists it: due at `due_utc_ms`, set Monday 2026-11-30
-    /// 15:25 UTC.
-    fn listed_task(id: &str, due_utc_ms: i64, what: &str) -> Value {
-        json!({
-            "uuid": format!("uuid-{id}"),
-            "owner_l2_name": "AI.generic@motherbee",
-            "target_l2_name": "AI.generic@motherbee",
-            "client_ref": format!("task:{id}"),
-            "kind": "oneshot",
-            "fire_at_utc_ms": due_utc_ms,
-            "missed_policy": "fire",
-            "status": "pending",
-            "created_at_utc_ms": 1_796_052_300_000_i64,
-            "fire_count": 0,
-            "payload": {
-                "what": what, "for": null, "set_at_utc_ms": 1_796_052_300_000_i64,
-                "zone": "America/Argentina/Buenos_Aires", "conversation": null
-            },
-            "metadata": {"kind": "task", "schema": 1}
-        })
+    /// The cases of a conscious, in a directory of their own.
+    fn cases_of_its_own(tag: &str) -> Arc<Cases> {
+        Arc::new(Cases::new(
+            std::env::temp_dir().join(format!("ai-generic-cases-{tag}-{}", Uuid::new_v4())),
+        ))
     }
 
-    /// §3.7: the turn reads its pending tasks from SY.timer of its hive, as task_list reads them
-    /// (its own pending timers), and shows them after the `Now:` line, in the ED's zone, the
-    /// soonest first.
+    /// Pedro's conversation, by mail, as the conscious's tests have it.
+    fn pedros_conversation() -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: "thread:sha256:quote".to_string(),
+            person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
+            io_node: "IO.imap.laura@motherbee".to_string(),
+            channel: Some("email".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
+            reply_target: Some(
+                json!({"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}}),
+            ),
+        }
+    }
+
+    /// §3.1: the turn reads its cases from the node's own file, with no network: the cases of its
+    /// conversation whole, then the map of the others, after the `Now:` line, in the ED's zone.
     #[tokio::test]
-    async fn the_memory_block_shows_the_pending_tasks_sy_timer_lists() {
-        let (dispatcher, mut sy_timer) = fluxbee_sdk::RouterDispatcherTestHarness::new(
-            "AI.generic@motherbee",
-            build_ai_generic_rpc_profile().expect("profile"),
-        );
-        let (mut node, files) = conscious_node("pending-three");
+    async fn the_memory_block_shows_the_turns_cases() {
+        let (mut node, files) = conscious_node("cases-two");
         files.set_zone(&node.node_name, Some("America/Argentina/Buenos_Aires"));
-        node.tasks = Some(Arc::new(
-            TaskTimers::new(dispatcher, "AI.generic@motherbee").expect("timers"),
-        ));
-        let answered = async {
-            let request = sy_timer
-                .next_outgoing()
-                .await
-                .expect("a request to SY.timer");
-            let timers = [
-                listed_task("taaaaa", 1_796_385_600_000, "the first"),
-                listed_task("tbaaaa", 1_796_389_200_000, "the second"),
-                listed_task("tcaaaa", 1_796_392_800_000, "the third"),
-            ];
-            sy_timer
-                .inject(timer_reply(
-                    &request,
-                    fluxbee_sdk::MSG_TIMER_RESPONSE,
-                    json!({"ok": true, "verb": "TIMER_LIST", "count": 3, "timers": timers}),
-                ))
-                .await
-                .expect("SY.timer's answer");
-            request
+        let cases = cases_of_its_own("two");
+        node.cases = Some(cases.clone());
+        let store = cases.store().expect("the store");
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let here = store
+            .open_case(
+                &fluxbee_ai_sdk::NewCase {
+                    what: "Pedro's quote".to_string(),
+                    people: vec![fluxbee_ai_sdk::CasePerson {
+                        ilk: "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string(),
+                        role: fluxbee_ai_sdk::CaseRole::For,
+                        label: "Pedro Ruiz (pedro@client.example)".to_string(),
+                    }],
+                    conversations: vec![fluxbee_ai_sdk::CaseConversation {
+                        conversation: pedros_conversation(),
+                        joined: fluxbee_ai_sdk::CaseJoin::AskedIn,
+                    }],
+                    ..fluxbee_ai_sdk::NewCase::default()
+                },
+                now_ms,
+            )
+            .expect("the store")
+            .expect("opened");
+        let other = store
+            .open_case(
+                &fluxbee_ai_sdk::NewCase {
+                    what: "check the stock".to_string(),
+                    ..fluxbee_ai_sdk::NewCase::default()
+                },
+                now_ms,
+            )
+            .expect("the store")
+            .expect("opened");
+        let origin = TurnOrigin {
+            conversation: Some(pedros_conversation()),
+            ..TurnOrigin::default()
         };
-        let (block, request) = tokio::join!(node.own_memory_prompt_block(&files), answered);
-        assert!(matches!(
-            request.routing.dst,
-            Destination::Unicast(ref dst) if dst == "SY.timer@motherbee"
-        ));
-        assert_eq!(request.meta.msg.as_deref(), Some("TIMER_LIST"));
-        assert_eq!(
-            request.payload["owner_l2_name"],
-            json!("AI.generic@motherbee")
-        );
-        assert_eq!(request.payload["status_filter"], json!("pending"));
+        let block = node.own_memory_prompt_block(&files, &origin).await;
         let lines = block.lines().collect::<Vec<_>>();
         assert!(lines[0].starts_with("Now: "), "{block}");
-        assert_eq!(lines[1], "Your pending tasks (3, the soonest first):");
-        assert_eq!(
-            lines[2],
-            "Task taaaaa · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon \
-             2026-11-30 12:25"
-        );
-        assert_eq!(lines[3], "What: the first");
-        assert_eq!(lines[4], "For: none");
-        assert_eq!(lines[6], "What: the second");
-        assert_eq!(lines[9], "What: the third");
+        assert_eq!(lines[1], "Your cases in this conversation:");
         assert!(
-            lines[11].starts_with("Your MEMORY.md (written by you"),
+            lines[2].starts_with(&format!("Case {here} · open since "))
+                && lines[2].ends_with(" (America/Argentina/Buenos_Aires)"),
+            "{block}"
+        );
+        assert!(
+            block.contains(&format!(
+                "\n\nYour other open cases (1, the soonest alarm first):\n- {other} · check the \
+                 stock · your own · no alarm\nYour MEMORY.md (written by you"
+            )),
             "{block}"
         );
     }
 
-    /// §3.7: SY.timer cannot be reached (its link down), as when it does not answer within the
-    /// bound (the AI SDK's `pending_for_turn` tests that one): the block says the pending tasks could
-    /// not be read now and that task_list shows them, and the turn goes on with the rest of the
-    /// block.
+    /// §3.1: cases that cannot be read: the block says so, and the turn goes on with the rest of
+    /// the block.
     #[tokio::test]
-    async fn the_memory_block_says_when_the_pending_tasks_could_not_be_read() {
-        let (dispatcher, sy_timer) = fluxbee_sdk::RouterDispatcherTestHarness::new(
-            "AI.generic@motherbee",
-            build_ai_generic_rpc_profile().expect("profile"),
-        );
-        drop(sy_timer);
-        let (mut node, files) = conscious_node("pending-silent");
-        node.tasks = Some(Arc::new(
-            TaskTimers::new(dispatcher, "AI.generic@motherbee").expect("timers"),
-        ));
-        let block = node.own_memory_prompt_block(&files).await;
+    async fn the_memory_block_says_when_the_cases_could_not_be_read() {
+        let (mut node, files) = conscious_node("cases-unread");
+        let file = std::env::temp_dir().join(format!("ai-generic-cases-file-{}", Uuid::new_v4()));
+        fs::write(&file, "a file, where the cases' directory goes").expect("a file");
+        node.cases = Some(Arc::new(Cases::new(file.clone())));
+        let block = node
+            .own_memory_prompt_block(&files, &TurnOrigin::default())
+            .await;
         let lines = block.lines().collect::<Vec<_>>();
         assert!(lines[0].starts_with("Now: "), "{block}");
-        assert_eq!(
-            lines[1],
-            "Your pending tasks could not be read now: task_list shows them."
-        );
+        assert_eq!(lines[1], CASES_UNREAD);
         assert!(
             lines[2].starts_with("Your MEMORY.md (written by you"),
             "{block}"
         );
+        let _ = fs::remove_file(&file);
     }
 
     /// docs/digital-executive-v1-tasks.md §2.2: a confirmed ED's MEMORY.md block starts with the
@@ -15763,14 +15881,18 @@ mod tests {
     #[tokio::test]
     async fn the_memory_block_starts_with_the_time_now_in_the_eds_zone() {
         let (node, files) = conscious_node("now-line");
-        let block = node.own_memory_prompt_block(&files).await;
+        let block = node
+            .own_memory_prompt_block(&files, &TurnOrigin::default())
+            .await;
         let first = block.lines().next().expect("a first line");
         assert!(
             first.starts_with("Now: ") && first.ends_with(" (UTC)."),
             "{first}"
         );
         files.set_zone(&node.node_name, Some("America/Argentina/Buenos_Aires"));
-        let block = node.own_memory_prompt_block(&files).await;
+        let block = node
+            .own_memory_prompt_block(&files, &TurnOrigin::default())
+            .await;
         let first = block.lines().next().expect("a first line");
         assert!(
             first.ends_with(" (America/Argentina/Buenos_Aires)."),
@@ -15882,6 +16004,25 @@ mod tests {
         node.tasks = Some(Arc::new(
             TaskTimers::new(dispatcher, "AI.generic@motherbee").expect("timers"),
         ));
+        // The task is an alarm of a case (docs/digital-executive-v1-cases.md §3.4).
+        let cases = cases_of_its_own("due-task");
+        node.cases = Some(cases.clone());
+        let store = cases.store().expect("the store");
+        let task_id = fluxbee_ai_sdk::TaskId::parse("t7k2qm").expect("an id");
+        let case = store
+            .open_case(
+                &fluxbee_ai_sdk::NewCase {
+                    what: "Pedro's quote".to_string(),
+                    alarm: Some(fluxbee_ai_sdk::CaseAlarm {
+                        task: task_id.clone(),
+                        due_ms: 1_796_385_600_000,
+                    }),
+                    ..fluxbee_ai_sdk::NewCase::default()
+                },
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .expect("the store")
+            .expect("opened");
         node.control_plane.write().await.current_state = NodeLifecycleState::Configured;
         *node.behavior.write().await = Some(NodeBehavior::Echo);
         let fire = task_fire_message(json!({
@@ -15906,12 +16047,22 @@ mod tests {
             "{content}"
         );
         assert!(
-            content.contains(
+            content.contains(&format!(
                 "\nTask t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set \
-                 Mon 2026-11-30 12:25\nWhat: send Pedro the updated quote for 40 licenses\nFor: \
-                 Pedro (pedro@client.example)\n"
-            ),
+                 Mon 2026-11-30 12:25\nWhat: send Pedro the updated quote for 40 licenses\nCase: \
+                 {case}\n"
+            )),
             "{content}"
+        );
+        // Its alarm left the case as it came due, with the case's line.
+        let held = store
+            .case(&case, fluxbee_ai_sdk::CASE_LOG_KEPT)
+            .expect("the store")
+            .expect("the case");
+        assert!(held.alarms.is_empty(), "{held:?}");
+        assert_eq!(
+            held.log.last().map(|line| line.text.as_str()),
+            Some("The alarm t7k2qm came due.")
         );
         assert!(
             content.ends_with(
@@ -15952,13 +16103,13 @@ mod tests {
         // The turn's context carries the task, which task_move sets again in it.
         let task = fluxbee_ai_sdk::task_fire_of(&fire, &node.node_name).expect("a task's fire");
         let ctx = BehaviorContext::of_task(&fire, &task);
-        assert_eq!(ctx.task_origin.due.as_ref(), Some(&task));
+        assert_eq!(ctx.origin.due.as_ref(), Some(&task));
         assert_eq!(ctx.thread_id.as_deref(), Some("thread:sha256:quote"));
         assert_eq!(
             ctx.src_ilk.as_deref(),
             Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab")
         );
-        assert_eq!(ctx.conversation, ctx.task_origin.conversation);
+        assert_eq!(ctx.conversation, ctx.origin.conversation);
 
         node.control_plane.write().await.current_state = NodeLifecycleState::Unconfigured;
         assert!(node.on_message(fire).await.expect("on_message").is_none());

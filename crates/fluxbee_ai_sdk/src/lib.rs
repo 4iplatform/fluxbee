@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod capabilities;
 pub mod cases;
+pub mod cases_tools;
 pub mod control_plane;
 pub mod ed_time;
 pub mod errors;
@@ -24,6 +25,7 @@ pub mod tasks_tools;
 pub mod text_payload;
 pub mod thread_state;
 pub mod thread_state_tools;
+pub mod turn_origin;
 pub mod usage;
 pub mod write_first;
 
@@ -38,10 +40,17 @@ pub use capabilities::{
 pub use cases::{
     Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId, CaseJoin,
     CaseJoined, CaseJoining, CaseLine, CaseMap, CasePerson, CaseRef, CaseReference, CaseRefusal,
-    CaseRole, CaseStore, CaseStoreError, CaseSummary, CasesSwept, ExpiredCase, NewCase,
+    CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, CasesSwept, ExpiredCase, NewCase,
     CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX,
     CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT,
     CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+};
+pub use cases_tools::{
+    cancel_alarms, case_arrival, cases_turn_block, render_case, CaseCloseTool, CaseNoteTool,
+    CaseOpenTool, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, TurnCases,
+    CASES_BLOCK_MAX_BYTES, CASES_MAP_SHOWN, CASES_TURN_WHOLE, CASE_CLOSE_TOOL, CASE_NOTE_TOOL,
+    CASE_OPEN_TOOL, CASE_READ_LINES, CASE_READ_TOOL, CASE_SAME_PERSON_SHOWN, CASE_TELL_TOOL,
+    CASE_TEXT_MAX_CHARS, CASE_TO_MAX_CHARS, CASE_WRITE_TOOL,
 };
 pub use control_plane::{
     control_caller_authorized, control_request, is_infrastructure_message, is_vault_secret_changed,
@@ -91,16 +100,15 @@ pub use output::{
     AiFinalOutput, AiUserArtifact,
 };
 pub use own_files::{
-    open_events_block, own_file_hash, own_file_size, OwnFile, OwnFileChange, OwnFileRefusal,
-    OwnFileState, OwnFiles, EVENTS_FILE, EVENTS_FILE_BOUND, MEMORY_FILE, MEMORY_FILE_BOUND,
-    OWN_FILE_NEAR_BOUND_PERCENT,
+    own_file_hash, own_file_size, OwnFile, OwnFileChange, OwnFileRefusal, OwnFileState, OwnFiles,
+    EVENTS_FILE, EVENTS_FILE_BOUND, MEMORY_FILE, MEMORY_FILE_BOUND, OWN_FILE_NEAR_BOUND_PERCENT,
 };
 pub use own_files_tools::{
     warn_own_file_too_large, OwnFileEditTool, OwnFileReadTool, OwnFilesToolsProvider,
     OWN_FILE_EDIT_TOOL, OWN_FILE_READ_TOOL,
 };
 pub use runtime::{
-    busy_reply, runs_without_model, NodeRuntime, RetryPolicy, RuntimeConfig, RuntimeLoad,
+    busy_reply, runs_without_model, NodeRuntime, Outbox, RetryPolicy, RuntimeConfig, RuntimeLoad,
     RuntimeLoadSnapshot, RuntimeLoadState, AI_RUNTIME_CHANNEL, AI_RUNTIME_REPLY_TOO_LARGE,
     AI_RUNTIME_SATURATED, DEFAULT_DIRECT_CAPACITY, DEFAULT_DIRECT_HANDLER_TIMEOUT,
     DEFAULT_DIRECT_USER_CAPACITY, DEFAULT_HANDLER_TIMEOUT,
@@ -113,11 +121,10 @@ pub use summary_refresh::{
     refresh_conversation_summary, SummaryRefreshConfig, SummaryRefreshInput,
 };
 pub use tasks::{
-    build_task_answer, is_task_mark, pending_tasks_block, task_due_prompt_block, task_fire_of,
-    task_mark, PendingTasks, Task, TaskId, TaskOrigin, TaskPayload, TASK_CLIENT_REF_PREFIX,
-    TASK_DUE_MAX, TASK_DUE_MIN, TASK_FOR_MAX_CHARS, TASK_KIND, TASK_LATE_AFTER, TASK_LIST_SHOWN,
-    TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_READ_WITHIN, TASK_SAME_PERSON_SHOWN,
-    TASK_SCHEMA, TASK_TO_MAX_CHARS, TASK_TURN_SHOWN, TASK_WHAT_MAX_CHARS,
+    build_task_answer, is_task_mark, task_due_prompt_block, task_fire_of, task_mark, PendingTasks,
+    Task, TaskId, TaskPayload, TASK_CLIENT_REF_PREFIX, TASK_DUE_MAX, TASK_DUE_MIN, TASK_KIND,
+    TASK_LATE_AFTER, TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_SCHEMA,
+    TASK_WHAT_MAX_CHARS,
 };
 pub use tasks_tools::{
     TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
@@ -135,4 +142,5 @@ pub use thread_state::{LanceDbThreadStateStore, ThreadStateRecord, ThreadStateSt
 pub use thread_state_tools::{
     ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateToolsProvider,
 };
+pub use turn_origin::TurnOrigin;
 pub use usage::{AiAccount, UsageRecorder, UsageRecorderStats, USAGE_RECORDER_QUEUE};

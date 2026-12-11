@@ -50,6 +50,10 @@ const REPLY_TOO_LARGE_ACT: &str = "reply_too_large";
 /// The code of the error a turn gets that the runtime's stop cut (FINDINGS A-454).
 pub const AI_RUNTIME_STOPPED: &str = "ai_runtime_stopped";
 
+/// How long a message a turn's tool writes waits to go (`Outbox::send_into`): with the router's link
+/// down past it, the tool says nothing went rather than hold the turn.
+const OUTBOX_WAIT: Duration = Duration::from_secs(30);
+
 /// How old a task's fire may be for SY.timer to take its `NOT_TAKEN`, with room for the way back:
 /// SY.timer takes one with no answer within 30 s as delivered.
 const FIRE_GIVEN_BACK_WITHIN: Duration = Duration::from_secs(25);
@@ -262,6 +266,94 @@ impl RuntimeLoad {
             speaks_as.add_to_status(payload);
         }
     }
+
+    /// Where the node's tools send a message into a conversation, beside a turn's answer
+    /// (`Outbox`): through the runtime this handle was given to, once it runs.
+    pub fn outbox(&self) -> Outbox {
+        Outbox {
+            metrics: self.metrics.clone(),
+        }
+    }
+}
+
+/// What a turn's tools write into a conversation, beside the turn's answer
+/// (docs/digital-executive-v1-cases.md §3.3): `case_write` and `case_tell`. Each message goes as a
+/// turn's answer goes (`send_reply`): to the conversation's IO, for its person, in its thread, with
+/// its route, stamped as the ED while identity confirms it, with the node's entry in its trace, and
+/// kept to go again for an hour if the IO does not take it (FINDINGS A-454, A-459). Each is a cycle
+/// of its own, on a new trace, so word of one names it alone. A node takes one from its
+/// `RuntimeLoad` and hands it to its tools.
+#[derive(Debug, Clone)]
+pub struct Outbox {
+    metrics: Arc<RuntimeMetrics>,
+}
+
+impl Outbox {
+    /// Sends `payload` now into `conversation`, a `user` message on a trace of its own, and gives
+    /// that trace's id once the router took it. An error, with nothing sent, while the runtime does
+    /// not run, when the router's link stays down past `OUTBOX_WAIT`, and when the router refuses it
+    /// (one past the frame limit).
+    pub async fn send_into(
+        &self,
+        conversation: &CapabilityConversation,
+        payload: Value,
+    ) -> Result<String> {
+        let send = self.metrics.tool_send.get().ok_or_else(|| {
+            AiSdkError::Protocol("the AI runtime does not run: nothing was sent".to_string())
+        })?;
+        let trace_id = uuid::Uuid::new_v4().to_string();
+        let mut message = Message {
+            routing: Routing {
+                src: String::new(),
+                src_l2_name: None,
+                dst: Destination::Unicast(conversation.io_node.clone()),
+                ttl: 16,
+                trace_id: trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                ..Meta::default()
+            },
+            payload,
+        };
+        address_to_conversation(&mut message, conversation);
+        let to = conversation.io_node.clone();
+        match timeout(OUTBOX_WAIT, send.send(to, message, self.metrics.clone())).await {
+            Ok(sent) => sent.map(|()| trace_id),
+            Err(_) => Err(AiSdkError::Timeout(format!(
+                "the router's link stayed down for {} s: nothing was sent",
+                OUTBOX_WAIT.as_secs()
+            ))),
+        }
+    }
+
+    /// A test's outbox: each message, addressed as `send_into` addresses it, goes to `sent` as it
+    /// is, with no runtime to stamp it.
+    #[cfg(test)]
+    pub(crate) fn into_channel(sent: mpsc::UnboundedSender<Message>) -> Self {
+        let outbox = RuntimeLoad::new().outbox();
+        outbox.metrics.tool_send.set(Arc::new(ChannelSend(sent)));
+        outbox
+    }
+}
+
+/// `ToolSend` for a test: the message goes to its channel.
+#[cfg(test)]
+struct ChannelSend(mpsc::UnboundedSender<Message>);
+
+#[cfg(test)]
+#[async_trait]
+impl ToolSend for ChannelSend {
+    async fn send(
+        &self,
+        _to: String,
+        message: Message,
+        _metrics: Arc<RuntimeMetrics>,
+    ) -> Result<()> {
+        self.0
+            .send(message)
+            .map_err(|_| AiSdkError::Protocol("the test's channel is closed".to_string()))
+    }
 }
 
 /// What the AI runtime's load says of its node (FINDINGS A-290).
@@ -420,6 +512,8 @@ struct RuntimeMetrics {
     speaks_as: SpeaksAsCheck,
     /// The answers sent lately, kept for word that one did not reach its node (FINDINGS A-454).
     sent: SentAnswers,
+    /// Where a turn's tools send (`Outbox`), set as the runtime starts.
+    tool_send: ToolSendSlot,
     /// The runtime's stop, and what it has in hand (`NodeRuntime::run_until`).
     stop: Stop,
 }
@@ -852,6 +946,65 @@ struct FrontdeskHandoffSubjectShape {
     attributes: Option<Map<String, Value>>,
 }
 
+/// Where a turn's tools send (`Outbox`), set as the runtime starts (`Lanes::new`).
+#[derive(Default)]
+struct ToolSendSlot(std::sync::OnceLock<Arc<dyn ToolSend>>);
+
+impl ToolSendSlot {
+    fn get(&self) -> Option<Arc<dyn ToolSend>> {
+        self.0.get().cloned()
+    }
+
+    /// Set once: a second runtime on the same handle keeps the first one's.
+    fn set(&self, send: Arc<dyn ToolSend>) {
+        let _ = self.0.set(send);
+    }
+}
+
+impl std::fmt::Debug for ToolSendSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = if self.0.get().is_some() {
+            "set"
+        } else {
+            "unset"
+        };
+        write!(f, "ToolSendSlot({state})")
+    }
+}
+
+/// How a message a turn's tool writes goes: as an answer goes (`send_reply`), but with no stand-in
+/// for one too large, since no one asked for it: the tool says it did not go.
+#[async_trait]
+trait ToolSend: Send + Sync {
+    async fn send(&self, to: String, message: Message, metrics: Arc<RuntimeMetrics>) -> Result<()>;
+}
+
+/// `ToolSend` over the runtime's writer and config.
+struct WriterSend<W: ReplyWriter> {
+    writer: W,
+    config: RuntimeConfig,
+}
+
+#[async_trait]
+impl<W: ReplyWriter> ToolSend for WriterSend<W> {
+    async fn send(
+        &self,
+        to: String,
+        mut message: Message,
+        metrics: Arc<RuntimeMetrics>,
+    ) -> Result<()> {
+        stamp_reply(
+            &mut message,
+            self.writer.uuid(),
+            &self.writer.full_name(),
+            self.config.self_ilk_id.as_deref(),
+            metrics.speaks_as.confirmed().as_deref(),
+        );
+        let note = reply_trace_note(Some(to.as_str()), &mut message);
+        write_reply(&self.writer, &message, &note, &self.config, &metrics).await
+    }
+}
+
 /// Where the runtime sends the answers: the node's connection to its router, or a test's.
 #[async_trait]
 trait ReplyWriter: Clone + Send + Sync + 'static {
@@ -1043,6 +1196,10 @@ impl<N: AiNode + 'static, W: ReplyWriter> Lanes<N, W> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(LoadBounds::of(&config));
         let identity = identity_of_node(&writer.full_name());
+        metrics.tool_send.set(Arc::new(WriterSend {
+            writer: writer.clone(),
+            config: config.clone(),
+        }));
         Self {
             node,
             writer,
@@ -5111,6 +5268,70 @@ mod tests {
             "turn-1"
         );
         assert!(answers.try_recv().is_err(), "nothing for the fire");
+    }
+
+    /// docs/digital-executive-v1-cases.md §3.3: a message a turn's tool writes goes into its
+    /// conversation as an answer goes: to its IO, for its person, in its thread, with its route,
+    /// stamped as the ED while identity confirms it, each on a trace of its own; before the runtime
+    /// runs, nothing goes.
+    #[tokio::test]
+    async fn a_tools_message_goes_into_its_conversation_as_an_answer_goes() {
+        let config = RuntimeConfig {
+            self_ilk_id: Some(CONSCIOUS.to_string()),
+            speaks_as: Some(ED.to_string()),
+            ..RuntimeConfig::default()
+        };
+        let load = RuntimeLoad::new();
+        let outbox = load.outbox();
+        let conversation: CapabilityConversation =
+            serde_json::from_value(task_conversation(Some(mail_reply_target())))
+                .expect("a conversation");
+        let text = |content: &str| json!({"type": "text", "content": content});
+        assert!(
+            outbox.send_into(&conversation, text("Hola")).await.is_err(),
+            "the runtime does not run yet"
+        );
+        load.metrics.speaks_as.record(
+            "AI.ed4qm7k2xa@worker1",
+            ED,
+            Ok(ED.to_string()),
+            Instant::now(),
+        );
+        let node = Arc::new(GatedNode::for_config(&config));
+        let (sent, mut answers) = mpsc::unbounded_channel();
+        let _lanes = Lanes::new(node, TestWriter::new(sent), config, load.metrics.clone());
+        let trace_id = outbox
+            .send_into(&conversation, text("Hola Carlos"))
+            .await
+            .expect("it went");
+        let message = answers.recv().await.expect("the message");
+        assert_eq!(message.routing.trace_id, trace_id);
+        assert!(matches!(
+            message.routing.dst,
+            Destination::Unicast(ref dst) if dst == TASK_IO
+        ));
+        assert_eq!(message.meta.msg_type, "user");
+        assert_eq!(message.meta.thread_id.as_deref(), Some("thread-of-pedro"));
+        assert_eq!(message.meta.dst_ilk.as_deref(), Some(PERSON));
+        assert_eq!(message.meta.src_ilk.as_deref(), Some(ED));
+        assert_eq!(
+            message
+                .meta
+                .context
+                .as_ref()
+                .and_then(|context| context.pointer("/io/reply_target")),
+            Some(&mail_reply_target())
+        );
+        assert_eq!(message.payload["content"], json!("Hola Carlos"));
+        let again = outbox
+            .send_into(&conversation, text("Otra vez"))
+            .await
+            .expect("it went");
+        assert_ne!(again, trace_id, "each on a trace of its own");
+        assert_eq!(
+            answers.recv().await.expect("the second").routing.trace_id,
+            again
+        );
     }
 
     /// §9: a NOT_TAKEN that finds every place of the direct lane taken is not sent, so SY.timer

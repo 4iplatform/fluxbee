@@ -56,7 +56,8 @@ const _: () = assert!(MEMORY_FILE_BOUND + EVENTS_FILE_BOUND <= 64 * 1024);
 pub enum OwnFile {
     /// `MEMORY.md`: how the company works, who is who, its people's preferences.
     Memory,
-    /// `EVENTS.md`: what happened that matters, what the ED promised and what it waits for.
+    /// `EVENTS.md`: what happened that matters, for the short term. What the ED promised and what
+    /// it waits for are its cases' (docs/digital-executive-v1-cases.md §3.5).
     Events,
 }
 
@@ -427,82 +428,11 @@ pub fn events_stamp(zone: EdZone, now: DateTime<Utc>) -> String {
     zone.stamp(now)
 }
 
-/// The mark that closes an entry, `[closed: what happened]` or `[closed]`, as the model writes it:
-/// with no date.
-const CLOSED_MARK: &str = "[closed";
-
-/// The mark of an entry that is not closed, as the card gives it.
-const OPEN_MARK: &str = "[open]";
-
-/// How much of its open lines a turn shows (`open_events_block`), the newest: about 1,000 tokens.
-const OPEN_EVENTS_MAX_BYTES: usize = 4 * 1024;
-
-/// What the ED has open in EVENTS.md (`events`, its text), for the turn of a capability's result and
-/// the one of a due task: each ends something the ED had noted, and an ED left it open and told a
-/// person it was still pending (FINDINGS A-458). Its lines are as the file holds them, so the model
-/// quotes one to close it without reading the file; past `OPEN_EVENTS_MAX_BYTES`, the block counts the
-/// older ones. None when nothing is open.
-///
-/// ```text
-/// What you have open in EVENTS.md:
-/// - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · billing's reconcile of C-77
-/// If this turn finishes one of them, close its line before you answer, with own_file_edit: nothing does that on its own.
-/// ```
-pub fn open_events_block(events: &str) -> Option<String> {
-    let open = events
-        .lines()
-        .filter(|line| line.to_ascii_lowercase().contains(OPEN_MARK))
-        .collect::<Vec<_>>();
-    if open.is_empty() {
-        return None;
-    }
-    let mut bytes = 0;
-    let shown = open
-        .iter()
-        .rev()
-        .take_while(|line| {
-            bytes += line.len() + 1;
-            bytes <= OPEN_EVENTS_MAX_BYTES
-        })
-        .count();
-    let older = open.len() - shown;
-    let first = match older {
-        0 => "What you have open in EVENTS.md:".to_string(),
-        _ => format!("What you have open in EVENTS.md, and {older} older in the file:"),
-    };
-    Some(format!(
-        "{first}\n{}\nIf this turn finishes one of them, close its line before you answer, with \
-         own_file_edit: nothing does that on its own.",
-        open[older..].join("\n")
-    ))
-}
-
-/// `text` with each undated close given `stamp`: `[closed:` becomes `[closed <stamp>:` and
-/// `[closed]` becomes `[closed <stamp>]`. A close that already carries something after the mark
-/// is left as it is.
-fn dated_closes(text: &str, stamp: &str) -> String {
-    let mut out = String::with_capacity(text.len() + stamp.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(CLOSED_MARK) {
-        let after = &rest[at + CLOSED_MARK.len()..];
-        out.push_str(&rest[..at + CLOSED_MARK.len()]);
-        if after.starts_with(':') || after.starts_with(']') {
-            out.push(' ');
-            out.push_str(stamp);
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// `change` as EVENTS.md takes it at `stamp` (§2, FINDINGS A-405): the tool dates the entries, not
 /// the model.
 /// - **An `add`:** each line it brings is an entry, written `- <stamp> · <its text>`. A bullet of its
 ///   own (`- ` or `* `) is dropped, and a blank line is left out.
-/// - **An undated close,** in an added line or in a `replace`'s `new`, takes the stamp too
-///   (`dated_closes`).
-/// - **`old` and a `remove`** are as they came, since they quote the file.
+/// - **A `replace` and a `remove`** are as they came, since they quote the file.
 fn dated_events_change(change: &OwnFileChange, stamp: &str) -> OwnFileChange {
     match change {
         OwnFileChange::Add { text, under } => {
@@ -516,7 +446,7 @@ fn dated_events_change(change: &OwnFileChange, stamp: &str) -> OwnFileChange {
                         .or_else(|| line.strip_prefix("* "))
                         .unwrap_or(line)
                         .trim_start();
-                    format!("- {stamp} · {}", dated_closes(entry, stamp))
+                    format!("- {stamp} · {entry}")
                 })
                 .collect::<Vec<_>>();
             OwnFileChange::Add {
@@ -524,11 +454,7 @@ fn dated_events_change(change: &OwnFileChange, stamp: &str) -> OwnFileChange {
                 under: under.clone(),
             }
         }
-        OwnFileChange::Replace { old, new } => OwnFileChange::Replace {
-            old: old.clone(),
-            new: dated_closes(new, stamp),
-        },
-        OwnFileChange::Remove { .. } => change.clone(),
+        OwnFileChange::Replace { .. } | OwnFileChange::Remove { .. } => change.clone(),
     }
 }
 
@@ -1326,88 +1252,38 @@ mod tests {
     }
 
     /// FINDINGS A-405: each line an `add` brings to EVENTS.md is dated by the tool, its own bullet
-    /// dropped and a blank line left out, and an undated close takes the date too.
+    /// dropped and a blank line left out.
     #[test]
-    fn an_events_add_dates_each_line_and_an_undated_close() {
+    fn an_events_add_dates_each_line() {
         let stamp = "2026-11-30 12:25 (America/Argentina/Buenos_Aires)";
         let change = add(
-            "- [open] promised · Pedro, a quote by Friday\n\n* [closed: sent] waiting · Juan's OK\n  [open] waiting · Ana's number",
-            Some("## Open"),
+            "- Pedro asked for a quote by Friday\n\n* Juan gave his OK\n  Ana's number changed",
+            Some("## Today"),
         );
         assert_eq!(
             dated_events_change(&change, stamp),
             add(
-                "- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] promised · Pedro, a quote by Friday\n\
-                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [closed 2026-11-30 12:25 (America/Argentina/Buenos_Aires): sent] waiting · Juan's OK\n\
-                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · [open] waiting · Ana's number",
-                Some("## Open"),
+                "- 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · Pedro asked for a quote by Friday\n\
+                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · Juan gave his OK\n\
+                 - 2026-11-30 12:25 (America/Argentina/Buenos_Aires) · Ana's number changed",
+                Some("## Today"),
             )
         );
     }
 
-    /// FINDINGS A-405: closing an entry dates its close; `old`, a dated close and a `remove` are as
-    /// they came, a line dated in UTC before the zone (0.1.175) among them.
+    /// FINDINGS A-405: a `replace` and a `remove` are as they came, since they quote the file.
     #[test]
-    fn an_events_close_is_dated_and_old_and_a_remove_are_not() {
+    fn an_events_replace_and_remove_are_as_they_came() {
         let stamp = "2026-12-04 09:02 (America/Argentina/Buenos_Aires)";
+        let change = replace(
+            "- 2026-11-30 15:25 UTC · Pedro asked for a quote",
+            "- 2026-11-30 15:25 UTC · Pedro asked for a quote of 40",
+        );
+        assert_eq!(dated_events_change(&change, stamp), change);
         assert_eq!(
-            dated_events_change(
-                &replace(
-                    "- 2026-11-30 15:25 UTC · [open] promised · Pedro",
-                    "- 2026-11-30 15:25 UTC · [closed: sent] promised · Pedro"
-                ),
-                stamp
-            ),
-            replace(
-                "- 2026-11-30 15:25 UTC · [open] promised · Pedro",
-                "- 2026-11-30 15:25 UTC · [closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires): sent] promised · Pedro"
-            )
+            dated_events_change(&remove("Pedro asked"), stamp),
+            remove("Pedro asked")
         );
-        assert_eq!(
-            dated_events_change(
-                &replace("[closed: a]", "[closed 2026-12-01 10:00 UTC: x] and [closed]"),
-                stamp
-            ),
-            replace(
-                "[closed: a]",
-                "[closed 2026-12-01 10:00 UTC: x] and [closed 2026-12-04 09:02 (America/Argentina/Buenos_Aires)]"
-            )
-        );
-        assert_eq!(
-            dated_events_change(&remove("[closed: a]"), stamp),
-            remove("[closed: a]")
-        );
-    }
-
-    /// FINDINGS A-458: a turn that ends something shows the open lines as the file holds them, and
-    /// past the bound the newest, with how many are left out; nothing with none open.
-    #[test]
-    fn the_open_lines_are_shown_as_the_file_holds_them() {
-        assert_eq!(open_events_block(""), None);
-        let closed = "- 2026-12-07 20:14 (UTC) · [closed 2026-12-07 20:15 (UTC): told Ana] C-99";
-        assert_eq!(open_events_block(closed), None);
-        let open = "- 2026-12-07 20:14 (UTC) · [open] waiting · billing's reconcile of C-77";
-        assert_eq!(
-            open_events_block(&format!("{closed}\n{open}\n{closed}\n")).as_deref(),
-            Some(
-                format!(
-                    "What you have open in EVENTS.md:\n{open}\nIf this turn finishes one of them, \
-                     close its line before you answer, with own_file_edit: nothing does that on \
-                     its own."
-                )
-                .as_str()
-            )
-        );
-        let many = (0..100)
-            .map(|n| format!("- [open] {n:03} {}", "x".repeat(87)))
-            .collect::<Vec<_>>();
-        let block = open_events_block(&many.join("\n")).expect("a block");
-        assert!(
-            block.starts_with("What you have open in EVENTS.md, and 60 older in the file:\n"),
-            "{block}"
-        );
-        assert!(!block.contains("[open] 059 ") && block.contains("[open] 060 "));
-        assert!(block.contains("[open] 099 "));
     }
 
     /// The date of the store's EVENTS.md line, and the rest of it.
@@ -1425,7 +1301,7 @@ mod tests {
         let files = OwnFiles::new(&dir);
         assert_eq!(files.zone(), EdZone::UTC);
         let events = files
-            .change(OwnFile::Events, &add("[open] waiting · Juan's OK", None))
+            .change(OwnFile::Events, &add("Juan gave his OK", None))
             .await
             .expect("change")
             .expect("written");
@@ -1435,13 +1311,13 @@ mod tests {
             stamp.ends_with(" (UTC)") && stamp.as_bytes()[4] == b'-',
             "{stamp}"
         );
-        assert_eq!(entry, "[open] waiting · Juan's OK\n");
+        assert_eq!(entry, "Juan gave his OK\n");
         let memory = files
-            .change(OwnFile::Memory, &add("- [closed: kept] as written", None))
+            .change(OwnFile::Memory, &add("- kept as written", None))
             .await
             .expect("change")
             .expect("written");
-        assert_eq!(memory.text, "- [closed: kept] as written\n");
+        assert_eq!(memory.text, "- kept as written\n");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1453,7 +1329,7 @@ mod tests {
         let dir = temp_dir("zone");
         let files = OwnFiles::new(&dir);
         files
-            .change(OwnFile::Events, &add("[open] before the zone", None))
+            .change(OwnFile::Events, &add("before the zone", None))
             .await
             .expect("change")
             .expect("written");
@@ -1466,7 +1342,7 @@ mod tests {
             zone
         );
         let events = files
-            .change(OwnFile::Events, &add("[open] in the zone", None))
+            .change(OwnFile::Events, &add("in the zone", None))
             .await
             .expect("change")
             .expect("written");
@@ -1478,7 +1354,7 @@ mod tests {
             stamp.ends_with(" (America/Argentina/Buenos_Aires)"),
             "{stamp}"
         );
-        assert_eq!(entry, "[open] in the zone");
+        assert_eq!(entry, "in the zone");
 
         for no_zone in [Some("Mars/Olympus"), Some("  "), None] {
             assert_eq!(

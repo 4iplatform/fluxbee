@@ -1,0 +1,3040 @@
+//! The ED's six functions over its cases (docs/digital-executive-v1-cases.md §3.2): `case_open`,
+//! `case_write`, `case_tell`, `case_note`, `case_read` and `case_close`, over the conscious's own
+//! registry (`crate::cases`); and what a turn reads of its cases (§3.1, `cases_turn_block`).
+//!
+//! - **Offered like the tasks:** to a node whose config names the person it speaks as, a Digital
+//!   Executive's conscious, made per turn with the ED its runtime confirms then, the ED's zone and
+//!   the turn's origin (`TurnOrigin`, never the model's). While identity does not confirm the ED
+//!   they answer `not_confirmed`.
+//! - **A case is named by its id,** `c4m2xa`, as the turn's blocks write it.
+//! - **Writing now** (§3.3): `case_write` and `case_tell` send in the turn, through the runtime's
+//!   `Outbox`, as a turn's answer goes. The text is the message as it goes: a first message follows
+//!   its channel's rule, which its IO keeps (on mail, its first line is `Subject: …`).
+//! - **Whom `case_write` writes to** is found as `crate::write_first` finds them: a name registered
+//!   with one, or an address; one nobody registered goes only if it is written in the message the
+//!   ED answers. The conversation is opened through the ED's own IO for that channel: today, its
+//!   mailbox.
+//! - **A tool given no case opens one** (§9.1): in this conversation, for its person, and says so.
+//! - **Each call writes once,** after what it sends: a message that went and was not recorded says
+//!   so (`not_recorded`), with an ERROR, and is never sent again by itself.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use fluxbee_sdk::identity::{person_address, IdentityIchOption};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::capabilities::CapabilityConversation;
+use crate::cases::{
+    Case, CaseAuthor, CaseCloser, CaseConversation, CaseId, CaseJoin, CaseJoining, CasePerson,
+    CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, ExpiredCase, NewCase,
+    CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_IDLE_DAYS, CASE_LINE_MAX_CHARS,
+    CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+};
+use crate::ed_time::EdZone;
+use crate::function_calling::{
+    AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
+};
+use crate::runtime::Outbox;
+use crate::tasks::{one_line, TaskId};
+use crate::tasks_tools::{
+    arguments, not_confirmed_error, tool_error, within, TaskTimers, NOT_CONFIRMED, TOO_LONG,
+};
+use crate::text_payload::build_text_response;
+use crate::turn_origin::TurnOrigin;
+use crate::write_first::{
+    mailbox_of, name_matches, open_conversation, resolve_to, words_of, ToRefused, NOT_OPENED,
+    NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON, SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
+};
+use crate::{AiSdkError, Result};
+
+/// The tools' names.
+pub const CASE_OPEN_TOOL: &str = "case_open";
+pub const CASE_WRITE_TOOL: &str = "case_write";
+pub const CASE_TELL_TOOL: &str = "case_tell";
+pub const CASE_NOTE_TOOL: &str = "case_note";
+pub const CASE_READ_TOOL: &str = "case_read";
+pub const CASE_CLOSE_TOOL: &str = "case_close";
+
+/// The cases a turn shows whole (§3.1): those of its conversation first, then the person's in
+/// other conversations; a due task's case besides.
+pub const CASES_TURN_WHOLE: usize = 3;
+
+/// The other open cases a turn's map shows, one line each, the soonest alarm first (§3.1).
+pub const CASES_MAP_SHOWN: usize = 10;
+
+/// What a turn's case blocks take together (§2.5), as the capabilities' block (A-479): what does not
+/// fit is named by id, for `case_read`.
+pub const CASES_BLOCK_MAX_BYTES: usize = 8 * 1024;
+
+/// The lines of a case's log `case_read` gives, its last.
+pub const CASE_READ_LINES: usize = 50;
+
+/// `case_write`'s `to` and `case_tell`'s `whom`, in characters: a name or an address.
+pub const CASE_TO_MAX_CHARS: usize = 200;
+
+/// A message `case_write` or `case_tell` sends, in characters: it goes in one message, never past
+/// the frame's 64 KiB.
+pub const CASE_TEXT_MAX_CHARS: usize = 10_000;
+
+/// The same person's other open cases `case_open` answers.
+pub const CASE_SAME_PERSON_SHOWN: usize = 5;
+
+/// What a line of the map shows of what a case is about, in characters.
+const MAP_WHAT_CHARS: usize = 120;
+
+/// What the tools name their refusals with (their cards' `errors`), beside the store's
+/// (`CaseRefusal::code`) and those of the person `case_write` finds (`crate::write_first`).
+const CASES_UNAVAILABLE: &str = "cases_unavailable";
+const WHAT_MISSING: &str = "what_missing";
+const NOT_IN_CASE: &str = "not_in_case";
+const THIS_CONVERSATION: &str = "this_conversation";
+const NOT_SENT: &str = "not_sent";
+const NOT_RECORDED: &str = "not_recorded";
+const TOO_MANY_CASES: &str = "too_many_cases";
+const CASE_FULL: &str = "case_full";
+const NO_SUCH_CASE: &str = "no_such_case";
+const CASE_CLOSED: &str = "case_closed";
+
+/// When a message gets the tools: as the tasks.
+const CASES_PRESENT_WHEN: &str = "the agent's config names the person it speaks as \
+    (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity \
+    confirms that person";
+
+/// What an input naming a case says (`task_add`'s too).
+pub(crate) const CASE_INPUT: &str = "The case's id, as your turn writes it: `c4m2xa`.";
+
+const OPEN_SUMMARY: &str =
+    "Open a case: work you carry for someone, with its people, conversations, log and alarms.";
+
+const OPEN_WHEN: &str = "When someone asks for something that outlasts this answer: asking \
+    someone else, a wait, a reminder. One case per thing: if one of your cases is it already, use \
+    that one. case_write and task_add open one by themselves when given no case.";
+
+const OPEN_FOR_LIMIT: &str = "It opens in this conversation, for its person; on a turn with no \
+    person, it is your own.";
+
+const OPEN_RETURNS: &str = "`{status: \"ok\", case, opened, same_person?}`: its id, and this \
+    person's other open cases: if one is the same thing, close this one.";
+
+const WRITE_SUMMARY: &str = "Write to someone new for a case: open a conversation with them and \
+    send your message now.";
+
+const WRITE_WHEN: &str = "When someone asks you to write to a person, or you must write first. \
+    It goes now; their answer comes in its own conversation, which the case shows you. To write \
+    again to someone the case has, use case_tell.";
+
+const WRITE_TEXT_LIMIT: &str = "`text` is the message as it goes: on mail, its first line is \
+    `Subject: …`, then a blank line and the body.";
+
+const WRITE_TO_LIMIT: &str = "`to` is a name or an address: a name finds only people registered \
+    with one. An address nobody registered goes only if it is written in the message you answer.";
+
+const WRITE_CASE_LIMIT: &str = "`case` is the case it is for. Without it, a case about `what` \
+    opens in this conversation, for its person: the answer says so.";
+
+const WRITE_IO_LIMIT: &str = "It goes through your own connection for that channel: today, your \
+    mailbox.";
+
+const WRITE_RETURNS: &str =
+    "`{status: \"ok\", case, to, sent, opened?}`: its case, whom it went to, and the case it \
+    opened.";
+
+const TELL_SUMMARY: &str =
+    "Write now to someone of a case, in the conversation the case has with them.";
+
+const TELL_WHEN: &str = "To tell someone of a case what came of it, or ask them again, from \
+    another conversation. Never for this conversation's person: your answer goes to them.";
+
+const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, as the case's block names them: a \
+    name or an address.";
+
+const TELL_TEXT_LIMIT: &str = "`text` is the message as it goes. Where they have not written yet, \
+    it is a first message again: on mail, its first line is `Subject: …`.";
+
+const TELL_RETURNS: &str = "`{status: \"ok\", case, to, sent}`: whom it went to, and where.";
+
+const NOTE_SUMMARY: &str = "Add a line of your own to a case's log.";
+
+const NOTE_WHEN: &str = "When something about the case will matter later: what someone said or \
+    promised, a fact. The software logs what it does: who wrote, its alarms, when it closed.";
+
+const NOTE_RETURNS: &str = "`{status: \"ok\", case}`: the line is in its log.";
+
+const READ_SUMMARY: &str = "Read a case whole: its people, conversations, alarms and log.";
+
+const READ_WHEN: &str = "When your turn names a case without showing it whole, or you need more \
+    of its log.";
+
+const READ_RETURNS: &str = "`{status: \"ok\", case, text}`: the case, whole.";
+
+const CLOSE_SUMMARY: &str = "Close a case with what came of it; its pending tasks are canceled.";
+
+const CLOSE_WHEN: &str = "When the case is done or dropped, after you told whom it is for.";
+
+const CLOSE_RETURNS: &str = "`{status: \"ok\", case, outcome, canceled, not_canceled?}`: its \
+    tasks canceled, and those SY.timer did not cancel.";
+
+const WHAT_INPUT: &str = "What it is about, with what you will need: `whether Carlos can deliver \
+    on the 15th`.";
+
+const WRITE_WHAT_INPUT: &str = "With no `case`: what the case it opens is about.";
+
+const TO_INPUT: &str = "Whom to write to, as you know them: a name or an address.";
+
+const TEXT_INPUT: &str = "The message, as it goes.";
+
+const WHOM_INPUT: &str = "Whom of the case: a name or an address, as its block names them.";
+
+const LINE_INPUT: &str = "One line: `Carlos asked for the drawings first`.";
+
+const OUTCOME_INPUT: &str = "What came of it: `Carlos delivers on the 15th; Juan told`.";
+
+const CASES_UNAVAILABLE_MEANING: &str = "Your cases could not be read or written: nothing was \
+    done. `retryable` says whether trying again may help.";
+
+const NO_SUCH_CASE_MEANING: &str = "No case of yours has that id: your turn shows your open cases.";
+
+const CASE_CLOSED_MEANING: &str = "That case is closed: open a new one if there is more to do.";
+
+const WHAT_MISSING_MEANING: &str =
+    "With no `case` a new case opens: write in `what` what it is about.";
+
+const NOT_IN_CASE_MEANING: &str = "No one of the case is `whom`, or the case has no conversation \
+    with them: case_write writes to someone new.";
+
+const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write the address of \
+    the one you mean.";
+
+const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person: write it in your \
+    answer.";
+
+const NOT_SENT_MEANING: &str = "It did not go, and nothing was recorded. `retryable` says whether \
+    trying again may help.";
+
+const NOT_RECORDED_MEANING: &str = "It went, but the case did not record it: never send it again.";
+
+const CASES_TOO_LONG_MEANING: &str = "A text is past its bound: the message names which. Shorten \
+    it.";
+
+const NO_MAILBOX_MEANING: &str = "You have no connection of your own that writes first: tell \
+    whoever asked.";
+
+const NOT_REGISTERED_MEANING: &str = "Nobody registered the address in `to`, and it is not \
+    written in the message you answer: ask for it to be written there.";
+
+const NO_SUCH_PERSON_MEANING: &str = "Nobody you can write to has the name in `to` (a name finds \
+    only people registered with one), or `to` is no address one writes to, yours among them.";
+
+const NOT_OPENED_MEANING: &str = "Your mailbox did not open the conversation, or did not answer: \
+    nothing was sent. `retryable` says whether trying again may help.";
+
+fn write_several_meaning() -> String {
+    format!(
+        "Several people have the name in `to`: the message names up to {TO_PEOPLE_NAMED}, each \
+         with an address. Write `to` with the address of the one you mean, or ask which one."
+    )
+}
+
+fn too_many_cases_meaning() -> String {
+    format!("You keep {OPEN_CASES_MAX} open cases: close the ones that are done first.")
+}
+
+fn case_full_meaning() -> String {
+    format!(
+        "The case holds {CASE_PEOPLE_MAX} people or {CASE_CONVERSATIONS_MAX} conversations \
+         already."
+    )
+}
+
+pub(crate) fn cases_unavailable_error() -> ToolErrorCode {
+    ToolErrorCode::new(CASES_UNAVAILABLE, CASES_UNAVAILABLE_MEANING)
+}
+
+pub(crate) fn no_such_case_error() -> ToolErrorCode {
+    ToolErrorCode::new(NO_SUCH_CASE, NO_SUCH_CASE_MEANING)
+}
+
+pub(crate) fn case_closed_error() -> ToolErrorCode {
+    ToolErrorCode::new(CASE_CLOSED, CASE_CLOSED_MEANING)
+}
+
+pub(crate) fn too_many_cases_error() -> ToolErrorCode {
+    ToolErrorCode::new(TOO_MANY_CASES, too_many_cases_meaning())
+}
+
+fn cases_too_long_error() -> ToolErrorCode {
+    ToolErrorCode::new(TOO_LONG, CASES_TOO_LONG_MEANING)
+}
+
+/// The instant `ms` names.
+fn at(ms: i64) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp_millis(ms).unwrap_or_default()
+}
+
+/// A store's refusal, as `tool` answers it: its code and its words, with the field, its length and
+/// its bound for a text too long.
+pub(crate) fn refusal_error(tool: &str, refusal: &CaseRefusal) -> Value {
+    let mut error = tool_error(tool, refusal.code(), &refusal.message(), false);
+    if let CaseRefusal::TooLong { field, chars, max } = refusal {
+        error["field"] = json!(field);
+        error["chars"] = json!(chars);
+        error["bound"] = json!(max);
+    }
+    error
+}
+
+/// A store that failed, as `tool` answers it: `cases_unavailable`, which trying again may help
+/// unless the file holds what this node cannot read.
+pub(crate) fn store_error(tool: &str, err: &CaseStoreError) -> Value {
+    tool_error(
+        tool,
+        CASES_UNAVAILABLE,
+        &format!("your cases could not be read or written: {err}. Nothing was done."),
+        matches!(err, CaseStoreError::Sqlite(_) | CaseStoreError::Io(_)),
+    )
+}
+
+/// The open case `named` names, as the model wrote its id, whole with no log; or the refusal:
+/// `no_such_case`, `case_closed`, or `cases_unavailable`.
+fn open_case_of(tool: &str, store: &CaseStore, named: &str) -> std::result::Result<Case, Value> {
+    let refused = |refusal: CaseRefusal| {
+        let mut error = refusal_error(tool, &refusal);
+        error["case"] = json!(named.trim());
+        error
+    };
+    let Some(id) = CaseId::parse(named) else {
+        return Err(refused(CaseRefusal::NoSuchCase));
+    };
+    match store.case(&id, 0) {
+        Ok(Some(case)) if case.closed.is_none() => Ok(case),
+        Ok(Some(_)) => Err(refused(CaseRefusal::CaseClosed)),
+        Ok(None) => Err(refused(CaseRefusal::NoSuchCase)),
+        Err(err) => Err(store_error(tool, &err)),
+    }
+}
+
+/// The id of the open case `named` names (`open_case_of`).
+pub(crate) fn case_named(
+    tool: &str,
+    store: &CaseStore,
+    named: &str,
+) -> std::result::Result<CaseId, Value> {
+    open_case_of(tool, store, named).map(|case| case.id)
+}
+
+/// Whether one more case opens (§2.5): `too_many_cases` past `OPEN_CASES_MAX`.
+pub(crate) fn room_for_a_case(tool: &str, store: &CaseStore) -> std::result::Result<(), Value> {
+    match store.open_count() {
+        Ok(open) if open < OPEN_CASES_MAX => Ok(()),
+        Ok(_) => Err(refusal_error(tool, &CaseRefusal::TooManyCases)),
+        Err(err) => Err(store_error(tool, &err)),
+    }
+}
+
+/// Identity's entries, read now; none, with a WARN, when they cannot be read: a case then names its
+/// person by ILK.
+pub(crate) fn read_entries(timers: &TaskTimers) -> Vec<IdentityIchOption> {
+    timers.entries().unwrap_or_else(|err| {
+        tracing::warn!(
+            node_name = %timers.node_name(),
+            error = %err,
+            "identity's entries could not be read: a case names its person by ILK"
+        );
+        Vec::new()
+    })
+}
+
+/// The ED's tenant, as identity holds its ILK; else the person's own.
+fn tenant_for(entries: &[IdentityIchOption], ed: &str, ilk: &str) -> Option<String> {
+    let tenant_of = |of: &str| {
+        entries
+            .iter()
+            .flat_map(|entry| entry.ilks.iter())
+            .find(|held| held.ilk_id.eq_ignore_ascii_case(of))
+            .map(|held| held.tenant_id.clone())
+    };
+    tenant_of(ed).or_else(|| tenant_of(ilk))
+}
+
+/// How a case names the person `ilk` (§2.1): identity's name and their address on `channel`,
+/// `Juan Perez (juan@acme.example)`; the one of them it has; else the ILK.
+pub(crate) fn person_label(
+    entries: &[IdentityIchOption],
+    ed: &str,
+    channel: Option<&str>,
+    ilk: &str,
+) -> String {
+    let name = entries
+        .iter()
+        .flat_map(|entry| entry.ilks.iter())
+        .filter(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
+        .find_map(|held| {
+            held.display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+        });
+    let address = channel
+        .zip(tenant_for(entries, ed, ilk))
+        .and_then(|(channel, tenant)| person_address(entries, channel, &tenant, ilk));
+    match (name, address) {
+        (Some(name), Some(address)) => format!("{name} ({address})"),
+        (Some(name), None) => name,
+        (None, Some(address)) => address,
+        (None, None) => ilk.to_string(),
+    }
+}
+
+/// Whether `node` is an IO's (`IO.<name>@<hive>`): only an IO's conversation joins a case, as only
+/// one carries a capability's result.
+fn is_io_node(node: &str) -> bool {
+    let node = node.trim();
+    node.starts_with("IO.") && node.contains('@')
+}
+
+/// The case a tool given none opens (§9.1): about `what`, in the turn's conversation, for its
+/// person, named from identity's `entries`; of the ED's own on a turn with no conversation of an IO.
+/// With the label of whom it is for.
+pub(crate) fn turn_case(
+    entries: &[IdentityIchOption],
+    ed: &str,
+    origin: &TurnOrigin,
+    what: &str,
+) -> (NewCase, Option<String>) {
+    let mut new = NewCase {
+        what: what.to_string(),
+        ..NewCase::default()
+    };
+    let Some(conversation) = origin
+        .conversation
+        .as_ref()
+        .filter(|conversation| is_io_node(&conversation.io_node))
+    else {
+        return (new, None);
+    };
+    new.conversations.push(CaseConversation {
+        conversation: conversation.clone(),
+        joined: CaseJoin::AskedIn,
+    });
+    let Some(ilk) = conversation
+        .person_ilk
+        .as_deref()
+        .map(str::trim)
+        .filter(|ilk| !ilk.is_empty())
+    else {
+        return (new, None);
+    };
+    let label = person_label(entries, ed, conversation.channel.as_deref(), ilk);
+    new.people.push(CasePerson {
+        ilk: ilk.to_string(),
+        role: CaseRole::For,
+        label: label.clone(),
+    });
+    (new, Some(label))
+}
+
+/// How a tool's answer says it opened a case.
+pub(crate) fn opened_sentence(id: &CaseId, for_label: Option<&str>) -> String {
+    match for_label {
+        Some(label) => format!("Case {id} opened, for {label}, in this conversation."),
+        None => format!("Case {id} opened, of your own."),
+    }
+}
+
+/// A conversation's channel, as a case's lines name it.
+fn channel_of(conversation: &CapabilityConversation) -> &str {
+    conversation
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|channel| !channel.is_empty())
+        .unwrap_or("its channel")
+}
+
+/// Where a case's person is talked with, as its block says it: in the turn's conversation `here`,
+/// in theirs, in several, or in none.
+fn where_person(case: &Case, person: &CasePerson, here: Option<&str>) -> String {
+    let theirs = case
+        .conversations
+        .iter()
+        .filter(|entry| {
+            entry
+                .conversation
+                .person_ilk
+                .as_deref()
+                .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
+        })
+        .collect::<Vec<_>>();
+    if theirs
+        .iter()
+        .any(|entry| Some(entry.conversation.thread_id.as_str()) == here)
+    {
+        return ", in this conversation".to_string();
+    }
+    match theirs.as_slice() {
+        [] => ", with no conversation".to_string(),
+        [one] => format!(
+            ", in their conversation ({})",
+            channel_of(&one.conversation)
+        ),
+        [first, ..] => format!(
+            ", in {} conversations ({})",
+            theirs.len(),
+            channel_of(&first.conversation)
+        ),
+    }
+}
+
+/// A case, whole, as a turn and `case_read` show it, its times in `zone`, `here` the turn's
+/// thread:
+///
+/// ```text
+/// Case c4m2xa · open since Thu 2026-12-10 10:30 (America/Argentina/Buenos_Aires)
+/// What: whether Carlos can deliver on the 15th
+/// For: Juan Perez (juan@acme.example), in this conversation
+/// Asked: Carlos Medina (carlos@proveedor.example), in their conversation (email)
+/// Alarms: t7k2qm due Fri 2026-12-11 10:30
+/// Log, its last 2 lines:
+/// - Thu 2026-12-10 10:31 · You wrote to Carlos Medina (carlos@proveedor.example), in a new conversation (email).
+/// - Thu 2026-12-10 10:31 · The alarm t7k2qm was set, due Fri 2026-12-11 10:30: tell Juan.
+/// ```
+pub fn render_case(case: &Case, zone: EdZone, here: Option<&str>) -> String {
+    let mut lines = Vec::new();
+    lines.push(match &case.closed {
+        None => format!(
+            "Case {} · open since {} ({})",
+            case.id,
+            zone.day_date_time(at(case.opened_at_ms)),
+            zone.name()
+        ),
+        Some(closed) => format!(
+            "Case {} · opened {} · closed {} ({}), by {}: {}",
+            case.id,
+            zone.day_date_time(at(case.opened_at_ms)),
+            zone.day_date_time(at(closed.at_ms)),
+            zone.name(),
+            match closed.by {
+                CaseCloser::Ed => "you",
+                CaseCloser::Cap => "the software",
+            },
+            closed.outcome
+        ),
+    });
+    lines.push(format!("What: {}", case.what));
+    let mut for_anyone = false;
+    for person in &case.people {
+        let role = match person.role {
+            CaseRole::For => {
+                for_anyone = true;
+                "For"
+            }
+            CaseRole::Asked => "Asked",
+        };
+        lines.push(format!(
+            "{role}: {}{}",
+            person.label,
+            where_person(case, person, here)
+        ));
+    }
+    if !for_anyone {
+        lines.insert(2, "For: you, a case of your own".to_string());
+    }
+    lines.push(if case.alarms.is_empty() {
+        "Alarms: none".to_string()
+    } else {
+        format!(
+            "Alarms: {}",
+            case.alarms
+                .iter()
+                .map(|alarm| format!(
+                    "{} due {}",
+                    alarm.task,
+                    zone.day_date_time(at(alarm.due_ms))
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    });
+    if case.log.is_empty() {
+        lines.push("Log: empty".to_string());
+    } else {
+        lines.push(if case.log_kept > case.log.len() {
+            format!(
+                "Log, its last {} lines of {}:",
+                case.log.len(),
+                case.log_kept
+            )
+        } else {
+            format!("Log, its last {} lines:", case.log.len())
+        });
+        for line in &case.log {
+            let text = match line.author {
+                CaseAuthor::Ed => format!("Your note: {}", line.text),
+                CaseAuthor::Software => line.text.clone(),
+            };
+            lines.push(format!("- {} · {text}", zone.day_date_time(at(line.at_ms))));
+        }
+    }
+    lines.join("\n")
+}
+
+/// `text` cut at `max` characters, with `…` where it was cut.
+fn shortened(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut cut = text.chars().take(max).collect::<String>();
+    cut.push('…');
+    cut
+}
+
+/// A case in one line, as the map and `case_open`'s `same_person` write it:
+/// `- c4m2xa · whether Carlos can deliver… · for Juan Perez (juan@acme.example) · alarm Fri
+/// 2026-12-11 10:30`.
+fn case_line(
+    id: &CaseId,
+    what: &str,
+    for_label: Option<&str>,
+    next_alarm: Option<i64>,
+    zone: EdZone,
+) -> String {
+    format!(
+        "- {id} · {} · {} · {}",
+        shortened(what, MAP_WHAT_CHARS),
+        match for_label {
+            Some(label) => format!("for {label}"),
+            None => "your own".to_string(),
+        },
+        match next_alarm {
+            Some(due_ms) => format!("alarm {}", zone.day_date_time(at(due_ms))),
+            None => "no alarm".to_string(),
+        }
+    )
+}
+
+fn summary_line(summary: &CaseSummary, zone: EdZone) -> String {
+    case_line(
+        &summary.id,
+        &summary.what,
+        summary.for_label.as_deref(),
+        summary.next_alarm.as_ref().map(|alarm| alarm.due_ms),
+        zone,
+    )
+}
+
+fn whole_case_line(case: &Case, zone: EdZone) -> String {
+    let for_label = case
+        .people
+        .iter()
+        .find(|person| person.role == CaseRole::For)
+        .map(|person| person.label.as_str());
+    case_line(
+        &case.id,
+        &case.what,
+        for_label,
+        case.alarms.first().map(|alarm| alarm.due_ms),
+        zone,
+    )
+}
+
+/// What a turn reads of its cases (§3.1), and what the read did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TurnCases {
+    /// The block, after the `Now:` line of MEMORY.md's.
+    pub block: String,
+    /// The cases the cap closed in this read, with their alarms to cancel on SY.timer.
+    pub expired: Vec<ExpiredCase>,
+    /// The cases the block shows whole.
+    pub whole: Vec<CaseId>,
+}
+
+/// Where a case shown whole belongs in a turn's block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The case of the task due in the turn.
+    Due,
+    /// A case of the turn's conversation.
+    Here,
+    /// A case of the turn's person, in another conversation.
+    Person,
+}
+
+/// What a turn reads of its cases (§3.1), at `now`, in `zone`, from `origin`. First the cap runs
+/// (`CaseStore::sweep`). Then, whole and in this order:
+/// - on a task's due turn, its case;
+/// - the open cases of the turn's conversation;
+/// - the open cases of its person in other conversations;
+///
+/// up to `CASES_TURN_WHOLE` of the last two. Then the map of the other open cases, the soonest
+/// alarm first, up to `CASES_MAP_SHOWN`; and the cases the cap closed, named once. Together within
+/// `CASES_BLOCK_MAX_BYTES`: the map first, then each case that fits; one that does not is named by
+/// id.
+pub fn cases_turn_block(
+    store: &CaseStore,
+    zone: EdZone,
+    now: DateTime<Utc>,
+    origin: &TurnOrigin,
+) -> std::result::Result<TurnCases, CaseStoreError> {
+    let swept = store.sweep(now.timestamp_millis())?;
+    let here = origin
+        .conversation
+        .as_ref()
+        .map(|conversation| conversation.thread_id.as_str());
+    let person = origin
+        .conversation
+        .as_ref()
+        .and_then(|conversation| conversation.person_ilk.as_deref())
+        .map(str::trim)
+        .filter(|ilk| !ilk.is_empty());
+    let mut whole: Vec<(Shown, Case)> = Vec::new();
+    let mut seen: Vec<CaseId> = Vec::new();
+    if let Some(id) = &origin.due_case {
+        if let Some(case) = store.case(id, CASE_LOG_SHOWN)? {
+            seen.push(case.id.clone());
+            whole.push((Shown::Due, case));
+        }
+    }
+    let mut candidates = Vec::new();
+    for id in match here {
+        Some(thread) => store.of_conversation(thread)?,
+        None => Vec::new(),
+    } {
+        if !seen.contains(&id) {
+            seen.push(id.clone());
+            candidates.push((Shown::Here, id));
+        }
+    }
+    for id in match person {
+        Some(ilk) => store.of_person(ilk)?,
+        None => Vec::new(),
+    } {
+        if !seen.contains(&id) {
+            seen.push(id.clone());
+            candidates.push((Shown::Person, id));
+        }
+    }
+    let mut shown: Vec<CaseId> = whole.iter().map(|(_, case)| case.id.clone()).collect();
+    for (place, id) in candidates.into_iter().take(CASES_TURN_WHOLE) {
+        if let Some(case) = store.case(&id, CASE_LOG_SHOWN)? {
+            shown.push(case.id.clone());
+            whole.push((place, case));
+        }
+    }
+    let map = store.map(CASES_MAP_SHOWN, &shown)?;
+
+    // The map first, then each case that fits.
+    let mut map_text = Vec::new();
+    let others = map.open.len() + map.more;
+    if others > 0 {
+        let mut lines = vec![if whole.is_empty() {
+            format!("Your open cases ({others}, the soonest alarm first):")
+        } else {
+            format!("Your other open cases ({others}, the soonest alarm first):")
+        }];
+        lines.extend(map.open.iter().map(|summary| summary_line(summary, zone)));
+        if map.more > 0 {
+            lines.push(format!("and {} more, with later alarms or none.", map.more));
+        }
+        map_text.push(lines.join("\n"));
+    }
+    if !map.expired.is_empty() {
+        map_text.push(format!(
+            "Closed by the software, as nothing moved in them for {CASE_IDLE_DAYS} days: {}. \
+             Tell whom you owed, if anyone.",
+            map.expired
+                .iter()
+                .map(|summary| format!("{} ({})", summary.id, shortened(&summary.what, 60)))
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    // Within the bound: the map, then the line naming the cases cut as long as it may be, then each
+    // case that fits with its section's heading. Each part takes its text and the blank line after.
+    let their_label = whole
+        .iter()
+        .filter(|(place, _)| *place == Shown::Person)
+        .find_map(|(_, case)| {
+            case.people
+                .iter()
+                .find(|held| person.is_some_and(|ilk| held.ilk.eq_ignore_ascii_case(ilk)))
+                .map(|held| held.label.clone())
+        });
+    let headings = [
+        "The case of your task due now:".to_string(),
+        "Your cases in this conversation:".to_string(),
+        match &their_label {
+            Some(label) => format!("Your other cases with {label}:"),
+            None => "Your other cases with this conversation's person:".to_string(),
+        },
+    ];
+    let all_ids = whole
+        .iter()
+        .map(|(_, case)| case.id.to_string())
+        .collect::<Vec<_>>();
+    let mut room = CASES_BLOCK_MAX_BYTES
+        .saturating_sub(map_text.iter().map(|text| text.len() + 2).sum::<usize>())
+        .saturating_sub(cut_line(&all_ids).len() + 2);
+    let mut sections: [Vec<String>; 3] = Default::default();
+    let mut cut = Vec::new();
+    let mut whole_ids = Vec::new();
+    for (place, case) in &whole {
+        let section = match place {
+            Shown::Due => 0,
+            Shown::Here => 1,
+            Shown::Person => 2,
+        };
+        let text = render_case(case, zone, here);
+        let heading = if sections[section].is_empty() {
+            headings[section].len() + 1
+        } else {
+            0
+        };
+        let takes = heading + text.len() + 2;
+        if takes > room {
+            cut.push(case.id.to_string());
+            continue;
+        }
+        room -= takes;
+        whole_ids.push(case.id.clone());
+        sections[section].push(text);
+    }
+    let mut parts = Vec::new();
+    for (heading, texts) in headings.iter().zip(&sections) {
+        if !texts.is_empty() {
+            parts.push(format!("{heading}\n{}", texts.join("\n\n")));
+        }
+    }
+    if !cut.is_empty() {
+        parts.push(cut_line(&cut));
+    }
+    parts.extend(map_text);
+    if whole.is_empty() && others == 0 {
+        parts.insert(0, "You have no open cases.".to_string());
+    }
+    Ok(TurnCases {
+        block: parts.join("\n\n"),
+        expired: swept.expired,
+        whole: whole_ids,
+    })
+}
+
+/// The line naming the cases a turn's block does not show whole, for room.
+fn cut_line(cut: &[String]) -> String {
+    format!(
+        "Not shown whole, for room: {}. case_read gives any whole.",
+        cut.join(", ")
+    )
+}
+
+/// A person's message arrived in `conversation` (§2.1): each open case that holds it with them
+/// takes its route as it came now (`CaseStore::arrived`), and each where they were asked logs that
+/// they wrote. The cases renewed.
+pub fn case_arrival(
+    store: &CaseStore,
+    conversation: &CapabilityConversation,
+    now_ms: i64,
+) -> std::result::Result<Vec<CaseId>, CaseStoreError> {
+    let renewed = store.arrived(conversation)?;
+    let Some(person) = conversation
+        .person_ilk
+        .as_deref()
+        .map(str::trim)
+        .filter(|ilk| !ilk.is_empty())
+    else {
+        return Ok(renewed);
+    };
+    for id in &renewed {
+        let Some(case) = store.case(id, 0)? else {
+            continue;
+        };
+        let Some(asked) = case
+            .people
+            .iter()
+            .find(|held| held.role == CaseRole::Asked && held.ilk.eq_ignore_ascii_case(person))
+        else {
+            continue;
+        };
+        let line = format!(
+            "{} wrote, in their conversation ({}).",
+            asked.label,
+            channel_of(conversation)
+        );
+        // A case closed meanwhile takes no line.
+        let _ = store.log(id, &line, now_ms)?;
+    }
+    Ok(renewed)
+}
+
+/// The cases of one turn: the node's cases and tasks, where its tools send, the ED it speaks as
+/// when the turn starts (None while identity does not confirm it), the ED's zone, and the turn's
+/// origin.
+#[derive(Clone)]
+struct CaseAccess {
+    cases: Arc<Cases>,
+    timers: Arc<TaskTimers>,
+    outbox: Outbox,
+    ed: Option<String>,
+    zone: EdZone,
+    origin: TurnOrigin,
+}
+
+impl CaseAccess {
+    /// The ED the tools reach the cases for, or the tool's `not_confirmed`.
+    fn confirmed(&self, tool: &str) -> std::result::Result<&str, Value> {
+        self.ed.as_deref().ok_or_else(|| {
+            tool_error(
+                tool,
+                NOT_CONFIRMED,
+                "you speak as no executive that identity confirms now, so your cases cannot be \
+                 reached",
+                false,
+            )
+        })
+    }
+
+    /// The store, or the tool's `cases_unavailable`.
+    fn store(&self, tool: &str) -> std::result::Result<Arc<CaseStore>, Value> {
+        self.cases.store().map_err(|err| store_error(tool, &err))
+    }
+
+    fn node_name(&self) -> &str {
+        self.timers.node_name()
+    }
+
+    /// The turn's thread.
+    fn here(&self) -> Option<&str> {
+        self.origin
+            .conversation
+            .as_ref()
+            .map(|conversation| conversation.thread_id.as_str())
+    }
+
+    /// A refusal's line in the log, and the refusal.
+    fn refused(&self, tool: &str, case: Option<&str>, error: Value, started: Instant) -> Value {
+        tracing::info!(
+            node_name = %self.node_name(),
+            op = tool,
+            case = ?case,
+            refused = %error["error_code"].as_str().unwrap_or_default(),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case function was refused"
+        );
+        error
+    }
+
+    /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), or the tool's
+    /// `not_sent`.
+    async fn send(
+        &self,
+        tool: &str,
+        conversation: &CapabilityConversation,
+        text: &str,
+    ) -> std::result::Result<String, Value> {
+        let not_sent = |err: &AiSdkError, retryable: bool| {
+            tool_error(
+                tool,
+                NOT_SENT,
+                &format!("the message did not go: {err}. Nothing was sent or recorded."),
+                retryable,
+            )
+        };
+        let payload = build_text_response(text).map_err(|err| not_sent(&err, false))?;
+        self.outbox
+            .send_into(conversation, payload)
+            .await
+            .map_err(|err| not_sent(&err, true))
+    }
+
+    /// The message went, `sent` says where, and the case did not record it, for `why`: an ERROR, and
+    /// the tool's `not_recorded`.
+    fn not_recorded(&self, tool: &str, case: Option<&CaseId>, sent: &str, why: &str) -> Value {
+        tracing::error!(
+            node_name = %self.node_name(),
+            op = tool,
+            case = ?case.map(CaseId::as_str),
+            reason = %why,
+            "a message went, and its case did not record it"
+        );
+        tool_error(
+            tool,
+            NOT_RECORDED,
+            &format!("{sent} But the case did not record it: {why}. Never send it again."),
+            false,
+        )
+    }
+}
+
+/// A refusal of the person `case_write` writes to, as it answers it.
+fn to_error(refusal: ToRefused) -> Value {
+    tool_error(
+        CASE_WRITE_TOOL,
+        refusal.code,
+        &refusal.message,
+        refusal.retryable,
+    )
+}
+
+/// `case_open`: opens a case.
+#[derive(Clone)]
+pub struct CaseOpenTool {
+    access: CaseAccess,
+}
+
+/// `case_write`: writes to someone new for a case.
+#[derive(Clone)]
+pub struct CaseWriteTool {
+    access: CaseAccess,
+}
+
+/// `case_tell`: writes to someone of a case, in their conversation.
+#[derive(Clone)]
+pub struct CaseTellTool {
+    access: CaseAccess,
+}
+
+/// `case_note`: the ED's line in a case's log.
+#[derive(Clone)]
+pub struct CaseNoteTool {
+    access: CaseAccess,
+}
+
+/// `case_read`: a case, whole.
+#[derive(Clone)]
+pub struct CaseReadTool {
+    access: CaseAccess,
+}
+
+/// `case_close`: closes a case.
+#[derive(Clone)]
+pub struct CaseCloseTool {
+    access: CaseAccess,
+}
+
+/// The six tools over the node's cases, for one turn: `cases` the node's, `timers` its tasks (a
+/// case's alarms, identity's entries and its mailbox), `outbox` where its messages go, `ed` the ED
+/// the agent speaks as when the turn starts (None while identity does not confirm it), `zone` the
+/// ED's and `origin` the turn's.
+#[derive(Clone)]
+pub struct CaseToolsProvider {
+    access: CaseAccess,
+}
+
+impl CaseToolsProvider {
+    pub fn new(
+        cases: Arc<Cases>,
+        timers: Arc<TaskTimers>,
+        outbox: Outbox,
+        ed: Option<String>,
+        zone: EdZone,
+        origin: TurnOrigin,
+    ) -> Self {
+        Self {
+            access: CaseAccess {
+                cases,
+                timers,
+                outbox,
+                ed: ed
+                    .map(|ed| ed.trim().to_string())
+                    .filter(|ed| !ed.is_empty()),
+                zone,
+                origin,
+            },
+        }
+    }
+}
+
+impl FunctionToolProvider for CaseToolsProvider {
+    fn register_tools(&self, registry: &mut FunctionToolRegistry) -> Result<()> {
+        let access = || self.access.clone();
+        registry.register(Arc::new(CaseOpenTool { access: access() }))?;
+        registry.register(Arc::new(CaseWriteTool { access: access() }))?;
+        registry.register(Arc::new(CaseTellTool { access: access() }))?;
+        registry.register(Arc::new(CaseNoteTool { access: access() }))?;
+        registry.register(Arc::new(CaseReadTool { access: access() }))?;
+        registry.register(Arc::new(CaseCloseTool { access: access() }))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseOpenArgs {
+    what: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseWriteArgs {
+    to: String,
+    text: String,
+    #[serde(default)]
+    case: Option<String>,
+    #[serde(default)]
+    what: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseTellArgs {
+    case: String,
+    whom: String,
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseNoteArgs {
+    case: String,
+    line: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseReadArgs {
+    case: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseCloseArgs {
+    case: String,
+    outcome: String,
+}
+
+/// An argument error: `field` is empty.
+fn empty(tool: &str, field: &str) -> AiSdkError {
+    AiSdkError::Protocol(format!("{tool}: `{field}` is empty"))
+}
+
+fn case_input() -> Value {
+    json!({"type": "string", "minLength": 1, "description": CASE_INPUT})
+}
+
+fn text_input() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": CASE_TEXT_MAX_CHARS,
+        "description": TEXT_INPUT
+    })
+}
+
+/// An output of `status` and `fields`, all of them strings, the `required` ones always there.
+fn output(returns: &str, fields: &[&str], required: &[&str]) -> Value {
+    let mut properties = json!({"status": {"const": "ok"}});
+    for field in fields {
+        properties[*field] = json!({"type": "string"});
+    }
+    let mut all = vec!["status"];
+    all.extend_from_slice(required);
+    json!({
+        "description": returns,
+        "type": "object",
+        "properties": properties,
+        "required": all
+    })
+}
+
+#[async_trait]
+impl AgentTool for CaseOpenTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_OPEN_TOOL.to_string(),
+            summary: OPEN_SUMMARY.to_string(),
+            when_to_use: OPEN_WHEN.to_string(),
+            limits: vec![
+                OPEN_FOR_LIMIT.to_string(),
+                format!(
+                    "`what` up to {CASE_WHAT_MAX_CHARS} characters. You keep up to \
+                     {OPEN_CASES_MAX} open cases."
+                ),
+            ],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "what": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_WHAT_MAX_CHARS,
+                        "description": WHAT_INPUT
+                    }
+                },
+                "required": ["what"],
+                "additionalProperties": false
+            }),
+            output: {
+                let mut output = output(OPEN_RETURNS, &["case", "opened"], &["case", "opened"]);
+                output["properties"]["same_person"] = json!({
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "This person's other open cases, one line each, at most 5."
+                });
+                output
+            },
+            errors: vec![
+                not_confirmed_error(),
+                cases_too_long_error(),
+                too_many_cases_error(),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let args: CaseOpenArgs = arguments(CASE_OPEN_TOOL, "{what}", arguments_value)?;
+        let access = &self.access;
+        let ed = match access.confirmed(CASE_OPEN_TOOL) {
+            Ok(ed) => ed,
+            Err(error) => return Ok(error),
+        };
+        let what = one_line(&args.what);
+        if what.is_empty() {
+            return Err(empty(CASE_OPEN_TOOL, "what"));
+        }
+        let store = match within(CASE_OPEN_TOOL, "what", &what, CASE_WHAT_MAX_CHARS)
+            .and_then(|()| access.store(CASE_OPEN_TOOL))
+        {
+            Ok(store) => store,
+            Err(error) => return Ok(access.refused(CASE_OPEN_TOOL, None, error, started)),
+        };
+        let entries = read_entries(&access.timers);
+        let (new, for_label) = turn_case(&entries, ed, &access.origin, &what);
+        let id = match store.open_case(&new, Utc::now().timestamp_millis()) {
+            Ok(Ok(id)) => id,
+            Ok(Err(refusal)) => {
+                let error = refusal_error(CASE_OPEN_TOOL, &refusal);
+                return Ok(access.refused(CASE_OPEN_TOOL, None, error, started));
+            }
+            Err(err) => {
+                let error = store_error(CASE_OPEN_TOOL, &err);
+                return Ok(access.refused(CASE_OPEN_TOOL, None, error, started));
+            }
+        };
+        // The same person's other open cases, so the ED sees one that is the same thing.
+        let same_person = new.people.first().map(|person| {
+            store
+                .of_person(&person.ilk)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|other| *other != id)
+                .take(CASE_SAME_PERSON_SHOWN)
+                .filter_map(|other| store.case(&other, 0).ok().flatten())
+                .map(|case| whole_case_line(&case, access.zone))
+                .collect::<Vec<_>>()
+        });
+        tracing::info!(
+            node_name = %access.node_name(),
+            op = CASE_OPEN_TOOL,
+            case = %id,
+            for_someone = for_label.is_some(),
+            same_person = ?same_person.as_ref().map(Vec::len),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case opened"
+        );
+        let mut answer = json!({
+            "status": "ok",
+            "case": id.as_str(),
+            "opened": opened_sentence(&id, for_label.as_deref()),
+        });
+        if let Some(same_person) = same_person {
+            answer["same_person"] = json!(same_person);
+        }
+        Ok(answer)
+    }
+}
+
+#[async_trait]
+impl AgentTool for CaseWriteTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_WRITE_TOOL.to_string(),
+            summary: WRITE_SUMMARY.to_string(),
+            when_to_use: WRITE_WHEN.to_string(),
+            limits: vec![
+                WRITE_TEXT_LIMIT.to_string(),
+                WRITE_TO_LIMIT.to_string(),
+                WRITE_CASE_LIMIT.to_string(),
+                WRITE_IO_LIMIT.to_string(),
+            ],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_TO_MAX_CHARS,
+                        "description": TO_INPUT
+                    },
+                    "text": text_input(),
+                    "case": {"type": "string", "description": CASE_INPUT},
+                    "what": {
+                        "type": "string",
+                        "maxLength": CASE_WHAT_MAX_CHARS,
+                        "description": WRITE_WHAT_INPUT
+                    }
+                },
+                "required": ["to", "text"],
+                "additionalProperties": false
+            }),
+            output: output(
+                WRITE_RETURNS,
+                &["case", "to", "sent", "opened"],
+                &["case", "to", "sent"],
+            ),
+            errors: vec![
+                not_confirmed_error(),
+                ToolErrorCode::new(WHAT_MISSING, WHAT_MISSING_MEANING),
+                cases_too_long_error(),
+                no_such_case_error(),
+                case_closed_error(),
+                ToolErrorCode::new(CASE_FULL, case_full_meaning()),
+                too_many_cases_error(),
+                ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
+                ToolErrorCode::new(NOT_REGISTERED, NOT_REGISTERED_MEANING),
+                ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
+                ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
+                ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
+                ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
+                ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_WRITE_TOOL;
+        let args: CaseWriteArgs = arguments(tool, "{to, text, case?, what?}", arguments_value)?;
+        let access = &self.access;
+        let ed = match access.confirmed(tool) {
+            Ok(ed) => ed.to_string(),
+            Err(error) => return Ok(error),
+        };
+        let to = one_line(&args.to);
+        let text = args.text.trim().to_string();
+        if to.is_empty() {
+            return Err(empty(tool, "to"));
+        }
+        if text.is_empty() {
+            return Err(empty(tool, "text"));
+        }
+        let what = args
+            .what
+            .as_deref()
+            .map(one_line)
+            .filter(|what| !what.is_empty());
+        let named = args
+            .case
+            .as_deref()
+            .map(str::trim)
+            .filter(|case| !case.is_empty());
+        let refused = |error: Value| access.refused(tool, named, error, started);
+        // Everything that may refuse it is asked before its conversation opens.
+        let checked = within(tool, "to", &to, CASE_TO_MAX_CHARS)
+            .and_then(|()| within(tool, "text", &text, CASE_TEXT_MAX_CHARS))
+            .and_then(|()| {
+                within(
+                    tool,
+                    "what",
+                    what.as_deref().unwrap_or_default(),
+                    CASE_WHAT_MAX_CHARS,
+                )
+            })
+            .and_then(|()| access.store(tool));
+        let store = match checked {
+            Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        // Its case: the one named, open, with room for one more conversation; or room for the one
+        // it opens, about `what`.
+        let case = match named {
+            Some(named) => match open_case_of(tool, &store, named) {
+                Ok(case) if case.conversations.len() >= CASE_CONVERSATIONS_MAX => {
+                    let refusal = CaseRefusal::CaseFull {
+                        holds: "conversations",
+                        max: CASE_CONVERSATIONS_MAX,
+                    };
+                    return Ok(refused(refusal_error(tool, &refusal)));
+                }
+                Ok(case) => Some(case),
+                Err(error) => return Ok(refused(error)),
+            },
+            None => {
+                if what.is_none() {
+                    return Ok(refused(tool_error(
+                        tool,
+                        WHAT_MISSING,
+                        "with no `case`, a new case opens: write in `what` what it is about, or \
+                         name the case in `case`. Nothing was sent.",
+                        false,
+                    )));
+                }
+                if let Err(error) = room_for_a_case(tool, &store) {
+                    return Ok(refused(error));
+                }
+                None
+            }
+        };
+        // Whom `to` names, found by the software, and their conversation, opened through the ED's
+        // own connection for the channel.
+        let entries = match access.timers.entries() {
+            Ok(entries) => entries,
+            Err(err) => {
+                return Ok(refused(tool_error(
+                    tool,
+                    NOT_OPENED,
+                    &format!(
+                        "identity's shared memory was not read: {err}. Nothing was sent; try \
+                         again."
+                    ),
+                    true,
+                )))
+            }
+        };
+        let found = mailbox_of(&entries, &ed).and_then(|mailbox| {
+            resolve_to(
+                &entries,
+                &ed,
+                &mailbox,
+                &to,
+                access.origin.written.as_deref(),
+            )
+            .map(|recipient| (mailbox, recipient))
+        });
+        let (mailbox, recipient) = match found {
+            Ok(found) => found,
+            Err(refusal) => return Ok(refused(to_error(refusal))),
+        };
+        if let Some(case) = &case {
+            let held = recipient.person.as_deref().is_some_and(|person| {
+                case.people
+                    .iter()
+                    .any(|held| held.ilk.eq_ignore_ascii_case(person))
+            });
+            if !held && case.people.len() >= CASE_PEOPLE_MAX {
+                let refusal = CaseRefusal::CaseFull {
+                    holds: "people",
+                    max: CASE_PEOPLE_MAX,
+                };
+                return Ok(refused(refusal_error(tool, &refusal)));
+            }
+        }
+        let conversation =
+            match open_conversation(access.timers.router(), &mailbox, &recipient).await {
+                Ok(conversation) => conversation,
+                Err(refusal) => return Ok(refused(to_error(refusal))),
+            };
+        // It goes now.
+        if let Err(error) = access.send(tool, &conversation, &text).await {
+            return Ok(refused(error));
+        }
+        // The case records it, in one write: the case named, or the one it opens with it.
+        let label = recipient.line();
+        let channel = channel_of(&conversation).to_string();
+        let line = format!("You wrote to {label}, in a new conversation ({channel}).");
+        let asked = conversation.person_ilk.clone().map(|ilk| CasePerson {
+            ilk,
+            role: CaseRole::Asked,
+            label: label.clone(),
+        });
+        let joined = CaseConversation {
+            conversation: conversation.clone(),
+            joined: CaseJoin::Opened,
+        };
+        let now_ms = Utc::now().timestamp_millis();
+        let recorded = match &case {
+            Some(case) => store
+                .join(
+                    &case.id,
+                    &CaseJoining {
+                        person: asked,
+                        conversation: Some(joined),
+                        line: Some(line),
+                    },
+                    now_ms,
+                )
+                .map(|joined| joined.map(|_| (case.id.clone(), None))),
+            None => {
+                let what = what.as_deref().unwrap_or_default();
+                let (mut new, for_label) = turn_case(&entries, &ed, &access.origin, what);
+                new.people.extend(asked);
+                new.conversations.push(joined);
+                new.lines.push(line);
+                store.open_case(&new, now_ms).map(|opened| {
+                    opened.map(|id| {
+                        let opened = opened_sentence(&id, for_label.as_deref());
+                        (id, Some(opened))
+                    })
+                })
+            }
+        };
+        let sent = format!("Your message to {label} went, in a new conversation of the case.");
+        let (id, opened) = match recorded {
+            Ok(Ok(recorded)) => recorded,
+            Ok(Err(refusal)) => {
+                let case = case.as_ref().map(|case| &case.id);
+                return Ok(access.not_recorded(tool, case, &sent, &refusal.message()));
+            }
+            Err(err) => {
+                let case = case.as_ref().map(|case| &case.id);
+                return Ok(access.not_recorded(tool, case, &sent, &err.to_string()));
+            }
+        };
+        tracing::info!(
+            node_name = %access.node_name(),
+            op = tool,
+            case = %id,
+            opened = opened.is_some(),
+            io_node = %conversation.io_node,
+            channel = %channel,
+            by_address = recipient.by_address,
+            registered = recipient.person.is_some(),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case's message went, in a new conversation"
+        );
+        let mut answer = json!({
+            "status": "ok",
+            "case": id.as_str(),
+            "to": label,
+            "sent": sent,
+        });
+        if let Some(opened) = opened {
+            answer["opened"] = json!(opened);
+        }
+        Ok(answer)
+    }
+}
+
+/// The part of a person's label that is their address, `juan@acme.example` in
+/// `Juan Perez (juan@acme.example)`; the label itself when it is one.
+fn label_address(label: &str) -> Option<String> {
+    let inner = label
+        .trim()
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .map(|(_, address)| address)
+        .unwrap_or(label);
+    let inner = inner.trim();
+    inner.contains('@').then(|| inner.to_ascii_lowercase())
+}
+
+/// The part of a person's label that is their name, `Juan Perez` in
+/// `Juan Perez (juan@acme.example)`; none for a label that is an address or an ILK.
+fn label_name(label: &str) -> Option<&str> {
+    let name = match label.trim().rsplit_once(" (") {
+        Some((name, _)) => name,
+        None => label.trim(),
+    };
+    (!name.contains('@') && !name.starts_with("ilk:")).then_some(name)
+}
+
+/// The people of `people` that `fits` takes.
+fn people_where(people: &[CasePerson], fits: impl Fn(&CasePerson) -> bool) -> Vec<&CasePerson> {
+    people.iter().filter(|person| fits(*person)).collect()
+}
+
+/// The people of `people` that `whom` names (§3.2): by their ILK, by their label whole, by an
+/// address, or by name, each of whose words starts a word of their name.
+fn named_people<'a>(people: &'a [CasePerson], whom: &str) -> Vec<&'a CasePerson> {
+    let whom = whom.trim();
+    let by_ilk = people_where(people, |person| person.ilk.eq_ignore_ascii_case(whom));
+    if !by_ilk.is_empty() {
+        return by_ilk;
+    }
+    let by_label = people_where(people, |person| {
+        person.label.trim().eq_ignore_ascii_case(whom)
+    });
+    if !by_label.is_empty() {
+        return by_label;
+    }
+    if whom.contains('@') {
+        let address = whom
+            .trim_matches(|c: char| c == '<' || c == '>')
+            .to_ascii_lowercase();
+        return people_where(people, |person| {
+            label_address(&person.label).as_deref() == Some(address.as_str())
+        });
+    }
+    let words = words_of(whom);
+    if words.is_empty() {
+        return Vec::new();
+    }
+    people_where(people, |person| {
+        label_name(&person.label).is_some_and(|name| name_matches(&words, name))
+    })
+}
+
+#[async_trait]
+impl AgentTool for CaseTellTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_TELL_TOOL.to_string(),
+            summary: TELL_SUMMARY.to_string(),
+            when_to_use: TELL_WHEN.to_string(),
+            limits: vec![TELL_WHOM_LIMIT.to_string(), TELL_TEXT_LIMIT.to_string()],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "case": case_input(),
+                    "whom": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_TO_MAX_CHARS,
+                        "description": WHOM_INPUT
+                    },
+                    "text": text_input()
+                },
+                "required": ["case", "whom", "text"],
+                "additionalProperties": false
+            }),
+            output: output(
+                TELL_RETURNS,
+                &["case", "to", "sent"],
+                &["case", "to", "sent"],
+            ),
+            errors: vec![
+                not_confirmed_error(),
+                cases_too_long_error(),
+                no_such_case_error(),
+                case_closed_error(),
+                ToolErrorCode::new(NOT_IN_CASE, NOT_IN_CASE_MEANING),
+                ToolErrorCode::new(SEVERAL_PEOPLE, TELL_SEVERAL_MEANING),
+                ToolErrorCode::new(THIS_CONVERSATION, THIS_CONVERSATION_MEANING),
+                ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
+                ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_TELL_TOOL;
+        let args: CaseTellArgs = arguments(tool, "{case, whom, text}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(tool) {
+            return Ok(error);
+        }
+        let whom = one_line(&args.whom);
+        let text = args.text.trim().to_string();
+        if whom.is_empty() {
+            return Err(empty(tool, "whom"));
+        }
+        if text.is_empty() {
+            return Err(empty(tool, "text"));
+        }
+        let named = args.case.trim();
+        let refused = |error: Value| access.refused(tool, Some(named), error, started);
+        let case = match within(tool, "whom", &whom, CASE_TO_MAX_CHARS)
+            .and_then(|()| within(tool, "text", &text, CASE_TEXT_MAX_CHARS))
+            .and_then(|()| access.store(tool))
+            .and_then(|store| open_case_of(tool, &store, named).map(|case| (store, case)))
+        {
+            Ok(found) => found,
+            Err(error) => return Ok(refused(error)),
+        };
+        let (store, case) = case;
+        let people = named_people(&case.people, &whom);
+        let person = match people.as_slice() {
+            [] => {
+                return Ok(refused(tool_error(
+                    tool,
+                    NOT_IN_CASE,
+                    &format!(
+                        "no one of case {} is {whom:?}: its people are {}. case_write writes to \
+                         someone new.",
+                        case.id,
+                        case.people
+                            .iter()
+                            .map(|person| person.label.as_str())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    false,
+                )))
+            }
+            [person] => *person,
+            several => {
+                return Ok(refused(tool_error(
+                    tool,
+                    SEVERAL_PEOPLE,
+                    &format!(
+                        "several people of case {} are {whom:?}: {}. Write the address of the one \
+                         you mean.",
+                        case.id,
+                        several
+                            .iter()
+                            .map(|person| person.label.as_str())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    false,
+                )))
+            }
+        };
+        // Their conversation in the case, the last that joined, never this one: the turn's answer
+        // goes there.
+        let theirs = case
+            .conversations
+            .iter()
+            .filter(|entry| {
+                entry
+                    .conversation
+                    .person_ilk
+                    .as_deref()
+                    .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
+            })
+            .collect::<Vec<_>>();
+        let here = access.here();
+        let Some(target) = theirs
+            .iter()
+            .rev()
+            .find(|entry| Some(entry.conversation.thread_id.as_str()) != here)
+        else {
+            let error = if theirs.is_empty() {
+                tool_error(
+                    tool,
+                    NOT_IN_CASE,
+                    &format!(
+                        "case {} has no conversation with {}: case_write writes to them in a new \
+                         one.",
+                        case.id, person.label
+                    ),
+                    false,
+                )
+            } else {
+                tool_error(
+                    tool,
+                    THIS_CONVERSATION,
+                    &format!(
+                        "{} is this conversation's person: your answer goes to them. Write it \
+                         there; nothing was sent.",
+                        person.label
+                    ),
+                    false,
+                )
+            };
+            return Ok(refused(error));
+        };
+        let conversation = &target.conversation;
+        if let Err(error) = access.send(tool, conversation, &text).await {
+            return Ok(refused(error));
+        }
+        let channel = channel_of(conversation);
+        let sent = format!(
+            "Your message to {} went, in their conversation ({channel}).",
+            person.label
+        );
+        let line = format!(
+            "You wrote to {}, in their conversation ({channel}).",
+            person.label
+        );
+        match store.log(&case.id, &line, Utc::now().timestamp_millis()) {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => {
+                return Ok(access.not_recorded(tool, Some(&case.id), &sent, &refusal.message()))
+            }
+            Err(err) => {
+                return Ok(access.not_recorded(tool, Some(&case.id), &sent, &err.to_string()))
+            }
+        }
+        tracing::info!(
+            node_name = %access.node_name(),
+            op = tool,
+            case = %case.id,
+            io_node = %conversation.io_node,
+            channel = %channel,
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case's message went, in its person's conversation"
+        );
+        Ok(json!({
+            "status": "ok",
+            "case": case.id.as_str(),
+            "to": person.label,
+            "sent": sent,
+        }))
+    }
+}
+
+#[async_trait]
+impl AgentTool for CaseNoteTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_NOTE_TOOL.to_string(),
+            summary: NOTE_SUMMARY.to_string(),
+            when_to_use: NOTE_WHEN.to_string(),
+            limits: vec![format!(
+                "`line` up to {CASE_LINE_MAX_CHARS} characters, one line: the tool dates it."
+            )],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "case": case_input(),
+                    "line": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_LINE_MAX_CHARS,
+                        "description": LINE_INPUT
+                    }
+                },
+                "required": ["case", "line"],
+                "additionalProperties": false
+            }),
+            output: output(NOTE_RETURNS, &["case"], &["case"]),
+            errors: vec![
+                not_confirmed_error(),
+                cases_too_long_error(),
+                no_such_case_error(),
+                case_closed_error(),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_NOTE_TOOL;
+        let args: CaseNoteArgs = arguments(tool, "{case, line}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(tool) {
+            return Ok(error);
+        }
+        let line = one_line(&args.line);
+        if line.is_empty() {
+            return Err(empty(tool, "line"));
+        }
+        let named = args.case.trim();
+        let refused = |error: Value| access.refused(tool, Some(named), error, started);
+        let store = match within(tool, "line", &line, CASE_LINE_MAX_CHARS)
+            .and_then(|()| access.store(tool))
+        {
+            Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        let Some(id) = CaseId::parse(named) else {
+            return Ok(refused(refusal_error(tool, &CaseRefusal::NoSuchCase)));
+        };
+        match store.note(&id, &line, Utc::now().timestamp_millis()) {
+            Ok(Ok(())) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = tool,
+                    case = %id,
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "a case's note written"
+                );
+                Ok(json!({"status": "ok", "case": id.as_str()}))
+            }
+            Ok(Err(refusal)) => Ok(refused(refusal_error(tool, &refusal))),
+            Err(err) => Ok(refused(store_error(tool, &err))),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentTool for CaseReadTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_READ_TOOL.to_string(),
+            summary: READ_SUMMARY.to_string(),
+            when_to_use: READ_WHEN.to_string(),
+            limits: vec![format!(
+                "The last {CASE_READ_LINES} lines of its log. A closed case is read until it is \
+                 deleted, {CASE_CLOSED_KEPT_DAYS} days after it closed."
+            )],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {"case": case_input()},
+                "required": ["case"],
+                "additionalProperties": false
+            }),
+            output: output(READ_RETURNS, &["case", "text"], &["case", "text"]),
+            errors: vec![
+                not_confirmed_error(),
+                no_such_case_error(),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_READ_TOOL;
+        let args: CaseReadArgs = arguments(tool, "{case}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(tool) {
+            return Ok(error);
+        }
+        let named = args.case.trim();
+        let refused = |error: Value| access.refused(tool, Some(named), error, started);
+        let store = match access.store(tool) {
+            Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        let found = match CaseId::parse(named) {
+            Some(id) => store.case(&id, CASE_READ_LINES),
+            None => Ok(None),
+        };
+        match found {
+            Ok(Some(case)) => {
+                tracing::info!(
+                    node_name = %access.node_name(),
+                    op = tool,
+                    case = %case.id,
+                    latency_ms = started.elapsed().as_millis() as u64,
+                    "a case read"
+                );
+                Ok(json!({
+                    "status": "ok",
+                    "case": case.id.as_str(),
+                    "text": render_case(&case, access.zone, access.here()),
+                }))
+            }
+            Ok(None) => Ok(refused(refusal_error(tool, &CaseRefusal::NoSuchCase))),
+            Err(err) => Ok(refused(store_error(tool, &err))),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentTool for CaseCloseTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_CLOSE_TOOL.to_string(),
+            summary: CLOSE_SUMMARY.to_string(),
+            when_to_use: CLOSE_WHEN.to_string(),
+            limits: vec![
+                format!("`outcome` up to {CASE_LINE_MAX_CHARS} characters."),
+                format!(
+                    "A case nothing moves in for {CASE_IDLE_DAYS} days closes by itself; a closed \
+                     case is deleted {CASE_CLOSED_KEPT_DAYS} days later."
+                ),
+            ],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "case": case_input(),
+                    "outcome": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_LINE_MAX_CHARS,
+                        "description": OUTCOME_INPUT
+                    }
+                },
+                "required": ["case", "outcome"],
+                "additionalProperties": false
+            }),
+            output: {
+                let mut output = output(CLOSE_RETURNS, &["case", "outcome"], &["case", "outcome"]);
+                for field in ["canceled", "not_canceled"] {
+                    output["properties"][field] =
+                        json!({"type": "array", "items": {"type": "string"}});
+                }
+                output["required"] = json!(["status", "case", "outcome", "canceled"]);
+                output
+            },
+            errors: vec![
+                not_confirmed_error(),
+                cases_too_long_error(),
+                no_such_case_error(),
+                case_closed_error(),
+                cases_unavailable_error(),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_CLOSE_TOOL;
+        let args: CaseCloseArgs = arguments(tool, "{case, outcome}", arguments_value)?;
+        let access = &self.access;
+        if let Err(error) = access.confirmed(tool) {
+            return Ok(error);
+        }
+        let outcome = one_line(&args.outcome);
+        if outcome.is_empty() {
+            return Err(empty(tool, "outcome"));
+        }
+        let named = args.case.trim();
+        let refused = |error: Value| access.refused(tool, Some(named), error, started);
+        let store = match within(tool, "outcome", &outcome, CASE_LINE_MAX_CHARS)
+            .and_then(|()| access.store(tool))
+        {
+            Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        let Some(id) = CaseId::parse(named) else {
+            return Ok(refused(refusal_error(tool, &CaseRefusal::NoSuchCase)));
+        };
+        let alarms = match store.close(&id, &outcome, Utc::now().timestamp_millis()) {
+            Ok(Ok(alarms)) => alarms,
+            Ok(Err(refusal)) => return Ok(refused(refusal_error(tool, &refusal))),
+            Err(err) => return Ok(refused(store_error(tool, &err))),
+        };
+        // Its pending tasks leave with it (§3.4).
+        let (canceled, not_canceled) = cancel_alarms(&access.timers, &alarms).await;
+        tracing::info!(
+            node_name = %access.node_name(),
+            op = tool,
+            case = %id,
+            outcome = %outcome,
+            canceled = canceled.len(),
+            not_canceled = not_canceled.len(),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case closed"
+        );
+        let mut answer = json!({
+            "status": "ok",
+            "case": id.as_str(),
+            "outcome": outcome,
+            "canceled": canceled,
+        });
+        if !not_canceled.is_empty() {
+            answer["not_canceled"] = json!(not_canceled);
+            answer["note"] = json!(
+                "SY.timer did not cancel these tasks now: close each with task_close, or let it \
+                 come due and answer nothing."
+            );
+        }
+        Ok(answer)
+    }
+}
+
+/// Cancels `alarms` on SY.timer, the tasks of a case that closed: the ids it canceled or that were
+/// no longer pending, and those it could not cancel now, each with a WARN.
+pub async fn cancel_alarms(timers: &TaskTimers, alarms: &[TaskId]) -> (Vec<String>, Vec<String>) {
+    let (mut canceled, mut not_canceled) = (Vec::new(), Vec::new());
+    for task in alarms {
+        match timers.cancel(task).await {
+            Ok(_) => canceled.push(task.to_string()),
+            Err(why) => {
+                tracing::warn!(
+                    node_name = %timers.node_name(),
+                    task = %task,
+                    reason = %why,
+                    "a closed case's task could not be canceled: it comes due with no case"
+                );
+                not_canceled.push(task.to_string());
+            }
+        }
+    }
+    (canceled, not_canceled)
+}
+
+#[cfg(test)]
+mod tests {
+    use fluxbee_sdk::protocol::{Destination, Message};
+    use fluxbee_sdk::TimerStatus;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::cases::{CaseAlarm, CASE_LOG_KEPT};
+    use crate::function_calling::TOOL_DESCRIPTION_MAX_CHARS;
+    use crate::tasks_tools::tests::{
+        a_case, call, conversation, entries, mail_origin, timer, zone, SyTimer, ANA, ED, MAILBOX,
+        PEDRO, PROVISIONED,
+    };
+    use crate::write_first::MSG_CONVERSATION_OPEN;
+
+    /// Mon 2026-11-30 12:25 in Buenos Aires.
+    const T0: i64 = 1_796_052_300_000;
+    /// Fri 2026-12-04 09:00 in Buenos Aires.
+    const DUE: i64 = 1_796_385_600_000;
+    const MINUTE: i64 = 60_000;
+    const DAY: i64 = 24 * 60 * MINUTE;
+
+    /// The conversation the ED's mailbox opens with someone new (`tasks_tools::tests::opened`).
+    fn new_conversation(person: &str) -> CapabilityConversation {
+        CapabilityConversation {
+            thread_id: "thread:sha256:nueva".to_string(),
+            person_ilk: Some(person.to_string()),
+            io_node: MAILBOX.to_string(),
+            channel: Some("email".to_string()),
+            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
+            reply_target: Some(
+                json!({"kind": "mail_new", "params": {"thread": "thread:sha256:nueva"}}),
+            ),
+        }
+    }
+
+    fn origin_in(conversation: CapabilityConversation) -> TurnOrigin {
+        TurnOrigin {
+            conversation: Some(conversation),
+            ..TurnOrigin::default()
+        }
+    }
+
+    /// The case tools of a turn from `origin` whose ED is `ed`, and what they send.
+    fn tools_of(
+        sy_timer: &SyTimer,
+        ed: Option<&str>,
+        origin: TurnOrigin,
+    ) -> (CaseAccess, mpsc::UnboundedReceiver<Message>) {
+        let (sent, received) = mpsc::unbounded_channel();
+        let access = CaseToolsProvider::new(
+            sy_timer.cases(),
+            sy_timer.timers(),
+            Outbox::into_channel(sent),
+            ed.map(str::to_string),
+            zone(),
+            origin,
+        )
+        .access;
+        (access, received)
+    }
+
+    /// Pedro's case as §1.1 has it: asked in his conversation, Ana written to in a new one, an
+    /// alarm, and the lines of both.
+    fn pedros_case(store: &CaseStore) -> CaseId {
+        let new = NewCase {
+            what: "whether Ana can deliver on the 15th".to_string(),
+            people: vec![
+                CasePerson {
+                    ilk: PEDRO.to_string(),
+                    role: CaseRole::For,
+                    label: "Pedro Ruiz (pedro@client.example)".to_string(),
+                },
+                CasePerson {
+                    ilk: ANA.to_string(),
+                    role: CaseRole::Asked,
+                    label: "Ana López (ana@papelera.example)".to_string(),
+                },
+            ],
+            conversations: vec![
+                CaseConversation {
+                    conversation: conversation(),
+                    joined: CaseJoin::AskedIn,
+                },
+                CaseConversation {
+                    conversation: new_conversation(ANA),
+                    joined: CaseJoin::Opened,
+                },
+            ],
+            alarm: Some(CaseAlarm {
+                task: TaskId::parse("t7k2qm").unwrap(),
+                due_ms: DUE,
+            }),
+            lines: vec![
+                "You wrote to Ana López (ana@papelera.example), in a new conversation (email)."
+                    .to_string(),
+            ],
+            ..NewCase::default()
+        };
+        store
+            .open_case(&new, T0 + MINUTE)
+            .expect("the store")
+            .expect("opened")
+    }
+
+    fn all_cards() -> Vec<ToolCard> {
+        vec![
+            CaseOpenTool::card(),
+            CaseWriteTool::card(),
+            CaseTellTool::card(),
+            CaseNoteTool::card(),
+            CaseReadTool::card(),
+            CaseCloseTool::card(),
+        ]
+    }
+
+    #[test]
+    fn the_cards_are_complete_and_fit_the_model_apis() {
+        for card in all_cards() {
+            assert_eq!(card.validate(), Ok(()), "{}", card.name);
+            let description = card.model_definition().description;
+            assert!(
+                description.chars().count() <= TOOL_DESCRIPTION_MAX_CHARS,
+                "{}: {} characters",
+                card.name,
+                description.chars().count()
+            );
+            assert_eq!(card.present_when, CASES_PRESENT_WHEN);
+            assert_eq!(card.errors[0].code, NOT_CONFIRMED);
+        }
+        let write = CaseWriteTool::card().model_definition().description;
+        for said in [
+            "on mail, its first line is `Subject: …`",
+            "An address nobody registered goes only if it is written in the message you answer",
+            "Without it, a case about `what` opens in this conversation, for its person",
+            "To write again to someone the case has, use case_tell",
+        ] {
+            assert!(write.contains(said), "{said}: {write}");
+        }
+        let tell = CaseTellTool::card().model_definition().description;
+        assert!(
+            tell.contains("Never for this conversation's person"),
+            "{tell}"
+        );
+        let codes = |card: ToolCard| {
+            card.errors
+                .into_iter()
+                .map(|error| error.code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            codes(CaseWriteTool::card()),
+            [
+                NOT_CONFIRMED,
+                WHAT_MISSING,
+                TOO_LONG,
+                NO_SUCH_CASE,
+                CASE_CLOSED,
+                CASE_FULL,
+                TOO_MANY_CASES,
+                NO_MAILBOX,
+                NOT_REGISTERED,
+                SEVERAL_PEOPLE,
+                NO_SUCH_PERSON,
+                NOT_OPENED,
+                NOT_SENT,
+                NOT_RECORDED,
+                CASES_UNAVAILABLE
+            ]
+        );
+        assert_eq!(
+            codes(CaseTellTool::card()),
+            [
+                NOT_CONFIRMED,
+                TOO_LONG,
+                NO_SUCH_CASE,
+                CASE_CLOSED,
+                NOT_IN_CASE,
+                SEVERAL_PEOPLE,
+                THIS_CONVERSATION,
+                NOT_SENT,
+                NOT_RECORDED,
+                CASES_UNAVAILABLE
+            ]
+        );
+        // The store's codes are the cards'.
+        for (refusal, code) in [
+            (CaseRefusal::TooManyCases, TOO_MANY_CASES),
+            (
+                CaseRefusal::CaseFull {
+                    holds: "people",
+                    max: CASE_PEOPLE_MAX,
+                },
+                CASE_FULL,
+            ),
+            (CaseRefusal::NoSuchCase, NO_SUCH_CASE),
+            (CaseRefusal::CaseClosed, CASE_CLOSED),
+            (
+                CaseRefusal::TooLong {
+                    field: "what",
+                    chars: 2,
+                    max: 1,
+                },
+                TOO_LONG,
+            ),
+        ] {
+            assert_eq!(refusal.code(), code);
+        }
+    }
+
+    /// §3.2: until identity confirms the ED, no tool reaches its cases, opens or sends anything.
+    #[tokio::test]
+    async fn the_tools_answer_not_confirmed_until_identity_confirms_the_ed() {
+        let sy_timer = SyTimer::new();
+        let (access, mut sent) = tools_of(&sy_timer, None, mail_origin());
+        let case = json!("c22222");
+        for answer in [
+            call(
+                &CaseOpenTool {
+                    access: access.clone(),
+                },
+                json!({"what": "x"}),
+            )
+            .await,
+            call(
+                &CaseWriteTool {
+                    access: access.clone(),
+                },
+                json!({"to": "Ana", "text": "Hola", "what": "x"}),
+            )
+            .await,
+            call(
+                &CaseTellTool {
+                    access: access.clone(),
+                },
+                json!({"case": case, "whom": "Ana", "text": "Hola"}),
+            )
+            .await,
+            call(
+                &CaseNoteTool {
+                    access: access.clone(),
+                },
+                json!({"case": case, "line": "x"}),
+            )
+            .await,
+            call(
+                &CaseReadTool {
+                    access: access.clone(),
+                },
+                json!({"case": case}),
+            )
+            .await,
+            call(
+                &CaseCloseTool { access },
+                json!({"case": case, "outcome": "x"}),
+            )
+            .await,
+        ] {
+            assert_eq!(answer["error_code"], json!(NOT_CONFIRMED), "{answer}");
+            assert_eq!(answer["retryable"], json!(false));
+        }
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
+        assert_eq!(sy_timer.store().open_count().unwrap(), 0);
+    }
+
+    /// §3.2: `case_open` opens a case in this conversation, for its person, and answers the same
+    /// person's other open cases; on a turn with no conversation, a case of the ED's own. Its
+    /// bounds refuse it, and so does an ED with all its open cases.
+    #[tokio::test]
+    async fn case_open_opens_a_case_for_this_conversations_person() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let older = pedros_case(&store);
+        let (access, _sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let open = CaseOpenTool { access };
+        let answer = call(&open, json!({"what": " the new\nquote "})).await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let id = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        assert_eq!(
+            answer["opened"],
+            json!(format!(
+                "Case {id} opened, for Pedro Ruiz (pedro@client.example), in this conversation."
+            ))
+        );
+        let same = answer["same_person"].as_array().expect("same_person");
+        assert_eq!(same.len(), 1, "{answer}");
+        let line = same[0].as_str().unwrap();
+        assert!(
+            line.starts_with(&format!(
+                "- {older} · whether Ana can deliver on the 15th · for Pedro Ruiz \
+                 (pedro@client.example) · alarm Fri 2026-12-04 09:00"
+            )),
+            "{line}"
+        );
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.what, "the new quote");
+        assert_eq!(case.people.len(), 1);
+        assert_eq!(case.people[0].role, CaseRole::For);
+        assert_eq!(case.conversations[0].conversation, conversation());
+        assert!(case.log.is_empty() && case.alarms.is_empty());
+
+        let (own_access, _sent) = tools_of(&sy_timer, Some(ED), TurnOrigin::default());
+        let answer = call(
+            &CaseOpenTool { access: own_access },
+            json!({"what": "stock"}),
+        )
+        .await;
+        let own = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        assert_eq!(
+            answer["opened"],
+            json!(format!("Case {own} opened, of your own."))
+        );
+        assert_eq!(answer.get("same_person"), None, "{answer}");
+
+        let answer = call(&open, json!({"what": "x".repeat(CASE_WHAT_MAX_CHARS + 1)})).await;
+        assert_eq!(answer["error_code"], json!(TOO_LONG), "{answer}");
+        assert_eq!(answer["field"], json!("what"));
+        assert!(AgentTool::call(&open, json!({"what": " "})).await.is_err());
+        for index in store.open_count().unwrap()..OPEN_CASES_MAX {
+            a_case(&store, &format!("case {index}"));
+        }
+        let answer = call(&open, json!({"what": "one more"})).await;
+        assert_eq!(answer["error_code"], json!(TOO_MANY_CASES), "{answer}");
+    }
+
+    /// §1.1, §3.2, §3.3 and §9.1: `case_write` given no case and no `what` opens nothing. With
+    /// `what`, it finds the person, opens their conversation through the ED's mailbox, sends the
+    /// text now, as it goes, into it, and opens the case in this conversation for its person with
+    /// both people and both conversations, in one write. Given a case, it adds to it; an address
+    /// nobody registered goes when the message answered has it written.
+    #[tokio::test]
+    async fn case_write_opens_a_conversation_sends_now_and_records_it() {
+        let sy_timer = SyTimer::new();
+        let mut asked = mail_origin();
+        asked.written = Some(
+            "Subject: the quote Please write to Ventas@Papelera.example for the signed copy."
+                .to_string(),
+        );
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), asked);
+        let write = CaseWriteTool { access };
+        let text = "Subject: Entrega del 15\n\nHola Ana, ¿podés entregar el 15?";
+        let answer = call(&write, json!({"to": "ana lopez", "text": text})).await;
+        assert_eq!(answer["error_code"], json!(WHAT_MISSING), "{answer}");
+        assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
+
+        let answer = call(
+            &write,
+            json!({"to": " ana lopez ", "text": text, "what": "whether Ana delivers on the 15th"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let opened = sy_timer.requests(MSG_CONVERSATION_OPEN);
+        assert_eq!(opened.len(), 1);
+        assert!(matches!(
+            &opened[0].routing.dst,
+            Destination::Unicast(dst) if dst == MAILBOX
+        ));
+        assert_eq!(opened[0].payload, json!({"person_ilk": ANA}));
+        // It went now, into the new conversation, as the text was written.
+        let message = sent.try_recv().expect("the message");
+        assert!(matches!(
+            &message.routing.dst,
+            Destination::Unicast(dst) if dst == MAILBOX
+        ));
+        assert_eq!(
+            message.meta.thread_id.as_deref(),
+            Some("thread:sha256:nueva")
+        );
+        assert_eq!(message.meta.dst_ilk.as_deref(), Some(ANA));
+        assert_eq!(message.payload["content"], json!(text));
+        assert_eq!(
+            message
+                .meta
+                .context
+                .as_ref()
+                .and_then(|context| context.pointer("/io/reply_target")),
+            new_conversation(ANA).reply_target.as_ref()
+        );
+        let id = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        assert_eq!(answer["to"], json!("Ana López (ana@papelera.example)"));
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Ana López (ana@papelera.example) went, in a new conversation \
+                 of the case."
+            )
+        );
+        assert_eq!(
+            answer["opened"],
+            json!(format!(
+                "Case {id} opened, for Pedro Ruiz (pedro@client.example), in this conversation."
+            ))
+        );
+        let store = sy_timer.store();
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.what, "whether Ana delivers on the 15th");
+        assert_eq!(
+            case.people
+                .iter()
+                .map(|person| (person.ilk.as_str(), person.role, person.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (PEDRO, CaseRole::For, "Pedro Ruiz (pedro@client.example)"),
+                (ANA, CaseRole::Asked, "Ana López (ana@papelera.example)")
+            ]
+        );
+        assert_eq!(
+            case.conversations,
+            [
+                CaseConversation {
+                    conversation: conversation(),
+                    joined: CaseJoin::AskedIn,
+                },
+                CaseConversation {
+                    conversation: new_conversation(ANA),
+                    joined: CaseJoin::Opened,
+                }
+            ]
+        );
+        assert_eq!(
+            case.log
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["You wrote to Ana López (ana@papelera.example), in a new conversation (email)."]
+        );
+
+        // Given the case: an address nobody registered, written in the message answered.
+        let answer = call(
+            &write,
+            json!({"to": "ventas@papelera.example", "text": "Subject: Copia\n\nHola", "case": id.as_str()}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer.get("opened"), None, "{answer}");
+        assert_eq!(
+            sy_timer.requests(MSG_CONVERSATION_OPEN)[1].payload,
+            json!({"address": "ventas@papelera.example"})
+        );
+        assert!(sent.try_recv().is_ok(), "the second went");
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.people.len(), 3);
+        assert_eq!(case.people[2].ilk, PROVISIONED);
+        assert_eq!(case.people[2].label, "ventas@papelera.example");
+        assert_eq!(store.open_count().unwrap(), 1, "no second case");
+
+        // An address nobody registered and nobody wrote goes nowhere.
+        let answer = call(
+            &write,
+            json!({"to": "compras@papelera.example", "text": "x", "case": id.as_str()}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_REGISTERED), "{answer}");
+        assert_eq!(sy_timer.requests(MSG_CONVERSATION_OPEN).len(), 2);
+    }
+
+    /// §3.2: with no mailbox of the ED's, a name nobody has, the ED's own address, a mailbox that
+    /// refuses, answers no conversation or is not there, a case that is not the ED's or is
+    /// closed, and a runtime that does not send, nothing is recorded: the refusal says why, and
+    /// whether trying again may help.
+    #[tokio::test]
+    async fn case_write_says_why_it_did_not_write() {
+        let no_mailbox = entries()
+            .into_iter()
+            .filter(|entry| entry.owner_l2_name.is_none())
+            .collect::<Vec<_>>();
+        let refusal =
+            |code: &str| Some(json!({"ok": false, "error": {"code": code, "message": "scripted"}}));
+        for (entries, open, unreachable, to, code, retryable) in [
+            (no_mailbox, None, false, "Ana López", NO_MAILBOX, false),
+            (entries(), None, false, "Mariana", NO_SUCH_PERSON, false),
+            (
+                entries(),
+                None,
+                false,
+                "laura@acme.example",
+                NO_SUCH_PERSON,
+                false,
+            ),
+            (
+                entries(),
+                refusal("no_address"),
+                false,
+                "Ana",
+                NOT_REGISTERED,
+                false,
+            ),
+            (
+                entries(),
+                refusal("not_allowed"),
+                false,
+                "Ana",
+                NOT_OPENED,
+                false,
+            ),
+            (
+                entries(),
+                refusal("node_busy"),
+                false,
+                "Ana",
+                NOT_OPENED,
+                true,
+            ),
+            (
+                entries(),
+                Some(json!({"ok": true})),
+                false,
+                "Ana",
+                NOT_OPENED,
+                true,
+            ),
+            (entries(), None, true, "Ana", NOT_OPENED, true),
+        ] {
+            let sy_timer = SyTimer::new();
+            {
+                let mut state = sy_timer.state();
+                state.entries = entries;
+                state.open = open;
+                state.unreachable = unreachable;
+            }
+            let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+            let answer = call(
+                &CaseWriteTool { access },
+                json!({"to": to, "text": "Hola", "what": "the signed quote"}),
+            )
+            .await;
+            assert_eq!(answer["status"], json!("error"), "{to}: {answer}");
+            assert_eq!(answer["error_code"], json!(code), "{to}: {answer}");
+            assert_eq!(answer["retryable"], json!(retryable), "{to}: {answer}");
+            assert!(sent.try_recv().is_err(), "nothing went: {to}");
+            assert_eq!(sy_timer.store().open_count().unwrap(), 0, "{to}");
+        }
+
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let closed = a_case(&store, "done");
+        store
+            .close(&closed, "done", Utc::now().timestamp_millis())
+            .unwrap()
+            .unwrap();
+        let (access, _sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let write = CaseWriteTool { access };
+        for (case, code) in [("c22222", NO_SUCH_CASE), (closed.as_str(), CASE_CLOSED)] {
+            let answer = call(&write, json!({"to": "Ana", "text": "Hola", "case": case})).await;
+            assert_eq!(answer["error_code"], json!(code), "{case}: {answer}");
+        }
+        assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
+
+        // A runtime that does not run sends nothing, and nothing is recorded.
+        let stopped = CaseToolsProvider::new(
+            sy_timer.cases(),
+            sy_timer.timers(),
+            crate::runtime::RuntimeLoad::new().outbox(),
+            Some(ED.to_string()),
+            zone(),
+            mail_origin(),
+        );
+        let answer = call(
+            &CaseWriteTool {
+                access: stopped.access,
+            },
+            json!({"to": "Ana", "text": "Hola", "what": "x"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_SENT), "{answer}");
+        assert_eq!(answer["retryable"], json!(true));
+        assert_eq!(store.open_count().unwrap(), 0, "nothing opened");
+    }
+
+    /// §1.1, §3.2: `case_tell` writes now in the conversation the case has with `whom`, named by
+    /// name, address or label, and logs it; never into this conversation, nor to someone the case
+    /// does not hold or names twice.
+    #[tokio::test]
+    async fn case_tell_writes_in_the_conversation_the_case_has_with_them() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        // Ana's answer, in her conversation.
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), origin_in(new_conversation(ANA)));
+        let tell = CaseTellTool { access };
+        for whom in [
+            "Pedro",
+            "pedro@client.example",
+            "Pedro Ruiz (pedro@client.example)",
+        ] {
+            let answer = call(
+                &tell,
+                json!({"case": id.as_str(), "whom": whom, "text": "Ana entrega el 15."}),
+            )
+            .await;
+            assert_eq!(answer["status"], json!("ok"), "{whom}: {answer}");
+            assert_eq!(answer["to"], json!("Pedro Ruiz (pedro@client.example)"));
+            let message = sent.try_recv().expect("the message");
+            assert_eq!(
+                message.meta.thread_id.as_deref(),
+                Some("thread:sha256:cotizacion")
+            );
+            assert_eq!(message.meta.dst_ilk.as_deref(), Some(PEDRO));
+            assert_eq!(message.payload["content"], json!("Ana entrega el 15."));
+        }
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(
+            case.log.last().map(|line| line.text.as_str()),
+            Some("You wrote to Pedro Ruiz (pedro@client.example), in their conversation (email).")
+        );
+
+        for (whom, code) in [
+            ("Ana", THIS_CONVERSATION),
+            ("Mariana", NOT_IN_CASE),
+            ("mariana@papelera.example", NOT_IN_CASE),
+        ] {
+            let answer = call(
+                &tell,
+                json!({"case": id.as_str(), "whom": whom, "text": "x"}),
+            )
+            .await;
+            assert_eq!(answer["error_code"], json!(code), "{whom}: {answer}");
+        }
+        // Two people the name fits.
+        store
+            .join(
+                &id,
+                &CaseJoining {
+                    person: Some(CasePerson {
+                        ilk: "ilk:7a1f0c3e-6666-4c2b-9d3e-0123456789ab".to_string(),
+                        role: CaseRole::Asked,
+                        label: "Pedro Gómez (pgomez@papelera.example)".to_string(),
+                    }),
+                    ..CaseJoining::default()
+                },
+                Utc::now().timestamp_millis(),
+            )
+            .unwrap()
+            .unwrap();
+        let answer = call(
+            &tell,
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "x"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(SEVERAL_PEOPLE), "{answer}");
+        // One with no conversation in the case.
+        let answer = call(
+            &tell,
+            json!({"case": id.as_str(), "whom": "pgomez@papelera.example", "text": "x"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
+        assert!(sent.try_recv().is_err(), "nothing more went");
+        store
+            .close(&id, "done", Utc::now().timestamp_millis())
+            .unwrap()
+            .unwrap();
+        let answer = call(
+            &tell,
+            json!({"case": id.as_str(), "whom": "Pedro Ruiz", "text": "x"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(CASE_CLOSED), "{answer}");
+    }
+
+    /// §3.2: `case_note` adds the ED's line, `case_read` gives the case whole, and `case_close`
+    /// closes it with its outcome and cancels its pending tasks on SY.timer; a closed case takes
+    /// no note and is read still.
+    #[tokio::test]
+    async fn case_note_read_and_close() {
+        let sy_timer = SyTimer::new();
+        sy_timer
+            .state()
+            .timers
+            .push(timer("task:t7k2qm", DUE, "ask Ana again"));
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let (access, _sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let answer = call(
+            &CaseNoteTool {
+                access: access.clone(),
+            },
+            json!({"case": id.as_str().to_uppercase(), "line": "Ana prefers\nmornings"}),
+        )
+        .await;
+        assert_eq!(answer, json!({"status": "ok", "case": id.as_str()}));
+        let read = call(
+            &CaseReadTool {
+                access: access.clone(),
+            },
+            json!({"case": id.as_str()}),
+        )
+        .await;
+        let text = read["text"].as_str().expect("the case");
+        assert!(
+            text.starts_with(&format!("Case {id} · open since ")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(" · Your note: Ana prefers mornings"),
+            "{text}"
+        );
+
+        let close = CaseCloseTool {
+            access: access.clone(),
+        };
+        let answer = call(
+            &close,
+            json!({"case": id.as_str(), "outcome": "Ana delivers on the 15th; Pedro told"}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(answer["canceled"], json!(["t7k2qm"]));
+        assert_eq!(answer.get("not_canceled"), None);
+        assert_eq!(sy_timer.state().timers[0].status, TimerStatus::Canceled);
+        for answer in [
+            call(&close, json!({"case": id.as_str(), "outcome": "again"})).await,
+            call(
+                &CaseNoteTool {
+                    access: access.clone(),
+                },
+                json!({"case": id.as_str(), "line": "late"}),
+            )
+            .await,
+        ] {
+            assert_eq!(answer["error_code"], json!(CASE_CLOSED), "{answer}");
+        }
+        let read = call(&CaseReadTool { access }, json!({"case": id.as_str()})).await;
+        let text = read["text"].as_str().expect("the case");
+        assert!(
+            text.lines()
+                .next()
+                .unwrap()
+                .ends_with("by you: Ana delivers on the 15th; Pedro told"),
+            "{text}"
+        );
+        assert!(text.contains("\nAlarms: none\n"), "{text}");
+    }
+
+    /// §1.1: a case, whole, as a turn shows it.
+    #[test]
+    fn a_case_reads_whole_in_its_template() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-render-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let id = pedros_case(&store);
+        store
+            .note(&id, "Ana prefers mornings", T0 + 2 * MINUTE)
+            .unwrap()
+            .unwrap();
+        let case = store.case(&id, CASE_LOG_SHOWN).unwrap().expect("the case");
+        assert_eq!(
+            render_case(&case, zone(), Some("thread:sha256:cotizacion")),
+            format!(
+                "Case {id} · open since Mon 2026-11-30 12:26 (America/Argentina/Buenos_Aires)\n\
+                 What: whether Ana can deliver on the 15th\n\
+                 For: Pedro Ruiz (pedro@client.example), in this conversation\n\
+                 Asked: Ana López (ana@papelera.example), in their conversation (email)\n\
+                 Alarms: t7k2qm due Fri 2026-12-04 09:00\n\
+                 Log, its last 2 lines:\n\
+                 - Mon 2026-11-30 12:26 · You wrote to Ana López (ana@papelera.example), in a new \
+                 conversation (email).\n\
+                 - Mon 2026-11-30 12:27 · Your note: Ana prefers mornings"
+            )
+        );
+        // In Ana's conversation, Pedro's is his.
+        let there = render_case(&case, zone(), Some("thread:sha256:nueva"));
+        assert!(
+            there.contains("\nFor: Pedro Ruiz (pedro@client.example), in their conversation (email)\nAsked: Ana López (ana@papelera.example), in this conversation\n"),
+            "{there}"
+        );
+    }
+
+    /// §3.1: a turn reads, whole, the case of its due task, then its conversation's cases, then
+    /// its person's in other conversations, up to three; then the map of the others, the soonest
+    /// alarm first; and the cases the cap closed, once. With none: it says so.
+    #[test]
+    fn a_turn_reads_its_cases() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-turn-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let none = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert_eq!(none.block, "You have no open cases.");
+
+        let here = pedros_case(&store);
+        store.log(&here, "moved", now_ms).unwrap().unwrap();
+        // Pedro's other case, with no conversation; one of the ED's own with an alarm; one with
+        // none.
+        let elsewhere = store
+            .open_case(
+                &NewCase {
+                    what: "Pedro's invoice".to_string(),
+                    people: vec![CasePerson {
+                        ilk: PEDRO.to_string(),
+                        role: CaseRole::For,
+                        label: "Pedro Ruiz (pedro@client.example)".to_string(),
+                    }],
+                    ..NewCase::default()
+                },
+                now_ms,
+            )
+            .unwrap()
+            .unwrap();
+        let soon = store
+            .open_case(
+                &NewCase {
+                    what: "check the stock".to_string(),
+                    alarm: Some(CaseAlarm {
+                        task: TaskId::parse("tsoon2").unwrap(),
+                        due_ms: now_ms + DAY,
+                    }),
+                    ..NewCase::default()
+                },
+                now_ms,
+            )
+            .unwrap()
+            .unwrap();
+        let idle = a_case(&store, "someday");
+        let turn = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        let block = &turn.block;
+        assert_eq!(turn.whole, [here.clone(), elsewhere.clone()]);
+        assert!(
+            block.starts_with(&format!("Your cases in this conversation:\nCase {here} · ")),
+            "{block}"
+        );
+        assert!(
+            block.contains(&format!(
+                "\n\nYour other cases with Pedro Ruiz (pedro@client.example):\nCase {elsewhere} · "
+            )),
+            "{block}"
+        );
+        assert!(
+            block.ends_with(&format!(
+                "\n\nYour other open cases (2, the soonest alarm first):\n- {soon} · check the \
+                 stock · your own · alarm {}\n- {idle} · someday · your own · no alarm",
+                zone().day_date_time(at(now_ms + DAY))
+            )),
+            "{block}"
+        );
+
+        // On the due turn of the stock's alarm, in no conversation: its case first, whole.
+        let due = TurnOrigin {
+            due_case: Some(soon.clone()),
+            ..TurnOrigin::default()
+        };
+        let turn = cases_turn_block(&store, zone(), now, &due).unwrap();
+        assert!(
+            turn.block
+                .starts_with(&format!("The case of your task due now:\nCase {soon} · ")),
+            "{}",
+            turn.block
+        );
+        assert!(turn
+            .block
+            .contains("\n\nYour other open cases (3, the soonest alarm first):\n"));
+
+        // More than three in this conversation: three whole, the rest in the map.
+        for index in 0..3 {
+            store
+                .open_case(
+                    &NewCase {
+                        what: format!("another {index}"),
+                        conversations: vec![CaseConversation {
+                            conversation: conversation(),
+                            joined: CaseJoin::AskedIn,
+                        }],
+                        ..NewCase::default()
+                    },
+                    now_ms,
+                )
+                .unwrap()
+                .unwrap();
+        }
+        let turn = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert_eq!(turn.whole.len(), CASES_TURN_WHOLE, "{}", turn.block);
+        assert!(
+            !turn.block.contains("Your other cases with"),
+            "{}",
+            turn.block
+        );
+        assert!(turn
+            .block
+            .contains("\n\nYour other open cases (4, the soonest alarm first):\n"));
+    }
+
+    /// §2.5, §2.3: the blocks keep within 8 KiB, the map first, and a case that does not fit is
+    /// named by id; a case the cap closed is named once, its alarms given back to cancel.
+    #[test]
+    fn a_turns_cases_keep_their_bound_and_the_cap_is_named_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-bound-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let mut big = Vec::new();
+        for index in 0..3 {
+            let id = store
+                .open_case(
+                    &NewCase {
+                        what: format!("big {index}"),
+                        conversations: vec![CaseConversation {
+                            conversation: conversation(),
+                            joined: CaseJoin::AskedIn,
+                        }],
+                        ..NewCase::default()
+                    },
+                    now_ms,
+                )
+                .unwrap()
+                .unwrap();
+            for line in 0..CASE_LOG_SHOWN {
+                store
+                    .note(&id, &format!("{line} {}", "x".repeat(480)), now_ms)
+                    .unwrap()
+                    .unwrap();
+            }
+            big.push(id);
+        }
+        let expired = store
+            .open_case(
+                &NewCase {
+                    what: "forgotten".to_string(),
+                    alarm: Some(CaseAlarm {
+                        task: TaskId::parse("tlost2").unwrap(),
+                        due_ms: now_ms + DAY,
+                    }),
+                    ..NewCase::default()
+                },
+                now_ms - (CASE_IDLE_DAYS + 1) * DAY,
+            )
+            .unwrap()
+            .unwrap();
+        let turn = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert!(
+            turn.block.len() <= CASES_BLOCK_MAX_BYTES,
+            "{}",
+            turn.block.len()
+        );
+        assert_eq!(turn.whole.len(), 1, "one fits");
+        assert!(
+            turn.block.contains("\n\nNot shown whole, for room: "),
+            "{}",
+            turn.block
+        );
+        assert!(turn.block.ends_with(&format!(
+            "Closed by the software, as nothing moved in them for {CASE_IDLE_DAYS} days: \
+             {expired} (forgotten). Tell whom you owed, if anyone."
+        )));
+        assert_eq!(turn.expired.len(), 1);
+        assert_eq!(turn.expired[0].id, expired);
+        assert_eq!(turn.expired[0].alarms, [TaskId::parse("tlost2").unwrap()]);
+        let again = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert!(
+            !again.block.contains("Closed by the software"),
+            "named once"
+        );
+        assert!(again.expired.is_empty());
+    }
+
+    /// §2.1: a person's message renews the route of each open case that holds their conversation
+    /// with them, and where they were asked, the case logs that they wrote; someone else's message
+    /// in the same thread renews nothing.
+    #[test]
+    fn a_persons_message_renews_their_cases_and_logs_who_wrote() {
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-arrival-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = CaseStore::open(&dir).expect("the store");
+        let id = pedros_case(&store);
+        let now_ms = Utc::now().timestamp_millis();
+        let mut answered = new_conversation(ANA);
+        answered.reply_target =
+            Some(json!({"kind": "mail_reply", "params": {"message_id": "<ana@x>"}}));
+        assert_eq!(
+            case_arrival(&store, &answered, now_ms).unwrap(),
+            [id.clone()]
+        );
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.conversations[1].conversation, answered);
+        assert_eq!(
+            case.log.last().map(|line| line.text.as_str()),
+            Some("Ana López (ana@papelera.example) wrote, in their conversation (email).")
+        );
+        // Pedro, in his: renewed, and nothing logged.
+        let lines = case.log.len();
+        assert_eq!(
+            case_arrival(&store, &conversation(), now_ms).unwrap(),
+            [id.clone()]
+        );
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.log.len(), lines);
+        // Someone else in Ana's thread.
+        let mut stranger = new_conversation("ilk:7a1f0c3e-7777-4c2b-9d3e-0123456789ab");
+        stranger.reply_target =
+            Some(json!({"kind": "mail_reply", "params": {"message_id": "<z@x>"}}));
+        assert!(case_arrival(&store, &stranger, now_ms).unwrap().is_empty());
+        let case = store.case(&id, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert_eq!(case.conversations[1].conversation, answered);
+    }
+}
