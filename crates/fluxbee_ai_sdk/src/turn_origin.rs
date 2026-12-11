@@ -5,6 +5,7 @@
 use crate::capabilities::{capability_result_of, CapabilityConversation};
 use crate::cases::CaseId;
 use crate::message::Message;
+use crate::runtime::notice_kind;
 use crate::tasks::Task;
 
 /// Where a turn comes from: the conversation of the turn, never the model's, with the three its IO
@@ -25,6 +26,9 @@ pub struct TurnOrigin {
     /// (docs/digital-executive-v1-cases.md §3.2): kept by `set_written`. None on a task's own turn,
     /// and on a turn no IO wrote.
     pub written: Option<String>,
+    /// Whether the message is a notice (`meta.context.io.notice`: a copy, a machine's mail, a
+    /// bounce), whose turn's answer is never sent (docs/digital-executive-v1-memory.md §7).
+    pub notice: bool,
 }
 
 impl TurnOrigin {
@@ -32,8 +36,19 @@ impl TurnOrigin {
     pub fn of_turn(msg: &Message) -> Self {
         Self {
             conversation: CapabilityConversation::of_turn(msg),
+            notice: matches!(notice_kind(msg), Ok(Some(_))),
             ..Self::default()
         }
+    }
+
+    /// The conversation the turn's answer goes to: the turn's, unless the message is a notice or
+    /// the conversation takes no answer (no `reply_target`). Then the answer reaches no one, and
+    /// what the ED has for that person goes by `case_tell` (docs/digital-executive-v1-cases.md
+    /// §3.2).
+    pub fn answered(&self) -> Option<&CapabilityConversation> {
+        self.conversation
+            .as_ref()
+            .filter(|conversation| !self.notice && conversation.reply_target.is_some())
     }
 
     /// Whether `msg` is a person's message an IO wrote: a `user` message whose sender, as the router
@@ -132,6 +147,7 @@ mod tests {
         }})));
         let origin = TurnOrigin::of_turn(&mail);
         assert_eq!(origin.conversation, Some(conversation()));
+        assert_eq!(origin.answered(), Some(&conversation()));
         assert_eq!((origin.due, origin.due_case), (None, None));
         // No conversation: none.
         let mut threadless = turn_with(None);
@@ -145,8 +161,32 @@ mod tests {
                 due: Some(task()),
                 due_case: None,
                 written: None,
+                notice: false,
             }
         );
+    }
+
+    /// docs/digital-executive-v1-memory.md §7: a notice's turn is in its conversation, and its
+    /// answer reaches no one; nor does one whose conversation takes none.
+    #[test]
+    fn a_notices_answer_reaches_no_one() {
+        let io = |notice: Value, reply_target: Value| {
+            TurnOrigin::of_turn(&turn_with(Some(json!({"io": {
+                "channel": "email",
+                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
+                "reply_target": reply_target,
+                "notice": notice
+            }}))))
+        };
+        let route = json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}});
+        let copy = io(json!({"kind": "copy"}), route.clone());
+        assert_eq!(copy.conversation, Some(conversation()));
+        assert_eq!(copy.answered(), None);
+        let machine = io(json!({"kind": "machine"}), Value::Null);
+        assert!(machine.conversation.is_some());
+        assert_eq!(machine.answered(), None);
+        assert_eq!(io(Value::Null, Value::Null).answered(), None);
+        assert_eq!(io(Value::Null, route).answered(), Some(&conversation()));
     }
 
     /// docs/digital-executive-v1-cases.md §3.2: the text an address nobody registered may be written

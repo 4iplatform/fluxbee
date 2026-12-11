@@ -200,7 +200,9 @@ Read later by the root, the two registries tell the whole case and who asked who
 
   A message that arrives in a conversation renews that conversation's reply route, so the ED answers
   the last message. Only the person the conversation is with renews it: someone else's message in
-  the same thread renews nothing, so the case keeps writing to its person.
+  the same thread renews nothing, so the case keeps writing to its person. Nor does a message that
+  takes no answer, as a machine's mail (an out-of-office answer): the case keeps the route it had, and
+  its next message still goes (A-484).
 - **Its log:** dated lines in the ED's zone.
   - The software's: it wrote to Carlos, Carlos answered, Juan was told, an alarm was set or came due, a
     child case, closed.
@@ -286,7 +288,7 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 |---|---|
 | `case_open {what}` | Opens a case for the person of this conversation, or a case of the ED's own on a turn with no person. Answers the case's id and the same person's other open cases, so the ED sees one that is the same thing: A-408's check, moved here. |
 | `case_write {to, text, case?}` | Writes to someone new, for a case. `to` is found as `task_add`'s `to` finds it today: a name registered with one, or an address. An address nobody registered goes only if it is written in the message being answered. The tool opens their conversation through the ED's own IO for that channel (today, its mailbox), sends `text` now as its first message, and adds them and the conversation to the case. It is refused as today's `to` is (`no_such_person`, `several`, `not_registered`, `not_opened`), or for its case (`no_such_case`, `case_closed`). |
-| `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when it is this conversation: the turn's answer goes there. |
+| `case_tell {case, whom, text}` | Writes now in the conversation the case has with `whom`, one of its people, named as the case's block names them. Refused when the case has no conversation with them (`not_in_case`; `case_write` is for someone new), and when the turn's answer goes to it, this conversation's. |
 | `case_note {case, line}` | Adds a line to the case's log. |
 | `case_read {case}` | Gives the whole case: one in the map, or one the block cut. |
 | `case_close {case, outcome}` | Closes the case and cancels its alarms. |
@@ -296,8 +298,10 @@ The tools exist only on an ED's conscious, while identity confirms the ED, as it
 - **`case_write {to, text, case?, what?}`:** with no case it opens one about `what` (§9.1), refused
   `what_missing` without either. It is refused `case_full` past a case's people or conversations,
   `no_mailbox` with no mailbox that writes first, and `not_sent` when the IO did not take the message.
-- **`case_tell`:** refused `this_conversation` for the turn's own, and `several_people` when `whom`
-  names more than one of the case's people.
+- **`case_tell`:** refused `this_conversation` for the one the turn's answer goes to, and
+  `several_people` when `whom` names more than one of the case's people. A notice's answer reaches no
+  one, so in its turn `case_tell` writes to that person too (A-484). Refused `not_in_case` when none of
+  their conversations takes an answer: `case_write` writes to them in a new one.
 - **A message that went and could not be recorded** is `not_recorded`, with an ERROR: it is sent, so
   the ED must not send it again.
 - **`task_close` and `task_move`** write their line in the case's log; closing a case cancels its

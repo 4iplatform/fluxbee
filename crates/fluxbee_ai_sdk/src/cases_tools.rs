@@ -147,7 +147,8 @@ const TELL_SUMMARY: &str =
     "Write now to someone of a case, in the conversation the case has with them.";
 
 const TELL_WHEN: &str = "To tell someone of a case what came of it, or ask them again, from \
-    another conversation. Never for this conversation's person: your answer goes to them.";
+    another conversation. Never for whom your answer goes to: this conversation's person, except on \
+    a notice.";
 
 const TELL_WHOM_LIMIT: &str = "`whom` is one of its people, as the case's block names them: a \
     name or an address.";
@@ -204,13 +205,13 @@ const WHAT_MISSING_MEANING: &str =
     "With no `case` a new case opens: write in `what` what it is about.";
 
 const NOT_IN_CASE_MEANING: &str = "No one of the case is `whom`, or the case has no conversation \
-    with them: case_write writes to someone new.";
+    with them that takes an answer: case_write writes to them in a new one.";
 
 const TELL_SEVERAL_MEANING: &str = "Several people of the case are `whom`: write the address of \
     the one you mean.";
 
-const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person: write it in your \
-    answer.";
+const THIS_CONVERSATION_MEANING: &str = "`whom` is this conversation's person, whom your answer \
+    goes to: write it there.";
 
 const NOT_SENT_MEANING: &str = "It did not go, and nothing was recorded. `retryable` says whether \
     trying again may help.";
@@ -1681,8 +1682,8 @@ impl AgentTool for CaseTellTool {
                 )))
             }
         };
-        // Their conversation in the case, the last that joined, never this one: the turn's answer
-        // goes there.
+        // Their conversation in the case that takes an answer, the last that joined, never the one
+        // the turn's answer goes to.
         let theirs = case
             .conversations
             .iter()
@@ -1694,24 +1695,18 @@ impl AgentTool for CaseTellTool {
                     .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
             })
             .collect::<Vec<_>>();
-        let here = access.here();
+        let answered = access
+            .origin
+            .answered()
+            .map(|conversation| conversation.thread_id.as_str());
+        let is_answered =
+            |entry: &CaseConversation| Some(entry.conversation.thread_id.as_str()) == answered;
         let Some(target) = theirs
             .iter()
             .rev()
-            .find(|entry| Some(entry.conversation.thread_id.as_str()) != here)
+            .find(|entry| !is_answered(entry) && entry.conversation.reply_target.is_some())
         else {
-            let error = if theirs.is_empty() {
-                tool_error(
-                    tool,
-                    NOT_IN_CASE,
-                    &format!(
-                        "case {} has no conversation with {}: case_write writes to them in a new \
-                         one.",
-                        case.id, person.label
-                    ),
-                    false,
-                )
-            } else {
+            let error = if theirs.iter().any(|entry| is_answered(entry)) {
                 tool_error(
                     tool,
                     THIS_CONVERSATION,
@@ -1719,6 +1714,22 @@ impl AgentTool for CaseTellTool {
                         "{} is this conversation's person: your answer goes to them. Write it \
                          there; nothing was sent.",
                         person.label
+                    ),
+                    false,
+                )
+            } else {
+                let why = if theirs.is_empty() {
+                    ""
+                } else {
+                    " that takes an answer"
+                };
+                tool_error(
+                    tool,
+                    NOT_IN_CASE,
+                    &format!(
+                        "case {} has no conversation with {}{why}: case_write writes to them in a \
+                         new one. Nothing was sent.",
+                        case.id, person.label
                     ),
                     false,
                 )
@@ -2692,6 +2703,72 @@ mod tests {
         )
         .await;
         assert_eq!(answer["error_code"], json!(CASE_CLOSED), "{answer}");
+    }
+
+    /// FINDINGS A-484: after a machine's mail in Ana's conversation (an out-of-office answer), the
+    /// case still writes to her by the route it had; and in that mail's own turn, whose answer is
+    /// never sent, `case_tell` writes to her there. One whose only conversation came from a machine
+    /// is refused, never told it went.
+    #[tokio::test]
+    async fn case_tell_reaches_them_after_a_machines_mail() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let mut machine = new_conversation(ANA);
+        machine.reply_target = None;
+        assert_eq!(
+            case_arrival(&store, &machine, Utc::now().timestamp_millis()).unwrap(),
+            vec![id.clone()]
+        );
+        let notice = TurnOrigin {
+            notice: true,
+            ..origin_in(machine.clone())
+        };
+        let told = json!({"case": id.as_str(), "whom": "Ana", "text": "¿Podés el 15?"});
+        for origin in [mail_origin(), notice] {
+            let (access, mut sent) = tools_of(&sy_timer, Some(ED), origin);
+            let answer = call(&CaseTellTool { access }, told.clone()).await;
+            assert_eq!(answer["status"], json!("ok"), "{answer}");
+            let message = sent.try_recv().expect("the message");
+            assert_eq!(message.meta.dst_ilk.as_deref(), Some(ANA));
+            assert_eq!(
+                message
+                    .meta
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.pointer("/io/reply_target")),
+                new_conversation(ANA).reply_target.as_ref()
+            );
+        }
+
+        // A case of a machine's mail alone.
+        let alone = store
+            .open_case(
+                &NewCase {
+                    what: "Ana's automatic mail".to_string(),
+                    people: vec![CasePerson {
+                        ilk: ANA.to_string(),
+                        role: CaseRole::For,
+                        label: "Ana López (ana@papelera.example)".to_string(),
+                    }],
+                    conversations: vec![CaseConversation {
+                        conversation: machine,
+                        joined: CaseJoin::AskedIn,
+                    }],
+                    ..NewCase::default()
+                },
+                Utc::now().timestamp_millis(),
+            )
+            .unwrap()
+            .unwrap();
+        let (access, mut sent) = tools_of(&sy_timer, Some(ED), mail_origin());
+        let answer = call(
+            &CaseTellTool { access },
+            json!({"case": alone.as_str(), "whom": "Ana", "text": "x"}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!(NOT_IN_CASE), "{answer}");
+        assert!(sent.try_recv().is_err(), "nothing went");
     }
 
     /// §3.2: `case_note` adds the ED's line, `case_read` gives the case whole, and `case_close`

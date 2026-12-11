@@ -2308,7 +2308,7 @@ Output:
 
 Write now to someone of a case, in the conversation the case has with them.
 
-- **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for this conversation's person: your answer goes to them.
+- **When to use:** To tell someone of a case what came of it, or ask them again, from another conversation. Never for whom your answer goes to: this conversation's person, except on a notice.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
 - **Limits:**
   - `whom` is one of its people, as the case's block names them: a name or an address.
@@ -2319,9 +2319,9 @@ Write now to someone of a case, in the conversation the case has with them.
   - `too_long`: A text is past its bound: the message names which. Shorten it.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
   - `case_closed`: That case is closed: open a new one if there is more to do.
-  - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them: case_write writes to someone new.
+  - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them that takes an answer: case_write writes to them in a new one.
   - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
-  - `this_conversation`: `whom` is this conversation's person: write it in your answer.
+  - `this_conversation`: `whom` is this conversation's person, whom your answer goes to: write it there.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.

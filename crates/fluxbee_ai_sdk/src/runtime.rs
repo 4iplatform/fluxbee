@@ -2502,7 +2502,7 @@ fn ignored_tap_copy(msg: &Message, metrics: &RuntimeMetrics) -> bool {
 /// The kind of the notice `msg` carries, read without a line in the log: a `user` message whose
 /// `meta.context.io.notice` is an object with a non-empty string `kind`, trimmed. `Err` holds a
 /// `notice` of another shape, which makes no notice; `notice: null`, or none, is `Ok(None)`.
-fn notice_kind(msg: &Message) -> std::result::Result<Option<&str>, &Value> {
+pub(crate) fn notice_kind(msg: &Message) -> std::result::Result<Option<&str>, &Value> {
     if !msg.meta.msg_type.eq_ignore_ascii_case("user") {
         return Ok(None);
     }
