@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
-use io_email::{Answer, Built, Ed, Loops, Mail, NewMail, NewParams, ReplyParams};
+use io_email::{Answer, Built, Ed, Loops, Mail, NewMail, NewParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
