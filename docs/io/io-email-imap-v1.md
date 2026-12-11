@@ -578,8 +578,10 @@ turns.
   - INBOX's `PERMANENTFLAGS` has `\*`, so `$FluxbeeDone` works there.
 - **Seen in the gate** (gate0289, 2026-12-07):
   - the lab's server presents one certificate on IMAP and SMTP, so one pin serves both;
-  - Gmail does not group mails whose `References` name a root no mail carries: two new mails of one
-    opened conversation show as two threads until the person answers. To weigh when the ED writes
+  - two new mails of one opened conversation show in Gmail as two threads until the person answers,
+    since each has its own subject. This said that the root no mail carries split them; with one
+    subject Gmail groups them, root and all (measured 2026-12-11,
+    [io-email-threads-v1](io-email-threads-v1.md) §7). To weigh when the ED writes
     first (A-114).
 - **Seen in gate0291** (0.1.191, 2026-12-07), the three points gate0289 left:
   - **files (A-451):** a PDF, an image and an attached mail read in one mail; an Excel file, a zip, a

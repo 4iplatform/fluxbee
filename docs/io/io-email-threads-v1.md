@@ -1,6 +1,7 @@
 # io.email.imap: each mail in its conversation, by an index
 
-**Status: proposed (2026-12-11), for the operator's review.** Nothing of it is built. It answers
+**Status: proposed (2026-12-11), for the operator's review.** Nothing of it is built. Stage 0's first
+half is measured: Gmail groups what this design sends (§7). It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
@@ -39,11 +40,12 @@ stays as v1 says. §8 lists what the operator decides.
    Gmail on the web gives the chain (measured 2026-12-11, A-481). Outlook, Apple Mail and phones
    are not measured; RFC 5322 asks both fields only as a SHOULD, and senders that leave out
    `References` are reported.
-2. **The ED's mails in a conversation it opened (v1 §17).** Each goes as a new mail: a subject of
-   its own (its text's first line) and a `References` that names a root no mail carries. Gmail
-   groups neither: *"two new mails of one opened conversation show as two threads until the person
-   answers"* (gate0289). A follow-up before the person answers, a `case_tell` or a reminder that
-   comes due, goes the same way.
+2. **The ED's mails in a conversation it opened (v1 §17).** Each goes as a new mail with a subject of
+   its own, its text's first line, so Gmail shows two of them as two threads (gate0289). A follow-up
+   before the person answers, a `case_tell` or a reminder that comes due, goes the same way.
+   - It is the subject that splits them. v1 §17 blamed the root no mail carries, but gate0289's two
+     mails had two subjects; stage 0 sent two with one subject and such a root, and Gmail grouped
+     them (§7).
 3. **Forwards.** The ED cannot forward a mail. A forward it gets can lose what it forwards to the
    history's cut: Outlook writes the forwarded mail under the same block it quotes with (`From`,
    `Sent`, `To`, `Subject`), and that block is cut when the forward names one of the ED's mails.
@@ -62,7 +64,8 @@ Netscape's mail, Thunderbird's ancestor). Nothing else gives it to the IO:
   `THREAD`.
 
 A conversation carried in the Message-ID itself was turned down: *"es un parche"*. It does not
-place a reply that names only another mail of the thread, nor does it make Gmail group.
+place a reply that names only another mail of the thread, nor does it give a follow-up its
+conversation's subject, for which the IO must know the mails before it.
 
 ## 2. The index
 
@@ -187,7 +190,9 @@ chain, and its quote. It is recorded in that mail's conversation.
 - **The key is the first mail's own `Message-ID`,** no longer a root no mail carries. The first
   mail goes with no `In-Reply-To` and no `References`, and its subject is its text's first line, as
   today.
-- **Any reply names it,** so it falls in its conversation by §3.1, and by the root alone too.
+- **Any reply names it,** so it falls in its conversation by §3.1, and by the root alone too: a
+  reply with `In-Reply-To` alone names that mail, where today it misses the root (A-481). Gmail does
+  not ask for this change; the replies do.
 - The params stay `{root}`: a conversation's first mail is its root.
 
 ### 4.3 A mail in a conversation that has mails
@@ -200,9 +205,8 @@ chain, and its quote. It is recorded in that mail's conversation.
   - to its people as a reply-all builds them, the route's address first;
   - its quote (§8, point 4).
 - **Only a new conversation gets a subject of its own:** `case_write` always opens one.
-- **What Gmail is known to need to group a mail** (the same subject, its marks aside, and a mail it
-  has, named in `In-Reply-To` or `References`) is met by every mail after the first. §7's stage 0
-  measures it before any code.
+- **Gmail groups it** with the mail it answers: measured (§7, stage 0). Every mail after the first
+  keeps the subject, its marks aside, and names a mail the person has.
 
 ### 4.4 Recorded before it goes
 
@@ -256,15 +260,21 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
 
 ### Stage 0: measured first, with no code
 
-- **Gmail's grouping, by a script:** from the test ED's mailbox at `ed.fluxbee.ai` to the gate's
-  Gmail mailbox, the shapes this design sends:
-  - a first mail with its own id and no chain; a second, the `Re:` of the first (§4.3);
-  - a third and a fourth as v1 §11 sends today (a root no mail carries), the control;
-  - read by `X-GM-THRID`, wherever Gmail files them (Spam included, while B-19 lasts).
-- **What Gmail on the web writes in a forward:** the operator forwards a mail to the test ED once;
-  its headers are read with A-481's tools.
-- **If Gmail does not group the second with the first,** the design comes back here before any
-  code.
+- **Gmail's grouping, measured 2026-12-11** by a script, from the test ED's mailbox at `ed.fluxbee.ai`
+  to the gate's Gmail mailbox, read by `X-GM-THRID`:
+
+  | Two mails | Subject | Chain | Gmail |
+  |---|---|---|---|
+  | this design's (§4.2, §4.3) | `S`, then `Re: S` | the second names the first in `In-Reply-To` and `References` | **one thread** |
+  | the control | `S` in both | both name a root no mail carries, as today | one thread |
+  | gate0289's, 2026-12-07 | two subjects | both name a root no mail carries | two threads |
+
+  - So the subject splits them, not the root. Not isolated: a right chain under another subject,
+    which this design never sends.
+  - The four came to the inbox, with DKIM, SPF and DMARC passed. B-19 stays open: it is one
+    mailbox.
+- **What Gmail on the web writes in a forward,** pending: the operator forwards a mail to the test
+  ED's mailbox once; its headers are read with A-481's tools.
 
 ### Stage 1: the index and §3
 
@@ -276,8 +286,8 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
 
 - §4.2 to §4.6.
 - On its own branch, on stage 1's.
-- Stages 1 and 2 go in one release: they are one binary, and the proof that Gmail groups needs both
-  (§8, point 5).
+- Stages 1 and 2 go in one release: they are one binary, and the proof that the IO's own mails are
+  grouped needs both (§8, point 5).
 
 ### The release's gate, on 8.x
 
