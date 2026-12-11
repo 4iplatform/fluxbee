@@ -30,7 +30,7 @@ pub(crate) async fn run(inner: &Inner, session: &mut Session, halt: &mut Halt) -
         return Ok(());
     };
     let mut folders = vec!["INBOX".to_string()];
-    folders.extend(imap::sent_folder(session).await?);
+    folders.extend(inner.sent_place(session).await?.folder);
 
     // Both folders' mails in one order, since a mail's place depends on those before it.
     let mut due: Vec<(i64, usize, u32)> = Vec::new();
@@ -103,5 +103,6 @@ fn entry(inner: &Inner, opened: &Inbox, inbox: bool, headers: imap::Headers) -> 
         io_email::is_own(&id, ed)
     };
     let at_ms = place.at_ms();
-    Some(Entry::of(&mail, &id, at_ms, since_connected && eds))
+    let turn = since_connected && eds;
+    Some(Entry::of(&mail, ed, &id, at_ms, turn, !inbox))
 }

@@ -29,6 +29,11 @@ pub(crate) const STEP: Duration = Duration::from_secs(15);
 const BODY_STEP: Duration = Duration::from_secs(300);
 /// The time to read some hundreds of mails' headers.
 const HEADERS_STEP: Duration = Duration::from_secs(60);
+/// The headers the index of the mailbox's conversations reads (docs/io/io-email-threads-v1.md §2.4):
+/// a mail's thread, its people and subject, and what tells a machine's.
+const HEADERS: &str = "FROM REPLY-TO TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES \
+                       AUTO-SUBMITTED PRECEDENCE LIST-ID LIST-UNSUBSCRIBE RETURN-PATH X-AUTOREPLY \
+                       X-AUTORESPOND CONTENT-TYPE";
 /// The keyword that marks a mail the node took (§6).
 pub(crate) const DONE: &str = "$FluxbeeDone";
 /// The answers to a refused login that say "not now" rather than "not this password" (RFC 5530).
@@ -264,7 +269,7 @@ pub(crate) async fn body(
         }))
 }
 
-/// A mail's headers that say which conversation it is in.
+/// A mail's headers that say which conversation it is in, and how a later mail answers it.
 pub(crate) struct Headers {
     pub uid: u32,
     /// They alone, as a mail with no body.
@@ -285,8 +290,7 @@ pub(crate) async fn headers(
         session
             .uid_fetch(
                 uid_set(uids),
-                "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS \
-                 (FROM DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])",
+                format!("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS ({HEADERS})])"),
             )
             .await?
             .try_collect::<Vec<_>>()
@@ -319,8 +323,12 @@ pub(crate) async fn mark(session: &mut Session, uid: u32, store: &str) -> Result
     Ok(())
 }
 
-/// The mail with `message_id` in INBOX, whole, for the quote (§9); none when it is not there.
-pub(crate) async fn find(session: &mut Session, message_id: &str) -> Result<Option<Vec<u8>>> {
+/// The mail with `message_id` in `folder`, whole, for the quote (§9); none when it is not there.
+pub(crate) async fn find(
+    session: &mut Session,
+    folder: &str,
+    message_id: &str,
+) -> Result<Option<Vec<u8>>> {
     let id = message_id
         .trim()
         .trim_start_matches('<')
@@ -328,7 +336,7 @@ pub(crate) async fn find(session: &mut Session, message_id: &str) -> Result<Opti
     if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Ok(None);
     }
-    examine(session, "INBOX").await?;
+    examine(session, folder).await?;
     let quoted = id.replace('\\', "\\\\").replace('"', "\\\"");
     let found = search(session, &format!("HEADER Message-ID \"{quoted}\"")).await?;
     let Some(uid) = found.last() else {
@@ -339,29 +347,25 @@ pub(crate) async fn find(session: &mut Session, message_id: &str) -> Result<Opti
 
 /// Where a mail the ED sent is kept (§9).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SentPlace {
-    /// The server keeps it itself: Gmail, whose SMTP files the copy.
-    Server,
-    Folder(String),
-    /// Nowhere the node can tell.
-    Nowhere,
+pub(crate) struct SentPlace {
+    /// The mailbox's folder of the mails sent; none when the node finds none.
+    pub folder: Option<String>,
+    /// Whether the server files each mail sent in it: Gmail's SMTP does (`X-GM-EXT-1`).
+    pub by_server: bool,
 }
 
-/// Where this mailbox keeps the mails it sends: none on Gmail (`X-GM-EXT-1`); else its folder of the
-/// mails sent.
+/// Where this mailbox keeps the mails it sends.
 pub(crate) async fn sent_place(session: &mut Session) -> Result<SentPlace> {
     let capabilities = step("CAPABILITY", session.capabilities()).await?;
-    if capabilities.has_str("X-GM-EXT-1") {
-        return Ok(SentPlace::Server);
-    }
-    Ok(sent_folder(session)
-        .await?
-        .map_or(SentPlace::Nowhere, SentPlace::Folder))
+    Ok(SentPlace {
+        folder: sent_folder(session).await?,
+        by_server: capabilities.has_str("X-GM-EXT-1"),
+    })
 }
 
 /// The folder of the mails sent: the one the server marks `\Sent` (SPECIAL-USE), Gmail's too; else
 /// `Sent`, else `INBOX.Sent` (cPanel's).
-pub(crate) async fn sent_folder(session: &mut Session) -> Result<Option<String>> {
+async fn sent_folder(session: &mut Session) -> Result<Option<String>> {
     let folders = step("LIST", async {
         session
             .list(Some(""), Some("*"))

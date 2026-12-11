@@ -1,8 +1,9 @@
 //! The mailbox's conversations, by the id of each of its mails (docs/io/io-email-threads-v1.md §2,
 //! §3): which conversation a mail is in, whatever part of its thread its writer's client names.
 //!
-//! One SQLite file, `threads.db`, in the node's own directory. It holds ids and conversations, never
-//! a mail's text: the mail stays in the mailbox, and an index that is lost is read from there again.
+//! One SQLite file, `threads.db`, in the node's own directory. It holds ids, conversations and how to
+//! answer the last mail of each, never a mail's text: the mail stays in the mailbox, and an index
+//! that is lost is read from there again.
 //! Each call is one transaction, short and local, made where it is called.
 
 use std::fs::{self, OpenOptions};
@@ -11,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use io_email::Mail;
+use io_email::{Mail, Notice, ReplyParams};
 use io_skeleton::anyhow::Result;
-use io_skeleton::serde_json::json;
+use io_skeleton::serde_json::{self, json};
 use io_skeleton::{ChannelProblem, ChannelStatus};
 use rusqlite::{
     params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
@@ -48,9 +49,12 @@ CREATE TABLE IF NOT EXISTS mailbox (
     read_to_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS conversations (
-    id         INTEGER PRIMARY KEY,
-    key        TEXT NOT NULL UNIQUE,
-    last_at_ms INTEGER NOT NULL
+    id              INTEGER PRIMARY KEY,
+    key             TEXT NOT NULL UNIQUE,
+    last_at_ms      INTEGER NOT NULL,
+    last_mail       TEXT,
+    last_mail_sent  INTEGER,
+    last_mail_at_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_last ON conversations (last_at_ms);
 CREATE TABLE IF NOT EXISTS ids (
@@ -80,16 +84,56 @@ pub(crate) struct Entry {
     pub at_ms: i64,
     /// Whether the ED's memory has it.
     pub turn: bool,
+    /// How a later mail of its conversation answers it; none for one that nothing answers.
+    pub last: Option<Last>,
+}
+
+/// A conversation's last mail, as a later one answers it (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Last {
+    pub params: ReplyParams,
+    /// Whether it went from the mailbox: it is in the folder of the mails sent, not in INBOX.
+    pub sent: bool,
 }
 
 impl Entry {
-    pub(crate) fn of(mail: &Mail, id: &str, at_ms: i64, turn: bool) -> Self {
+    /// A mail of the ED's mailbox `ed`, with the id `id`; `sent`, when it went from it.
+    pub(crate) fn of(mail: &Mail, ed: &str, id: &str, at_ms: i64, turn: bool, sent: bool) -> Self {
+        let answerable = mail.notice(ed).as_ref().is_none_or(Notice::answerable);
         Self {
             id: id.to_string(),
             named: mail.named(),
             root: mail.root().unwrap_or(id).to_string(),
             at_ms,
             turn,
+            last: answerable.then(|| Last {
+                params: mail.follow_params(id, ed),
+                sent,
+            }),
+        }
+    }
+
+    /// Its id and those it names, the nearest first.
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.id)
+            .chain(&self.named)
+            .map(String::as_str)
+    }
+
+    /// A mail the ED sends, by its own `follow` params. The skeleton's notice is no turn of the ED's,
+    /// and nothing answers it.
+    pub(crate) fn sent(follow: &ReplyParams, at_ms: i64, notice: bool) -> Self {
+        let root = follow.references.first().unwrap_or(&follow.message_id);
+        Self {
+            id: follow.message_id.clone(),
+            named: follow.references.iter().rev().cloned().collect(),
+            root: root.clone(),
+            at_ms,
+            turn: !notice,
+            last: (!notice).then(|| Last {
+                params: follow.clone(),
+                sent: true,
+            }),
         }
     }
 }
@@ -101,6 +145,26 @@ pub(crate) struct Found {
     pub key: String,
     /// Whether it names a mail of that conversation the ED's memory has.
     pub remembered: bool,
+}
+
+/// What a conversation the ED opened has (§4.2, §4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Thread {
+    /// No mail yet: the next one is its first.
+    New,
+    /// Mails, and the last of them.
+    Last(Last),
+    /// The index cannot say.
+    Unknown,
+}
+
+/// A mail recorded before it went (§4.4).
+#[derive(Debug)]
+pub(crate) struct Recorded {
+    /// Its conversation's key.
+    pub key: String,
+    /// The conversation's last mail before it, and when that one came or went.
+    before: Option<(Last, i64)>,
 }
 
 /// The index of one mailbox.
@@ -151,14 +215,61 @@ impl Index {
         self.write("a mail's place", |tx| put(tx, entry))
     }
 
-    /// The key of the conversation `entry` falls in, with nothing written.
-    pub(crate) fn key(&self, entry: &Entry) -> String {
-        self.write("a mail's conversation", |tx| match find(tx, entry)? {
-            Some(conversation) => key_of(tx, conversation).map(Some),
-            None => Ok(None),
+    /// The ED opens the conversation `key`, with no mail yet (§4.2).
+    pub(crate) fn opened(&self, key: &str, now_ms: i64) {
+        self.write("a conversation opened", |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO conversations (key, last_at_ms) VALUES (?1, ?2)",
+                params![key, now_ms],
+            )
+        });
+    }
+
+    /// What the conversation of `root` has.
+    pub(crate) fn thread(&self, root: &str) -> Thread {
+        self.write("a conversation's last mail", |tx| {
+            let Some(conversation) = find(tx, [root], root)? else {
+                return Ok(Thread::Unknown);
+            };
+            if let Some((last, _)) = last_of(tx, conversation)? {
+                return Ok(Thread::Last(last));
+            }
+            let named = tx
+                .prepare_cached("SELECT 1 FROM ids WHERE conversation = ?1")?
+                .exists([conversation])?;
+            Ok(if named { Thread::Unknown } else { Thread::New })
         })
-        .flatten()
-        .unwrap_or_else(|| entry.root.clone())
+        .unwrap_or(Thread::Unknown)
+    }
+
+    /// Records a mail about to go (§4.4).
+    pub(crate) fn record(&self, entry: &Entry) -> Recorded {
+        self.write("a mail to send", |tx| {
+            let before = match find(tx, entry.ids(), &entry.root)? {
+                Some(conversation) => last_of(tx, conversation)?,
+                None => None,
+            };
+            let key = put(tx, entry)?.key;
+            Ok(Recorded { key, before })
+        })
+        .unwrap_or_else(|| Recorded {
+            key: entry.root.clone(),
+            before: None,
+        })
+    }
+
+    /// The mail `id`, `recorded` before it went, did not go: the conversation's last mail is the one
+    /// before it, unless another came meanwhile.
+    pub(crate) fn forget(&self, id: &str, recorded: Recorded) {
+        self.write("a mail that did not go", |tx| {
+            if let Some(conversation) = find(tx, [id], &recorded.key)? {
+                let last = last_of(tx, conversation)?;
+                if last.is_some_and(|(last, _)| last.params.message_id == id) {
+                    set_last(tx, conversation, recorded.before.as_ref())?;
+                }
+            }
+            tx.execute("DELETE FROM ids WHERE message_id = ?1", [id])
+        });
     }
 
     /// The ED was given the mail `id`.
@@ -387,7 +498,7 @@ fn with_sidecars(path: &Path) -> [PathBuf; 3] {
 
 /// Places `entry`, and what it names, in its conversation.
 fn put(tx: &Transaction, entry: &Entry) -> rusqlite::Result<Found> {
-    let conversation = match find(tx, entry)? {
+    let conversation = match find(tx, entry.ids(), &entry.root)? {
         Some(conversation) => {
             tx.execute(
                 "UPDATE conversations SET last_at_ms = max(last_at_ms, ?2) WHERE id = ?1",
@@ -403,6 +514,11 @@ fn put(tx: &Transaction, entry: &Entry) -> rusqlite::Result<Found> {
             tx.last_insert_rowid()
         }
     };
+    if let Some(last) = &entry.last {
+        if last_of(tx, conversation)?.is_none_or(|(_, at_ms)| at_ms <= entry.at_ms) {
+            set_last(tx, conversation, Some(&(last.clone(), entry.at_ms)))?;
+        }
+    }
     let mut remembered = false;
     for id in &entry.named {
         remembered = remembered || is_turn(tx, id, conversation)?;
@@ -417,17 +533,56 @@ fn put(tx: &Transaction, entry: &Entry) -> rusqlite::Result<Found> {
     })
 }
 
-/// The conversation `entry` is in, when the index knows one.
-fn find(tx: &Transaction, entry: &Entry) -> rusqlite::Result<Option<i64>> {
+/// The conversation of the first of `ids` the index knows, else of `root`.
+fn find<'a>(
+    tx: &Transaction,
+    ids: impl IntoIterator<Item = &'a str>,
+    root: &str,
+) -> rusqlite::Result<Option<i64>> {
     let mut by_id = tx.prepare_cached("SELECT conversation FROM ids WHERE message_id = ?1")?;
-    for id in std::iter::once(&entry.id).chain(&entry.named) {
+    for id in ids {
         if let Some(conversation) = by_id.query_row([id], |row| row.get(0)).optional()? {
             return Ok(Some(conversation));
         }
     }
     tx.prepare_cached("SELECT id FROM conversations WHERE key = ?1")?
-        .query_row([&entry.root], |row| row.get(0))
+        .query_row([root], |row| row.get(0))
         .optional()
+}
+
+/// A conversation's last mail that may be answered, and when it came or went.
+fn last_of(tx: &Transaction, conversation: i64) -> rusqlite::Result<Option<(Last, i64)>> {
+    let (params, sent, at_ms): (Option<String>, Option<bool>, Option<i64>) = tx
+        .prepare_cached(
+            "SELECT last_mail, last_mail_sent, last_mail_at_ms FROM conversations WHERE id = ?1",
+        )?
+        .query_row([conversation], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    Ok(params
+        .and_then(|params| serde_json::from_str(&params).ok())
+        .zip(sent)
+        .zip(at_ms)
+        .map(|((params, sent), at_ms)| (Last { params, sent }, at_ms)))
+}
+
+fn set_last(
+    tx: &Transaction,
+    conversation: i64,
+    last: Option<&(Last, i64)>,
+) -> rusqlite::Result<()> {
+    let params = last.and_then(|(last, _)| serde_json::to_string(&last.params).ok());
+    tx.prepare_cached(
+        "UPDATE conversations SET last_mail = ?2, last_mail_sent = ?3, last_mail_at_ms = ?4 \
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        conversation,
+        params,
+        last.map(|(last, _)| last.sent),
+        last.map(|(_, at_ms)| at_ms),
+    ])?;
+    Ok(())
 }
 
 /// Adds an id to a conversation. One the index has keeps its conversation.
@@ -492,6 +647,30 @@ pub(crate) mod tests {
             root: root.to_string(),
             at_ms: NOW,
             turn: false,
+            last: None,
+        }
+    }
+
+    /// A mail with how a later one answers it.
+    fn answerable(entry: Entry, sent: bool) -> Entry {
+        let params = ReplyParams {
+            message_id: entry.id.clone(),
+            references: entry.named.iter().rev().cloned().collect(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            subject: Some("Recordatorio".to_string()),
+        };
+        Entry {
+            last: Some(Last { params, sent }),
+            ..entry
+        }
+    }
+
+    /// The id of the conversation's last mail, and whether it went from the mailbox.
+    fn last(index: &Index, root: &str) -> (String, bool) {
+        match index.thread(root) {
+            Thread::Last(last) => (last.params.message_id, last.sent),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -509,7 +688,6 @@ pub(crate) mod tests {
     #[test]
     fn a_mail_falls_in_its_conversation_whatever_part_of_the_thread_it_names() {
         let index = Index::open(&dir("place"));
-        // The ED opens a conversation: its mail names a root no mail carries.
         assert_eq!(key(index.place(&turn("ed-1", &["k"], "k"))), "k");
         // The whole chain, the mail it answers alone, and an id only another mail named.
         for (id, named, root) in [
@@ -523,14 +701,63 @@ pub(crate) mod tests {
         // The nearest mail it names decides, and a conversation's key stays.
         assert_eq!(key(index.place(&mail("juan-1", &[], "juan-1"))), "juan-1");
         let both = mail("juan-2", &["juan-1", "ed-1"], "ed-1");
-        assert_eq!(index.key(&both), "juan-1");
         assert_eq!(key(index.place(&both)), "juan-1");
         // One taken again stays where it is, whatever it names.
         assert_eq!(key(index.place(&mail("ana-2", &["juan-1"], "x"))), "k");
         // One that comes after a mail that answers it is in that mail's conversation.
         index.place(&mail("late-answer", &["late"], "late"));
         assert_eq!(key(index.place(&mail("late", &["old"], "old"))), "late");
-        assert_eq!(index.key(&mail("new", &["unknown"], "unknown")), "unknown");
+    }
+
+    #[test]
+    fn a_conversation_the_ed_opens_has_a_first_mail_and_then_a_last_one() {
+        let index = Index::open(&dir("thread"));
+        assert_eq!(index.thread("k"), Thread::Unknown);
+        index.opened("k", NOW);
+        assert_eq!(index.thread("k"), Thread::New);
+        // Its first mail does not go: the next one is the first.
+        let first = answerable(turn("k", &[], "k"), true);
+        let recorded = index.record(&first);
+        assert_eq!(recorded.key, "k");
+        assert_eq!(last(&index, "k"), ("k".to_string(), true));
+        index.forget("k", recorded);
+        assert_eq!(index.thread("k"), Thread::New);
+        index.record(&first);
+        // Ana's answer is its last mail, and one that comes late is not, nor one nothing answers.
+        let mut anas = answerable(mail("ana-1", &["k"], "k"), false);
+        anas.at_ms = NOW + 2;
+        index.place(&anas);
+        let mut late = answerable(mail("ana-0", &["k"], "k"), false);
+        late.at_ms = NOW + 1;
+        index.place(&late);
+        let mut bounce = mail("bounce", &["k"], "k");
+        bounce.at_ms = NOW + 3;
+        index.place(&bounce);
+        assert_eq!(last(&index, "k"), ("ana-1".to_string(), false));
+        // One that does not go leaves the one before it, or the one that came meanwhile.
+        let mut follow = answerable(turn("ed-2", &["ana-1", "k"], "k"), true);
+        follow.at_ms = NOW + 4;
+        let recorded = index.record(&follow);
+        assert_eq!(last(&index, "k"), ("ed-2".to_string(), true));
+        index.forget("ed-2", recorded);
+        assert_eq!(last(&index, "k"), ("ana-1".to_string(), false));
+        let recorded = index.record(&follow);
+        let mut anas = answerable(mail("ana-2", &["ana-1"], "ana-1"), false);
+        anas.at_ms = NOW + 5;
+        index.place(&anas);
+        index.forget("ed-2", recorded);
+        assert_eq!(last(&index, "k"), ("ana-2".to_string(), false));
+    }
+
+    #[test]
+    fn a_conversation_whose_first_mail_is_not_known_is_unknown() {
+        let index = Index::open(&dir("unknown"));
+        // A mail nothing answers is its only one.
+        index.place(&mail("bounce", &["k"], "k"));
+        assert_eq!(index.thread("k"), Thread::Unknown);
+        // An open of a conversation that is there changes nothing of it.
+        index.opened("k", NOW);
+        assert_eq!(index.thread("k"), Thread::Unknown);
     }
 
     #[test]
@@ -620,7 +847,8 @@ pub(crate) mod tests {
         let index = Index::open(&taken);
         let entry = mail("m1", &["k"], "k");
         assert_eq!(index.place(&entry), None);
-        assert_eq!(index.key(&entry), "k");
+        assert_eq!(index.thread("k"), Thread::Unknown);
+        assert_eq!(index.record(&entry).key, "k");
         assert_eq!(index.since(ED, NOW), None);
         let status = index.status();
         assert_eq!(status.data["threads"], json!({"state": "unavailable"}));

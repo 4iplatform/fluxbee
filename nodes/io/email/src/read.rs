@@ -251,6 +251,17 @@ impl Mail {
     /// when it has no `References`, RFC 5322 §3.6.4), past 20 the first and the last 19; `to` and
     /// `cc` carry its people but the ED, each once, at most 51.
     pub fn reply_params(&self, message_id: &str, ed: &str) -> ReplyParams {
+        self.params(&[], message_id, ed)
+    }
+
+    /// The params of a later mail of its conversation that answers it
+    /// (docs/io/io-email-threads-v1.md §4.3): `reply_params`, with whom an answer to it goes to
+    /// among its people, since that mail may go to someone else first.
+    pub fn follow_params(&self, message_id: &str, ed: &str) -> ReplyParams {
+        self.params(std::slice::from_ref(self.reply_address()), message_id, ed)
+    }
+
+    fn params(&self, first: &[Addr], message_id: &str, ed: &str) -> ReplyParams {
         let references = if !self.references.is_empty() {
             thread_ids(self.references.iter().map(String::as_str))
         } else if self.in_reply_to.len() == 1 {
@@ -273,7 +284,8 @@ impl Mail {
             }
             list
         };
-        let to = kept(&self.to);
+        let mut to = kept(first);
+        to.extend(kept(&self.to));
         let cc = kept(&self.cc);
         ReplyParams {
             message_id: bare(message_id).to_string(),

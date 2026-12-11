@@ -42,6 +42,8 @@ pub(crate) enum Undelivered {
     Trouble(Trouble),
     /// The server refused every recipient: nothing went.
     Refused(Vec<Refused>),
+    /// The server had the whole mail and gave no answer: it may have gone.
+    Unconfirmed(String),
 }
 
 /// A connection to `server`, its certificate taken and logged in, by `until`.
@@ -155,10 +157,11 @@ pub(crate) async fn send(
     let mut connection = connect(server, trust, login, until)
         .await
         .map_err(Undelivered::Trouble)?;
-    let lasting = |reason: String| Undelivered::Trouble(Trouble::Lasting(reason));
-    let sender = from
-        .parse::<Address>()
-        .map_err(|error| lasting(format!("the mailbox's address '{from}': {error}")))?;
+    let sender = from.parse::<Address>().map_err(|error| {
+        Undelivered::Trouble(Trouble::Lasting(format!(
+            "the mailbox's address '{from}': {error}"
+        )))
+    })?;
     command(
         &mut connection,
         &label,
@@ -216,12 +219,12 @@ pub(crate) async fn send(
             return Err(Undelivered::Trouble(trouble(&label, "the mail", error)));
         }
         Ok(Err(error)) => {
-            return Err(lasting(format!(
+            return Err(Undelivered::Unconfirmed(format!(
                 "{label} did not confirm the mail, which may have gone: {error}"
             )))
         }
         Err(_) => {
-            return Err(lasting(format!(
+            return Err(Undelivered::Unconfirmed(format!(
                 "{label} did not confirm the mail within {} s; it may have gone",
                 time.as_secs()
             )))

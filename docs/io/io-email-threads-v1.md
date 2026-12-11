@@ -1,8 +1,8 @@
 # io.email.imap: each mail in its conversation, by an index
 
 **Status: approved (the operator, 2026-12-11: §8's points 1 to 5); in build.** Stage 0 is measured:
-Gmail groups what this design sends, and its forwards name the mail they forward (§7). Stage 1 is
-built; stage 2 follows, and both go in one release. It answers
+Gmail groups what this design sends, and its forwards name the mail they forward (§7). Stages 1 and
+2 are built, and both go in one release. It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
@@ -102,10 +102,11 @@ conversation's subject, for which the IO must know the mails before it.
   thread, one the ED never got, finds its conversation too.
 - **Each conversation:** its key, which is the root as today (the skeleton's
   `Conversation::channel(key)`), and when its last mail came or went.
-- **Of each conversation's last mail, and of no other** (stage 2), what continuing from it takes:
-  its subject, its people (`From` or `Reply-To`, `To`, `Cc`, at most 51 as a reply's), its chain
-  (`References`, else `In-Reply-To`, cut at 20 as v1 §9 cuts it) and where it is, for the quote
-  (§4.5). A follow-up answers the last mail alone, so the others' would never be read.
+- **Of each conversation's last mail, and of no other** (stage 2), what continuing from it takes: the
+  params of a reply to it (v1 §7) with whom it answers to among its people, and whether it went from
+  the mailbox, so the quote is looked for in Sent (§4.5). A follow-up answers the last mail alone, so
+  the others' would never be read. Its last mail is the last that may be answered: a bounce, a
+  machine's mail (v1 §8) and the skeleton's notices are none.
 - **No body and no file:** the mail stays in the mailbox. *"que el IO mantenga los emails que le
   llegan me parece demasiado para un IO"*: the index keeps which conversation each mail is in.
 - **Personal data:** ids; and of each conversation's last mail its addresses, names and subject, as
@@ -210,8 +211,8 @@ chain, and its quote. It is recorded in that mail's conversation.
 
 ### 4.2 The first mail of a conversation the ED opens
 
-- **`open` makes the key as today,** a Message-ID with the ED's mark; nothing is sent and nothing
-  is kept.
+- **`open` makes the key as today,** a Message-ID with the ED's mark; nothing is sent. The index
+  keeps the conversation, with no mail yet: so the next mail is known to be its first.
 - **The key is the first mail's own `Message-ID`,** no longer a root no mail carries. The first
   mail goes with no `In-Reply-To` and no `References`, and its subject is its text's first line, as
   today.
@@ -219,6 +220,9 @@ chain, and its quote. It is recorded in that mail's conversation.
   reply with `In-Reply-To` alone names that mail, where today it misses the root (A-481). Gmail does
   not ask for this change; the replies do.
 - The params stay `{root}`: a conversation's first mail is its root.
+- **When the index cannot say** (it was lost after the `open`, it cannot be written, the open is from
+  before the release), the mail goes as until now: an id of its own and the key in `References`.
+  Never a second mail with the key as its id: Gmail shows one of two mails with one Message-ID.
 
 ### 4.3 A mail in a conversation that has mails
 
@@ -227,7 +231,7 @@ chain, and its quote. It is recorded in that mail's conversation.
   or any send while the case's route is still the open's:
   - `In-Reply-To` that mail, and `References` its chain and its id;
   - `Re: ` and its subject; a first line `Subject: …` is taken out, as from an answer;
-  - to its people as a reply-all builds them, the route's address first;
+  - to the route's address first, and to its people as a reply-all has them;
   - its quote (§8, point 4).
 - **Only a new conversation gets a subject of its own:** `case_write` always opens one.
 - **Gmail groups it** with the mail it answers: measured (§7, stage 0). Every mail after the first
@@ -236,28 +240,28 @@ chain, and its quote. It is recorded in that mail's conversation.
 ### 4.4 Recorded before it goes
 
 - **A send is recorded before SMTP and settled after it:** one that went stays; one that did not go
-  leaves (a `Retry`, a `Later`, a `Failed` before the body); one that may have gone (no answer
-  after the body, v1 §10) stays.
-- **A conversation's first mail is claimed by that record:** of two sends at once in a new
-  conversation, the second goes as an answer to the first.
+  leaves (a `Retry`, a `Later`, a 5xx, every recipient refused), and the conversation's last mail is
+  again the one before it; one that may have gone (no answer after the body, v1 §10) stays.
+- **The second of two sends in a new conversation** answers the first: the skeleton sends one at a
+  time, so it finds the first recorded.
 - **A retry of a first mail** goes again with the key as its id, as the same mail should.
 
 ### 4.5 The quote
 
-The mail answered, looked up where the index says it is: INBOX for one that came, the Sent folder
-for one of the ED's (on Gmail, `[Gmail]/Sent Mail`, where Gmail keeps it), by its UID when the
-index has it, else by its `Message-ID`. 10 s at most, as today.
+The mail answered, looked up by its `Message-ID` where the index says it is: INBOX for one that came,
+the Sent folder for one of the ED's (on Gmail, `[Gmail]/Sent Mail`, where Gmail keeps it). 10 s at
+most, as today.
 
 ### 4.6 Two EDs in one mail (v1 §8; A-456, A-474)
 
-- **Today** another ED's mail is a copy (`ed_answer`, unanswered) when what it answers is no mail
-  of this ED's (`is_eds_answer_to_another`, nodes/io/email/src/notice.rs). A first mail answers
-  nothing, since its `References` name only its writer's own root.
+- **Until 0.1.200** another ED's mail was a copy (`ed_answer`, unanswered) when what it answers is no
+  mail of this ED's (`is_eds_answer_to_another`, nodes/io/email/src/notice.rs). A first mail answered
+  nothing, since its `References` named only its writer's own root.
 - **With §4.3,** another ED's follow-up answers that ED's own first mail, so the ED it is written to
   would take it for an answer to someone else and leave it unanswered.
-- **Proposed:** a mail of another ED that answers only mails of its own writer answers nobody else,
-  and is answered as anyone's. A-456 still holds: one ED's answer to a person, which the other ED
-  gets by the reply-all, answers that person's mail.
+- **So** a mail of another ED that answers only mails of its own writer answers nobody else, and is
+  answered as anyone's. A-456 still holds: one ED's answer to a person, which the other ED gets by
+  the reply-all, answers that person's mail.
 
 ## 5. Forwards the ED sends
 
@@ -315,8 +319,8 @@ index has it, else by its `Message-ID`. 10 s at most, as today.
 
 ### Stage 2: what the ED sends
 
-- §4.2 to §4.6.
-- On its own branch, on stage 1's.
+- §4.2 to §4.6, and §8's points 3 and 4.
+- On its own branch, `coa/mail-follow-ups`, on stage 1's.
 - Stages 1 and 2 go in one release: they are one binary, and the proof that the IO's own mails are
   grouped needs both (§8, point 5).
 
@@ -358,8 +362,8 @@ Points 1 to 5, as proposed (2026-12-11: *"respecto de los puntos concuerdo"*), w
    the status, over the last 400 days. Without it, every node would start the release with an empty
    index, and its conversations before it would rely on the root as today.
 3. **A-482, here:** the IO takes out a first line that is a subject line in the quoted history's
-   languages (`Asunto:`, `Assunto:`, `Objet :`, `Betreff:`, `Oggetto:`, besides `Subject:`): from an
-   answer or a follow-up, the line goes; in a new mail, it is the subject.
+   languages (`Asunto:`, `Assunto:`, `Objet :`, `Betreff:`, `Oggetto:`, besides `Subject:`), its label
+   in bold or not: from an answer or a follow-up, the line goes; in a new mail, it is the subject.
 4. **A follow-up quotes the conversation's last mail,** as a client's reply does.
 5. **Stages 1 and 2 in one release.**
 6. **Forwards the ED sends:** when their talk comes, and how the ED names the mail it forwards. Open.

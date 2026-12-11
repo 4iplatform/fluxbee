@@ -274,8 +274,10 @@ fn another_eds_answer_to_someone_else_is_a_copy() {
     // first names his conversation's root alone (FINDINGS A-474).
     assert_eq!(place(&pedro, &reply_to(&lauras)), None);
     assert_eq!(place(&pedro, &[]), None);
-    let root = format!("References: <{}>", make_id("pedro@lab.test"));
-    assert_eq!(place(&pedro, &[root]), None);
+    let pedros = format!("<{}>", make_id("pedro@lab.test"));
+    assert_eq!(place(&pedro, &[format!("References: {pedros}")]), None);
+    // So is the one he writes after it, before she answers.
+    assert_eq!(place(&pedro, &reply_to(&pedros)), None);
     // A person's answer is never one, whoever else it answers.
     assert_eq!(place("Message-ID: <p1@lab.test>", &reply_to(&anas)), None);
 }
@@ -485,7 +487,7 @@ fn past_50_people_an_answer_goes_to_its_writer_alone_and_a_notice_always_does() 
 }
 
 #[test]
-fn a_new_mail_takes_its_subject_from_its_first_line_and_falls_in_the_opens_thread() {
+fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
     let params = NewParams::open(ED);
     assert!(is_own(&params.root, ED));
     let ed = Ed {
@@ -498,6 +500,7 @@ fn a_new_mail_takes_its_subject_from_its_first_line_and_falls_in_the_opens_threa
         params: &params,
         text: "Subject: Recordatorio\n\nHola Juan, te recuerdo la reunión.",
         files: &[],
+        first: true,
     });
     assert!(built.warnings.is_empty(), "{:?}", built.warnings);
     assert_eq!(built.recipients, vec!["juan@client.example"]);
@@ -505,38 +508,96 @@ fn a_new_mail_takes_its_subject_from_its_first_line_and_falls_in_the_opens_threa
         .parse(&built.raw)
         .expect("the mail");
     assert_eq!(message.subject(), Some("Recordatorio"));
-    assert_eq!(io_email_references(&message), vec![params.root.as_str()]);
+    // The conversation's root is its first mail's own id.
+    assert_eq!(built.message_id, params.root);
+    assert!(io_email_references(&message).is_empty());
     assert_eq!(message.in_reply_to(), &HeaderValue::Empty);
     assert_eq!(
         message.body_text(0).as_deref().map(str::trim),
         Some("Hola Juan, te recuerdo la reunión.")
     );
-    // The person's answer falls in the same thread: its References start with the root.
-    let answer_back = mail(&[
-        "From: juan@client.example",
-        "To: laura@lab.test",
-        "Message-ID: <j2@client.example>",
-        &format!("References: <{}> <{}>", params.root, built.message_id),
-        "",
-        "Dale.",
-    ]);
+    // The next mail of the conversation, before Juan answers, goes as an answer to it.
+    let next = answer(&Answer {
+        ed,
+        to: "juan@client.example",
+        params: &built.follow,
+        text: "Asunto: Otra cosa\n\n¿Pudiste verlo?",
+        files: &[],
+        quote: None,
+        notice: false,
+    });
+    let message = MessageParser::default().parse(&next.raw).expect("the mail");
+    assert_eq!(message.subject(), Some("Re: Recordatorio"));
     assert_eq!(
-        read(&answer_back).expect("a mail").root(),
-        Some(params.root.as_str())
+        message.in_reply_to(),
+        &HeaderValue::Text(params.root.as_str().into())
     );
+    assert_eq!(io_email_references(&message), vec![params.root.as_str()]);
+    assert_eq!(next.recipients, vec!["juan@client.example"]);
+    let text = message.body_text(0).unwrap_or_default();
+    assert_eq!(text.trim(), "¿Pudiste verlo?");
+    // And the one after it names both.
+    assert_eq!(next.follow.references, vec![params.root.clone()]);
+    assert_eq!(next.follow.message_id, next.message_id);
 
+    // Whether it is the first is not known: an id of its own, and the root named.
     let without = new_mail(&NewMail {
         ed,
         to: "juan@client.example",
         params: &params,
         text: "Hola Juan, te recuerdo la reunión del lunes a las 10 en la oficina de la calle Florida.",
         files: &[],
+        first: false,
     });
+    assert_ne!(without.message_id, params.root);
     assert_eq!(without.warnings.len(), 1);
     let message = MessageParser::default()
         .parse(&without.raw)
         .expect("the mail");
     assert_eq!(message.subject().map(|s| s.chars().count()), Some(78));
+    assert_eq!(io_email_references(&message), vec![params.root.as_str()]);
+}
+
+/// docs/io/io-email-threads-v1.md §4.3: a later mail of a conversation answers its last one, whoever
+/// wrote it, and goes to all its people.
+#[test]
+fn a_later_mail_goes_to_the_people_of_the_mail_it_answers() {
+    let raw = mail(&[
+        "From: Ana <ana@client.example>",
+        "To: laura@lab.test, Juan Pérez <juan@client.example>",
+        "Cc: pedro@client.example",
+        "Subject: Re: Recordatorio",
+        "Message-ID: <a1@client.example>",
+        "References: <k@lab.test>",
+        "",
+        "Yo también voy.",
+    ]);
+    let anas = read(&raw).expect("a mail");
+    let built = answer(&Answer {
+        ed: Ed {
+            address: ED,
+            name: None,
+        },
+        to: "juan@client.example",
+        params: &anas.follow_params("a1@client.example", ED),
+        text: "Gracias a los dos.",
+        files: &[],
+        quote: None,
+        notice: false,
+    });
+    assert_eq!(
+        built.recipients,
+        vec![
+            "juan@client.example",
+            "ana@client.example",
+            "pedro@client.example"
+        ]
+    );
+    assert_eq!(
+        built.follow.to[0],
+        Addr::new("juan@client.example", Some("Juan Pérez"))
+    );
+    assert_eq!(built.follow.references, ["k@lab.test", "a1@client.example"]);
 }
 
 /// docs/digital-executive-v1-cases.md §3.3: a new mail's `Subject:` line is its first line, as an
@@ -553,6 +614,7 @@ fn a_new_mails_subject_line_is_its_first_line_only() {
         params: &params,
         text: "Hola Ana,\nSubject: Factura BB4EF\n\n¿me mandás la factura BB4EF firmada?",
         files: &[],
+        first: true,
     });
     assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
     assert!(

@@ -21,6 +21,12 @@ const ANSWER_PEOPLE_MAX: usize = 50;
 /// The longest subject a new mail's first line makes (§11).
 const SUBJECT_FROM_LINE_MAX_CHARS: usize = 78;
 
+/// The labels of a subject line at the text's start, in the quoted history's languages (FINDINGS
+/// A-482).
+const SUBJECT_LABELS: [&str; 6] = [
+    "subject", "asunto", "assunto", "objet", "betreff", "oggetto",
+];
+
 /// How an answer replies to a mail: the params of the arrival's reply (§7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplyParams {
@@ -40,7 +46,7 @@ pub struct ReplyParams {
 /// How a new mail goes into the conversation an open made (§11).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewParams {
-    /// The conversation's root: a Message-ID of the ED's that no mail carries.
+    /// The conversation's root: a Message-ID of the ED's, its first mail's own.
     pub root: String,
 }
 
@@ -69,6 +75,9 @@ pub struct Built {
     pub recipients: Vec<String>,
     /// What went otherwise than written, for the node's WARN.
     pub warnings: Vec<String>,
+    /// How a later mail of its conversation answers it (docs/io/io-email-threads-v1.md §4.3): its
+    /// id, its thread's, its people and its subject.
+    pub follow: ReplyParams,
 }
 
 /// An answer to a mail (§9).
@@ -96,6 +105,9 @@ pub struct NewMail<'a> {
     pub params: &'a NewParams,
     pub text: &'a str,
     pub files: &'a [File],
+    /// Whether it is the conversation's first mail, which takes the conversation's root as its id and
+    /// names no other. Where that is not known, it takes an id of its own and names the root.
+    pub first: bool,
 }
 
 /// The answer, as Gmail's and Outlook's reply-all make it (§9).
@@ -125,22 +137,20 @@ pub fn answer(answer: &Answer) -> Built {
         builder = builder.in_reply_to(answered.to_string());
     }
     if !references.is_empty() {
-        builder = builder.references(references);
+        builder = builder.references(references.clone());
     }
     if answer.notice {
         builder = builder.header("Auto-Submitted", Raw::new("auto-replied"));
     }
     let quote = answer.quote.filter(|_| !answer.notice);
-    let recipients = recipients(&to, &cc);
-    finish(
-        builder,
-        text,
-        answer.files,
-        quote,
+    let follow = ReplyParams {
         message_id,
-        recipients,
-        warnings,
-    )
+        references,
+        to: to.clone(),
+        cc: cc.clone(),
+        subject: Some(subject),
+    };
+    finish(builder, text, answer.files, quote, follow, warnings)
 }
 
 /// A new mail: its subject from its first line, `Subject: …`, as an answer's (§11, B5.3), which
@@ -166,26 +176,38 @@ pub fn new_mail(mail: &NewMail) -> Built {
         }
     };
     let to = alone(Addr::new(mail.to, None), mail.ed.address);
-    let message_id = make_id(mail.ed.address);
-    let mut builder = headers(mail.ed, &to, &[], &subject, &message_id);
     let root = bare(&mail.params.root);
-    if !root.is_empty() {
-        builder = builder.references(root.to_string());
+    let (message_id, references) = match root {
+        "" => (make_id(mail.ed.address), Vec::new()),
+        root if mail.first => (root.to_string(), Vec::new()),
+        root => (make_id(mail.ed.address), vec![root.to_string()]),
+    };
+    let mut builder = headers(mail.ed, &to, &[], &subject, &message_id);
+    if !references.is_empty() {
+        builder = builder.references(references.clone());
     }
-    let recipients = recipients(&to, &[]);
-    finish(
-        builder, text, mail.files, None, message_id, recipients, warnings,
-    )
+    let follow = ReplyParams {
+        message_id,
+        references,
+        to: to.clone(),
+        cc: Vec::new(),
+        subject: Some(subject),
+    };
+    finish(builder, text, mail.files, None, follow, warnings)
 }
 
-/// The reply's address, with its name as the mail answered gives it, when the mailbox found it.
+/// The reply's address, with its name as the mail answered gives it, when the mailbox found it, else
+/// as its people have it.
 fn writer(answer: &Answer) -> Addr {
     let address = answer.to.trim().to_lowercase();
     let name = answer
         .quote
         .map(Mail::reply_address)
+        .into_iter()
+        .chain(&answer.params.to)
+        .chain(&answer.params.cc)
         .filter(|person| person.address == address)
-        .and_then(|person| person.name.as_deref());
+        .find_map(|person| person.name.as_deref());
     Addr::new(&address, name)
 }
 
@@ -284,7 +306,7 @@ fn strip_reply_mark(subject: &str) -> Option<&str> {
     None
 }
 
-/// A `Subject:` line at the text's start: its subject, and the text without it.
+/// A subject line at the text's start: its subject, and the text without it.
 fn split_subject(text: &str) -> (Option<String>, &str) {
     let start = text.trim_start_matches(['\r', '\n']);
     let (first, rest) = start.split_once('\n').unwrap_or((start, ""));
@@ -294,12 +316,21 @@ fn split_subject(text: &str) -> (Option<String>, &str) {
     }
 }
 
-/// What a trimmed `line` says as a `Subject:` line, when it is one.
+/// What a trimmed `line` says as a subject line, `Subject: …` or its form in the ED's language, when
+/// it is one. Its label may be in bold, as the text is markdown.
 fn subject_of(line: &str) -> Option<String> {
-    match line.get(..8) {
-        Some(label) if label.eq_ignore_ascii_case("subject:") => Some(line[8..].trim().to_string()),
-        _ => None,
+    let (label, subject) = line.split_once(':')?;
+    let bold = label.starts_with('*');
+    let label = label.trim_matches(['*', ' ', '\u{a0}']).to_lowercase();
+    if !SUBJECT_LABELS.contains(&label.as_str()) {
+        return None;
     }
+    let subject = if bold {
+        subject.trim_matches(['*', ' '])
+    } else {
+        subject
+    };
+    Some(subject.trim().to_string())
 }
 
 fn headers<'x>(
@@ -339,8 +370,7 @@ fn finish(
     text: &str,
     files: &[File],
     quote: Option<&Mail>,
-    message_id: String,
-    recipients: Vec<String>,
+    follow: ReplyParams,
     mut warnings: Vec<String>,
 ) -> Built {
     let made = body(text);
@@ -390,9 +420,10 @@ fn finish(
     let raw = builder.body(root).write_to_vec().unwrap_or_default();
     Built {
         raw,
-        message_id,
-        recipients,
+        message_id: follow.message_id.clone(),
+        recipients: recipients(&follow.to, &follow.cc),
         warnings,
+        follow,
     }
 }
 
@@ -504,6 +535,16 @@ mod tests {
         assert_eq!((subject, text), (None, "Hola Juan"));
         let (subject, text) = split_subject("\r\nSubject: Recordatorio\r\n\r\nHola");
         assert_eq!((subject.as_deref(), text), (Some("Recordatorio"), "Hola"));
+        for (text, expected) in [
+            ("Asunto: Llamada 14561\n\nHola Juan", "Llamada 14561"),
+            ("**Asunto:** Llamada 14561\n\nHola Juan", "Llamada 14561"),
+            ("OBJET : Appel\nHola Juan", "Appel"),
+        ] {
+            let (subject, text) = split_subject(text);
+            assert_eq!((subject.as_deref(), text), (Some(expected), "Hola Juan"));
+        }
+        let own = "El asunto: lo vemos mañana.";
+        assert_eq!(split_subject(own), (None, own));
         // A `Subject:` line further down is the text's, as in an answer.
         let below = "Hola Ana,\nSubject: Factura BB4EF\n\nte escribo por la factura.";
         assert_eq!(split_subject(below), (None, below));

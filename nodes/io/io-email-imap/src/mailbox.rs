@@ -20,7 +20,7 @@ use tokio::time::Instant;
 use crate::arrival::{self, MAIL_NEW, MAIL_REPLY};
 use crate::catch_up;
 use crate::imap::{self, SentPlace, Session};
-use crate::index::{Entry, Index};
+use crate::index::{Entry, Index, Last, Thread};
 use crate::reading;
 use crate::settings::{self, Settings};
 use crate::smtp::{self, Login, Refused, Undelivered};
@@ -159,6 +159,9 @@ impl Channel for Mailbox {
         }
         let params = NewParams::open(&self.inner.settings.address);
         let value = serde_json::to_value(&params).map_err(|error| error.to_string())?;
+        self.inner
+            .index
+            .opened(&params.root, Utc::now().timestamp_millis());
         Ok(Opening {
             conversation: Conversation::channel(&params.root),
             reply: Reply {
@@ -213,91 +216,20 @@ impl Inner {
         if let Some(reason) = lock(&self.refused).clone() {
             return Sent::Later(format!("{reason}; the IO waits for a new credential"));
         }
-        let settings = &self.settings;
-        let ed = Ed {
-            address: &settings.address,
-            name: out
-                .person_name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty()),
-        };
-        let files: Vec<io_email::File> = out
-            .files
-            .iter()
-            .map(|file| io_email::File {
-                name: file.name.clone(),
-                mime: file.mime.clone(),
-                bytes: file.bytes.clone(),
-            })
-            .collect();
-        // The mail built, the ids it names, the nearest first, its thread's root as it says it, and
-        // the quote's session.
-        let (built, named, root, side) = match out.reply.kind.as_str() {
-            MAIL_REPLY => {
-                let params: ReplyParams = match serde_json::from_value(out.reply.params.clone()) {
-                    Ok(params) => params,
-                    Err(error) => {
-                        return Sent::Failed(format!(
-                            "the reply's params are not a mail's: {error}"
-                        ))
-                    }
-                };
-                // The skeleton's notice goes with no quote (§9).
-                let (side, quote) = if out.notice.is_none() {
-                    self.quote(&params.message_id).await
-                } else {
-                    (None, None)
-                };
-                let built = io_email::answer(&Answer {
-                    ed,
-                    to: &out.reply.address,
-                    params: &params,
-                    text: &out.text,
-                    files: &files,
-                    quote: quote.as_ref(),
-                    notice: out.notice.is_some(),
-                });
-                let root = params
-                    .references
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| params.message_id.clone());
-                let mut named = vec![params.message_id];
-                named.extend(params.references.into_iter().rev());
-                (built, named, root, side)
-            }
-            MAIL_NEW => {
-                let params: NewParams = match serde_json::from_value(out.reply.params.clone()) {
-                    Ok(params) => params,
-                    Err(error) => {
-                        return Sent::Failed(format!(
-                            "the new mail's params are not a mail's: {error}"
-                        ))
-                    }
-                };
-                let built = io_email::new_mail(&NewMail {
-                    ed,
-                    to: &out.reply.address,
-                    params: &params,
-                    text: &out.text,
-                    files: &files,
-                });
-                (built, vec![params.root.clone()], params.root, None)
-            }
-            other => return Sent::Failed(format!("'{other}' is not a reply this channel makes")),
+        let (built, side) = match self.build(&out).await {
+            Ok(built) => built,
+            Err(reason) => return Sent::Failed(reason),
         };
         for warning in &built.warnings {
             tracing::warn!(warning = %warning, "the mail was built with a warning");
         }
-        let entry = Entry {
-            id: built.message_id.clone(),
-            named,
-            root,
-            at_ms: Utc::now().timestamp_millis(),
-            // The skeleton's notice is no turn of the ED's.
-            turn: out.notice.is_none(),
-        };
-        let key = self.index.key(&entry);
+        let settings = &self.settings;
+        let recorded = self.index.record(&Entry::sent(
+            &built.follow,
+            Utc::now().timestamp_millis(),
+            out.notice.is_some(),
+        ));
+        let key = recorded.key.clone();
         let sent = smtp::send(
             &settings.smtp,
             &self.trust,
@@ -308,9 +240,11 @@ impl Inner {
             until,
         )
         .await;
+        if let Err(Undelivered::Trouble(_) | Undelivered::Refused(_)) = &sent {
+            self.index.forget(&built.message_id, recorded);
+        }
         match sent {
             Ok(refused) => {
-                self.index.place(&entry);
                 lock(&self.loops).answered(&key, &out.reply.address, std::time::Instant::now());
                 self.tell_refused(&key, &built, refused);
                 self.keep_copy(side, built.raw);
@@ -328,6 +262,7 @@ impl Inner {
                 self.tell_refused(&key, &built, refused);
                 Sent::Failed(reason)
             }
+            Err(Undelivered::Unconfirmed(reason)) => Sent::Failed(reason),
             Err(Undelivered::Trouble(trouble)) => match trouble {
                 Trouble::Moment(reason) => {
                     tracing::warn!(reason = %reason, "the mail did not go for the moment");
@@ -350,12 +285,85 @@ impl Inner {
         }
     }
 
-    /// The mail answered, looked up in INBOX by its Message-ID for 10 s at most (§9), and the
-    /// session that found it, kept for the copy in Sent.
-    async fn quote(&self, message_id: &str) -> (Option<Session>, Option<Mail>) {
+    /// The mail `out` is, and the quote's session: an answer to the mail its reply names, or a mail of
+    /// a conversation the ED opened, which answers the last one there, or is its first
+    /// (docs/io/io-email-threads-v1.md §4.2, §4.3).
+    async fn build(&self, out: &Outbound) -> Result<(Built, Option<Session>), String> {
+        let ed = Ed {
+            address: &self.settings.address,
+            name: out
+                .person_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty()),
+        };
+        let files: Vec<io_email::File> = out
+            .files
+            .iter()
+            .map(|file| io_email::File {
+                name: file.name.clone(),
+                mime: file.mime.clone(),
+                bytes: file.bytes.clone(),
+            })
+            .collect();
+        let params = out.reply.params.clone();
+        let answered = match out.reply.kind.as_str() {
+            MAIL_REPLY => Last {
+                params: serde_json::from_value(params)
+                    .map_err(|error| format!("the reply's params are not a mail's: {error}"))?,
+                sent: false,
+            },
+            MAIL_NEW => {
+                let params: NewParams = serde_json::from_value(params)
+                    .map_err(|error| format!("the new mail's params are not a mail's: {error}"))?;
+                match self.index.thread(&params.root) {
+                    Thread::Last(last) => last,
+                    thread => {
+                        let built = io_email::new_mail(&NewMail {
+                            ed,
+                            to: &out.reply.address,
+                            params: &params,
+                            text: &out.text,
+                            files: &files,
+                            first: thread == Thread::New,
+                        });
+                        return Ok((built, None));
+                    }
+                }
+            }
+            other => return Err(format!("'{other}' is not a reply this channel makes")),
+        };
+        // The skeleton's notice goes with no quote (§9).
+        let (side, quote) = if out.notice.is_none() {
+            self.quote(&answered).await
+        } else {
+            (None, None)
+        };
+        let built = io_email::answer(&Answer {
+            ed,
+            to: &out.reply.address,
+            params: &answered.params,
+            text: &out.text,
+            files: &files,
+            quote: quote.as_ref(),
+            notice: out.notice.is_some(),
+        });
+        Ok((built, side))
+    }
+
+    /// The mail answered, looked up by its Message-ID for 10 s at most (§9), in INBOX or in the folder
+    /// of the mails sent, and the session that looked for it, kept for the copy in Sent.
+    async fn quote(&self, answered: &Last) -> (Option<Session>, Option<Mail>) {
         let lookup = async {
             let mut session = self.imap_login().await.ok()?;
-            match imap::find(&mut session, message_id).await {
+            let folder = if answered.sent {
+                self.sent_place(&mut session).await.ok()?.folder
+            } else {
+                Some("INBOX".to_string())
+            };
+            let Some(folder) = folder else {
+                return Some((session, None));
+            };
+            match imap::find(&mut session, &folder, &answered.params.message_id).await {
                 Ok(raw) => Some((session, raw.and_then(|raw| io_email::read(&raw).ok()))),
                 Err(_) => None,
             }
@@ -372,9 +380,6 @@ impl Inner {
         if refused.is_empty() {
             return;
         }
-        let subject = io_email::read(&built.raw)
-            .ok()
-            .and_then(|mail| mail.subject);
         let notices: Vec<_> = refused
             .iter()
             .map(|refused| {
@@ -382,7 +387,7 @@ impl Inner {
                     &self.settings.address,
                     key,
                     &built.message_id,
-                    subject.as_deref(),
+                    built.follow.subject.as_deref(),
                     refused,
                 )
             })
@@ -414,7 +419,7 @@ impl Inner {
         let inner = Arc::clone(self);
         tokio::spawn(async move {
             let known = lock(&inner.sent_place).clone();
-            if matches!(known, Some(SentPlace::Server | SentPlace::Nowhere)) {
+            if known.is_some_and(|place| place.by_server || place.folder.is_none()) {
                 if let Some(mut session) = side {
                     let _ = tokio::time::timeout(imap::STEP, session.logout()).await;
                 }
@@ -431,7 +436,10 @@ impl Inner {
                 },
             };
             match inner.sent_place(&mut session).await {
-                Ok(SentPlace::Folder(folder)) => {
+                Ok(SentPlace {
+                    folder: Some(folder),
+                    by_server: false,
+                }) => {
                     let appended = tokio::time::timeout(
                         COPY_TIME,
                         session.append(&folder, Some("(\\Seen)"), None, &raw),
@@ -446,7 +454,7 @@ impl Inner {
                             "the copy in Sent was not kept: no answer in time"),
                     }
                 }
-                Ok(SentPlace::Server | SentPlace::Nowhere) => {}
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(error = %format!("{error:#}"), "the copy in Sent was not kept")
                 }
@@ -456,22 +464,18 @@ impl Inner {
     }
 
     /// Where the mails sent are kept, looked up once per instance; without a place, a WARN once.
-    async fn sent_place(&self, session: &mut Session) -> Result<SentPlace> {
+    pub(crate) async fn sent_place(&self, session: &mut Session) -> Result<SentPlace> {
         if let Some(place) = lock(&self.sent_place).clone() {
             return Ok(place);
         }
         let place = imap::sent_place(session).await?;
-        match &place {
-            SentPlace::Nowhere => tracing::warn!(
+        match &place.folder {
+            None => tracing::warn!(
                 "the mailbox has no folder marked \\Sent, nor Sent nor INBOX.Sent: the mails the \
                  ED sends are not kept in it"
             ),
-            SentPlace::Server => {
-                tracing::info!("the server keeps the mails sent itself (Gmail): no copy is kept")
-            }
-            SentPlace::Folder(folder) => {
-                tracing::info!(folder = %folder, "the mails sent are kept in this folder")
-            }
+            Some(folder) => tracing::info!(folder = %folder, by_server = place.by_server,
+                "the mails sent are kept in this folder"),
         }
         *lock(&self.sent_place) = Some(place.clone());
         Ok(place)
@@ -546,6 +550,27 @@ mod tests {
         assert!(root.ends_with("@lab.test"), "{root}");
         assert!(io_email::is_own(&root, "laura@lab.test"));
         assert_eq!(opening.conversation, Conversation::channel(&root));
+        // The first mail takes the conversation's key as its id, and the same one when it did not go.
+        let first = Outbound {
+            text: "Subject: Recordatorio\n\nHola Juan".to_string(),
+            files: Vec::new(),
+            reply: opening.reply,
+            thread_id: None,
+            notice: None,
+            person_name: None,
+        };
+        let inner = &mailbox.inner;
+        for _ in 0..2 {
+            let (built, _) = inner.build(&first).await.unwrap();
+            assert_eq!(built.message_id, root);
+            let recorded = inner.index.record(&Entry::sent(&built.follow, 1, false));
+            assert_eq!(recorded.key, root);
+            let Thread::Last(last) = inner.index.thread(&root) else {
+                panic!("the first mail is the conversation's last");
+            };
+            assert_eq!((last.params, last.sent), (built.follow, true));
+            inner.index.forget(&root, recorded);
+        }
         assert!(mailbox.open("juan").await.is_err());
     }
 

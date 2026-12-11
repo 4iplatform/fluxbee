@@ -257,8 +257,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
     them all.
   - Its recipients are those whose `Action` is failed or delayed (not there yet). A report that
     reached them all is no bounce.
-  - It goes in the thread of the mail it returns (its root from the headers the report returns),
-    else in its own.
+  - It goes in the conversation of the mail it returns
+    ([io-email-threads-v1](io-email-threads-v1.md) §3.2), else in its own.
 - **machine**, by any of these marks, every one the mail has going in `marks`:
   - `Auto-Submitted` other than `no`;
   - `Precedence` bulk, junk, list or auto_reply;
@@ -279,10 +279,10 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   - **`ed_answer`, two EDs in one mail** (FINDINGS A-456): another ED's answer to someone else. Each ED
     answers everyone, so each gets the other's answer in `To`, and they answered each other.
     - Another ED wrote it when its Message-ID carries the mark of its own writer's address (§9).
-    - It answers someone else when what it answers (`In-Reply-To`, else the last of `References`) is no
-      mail of this ED's. A first mail answers nothing: its `References` name its conversation's root
-      alone, an id of its writer's (§11; FINDINGS A-474).
-    - Another ED's answer to this ED, or its first mail to it, is answered as anyone's.
+    - It answers someone else when what it answers (`In-Reply-To`, else the last of `References`) is
+      neither this ED's nor its own writer's.
+    - Another ED's answer to this ED is answered as anyone's. So are the mails it writes first, whose
+      later ones answer its own (§11; FINDINGS A-474).
   - The ED answers what is written to its address: a forward from ventas@ is a copy, and for an ED
     to answer ventas@, ventas@ is an ED's address.
 - **loop_bound:** after 5 answers to one address in one thread within 10 minutes, that address's
@@ -305,12 +305,14 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   - `To`: the reply's address and the original `To`; `Cc`: the original `Cc`;
   - never the ED's own address nor its `+` forms, no repeats, never a `Bcc`;
   - past 50 people in `To` and `Cc` together, the writer alone;
-  - the writer with its name as the mail answered gives it, when the quote found that mail;
+  - the writer with its name as the mail answered gives it, when the quote found that mail, else as
+    the reply's people have it;
   - the skeleton's notice to the writer alone, as an automatic answer goes (RFC 3834).
 - **The subject:** `Re: ` and the original subject without the `Re:` it carried, nor its forms in
-  the quoted history's languages: *"AW: Re[2]: Informe"* answers as *"Re: Informe"*. A `Subject:`
-  line at the text's start is taken out, and the subject stays: Gmail splits a conversation whose
-  subject changes (§11).
+  the quoted history's languages: *"AW: Re[2]: Informe"* answers as *"Re: Informe"*. A subject line at
+  the text's start, `Subject: …` or its form in those languages (`Asunto:`, `Betreff:`; FINDINGS
+  A-482), is taken out, and the subject stays: Gmail splits a conversation whose subject changes
+  (§11).
 - **The thread:** `In-Reply-To`, the Message-ID answered; `References`, the mail's own and that id,
   and past 20 ids, the first and the last 19.
 - **The Message-ID:** `<uuid.mark@domain>`, with the domain of the ED's address.
@@ -340,8 +342,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   - a `cid:` that names no file stays as written, with a WARN;
   - nothing else in the HTML is touched.
 - **The quote:**
-  - the mail answered, looked up in INBOX by its Message-ID, for 10 s at most (not there, or
-    slower: no quote);
+  - the mail answered, looked up by its Message-ID for 10 s at most (not there, or slower: no quote):
+    in INBOX, or in the folder of the mails sent when it is the ED's own (§11);
   - whole, with `>` in the text and in a `<blockquote>` in the HTML;
   - its heading has no words (`Juan Pérez <juan@…> · 2026-12-05 14:02 -0300`), so no English
     "wrote:" goes in a Spanish mail; its time is in the original mail's own zone.
@@ -396,23 +398,26 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 
 ## 11. A mail the ED writes first (B5.3)
 
-- **The subject** comes in the ED's text, its first line `Subject: …`, which the IO takes out of the
-  body. Without it, the subject is the text's first line cut at 78 characters, with a WARN: no mail
-  goes without a subject. text/v1 carries only text and files, so neither the skeleton nor the SDK
-  changes.
+- **The subject** comes in the ED's text, its first line `Subject: …`, or its form in the quoted
+  history's languages (FINDINGS A-482), which the IO takes out of the body. Without it, the subject is
+  the text's first line cut at 78 characters, with a WARN: no mail goes without a subject. text/v1
+  carries only text and files, so neither the skeleton nor the SDK changes.
   - **Its first line only** (since 0.1.200, [the ED's cases](../digital-executive-v1-cases.md) §3.3),
     as an answer's. 0.1.199 looked for it among the text's first five lines with text, for the
     model's note above it (FINDINGS A-476's (a)): the note now has its own tool, `case_note`, so
     that search left. A `Subject:` line further down is the text's own: the first line is the
     subject, with the WARN, and the mail goes whole.
-  - An answer's text, which asks for no subject, loses only a first line `Subject: …`.
-- **`open(address)`** makes the conversation's root, a Message-ID with the ED's mark that no mail
-  carries. It answers `Conversation::channel(root)` and the reply `mail_new` to the person's
-  address, with the params `{root}`. Nothing is sent, and nothing is kept.
-- **Each new mail** has its own Message-ID and `References: <root>`. So the person's answer, whose
-  `References` start with the root, falls in the thread the open made: the open and an arrival
-  compute it with one function, `conversation_ids`. A reminder in the same conversation works with
-  no state.
+  - An answer's text, which asks for no subject, loses only such a first line.
+- **`open(address)`** makes the conversation's root, a Message-ID with the ED's mark. It answers
+  `Conversation::channel(root)` and the reply `mail_new` to the person's address, with the params
+  `{root}`. Nothing is sent.
+- **The first mail** has that root as its Message-ID. So any answer to it names the root, and falls in
+  the conversation the open made: the open and an arrival compute it with one function,
+  `conversation_ids`.
+- **Each later one,** a reminder or a word before the person answers, goes as an answer to the
+  conversation's last mail, with its subject, its people and its quote, so a mail client shows one
+  conversation ([io-email-threads-v1](io-email-threads-v1.md) §4.3). Until 0.1.200 each went with a
+  subject and an id of its own, and Gmail showed them apart.
 - **The ED writes first** since 0.1.197 (A-114, [its design](../digital-executive-v1-writes-first.md)),
   with `case_write` since 0.1.200 ([the ED's cases](../digital-executive-v1-cases.md) §3.3): its
   `to` opens the conversation through the ED's mailbox with `CONVERSATION_OPEN`, and its card says
@@ -619,8 +624,7 @@ turns.
 
 ## 18. Later
 
-- **The ED's later mails of a conversation, as answers to its last one** (the grouping §17 left
-  open), and forwards the ED sends: [io-email-threads-v1](io-email-threads-v1.md), its stages 2 and 3.
+- **Forwards the ED sends:** [io-email-threads-v1](io-email-threads-v1.md) §5, its stage 3.
 - **io.email.gmail,** Google by OAuth, with Cloud's OAuth credentials shared into the tenant's vault
   (*"para el email de google vamos por oauth"*). **On hold** (the operator, 2026-12-07: *"Deja el io de
   Google por ahora"*): finishing the ED comes first. Google's terms of 2026-11-24 ask an external AI
