@@ -971,12 +971,21 @@ impl AiNode for GenericAiNode {
         let mut behavior_ctx = BehaviorContext::of_message(&msg);
         if msg.meta.msg_type.eq_ignore_ascii_case("user") {
             let src_ilk_source = src_ilk_source(&msg);
-            if behavior_ctx.src_ilk.is_none() {
+            if behavior_ctx.src_ilk.is_none() && TurnOrigin::by_a_person(&msg) {
                 tracing::warn!(
                     node_name = %self.node_name,
                     trace_id = %msg.routing.trace_id,
                     src_ilk_source = src_ilk_source,
                     "missing src_ilk in incoming user message"
+                );
+            } else if behavior_ctx.src_ilk.is_none() {
+                // A workflow's message, or another node's, names no person (A-114): no warning
+                // at each request a capability's door passes (FINDINGS A-478).
+                tracing::debug!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    src_l2_name = msg.routing.src_l2_name.as_deref().unwrap_or_default(),
+                    "incoming user message of a node, with no person"
                 );
             } else {
                 tracing::debug!(

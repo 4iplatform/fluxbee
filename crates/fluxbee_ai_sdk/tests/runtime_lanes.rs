@@ -40,8 +40,10 @@ const WAIT: Duration = Duration::from_secs(10);
 /// What the frontdesk is to its runtime: an LLM turn holds its worker until the test lets one go
 /// (the earliest first), and a status request or a handoff is answered at once, in code: its
 /// status as the runners answer it, the managed answer with its runtime's load. A turn whose trace
-/// id starts with `big` is answered with 200,000 bytes, more than a frame carries. It notes the
-/// order its handler starts each message in, by trace id.
+/// id starts with `big` is answered with 200,000 bytes, more than a frame carries, in a payload
+/// that is no text: the SDK's sender puts a long text in a blob, where one can be written, and
+/// nothing else (FINDINGS A-480). It notes the order its handler starts each message in, by trace
+/// id.
 struct Frontdesk {
     started: Mutex<Vec<String>>,
     turns: Semaphore,
@@ -74,15 +76,13 @@ impl AiNode for Node {
             )));
         }
         self.0.turns.acquire().await.unwrap().forget();
-        let content = if msg.routing.trace_id.starts_with("big") {
-            "x".repeat(200_000)
+        let payload = if msg.routing.trace_id.starts_with("big") {
+            json!({"type": "frontdesk_result", "result_code": "REGISTERED",
+                   "notes": "x".repeat(200_000)})
         } else {
-            msg.routing.trace_id.clone()
+            json!({"type": "text", "content": msg.routing.trace_id})
         };
-        Ok(Some(build_reply_message_runtime_src(
-            &msg,
-            json!({"type": "text", "content": content}),
-        )))
+        Ok(Some(build_reply_message_runtime_src(&msg, payload)))
     }
 }
 
