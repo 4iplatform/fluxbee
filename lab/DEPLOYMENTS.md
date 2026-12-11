@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204` |
+| **0.1.205** | 2026-12-11 | `513c97d2` | motherbee + spokes (core): an ED forwards the message it answers, with its files, to someone new (`case_write`) or to someone of the case in their thread (`case_tell`), across channels; a person with no name has none in identity's shared memory (A-483); `list_hives`' tenant refusal names no exposure (A-487) | ✅ live; its gate, 38 PASS and 2 FAIL: the forwards whole with their PDFs, a 150 KiB mail whole, none of a machine's mail or a bounce; one FAIL the gate tool's, one A-488 (a forward under the ED's own subject, without `Fwd: `) | snapshot `pre-forwards-0-1-205` |
+| **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live, then 0.1.205; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204`, dropped |
 | **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live, then 0.1.204; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203`, dropped |
 | **0.1.202** | 2026-12-11 | `8f738b3d` | motherbee + spokes (core): a machine's mail (an out-of-office answer) leaves the route a case keeps for that person, so the ED's next message to them goes (A-484) | ✅ live, then 0.1.203; its gate, 25 PASS and 0 FAIL: the two steps that failed on 0.1.201 pass; the operator's own Gmail tried on it | snapshot `pre-caseroute-0-1-202`, dropped |
 | **0.1.201** | 2026-12-11 | `e28b5273` | motherbee + spokes (core): each mail placed in its conversation by an index of the mailbox (A-481); a conversation the ED opens goes on as one thread, its later mails answering the last one, and a subject line at an answer's head left out (A-482) | ✅ live for 80 min, then 0.1.202; its gate, 75 PASS and 5 FAIL: one Gmail thread, replies that name only their parent placed, forwards read whole; 3 FAIL are A-484, an older bug it found, one the cases' design (A-485), one the gate's own | snapshot `pre-mailthreads-0-1-201`, dropped |
@@ -213,6 +214,76 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.205 — The ED forwards the message it answers (stage 3 of the mail threads), A-483, A-487
+
+- **Date:** 2026-12-11 (22:46Z) · **Previous version:** 0.1.204 · **Commit:** `513c97d2`.
+- **Scope:** motherbee and the three spokes (core). What changed:
+  - the IO skeleton, io.email.imap and the AI SDK's case tools (the forwards), on `coa/forwards`;
+  - SY.identity and SY.cloud (A-483, A-487), on `coa/a483-a487`.
+
+  CI was green on each branch, then on the two together.
+- **Why:**
+  - The forwards, designed with the operator ([the forwards' design](../docs/digital-executive-v1-forwards.md) §0):
+    *"si, vamos con (a), solo el mail del turno"*, *"si, va así, como opción forward de case_write y case_tell"*,
+    *"tiene que valer igual para mensajes"*, *"si, va (ii), entre canales también"*.
+  - A-483 and A-487 in the same release: *"si, arrancá así con A-483 y A-487 en la misma versión"*.
+- **What changed:**
+  - **`forward`, an option of `case_write` and `case_tell`:** the ED forwards the turn's message, whole, with its
+    files. With `case_write` it goes to someone new in a new mail, `Fwd: ` and its subject. With `case_tell` it goes to
+    someone of the case, in their thread, below the ED's words in the quote's place. Only a person's message that takes
+    an answer can go; a machine's mail, a bounce or a notice is refused `not_forwardable`.
+  - **The skeleton** ([stage 2](../docs/io/io-skeleton-v1-stage-2.md) §10) carries the message in
+    `meta.context.io.forward`. A channel that makes its own forward gets it whole; any other gets a plain one folded into
+    the text.
+  - **io.email.imap** makes Gmail's block, `---------- Forwarded message ---------`, with `From`, `Date`, `Subject`,
+    `To` and `Cc`, then the body whole and the files. A mail of its own mailbox is read from INBOX by its Message-ID.
+  - **A-483:** identity writes no name in its shared memory for an ILK with neither a `display_name` nor a
+    `node_name`, so a case labels a temporary person by their address.
+  - **A-487:** SY.cloud's refusal of a tenant says *"{op} takes no tenant_id: it is the installation's, not a
+    tenant's"*.
+- **Build:** on fb-build, 25.5 min (22:20:20-22:45:49Z). Published in 14 s.
+- **The deploy:** `ops deploy 0.1.205 --snapshot pre-forwards-0-1-205 --drop pre-cloudhives-0-1-204`, from 22:46:21Z,
+  in 245 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 30.0 s |
+  | the motherbee's apt | 109.5 s |
+  | its admin on the version | 46.8 s |
+  | the spokes answering | 8.5 s |
+  | the installation update call | 18.4 s |
+  | the hives on the target | 18.4 s (worker1 last, 35.6 s after the call) |
+  | health | 5.5 s |
+
+  The timeline (22:46-22:52Z) has no ERROR, and 76 WARN, the deploy's usual ones (nodes disconnected while they
+  restart, reconnections).
+- **The standing ED:**
+  - The mail sent during the deploy (22:46:28Z) was answered once.
+  - After the deploy, both nodes were on 0.1.205 with the mailbox connected.
+  - A new mail was answered in 12.5 s.
+- **Checked on 8.x** (22:51-23:01Z; `scratchpad/gate-tools/ed_gate.py` and `cloud_op.py`, git-ignored; 38 PASS,
+  2 FAIL), on the gate ED `ed4pxghfvw` and the second ED `ed4vapijnu`:
+  - **`smoke`:** a throwaway node RUNNING in 11 s on 0.1.205, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **A-487:** `list_hives` with a tenant answers `INVALID_REQUEST`, *"list_hives takes no tenant_id: it is the
+    installation's, not a tenant's"*; without one, the four hives, each alive.
+  - **A-483:** a temporary person's case label reads `for juan@lab.test`, no ILK.
+  - **`fwdask`:** Juan asked for his mail and its PDF to go to Carlos. Carlos got `Fwd: Pedido E4F4F` 3 s after Juan's
+    mail: Laura's words, the block, Juan's mail and the PDF, which opens. The case's log says *"forwarding the message
+    of juan@lab.test"*.
+  - **`fwdcase`:** Laura asked Carlos for a signed delivery note for Juan. Carlos answered with a PDF, and Juan got it 5 s
+    later in his own thread, `Re: Remito …`, Carlos's mail below Laura's words with the PDF. The case closed.
+  - **`fwdnot`:** Ana's out-of-office answer asked for itself to go to Carlos: nothing went. A mail Juan asked for
+    bounced; Juan was told 3 s later, with no forward. Its FAIL was the gate tool's: it waited for one answer, and the
+    lab's server bounces within seconds (fixed in the tool).
+  - **`fwdlong`:** a mail of 150 KiB reached Carlos whole (155,557 characters), its first line, the fact two thirds down
+    and line 1500 in it.
+  - **`fwdgmail`:** the second ED forwarded Ana's mail and its PDF to the gate's Gmail mailbox, which got it 14 s later,
+    in the inbox: the block and the PDF right, DKIM, SPF and DMARC passed. Its FAIL: the subject was *"Catalogo
+    AD93A"*, without `Fwd: ` (FINDINGS A-488): the ED wrote a `Subject:` line, which won. Fixed for 0.1.206 (the
+    operator: *"si, que el IO ponga siempre Fwd: y el asunto"*).
+  - **Again:** `toname` (Juan told in his thread), `several` (two people, one case, Juan told of both) and
+    `samecompany` (A-486: nothing told of Martin's case).
 
 ## 0.1.204 — Cloud lists the hives, and a case is told only to its own people (A-486)
 

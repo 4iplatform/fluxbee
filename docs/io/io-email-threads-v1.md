@@ -3,8 +3,8 @@
 **Status: approved (the operator, 2026-12-11: §8's points 1 to 5); stages 1 and 2 live in 0.1.201
 (2026-12-11), their gate passed on 8.x, the operator's own Gmail included (the same day, on 0.1.202).**
 Stage 3, forwards the ED sends, was talked on 2026-12-11: its design is
-[digital-executive-v1-forwards](../digital-executive-v1-forwards.md), for every channel, and waits for the
-operator's read. It answers
+[digital-executive-v1-forwards](../digital-executive-v1-forwards.md), for every channel; live in 0.1.205
+(2026-12-11), its gate passed on 8.x but for a forward's subject (FINDINGS A-488, fixed for 0.1.206). It answers
 FINDINGS A-481, the grouping [io-email-imap-v1](io-email-imap-v1.md) §17 left open, and forwards,
 on the operator's premise:
 
@@ -357,7 +357,7 @@ most, as today.
 ### Stage 3: forwards the ED sends (§5)
 
 Talked on 2026-12-11; its design and gate are in
-[digital-executive-v1-forwards](../digital-executive-v1-forwards.md).
+[digital-executive-v1-forwards](../digital-executive-v1-forwards.md). Live in 0.1.205 (2026-12-11).
 
 ## 8. Decided by the operator
 
