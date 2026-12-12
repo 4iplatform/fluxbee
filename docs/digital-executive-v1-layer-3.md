@@ -389,7 +389,11 @@ use Cloud's door, as the gates of `cd_*` did.
   read, to measure it.
 - **It leaves:** the structure in identity, written by Cloud. No ED uses it yet.
 
-### Step 1's contract (proposed, for the operator's OK)
+### Step 1's contract
+
+**Decided** (the operator, 2026-12-12: *"1. SI, 2. si, concuerdo. 3. ok, nombre, apellido, email, nace una vez. lo
+demas me cierra"*): one holder per position; a position others answer to is not removed until they are moved; an
+ED's name, surname and email are born once.
 
 Every operation goes through Cloud's door with the claimed tenant, as every Cloud operation does; no operation names
 a tenant of its own.
@@ -433,7 +437,7 @@ call renames it and never makes a second one. Answers `{"legal_entity": "ilk:…
 next page. A holder that no longer exists reads `"holder": null, "holder_gone": "ilk:…"`.
 
 **`update_person`:** `{"ilk_id": "ilk:…", "display_name": …, "phone": …}`, either or both. A registered human of the
-tenant; never an ED, whose name is its identity (layer 2); never the email.
+tenant; never an ED, whose name, surname and email are born once (layer 2); never the email.
 
 **The refusals** (each with what failed):
 
