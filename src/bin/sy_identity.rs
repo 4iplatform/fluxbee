@@ -23496,7 +23496,8 @@ mod tests {
             assert_eq!(response_name(action), response);
         }
         assert!(primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.admin@motherbee")));
-        assert!(primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.admin@worker1")));
+        // SY.admin@ is same-hive only (F-07): another hive's admin reads nothing here.
+        assert!(!primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.admin@worker1")));
         assert!(!primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.cloud@motherbee")));
         assert!(!action_requires_primary(MSG_LEGAL_ENTITY_GET));
         assert_eq!(
