@@ -114,14 +114,20 @@ Layer 3 is the only one with many sources and editors. §2 names each piece's.
   legal stay in Cloud, which is the company's master and writes the operational part into Fluxbee.
 - **No relation between a person and the legal entity outside its document.** Who works there, and in what, is in
   the structure and nowhere else.
-- **Now governs.** Each write replaces the structure whole. The SHM names the one in force; old files stay as a log.
+- **Now governs.** Each write changes one position, and identity keeps the whole. The SHM names the one in force;
+  old files stay as a log.
 - **Public:** an ED answers anyone who asks who handles what.
 
 **Decided** in the review (the operator, 2026-12-12: *"si, coincido"*):
 
-- **Its document's bound: 1 MiB.** A person's document is at most 64 KiB (`PERSON_DOCUMENT_MAX_BYTES`), enough for
-  some 200 members. 1 MiB holds thousands without splitting. It is a file the hives receive; the SHM holds only its
-  hash (`document_hash`, the 8 bytes each `IlkEntry` has), and each ED reads it once per change.
+- **Its document's bound: 1 MiB,** thousands of positions. A person's document is at most 64 KiB
+  (`PERSON_DOCUMENT_MAX_BYTES`). The hives receive it as a file, and the SHM holds only its hash (`document_hash`, the
+  8 bytes each `IlkEntry` has).
+- **Written position by position** (the operator, after reading the code: *"Ok B"*). A whole 1 MiB document fits no
+  path a write takes today: Cloud's envelope stops at 64 KiB at the edge (`HTTP_ENVELOPE_INLINE_LIMIT_BYTES`,
+  `src/bin/sy_edge.rs`), and a router frame at 128 KiB (`MAX_FRAME_SIZE`). So Cloud writes one position at a time,
+  identity applies each change to the whole and checks the whole, and Cloud reads it back in pages. Assigning or
+  removing an ED is one small write.
 - **Identity checks one legal entity per tenant,** and refuses a second.
 
 ---
@@ -296,13 +302,15 @@ SY.admin, as `set_ed_settings` goes today:
 
 | Operation | What it does |
 | --- | --- |
-| `set_legal_entity` | The legal entity's operational part, whole: its name and its structure. The first one creates the tenant's `legal_entity` ILK. Refused whole, with each failed rule, when §5 fails. |
-| `get_legal_entity` | The one in force. |
-| `update_person` | Changes a registered person's name, email or phone. Today `register_human` stores a person once and nothing changes it after. |
+| `set_legal_entity` | Its name. The first one creates the tenant's `legal_entity` ILK. |
+| `set_position` | One position, whole: created or replaced. Identity applies it to the whole and refuses it, with each failed rule, when §5 fails. |
+| `remove_position` | One position. |
+| `get_legal_entity` | The one in force: its name and its positions, in pages. |
+| `update_person` | Changes a registered person's informative data: name and phone. Never the email: it is the key of the person's account (the operator: *"nunca podes cambiar el email principal… todo es info editable menos el key email"*). A second email and several phones are for later. Today `register_human` stores a person once and nothing changes it after. |
 
-**The order of a company's set-up:** register its people (`register_human`); write the structure with its positions;
-deploy an ED (`cd_deploy`); write the structure again with the ED in its position. The operator and Archi read the
-legal entity; they never write it, or Fluxbee's copy would say something else than Cloud.
+**The order of a company's set-up:** register its people (`register_human`); name the legal entity; write its
+positions, from the top down; deploy an ED (`cd_deploy`); write its position again with the ED in it. The operator
+and Archi read the legal entity; they never write it, or Fluxbee's copy would say something else than Cloud.
 
 ---
 
@@ -311,7 +319,7 @@ legal entity; they never write it, or Fluxbee's copy would say something else th
 | Where | What |
 | --- | --- |
 | identity | the `legal_entity` type, in the SHM's three copies (`src/shm/mod.rs`, the Rust SDK's `identity.rs`, the Go SDK's `identity_shm.go`), with no change of layout; a document for a legal entity (1 MiB) and for a capability's ILK, where today only a person has one; the rules of §5; a holder that no longer exists, read as nobody |
-| SY.cloud, SY.admin | `set_legal_entity`, `get_legal_entity`, `update_person` |
+| SY.cloud, SY.admin | `set_legal_entity`, `set_position`, `remove_position`, `get_legal_entity`, `update_person` |
 | SY.deploy | a capability's particular responsibilities written at deploy |
 | Archi | a capability's package declares its particular responsibilities, their limits as blanks |
 | the AI SDK, ai.generic | the turn's blocks (§8); `org_chart` and `case_pass`; `case_write` and `case_tell` with members and channels; the internal path between EDs; `no_answer` for EDs; the fuse; a capability's files |
@@ -367,15 +375,86 @@ use Cloud's door, as the gates of `cd_*` did.
 ### Step 1: the law, in identity and Cloud's contract (A-490)
 
 - **identity:** the `legal_entity` type (code 3 of the SHM's `ilk_type`, beside human 0, agent 1 and system 2, in the
-  three copies, with no change of layout); its document, the structure, with its 1 MiB bound; §5's rules; one per
-  tenant; the one in force governs; a holder that no longer exists, read as nobody; `update_person`.
-- **SY.admin and SY.cloud:** `set_legal_entity`, `get_legal_entity`, `update_person`, in the list of Cloud's actions;
+  three copies, with no change of layout); its document, the structure, with its 1 MiB bound, changed one position
+  at a time and checked whole against §5's rules on every change; one per tenant; the one in force governs; a holder
+  that no longer exists, read as nobody; `update_person`, name and phone only. Reading an ILK no longer carries a
+  legal entity's document inline, and the full sync's chunks are bounded by bytes, not only by items, so a 1 MiB
+  document never makes a line too large.
+- **SY.admin and SY.cloud:** the five operations of the contract below, in the list of Cloud's actions;
   their contract in [the Cloud API](io-cloud-api.md).
 - **Its gate:** through Cloud's door, a legal entity for the test tenant, with the lab's people and the test EDs:
-  written and read; each rule of §5 broken once and refused with its reason; a person's phone changed; a throwaway
-  ED placed, then removed, and its position read as vacant; the document on worker1, and how long it takes to get
-  there.
+  written position by position and read back in pages; each refusal below provoked once and refused with its
+  reason; a person's phone changed, and its email refused; a throwaway ED placed, then removed, and its position
+  read as vacant; the document on worker1, and how long it takes to get there; a structure near 1 MiB written and
+  read, to measure it.
 - **It leaves:** the structure in identity, written by Cloud. No ED uses it yet.
+
+### Step 1's contract (proposed, for the operator's OK)
+
+Every operation goes through Cloud's door with the claimed tenant, as every Cloud operation does; no operation names
+a tenant of its own.
+
+**`set_legal_entity`:** `{"name": "Papeles del Sur S.A."}`. The legal entity's ILK is fixed by its tenant, so a second
+call renames it and never makes a second one. Answers `{"legal_entity": "ilk:…", "name": …, "created": true|false}`.
+
+**`set_position`:** one position, whole:
+
+```json
+{
+  "position": {
+    "id": "sales-assistant",
+    "name": "Sales assistant",
+    "reports_to": "sales-manager",
+    "holder": {"ilk": "ilk:2b7c…", "contact_channels": ["email"]},
+    "responsibilities": [
+      {
+        "id": "sales",
+        "text": "Sales: clients, quotes and orders",
+        "limits": "Discounts up to 5%; delivery dates within the stock",
+        "approver": null
+      }
+    ]
+  }
+}
+```
+
+- `id`: Cloud's own, lower case letters, digits and hyphens, at most 64; it names the position in every other write.
+- `reports_to`: a position's id, or `null` for a top.
+- `holder`: one person or `null`. A person may hold several positions; a position has one holder at most, so every
+  responsibility has one owner. `contact_channels`: which of the holder's channels may be given to a contact, of
+  `email` and `phone`.
+- `responsibilities`: each with an id unique in the legal entity, a text, its limits, and its approver: a position's
+  id, or `null` for the position above.
+- Answers `{"position": "sales-assistant", "created": true|false}`.
+
+**`remove_position`:** `{"id": "sales-assistant"}`.
+
+**`get_legal_entity`:** `{"cursor": …}`, optional. Answers the name and a page of positions, and the cursor of the
+next page. A holder that no longer exists reads `"holder": null, "holder_gone": "ilk:…"`.
+
+**`update_person`:** `{"ilk_id": "ilk:…", "display_name": …, "phone": …}`, either or both. A registered human of the
+tenant; never an ED, whose name is its identity (layer 2); never the email.
+
+**The refusals** (each with what failed):
+
+| `error_code` | When |
+| --- | --- |
+| `LEGAL_ENTITY_NOT_FOUND` | a position written before the legal entity is named |
+| `INVALID_POSITION` | a field missing or out of its form |
+| `REPORTS_TO_UNKNOWN` | `reports_to` names no position |
+| `REPORTS_IN_A_CYCLE` | the change would make a position answer to itself |
+| `HOLDER_NOT_A_MEMBER` | the holder is no registered person of the tenant: unknown, deleted, an agent, another tenant's, or a human with no email |
+| `ED_WITHOUT_BOSS` | an ED holder with no filled position above it |
+| `RESPONSIBILITY_ID_TAKEN` | a responsibility's id another position has |
+| `APPROVER_UNKNOWN` | the approver names no position |
+| `POSITION_NOT_FOUND` | `remove_position` of a position that does not exist |
+| `POSITION_HAS_REPORTS` | removing a position others answer to, or that approves for others: they are moved first |
+| `LEGAL_ENTITY_TOO_LARGE` | the whole would pass 1 MiB |
+| `PERSON_IS_AN_ED` | `update_person` of an ED |
+
+**Where it lives:** the legal entity's ILK record in identity's database, its document the whole structure; the file
+`legal-<uuid>_<hash16>.json` in the people folder, which identity writes on every change and the workers receive; its
+hash in the SHM. Reading an ILK never carries the document inline.
 
 ### Step 2: the ED reads its place (A-491)
 
