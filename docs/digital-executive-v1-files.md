@@ -1,8 +1,8 @@
 # The Digital Executive v1: files in the messages it writes (A-473)
 
 **Status:** designed in the talk of 2026-12-11 (§0); LIVE in 0.1.208 (2026-12-12; the operator: *"si, programalo y
-probalo en 8.x como 0.1.208"*). Its gate: §7; a file of the message asked to go alone went by forward (FINDINGS A-489),
-the cards' words for 0.1.209. It closes FINDINGS A-473 (*"mandar files va a ser
+probalo en 8.x como 0.1.208"*). Its gate: §7; a file of the message asked to go alone went by forward (FINDINGS A-489):
+the form is the ED's, and the gate checks where the file goes (§8, 0.1.210). It closes FINDINGS A-473 (*"mandar files va a ser
 necesario como attachment"*, 2026-12-09). It builds on the forwards ([digital-executive-v1-forwards](digital-executive-v1-forwards.md),
 live in 0.1.205) and on the cases ([digital-executive-v1-cases](digital-executive-v1-cases.md)).
 
@@ -45,8 +45,8 @@ on Monday the ED forwards it with `forward`, as the forwards do now.
 
 - **one the ED made in it** (`generate_pdf_artifact`, `generate_xlsx_artifact`, `generate_csv_artifact`,
   `generate_docx_artifact`), by the name it gave;
-- **one of the message it answers,** by the name it came with: the PDF of Juan's mail goes alone, with the ED's text,
-  where `forward` would send his whole mail;
+- **one of the message it answers,** by the name it came with: it goes alone, with the ED's text, where `forward`
+  sends the whole message. Which of the two is the ED's choice (§8);
 - **one the alarm that woke the turn holds** (§3).
 
 **Rules:**
@@ -132,8 +132,26 @@ ahora sera asi"*: a blob on shared storage is on every hive at once; until then,
 ## 7. Its gate (on 8.x)
 
 - **`filemade`:** Juan asks for a spreadsheet for Carlos: Carlos gets it, Juan's answer has no file.
-- **`filegot`:** Juan sends a PDF, *"mandáselo a Ana"*: Ana gets the PDF alone, not Juan's mail.
-- **`filelater`:** Juan sends a PDF, *"mandáselo a Ana en 3 minutos"*: Ana gets it at its time.
+- **`filegot`:** Juan sends a PDF, *"mandáselo a Ana"*: Ana gets the PDF, alone or in Juan's mail forwarded (§8);
+  nobody else gets it.
+- **`filelater`:** Juan sends a PDF, *"mandáselo a Ana en 3 minutos"*: Ana gets it at its time, alone or forwarded.
 - **`fwdlater`:** *"reenviale este mail a Carlos en 3 minutos"*: Carlos gets the forward at its time.
 - **`fileboth`:** *"mandámela a mí y a Carlos"*: the ED makes it twice, or says it cannot; neither gets the other's.
 - **`nofile`:** a name the turn does not have is refused, nothing goes.
+
+## 8. The form is the ED's (FINDINGS A-489, 2026-12-12)
+
+Asked *"mandale este PDF a Carlos"*, the ED forwarded Juan's mail in 0.1.208's gate, where §2 expected the PDF alone.
+0.1.209 told the cards which to choose, in the inputs' descriptions: the ED still forwarded, and a case's answer,
+which the forwards' §1.2 forwards, went as a file alone instead.
+
+- **Both forms deliver what was asked:** Carlos gets the PDF. The difference between them is no rule of the ED's
+  order. What is one, whose words reach whom, the software already keeps: the forwards' §0.3 (`forward` to someone
+  new only when the message's writer asks) and A-486 (a case is told only to its own people).
+- **The difference is mail's.** On WhatsApp a forward is the document with *"Forwarded from Juan…"*
+  ([the forwards](digital-executive-v1-forwards.md) §1.3), close to the file alone.
+- **So the ED picks the form,** and the cards say what each one does, with no preference between them: 0.1.208's
+  words, restored in 0.1.210. A gate checks where the file goes and that nobody else gets it, not which form.
+
+The operator: *"si, me cierra, arrancá por A-489 así"*, with the direction that the ED's order (whom it answers to,
+who handles what) restricts its options, not more options in its tools.
