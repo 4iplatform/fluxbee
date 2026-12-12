@@ -175,10 +175,16 @@ Laura's boss is Juan. A discount beyond R1's limits goes to P2, which approves.
 - the positions' relations hold no cycle;
 - every responsibility and position has an id of its own, and every approver is a position of the structure.
 
-**Decided** (§0, points 10, 11), and how:
+**Decided** (§0, points 10, 11, and the operator after the review, 2026-12-12: *"poder borrar un ED de un cargo,
+creo que es mas simple asi"*), and how:
 
-- **Nobody leaves holding a position.** Identity does not delete a person, and SY.deploy does not remove an ED, while
-  they fill a position. Cloud writes the structure without them first, then removes them: explicit, and seen.
+- **A position whose holder is gone reads as vacant.** An ED removed (to stop its cost, for one), or a person
+  deleted, leaves their position with nobody: its responsibilities stay, and a problem for it goes to the nearest
+  filled position above (§4). Nothing refuses the removal, and nothing writes the structure for Cloud: identity reads
+  a holder that no longer exists as nobody, and Cloud names a new one, or leaves it vacant, when it writes the
+  structure again. The turn and `org_chart` show the position vacant.
+- **An ED left with no filled position above** (its boss deleted, and nobody up the chain) reads as having no place
+  until Cloud writes the structure again.
 - **An ED with no position** exists and answers, but cannot pass, consult another ED or escalate: the internal path
   is for members only. Cloud places it right after its birth.
 
@@ -304,9 +310,9 @@ legal entity; they never write it, or Fluxbee's copy would say something else th
 
 | Where | What |
 | --- | --- |
-| identity | the `legal_entity` type, in the SHM's three copies (`src/shm/mod.rs`, the Rust SDK's `identity.rs`, the Go SDK's `identity_shm.go`), with no change of layout; a document for a legal entity (1 MiB) and for a capability's ILK, where today only a person has one; the rules of §5; the refusal to delete a person who fills a position |
+| identity | the `legal_entity` type, in the SHM's three copies (`src/shm/mod.rs`, the Rust SDK's `identity.rs`, the Go SDK's `identity_shm.go`), with no change of layout; a document for a legal entity (1 MiB) and for a capability's ILK, where today only a person has one; the rules of §5; a holder that no longer exists, read as nobody |
 | SY.cloud, SY.admin | `set_legal_entity`, `get_legal_entity`, `update_person` |
-| SY.deploy | a capability's particular responsibilities written at deploy; the refusal to remove an ED that fills a position |
+| SY.deploy | a capability's particular responsibilities written at deploy |
 | Archi | a capability's package declares its particular responsibilities, their limits as blanks |
 | the AI SDK, ai.generic | the turn's blocks (§8); `org_chart` and `case_pass`; `case_write` and `case_tell` with members and channels; the internal path between EDs; `no_answer` for EDs; the fuse; a capability's files |
 | the native ED's package | the recipe, in its conscious's role and handbook (§7) |
@@ -362,14 +368,13 @@ use Cloud's door, as the gates of `cd_*` did.
 
 - **identity:** the `legal_entity` type (code 3 of the SHM's `ilk_type`, beside human 0, agent 1 and system 2, in the
   three copies, with no change of layout); its document, the structure, with its 1 MiB bound; §5's rules; one per
-  tenant; the one in force governs; the refusal to delete a person who fills a position; `update_person`.
+  tenant; the one in force governs; a holder that no longer exists, read as nobody; `update_person`.
 - **SY.admin and SY.cloud:** `set_legal_entity`, `get_legal_entity`, `update_person`, in the list of Cloud's actions;
   their contract in [the Cloud API](io-cloud-api.md).
-- **SY.deploy:** refuses to remove an ED that fills a position.
 - **Its gate:** through Cloud's door, a legal entity for the test tenant, with the lab's people and the test EDs:
-  written and read; each rule of §5 broken once and refused with its reason; a person's phone changed; the removal
-  of a placed ED refused, then done after it leaves the structure; the document on worker1, and how long it takes to
-  get there.
+  written and read; each rule of §5 broken once and refused with its reason; a person's phone changed; a throwaway
+  ED placed, then removed, and its position read as vacant; the document on worker1, and how long it takes to get
+  there.
 - **It leaves:** the structure in identity, written by Cloud. No ED uses it yet.
 
 ### Step 2: the ED reads its place (A-491)
