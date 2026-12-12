@@ -198,22 +198,24 @@ const WRITE_FORWARD_LIMIT: &str =
     "`forward` only when the writer of the message you answer asks for it.";
 
 const TELL_FORWARD_LIMIT: &str = "`forward` sends them the message you are answering, with its \
-    files: when what it says or carries is theirs to have.";
+    files: when what it says is theirs to have. A file of it alone goes in `files`.";
 
 const WRITE_FORWARD_INPUT: &str = "true: the message you are answering goes too, whole, with its \
-    files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that \
-    message's subject.";
+    files, below your text: only when its writer asks that their message itself go. A file of it \
+    alone goes in `files`, with your text. On mail, leave out the `Subject:` line: it goes as \
+    `Fwd: ` and that message's subject.";
 
 const TELL_FORWARD_INPUT: &str = "true: the message you are answering goes too, whole, with its \
-    files, below your text, in their conversation.";
+    files, below your text, in their conversation. A file of it alone goes in `files`.";
 
 const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forward: a \
     capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps \
     none. Nothing was done: leave out `forward`, and say in your text what they need.";
 
 const FILES_INPUT: &str = "Files of your turn that go with it, by name: one you made in it \
-    (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made \
-    and send so leaves your reply.";
+    (generate_*_artifact), one of the message you answer, or one your alarm keeps. Asked to send \
+    someone a file, name it here: it goes alone, with your text, where `forward` sends the whole \
+    message it came in. A file you made and send so leaves your reply.";
 
 /// The most bytes of a forwarded message's text that go inline beside the ED's message; past them,
 /// by its blob, as a turn's long text goes (docs/digital-executive-v1-forwards.md §2).
