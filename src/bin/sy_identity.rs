@@ -23123,7 +23123,7 @@ mod tests {
     fn positions_are_written_one_at_a_time_and_read_in_pages() {
         let mut company = le_company();
         // Nothing before the legal entity is named.
-        let mut bare = rg_store();
+        let bare = rg_store();
         let err = bare
             .prepare_position_write(LegalEntitySetPositionRequest {
                 tenant_id: LC_TENANT.to_string(),
