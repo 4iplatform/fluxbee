@@ -388,6 +388,9 @@ use Cloud's door, as the gates of `cd_*` did.
   read as vacant; the document on worker1, and how long it takes to get there; a structure near 1 MiB written and
   read, to measure it.
 - **It leaves:** the structure in identity, written by Cloud. No ED uses it yet.
+- **Live in 0.1.211** (2026-12-12), its gate passed in the test tenant (lab/DEPLOYMENTS.md 0.1.211). Measured: a
+  position's write takes 0.6 s through Cloud's door, 1.0-1.3 s near the 1 MiB bound; worker1 holds a write's file
+  12.4 s after it; the whole structure near the bound is read in 21 pages, about 21 s.
 
 ### Step 1's contract
 

@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.211** | 2026-12-12 | `45bebba4` | motherbee + spokes (core): the ED's layer 3, step 1 (A-490): the tenant's legal entity (a new ILK type, `legal_entity`, SHM code 3) with its positions, written by Fluxbee Cloud one position at a time and checked whole by identity; read by the operator and Archi; `update_person` (a registered person's name and phone) | ✅ live; its gate in tenant `pruebas`, 77 PASS: the legal entity named and renamed, six positions with two EDs, every rule refused with each failure named and nothing changed, a holder who is gone reads as vacant (people marked, an ED removed), the 1 MiB bound, the pages, the files on both hives, the operator's and Archi's reads | snapshot `pre-legal-0-1-211` |
 | **0.1.210** | 2026-12-12 | `b1ee576c` | motherbee + spokes (core): the form is the ED's (A-489): 0.1.209's card words reverted to 0.1.208's, which say what `files` and `forward` do with no preference between them | ✅ live; its gate, 20 PASS: asked to send Juan's PDF, now and in 3 minutes, the ED forwarded his mail, Carlos got the PDF and nobody else did; a case's answer with a PDF reached Juan forwarded again (the forwards' §1.2); asked to forward, it forwarded | snapshot `pre-outcome-0-1-210` |
 | **0.1.209** | 2026-12-11 | `421904bd` | motherbee + spokes (core): the cards' words for `files` and `forward` (A-489): a file of the message the ED answers goes alone in `files`, `forward` when its writer asks that the message itself go | ✅ live, then 0.1.210; its gate, 19 PASS and 4 FAIL: A-489 not fixed (asked to send Juan's PDF, the ED still forwarded his mail, now and by the alarm), and a case's answer with a PDF now reaches Juan as the PDF alone, not forwarded (the forwards' §1.2) | snapshot `pre-cards-0-1-209`, dropped |
 | **0.1.208** | 2026-12-11 | `2b812ebd` | motherbee + spokes (core): the ED's files in the messages it writes (A-473): `files` in `case_write`, `case_tell` and `task_add` names a file of the turn (one it made, one of the message it answers, one its alarm keeps); `task_add` keeps files and a message to forward in `cases.db` | ✅ live, then 0.1.209; its gate, 27 PASS, 3 FAIL and 2 SEE: a made spreadsheet went to Carlos and left Juan's answer; a message kept 3 minutes was forwarded at its time; asked to send a PDF Juan sent, the ED forwarded his mail (A-489, the cards' words, for 0.1.209) | snapshot `pre-files-0-1-208`, dropped |
@@ -219,6 +220,73 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.211 — The ED's layer 3, step 1: the tenant's legal entity (A-490)
+
+- **Date:** 2026-12-12 (22:07Z; 19:07 ART) · **Previous version:** 0.1.210 · **Commit:** `45bebba4`.
+- **Scope:** motherbee and the three spokes (core): SY.identity, SY.admin, SY.cloud, SY.architect, the SDK (Rust and
+  Go) and the router's type names; on `coa/a490-legal-entity`, CI green on its third round (a parity list of the
+  catalog guard, an unused `mut`, and a test of mine that expected another hive's SY.admin to read at the primary,
+  which F-07 refuses).
+- **Why:** the ED's layer 3 (docs/digital-executive-v1-layer-3.md), step 1, "the law": the company a tenant is, which
+  the next steps make the EDs read. The contract decided by the operator (§14, "Step 1's contract").
+- **What changed:** a tenant's legal entity, an ILK of type `legal_entity` (SHM code 3), one per tenant, its id fixed
+  by the tenant; its document `{schema, name, positions}` at most 1 MiB, written as `legal-<uuid>_<hash16>.json` in the
+  people folder. Fluxbee Cloud's door: `set_legal_entity`, `set_position`, `remove_position`, `get_legal_entity` (in
+  pages) and `update_person` (a registered person's name and phone, never the email, never an ED's). The writes are
+  Cloud's alone (`MeshAccess::Cloud`); the operator reads at `GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity`
+  and Archi through it. Identity checks the whole structure on every write and names each rule a change breaks. A
+  holder who is gone reads as vacant (`holder_gone`). The full sync's chunks are bounded by bytes (4 MiB).
+- **Build:** on fb-build, 26.8 min (21:39:29-22:06:14Z). Published in 13 s.
+- **The deploy:** `ops deploy 0.1.211 --snapshot pre-legal-0-1-211 --drop pre-outcome-0-1-210`, from 22:07:16Z, in
+  255 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 31.6 s |
+  | the motherbee's apt | 115.9 s |
+  | its admin on the version | 42.0 s |
+  | the spokes answering | 9.7 s |
+  | the installation update call | 27.2 s |
+  | the hives on the target | 15.8 s (worker1 last, 41.1 s after the call) |
+  | health | 6.4 s |
+
+  The timeline (22:07-22:12Z) has 66 WARN, the deploy's usual ones, and one ERROR: ingress1's SY.edge, restarted (its
+  binary changed with the SDK), read its certificate before it could reach the vault and logged `AWAITING a usable TLS
+  certificate` (`reason="transient"`, `trigger=boot`); it loaded it 3.1 s later. FINDINGS A-494.
+- **The standing ED:** the mail sent during the deploy (22:07:23Z) was answered once, at 22:07:25Z, before its nodes
+  restarted; after it, both nodes on 0.1.211 with the mailbox connected; a new mail answered in 13.6 s.
+- **Checked** (22:12-22:20Z; `le_gate.py`, 77 PASS, 0 FAIL), in tenant `pruebas`, where what it made stays:
+  - **`smoke`:** a throwaway node RUNNING in 10.1 s on 0.1.211, then stopped; the stopped `AI.gate0233` reads STOPPED.
+  - **`people`, `name`:** Marta Ruiz and Diego Paz registered, Carlos Medina reused. Before it is named the read answers
+    `LEGAL_ENTITY_NOT_FOUND`; named "Papeles del Sur" (`created: true`, the id the tenant fixes), the same name again
+    changes nothing, renamed "Papeles del Sur S.A." (trimmed); a blank name, one with a line break, one of 129 bytes and
+    another param refused; `list_ilks` shows it as `legal_entity`, `get_ilk_details` without its positions.
+  - **`build`:** six positions from the top down in 0.6-1.2 s each, the EDs Laura Gate and Laura Sur among them; read
+    back sorted by id, as written, a `null` limits read as `""`.
+  - **`refuse`:** each rule once (`REPORTS_TO_UNKNOWN`, `REPORTS_IN_A_CYCLE`, `HOLDER_NOT_A_MEMBER` for a temporary
+    person and an agent, `ED_WITHOUT_BOSS`, `RESPONSIBILITY_ID_TAKEN`, `APPROVER_UNKNOWN`), two at once (both named),
+    seven malformed positions (`INVALID_POSITION`), another param, `POSITION_HAS_REPORTS` naming what depends on it,
+    `POSITION_NOT_FOUND`: each with the document's hash unchanged.
+  - **`person`:** Carlos's phone set and read back; his name changed and back; an email refused, an ED refused
+    (`PERSON_IS_AN_ED`), a temporary person refused, nothing to change refused.
+  - **`files`:** the newest three `legal-*` files on the motherbee and on worker1; worker1 held a write's file 12.4 s
+    after it was sent.
+  - **`operator`:** the GET route in pages (`limit=2`, its `next_cursor`), a PUT `METHOD_NOT_ALLOWED`. **Archi:** the
+    same read by SCMD through its chat, no model call, in 1.2 s.
+  - **`gone`:** Marta and Diego marked: their positions read vacant with `holder_gone`; another position written while
+    Laura Sur had nobody above; her own position refused (`ED_WITHOUT_BOSS`), Diego's written again refused; both
+    restored, their positions held again.
+  - **`edgone`:** a throwaway ED, Temporal Baja, born (5.6 s) and placed under Administracion; its removal not refused
+    and its ILKs purged; its position read vacant, written again with it refused, then kept vacant.
+  - **`size`:** 21 positions of about 49 KiB took the file to 1,027,421 bytes; the 22nd refused
+    (`LEGAL_ENTITY_TOO_LARGE`, 1,076,242 past 1,048,576); near the bound a write takes 1.0-1.3 s (0.6 s for a small
+    one); the whole read in 21 pages of 49-50 KiB, one hash, about 21 s; in pages of 3 the same order. Those positions
+    removed after.
+  - **`errors`:** only the restarts' reconnects and the retired web section's notice.
+- **Left in `pruebas`:** Marta Ruiz, Diego Paz, Carlos's phone, the legal entity "Papeles del Sur S.A." with seven
+  positions (Direccion General: Marta; Jefatura de Compras: Carlos; Jefatura de Ventas: Diego; Administracion and
+  Asistente de Administracion vacant; Asistente de Compras: Laura Gate; Asistente de Ventas: Laura Sur).
 
 ## 0.1.210 — The form is the ED's (A-489)
 
