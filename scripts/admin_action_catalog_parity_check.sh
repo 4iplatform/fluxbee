@@ -138,6 +138,13 @@ mesh_only = {
     "disable_exposure",
     "unpublish_exposure",
     "issue_exposure_link",
+    # The legal entity's writes and a person's data: Fluxbee Cloud's alone, through SY.cloud's
+    # relay (docs/digital-executive-v1-layer-3.md §14, step 1); their read, get_legal_entity, has
+    # a route.
+    "set_legal_entity",
+    "set_position",
+    "remove_position",
+    "update_person",
 }
 extra_in_registry = sorted(set(extra_in_registry) - mesh_only)
 stale_mesh_only = sorted(mesh_only - registry_actions)
