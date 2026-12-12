@@ -2,7 +2,7 @@
 
 > **For the Fluxbee Cloud developers.** You do not need to know fluxbee's internals.
 >
-> Contract as of **fluxbee 0.1.204** (2026-12-11). Read from the code,
+> Contract as of **fluxbee 0.1.211** (2026-12-12). Read from the code,
 > operation by operation; §10 lists what was also checked live on the PROD hive. §9 lists what
 > changed for Cloud in each release. The model
 > behind it: `docs/ilk-tenant-model-v1.md`
@@ -116,7 +116,7 @@ An error of the service comes back as `status:"error"` with the service's `error
 - **A tenant is a cost center: what a person or a node is charged to.** It is not a permission and
   not a boundary.
 - **Ops that act on a tenant act on that one:** its credentials, its name, the people and nodes
-  charged to it, its own lifecycle. Something of another tenant answers exactly like something
+  charged to it, its own lifecycle, its legal entity (§5.11). Something of another tenant answers exactly like something
   that does not exist (`exists:false`, `KEY_NOT_FOUND`). A credential key another tenant holds
   answers `KEY_TAKEN` on `put_token`, because keys share one namespace.
 - **A person is not owned by a tenant, only charged to one.** Reading a person by id, reading their
@@ -204,7 +204,7 @@ object:
 It never names one of the hive's own HTTP routes: Cloud reaches the hive only through SY.cloud.
 For `list_tenants`, `list_tokens` and `list_nodes`, send the op again with `params.limit` set to
 `suggested_limit` and follow `next_cursor`. Another op's answer has no smaller form. `get_usage`
-pages already (§5.5).
+pages already (§5.5), and so does `get_legal_entity` (§5.11).
 
 A `params.cursor` that is not a `next_cursor` of the same op is refused with
 `INVALID_CURSOR`. A `params.limit` that is not a whole number from 1 is refused with
@@ -254,6 +254,11 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `cd_tree` | relay | yes | your tenant's Digital Executives, their parts, connections and deployments |
 | `set_ed_settings` | relay | yes | change one of your EDs' settings: its zone, country, region and default language (from 0.1.184, §5.9) |
 | `list_hives` | relay | refused | the installation's hives: what each is and whether it runs now (from 0.1.204, §5.10) |
+| `set_legal_entity` | relay | yes | name your tenant's legal entity: the first call creates it, any other renames it (from 0.1.211, §5.11) |
+| `set_position` | relay | yes | write one position of your legal entity, whole: created or replaced (from 0.1.211, §5.11) |
+| `remove_position` | relay | yes | remove one position of your legal entity (from 0.1.211, §5.11) |
+| `get_legal_entity` | relay | yes | your legal entity: its name and a page of its positions (from 0.1.211, §5.11) |
+| `update_person` | relay | yes | change a person's name or phone, never the email (from 0.1.211, §5.11) |
 
 *relay* = SY.cloud turns it into a hive admin action; *local* = SY.cloud answers it itself, the fast
 identity reads straight from the hive's registry in memory. *refused*: the op takes no tenant and
@@ -2021,6 +2026,207 @@ live worker with the most room; one that is not alive answers `HIVE_UNAVAILABLE`
 Never in the answer: how a hive is reached (its address, its SSH user, its Syncthing device, its
 join's details). A read; never `BUSY`.
 
+### 5.11 The legal entity
+
+From 0.1.211. The company your tenant is, as Fluxbee needs it to place its people and its EDs: its
+name and its **positions**, filled or not, each with who it reports to, who holds it and what it is
+responsible for. Fluxbee keeps it in the hive's identity registry and gives it to every hive. In
+the coming releases an ED reads its place in it: who it answers to, who answers to it, and where a
+problem it does not own goes.
+
+**Cloud alone writes it.** The operator and Archi only read it, so Fluxbee's copy says what Cloud
+says.
+
+Every op of this section takes `tenant_id` at the root (§3: your tenant, never the root one) and
+the params listed for it, **nothing else**: another param is refused with `INVALID_REQUEST`, which
+names it. One legal entity per tenant.
+
+**The order of a company's set-up:**
+
+1. Register its people (`register_human`, §5.2).
+2. Name the legal entity (`set_legal_entity`).
+3. Write its positions from the top down (`set_position`): a position reports to one that exists.
+4. Deploy an ED (`cd_deploy`, §5.9).
+5. Write its position again, with the ED as its holder.
+
+#### `set_legal_entity`
+
+| field | | |
+|---|---|---|
+| `params.name` | required | the legal entity's name: text of at most 128 bytes, not blank, with no control character (no line break); trimmed |
+
+```bash
+post '{"op":"set_legal_entity","tenant_id":"tnt:…","params":{"name":"Papeles del Sur S.A."}}'
+```
+
+```json
+{"status":"ok","op":"set_legal_entity","result":{"status":"ok","legal_entity":"ilk:…",
+ "tenant_id":"tnt:…","name":"Papeles del Sur S.A.","created":true,"document_hash":"<64 hex>"}}
+```
+
+The first call creates the legal entity, with no position. Its `ilk_id` is fixed by the tenant, so
+any other call renames it (`created: false`) and never makes a second one. The same name again
+changes nothing.
+
+#### `set_position`
+
+One position, whole: created, or replaced when its `id` exists.
+
+```json
+{
+  "position": {
+    "id": "sales-assistant",
+    "name": "Sales assistant",
+    "reports_to": "sales-manager",
+    "holder": {"ilk": "ilk:2b7c…", "contact_channels": ["email"]},
+    "responsibilities": [
+      {
+        "id": "sales",
+        "text": "Sales: clients, quotes and orders",
+        "limits": "Discounts up to 5%; delivery dates within the stock",
+        "approver": null
+      }
+    ]
+  }
+}
+```
+
+That object is the request's `params`. `params.position` takes these five keys, all of them, and
+nothing else:
+
+| field | what |
+|---|---|
+| `id` | yours: 1 to 64 lower case letters, digits and hyphens. It names the position in every other write |
+| `name` | text of at most 128 bytes, as for the legal entity's name |
+| `reports_to` | the `id` of the position above, or `null` for a top |
+| `holder` | who fills it, or `null` while it is vacant: `{"ilk": …, "contact_channels": […]}` |
+| `responsibilities` | a list, `[]` for none: what the position is responsible for |
+
+- **The holder:** `ilk`, a registered person of your tenant: a person with an email
+  (`register_human`), or one of your EDs (its `ilk_id`, `cd_tree`'s `grouping.id`). Never another
+  tenant's, an agent, a node or a contact known only through a channel. One holder per position;
+  a person may hold several. `contact_channels`, optional: which of the holder's channels may be
+  given to a contact, some of `email` and `phone`, each once.
+- **A responsibility:** `{"id", "text", "limits", "approver"}`. `id` of the same form as a
+  position's, and unique in the whole legal entity; `text`, required, and `limits`, optional, text
+  of at most 2,048 bytes each (line breaks allowed), `limits` left out, `""` or `null` when none
+  (read back as `""`); `approver`, optional, the position that approves beyond the limits, or `null` for the
+  position above.
+
+```json
+{"status":"ok","op":"set_position","result":{"status":"ok","legal_entity":"ilk:…",
+ "position":"sales-assistant","created":true,"document_hash":"<64 hex>"}}
+```
+
+**The whole is checked on every write.** The hive applies the position to the structure and checks
+the whole; when a rule fails, nothing changes, `error_code` is the first rule that failed, and
+`error_detail` names every one, `CODE: what`, separated by `; `. The rules:
+
+- every `reports_to` and every `approver` names a position;
+- no position answers to itself, through any chain;
+- a responsibility's `id` is in one place only;
+- the written position's holder is a member, as above;
+- **an ED answers to someone:** a position an ED holds has, somewhere up its chain, a position held
+  by a person or an ED. So the position above an ED is written, and filled, before the ED is
+  placed;
+- the whole stays within 1 MiB. One request is at most 64 KiB (§3), so one position is, too.
+
+**A holder who is gone** (a person whose account is deleted, an ED removed, a person charged to
+another tenant) reads as nobody: nothing refuses the deletion or the removal, the position reads as
+vacant (`"holder": null, "holder_gone": "ilk:…"` in `get_legal_entity`), and the writes of other
+positions do not count it. Write the position again with another holder or `null`; written again
+with the gone holder, it is refused (`HOLDER_NOT_A_MEMBER`). An ED left without anyone above it by
+a deletion does not stop the other writes.
+
+#### `remove_position`
+
+| field | | |
+|---|---|---|
+| `params.id` | required | the position's `id` |
+
+```json
+{"status":"ok","op":"remove_position","result":{"status":"ok","legal_entity":"ilk:…",
+ "position":"sales-assistant","removed":true,"document_hash":"<64 hex>"}}
+```
+
+A position others report to, or whose `id` a responsibility names as its `approver`, is not removed
+(`POSITION_HAS_REPORTS`, with each of them named): move them first, with `set_position`.
+
+#### `get_legal_entity`
+
+| field | | |
+|---|---|---|
+| `params.limit` | optional | at most this many positions in the page |
+| `params.cursor` | optional | the `next_cursor` of the page before |
+
+```json
+{"status":"ok","op":"get_legal_entity","result":{"status":"ok","legal_entity":"ilk:…",
+ "tenant_id":"tnt:…","name":"Papeles del Sur S.A.","document_hash":"<64 hex>","total":12,
+ "next_cursor":"sales-assistant","positions":[
+   {"id":"ceo","name":"CEO","reports_to":null,
+    "holder":{"ilk":"ilk:…","contact_channels":["email","phone"]},"responsibilities":[]},
+   {"id":"sales-assistant","name":"Sales assistant","reports_to":"sales-manager",
+    "holder":null,"holder_gone":"ilk:…","responsibilities":[…]}]}}
+```
+
+- **Always in pages,** the positions sorted by `id`: at most 64 KiB of them, or `limit`. `total`
+  counts every position; `next_cursor` is there while positions follow: send it as `params.cursor`.
+- **`document_hash` names the version a page is of.** When it changes between two pages, the
+  structure changed meanwhile: read it again from the first page.
+- A read: safe to send again; never `BUSY`.
+
+#### `update_person`
+
+A person's informative data, after `register_human`: their name and their phone. **Never the
+email:** it is the key of the person's account.
+
+| field | | |
+|---|---|---|
+| `params.ilk_id` | required | the person's `ilk_id` |
+| `params.display_name` | optional | the person's name: text of at most 128 bytes, as for the legal entity's name |
+| `params.phone` | optional | text of at most 64 bytes, or `null` to remove it |
+
+At least one of `display_name` and `phone`. The person is one of your tenant's (charged to it),
+registered (never a contact known only because they wrote), never an ED: an ED's name, surname and email are born once, and its settings change with
+`set_ed_settings` (§5.9).
+
+```json
+{"status":"ok","op":"update_person","result":{"status":"ok","ilk_id":"ilk:…",
+ "display_name":"Laura Gómez","phone":"+54 11 5555 0100"}}
+```
+
+The answer names the person's name and phone as they stand now (`phone: null` for none). The same
+values again change nothing.
+
+#### Errors
+
+| `error_code` | op | when | what to do |
+|---|---|---|---|
+| `INVALID_REQUEST` | any | a param missing, not of its type, or one the op does not take; a name or phone out of its form | fix the request; `error_detail` says what |
+| `TENANT_NOT_FOUND`, `TENANT_DELETED` | legal entity | a tenant the hive does not know, or one marked deleted | |
+| `LEGAL_ENTITY_NOT_FOUND` | position, read | your tenant's legal entity has no name yet | `set_legal_entity` first |
+| `INVALID_POSITION` | set | a key of the position missing, unknown, or out of its form; `error_detail` says which, never its value | fix the position |
+| `REPORTS_TO_UNKNOWN` | set | a `reports_to` names no position | write the one above first |
+| `REPORTS_IN_A_CYCLE` | set | the write would make a position answer to itself | |
+| `HOLDER_NOT_A_MEMBER` | set | the holder is no registered person of your tenant: unknown, deleted, gone, another tenant's, an agent, or a person with no email | register the person, or another holder |
+| `ED_WITHOUT_BOSS` | set | an ED holder with no filled position above it: the written position's, or one the write leaves without the one it had | fill the position above first |
+| `RESPONSIBILITY_ID_TAKEN` | set | a responsibility's `id` is in another place of the legal entity, or twice in the position | another `id` |
+| `APPROVER_UNKNOWN` | set | an `approver` names no position | |
+| `LEGAL_ENTITY_TOO_LARGE` | set | the whole would pass 1 MiB | |
+| `POSITION_NOT_FOUND` | remove | no position with that `id` | a removal sent again: it is done |
+| `POSITION_HAS_REPORTS` | remove | positions report to it, or responsibilities name it as approver; `error_detail` names them | move them first |
+| `INVALID_CURSOR` | read | a `cursor` that is no `next_cursor` | read from the first page |
+| `ILK_NOT_FOUND` | person | no such person, or one whose account is deleted | |
+| `INVALID_ILK_TYPE` | person | an agent's, a node's or a legal entity's ILK | |
+| `ILK_TENANT_MISMATCH` | person | the person is charged to another tenant | name the tenant the person is charged to (`get_ilk`) |
+| `PERSON_IS_AN_ED` | person | the ILK is one of your EDs: who it is never changes | |
+| `DOCUMENT_WRITE_FAILED`, `DB_NOT_READY` | writes | the hive could not write it just then: nothing changed | send it again |
+
+*legal entity* = every op but `update_person`, *set* = `set_position`, *position* = `set_position`
+and `remove_position`, *remove* = `remove_position`, *read* = `get_legal_entity`, *person* =
+`update_person`, *writes* = all but `get_legal_entity`.
+`TENANT_ROOT_PROTECTED`, `UNAUTHORIZED` and `ADMIN_UNAVAILABLE` are SY.cloud's (§4.3).
+
 ---
 
 ## 6. Timeouts and retries
@@ -2053,6 +2259,9 @@ completing inside**. Treat it as **unknown**, not failed:
   and resumes a failed one (from 0.1.189 every failed one: no connection fails for good, §5.9).
   The reads (`cd_get`, `cd_list`, `cd_catalog`, `cd_tree`) are safe. Before a `cd_remove` again,
   read `cd_get`: a removal that went through reads `removing` or `removed`.
+- the legal entity's ops (§5.11): safe to send again. `set_legal_entity`, `set_position` and
+  `update_person` with the same content change nothing; a `remove_position` that did complete
+  answers `POSITION_NOT_FOUND`, which means it is done; `get_legal_entity` is a read.
 
 **SY.cloud serves one request at a time.** Concurrent calls queue, and a queued one can spend the
 edge's 30 s and get a 504. Serialize your calls.
@@ -2203,10 +2412,26 @@ post '{"op":"list_cloud_actions"}'
    sooner.
 10. **Digital Executives** (§5.9): one email per ED, and a connection's address never changes
     (another address is another connection); `cd_list` pages (`limit`, `cursor`), from 0.1.179.
+11. **The legal entity** (§5.11): one per tenant, its structure at most 1 MiB, written one
+    position at a time; no op writes several positions in one step. A person's email never
+    changes, nor an ED's name, surname and email.
 
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.211
+
+- **Five new ops** (§5.11), each for the envelope's tenant:
+  - `set_legal_entity`: your tenant's legal entity, named; the first call creates it.
+  - `set_position` and `remove_position`: its positions, one at a time. The hive checks the whole
+    structure on every write and refuses one that breaks a rule, naming each rule it breaks.
+  - `get_legal_entity`: its name and its positions, in pages.
+  - `update_person`: a person's name or phone, after `register_human`; never the email, never an
+    ED.
+- **The operator and Archi only read the legal entity.** No ED uses it yet: the coming releases
+  give each ED its place in it.
+- Nothing else changed.
 
 ### 0.1.204
 

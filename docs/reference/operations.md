@@ -1191,6 +1191,11 @@ node's `ADMIN_COMMAND`) an answer is one frame, at most 128 KiB (FINDINGS A-198)
   0.1.133 a page its `limit` cuts has `next_cursor` too (FINDINGS A-266). The installation's
   versions in `/installation` and `/hives/motherbee/versions` are the newest 20 (`versions_total`;
   `?versions_before=<versions_next_before>` lists older ones).
+- **A tenant's legal entity is always a page** (from 0.1.211):
+  `/hives/{hive}/identity/tenants/{tenant_id}/legal-entity` takes `?limit=&cursor=` and, with or
+  without them, answers at most 64 KiB of positions, sorted by id, with `next_cursor` while more
+  follow and `total`. Its `document_hash` names the version a page is of: when it changes between
+  two pages, read again from the first ([SY.admin](../nodes/sy-admin.md#a-tenants-legal-entity)).
 - **A list is no snapshot.** SY.admin gathers a long list from the node behind it page by page,
   within the time the action gives one request: a row written or removed meanwhile may be in it or
   not, though never twice, and a list not gathered in that time answers `TIMEOUT` (read it in

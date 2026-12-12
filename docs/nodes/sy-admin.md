@@ -292,8 +292,8 @@ caller and the action; a command with no stamped caller is refused too.
 | Caller | May ask for | Checked in |
 | --- | --- | --- |
 | any caller on an ingress or egress hive | nothing, whatever the rows below say | `caller_hive_role` |
-| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`; `MeshAccess::Cloud`) | `authorize_llm_usage_scope` |
-| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders and an ED's settings among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts` |
+| `SY.architect@motherbee` | every action `mesh_access` lists, `get_llm_usage` of all tenants included, but those closed to the mesh (`cognition_clear`, `reset_base_runtime`, `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress`, `close_all_exposures`) and Fluxbee Cloud's (`publish_exposure`, `enable_exposure`, `disable_exposure`, `unpublish_exposure`, `issue_exposure_link`, and the writes of a tenant's legal entity and a person's data, `set_legal_entity`, `set_position`, `remove_position`, `update_person`; `MeshAccess::Cloud`); it reads the legal entity (`get_legal_entity`) | `authorize_llm_usage_scope` |
+| `SY.cloud@motherbee`, exactly | the Cloud-exposed actions (`CLOUD_EXPOSED_ACTIONS`), the exposure actions, SY.deploy's eight orders, an ED's settings, and a tenant's legal entity and a person's data among them; payload rules apply (next section) | `is_cloud_door_node`, `enforce_cloud_relay_content`, `refuse_cloud_settings_of_no_ed_of_its_tenant`, `stamp_relay_facts`, `refuse_cloud_identity_write` |
 | `SY.deploy@motherbee`, exactly | the steps of its deployments, by classes: a node's whole life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or with `retire_instance`, never with `purge_instance`, `get_node_status`, `get_node_config`, `set_node_config`, `node_control_config_set`), a deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`, `set_ilk_definition`, `delete_ilk`, `restore_ilk`), its workflows (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`) and its tenant's keys (`vault_list`, `vault_assign`); nothing else ([SY.deploy's orders](#sydeploys-orders)) | `authorize_deploy_step` |
 | `SY.wf-rules@H` | the node actions `run_node`, `restart_node`, `kill_node`, `get_node_config`, `set_node_config`, `get_node_status`, only on `WF.*@H`, binding or launching `wf.<name>` on `wf.engine`; the package actions and `sync_hint` (below) | `authorize_wf_rules_node`, `authorize_wf_rules_package` |
 | `SY.orchestrator@H` | `teardown_node` for a node `*@H` ([Node teardown](#node-teardown)) | `authorize_orchestrator_teardown` |
@@ -322,6 +322,14 @@ caller and the action; a command with no stamped caller is refused too.
   gets that refusal. They have no HTTP route; their read, `list_exposures`, is Archi's, the
   operator's (`GET /web/exposures`) and SY.cloud's ([The exposures](#the-exposures)). The
   operator's brake, which closes every enabled one at once, is not Cloud's (next).
+- **Fluxbee Cloud's alone, too** ([digital-executive-v1-layer-3](../digital-executive-v1-layer-3.md)
+  §9, §14 step 1): the writes of a tenant's legal entity and of a person's data, `set_legal_entity`,
+  `set_position`, `remove_position` and `update_person` (`CLOUD_IDENTITY_WRITES`), pass the same
+  three checks: `MeshAccess::Cloud`, never Archi; the claimed tenant and each one's own fields
+  (`enforce_cloud_relay_content`); and the handler's refusal of every origin but
+  SY.cloud@motherbee's, `403 UNAUTHORIZED` with nothing sent (`refuse_cloud_identity_write`). They
+  have no HTTP route; their read, `get_legal_entity`, is the operator's, Archi's and SY.cloud's
+  ([A tenant's legal entity](#a-tenants-legal-entity)).
 - **Closed to the whole mesh,** Archi included: `cognition_clear`, `reset_base_runtime`,
   `set_installation_ai`, `update_installation`, `set_hive_egress`, `clear_hive_egress` and
   `close_all_exposures` (`MeshAccess::Nobody`). The operator asks for them on loopback, or Archi
@@ -416,8 +424,10 @@ SDK's catalog, and never reaches SY.admin (FINDINGS A-433): `create_tenant`, `va
 `list_tenants`, `list_tenant_nodes`, `get_node_status`, `start_node`, `kill_node`,
 `get_llm_usage`, the exposure actions (`list_exposures` among them), SY.deploy's orders
 `cd_deploy`, `cd_upgrade`, `cd_rollback`, `cd_get`, `cd_list`, `cd_remove`, `cd_catalog` and
-`cd_tree` (the upgrade and the going back since 0.1.186), and, since the ED's settings release,
-`set_person_document`, SY.cloud's `set_ed_settings`.
+`cd_tree` (the upgrade and the going back since 0.1.186), since the ED's settings release
+`set_person_document`, SY.cloud's `set_ed_settings`, and, since 0.1.211, `set_legal_entity`,
+`set_position`, `remove_position`, `get_legal_entity` and `update_person`, each SY.cloud's op of its
+own name.
 
 `enforce_cloud_relay_content` re-checks what SY.cloud sends, so a compromised door cannot widen
 it:
@@ -447,6 +457,11 @@ it:
   as an ILK that does not exist, with nothing sent; a memory that cannot be read answers
   `503 IDENTITY_UNAVAILABLE`, retryable. `stamp_relay_facts` then takes the tenant out: SY.identity
   gets the person and its settings.
+- The legal entity's actions and `update_person` name the tenant Cloud claims and carry only the
+  fields SY.identity takes, besides `tenant_id`: `set_legal_entity` `name`; `set_position`
+  `position`; `remove_position` `id`; `get_legal_entity` `limit` and `cursor`; `update_person`
+  `ilk_id`, `display_name` and `phone`. The tenant stays: SY.identity checks the positions, the
+  holders and the person against it.
 - Most actions accept only a fixed set of fields (`only_fields`). The exposure actions carry
   their own and never a `tenant_id`: `publish_exposure` `label` and `upstream`;
   `enable_exposure` `exposure_id` and `duration_s`; `disable_exposure`, `unpublish_exposure` and
@@ -469,7 +484,7 @@ SY.admin stamps its own name, `SY.admin@motherbee`, as `src_l2_name` on what it 
 | node lifecycle, node config/state/status, a node's self-description (`node_help`), hives, versions, runtimes, deployments, drift alerts, storage path, `core_rollback`, `set_hive_egress`, `clear_hive_egress` (`action_routes_via_local_orchestrator`) | `SY.orchestrator@motherbee`, with `payload.target` = the hive; `node_name@hive` overrides `target` (`normalize_admin_payload`) | `msg_type: admin`, `meta.action` |
 | routes, VPNs, taps | `SY.config.routes@<hive>` | `msg_type: admin` (`build_admin_request`) |
 | `inventory` | `SY.orchestrator@motherbee` | `INVENTORY_REQUEST` (`handle_inventory_http`) |
-| identity actions | `SY.identity@motherbee`, the primary, whatever hive the path names, writes and reads alike: a spoke's replica refuses SY.admin of another hive (F-07; writes A-143, reads 2026-11-07), and every replica holds the primary's identities | `ILK_*`, `TNT_*` (`handle_identity_command`, `identity_command_hive`, `handle_identity_query`) |
+| identity actions | `SY.identity@motherbee`, the primary, whatever hive the path names, writes and reads alike: a spoke's replica refuses SY.admin of another hive (F-07; writes A-143, reads 2026-11-07), and every replica holds the primary's identities | `ILK_*`, `TNT_*`, `LEGAL_ENTITY_*` (`handle_identity_command`, `identity_command_hive`, `handle_identity_query`) |
 | `retire_hive_ilks`, and `remove_hive` once the hive is gone | `SY.identity@motherbee` | `ILK_RETIRE_HIVE` ([A removed hive's system ILKs](#a-removed-hives-system-ilks)) |
 | vault actions | `SY.vault@motherbee`; another hive is refused with `400 INVALID_REQUEST` ("SY.vault runs only on the motherbee") | `VAULT_*` (`handle_vault_command`) |
 | `teardown_node` | `SY.identity@motherbee`, then `SY.vault@motherbee`, then SY.identity again | `ILK_GET`, `VAULT_LIST`, `VAULT_DELETE`, `ILK_DELETE`, `ILK_PURGE` ([Node teardown](#node-teardown)) |
@@ -683,6 +698,53 @@ the release that maps them lists them in `is_mutating_admin_action` too.
   `retire_instance` (`enforce_cloud_relay_content`). A recreate that keeps the ILK: `restore_ilk`,
   then `run_node` with that `ilk_id`, which the orchestrator registers the node on
   (`resolve_node_ilk_id`).
+
+## A tenant's legal entity
+
+The company a tenant is, as Fluxbee needs it to place its people and its EDs: its name and its
+positions ([digital-executive-v1-layer-3](../digital-executive-v1-layer-3.md) §3, §4, §9, §14 step
+1). SY.identity keeps it on the tenant's `legal_entity` ILK ([identity](../reference/identity.md)
+§2.11). **Fluxbee Cloud is its only writer:** the operator and Archi read it and never write it, or
+Fluxbee's copy would say something else than Cloud. A person's informative data, changed after the
+registration, is Cloud's the same way.
+
+| Action | SY.identity | Callers |
+| --- | --- | --- |
+| `set_legal_entity` `{tenant_id, name}` | `LEGAL_ENTITY_SET` | SY.cloud@motherbee alone |
+| `set_position` `{tenant_id, position}` | `LEGAL_ENTITY_SET_POSITION` | SY.cloud@motherbee alone |
+| `remove_position` `{tenant_id, id}` | `LEGAL_ENTITY_REMOVE_POSITION` | SY.cloud@motherbee alone |
+| `update_person` `{tenant_id, ilk_id, display_name?, phone?}` | `ILK_UPDATE_PERSON` | SY.cloud@motherbee alone |
+| `get_legal_entity` `{tenant_id, limit?, cursor?}` | `LEGAL_ENTITY_GET` | the operator (`GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity?limit=&cursor=`), the executor, Archi, SY.cloud@motherbee |
+
+- **Sent to the primary,** `SY.identity@motherbee`, whatever hive the path names
+  (`send_identity_command`), each answered by its `_RESPONSE`. SY.identity takes the four writes
+  from `SY.admin@motherbee` alone and the read from any `SY.admin@`.
+- **The writes are refused to everyone but the Cloud's door,** three times: the A-62 table admits
+  only SY.cloud@motherbee (`MeshAccess::Cloud`, `CLOUD_IDENTITY_WRITES`), never Archi;
+  `enforce_cloud_relay_content` checks the claimed tenant and each one's fields
+  ([Cloud relay rules](#cloud-relay-rules)); and `handle_admin_command_inner` refuses every other
+  origin, the HTTP API and the executor included, `403 UNAUTHORIZED` with nothing sent and a warn
+  line naming the origin (`refuse_cloud_identity_write`). They stay in the catalog, so a plan step
+  that names one reaches the handler and gets that refusal. They have no HTTP route and no example
+  command; Archi's chat has no SCMD for them (`translate_scmd`), so `is_mutating_admin_action` does
+  not list them.
+- **The tenant is the one Cloud claims,** passed on as it came (`stamp_relay_facts` keeps it):
+  SY.identity checks the positions, their holders and the person against it.
+- **`update_person` is not in `CLOUD_PERSON_ACTIONS_REFUSING_A_VIRTUAL_ILK`:** SY.identity answers
+  an ED's ILK `403 PERSON_IS_AN_ED`, the layer's own code, where SY.admin would answer
+  `ILK_VIRTUAL`.
+- **The read is always paged by SY.identity,** at most 64 KiB of positions a page, sorted by id,
+  with `next_cursor` while more follow and `total`. SY.admin passes the page as it came and gathers
+  no pages (`admin_action_paging` names `limit`, `cursor`, `next_cursor` and the rows,
+  `positions`). Archi reads it with `fluxbee_system_get` (`translate_scmd`), and Cloud with
+  `get_legal_entity`.
+- **Refusals keep SY.identity's code**, each with every rule it breaks in its message; their HTTP
+  status (`error_code_to_http_status`): `INVALID_POSITION` 400; `LEGAL_ENTITY_NOT_FOUND` and
+  `POSITION_NOT_FOUND` 404; `REPORTS_TO_UNKNOWN`, `REPORTS_IN_A_CYCLE`, `HOLDER_NOT_A_MEMBER`,
+  `ED_WITHOUT_BOSS`, `RESPONSIBILITY_ID_TAKEN`, `APPROVER_UNKNOWN`, `POSITION_HAS_REPORTS` and
+  `ILK_TENANT_MISMATCH` 409 (`ILK_TENANT_MISMATCH` answered 500 before 0.1.211); `LEGAL_ENTITY_TOO_LARGE`
+  413; `PERSON_IS_AN_ED` 403. `DB_NOT_READY` and `DOCUMENT_WRITE_FAILED` answer `503` with
+  `payload.retryable: true` (`with_identity_retryable`): nothing changed, ask again.
 
 ## SY.deploy's orders
 
@@ -2453,7 +2515,7 @@ Every read of the registry's entries reads them as the orchestrator does (FINDIN
 
 ## Action table
 
-Generated from `INTERNAL_ACTION_REGISTRY` (registry version 36, 139 actions, in registry order),
+Generated from `INTERNAL_ACTION_REGISTRY` (registry version 37, 144 actions, in registry order),
 `admin_action_path_patterns` and `admin_action_summary`. A few long descriptions are cut to their first
 sentence; `GET /admin/actions/{action}` has the full text, the fields and an example.
 
@@ -2521,6 +2583,11 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `create_virtual_person` | `POST /hives/{hive}/identity/virtual-people` | Create a virtual person: a human ILK marked virtual (a Digital Executive), created only this way, with no channels but an optional email that identifies it, unique in the installation (ADDRESS_TAKEN otherwise); an optional ilk_id makes it idempotent (ILK_ID_TAKEN for another holder). The operator and Archi, never Fluxbee Cloud. |
 | `set_ilk_works_for` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for` | Set or clear whom one agent ILK, a node's, works for: a person of its own tenant, with its role (conscious, channel, agent, connector or capability; a capability may work for nobody, for every ED of its tenant). The operator and Archi, never Fluxbee Cloud. |
 | `set_person_document` | `PUT /hives/{hive}/identity/ilks/{ilk_id}/document` | Write a new version of a person's document, whole or only its settings (zone, country, region, default language), kept by SY.identity and written as blob/people/person-<uuid>_<hash16>.json on the motherbee. The operator, Archi and SY.deploy; Fluxbee Cloud the settings of an ED of its tenant alone (SY.cloud's set_ed_settings). |
+| `get_legal_entity` | `GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity` | Read a tenant's legal entity, the one in force: its ILK, name and document_hash, and one page of its positions sorted by id (?limit=&cursor=; always paged, at most 64 KiB of positions a page), with next_cursor while more follow and total. |
+| `set_legal_entity` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): name the claimed tenant's legal entity. The first call creates its ILK, of type legal_entity, its id fixed by the tenant; a later one renames it (created false). |
+| `set_position` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): write one position of the claimed tenant's legal entity, whole, created or replaced: its id, name, reports_to, holder and responsibilities. SY.identity checks the whole structure and refuses the change with each rule it breaks. |
+| `remove_position` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): remove one position of the claimed tenant's legal entity by its id; refused while another position reports to it or a responsibility names it as approver (POSITION_HAS_REPORTS). |
+| `update_person` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phone or both (a null phone removes it); never the email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED). |
 | `delete_tenant` | `DELETE /hives/{hive}/identity/tenants/{tenant_id}` | Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable. |
 | `restore_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/restore` | Undo the deleted mark of one tenant: it comes back as it was. |
 | `purge_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/purge` | Physically and finally remove one tenant ALREADY marked deleted and the ILKs marked in it. |

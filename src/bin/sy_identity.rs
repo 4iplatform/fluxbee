@@ -790,10 +790,18 @@ struct PositionHolder {
 struct Responsibility {
     id: String,
     text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     limits: String,
     #[serde(default)]
     approver: Option<String>,
+}
+
+/// A text that may be `null`, read as empty: a responsibility with no limits stated.
+fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// Why an ilk is marked deleted (persisted in identity_ilks.deleted_reason, 16 characters at most).
@@ -3322,7 +3330,8 @@ impl IdentityStore {
     /// ILK_UPDATE_PERSON (docs/digital-executive-v1-layer-3.md §9): a person's informative data,
     /// the name and the phone, either or both; a `null` phone removes it. The person is an active
     /// human of the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`),
-    /// never an ED, whose name, surname and email are born once (`PERSON_IS_AN_ED`). The email is
+    /// registered, never a contact who only wrote (`INVALID_REQUEST`), and never an ED, whose
+    /// name, surname and email are born once (`PERSON_IS_AN_ED`). The email is
     /// never changed: it is the key of the person's account. Answers the person's name and phone as
     /// they stand, and whether the record changed.
     fn update_person(&mut self, req: &IlkUpdatePersonRequest) -> Result<(Value, bool), String> {
@@ -3369,6 +3378,12 @@ impl IdentityStore {
             return Err(lifecycle_error(
                 PERSON_IS_AN_ED,
                 "an ED's name, surname and email are born once",
+            ));
+        }
+        if person.registration_status != "complete" {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "only a registered person's data change: a contact who wrote is not registered",
             ));
         }
         let mut identification = person.identification.clone();
@@ -23168,14 +23183,15 @@ mod tests {
         assistant["responsibilities"] = json!([{
             "id": "sales", "text": "  Sales: clients, quotes\nand orders ",
             "limits": "Discounts up to 5%", "approver": null
-        }]);
+        }, {"id": "returns", "text": "Returns", "limits": null}]);
         assert!(!le_set(&mut company.store, assistant).unwrap());
         let page = le_get(&company.store, None, Some("logistics"));
         assert_eq!(page["positions"][0]["id"], "sales-assistant");
         assert_eq!(
             page["positions"][0]["responsibilities"],
             json!([{"id": "sales", "text": "Sales: clients, quotes\nand orders",
-                    "limits": "Discounts up to 5%", "approver": null}])
+                    "limits": "Discounts up to 5%", "approver": null},
+                   {"id": "returns", "text": "Returns", "limits": "", "approver": null}])
         );
     }
 
@@ -23414,6 +23430,11 @@ mod tests {
         );
         assert_eq!(
             le_code(update(store, &juan, LC_TENANT, json!({"phone": ""})).unwrap_err()),
+            "INVALID_REQUEST"
+        );
+        let contact = company.contact.clone();
+        assert_eq!(
+            le_code(update(store, &contact, LC_TENANT, json!({"display_name": "C"})).unwrap_err()),
             "INVALID_REQUEST"
         );
     }

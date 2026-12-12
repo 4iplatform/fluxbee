@@ -644,6 +644,7 @@ On the motherbee (`127.0.0.1:8080`), sent to `SY.identity@<hive in the URL>`:
 | `POST /hives/{hive}/identity/tenants` | `TNT_CREATE` |
 | `GET` / `PUT /hives/{hive}/identity/tenants/{tenant_id}` | `TNT_GET` / `TNT_UPDATE` |
 | `POST /hives/{hive}/identity/tenants/{tenant_id}/sponsor` | `TNT_SET_SPONSOR` |
+| `GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity?limit=&cursor=` | `LEGAL_ENTITY_GET`, always in pages; its writes have no route: they are Fluxbee Cloud's alone |
 | `DELETE /hives/{hive}/identity/tenants/{tenant_id}` | `TNT_DELETE` |
 | `POST /hives/{hive}/identity/tenants/{tenant_id}/restore` | `TNT_RESTORE` |
 | `POST /hives/{hive}/identity/tenants/{tenant_id}/purge` | `TNT_PURGE` |

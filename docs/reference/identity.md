@@ -1101,6 +1101,7 @@ on the motherbee, so `{hive}` is `motherbee` in practice.
 | `POST /hives/{hive}/identity/tenants/{tenant_id}/restore` | `restore_tenant` → `TNT_RESTORE` |
 | `POST /hives/{hive}/identity/tenants/{tenant_id}/purge` | `purge_tenant` → `TNT_PURGE`, after the vault check; its ok answer names the pages left up (`pages_left_up`) |
 | `GET /hives/{hive}/identity/tenants/{tenant_id}/nodes` | `list_tenant_nodes` |
+| `GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity[?limit=&cursor=]` | `get_legal_entity` → `LEGAL_ENTITY_GET`, always in pages (§2.11); its writes (`set_legal_entity`, `set_position`, `remove_position`) and `update_person` have no route: Fluxbee Cloud's alone, through SY.cloud |
 | `POST /hives/{hive_id}/system-ilks/retire` (the removed hive) | `retire_hive_ilks` → `ILK_RETIRE_HIVE`, refused for the motherbee and a hive the registry lists (§2.9); `remove_hive` sends it too once the hive is gone |
 
 - `pending_signup` keeps only the temporary people who hold a Cloud account key, wherever they
@@ -1117,7 +1118,9 @@ The contract is `docs/io-cloud-api.md`. Cloud reaches identity through SY.cloud:
   - `delete_ilk`, `restore_ilk`, `set_ilk_tenant`;
   - `create_tenant`, `update_tenant`, `get_tenant`, `list_tenants`, `delete_tenant`,
     `restore_tenant`;
-  - `list_nodes` → `list_tenant_nodes`.
+  - `list_nodes` → `list_tenant_nodes`;
+  - `set_legal_entity`, `set_position`, `remove_position`, `get_legal_entity` and `update_person`,
+    each to the action of its name, for the claimed tenant (§2.11).
 - **Local to SY.cloud** (`CLOUD_LOCAL_OPS`): `register_human` (§2.6), and the fast `get_ilk` and
   `list_ilks` reads from the identity SHM (`shm_read_answer` in `nodes/sy/cloud/src/main.rs`).
   - Their summary of an ILK carries `virtual`, the SHM's flag: `true` for an ED, `false` for anyone

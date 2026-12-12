@@ -448,7 +448,7 @@ tenant; never an ED, whose name, surname and email are born once (layer 2); neve
 | `REPORTS_TO_UNKNOWN` | `reports_to` names no position |
 | `REPORTS_IN_A_CYCLE` | the change would make a position answer to itself |
 | `HOLDER_NOT_A_MEMBER` | the holder is no registered person of the tenant: unknown, deleted, an agent, another tenant's, or a human with no email |
-| `ED_WITHOUT_BOSS` | an ED holder with no filled position above it |
+| `ED_WITHOUT_BOSS` | an ED holder with no filled position above it: the written position's, or one the change leaves without the boss it had (one left so by a deletion does not stop other writes) |
 | `RESPONSIBILITY_ID_TAKEN` | a responsibility's id another position has |
 | `APPROVER_UNKNOWN` | the approver names no position |
 | `POSITION_NOT_FOUND` | `remove_position` of a position that does not exist |

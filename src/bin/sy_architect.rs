@@ -1056,7 +1056,7 @@ impl FunctionTool for ArchitectSystemGetTool {
                     },
                     "path": {
                         "type": "string",
-                        "description": "Read-only Fluxbee path, for example /inventory, /versions, /hives/motherbee/nodes, or /admin/actions (every action's name, description and read_only). Key paths: /inventory (all nodes), /versions, /hives/{hive}/runtimes, /hives/{hive}/runtimes/{runtime} (for ai.generic, tool_catalog: the base tools of every AI agent), /hives/{hive}/nodes, /hives/{hive}/nodes/{name}/config (persisted), /hives/{hive}/nodes/{name}/help (a running node's self-description: an AI node's tool cards), /hives/{hive}/identity/ilks, /hives/{hive}/identity/ilks/{ilk_id}, /hives/{hive}/identity/tenants, /hives/{hive}/identity/tenants/{tenant_id}, /hives/{hive}/vault/secrets (metadata list), /hives/{hive}/vault/secrets/{key}/metadata, /hives/{hive}/nodes/{name}/control/config-get (live contract), /hives/{hive}/wf-rules, /hives/{hive}/wf-rules/check (POST {workflow_name, definition}: SY.wf-rules compiles it and only answers; each error names its path), /hives/{hive}/nodes/WF.{workflow_name}/wf/instances?status=&limit= (a WF's instances), /hives/{hive}/nodes/WF.{workflow_name}/wf/instances/{instance_id}?log_limit= (one instance: its state, input, variables and last log entries), /hives/{hive}/deployments?category=&limit= and /hives/{hive}/drift-alerts?category=&severity=&kind=&limit= (newest first, 50 without a limit, at most 500: filter in the query; /deployments and /drift-alerts read every hive's, ?hive= one hive's), /hives/{hive}/routes, /hives/{hive}/vpns, /hives/{hive}/taps, /cd/catalog, /cd/deployments?tenant_id=&grouping_kind=&grouping_id=, /cd/deployments/{deployment_id} and /cd/tree?tenant_id= (SY.deploy's sources, its deployments with their state, and a tenant's Digital Executives), /hives/motherbee/usage?from=&to=&group_by= (LLM token usage), /hives/motherbee/commands?action=&status=&since_ms= (SY.admin's command log, newest first: each command with its outcome, an executor plan's steps with origin executor), /artifacts (the public pages that are up, newest first: each one's publication_id, file, tenant, publisher, created and expires; never a link's key), /hives/{hive}/timer/timers?owner_l2_name=&status_filter= (the hive's timers by fire time: the pending ones unless status_filter is fired, canceled or all), /admin/actions/{action} (schema + example_scmd). Pages: /inventory, /inventory/{hive}, /versions, /hives/{hive}/nodes, /hives/{hive}/identity/ilks, /hives/{hive}/identity/tenants, /hives/{hive}/vault/secrets, /hives/{hive}/commands, /artifacts and /hives/{hive}/timer/timers take ?limit=&cursor=: pass the answer's next_cursor as cursor until it has none. /hives/{hive}/timer/timers gives 100 timers without a limit (limit up to 1000), next_cursor while timers follow and no total; a cursor that is not one (<fire_at_utc_ms>:<uuid>) is refused with TIMER_INVALID_PAYLOAD (HTTP 400 on SY.admin's route). An answer too large for one mesh frame comes back as REPLY_TOO_LARGE: ask again with ?limit= its error_detail.suggested_limit, and follow next_cursor. /installation and /hives/{hive}/versions list the newest 20 installation versions: ?versions_before= its versions_next_before lists older ones."
+                        "description": "Read-only Fluxbee path, for example /inventory, /versions, /hives/motherbee/nodes, or /admin/actions (every action's name, description and read_only). Key paths: /inventory (all nodes), /versions, /hives/{hive}/runtimes, /hives/{hive}/runtimes/{runtime} (for ai.generic, tool_catalog: the base tools of every AI agent), /hives/{hive}/nodes, /hives/{hive}/nodes/{name}/config (persisted), /hives/{hive}/nodes/{name}/help (a running node's self-description: an AI node's tool cards), /hives/{hive}/identity/ilks, /hives/{hive}/identity/ilks/{ilk_id}, /hives/{hive}/identity/tenants, /hives/{hive}/identity/tenants/{tenant_id}, /hives/{hive}/identity/tenants/{tenant_id}/legal-entity (the tenant's legal entity: its name and its positions, a page at a time; Fluxbee Cloud writes it, never Archi), /hives/{hive}/vault/secrets (metadata list), /hives/{hive}/vault/secrets/{key}/metadata, /hives/{hive}/nodes/{name}/control/config-get (live contract), /hives/{hive}/wf-rules, /hives/{hive}/wf-rules/check (POST {workflow_name, definition}: SY.wf-rules compiles it and only answers; each error names its path), /hives/{hive}/nodes/WF.{workflow_name}/wf/instances?status=&limit= (a WF's instances), /hives/{hive}/nodes/WF.{workflow_name}/wf/instances/{instance_id}?log_limit= (one instance: its state, input, variables and last log entries), /hives/{hive}/deployments?category=&limit= and /hives/{hive}/drift-alerts?category=&severity=&kind=&limit= (newest first, 50 without a limit, at most 500: filter in the query; /deployments and /drift-alerts read every hive's, ?hive= one hive's), /hives/{hive}/routes, /hives/{hive}/vpns, /hives/{hive}/taps, /cd/catalog, /cd/deployments?tenant_id=&grouping_kind=&grouping_id=, /cd/deployments/{deployment_id} and /cd/tree?tenant_id= (SY.deploy's sources, its deployments with their state, and a tenant's Digital Executives), /hives/motherbee/usage?from=&to=&group_by= (LLM token usage), /hives/motherbee/commands?action=&status=&since_ms= (SY.admin's command log, newest first: each command with its outcome, an executor plan's steps with origin executor), /artifacts (the public pages that are up, newest first: each one's publication_id, file, tenant, publisher, created and expires; never a link's key), /hives/{hive}/timer/timers?owner_l2_name=&status_filter= (the hive's timers by fire time: the pending ones unless status_filter is fired, canceled or all), /admin/actions/{action} (schema + example_scmd). Pages: /inventory, /inventory/{hive}, /versions, /hives/{hive}/nodes, /hives/{hive}/identity/ilks, /hives/{hive}/identity/tenants, /hives/{hive}/identity/tenants/{tenant_id}/legal-entity, /hives/{hive}/vault/secrets, /hives/{hive}/commands, /artifacts and /hives/{hive}/timer/timers take ?limit=&cursor=: pass the answer's next_cursor as cursor until it has none. /hives/{hive}/timer/timers gives 100 timers without a limit (limit up to 1000), next_cursor while timers follow and no total; a cursor that is not one (<fire_at_utc_ms>:<uuid>) is refused with TIMER_INVALID_PAYLOAD (HTTP 400 on SY.admin's route). An answer too large for one mesh frame comes back as REPLY_TOO_LARGE: ask again with ?limit= its error_detail.suggested_limit, and follow next_cursor. /installation and /hives/{hive}/versions list the newest 20 installation versions: ?versions_before= its versions_next_before lists older ones."
                     },
                     "body": {
                         "type": "object",
@@ -13830,6 +13830,20 @@ fn translate_scmd(
             target_hive: (*hive_id).to_string(),
             params: json!({ "tenant_id": tenant_id }),
         }),
+        // A tenant's legal entity, a page of its positions at a time: Archi reads it, as the
+        // operator does; only Fluxbee Cloud writes it (docs/digital-executive-v1-layer-3.md §9).
+        ("GET", ["hives", hive_id, "identity", "tenants", tenant_id, "legal-entity"]) => {
+            Ok(AdminTranslation {
+                admin_target,
+                action: "get_legal_entity".to_string(),
+                target_hive: (*hive_id).to_string(),
+                params: scmd_page_params(
+                    raw_query,
+                    json!({ "tenant_id": tenant_id }),
+                    SCMD_PAGE_KEYS,
+                ),
+            })
+        }
         ("GET", ["hives", hive_id, "vault", "secrets"]) => Ok(AdminTranslation {
             admin_target,
             action: "vault_list".to_string(),
@@ -34476,6 +34490,49 @@ mod tests {
         let admin_src = include_str!("sy_admin.rs");
         assert!(admin_src.contains("\"list_published_artifacts\" => \"curl -X GET /artifacts\""));
         assert!(!system_get_may_run("POST", "unpublish_artifact"));
+    }
+
+    /// A tenant's legal entity is a read Archi runs, a page at a time, as the operator does
+    /// (docs/digital-executive-v1-layer-3.md §9), and the admin catalog's example for it is that
+    /// read. Its writes are Fluxbee Cloud's alone: no SCMD of Archi's names them.
+    #[test]
+    fn a_tenants_legal_entity_is_a_read_archi_runs() {
+        let tenant = "tnt:550e8400-e29b-41d4-a716-446655440000";
+        let path = format!("/hives/motherbee/identity/tenants/{tenant}/legal-entity");
+        let translated = translate_scmd("motherbee", parse(&format!("curl -X GET {path}")))
+            .unwrap_or_else(|err| panic!("{path}: {err}"));
+        assert_eq!(translated.action, "get_legal_entity");
+        assert_eq!(translated.target_hive, "motherbee");
+        assert_eq!(translated.params, json!({ "tenant_id": tenant }));
+        assert!(system_get_may_run("GET", &translated.action));
+        let paged = translate_scmd(
+            "motherbee",
+            parse(&format!(
+                "curl -X GET '{path}?limit=20&cursor=sales-assistant'"
+            )),
+        )
+        .expect("a page");
+        assert_eq!(
+            paged.params,
+            json!({ "tenant_id": tenant, "limit": 20, "cursor": "sales-assistant" })
+        );
+        // The catalog's example, in get_legal_entity's arm.
+        let admin_src = include_str!("sy_admin.rs");
+        let idx = admin_src
+            .find(&format!("\"curl -X GET {path}\""))
+            .expect("the catalog's example");
+        let before = &admin_src[..idx];
+        let arrow = before.rfind("\" => ").expect("the example's arm");
+        let action = &before[before[..arrow].rfind('"').expect("its action") + 1..arrow];
+        assert_eq!(action, "get_legal_entity");
+        // No write of it translates.
+        for raw in [
+            format!("curl -X PUT {path} -d '{{\"name\":\"Papeles\"}}'"),
+            format!("curl -X POST {path} -d '{{\"name\":\"Papeles\"}}'"),
+            format!("curl -X DELETE {path}"),
+        ] {
+            assert!(translate_scmd("motherbee", parse(&raw)).is_err(), "{raw}");
+        }
     }
 
     #[test]

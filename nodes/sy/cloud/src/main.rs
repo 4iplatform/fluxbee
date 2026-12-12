@@ -659,6 +659,24 @@ fn required_string(params: &serde_json::Value, field: &str) -> Result<String, se
         .ok_or_else(|| cloud_error(&format!("missing or invalid params.{field}")))
 }
 
+/// The params of an op that takes `takes` and nothing else, as an object: any other param is
+/// refused, never dropped in silence.
+fn params_of<'a>(
+    params: &'a serde_json::Value,
+    op: &str,
+    takes: &[&str],
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, serde_json::Value> {
+    let Some(fields) = params.as_object() else {
+        return Err(cloud_error(&format!("{op} takes params as an object")));
+    };
+    if let Some(other) = fields.keys().find(|key| !takes.contains(&key.as_str())) {
+        return Err(cloud_error(&format!(
+            "{op} takes only params {takes:?}, not params.{other}"
+        )));
+    }
+    Ok(fields)
+}
+
 /// `params.{field}` as a trimmed non-empty string, or `None` (absent/empty/not-a-string).
 fn optional_trimmed(params: &serde_json::Value, field: &str) -> Option<String> {
     params
@@ -1422,6 +1440,95 @@ fn translate_cloud_op(
         "list_hives" => {
             refuse_tenant(tenant_id, op)?;
             Ok(("list_hives", json!({})))
+        }
+        // The claimed tenant's legal entity, and a person's own data
+        // (docs/digital-executive-v1-layer-3.md §9, §14 "Step 1's contract"): each relays to
+        // SY.admin's action of its own name with the fields it takes and the tenant, which
+        // SY.admin passes on to SY.identity, which checks the positions, the holders and the
+        // person against it. Any other param is refused, never dropped; SY.identity checks the
+        // values.
+        "set_legal_entity" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            params_of(params, op, &["name"])?;
+            let name = required_string(params, "name")?;
+            Ok((
+                "set_legal_entity",
+                json!({ "tenant_id": tenant_id, "name": name }),
+            ))
+        }
+        "set_position" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            let fields = params_of(params, op, &["position"])?;
+            let Some(position) = fields
+                .get("position")
+                .filter(|position| position.is_object())
+            else {
+                return Err(cloud_error(
+                    "set_position takes params.position, one position whole: an object {id, \
+                     name, reports_to, holder, responsibilities}",
+                ));
+            };
+            Ok((
+                "set_position",
+                json!({ "tenant_id": tenant_id, "position": position }),
+            ))
+        }
+        "remove_position" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            params_of(params, op, &["id"])?;
+            let id = required_string(params, "id")?;
+            Ok((
+                "remove_position",
+                json!({ "tenant_id": tenant_id, "id": id }),
+            ))
+        }
+        // A page of its positions: `limit` and the `cursor` of the page before.
+        "get_legal_entity" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            params_of(params, op, &["limit", "cursor"])?;
+            let mut admin_params = json!({ "tenant_id": tenant_id });
+            if let Some(limit) = page_limit(params)? {
+                admin_params["limit"] = json!(limit);
+            }
+            if let Some(cursor) = page_cursor(params)? {
+                admin_params["cursor"] = json!(cursor);
+            }
+            Ok(("get_legal_entity", admin_params))
+        }
+        // A person's name and phone, either or both, a null phone removing it; never the email.
+        "update_person" => {
+            let tenant_id = claimed_tenant(tenant_id, op)?;
+            let fields = params_of(params, op, &["ilk_id", "display_name", "phone"])?;
+            let ilk_id = required_string(params, "ilk_id")?;
+            if !ilk_id.starts_with("ilk:") {
+                return Err(cloud_error(
+                    "update_person requires params.ilk_id as a canonical ilk:<uuid>",
+                ));
+            }
+            let mut update = serde_json::Map::new();
+            update.insert("tenant_id".to_string(), json!(tenant_id));
+            update.insert("ilk_id".to_string(), json!(ilk_id));
+            if let Some(name) = fields.get("display_name") {
+                if !name.is_string() {
+                    return Err(cloud_error("params.display_name must be a string"));
+                }
+                update.insert("display_name".to_string(), name.clone());
+            }
+            if let Some(phone) = fields.get("phone") {
+                if !(phone.is_string() || phone.is_null()) {
+                    return Err(cloud_error(
+                        "params.phone must be a string, or null to remove it",
+                    ));
+                }
+                update.insert("phone".to_string(), phone.clone());
+            }
+            if update.len() == 2 {
+                return Err(cloud_error(
+                    "update_person changes params.display_name, params.phone or both: name at \
+                     least one",
+                ));
+            }
+            Ok(("update_person", Value::Object(update)))
         }
         // SY.deploy's orders (docs/digital-executive-v1-stage-2.md §2): each relays to SY.admin's
         // action of its own name, for the claimed tenant, which SY.admin carries to SY.deploy as
@@ -2424,6 +2531,16 @@ mod tests {
                     "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
                     "settings": {"timezone": "Europe/Madrid"},
                 }),
+                // The legal entity's ops and update_person take only their own params
+                // (docs/io-cloud-api.md §5.11).
+                "set_legal_entity" => json!({"name": "Papeles del Sur S.A."}),
+                "set_position" => json!({"position": {"id": "ceo", "name": "CEO"}}),
+                "remove_position" => json!({"id": "ceo"}),
+                "get_legal_entity" => json!({}),
+                "update_person" => json!({
+                    "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
+                    "phone": "+54 11 5555 0100",
+                }),
                 // SY.deploy's orders take only their own params (docs/io-cloud-api.md §5.9).
                 deploy_op if cloud_deploy_op_params(deploy_op).is_some() => json!({}),
                 _ => params.clone(),
@@ -2918,12 +3035,25 @@ mod tests {
             "update_tenant",
             "set_ilk_tenant",
             "set_ed_settings",
+            "set_legal_entity",
+            "set_position",
+            "remove_position",
+            "get_legal_entity",
+            "update_person",
         ] {
             let op_params = match op {
                 "update_tenant" => json!({"name": "Acme"}),
                 "set_ed_settings" => json!({
                     "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
                     "settings": {"timezone": "Europe/Madrid"},
+                }),
+                "set_legal_entity" => json!({"name": "Acme S.A."}),
+                "set_position" => json!({"position": {"id": "ceo"}}),
+                "remove_position" => json!({"id": "ceo"}),
+                "get_legal_entity" => json!({}),
+                "update_person" => json!({
+                    "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
+                    "phone": null,
                 }),
                 _ => params.clone(),
             };
@@ -3064,6 +3194,124 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("not params.document"),
+            "{err}"
+        );
+    }
+
+    /// The claimed tenant's legal entity and a person's data (docs/digital-executive-v1-layer-3.md
+    /// §14 "Step 1's contract"): each op relays to SY.admin's action of its own name with exactly
+    /// the fields SY.identity takes and the claimed tenant; anything else is refused, never
+    /// dropped, and a person's email is never among them.
+    #[test]
+    fn translate_the_legal_entity_ops_carry_their_fields_and_the_claimed_tenant() {
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let person = "ilk:22222222-2222-4222-8222-222222222222";
+        let position = json!({
+            "id": "sales-assistant",
+            "name": "Sales assistant",
+            "reports_to": "sales-manager",
+            "holder": {"ilk": person, "contact_channels": ["email"]},
+            "responsibilities": [{
+                "id": "sales",
+                "text": "Sales: clients, quotes and orders",
+                "limits": "Discounts up to 5%",
+                "approver": null,
+            }],
+        });
+        for (op, params, expected) in [
+            (
+                "set_legal_entity",
+                json!({"name": " Papeles del Sur S.A. "}),
+                json!({"tenant_id": tenant, "name": "Papeles del Sur S.A."}),
+            ),
+            (
+                "set_position",
+                json!({"position": position}),
+                json!({"tenant_id": tenant, "position": position}),
+            ),
+            (
+                "remove_position",
+                json!({"id": "sales-assistant"}),
+                json!({"tenant_id": tenant, "id": "sales-assistant"}),
+            ),
+            ("get_legal_entity", json!({}), json!({"tenant_id": tenant})),
+            (
+                "get_legal_entity",
+                json!({"limit": 20, "cursor": "sales-assistant"}),
+                json!({"tenant_id": tenant, "limit": 20, "cursor": "sales-assistant"}),
+            ),
+            (
+                "get_legal_entity",
+                json!({"limit": null, "cursor": ""}),
+                json!({"tenant_id": tenant}),
+            ),
+            (
+                "update_person",
+                json!({"ilk_id": person, "display_name": "Ana Ruiz", "phone": "+54 11 5555 0100"}),
+                json!({
+                    "tenant_id": tenant,
+                    "ilk_id": person,
+                    "display_name": "Ana Ruiz",
+                    "phone": "+54 11 5555 0100",
+                }),
+            ),
+            (
+                "update_person",
+                json!({"ilk_id": person, "phone": null}),
+                json!({"tenant_id": tenant, "ilk_id": person, "phone": null}),
+            ),
+        ] {
+            let (action, payload) = translate_cloud_op(op, Some(tenant), &params)
+                .unwrap_or_else(|err| panic!("{op} {params}: {err}"));
+            assert_eq!(action, op);
+            assert_eq!(payload, expected, "{op} {params}");
+        }
+        for (op, bad) in [
+            ("set_legal_entity", json!({})),
+            ("set_legal_entity", json!({"name": "  "})),
+            (
+                "set_legal_entity",
+                json!({"name": "Acme", "tenant_id": tenant}),
+            ),
+            ("set_position", json!({})),
+            ("set_position", json!({"position": "ceo"})),
+            ("set_position", json!({"position": [position]})),
+            ("set_position", json!({"position": position, "id": "ceo"})),
+            ("remove_position", json!({})),
+            ("remove_position", json!({"id": "ceo", "cascade": true})),
+            ("get_legal_entity", json!({"limit": 0})),
+            ("get_legal_entity", json!({"cursor": 5})),
+            ("get_legal_entity", json!({"scope": "all"})),
+            ("update_person", json!({"ilk_id": person})),
+            ("update_person", json!({"phone": "+54 11 5555 0100"})),
+            (
+                "update_person",
+                json!({"ilk_id": "22222222", "phone": null}),
+            ),
+            (
+                "update_person",
+                json!({"ilk_id": person, "display_name": null}),
+            ),
+            ("update_person", json!({"ilk_id": person, "phone": 5})),
+            (
+                "update_person",
+                json!({"ilk_id": person, "email": "ana@example.com"}),
+            ),
+        ] {
+            let err = translate_cloud_op(op, Some(tenant), &bad).unwrap_err();
+            assert_eq!(err["error_code"], "INVALID_REQUEST", "{op} {bad}");
+        }
+        let err = translate_cloud_op(
+            "update_person",
+            Some(tenant),
+            &json!({"ilk_id": person, "email": "ana@example.com"}),
+        )
+        .unwrap_err();
+        assert!(
+            err["error_detail"]
+                .as_str()
+                .unwrap()
+                .contains("not params.email"),
             "{err}"
         );
     }

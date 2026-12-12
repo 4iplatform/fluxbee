@@ -5249,6 +5249,9 @@ fn admin_action_paging(action: &str) -> Option<AdminActionPaging> {
         ),
         "get_llm_usage" => paging(&["limit", "after"], "next", "records"),
         "timer_list" => paging(&["limit", "cursor"], "next_cursor", "timers"),
+        // A tenant's legal entity, its positions a page at a time
+        // (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract").
+        "get_legal_entity" => paging(&["limit", "cursor"], "next_cursor", "positions"),
         _ => None,
     }
 }
@@ -5497,7 +5500,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "36";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "37";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -5887,6 +5890,40 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         action: "set_person_document",
         route: InternalActionRoute::Command("set_person_document"),
         requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    // The tenant's legal entity and a person's own data (docs/digital-executive-v1-layer-3.md §9,
+    // §14 "Step 1's contract"). The four writes are Fluxbee Cloud's alone, through its door: they
+    // name no hive (identity's primary answers them) and have no HTTP route; the read is
+    // everyone's who reads identity.
+    InternalActionSpec {
+        action: "get_legal_entity",
+        route: InternalActionRoute::Command("get_legal_entity"),
+        requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "set_legal_entity",
+        route: InternalActionRoute::Command("set_legal_entity"),
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "set_position",
+        route: InternalActionRoute::Command("set_position"),
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "remove_position",
+        route: InternalActionRoute::Command("remove_position"),
+        requires_target: false,
+        allow_legacy_hive_id: false,
+    },
+    InternalActionSpec {
+        action: "update_person",
+        route: InternalActionRoute::Command("update_person"),
+        requires_target: false,
         allow_legacy_hive_id: false,
     },
     InternalActionSpec {
@@ -6397,8 +6434,10 @@ enum MeshAccess {
     /// stages and the operator confirms (the executor is no mesh caller).
     Nobody,
     /// Fluxbee Cloud's alone, through its door `SY.cloud@motherbee`, for the actions of
-    /// `CLOUD_EXPOSED_ACTIONS` (docs/io-web-v2-stage-2-1.md §5.1): not Archi, nobody else on the
-    /// mesh, and the handlers refuse the HTTP API and the executor too.
+    /// `CLOUD_EXPOSED_ACTIONS`: the exposures' writes (docs/io-web-v2-stage-2-1.md §5.1) and those
+    /// of a legal entity and of a person's data (`CLOUD_IDENTITY_WRITES`,
+    /// docs/digital-executive-v1-layer-3.md §9). Not Archi, nobody else on the mesh, and the
+    /// handlers refuse the HTTP API and the executor too.
     Cloud,
 }
 
@@ -6435,6 +6474,9 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // An exposure opened to the internet, and its way in: Fluxbee Cloud's alone
         // (docs/io-web-v2-stage-2-1.md §5.1, Q3).
         action if exposures::EXPOSURE_CLOUD_ACTIONS.contains(&action) => MeshAccess::Cloud,
+        // A tenant's legal entity and a person's own data: Fluxbee Cloud writes them, the operator
+        // and Archi only read the legal entity (docs/digital-executive-v1-layer-3.md §9).
+        action if CLOUD_IDENTITY_WRITES.contains(&action) => MeshAccess::Cloud,
         // Every enabled exposure closes at once, whoever is in one cut: the operator's brake, on
         // the operator's word alone, never Fluxbee Cloud's (the operator, 2026-12-02).
         "close_all_exposures" => MeshAccess::Nobody,
@@ -6503,6 +6545,10 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // §1.4).
         | "set_ilk_works_for"
         | "set_person_document"
+        // A tenant's legal entity: Archi reads it, as the operator does; its writes are Fluxbee
+        // Cloud's (docs/digital-executive-v1-layer-3.md §9), and Cloud reads it too, through
+        // CLOUD_EXPOSED_ACTIONS.
+        | "get_legal_entity"
         | "delete_tenant"
         | "restore_tenant"
         | "purge_tenant"
@@ -12080,6 +12126,33 @@ fn enforce_cloud_relay_content(
                 ));
             }
         }
+        // The claimed tenant's legal entity, and a person's own data, with exactly the fields
+        // SY.identity takes (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"); the
+        // tenant travels on to identity, which checks the positions, the holders and the person
+        // against it.
+        "set_legal_entity" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(Some(params), &["tenant_id", "name"])?;
+        }
+        "set_position" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(Some(params), &["tenant_id", "position"])?;
+        }
+        "remove_position" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(Some(params), &["tenant_id", "id"])?;
+        }
+        "get_legal_entity" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(Some(params), &["tenant_id", "limit", "cursor"])?;
+        }
+        "update_person" => {
+            cloud_claimed_tenant(params.get("tenant_id"), action)?;
+            only_fields(
+                Some(params),
+                &["tenant_id", "ilk_id", "display_name", "phone"],
+            )?;
+        }
         "update_tenant" => {
             cloud_claimed_tenant(params.get("tenant_id"), action)?;
             // Everything about the tenant (operator, 2026-10-15) but `pending`, which stays the
@@ -14650,6 +14723,26 @@ async fn handle_hive_paths(
             .await?;
             Ok(Some((status, resp)))
         }
+        // The tenant's legal entity, one page of its positions
+        // (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"): ?limit=&cursor= ask a
+        // page. Its writes are Fluxbee Cloud's and have no route.
+        ("GET", ["identity", "tenants", tenant_id, "legal-entity"]) => {
+            let mut payload = serde_json::Map::new();
+            payload.insert(
+                "tenant_id".to_string(),
+                serde_json::json!(decode_percent(tenant_id)),
+            );
+            page_query_params(query, &mut payload);
+            let (status, resp) = handle_admin_command(
+                ctx,
+                client,
+                "get_legal_entity",
+                serde_json::Value::Object(payload),
+                Some(hive),
+            )
+            .await?;
+            Ok(Some((status, resp)))
+        }
         ("GET", ["identity", "tenants", tenant_id]) => {
             let payload = serde_json::json!({
                 "tenant_id": decode_percent(tenant_id),
@@ -15800,6 +15893,22 @@ fn error_code_to_http_status(error_code: &str) -> u16 {
         // a node's answer the frame refused, sent as REPLY_TOO_LARGE in its place (A-198).
         "CATALOG_TOO_LARGE_FOR_MESH" | "REPLY_TOO_LARGE" => 413,
         "WORKFLOW_NOT_FOUND" => 404,
+        // SY.identity's refusals of a tenant's legal entity and of a person's data
+        // (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"): a position out of its
+        // form; no legal entity yet, or no such position; a change the structure's rules refuse,
+        // or a person of another tenant; a structure past its 1 MiB; and an ED's data, born once.
+        "INVALID_POSITION" => 400,
+        "LEGAL_ENTITY_NOT_FOUND" | "POSITION_NOT_FOUND" => 404,
+        "REPORTS_TO_UNKNOWN"
+        | "REPORTS_IN_A_CYCLE"
+        | "HOLDER_NOT_A_MEMBER"
+        | "ED_WITHOUT_BOSS"
+        | "RESPONSIBILITY_ID_TAKEN"
+        | "APPROVER_UNKNOWN"
+        | "POSITION_HAS_REPORTS"
+        | "ILK_TENANT_MISMATCH" => 409,
+        "LEGAL_ENTITY_TOO_LARGE" => 413,
+        "PERSON_IS_AN_ED" => 403,
         // A WF engine's refusals of its instance verbs (`node_verb_answer`): an instance it does
         // not have, and one already ended.
         "INSTANCE_NOT_FOUND" => 404,
@@ -17641,6 +17750,12 @@ fn admin_action_is_read_only(action: &str) -> bool {
             | "create_virtual_person"
             | "set_ilk_works_for"
             | "set_person_document"
+            // Fluxbee Cloud's writes of a tenant's legal entity and of a person's data
+            // (docs/digital-executive-v1-layer-3.md §9).
+            | "set_legal_entity"
+            | "set_position"
+            | "remove_position"
+            | "update_person"
             | "create_tenant"
             | "update_tenant"
             | "set_tenant_sponsor"
@@ -17856,6 +17971,21 @@ fn admin_action_summary(action: &str) -> &'static str {
         }
         "set_person_document" => {
             "Write a new version of a person's document, whole or only its settings (zone, country, region, default language): SY.identity keeps it on the person, writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, and the identity SHM names its hash."
+        }
+        "get_legal_entity" => {
+            "Read a tenant's legal entity, the one in force: its ILK, name and document_hash, and one page of its positions sorted by id (?limit=&cursor=; always paged, at most 64 KiB of positions a page), with next_cursor while more follow and total. A holder who is no longer a member of the tenant reads holder null and holder_gone. The primary answers for any hive; its writes are Fluxbee Cloud's alone."
+        }
+        "set_legal_entity" => {
+            "Fluxbee Cloud's alone (through its door, SY.cloud): name the claimed tenant's legal entity. The first call creates its ILK, of type legal_entity, its id fixed by the tenant; a later one renames it (created false)."
+        }
+        "set_position" => {
+            "Fluxbee Cloud's alone (through its door, SY.cloud): write one position of the claimed tenant's legal entity, whole, created or replaced: its id, name, reports_to, holder and responsibilities. SY.identity checks the whole structure and refuses the change with each rule it breaks."
+        }
+        "remove_position" => {
+            "Fluxbee Cloud's alone (through its door, SY.cloud): remove one position of the claimed tenant's legal entity by its id; refused while another position reports to it or a responsibility names it as approver (POSITION_HAS_REPORTS)."
+        }
+        "update_person" => {
+            "Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phone or both (a null phone removes it); never the email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED)."
         }
         "delete_tenant" => {
             "Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable."
@@ -18145,6 +18275,9 @@ fn admin_action_path_patterns(action: &str) -> Vec<&'static str> {
         "create_virtual_person" => vec!["POST /hives/{hive}/identity/virtual-people"],
         "set_ilk_works_for" => vec!["PUT /hives/{hive}/identity/ilks/{ilk_id}/works-for"],
         "set_person_document" => vec!["PUT /hives/{hive}/identity/ilks/{ilk_id}/document"],
+        // A tenant's legal entity, read; its writes and a person's data are Fluxbee Cloud's, with
+        // no route: its alone, over the mesh (docs/digital-executive-v1-layer-3.md §9).
+        "get_legal_entity" => vec!["GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity"],
         "delete_tenant" => vec!["DELETE /hives/{hive}/identity/tenants/{tenant_id}"],
         "restore_tenant" => vec!["POST /hives/{hive}/identity/tenants/{tenant_id}/restore"],
         "purge_tenant" => vec!["POST /hives/{hive}/identity/tenants/{tenant_id}/purge"],
@@ -18433,7 +18566,8 @@ fn admin_action_path_params(action: &str) -> Vec<serde_json::Value> {
             "The removed hive, for example gate0217: never the motherbee, nor a hive the registry still lists.",
         )],
         // The hive and the tenant, as the routes store them; the hive is the step's target.
-        "delete_tenant" | "restore_tenant" | "purge_tenant" | "list_tenant_nodes" => vec![
+        "delete_tenant" | "restore_tenant" | "purge_tenant" | "list_tenant_nodes"
+        | "get_legal_entity" => vec![
             admin_action_path_param("hive", "string", "Target hive id in the URL path."),
             admin_action_path_param(
                 "tenant_id",
@@ -18711,11 +18845,45 @@ fn admin_action_body_required(action: &str) -> bool {
             | "cd_deploy"
             | "cd_upgrade"
             | "cd_rollback"
+            | "set_legal_entity"
+            | "set_position"
+            | "remove_position"
+            | "update_person"
     )
 }
 
 fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        // Fluxbee Cloud's writes of a tenant's legal entity and of a person's data, each with the
+        // claimed tenant (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract").
+        "set_legal_entity" => vec![
+            admin_action_body_field("tenant_id", "string", LEGAL_ENTITY_TENANT_FIELD_NOTE),
+            admin_action_body_field(
+                "name",
+                "string",
+                "The legal entity's name, at most 128 bytes, not blank, with no control character.",
+            ),
+        ],
+        "set_position" => vec![
+            admin_action_body_field("tenant_id", "string", LEGAL_ENTITY_TENANT_FIELD_NOTE),
+            admin_action_body_field("position", "object", LEGAL_ENTITY_POSITION_FIELD_NOTE),
+        ],
+        "remove_position" => vec![
+            admin_action_body_field("tenant_id", "string", LEGAL_ENTITY_TENANT_FIELD_NOTE),
+            admin_action_body_field(
+                "id",
+                "string",
+                "The position's id, as set_position wrote it.",
+            ),
+        ],
+        "update_person" => vec![
+            admin_action_body_field("tenant_id", "string", LEGAL_ENTITY_TENANT_FIELD_NOTE),
+            admin_action_body_field(
+                "ilk_id",
+                "string",
+                "The person, ilk:<uuid>: an active human registered in the tenant, never an ED.",
+            ),
+        ],
         "publish_exposure" => vec![
             admin_action_body_field(
                 "label",
@@ -19031,6 +19199,29 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
 
 fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        // Either or both (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"); never
+        // the email.
+        "update_person" => vec![
+            admin_action_body_field(
+                "display_name",
+                "string",
+                "The person's name, at most 128 bytes, not blank, with no control character.",
+            ),
+            admin_action_body_field(
+                "phone",
+                "string|null",
+                "The person's phone, at most 64 bytes, not blank, with no control character; null removes it.",
+            ),
+        ],
+        // SY.identity always pages a legal entity: its whole may pass a frame.
+        "get_legal_entity" => vec![
+            admin_action_body_field(
+                "limit",
+                "u32",
+                "Positions per page: at most this many from cursor on, a page also staying within 64 KiB of positions, with next_cursor while more follow and total, how many there are. Without it, as many as fit 64 KiB.",
+            ),
+            admin_action_body_field("cursor", "string", PAGE_CURSOR_FIELD_NOTE),
+        ],
         // Exactly one of the two (docs/digital-executive-v1-cloud-asks.md §1.4).
         "set_person_document" => vec![
             admin_action_body_field(
@@ -20024,6 +20215,42 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
                 "timezone": "Europe/Madrid"
             }
         }),
+        // Fluxbee Cloud's, through its door (docs/digital-executive-v1-layer-3.md §14 "Step 1's
+        // contract").
+        "set_legal_entity" => serde_json::json!({
+            "tenant_id": "tnt:550e8400-e29b-41d4-a716-446655440000",
+            "name": "Papeles del Sur S.A."
+        }),
+        "set_position" => serde_json::json!({
+            "tenant_id": "tnt:550e8400-e29b-41d4-a716-446655440000",
+            "position": {
+                "id": "sales-assistant",
+                "name": "Sales assistant",
+                "reports_to": "sales-manager",
+                "holder": {
+                    "ilk": "ilk:2b7c4e1a-9d3f-4c2b-8a6e-5f1d0c9b7a31",
+                    "contact_channels": ["email"]
+                },
+                "responsibilities": [
+                    {
+                        "id": "sales",
+                        "text": "Sales: clients, quotes and orders",
+                        "limits": "Discounts up to 5%; delivery dates within the stock",
+                        "approver": serde_json::Value::Null
+                    }
+                ]
+            }
+        }),
+        "remove_position" => serde_json::json!({
+            "tenant_id": "tnt:550e8400-e29b-41d4-a716-446655440000",
+            "id": "sales-assistant"
+        }),
+        "update_person" => serde_json::json!({
+            "tenant_id": "tnt:550e8400-e29b-41d4-a716-446655440000",
+            "ilk_id": "ilk:2b7c4e1a-9d3f-4c2b-8a6e-5f1d0c9b7a31",
+            "display_name": "Laura Gomez",
+            "phone": "+54 11 5555 0100"
+        }),
         "create_tenant" => serde_json::json!({
             "name": "Client Co",
             "domain": "client.example",
@@ -20223,6 +20450,9 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
             "curl -X GET '/hives/motherbee/usage?tenant_id=tnt:43d576a3-d712-4d91-9245-5d5463dd693e&from=2026-10-01T00:00:00Z&to=2026-11-01T00:00:00Z&group_by=day'"
         }
         "list_tenant_nodes" => "curl -X GET /hives/motherbee/identity/tenants/tnt:.../nodes",
+        "get_legal_entity" => {
+            "curl -X GET /hives/motherbee/identity/tenants/tnt:550e8400-e29b-41d4-a716-446655440000/legal-entity"
+        }
         "get_node_status" => "curl -X GET /hives/motherbee/nodes/SY.admin@motherbee/status",
         "node_help" => "curl -X GET /hives/worker1/nodes/AI.sales@worker1/help",
         "get_node_state" => "curl -X GET /hives/motherbee/nodes/SY.admin@motherbee/state",
@@ -20584,6 +20814,19 @@ const WF_INSTANCE_ERRORS_NOTE: &str = "The engine answers its instance verbs onl
 
 /// What the listings that grow with the installation say of their pages (FINDINGS A-198).
 const PAGE_LIMIT_FIELD_NOTE: &str = "Rows per page (FINDINGS A-198): at most this many, from cursor on, with next_cursor while more follow and total, how many there are. Without it, every row, as before.";
+/// The first note of each of Fluxbee Cloud's writes of a legal entity and of a person's data
+/// (docs/digital-executive-v1-layer-3.md §9).
+const CLOUD_IDENTITY_WRITE_NOTE: &str = "Fluxbee Cloud's alone (docs/digital-executive-v1-layer-3.md §9): SY.admin takes it only from Fluxbee Cloud's door, SY.cloud@motherbee, with the tenant Cloud claims (canonical tnt:<uuid>, never the root tenant) and only the action's own fields. Any other caller, Archi, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route. The operator and Archi read the legal entity (get_legal_entity); they never write it.";
+/// The tenant's refusals of a legal entity's writes.
+const LEGAL_ENTITY_TENANT_REFUSALS_NOTE: &str = "The tenant: 404 TENANT_NOT_FOUND, 409 TENANT_DELETED; INVALID_REQUEST (400) for the root tenant, which holds the system and has no legal entity. A request with a field SY.identity does not take answers INVALID_REQUEST.";
+/// What a legal entity's write that changed nothing says when it may pass when asked again.
+const LEGAL_ENTITY_WRITE_RETRY_NOTE: &str = "503 DOCUMENT_WRITE_FAILED (the structure's file could not be written) and 503 DB_NOT_READY changed nothing and carry payload.retryable true: ask again.";
+/// The tenant of Fluxbee Cloud's writes of a legal entity and of a person's data
+/// (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract").
+const LEGAL_ENTITY_TENANT_FIELD_NOTE: &str = "The tenant Fluxbee Cloud claims, canonical tnt:<uuid>, never the root tenant: an existing tenant, not marked deleted.";
+/// A position as `set_position` takes it, whole (docs/digital-executive-v1-layer-3.md §14 "Step
+/// 1's contract").
+const LEGAL_ENTITY_POSITION_FIELD_NOTE: &str = "One position, whole, created or replaced: {id, name, reports_to, holder, responsibilities}, each of them named (reports_to and holder null when none, responsibilities [] when none), and nothing else. id: Cloud's own, 1 to 64 lower case letters, digits and hyphens, naming the position in every other write. name: at most 128 bytes. reports_to: a position's id, or null for a top. holder: null, or {ilk, contact_channels (optional)}, ilk a registered person of the tenant (an active human with an email, or an ED of the tenant), contact_channels some of email and phone, each once: which of the holder's channels may be given to a contact. responsibilities: a list of {id, text, limits, approver}, limits and approver optional, each id unique in the legal entity, text and limits at most 2048 bytes, approver a position's id, or null for the position above. A person may hold several positions; a position has one holder at most.";
 const PAGE_CURSOR_FIELD_NOTE: &str = "The next_cursor of the page before: the rows after it. Follow next_cursor until the answer has none.";
 const PAGE_NOTE: &str = "Pages (FINDINGS A-198): with limit, at most that many rows from cursor on, and next_cursor while rows follow (pass it back as cursor, query parameters ?limit=&cursor= in HTTP; an empty cursor is none); total is how many there are. Without limit, every row, as before. SY.admin assembles the rows from its source page by page, so a listing is no snapshot: a row written, changed or removed meanwhile may be in it or not, never twice. A cursor the listing did not give answers INVALID_CURSOR (400). Over the mesh an answer larger than one frame (128 KiB) comes back as REPLY_TOO_LARGE with the params to page and how many rows fit (error_detail.suggested_limit): ask it again with that limit and follow next_cursor.";
 const INSTALLATION_VERSIONS_LIMIT_NOTE: &str = "How many of the installation file's versions the motherbee's config lists (FINDINGS A-198): the newest ones, 1 to 100, 20 without it.";
@@ -20924,6 +21167,44 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The answer is {status, ilk_id, document_hash (the full SHA-256, 64 hex), file}. The document is never read through read_blob.",
             "503 DOCUMENT_WRITE_FAILED (the file could not be written) and 503 DB_NOT_READY (SY.identity's database not ready) changed nothing and carry payload.retryable true: ask again.",
             "Callers: the operator's HTTP API and Archi, either way; SY.deploy, which writes an ED's document whole under its own row. Fluxbee Cloud only through SY.cloud's set_ed_settings: the settings alone, never a document (UNAUTHORIZED, 403), of an ED of the tenant it claims; any other ILK answers ILK_NOT_FOUND (404), and nothing is changed.",
+        ],
+        "get_legal_entity" => vec![
+            "A tenant's legal entity (docs/digital-executive-v1-layer-3.md §3, §14 \"Step 1's contract\"): sent to the primary's SY.identity as LEGAL_ENTITY_GET, which any SY.admin may ask. The hive in the path is the target; the primary answers for any hive.",
+            "The answer is {status, legal_entity (its ILK, of type legal_entity, its id fixed by the tenant), tenant_id, name, document_hash, positions, total, next_cursor while positions follow}. Each position is as set_position wrote it, {id, name, reports_to, holder, responsibilities}, sorted by id; a holder who is no longer a member of the tenant (deleted, or moved to another tenant) reads \"holder\": null, \"holder_gone\": \"ilk:...\": the position is vacant.",
+            "Always paged, since the whole may pass a frame: a page holds at most limit positions and at most 64 KiB of them. Follow next_cursor (?cursor= in HTTP) until the answer has none. document_hash names the version a page is of: when it changes between pages, read again from the first. A cursor that is not a position's id answers INVALID_CURSOR (400).",
+            "404 LEGAL_ENTITY_NOT_FOUND while the tenant's legal entity is not named yet; 404 TENANT_NOT_FOUND, 409 TENANT_DELETED; INVALID_REQUEST (400) for the root tenant, which holds the system and has no legal entity.",
+            "Callers: the operator's HTTP API, Archi, and Fluxbee Cloud through SY.cloud (its claimed tenant only). Only Fluxbee Cloud writes the legal entity (set_legal_entity, set_position, remove_position).",
+        ],
+        "set_legal_entity" => vec![
+            CLOUD_IDENTITY_WRITE_NOTE,
+            "Sent to the primary's SY.identity as LEGAL_ENTITY_SET {tenant_id, name}: the first call creates the tenant's legal entity, an ILK of type legal_entity whose id the tenant fixes, with no positions; any later call renames it and never makes a second one.",
+            "The answer is {status, legal_entity, tenant_id, name, created, document_hash}. name is text of at most 128 bytes, not blank, with no control character (INVALID_REQUEST, 400, otherwise).",
+            LEGAL_ENTITY_TENANT_REFUSALS_NOTE,
+            LEGAL_ENTITY_WRITE_RETRY_NOTE,
+        ],
+        "set_position" => vec![
+            CLOUD_IDENTITY_WRITE_NOTE,
+            "Sent to the primary's SY.identity as LEGAL_ENTITY_SET_POSITION {tenant_id, position}: one position, whole, created or replaced, applied to the structure and the whole checked against its rules; a change that breaks one is refused, with each rule it breaks in the detail, and nothing changes.",
+            "The answer is {status, legal_entity, position (its id), created, document_hash}. Every write is a new version of the structure: SY.identity keeps it on the legal entity's ILK and writes it once as blob/people/legal-<uuid>_<hash16>.json on the motherbee, which the people folder sends to the workers; the identity SHM names its hash.",
+            "The refusals: 400 INVALID_POSITION (a field missing, unknown or out of its form: what failed, never a value); 404 LEGAL_ENTITY_NOT_FOUND (the legal entity is not named yet: set_legal_entity first); 409 REPORTS_TO_UNKNOWN (reports_to names no position), REPORTS_IN_A_CYCLE (a position would answer to itself), HOLDER_NOT_A_MEMBER (the holder is no registered person of the tenant: unknown, deleted, an agent, another tenant's, or a human with no email), ED_WITHOUT_BOSS (an ED holder with no filled position above it: the written position's, or one the change leaves without the boss it had), RESPONSIBILITY_ID_TAKEN (another position has the responsibility's id), APPROVER_UNKNOWN (the approver names no position); 413 LEGAL_ENTITY_TOO_LARGE (the whole would pass 1 MiB).",
+            "The order of a company's set-up: register its people (register_human), name the legal entity, write its positions from the top down, deploy an ED (cd_deploy), then write its position again with the ED as holder.",
+            LEGAL_ENTITY_TENANT_REFUSALS_NOTE,
+            LEGAL_ENTITY_WRITE_RETRY_NOTE,
+        ],
+        "remove_position" => vec![
+            CLOUD_IDENTITY_WRITE_NOTE,
+            "Sent to the primary's SY.identity as LEGAL_ENTITY_REMOVE_POSITION {tenant_id, id}. The answer is {status, legal_entity, position (its id), removed: true, document_hash}, a new version of the structure.",
+            "404 POSITION_NOT_FOUND for an id no position has (after a removal whose answer was lost it means done); 409 POSITION_HAS_REPORTS while another position reports to it or a responsibility names it as approver: they are moved first, and the detail names them; 404 LEGAL_ENTITY_NOT_FOUND before the legal entity is named.",
+            LEGAL_ENTITY_TENANT_REFUSALS_NOTE,
+            LEGAL_ENTITY_WRITE_RETRY_NOTE,
+        ],
+        "update_person" => vec![
+            CLOUD_IDENTITY_WRITE_NOTE,
+            "Sent to the primary's SY.identity as ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phone?}: a registered person's informative data, either or both (INVALID_REQUEST, 400, with neither); a null phone removes it. display_name is text of at most 128 bytes and phone of at most 64, neither blank nor with a control character.",
+            "Never the email, the key of the person's account: the request has no field for it, and SY.identity refuses any field it does not take (INVALID_REQUEST).",
+            "The answer is {status, ilk_id, display_name, phone}, as they stand after the change.",
+            "404 ILK_NOT_FOUND (no active ILK with that id), 400 INVALID_ILK_TYPE (not a person), 409 ILK_TENANT_MISMATCH (a person of another tenant), 403 PERSON_IS_AN_ED (an ED, whose name, surname and email are born once).",
+            "503 DB_NOT_READY changed nothing and carries payload.retryable true: ask again.",
         ],
         "create_virtual_person" => vec![
             "A virtual person is a human ILK marked virtual: a Digital Executive (docs/digital-executive-v1-design.md §3). It is created only this way, by the primary's SY.identity (ILK_CREATE_VIRTUAL, which takes it from SY.admin alone), never by a registration or a provision.",
@@ -24186,6 +24467,11 @@ async fn handle_admin_command_inner(
             | "create_virtual_person"
             | "set_ilk_works_for"
             | "set_person_document"
+            | "get_legal_entity"
+            | "set_legal_entity"
+            | "set_position"
+            | "remove_position"
+            | "update_person"
             | "get_tenant"
             | "create_tenant"
             | "update_tenant"
@@ -24194,6 +24480,9 @@ async fn handle_admin_command_inner(
             | "restore_tenant"
             | "purge_tenant"
     ) {
+        if let Some(refusal) = refuse_cloud_identity_write(action, origin) {
+            return Ok(refusal);
+        }
         return handle_identity_command(ctx, client, action, payload, hive).await;
     }
     if action == "retire_hive_ilks" {
@@ -25700,6 +25989,45 @@ fn person_document_request(payload: &serde_json::Value) -> Result<serde_json::Va
     }
 }
 
+/// The writes of a tenant's legal entity and of a person's own data: Fluxbee Cloud's alone,
+/// through its door (docs/digital-executive-v1-layer-3.md §9, §14 "Step 1's contract"). The
+/// operator and Archi read the legal entity; they never write it.
+const CLOUD_IDENTITY_WRITES: [&str; 4] = [
+    "set_legal_entity",
+    "set_position",
+    "remove_position",
+    "update_person",
+];
+
+/// The refusal of one of `CLOUD_IDENTITY_WRITES` to any origin but Fluxbee Cloud's door,
+/// `CLOUD_DOOR_NODE` by its exact name, whatever the mesh's table says: the HTTP API (which has no
+/// route to them) and the executor included. `None` for the door, and for any other action.
+fn refuse_cloud_identity_write(action: &str, origin: AdminOrigin<'_>) -> Option<(u16, String)> {
+    if !CLOUD_IDENTITY_WRITES.contains(&action) {
+        return None;
+    }
+    let who = match origin {
+        AdminOrigin::Mesh(caller) if is_cloud_door_node(caller) => return None,
+        AdminOrigin::Mesh("") => "a caller with no name may not ask for it".to_string(),
+        AdminOrigin::Mesh(caller) => format!("{caller} may not ask for it"),
+        AdminOrigin::Http => "the HTTP API may not ask for it".to_string(),
+        AdminOrigin::Executor => "the executor may not run it".to_string(),
+    };
+    tracing::warn!(
+        action = %action,
+        origin = %origin.audit_label(),
+        "a legal entity or person write refused: it is Fluxbee Cloud's alone"
+    );
+    Some(admin_error_response(
+        action,
+        "UNAUTHORIZED",
+        &format!(
+            "{action} is Fluxbee Cloud's alone, through {CLOUD_DOOR_NODE}: the operator and Archi \
+             read the legal entity and never write it; {who}"
+        ),
+    ))
+}
+
 async fn handle_identity_command(
     ctx: &AdminContext,
     client: &RouterDispatcher,
@@ -25752,6 +26080,14 @@ async fn handle_identity_command(
                 .map(with_identity_retryable),
             Err(detail) => Ok(admin_invalid_request_response(action, &detail)),
         },
+        // Fluxbee Cloud's writes of the legal entity and of a person's data, passed as they came:
+        // SY.identity refuses a field it does not take (docs/digital-executive-v1-layer-3.md §14
+        // "Step 1's contract").
+        _ if CLOUD_IDENTITY_WRITES.contains(&action) => {
+            send_identity_command(ctx, client, action, payload)
+                .await
+                .map(with_identity_retryable)
+        }
         "purge_ilk" => {
             let pages_of = purge_ilk_pages_of(ctx, client, &payload).await;
             let answer = send_identity_command(ctx, client, action, payload).await?;
@@ -25952,6 +26288,20 @@ async fn send_identity_command(
         // Both from SY.admin@motherbee alone (docs/digital-executive-v1-stage-2.md §1.1, §1.2).
         "set_ilk_works_for" => ("ILK_SET_WORKS_FOR", "ILK_SET_WORKS_FOR_RESPONSE"),
         "set_person_document" => ("ILK_SET_DOCUMENT", "ILK_SET_DOCUMENT_RESPONSE"),
+        // The tenant's legal entity and a person's own data (docs/digital-executive-v1-layer-3.md
+        // §14 "Step 1's contract"): the read from any SY.admin, the writes from
+        // SY.admin@motherbee alone.
+        "get_legal_entity" => ("LEGAL_ENTITY_GET", "LEGAL_ENTITY_GET_RESPONSE"),
+        "set_legal_entity" => ("LEGAL_ENTITY_SET", "LEGAL_ENTITY_SET_RESPONSE"),
+        "set_position" => (
+            "LEGAL_ENTITY_SET_POSITION",
+            "LEGAL_ENTITY_SET_POSITION_RESPONSE",
+        ),
+        "remove_position" => (
+            "LEGAL_ENTITY_REMOVE_POSITION",
+            "LEGAL_ENTITY_REMOVE_POSITION_RESPONSE",
+        ),
+        "update_person" => ("ILK_UPDATE_PERSON", "ILK_UPDATE_PERSON_RESPONSE"),
         "delete_tenant" => ("TNT_DELETE", "TNT_DELETE_RESPONSE"),
         "restore_tenant" => ("TNT_RESTORE", "TNT_RESTORE_RESPONSE"),
         "purge_tenant" => ("TNT_PURGE", "TNT_PURGE_RESPONSE"),
@@ -30781,6 +31131,96 @@ mod tests {
         assert!(enforce_cloud_relay_content(None, "delete_ilk", &ilk).is_ok());
     }
 
+    /// The claimed tenant's legal entity and a person's data through Cloud's door
+    /// (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"): each with the claimed
+    /// tenant, never the root one, and exactly the fields SY.identity takes, the tenant kept for
+    /// identity; never a person's email. The operator's are not narrowed.
+    #[test]
+    fn cloud_relay_carries_the_legal_entity_s_fields_alone() {
+        let relay = Some("SY.cloud@motherbee");
+        let t = "tnt:11111111-1111-4111-8111-111111111111";
+        let position = json!({
+            "id": "sales",
+            "name": "Sales",
+            "reports_to": null,
+            "holder": null,
+            "responsibilities": [],
+        });
+        for (action, params) in [
+            (
+                "set_legal_entity",
+                json!({ "tenant_id": t, "name": "Papeles del Sur S.A." }),
+            ),
+            (
+                "set_position",
+                json!({ "tenant_id": t, "position": position }),
+            ),
+            ("remove_position", json!({ "tenant_id": t, "id": "sales" })),
+            ("get_legal_entity", json!({ "tenant_id": t })),
+            (
+                "get_legal_entity",
+                json!({ "tenant_id": t, "limit": 50, "cursor": "sales" }),
+            ),
+            (
+                "update_person",
+                json!({ "tenant_id": t, "ilk_id": TEST_ILK, "phone": null }),
+            ),
+            (
+                "update_person",
+                json!({
+                    "tenant_id": t,
+                    "ilk_id": TEST_ILK,
+                    "display_name": "Ana",
+                    "phone": "+54 11 5555 0100",
+                }),
+            ),
+        ] {
+            assert!(
+                enforce_cloud_relay_content(relay, action, &params).is_ok(),
+                "{action} {params}"
+            );
+            // Nothing is stamped: the tenant travels on to SY.identity, which checks against it.
+            assert_eq!(
+                stamp_relay_facts(action, params.clone(), relay, "motherbee"),
+                params,
+                "{action}"
+            );
+            let mut extra = params.clone();
+            extra["hive"] = json!("worker1");
+            assert!(
+                enforce_cloud_relay_content(relay, action, &extra).is_err(),
+                "{action}"
+            );
+            for tenant in [
+                json!(fluxbee_sdk::DEFAULT_ROOT_TENANT_ID),
+                json!("tnt:not-a-uuid"),
+                Value::Null,
+            ] {
+                let mut other = params.clone();
+                other["tenant_id"] = tenant.clone();
+                assert!(
+                    enforce_cloud_relay_content(relay, action, &other).is_err(),
+                    "{action} {tenant}"
+                );
+            }
+            let mut missing = params.clone();
+            missing
+                .as_object_mut()
+                .expect("an object")
+                .remove("tenant_id");
+            assert!(
+                enforce_cloud_relay_content(relay, action, &missing).is_err(),
+                "{action}"
+            );
+            assert!(
+                enforce_cloud_relay_content(None, action, &extra).is_ok(),
+                "{action}"
+            );
+        }
+        let email = json!({ "tenant_id": t, "ilk_id": TEST_ILK, "email": "ana@example.com" });
+        assert!(enforce_cloud_relay_content(relay, "update_person", &email).is_err());
+    }
+
     /// The installation's hives through Cloud's door (docs/io-cloud-api.md §5.10): no params, no
     /// tenant; the operator's own `list_hives` is not narrowed.
     #[test]
@@ -31760,7 +32200,8 @@ mod tests {
         for action in CLOUD_EXPOSED_ACTIONS {
             assert!(mesh_admits(relay, action, None, &json!({})).is_ok());
             // Archi reaches every exposed action but Fluxbee Cloud's own (`MeshAccess::Cloud`: the
-            // exposures' writes, docs/io-web-v2-stage-2-1.md §5.1).
+            // exposures' writes, docs/io-web-v2-stage-2-1.md §5.1, and the legal entity's and a
+            // person's, docs/digital-executive-v1-layer-3.md §9).
             assert_eq!(
                 mesh_admits("SY.architect@motherbee", action, None, &json!({})).is_ok(),
                 mesh_access(action) != Some(MeshAccess::Cloud),
@@ -32366,6 +32807,13 @@ mod tests {
             "set_person_document",
             // The installation's hives (docs/io-cloud-api.md §5.10).
             "list_hives",
+            // The claimed tenant's legal entity and a person's data
+            // (docs/digital-executive-v1-layer-3.md §9).
+            "set_legal_entity",
+            "set_position",
+            "remove_position",
+            "get_legal_entity",
+            "update_person",
         ]
         .into_iter()
         .collect();
@@ -41930,7 +42378,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "36");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "37");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -51886,6 +52334,340 @@ mod tests {
             .next_outgoing_within(Duration::from_millis(100))
             .await
             .is_none());
+    }
+
+    /// The writes of a tenant's legal entity and of a person's data are Fluxbee Cloud's alone
+    /// (docs/digital-executive-v1-layer-3.md §9): the mesh table gives them Cloud's class, which
+    /// Archi does not reach, they have no route, and the handler refuses every origin but Cloud's
+    /// door, the HTTP API and the executor included, 403 UNAUTHORIZED with nothing sent. The door's
+    /// goes to the primary's SY.identity as it came, the tenant included, and SY.identity's answer
+    /// is the answer.
+    #[tokio::test]
+    async fn the_legal_entity_s_writes_are_the_cloud_door_s_alone() {
+        let (ctx, mut harness) = opa_test_admin("legal-entity-cloud-alone");
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let params = |action: &str| match action {
+            "set_legal_entity" => json!({ "tenant_id": tenant, "name": "Papeles del Sur S.A." }),
+            "set_position" => json!({
+                "tenant_id": tenant,
+                "position": {
+                    "id": "ceo",
+                    "name": "CEO",
+                    "reports_to": null,
+                    "holder": null,
+                    "responsibilities": [],
+                },
+            }),
+            "remove_position" => json!({ "tenant_id": tenant, "id": "ceo" }),
+            _ => json!({ "tenant_id": tenant, "ilk_id": TEST_ILK, "phone": "+54 11 5555 0100" }),
+        };
+        let verb = |action: &str| match action {
+            "set_legal_entity" => "LEGAL_ENTITY_SET",
+            "set_position" => "LEGAL_ENTITY_SET_POSITION",
+            "remove_position" => "LEGAL_ENTITY_REMOVE_POSITION",
+            _ => "ILK_UPDATE_PERSON",
+        };
+        let cloud = AdminOrigin::Mesh("SY.cloud@motherbee");
+        let archi = AdminOrigin::Mesh("SY.architect@motherbee");
+        for action in CLOUD_IDENTITY_WRITES {
+            assert_eq!(mesh_access(action), Some(MeshAccess::Cloud), "{action}");
+            assert!(CLOUD_EXPOSED_ACTIONS.contains(&action), "{action}");
+            assert!(mesh_admits("SY.cloud@motherbee", action, None, &params(action)).is_ok());
+            for caller in [
+                "SY.architect@motherbee",
+                "SY.cloud@worker1",
+                "IO.cloud@motherbee",
+                "SY.deploy@motherbee",
+                "AI.support@motherbee",
+            ] {
+                assert!(
+                    mesh_admits(caller, action, None, &params(action)).is_err(),
+                    "{caller} {action}"
+                );
+            }
+            let spec = resolve_internal_action_spec(action).expect("registered");
+            assert!(matches!(spec.route, InternalActionRoute::Command(name) if name == action));
+            assert!(!spec.requires_target, "{action}");
+            let doc = build_admin_action_doc(spec);
+            assert_eq!(doc["read_only"], json!(false), "{action}");
+            assert_eq!(doc["path_patterns"], json!([]), "{action}");
+            assert!(admin_action_summary(action).starts_with("Fluxbee Cloud's alone"));
+            assert!(admin_action_request_notes(action).contains(&CLOUD_IDENTITY_WRITE_NOTE));
+
+            // The handler, whatever the table says: every origin but the door.
+            for origin in [
+                AdminOrigin::Http,
+                AdminOrigin::Executor,
+                archi,
+                AdminOrigin::Mesh("SY.cloud@worker1"),
+                AdminOrigin::Mesh(""),
+            ] {
+                let (status, body) = handle_admin_command_with_origin(
+                    &ctx,
+                    &ctx.rpc,
+                    action,
+                    params(action),
+                    Some(PRIMARY_HIVE_ID.to_string()),
+                    origin,
+                )
+                .await
+                .expect("answered");
+                assert_eq!(status, 403, "{action} {origin:?}: {body}");
+                let envelope: Value = serde_json::from_str(&body).expect("JSON");
+                assert_eq!(envelope["error_code"], json!("UNAUTHORIZED"), "{envelope}");
+                assert!(
+                    envelope["error_detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("Fluxbee Cloud's alone")),
+                    "{envelope}"
+                );
+            }
+            // A plan's step, and Archi's ask, through the dispatcher.
+            for (origin, target) in [
+                (AdminOrigin::Executor, None),
+                (archi, Some(PRIMARY_HIVE_ID)),
+            ] {
+                let refused = dispatch_internal_admin_command(
+                    &ctx,
+                    &ctx.rpc,
+                    action,
+                    target,
+                    params(action),
+                    origin,
+                )
+                .await
+                .expect("dispatch");
+                assert_eq!(
+                    refused.http_status, 403,
+                    "{action} {origin:?}: {}",
+                    refused.envelope
+                );
+                assert_eq!(refused.envelope["error_code"], json!("UNAUTHORIZED"));
+            }
+            assert!(
+                harness
+                    .next_outgoing_within(Duration::from_millis(100))
+                    .await
+                    .is_none(),
+                "{action}"
+            );
+
+            // The door's: to the primary's SY.identity, as it came.
+            let (result, sent) = tokio::join!(
+                dispatch_internal_admin_command(
+                    &ctx,
+                    &ctx.rpc,
+                    action,
+                    Some(PRIMARY_HIVE_ID),
+                    params(action),
+                    cloud,
+                ),
+                answer_teardown(
+                    &mut harness,
+                    vec![(verb(action), json!({ "status": "ok" }))]
+                )
+            );
+            assert_eq!(
+                dst_of(&sent[0]),
+                json!(format!("SY.identity@{PRIMARY_HIVE_ID}"))
+            );
+            assert_eq!(sent[0].payload, params(action), "{action}");
+            let result = result.expect("dispatch");
+            assert_eq!(result.http_status, 200, "{action}: {}", result.envelope);
+        }
+
+        // SY.identity's refusal is the answer; a file it could not write changed nothing, and
+        // asked again it may pass.
+        for (code, status, retryable) in [
+            ("ED_WITHOUT_BOSS", 409, false),
+            ("LEGAL_ENTITY_NOT_FOUND", 404, false),
+            ("INVALID_POSITION", 400, false),
+            ("LEGAL_ENTITY_TOO_LARGE", 413, false),
+            ("DOCUMENT_WRITE_FAILED", 503, true),
+        ] {
+            let refused = json!({ "status": "error", "error_code": code, "message": "refused" });
+            let (result, _) = tokio::join!(
+                dispatch_internal_admin_command(
+                    &ctx,
+                    &ctx.rpc,
+                    "set_position",
+                    Some(PRIMARY_HIVE_ID),
+                    params("set_position"),
+                    cloud,
+                ),
+                answer_teardown(&mut harness, vec![("LEGAL_ENTITY_SET_POSITION", refused)])
+            );
+            let result = result.expect("dispatch");
+            assert_eq!(result.http_status, status, "{code}: {}", result.envelope);
+            assert_eq!(result.envelope["error_code"], json!(code));
+            assert_eq!(
+                result.envelope["payload"]["retryable"].as_bool() == Some(true),
+                retryable,
+                "{code}: {}",
+                result.envelope
+            );
+        }
+        let refused =
+            json!({ "status": "error", "error_code": "PERSON_IS_AN_ED", "message": "an ED" });
+        let (result, _) = tokio::join!(
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "update_person",
+                Some(PRIMARY_HIVE_ID),
+                params("update_person"),
+                cloud,
+            ),
+            answer_teardown(&mut harness, vec![("ILK_UPDATE_PERSON", refused)])
+        );
+        let result = result.expect("dispatch");
+        assert_eq!(result.http_status, 403, "{}", result.envelope);
+        assert_eq!(result.envelope["error_code"], json!("PERSON_IS_AN_ED"));
+    }
+
+    /// A tenant's legal entity is read three ways (docs/digital-executive-v1-layer-3.md §9): by the
+    /// operator, over its route, ?limit=&cursor= asking a page; by Archi, a read the mesh table
+    /// admits; and by Fluxbee Cloud, for the tenant it claims. Each goes to the primary's
+    /// SY.identity as LEGAL_ENTITY_GET, the page SY.identity answers passed on whole.
+    #[tokio::test]
+    async fn the_legal_entity_is_read_by_the_operator_archi_and_cloud() {
+        let (ctx, mut harness) = opa_test_admin("legal-entity-read");
+        let tenant = "tnt:11111111-1111-4111-8111-111111111111";
+        let page = json!({
+            "status": "ok",
+            "legal_entity": "ilk:22222222-2222-4222-8222-222222222222",
+            "tenant_id": tenant,
+            "name": "Papeles del Sur S.A.",
+            "document_hash": "ab".repeat(32),
+            "positions": [{
+                "id": "ceo",
+                "name": "CEO",
+                "reports_to": null,
+                "holder": null,
+                "holder_gone": TEST_ILK,
+                "responsibilities": [],
+            }],
+            "total": 2,
+            "next_cursor": "ceo",
+        });
+
+        // The operator's route.
+        let query: HashMap<String, String> = [
+            ("limit".to_string(), "1".to_string()),
+            ("cursor".to_string(), "assistant".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let path = format!("/hives/motherbee/identity/tenants/{tenant}/legal-entity");
+        let route = handle_hive_paths("GET", &path, &query, b"", &ctx, &ctx.rpc);
+        let (result, sent) = tokio::join!(
+            route,
+            answer_teardown(&mut harness, vec![("LEGAL_ENTITY_GET", page.clone())])
+        );
+        assert_eq!(
+            dst_of(&sent[0]),
+            json!(format!("SY.identity@{PRIMARY_HIVE_ID}"))
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "tenant_id": tenant, "limit": 1, "cursor": "assistant" })
+        );
+        let (status, body) = result.expect("answered").expect("routed");
+        assert_eq!(status, 200, "{body}");
+        let envelope: Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(envelope["action"], json!("get_legal_entity"));
+        assert_eq!(envelope["payload"]["positions"], page["positions"]);
+        assert_eq!(envelope["payload"]["next_cursor"], json!("ceo"));
+
+        // Archi's: a read the table admits.
+        assert_eq!(mesh_access("get_legal_entity"), Some(MeshAccess::Archi));
+        let unnamed = json!({
+            "status": "error",
+            "error_code": "LEGAL_ENTITY_NOT_FOUND",
+            "message": "the tenant has no legal entity yet",
+        });
+        let (result, sent) = tokio::join!(
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "get_legal_entity",
+                Some(PRIMARY_HIVE_ID),
+                json!({ "tenant_id": tenant }),
+                AdminOrigin::Mesh("SY.architect@motherbee"),
+            ),
+            answer_teardown(&mut harness, vec![("LEGAL_ENTITY_GET", unnamed)])
+        );
+        assert_eq!(sent[0].payload, json!({ "tenant_id": tenant }));
+        let result = result.expect("dispatch");
+        assert_eq!(result.http_status, 404, "{}", result.envelope);
+        assert_eq!(
+            result.envelope["error_code"],
+            json!("LEGAL_ENTITY_NOT_FOUND")
+        );
+
+        // Fluxbee Cloud's: the tenant it claims, as it came; another shape is refused unsent.
+        let cloud = AdminOrigin::Mesh("SY.cloud@motherbee");
+        let (result, sent) = tokio::join!(
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "get_legal_entity",
+                Some(PRIMARY_HIVE_ID),
+                json!({ "tenant_id": tenant, "cursor": "ceo" }),
+                cloud,
+            ),
+            answer_teardown(&mut harness, vec![("LEGAL_ENTITY_GET", page.clone())])
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "tenant_id": tenant, "cursor": "ceo" })
+        );
+        assert_eq!(result.expect("dispatch").http_status, 200);
+        for params in [
+            json!({ "tenant_id": fluxbee_sdk::DEFAULT_ROOT_TENANT_ID }),
+            json!({ "tenant_id": tenant, "scope": "all" }),
+        ] {
+            let refused = dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                "get_legal_entity",
+                Some(PRIMARY_HIVE_ID),
+                params.clone(),
+                cloud,
+            )
+            .await
+            .expect("dispatch");
+            assert_eq!(refused.http_status, 403, "{params}: {}", refused.envelope);
+        }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+
+        // The catalog: a read with its route, the executor's too.
+        let spec = resolve_internal_action_spec("get_legal_entity").expect("registered");
+        assert!(matches!(
+            spec.route,
+            InternalActionRoute::Command("get_legal_entity")
+        ));
+        assert!(spec.requires_target);
+        let doc = build_admin_action_doc(spec);
+        assert_eq!(doc["read_only"], json!(true));
+        assert_eq!(doc["confirmation_required"], json!(false));
+        assert_eq!(
+            doc["path_patterns"],
+            json!(["GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity"])
+        );
+        assert_eq!(admin_methods_allowed_for_path(&path), vec!["GET"]);
+        assert_eq!(
+            doc["executor_contract"]["function_schema"]["required"],
+            json!(["hive", "tenant_id"])
+        );
+        assert!(executor_visible_action_specs(None)
+            .iter()
+            .any(|spec| spec.action == "get_legal_entity"));
+        let paging = admin_action_paging("get_legal_entity").expect("pages");
+        assert_eq!(paging.rows, "positions");
     }
 
     /// set_ilk_works_for and set_person_document are actions of the catalog with their routes,

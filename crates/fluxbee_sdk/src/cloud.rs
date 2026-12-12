@@ -108,6 +108,16 @@ pub const CLOUD_OP_ACTIONS: &[(&str, &str)] = &[
     // whether it runs now, never how to reach one. Like an exposure, the installation's: SY.cloud
     // refuses an envelope tenant_id.
     ("list_hives", "list_hives"),
+    // The tenant's legal entity, and a person's own data (docs/digital-executive-v1-layer-3.md §9,
+    // §14 "Step 1's contract"): Cloud is the only writer of the legal entity, which the operator
+    // and Archi only read. Each relays to the SY.admin action of its own name, always for the
+    // tenant Cloud claims, which SY.admin passes on to SY.identity; the writes SY.admin takes from
+    // SY.cloud@motherbee alone (`MeshAccess::Cloud`).
+    ("set_legal_entity", "set_legal_entity"),
+    ("set_position", "set_position"),
+    ("remove_position", "remove_position"),
+    ("get_legal_entity", "get_legal_entity"),
+    ("update_person", "update_person"),
 ];
 
 /// The params each of SY.deploy's orders takes from Fluxbee Cloud (docs/digital-executive-v1-stage-2.md
@@ -190,6 +200,11 @@ pub const CLOUD_EXPOSED_ACTIONS: &[&str] = &[
     "cd_tree",
     "set_person_document",
     "list_hives",
+    "set_legal_entity",
+    "set_position",
+    "remove_position",
+    "get_legal_entity",
+    "update_person",
 ];
 
 /// The [`CLOUD_EXPOSED_ACTIONS`] set computed from [`CLOUD_OP_ACTIONS`] (deduped, first-seen order).
@@ -320,7 +335,17 @@ pub fn cloud_action_catalog() -> Value {
         { "op": "cd_tree", "category": "relay",
           "summary": "YOUR tenant's tree (the envelope tenant_id), read when asked: its general infra, its EDs (its virtual persons, each with its document), each ED's parts (the identities that work for it, with their role, node and status), its connections and its deployments (source, version, state, each agent's assets, each IO's credential key names). Never a secret. No params." },
         { "op": "list_hives", "category": "relay",
-          "summary": "The installation's hives: {hives: [{hive_id, role, alive}], count}. role: motherbee, worker, ingress or egress (null while a hive's join is being accepted); alive: true while it runs and the main machine reaches it, false otherwise, null when the main machine cannot tell now. cd_deploy's params.hive takes a worker that is alive. Never an address or how a hive is reached. No envelope tenant_id, no params." }
+          "summary": "The installation's hives: {hives: [{hive_id, role, alive}], count}. role: motherbee, worker, ingress or egress (null while a hive's join is being accepted); alive: true while it runs and the main machine reaches it, false otherwise, null when the main machine cannot tell now. cd_deploy's params.hive takes a worker that is alive. Never an address or how a hive is reached. No envelope tenant_id, no params." },
+        { "op": "set_legal_entity", "category": "relay",
+          "summary": "Name YOUR tenant's legal entity (the envelope tenant_id): params.name, text of at most 128 bytes. The first call creates it, its ILK fixed by the tenant; a later one renames it and never makes a second. Returns {status, legal_entity (its ilk_id), tenant_id, name, created, document_hash}. Only Cloud writes the legal entity; the operator and Archi read it. The set-up's order: register the people (register_human), name the legal entity, write its positions from the top down, deploy an ED (cd_deploy), then write its position again with the ED as holder. TENANT_NOT_FOUND, TENANT_DELETED, INVALID_REQUEST: change the request. DOCUMENT_WRITE_FAILED and DB_NOT_READY (retryable): send it again." },
+        { "op": "set_position", "category": "relay",
+          "summary": "Write one position of YOUR tenant's legal entity (the envelope tenant_id), whole, created or replaced: params.position {id (yours: 1 to 64 lower case letters, digits and hyphens; it names the position in every other write), name (at most 128 bytes), reports_to (a position's id, or null for a top), holder (null, or {ilk, contact_channels}: a registered person of your tenant with an email, or an ED of it, and which of its channels, of email and phone, may be given to a contact), responsibilities ([{id, text, limits, approver}]: each id unique in the legal entity, text and limits at most 2048 bytes, approver a position's id or null for the position above)}. A person may hold several positions; a position has one holder at most. Identity checks the whole structure and refuses a change that breaks a rule, naming each in the detail; nothing changes. Returns {status, legal_entity, position (its id), created, document_hash}. LEGAL_ENTITY_NOT_FOUND (name it first), INVALID_POSITION, REPORTS_TO_UNKNOWN, REPORTS_IN_A_CYCLE, HOLDER_NOT_A_MEMBER, ED_WITHOUT_BOSS (an ED holder needs a filled position above it), RESPONSIBILITY_ID_TAKEN, APPROVER_UNKNOWN, LEGAL_ENTITY_TOO_LARGE (the whole past 1 MiB): change the request. DOCUMENT_WRITE_FAILED and DB_NOT_READY (retryable): send it again." },
+        { "op": "remove_position", "category": "relay",
+          "summary": "Remove one position of YOUR tenant's legal entity (the envelope tenant_id): params.id. Returns {status, legal_entity, position (its id), removed: true, document_hash}. POSITION_HAS_REPORTS while another position reports to it or a responsibility names it as approver: move them first (the detail names them). POSITION_NOT_FOUND (after a removal sent again, done), LEGAL_ENTITY_NOT_FOUND. DOCUMENT_WRITE_FAILED and DB_NOT_READY (retryable): send it again." },
+        { "op": "get_legal_entity", "category": "relay",
+          "summary": "YOUR tenant's legal entity (the envelope tenant_id), the one in force: {status, legal_entity, tenant_id, name, document_hash, positions, total, next_cursor while more follow}, its positions sorted by id, each as set_position wrote it, a page at a time (at most 64 KiB of them, or params.limit). Pass next_cursor as params.cursor until the answer has none; when document_hash changes between pages, read again from the first. A holder who is no longer a member of your tenant reads holder null and holder_gone (the ilk it was): the position is vacant. LEGAL_ENTITY_NOT_FOUND until it is named; INVALID_CURSOR: a cursor no page gave." },
+        { "op": "update_person", "category": "relay",
+          "summary": "Change a registered person's data in YOUR tenant (the envelope tenant_id): params.ilk_id + params.display_name (at most 128 bytes) and/or params.phone (at most 64 bytes; null removes it). Never the email, the key of the person's account, and never an ED's data, whose name, surname and email are born once (PERSON_IS_AN_ED). Returns {status, ilk_id, display_name, phone}, as they stand. ILK_NOT_FOUND, INVALID_ILK_TYPE (not a person), ILK_TENANT_MISMATCH (a person of another tenant), INVALID_REQUEST (neither field, or one out of its form): change the request. DB_NOT_READY (retryable): send it again." }
     ])
 }
 
@@ -407,7 +432,12 @@ mod tests {
                 "cd_catalog",
                 "cd_tree",
                 "set_person_document",
-                "list_hives"
+                "list_hives",
+                "set_legal_entity",
+                "set_position",
+                "remove_position",
+                "get_legal_entity",
+                "update_person"
             ]
         );
     }
@@ -663,6 +693,90 @@ mod tests {
             assert!(catalog.contains(words), "{words}");
         }
         assert_eq!(cloud_deploy_op_params("list_tokens"), None);
+    }
+
+    /// The tenant's legal entity and a person's data (docs/digital-executive-v1-layer-3.md §9, §14
+    /// "Step 1's contract"): each op relays to SY.admin's action of its own name, is exposed, acts
+    /// for the claimed tenant, and its summary names its params and its codes.
+    #[test]
+    fn the_legal_entity_ops_act_for_the_claimed_tenant_and_name_their_codes() {
+        let catalog = cloud_action_catalog();
+        let summary = |op: &str| -> String {
+            catalog
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["op"] == op)
+                .and_then(|entry| entry["summary"].as_str())
+                .unwrap_or_else(|| panic!("catalog has no {op}"))
+                .to_string()
+        };
+        let ops: &[(&str, &[&str])] = &[
+            (
+                "set_legal_entity",
+                &[
+                    "params.name",
+                    "created",
+                    "TENANT_NOT_FOUND",
+                    "DOCUMENT_WRITE_FAILED",
+                ],
+            ),
+            (
+                "set_position",
+                &[
+                    "params.position",
+                    "LEGAL_ENTITY_NOT_FOUND",
+                    "INVALID_POSITION",
+                    "REPORTS_TO_UNKNOWN",
+                    "REPORTS_IN_A_CYCLE",
+                    "HOLDER_NOT_A_MEMBER",
+                    "ED_WITHOUT_BOSS",
+                    "RESPONSIBILITY_ID_TAKEN",
+                    "APPROVER_UNKNOWN",
+                    "LEGAL_ENTITY_TOO_LARGE",
+                ],
+            ),
+            (
+                "remove_position",
+                &["params.id", "POSITION_HAS_REPORTS", "POSITION_NOT_FOUND"],
+            ),
+            (
+                "get_legal_entity",
+                &[
+                    "params.cursor",
+                    "params.limit",
+                    "holder_gone",
+                    "INVALID_CURSOR",
+                ],
+            ),
+            (
+                "update_person",
+                &[
+                    "params.ilk_id",
+                    "params.display_name",
+                    "params.phone",
+                    "Never the email",
+                    "PERSON_IS_AN_ED",
+                    "ILK_TENANT_MISMATCH",
+                ],
+            ),
+        ];
+        for (op, names) in ops {
+            assert_eq!(
+                admin_action_for_cloud_op(op),
+                Some(*op),
+                "{op} relays to its own name"
+            );
+            assert!(CLOUD_EXPOSED_ACTIONS.contains(op), "{op}");
+            let summary = summary(op);
+            assert!(
+                summary.contains("YOUR tenant") && summary.contains("(the envelope tenant_id)"),
+                "{op} acts for the claimed tenant"
+            );
+            for name in *names {
+                assert!(summary.contains(name), "{op}'s summary names {name}");
+            }
+        }
     }
 
     #[test]
