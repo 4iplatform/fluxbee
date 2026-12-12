@@ -2806,7 +2806,7 @@ pub(crate) mod tests {
             ..TurnOrigin::of_task(&due_task)
         };
         origin.hold(kept.clone());
-        assert_eq!(origin.held, [pedido.clone()]);
+        assert_eq!(origin.held, vec![pedido.clone()]);
         assert_eq!(origin.forwardable.as_ref(), Some(&forwardable));
         let block = crate::turn_files::alarm_kept_prompt_block(&origin).expect("a block");
         assert!(
