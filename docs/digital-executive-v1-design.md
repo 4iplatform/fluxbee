@@ -752,6 +752,9 @@ something that stops such an exchange, a decision on Slack's filter, the per-IO 
 
 ## 10. People: their positions and responsibilities
 
+**Replaced** (2026-12-12) by [layer 3, the legal entity's structure](digital-executive-v1-layer-3.md): the legal
+entity, its positions and responsibilities live in identity, written by Cloud. What follows is November's draft.
+
 ### 10.1 What the ED needs
 
 An ED needs to know its boss, and who in its company handles what, so it can pass a problem on.
