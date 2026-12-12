@@ -1,6 +1,7 @@
 # The Digital Executive v1: files in the messages it writes (A-473)
 
-**Status:** designed in the talk of 2026-12-11 (§0); not built. It closes FINDINGS A-473 (*"mandar files va a ser
+**Status:** designed in the talk of 2026-12-11 (§0); built for 0.1.208 (the operator: *"si, programalo y probalo en
+8.x como 0.1.208"*). It closes FINDINGS A-473 (*"mandar files va a ser
 necesario como attachment"*, 2026-12-09). It builds on the forwards ([digital-executive-v1-forwards](digital-executive-v1-forwards.md),
 live in 0.1.205) and on the cases ([digital-executive-v1-cases](digital-executive-v1-cases.md)).
 
@@ -106,6 +107,9 @@ as `promote` does; a watcher on the other hive noted when it was there whole, ev
 
 The two directions agree, so the hives' clocks add nothing that matters. It is the watcher's 10 s
 (`fsWatcherDelayS`) and then the copy: more than twice the IO's 5 s wait. The files were removed after, on both.
+
+The direction (the operator, 2026-12-12): *"cuando en realidad el blob este en un NAS va a ser casi inmediato,
+ahora sera asi"*: a blob on shared storage is on every hive at once; until then, Syncthing's times.
 
 ## 7. Its gate (on 8.x)
 
