@@ -1,7 +1,8 @@
 # The Digital Executive v1: files in the messages it writes (A-473)
 
-**Status:** designed in the talk of 2026-12-11 (§0); built for 0.1.208 (the operator: *"si, programalo y probalo en
-8.x como 0.1.208"*). It closes FINDINGS A-473 (*"mandar files va a ser
+**Status:** designed in the talk of 2026-12-11 (§0); LIVE in 0.1.208 (2026-12-12; the operator: *"si, programalo y
+probalo en 8.x como 0.1.208"*). Its gate: §7; a file of the message asked to go alone went by forward (FINDINGS A-489),
+the cards' words for 0.1.209. It closes FINDINGS A-473 (*"mandar files va a ser
 necesario como attachment"*, 2026-12-09). It builds on the forwards ([digital-executive-v1-forwards](digital-executive-v1-forwards.md),
 live in 0.1.205) and on the cases ([digital-executive-v1-cases](digital-executive-v1-cases.md)).
 

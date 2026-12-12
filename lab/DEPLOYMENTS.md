@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.207** | 2026-12-11 | `344d4032` | motherbee + spokes (core): ai.generic warns of a missing person only for a person's message an IO wrote, not at each request a capability's door passes (A-478); the AI SDK's frame-limit test writes no blob (A-480) | ✅ live; its gate, 10 PASS and 0 FAIL: `oeeasy-support` 2's agent took a question with no warning; the test passes as root on fb-build, no blob left | snapshot `pre-srcilk-0-1-207` |
+| **0.1.208** | 2026-12-11 | `2b812ebd` | motherbee + spokes (core): the ED's files in the messages it writes (A-473): `files` in `case_write`, `case_tell` and `task_add` names a file of the turn (one it made, one of the message it answers, one its alarm keeps); `task_add` keeps files and a message to forward in `cases.db` | ✅ live; its gate, 27 PASS, 3 FAIL and 2 SEE: a made spreadsheet went to Carlos and left Juan's answer; a message kept 3 minutes was forwarded at its time; asked to send a PDF Juan sent, the ED forwarded his mail (A-489, the cards' words, for 0.1.209) | snapshot `pre-files-0-1-208` |
+| **0.1.207** | 2026-12-11 | `344d4032` | motherbee + spokes (core): ai.generic warns of a missing person only for a person's message an IO wrote, not at each request a capability's door passes (A-478); the AI SDK's frame-limit test writes no blob (A-480) | ✅ live, then 0.1.208; its gate, 10 PASS and 0 FAIL: `oeeasy-support` 2's agent took a question with no warning; the test passes as root on fb-build, no blob left | snapshot `pre-srcilk-0-1-207`, dropped |
 | **0.1.206** | 2026-12-11 | `1090ca40` | motherbee + spokes (core): a forward the ED writes to someone new always goes as `Fwd: ` and the forwarded subject, the ED's `Subject:` line left out (A-488) | ✅ live, then 0.1.207; its gate, 15 PASS and 0 FAIL: the forward to the gate's Gmail mailbox as `Fwd: Catalogo 92B23`, `fwdask` again | snapshot `pre-fwdsubject-0-1-206`, dropped |
 | **0.1.205** | 2026-12-11 | `513c97d2` | motherbee + spokes (core): an ED forwards the message it answers, with its files, to someone new (`case_write`) or to someone of the case in their thread (`case_tell`), across channels; a person with no name has none in identity's shared memory (A-483); `list_hives`' tenant refusal names no exposure (A-487) | ✅ live, then 0.1.206; its gate, 38 PASS and 2 FAIL: the forwards whole with their PDFs, a 150 KiB mail whole, none of a machine's mail or a bounce; one FAIL the gate tool's, one A-488 (a forward under the ED's own subject, without `Fwd: `) | snapshot `pre-forwards-0-1-205`, dropped |
 | **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live, then 0.1.205; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204`, dropped |
@@ -216,6 +217,59 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.208 — The ED's files in the messages it writes (A-473)
+
+- **Date:** 2026-12-12 (01:59Z; 2026-12-11 ART) · **Previous version:** 0.1.207 · **Commit:** `2b812ebd`.
+- **Scope:** motherbee and the three spokes (core); the AI SDK (`turn_files`, the case and task tools, `cases.db`'s
+  shape 2) and ai.generic, on `coa/a473-files`. CI green at the second push: the first failed on one clippy lint of a
+  new test (`cloned_ref_to_slice_refs`).
+- **Why:** FINDINGS A-473, designed in docs/digital-executive-v1-files.md; the operator: *"si, programalo y probalo en
+  8.x como 0.1.208"*.
+- **What changed:**
+  - `files` (names, at most 8) in `case_write`, `case_tell` and `task_add`: a file the ED made in the turn, one of the
+    message it answers (by the name it came with), or one the alarm that woke the turn keeps. Refused: `no_such_file`,
+    `two_files_named`, `file_gone`, and `file_not_written` (a made file the blob could not take; it may be tried again).
+  - A made file a message or an alarm takes leaves the turn's answer; one no message took stays in it.
+  - `task_add` keeps files and the message to forward (`forward`) in `cases.db`'s `case_alarm_files`, which goes with
+    its alarm (`ON DELETE CASCADE`). The alarm's turn lists them, and `task_move` in that turn keeps them again.
+  - The tool catalog: 73,441 bytes of the 78,643 A-404's bound allows (70,188 before).
+- **Build:** on fb-build, 21.5 min (01:36:51-01:58:20Z), its root workspace 11m37s: the AI SDK changed, so the crates
+  on it build again, as in the releases of 24-27 min before. Published in 18 s.
+- **The deploy:** `ops deploy 0.1.208 --snapshot pre-files-0-1-208 --drop pre-srcilk-0-1-207`, from 01:59:27Z, in
+  244 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 30.0 s |
+  | the motherbee's apt | 114.8 s |
+  | its admin on the version | 39.0 s |
+  | the spokes answering | 8.5 s |
+  | the installation update call | 21.1 s |
+  | the hives on the target | 18.8 s (worker1 last, 38.6 s after the call) |
+  | health | 5.9 s |
+
+  The timeline (01:59-02:04Z) has no ERROR, and 73 WARN, the deploy's usual ones.
+- **The standing ED:** the mail sent during the deploy (01:59:32Z) was answered once; after it, both nodes on 0.1.208
+  with the mailbox connected; a new mail answered in 12.6 s. `files`: its PDF and Excel file came in its answer,
+  attached and read (12.8 s): a made file no message takes stays in the answer.
+- **Checked** (02:04-02:15Z; 27 PASS, 3 FAIL, 2 SEE):
+  - **`smoke`:** a throwaway node RUNNING in 4.2 s on 0.1.208, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **`filemade`:** Juan asked for a spreadsheet for Carlos: Carlos got `Pedidos_CA433.xlsx` in Laura's mail 10 s
+    after Juan's; Juan's answer had no file; the case's line: *"You wrote to Carlos Medina …, with Pedidos_CA433.xlsx."*
+  - **`fwdlater`:** *"en 3 minutos reenviale este mail a Carlos"*: the alarm kept the message in `cases.db`, nothing
+    went before its time, and Carlos got the forward, with its block and the PDF, 169 s after; the alarm's rows were
+    gone after its turn.
+  - **`fileboth`:** a spreadsheet for Juan and for Carlos: the ED made two, one in each mail (SEE).
+  - **`nofile`:** a PDF the mail does not carry: nothing went to Carlos, and Juan was asked for it (SEE).
+  - **FAIL, `filegot` and `filelater` (A-489):** asked *"mandale este PDF a Carlos"*, now and in 3 minutes, the ED
+    forwarded Juan's mail (`Fwd: `, his text below), where §2 sends the PDF alone with the ED's words. The PDF reached
+    Carlos both times, the later one at its time (the alarm kept the message). The cards never say that a file of the
+    message goes alone in `files` while `forward` sends the whole message, and `case_tell`'s sends what the message
+    *carries* by `forward`. The cards' words go in 0.1.209.
+  - **FAIL, the gate tool's:** `filelater` asked for 150 s at least, and the ED set 23:09 from 23:06:55 (a `due` is
+    whole minutes on the turn's clock): 121 s. Fixed in the tool (115 s).
+  - **`errors`:** the deploy's own warnings, and A-488's three for a `Subject:` line written beside `forward`.
 
 ## 0.1.207 — No warning for a node's message with no person (A-478), and a test that writes no blob (A-480)
 
