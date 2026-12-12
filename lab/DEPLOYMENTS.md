@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.209** | 2026-12-11 | `421904bd` | motherbee + spokes (core): the cards' words for `files` and `forward` (A-489): a file of the message the ED answers goes alone in `files`, `forward` when its writer asks that the message itself go | ✅ live; its gate, 19 PASS and 4 FAIL: A-489 not fixed (asked to send Juan's PDF, the ED still forwarded his mail, now and by the alarm), and a case's answer with a PDF now reaches Juan as the PDF alone, not forwarded (the forwards' §1.2) | snapshot `pre-cards-0-1-209` |
+| **0.1.210** | 2026-12-12 | `b1ee576c` | motherbee + spokes (core): the form is the ED's (A-489): 0.1.209's card words reverted to 0.1.208's, which say what `files` and `forward` do with no preference between them | ✅ live; its gate, 20 PASS: asked to send Juan's PDF, now and in 3 minutes, the ED forwarded his mail, Carlos got the PDF and nobody else did; a case's answer with a PDF reached Juan forwarded again (the forwards' §1.2); asked to forward, it forwarded | snapshot `pre-outcome-0-1-210` |
+| **0.1.209** | 2026-12-11 | `421904bd` | motherbee + spokes (core): the cards' words for `files` and `forward` (A-489): a file of the message the ED answers goes alone in `files`, `forward` when its writer asks that the message itself go | ✅ live, then 0.1.210; its gate, 19 PASS and 4 FAIL: A-489 not fixed (asked to send Juan's PDF, the ED still forwarded his mail, now and by the alarm), and a case's answer with a PDF now reaches Juan as the PDF alone, not forwarded (the forwards' §1.2) | snapshot `pre-cards-0-1-209`, dropped |
 | **0.1.208** | 2026-12-11 | `2b812ebd` | motherbee + spokes (core): the ED's files in the messages it writes (A-473): `files` in `case_write`, `case_tell` and `task_add` names a file of the turn (one it made, one of the message it answers, one its alarm keeps); `task_add` keeps files and a message to forward in `cases.db` | ✅ live, then 0.1.209; its gate, 27 PASS, 3 FAIL and 2 SEE: a made spreadsheet went to Carlos and left Juan's answer; a message kept 3 minutes was forwarded at its time; asked to send a PDF Juan sent, the ED forwarded his mail (A-489, the cards' words, for 0.1.209) | snapshot `pre-files-0-1-208`, dropped |
 | **0.1.207** | 2026-12-11 | `344d4032` | motherbee + spokes (core): ai.generic warns of a missing person only for a person's message an IO wrote, not at each request a capability's door passes (A-478); the AI SDK's frame-limit test writes no blob (A-480) | ✅ live, then 0.1.208; its gate, 10 PASS and 0 FAIL: `oeeasy-support` 2's agent took a question with no warning; the test passes as root on fb-build, no blob left | snapshot `pre-srcilk-0-1-207`, dropped |
 | **0.1.206** | 2026-12-11 | `1090ca40` | motherbee + spokes (core): a forward the ED writes to someone new always goes as `Fwd: ` and the forwarded subject, the ED's `Subject:` line left out (A-488) | ✅ live, then 0.1.207; its gate, 15 PASS and 0 FAIL: the forward to the gate's Gmail mailbox as `Fwd: Catalogo 92B23`, `fwdask` again | snapshot `pre-fwdsubject-0-1-206`, dropped |
@@ -218,6 +219,48 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.210 — The form is the ED's (A-489)
+
+- **Date:** 2026-12-12 (17:17Z; 14:17 ART) · **Previous version:** 0.1.209 · **Commit:** `b1ee576c`.
+- **Scope:** motherbee and the three spokes (core); the AI SDK's case and task cards and the tool catalog, on
+  `coa/a489-outcome`, CI green.
+- **Why:** 0.1.209's words did not steer the model (FINDINGS A-489), and moved a case's forward to a file alone. The
+  operator: *"si, me cierra, arrancá por A-489 así"*: both forms deliver what was asked; whose words reach whom is the
+  order's rule, which the forwards' §0.3 and A-486 keep. The files design gains §8.
+- **What changed:** 8cf72c57 and 421904bd reverted: the cards say what `files` and `forward` do, with no preference
+  between them, as 0.1.208 did. `forward` to someone new still only when the message's writer asks, and `case_tell`'s
+  limit again forwards what the message *"says or carries"*.
+- **Build:** on fb-build, 22.5 min (16:54:06-17:16:38Z). Published in 15 s.
+- **The deploy:** `ops deploy 0.1.210 --snapshot pre-outcome-0-1-210 --drop pre-cards-0-1-209`, from 17:17:37Z, in
+  262 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 32.0 s |
+  | the motherbee's apt | 119.9 s |
+  | its admin on the version | 41.5 s |
+  | the spokes answering | 9.0 s |
+  | the installation update call | 27.6 s |
+  | the hives on the target | 14.0 s (worker1 last, 39.5 s after the call) |
+  | health | 7.7 s |
+
+  The timeline (17:17-17:23Z) has no ERROR, and 80 WARN: the deploy's usual ones (nodes disconnected as they restart,
+  the WAN's and identity's stream reconnecting, the egress notice) and the smoke's node.
+- **The standing ED:** the mail sent during the deploy (17:17:40Z) was answered once, at 17:17:43Z, before its node
+  restarted; after it, both nodes on 0.1.210 with the mailbox connected; a new mail answered in 4.6 s.
+- **Checked** (17:23-17:30Z; 20 PASS). The gate tool now checks where a file goes and that nobody else gets it, never
+  its form (the files design §8):
+  - **`smoke`:** a throwaway node RUNNING in 8.7 s on 0.1.210, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **`filegot`:** *"mandale este PDF a Carlos"*: Carlos got Juan's mail forwarded (`Fwd: `), its PDF read; no other
+    lab person got a mail: 4 PASS.
+  - **`filelater`:** the same in 3 minutes: the alarm kept the message to forward, Carlos got it 175 s after Juan's
+    mail, nobody else did, and the alarm's references were let go: 6 PASS.
+  - **`fwdcase`:** Carlos answered a case with the signed remito, and Juan got it in his thread, Carlos's mail forwarded
+    with the PDF, as the forwards' §1.2 has it: 5 PASS.
+  - **`fwdask`:** asked to forward his mail, the ED forwarded it (the block, the PDF): 5 PASS.
+  - **`errors`:** the restarts' reconnects, and two of A-488's warnings (a `Subject:` line the model wrote in a
+    forward, left out). **`kept`:** empty.
 
 ## 0.1.209 — The cards' words for `files` and `forward` (A-489)
 

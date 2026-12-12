@@ -1,10 +1,11 @@
 # The Digital Executive v1: files in the messages it writes (A-473)
 
 **Status:** designed in the talk of 2026-12-11 (§0); LIVE in 0.1.208 (2026-12-12; the operator: *"si, programalo y
-probalo en 8.x como 0.1.208"*). Its gate: §7; a file of the message asked to go alone went by forward (FINDINGS A-489):
-the form is the ED's, and the gate checks where the file goes (§8, 0.1.210). It closes FINDINGS A-473 (*"mandar files va a ser
-necesario como attachment"*, 2026-12-09). It builds on the forwards ([digital-executive-v1-forwards](digital-executive-v1-forwards.md),
-live in 0.1.205) and on the cases ([digital-executive-v1-cases](digital-executive-v1-cases.md)).
+probalo en 8.x como 0.1.208"*). Its gate: §7; a file of the message asked to go alone went by forward
+(FINDINGS A-489): the form is the ED's, and the gate checks where the file goes (§8, LIVE in 0.1.210, 2026-12-12).
+It closes FINDINGS A-473 (*"mandar files va a ser necesario como attachment"*, 2026-12-09). It builds on the
+forwards ([digital-executive-v1-forwards](digital-executive-v1-forwards.md), live in 0.1.205) and on the cases
+([digital-executive-v1-cases](digital-executive-v1-cases.md)).
 
 **What it builds:** the ED sends a file in a message it writes to someone of a case or to someone new, now or later
 with an alarm. Today a file the ED makes goes only in its answer, and an alarm keeps text alone.
