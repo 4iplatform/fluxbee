@@ -1,6 +1,7 @@
 # The Digital Executive v1: layer 3, the legal entity's structure
 
-**Status:** designed in the talk of 2026-12-12 (§0), written for the operator's review. Nothing is built. It
+**Status:** designed in the talk of 2026-12-12 (§0), reviewed by the operator the same day; the plan of its
+build in §14, for their OK. Nothing is built. It
 rebuilds November's draft of the profile ([the ED's design](digital-executive-v1-design.md) §10; notes §22–§24 of
 [the talk](digital-executive-v1.md)), which it replaces.
 
@@ -116,7 +117,7 @@ Layer 3 is the only one with many sources and editors. §2 names each piece's.
 - **Now governs.** Each write replaces the structure whole. The SHM names the one in force; old files stay as a log.
 - **Public:** an ED answers anyone who asks who handles what.
 
-**Proposed:**
+**Decided** in the review (the operator, 2026-12-12: *"si, coincido"*):
 
 - **Its document's bound: 1 MiB.** A person's document is at most 64 KiB (`PERSON_DOCUMENT_MAX_BYTES`), enough for
   some 200 members. 1 MiB holds thousands without splitting. It is a file the hives receive; the SHM holds only its
@@ -130,7 +131,8 @@ Layer 3 is the only one with many sources and editors. §2 names each piece's.
 **Decided** (§0, points 4, 13): the needs are the company's. Positions and their responsibilities exist whether
 anyone fills them or not, and are formalized first.
 
-**Proposed**, the structure's shape:
+**Decided** (the operator, 2026-12-12: *"si, los cinco puntos me cierran"*, with point 3 corrected), the structure's
+shape:
 
 - **A position:** an id, a name (*"Gerente comercial"*), the position it answers to, its general responsibilities,
   and who fills it, or nobody.
@@ -141,7 +143,9 @@ anyone fills them or not, and are formalized first.
 - **A person's boss:** whoever fills the nearest filled position above theirs.
 - **A position with nobody:** its responsibilities stay. A problem passed to it goes to whoever fills the nearest
   filled position above.
-- **One person in two positions:** allowed, as in a small company. An ED fills one position.
+- **One person in two positions,** a human or an ED: allowed, as in a small company. For an ED, that is the
+  responsibility of whoever builds it and the legal entity: *"si no es capaz ira a su jefe asi hasta llegar al
+  humano"*.
 - **The particular responsibilities are not in it:** they are the capabilities' (§2), atomic and about a task's
   detail. The general ones are what a member needs to know what they own and where everything else goes.
 
@@ -163,7 +167,7 @@ Laura's boss is Juan. A discount beyond R1's limits goes to P2, which approves.
 
 **Decided** (§0, point 9): the structure is law. Identity refuses a write whole when any rule fails, and says which.
 
-**Proposed**, the rules:
+**Decided** in the review (*"si, identity es la fuente de verdad de este esquema rigido"*), the rules:
 
 - whoever fills a position is a registered person of the legal entity's tenant (a human with an email, or an ED),
   never an agent. This keeps the data consistent; a tenant still grants no permission;
@@ -240,9 +244,9 @@ email, eso lo sabe solo el modelo"*, one or more (a quote may go by two).
 - **Why it can work:** on 0.1.198 two EDs thanked each other three times each in 27 s; from 0.1.199, with
   `no_answer`'s card, one thanked once and the other left it unanswered (FINDINGS A-477, A-457).
 - **The fuse** is the software's: each ED counts the messages between EDs of each root in its `cases.db`. Past a
-  bound that never trips in normal work (proposed: 20), a send is refused with *"escalate to your boss"*, and the log
-  keeps it. The internal path has no mail bound (5 answers in 10 minutes, `nodes/io/email/src/notice.rs`), and two
-  models with no brake spend hundreds of turns in minutes.
+  bound that never trips in normal work (20, decided with §4's points), a send is refused with *"escalate to your
+  boss"*, and the log keeps it. The internal path has no mail bound (5 answers in 10 minutes,
+  `nodes/io/email/src/notice.rs`), and two models with no brake spend hundreds of turns in minutes.
 
 ---
 
@@ -281,7 +285,8 @@ part of the cards' text moves to the turn's recipe, and the bound is Fluxbee's o
 
 **Decided** (§0, point 5): Cloud is the only writer of the legal entity.
 
-**Proposed**, three new operations through SY.cloud and SY.admin, as `set_ed_settings` goes today:
+**Decided** in the review (*"lo demas concuerdo, nuevas funciones"*), three new operations through SY.cloud and
+SY.admin, as `set_ed_settings` goes today:
 
 | Operation | What it does |
 | --- | --- |
@@ -324,7 +329,6 @@ Listed in the talk, so the north is not lost:
 
 ## 12. Open, for the build
 
-- The fuse's bound (proposed 20 messages between EDs per root).
 - The tool catalog's bound (§8).
 - The recipe's exact words, and the turn blocks' size.
 - What the receiving ED sees, in detail, once it runs: *"esto no es simple y no quiero entrar en casos"*.
@@ -337,3 +341,77 @@ Listed in the talk, so the north is not lost:
 through a circuit with a human; they close the company's rules, and the rules adapt as the company lives and its
 members decide. They are kept on the legal entity. Every legal entity would have an ED for continuous improvement
 and operational practices. The details for resolving a task also live there, beside the capabilities.
+
+---
+
+## 14. How it is built
+
+**The method,** as every change: each step on its own branch, compiled and tested by GitHub's CI, never on the Mac;
+one release; its gate on 8.x, with its times measured, the standing ED before, during and after the deploy, and the
+smoke. Each step leaves something working that the next one uses; none is thrown away. The steps go in order, each
+on the operator's OK.
+
+**Why this order:** the structure is law (§0, point 9), so it comes first; an ED reads the structure before it acts
+on it; the capabilities' particular responsibilities come last, because the general level is enough to know where a
+problem goes, and the cards refine the ED's own limits.
+
+**Cloud's screen** is the Cloud team's: the contract is written in step 1 so they can build it meanwhile. The gates
+use Cloud's door, as the gates of `cd_*` did.
+
+### Step 1: the law, in identity and Cloud's contract (A-490)
+
+- **identity:** the `legal_entity` type (code 3 of the SHM's `ilk_type`, beside human 0, agent 1 and system 2, in the
+  three copies, with no change of layout); its document, the structure, with its 1 MiB bound; §5's rules; one per
+  tenant; the one in force governs; the refusal to delete a person who fills a position; `update_person`.
+- **SY.admin and SY.cloud:** `set_legal_entity`, `get_legal_entity`, `update_person`, in the list of Cloud's actions;
+  their contract in [the Cloud API](io-cloud-api.md).
+- **SY.deploy:** refuses to remove an ED that fills a position.
+- **Its gate:** through Cloud's door, a legal entity for the test tenant, with the lab's people and the test EDs:
+  written and read; each rule of §5 broken once and refused with its reason; a person's phone changed; the removal
+  of a placed ED refused, then done after it leaves the structure; the document on worker1, and how long it takes to
+  get there.
+- **It leaves:** the structure in identity, written by Cloud. No ED uses it yet.
+
+### Step 2: the ED reads its place (A-491)
+
+- **The AI SDK and ai.generic:** the turn's place (§8), read from its legal entity's document and kept until its hash
+  moves; what the writer is to it; `org_chart`; an ED with no place, told so in its turn.
+- **Its gate:** a placed ED tells a contact who handles what, never a limit; knows its boss; takes a decision beyond
+  its limits to whoever approves, with the case tools it has; tells a contact who owns what is not its own; an ED
+  with no place cannot act as a member.
+- **It leaves:** EDs that know the structure and escalate to people.
+
+### Step 3: the movements (A-492)
+
+- **The AI SDK:** `case_pass`; `case_write` and `case_tell` with members, responsibilities and channels; the internal
+  path between EDs, for a pass and a consult, with the history and the case's references; `no_answer` for an ED's
+  message; the fuse.
+- **The native ED's package,** its next version: the recipe (§7).
+- **io.email.imap:** a mail with copies, for a pass's introduction.
+- **Read in the code first:** how a message goes between two consciouses, through the router and the user policy, as
+  the conscious's request to a capability goes.
+- **One release, or two** when the IO's copies are ready first: different binaries, a gate each.
+- **Its gate,** with two test EDs of one legal entity:
+  - a client's mail to the support ED, passed to the sales ED: the introduction in copy, the client answers the
+    sales ED, the support ED is out; the client writes to the old thread, and it reaches the new owner;
+  - a consult between two EDs, private;
+  - a pass to a person, by mail;
+  - the recipe holding: no thanks back and forth, nothing sent back to who passed it;
+  - the fuse, by tests, and the counts watched live.
+- **It leaves:** problems that flow between EDs and people as the structure says.
+
+### Step 4: the capabilities (A-493)
+
+- **Archi:** a capability's package declares its particular responsibilities, their limits as blanks.
+- **SY.deploy and identity:** at deploy, the responsibilities written as the document of the capability's ILK, which
+  identity now allows.
+- **The AI SDK:** the ED's turn shows them; `ask_capability`'s result may carry files, which join the turn's files.
+- **wf-generic:** a capability's `reply` and `notify` may carry files.
+- **Its gate:** a new version of `oeeasy-support` with its responsibilities, on the gate ED: they are in its turn and
+  nobody else reads them; a test capability that returns a PDF, which the ED sends to a contact.
+- **It leaves:** layer 3 whole.
+
+### The test data
+
+The test tenant's legal entity stays while the test EDs stay (the operator's order to keep them). A legal entity
+goes with its tenant's deletion, which only Fluxbee Cloud does.
