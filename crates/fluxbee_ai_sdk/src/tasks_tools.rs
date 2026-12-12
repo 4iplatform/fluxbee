@@ -19,6 +19,9 @@
 //!   for its person and says so. The task is set first, then its case keeps it in one write; one
 //!   its case did not keep is canceled. `task_move` and `task_close` keep the case's alarm as
 //!   SY.timer has it, with a line in its log. SY.timer changes in nothing.
+//! - **An alarm keeps files and a message** (docs/digital-executive-v1-files.md §3): `task_add`'s
+//!   `files`, files of the turn written to the blob then, and `forward`, the turn's message, are
+//!   kept beside the alarm in the ED's cases, never in SY.timer's payload; its due turn holds them.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -34,11 +37,11 @@ use fluxbee_sdk::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::cases::{CaseAlarm, CaseId, Cases};
+use crate::cases::{AlarmKept, CaseAlarm, CaseId, Cases};
 use crate::cases_tools::{
-    case_named, cases_unavailable_error, no_such_case_error, opened_sentence, read_entries,
-    refusal_error, reopened_sentence, room_for_a_case, store_error, too_many_cases_error,
-    turn_case, CASE_INPUT,
+    case_named, cases_unavailable_error, no_such_case_error, not_forwardable,
+    not_forwardable_error, opened_sentence, read_entries, refusal_error, reopened_sentence,
+    room_for_a_case, store_error, too_many_cases_error, turn_case, CASE_INPUT,
 };
 use crate::ed_time::EdZone;
 use crate::function_calling::{
@@ -48,6 +51,7 @@ use crate::tasks::{
     one_line, task_mark, PendingTasks, Task, TaskId, TaskPayload, TASK_DUE_MAX, TASK_DUE_MIN,
     TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_WHAT_MAX_CHARS,
 };
+use crate::turn_files::{files_errors, files_input, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::{AiSdkError, Result};
 
@@ -99,8 +103,15 @@ const ADD_CASE_LIMIT: &str =
     case about `what` opens in this conversation, for its person: the answer says so.";
 
 const ADD_RETURNS: &str =
-    "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its \
-    template, and its case.";
+    "`{status: \"ok\", id, task, case, opened?, reopened?, keeps?}`: the task in \
+    its template, and its case.";
+
+const ADD_FILES_INPUT: &str = "Files of your turn the alarm keeps for its turn, by name: one you \
+    made in it, or one of the message you answer. When due, its turn lists them, and you send them \
+    then (case_write or case_tell). A file you made and keep so leaves your reply.";
+
+const ADD_FORWARD_INPUT: &str = "true: the alarm keeps the message you are answering, whole, \
+    with its files, to forward when due (case_write or case_tell with `forward`).";
 
 const LIST_SUMMARY: &str = "List your pending tasks, the soonest first, each in its template.";
 
@@ -648,6 +659,7 @@ struct TaskAccess {
     ed: Option<String>,
     zone: EdZone,
     origin: TurnOrigin,
+    files: Arc<TurnFiles>,
 }
 
 impl TaskAccess {
@@ -707,16 +719,19 @@ impl TaskAccess {
     }
 
     /// The task this turn is due for was set again at `due_ms` (`task_move`): it is again an alarm
-    /// of the case it was one of (`TurnOrigin::due_case`), with `line` in the case's log; a case
-    /// closed in this turn opens again (cases §2.3). The case, if it keeps it; a refusal or a store
-    /// that failed is a WARN, and the task comes due with no case.
+    /// of the case it was one of (`TurnOrigin::due_case`), keeping what the turn holds from it
+    /// (files, a message to forward), with `line` in the case's log; a case closed in this turn
+    /// opens again (cases §2.3). The case, if it keeps it; a refusal or a store that failed is a
+    /// WARN, and the task comes due with no case.
     fn alarm_again(&self, task: &TaskId, due_ms: i64, line: &str) -> Option<CaseId> {
         let case = self.origin.due_case.as_ref()?;
+        let held = self.origin.held_by_alarm();
         let kept = self.cases.store().and_then(|store| {
             store.set_alarm(
                 case,
                 task,
                 due_ms,
+                &held,
                 Some(line),
                 Utc::now().timestamp_millis(),
             )
@@ -776,7 +791,8 @@ pub struct TaskMoveTool {
 /// The four tools over the node's tasks, for one turn: `cases` the node's (`Cases`), each task an
 /// alarm of one; `ed` the ED the agent speaks as when the turn starts, None while identity does
 /// not confirm it; `zone` the ED's (the store's, `OwnFiles::zone`); `origin` the turn's
-/// (`TurnOrigin::of_turn`, or on a task's own turn `TurnOrigin::of_task` with its case).
+/// (`TurnOrigin::of_turn`, or on a task's own turn `TurnOrigin::of_task` with its case); `files`
+/// the turn's (`TurnFiles`).
 #[derive(Clone)]
 pub struct TaskToolsProvider {
     access: TaskAccess,
@@ -789,6 +805,7 @@ impl TaskToolsProvider {
         ed: Option<String>,
         zone: EdZone,
         origin: TurnOrigin,
+        files: Arc<TurnFiles>,
     ) -> Self {
         Self {
             access: TaskAccess {
@@ -799,6 +816,7 @@ impl TaskToolsProvider {
                     .filter(|ed| !ed.is_empty()),
                 zone,
                 origin,
+                files,
             },
         }
     }
@@ -822,6 +840,10 @@ struct TaskAddArgs {
     what: String,
     #[serde(default)]
     case: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    forward: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -918,7 +940,9 @@ impl AgentTool for TaskAddTool {
                         "maxLength": TASK_WHAT_MAX_CHARS,
                         "description": WHAT_INPUT
                     },
-                    "case": {"type": "string", "description": CASE_INPUT}
+                    "case": {"type": "string", "description": CASE_INPUT},
+                    "files": files_input(ADD_FILES_INPUT),
+                    "forward": {"type": "boolean", "description": ADD_FORWARD_INPUT}
                 },
                 "required": ["due", "what"],
                 "additionalProperties": false
@@ -934,6 +958,10 @@ impl AgentTool for TaskAddTool {
                     "type": "string",
                     "description": "The closed case `case` named, open again."
                 });
+                output["properties"]["keeps"] = json!({
+                    "type": "string",
+                    "description": "What the alarm keeps for its turn: files, a message."
+                });
                 output["required"] = json!(["status", "id", "task", "case"]);
                 output
             },
@@ -947,14 +975,22 @@ impl AgentTool for TaskAddTool {
                 timer_unavailable_error(),
                 no_such_case_error(),
                 too_many_cases_error(),
-                cases_unavailable_error(),
-            ],
+                not_forwardable_error(),
+            ]
+            .into_iter()
+            .chain(files_errors())
+            .chain([cases_unavailable_error()])
+            .collect(),
         }
     }
 
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
-        let args: TaskAddArgs = arguments(TASK_ADD_TOOL, "{due, what, case?}", arguments_value)?;
+        let args: TaskAddArgs = arguments(
+            TASK_ADD_TOOL,
+            "{due, what, case?, files?, forward?}",
+            arguments_value,
+        )?;
         let access = &self.access;
         if let Err(error) = access.confirmed(TASK_ADD_TOOL) {
             return Ok(error);
@@ -995,6 +1031,36 @@ impl AgentTool for TaskAddTool {
             Ok(checked) => checked,
             Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
         };
+        // What the alarm keeps for its turn (files §3): files of the turn, written to the blob now,
+        // and the turn's message to forward.
+        let forward = match (args.forward, &access.origin.forwardable) {
+            (false, _) => None,
+            (true, Some(forwardable)) => serde_json::to_value(forwardable).ok(),
+            (true, None) => {
+                let error = not_forwardable(TASK_ADD_TOOL);
+                return Ok(refused(access, TASK_ADD_TOOL, None, error, started));
+            }
+        };
+        let files = match access.files.named(TASK_ADD_TOOL, &args.files)? {
+            Ok(files) => files,
+            Err(error) => return Ok(refused(access, TASK_ADD_TOOL, None, error, started)),
+        };
+        let forwarded = access
+            .origin
+            .forwardable
+            .as_ref()
+            .filter(|_| forward.is_some())
+            .map(|forwardable| format!("the message of {} to forward", forwardable.writer));
+        let keeps = match (files.blobs.is_empty(), forwarded) {
+            (true, None) => None,
+            (true, Some(forwarded)) => Some(forwarded),
+            (false, None) => Some(files.listed()),
+            (false, Some(forwarded)) => Some(format!("{} and {forwarded}", files.listed())),
+        };
+        let alarm_kept = AlarmKept {
+            files: files.blobs.clone(),
+            forward,
+        };
         let payload = TaskPayload {
             what: what.clone(),
             set_at_utc_ms: now.timestamp_millis(),
@@ -1009,15 +1075,18 @@ impl AgentTool for TaskAddTool {
             }
         };
         // Its case keeps it, in one write: the case named, or the one it opens with it.
+        let keeping = keeps
+            .as_ref()
+            .map_or_else(String::new, |keeps| format!(", keeping {keeps}"));
         let line = format!(
-            "The alarm {} was set, due {}: {what}",
+            "The alarm {} was set, due {}{keeping}: {what}",
             task.id,
             access.zone.day_date_time(at(due))
         );
         let now_ms = Utc::now().timestamp_millis();
         let kept = match case {
             Some(case) => store
-                .set_alarm(&case, &task.id, due, Some(&line), now_ms)
+                .set_alarm(&case, &task.id, due, &alarm_kept, Some(&line), now_ms)
                 .map(|kept| {
                     kept.map(|reopened| {
                         let reopened = reopened.then(|| reopened_sentence(&case));
@@ -1033,12 +1102,14 @@ impl AgentTool for TaskAddTool {
                     due_ms: due,
                 });
                 new.lines.push(line);
-                store.open_case(&new, now_ms).map(|kept| {
-                    kept.map(|case| {
-                        let opened = opened_sentence(&case, for_label.as_deref());
-                        (case, Some(opened), None)
+                store
+                    .open_case_keeping(&new, &alarm_kept, now_ms)
+                    .map(|kept| {
+                        kept.map(|case| {
+                            let opened = opened_sentence(&case, for_label.as_deref());
+                            (case, Some(opened), None)
+                        })
                     })
-                })
             }
         };
         // Its case, and what the answer says of it when the task opened it, or opened it again.
@@ -1064,6 +1135,8 @@ impl AgentTool for TaskAddTool {
             reopened = reopened.is_some(),
             due = %access.zone.stamp(at(due)),
             conversation = task.payload.conversation.is_some(),
+            files = alarm_kept.files.len(),
+            forward = alarm_kept.forward.is_some(),
             latency_ms = started.elapsed().as_millis() as u64,
             "a task set, an alarm of its case"
         );
@@ -1079,6 +1152,11 @@ impl AgentTool for TaskAddTool {
         if let Some(reopened) = reopened {
             answer["reopened"] = json!(reopened);
         }
+        if let Some(keeps) = keeps {
+            answer["keeps"] = json!(format!("The alarm keeps {keeps}, for its turn."));
+        }
+        // The files it keeps leave the turn's answer.
+        access.files.took(&files);
         Ok(answer)
     }
 }
@@ -1503,12 +1581,25 @@ pub(crate) mod tests {
         /// The tools of a turn whose ED is `ed`, from `origin`, over a dispatcher this SY.timer
         /// answers.
         fn tools(&self, ed: Option<&str>, zone: EdZone, origin: TurnOrigin) -> TaskAccess {
+            let files = Arc::new(TurnFiles::of_turn(&origin));
+            self.tools_with(ed, zone, origin, files)
+        }
+
+        /// `tools`, with the turn's files `files`.
+        fn tools_with(
+            &self,
+            ed: Option<&str>,
+            zone: EdZone,
+            origin: TurnOrigin,
+            files: Arc<TurnFiles>,
+        ) -> TaskAccess {
             TaskToolsProvider::new(
                 self.timers(),
                 self.cases(),
                 ed.map(str::to_string),
                 zone,
                 origin,
+                files,
             )
             .access
         }
@@ -2225,6 +2316,7 @@ pub(crate) mod tests {
                 Some(ED.to_string()),
                 zone(),
                 mail_origin(),
+                Arc::default(),
             )
             .access,
         };
@@ -2496,7 +2588,14 @@ pub(crate) mod tests {
         let case = a_case(&store, "Pedro's quote");
         let task = TaskId::parse("t7k2qm").unwrap();
         store
-            .set_alarm(&case, &task, due, None, Utc::now().timestamp_millis())
+            .set_alarm(
+                &case,
+                &task,
+                due,
+                &AlarmKept::default(),
+                None,
+                Utc::now().timestamp_millis(),
+            )
             .unwrap()
             .unwrap();
         let close = TaskCloseTool {
@@ -2561,6 +2660,7 @@ pub(crate) mod tests {
                 &case,
                 &TaskId::parse("t7k2qm").unwrap(),
                 Utc::now().timestamp_millis() + 86_400_000,
+                &AlarmKept::default(),
                 None,
                 Utc::now().timestamp_millis(),
             )
@@ -2610,6 +2710,139 @@ pub(crate) mod tests {
         assert_eq!(sy_timer.requests("TIMER_RESCHEDULE").len(), 1);
     }
 
+    /// docs/digital-executive-v1-files.md §3: `task_add` keeps files of the turn and its message to
+    /// forward beside the alarm, never in SY.timer's payload; its due turn holds them and lists
+    /// them; moved in that turn, the alarm keeps them again. `forward` on a turn with no message to
+    /// forward sets nothing.
+    #[tokio::test]
+    async fn an_alarm_keeps_the_turns_files_and_message() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let blob = fluxbee_sdk::blob::BlobConfig {
+            blob_root: std::env::temp_dir().join(format!(
+                "fluxbee-alarm-files-{}",
+                uuid::Uuid::new_v4().simple()
+            )),
+            ..fluxbee_sdk::blob::BlobConfig::default()
+        };
+        let toolkit = fluxbee_sdk::blob::BlobToolkit::new(blob.clone()).expect("a blob store");
+        let pedido = toolkit
+            .put_bytes(b"%PDF-1.7 pedido", "pedido.pdf", "application/pdf")
+            .expect("put");
+        toolkit.promote(&pedido).expect("promote");
+        let forwardable = crate::turn_origin::Forwardable {
+            io: json!({"channel": "email", "message": {"id": "j1@acme.example"}})
+                .as_object()
+                .cloned()
+                .expect("an object"),
+            payload: json!({"type": "text", "content": "Mandale esto a Ana el lunes.",
+                "attachments": [pedido]}),
+            writer: "Juan Perez (juan@acme.example)".to_string(),
+        };
+        let origin = TurnOrigin {
+            forwardable: Some(forwardable.clone()),
+            received: vec![pedido.clone()],
+            ..mail_origin()
+        };
+        let files = Arc::new(TurnFiles::of_turn(&origin).in_blob(blob.clone()));
+        let add = TaskAddTool {
+            access: sy_timer.tools_with(Some(ED), zone(), origin, files),
+        };
+        let due = due_ahead(zone(), chrono::Duration::days(3));
+        let answer = call(
+            &add,
+            json!({"due": due, "what": "send Ana the order", "files": ["pedido.pdf"],
+                   "forward": true}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            answer["keeps"],
+            json!(
+                "The alarm keeps pedido.pdf and the message of Juan Perez (juan@acme.example) to \
+                 forward, for its turn."
+            )
+        );
+        let case = CaseId::parse(answer["case"].as_str().unwrap()).expect("a case");
+        assert!(
+            sy_timer.state().timers[0].payload.get("files").is_none(),
+            "SY.timer keeps the task alone"
+        );
+        let logged = store.case(&case, CASE_LOG_KEPT).unwrap().expect("the case");
+        assert!(
+            logged.log.last().is_some_and(|line| line
+                .text
+                .contains(", keeping pedido.pdf and the message of Juan Perez")),
+            "{:?}",
+            logged.log
+        );
+
+        // Due: its turn holds what the alarm kept, and reads it.
+        let mut fired = sy_timer.state().timers[0].clone();
+        fired.status = TimerStatus::Fired;
+        fired.fire_at_utc_ms = Utc::now().timestamp_millis() - 60_000;
+        sy_timer.state().timers[0] = fired.clone();
+        let due_task = Task::of_timer(&fired).expect("a task");
+        let now = Utc::now().timestamp_millis();
+        let (gone_from, kept) = store
+            .alarm_due(&due_task.id, None, now)
+            .unwrap()
+            .expect("an alarm of its case");
+        assert_eq!(gone_from, case);
+        assert_eq!(
+            kept,
+            AlarmKept {
+                files: vec![pedido.clone()],
+                forward: Some(serde_json::to_value(&forwardable).unwrap()),
+            }
+        );
+        let mut origin = TurnOrigin {
+            due_case: Some(case.clone()),
+            ..TurnOrigin::of_task(&due_task)
+        };
+        origin.hold(kept.clone());
+        assert_eq!(origin.held, [pedido.clone()]);
+        assert_eq!(origin.forwardable.as_ref(), Some(&forwardable));
+        let block = crate::turn_files::alarm_kept_prompt_block(&origin).expect("a block");
+        assert!(
+            block.contains("keeps files for this turn: pedido.pdf"),
+            "{block}"
+        );
+        assert!(
+            block.contains("the message of Juan Perez (juan@acme.example) to forward"),
+            "{block}"
+        );
+        // Moved in its turn, the alarm keeps them again.
+        let own_turn = TaskMoveTool {
+            access: sy_timer.tools(Some(ED), zone(), origin),
+        };
+        let later = due_ahead(zone(), chrono::Duration::days(4));
+        let answer = call(
+            &own_turn,
+            json!({"task": due_task.id.as_str(), "due": later}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            store.alarm_due(&due_task.id, None, now).unwrap(),
+            Some((case, kept))
+        );
+
+        // No message to forward: nothing is set.
+        let add = TaskAddTool {
+            access: sy_timer.tools(Some(ED), zone(), mail_origin()),
+        };
+        let scheduled = sy_timer.requests("TIMER_SCHEDULE").len();
+        let answer = call(
+            &add,
+            json!({"due": due, "what": "forward it", "forward": true}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!("not_forwardable"), "{answer}");
+        assert_eq!(sy_timer.requests("TIMER_SCHEDULE").len(), scheduled);
+        let _ = std::fs::remove_dir_all(&blob.blob_root);
+    }
+
     /// The coordinator's call (b), §3.3: in the turn a task is due in, its timer fired, `task_move`
     /// sets that task again under its id, as it was (its payload, when it was set included, with
     /// the mark), at the new time, on `task_add`'s checks, and the case it was an alarm of keeps it
@@ -2631,7 +2864,14 @@ pub(crate) mod tests {
         let case = a_case(&store, "Pedro's quote");
         let now = Utc::now().timestamp_millis();
         store
-            .set_alarm(&case, &due_task.id, fired.fire_at_utc_ms, None, now)
+            .set_alarm(
+                &case,
+                &due_task.id,
+                fired.fire_at_utc_ms,
+                &AlarmKept::default(),
+                None,
+                now,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(

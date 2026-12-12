@@ -9,27 +9,29 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fluxbee_ai_sdk::errors::{ProviderError, ProviderErrorKind, PROVIDER_FAILURE_TEXT};
 use fluxbee_ai_sdk::{
-    ai_settings_at, build_ai_behavior_response, build_model_user_content_parts,
-    build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
-    build_text_response, busy_reply, cancel_alarms, capability_result_of,
-    capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
-    create_function_calling_model, extract_text, installation_file_path, is_infrastructure_message,
-    is_vault_secret_changed, note_infrastructure_message, resolve_message_contract,
+    ai_settings_at, alarm_kept_prompt_block, build_ai_behavior_response,
+    build_model_user_content_parts, build_output_schema_fallback_instruction,
+    build_reply_message_runtime_src, build_task_answer, build_text_response, busy_reply,
+    cancel_alarms, capability_result_of, capability_result_prompt_block, case_arrival,
+    cases_turn_block, control_request, create_function_calling_model, extract_text,
+    installation_file_path, is_infrastructure_message, is_vault_secret_changed,
+    note_infrastructure_message, resolve_message_contract,
     resolve_model_input_from_payload_with_options, set_reply_evaluation, task_due_prompt_block,
     task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider,
-    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AskCapabilityTool,
+    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AlarmKept, AskCapabilityTool,
     CapabilityConversation, CapabilityDirectory, CaseCloseTool, CaseId, CaseNoteTool, CaseOpenTool,
     CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases, ControlRequest,
     ExpiredCase, FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner,
     FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider,
-    FunctionToolRegistry, HiveAiConfig, LanceDbThreadStateStore, MenuContract, Message,
+    FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message,
     MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OwnFile,
     OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
     OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
     SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
     TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
     ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
-    TurnAnswer, TurnOrigin, UsageRecorder, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    TurnAnswer, TurnFiles, TurnOrigin, UsageRecorder, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS,
+    NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -82,7 +84,7 @@ const READ_BLOB_BUDGET_BYTES: usize = 192 * 1024;
 const READ_BLOB_WAIT: Duration = Duration::from_secs(20);
 /// The files one reply carries at most: its channel's IO sends them in one message. A file holds
 /// what the model wrote in one call.
-const REPLY_FILES_MAX: usize = 8;
+const REPLY_FILES_MAX: usize = MESSAGE_FILES_MAX;
 /// The longest name, in bytes, of a file a tool makes: the AI SDK's `AiUserArtifact` refuses a
 /// longer one. The SDK keeps its limit private, so the cards say this one, and a test holds it to
 /// the SDK's check (FINDINGS A-103).
@@ -340,79 +342,29 @@ struct GenericAiNode {
     cases: Option<Arc<Cases>>,
 }
 
-/// The files one message's tools make, for its reply (FINDINGS A-98, A-99). A file generator keeps
-/// its file here and answers the model only the file's name, type and size, so the bytes never go
-/// back into the model's context. The reply carries every file, in the order they were made, with
-/// the model's own text (`tool_loop_output`).
-#[derive(Default)]
-struct ReplyFiles(std::sync::Mutex<Vec<AiUserArtifact>>);
-
-/// What `ReplyFiles::keep` did with a file.
-#[derive(Debug, PartialEq)]
-enum KeptFile {
-    /// It goes after the files the reply already carries.
-    Added,
-    /// It took the place of the reply's file of the same name: one reply never carries a name
-    /// twice, and the new file takes no other place.
-    Replaced,
-    /// It was dropped: the reply already carries `REPLY_FILES_MAX` files.
-    Full,
-}
-
-impl ReplyFiles {
-    /// The files, whatever a call that panicked holding them left.
-    fn files(&self) -> std::sync::MutexGuard<'_, Vec<AiUserArtifact>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// Keeps `file` for the reply (`KeptFile`).
-    fn keep(&self, file: AiUserArtifact) -> KeptFile {
-        let mut files = self.files();
-        if let Some(earlier) = files
-            .iter_mut()
-            .find(|earlier| earlier.filename == file.filename)
-        {
-            *earlier = file;
-            return KeptFile::Replaced;
-        }
-        if files.len() >= REPLY_FILES_MAX {
-            return KeptFile::Full;
-        }
-        files.push(file);
-        KeptFile::Added
-    }
-
-    /// Every file kept, in the order they were made; none is left.
-    fn take(&self) -> Vec<AiUserArtifact> {
-        std::mem::take(&mut *self.files())
-    }
-}
-
 #[derive(Clone)]
 struct GenerateCsvArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateTextArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateJsonArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateMarkdownArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateHtmlArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 /// Publishes an HTML page as a public, read-only URL. Unlike the `generate_*` tools (which
@@ -437,27 +389,27 @@ struct UnpublishHtmlTool {
 
 #[derive(Clone)]
 struct GeneratePdfArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateXlsxArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateDocxArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GeneratePngArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 #[derive(Clone)]
 struct GenerateJpegArtifactTool {
-    files: Arc<ReplyFiles>,
+    files: Arc<TurnFiles>,
 }
 
 /// The current time, from SY.timer of the node's own hive (agent-tools-v1 §6.1).
@@ -1299,7 +1251,7 @@ impl GenericAiNode {
     ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
         let credential = self.resolve_ai_credential(engine.provider).await?;
         let output_schema = contract.and_then(MessageContract::output_schema);
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::of_turn(&ctx.origin));
         let tool_registry = self.build_tool_registry(ctx, &files)?;
         let tool_count = tool_registry.definitions().len();
         let output_contract_mode = match contract {
@@ -1383,7 +1335,7 @@ impl GenericAiNode {
         &self,
         model: &dyn FunctionCallingModel,
         tools: &FunctionToolRegistry,
-        files: &ReplyFiles,
+        files: &TurnFiles,
         ctx: &BehaviorContext,
         input: String,
         input_parts: Option<Vec<fluxbee_ai_sdk::ModelContentPart>>,
@@ -1609,17 +1561,18 @@ impl GenericAiNode {
     }
 
     /// The case `task` was an alarm of, which the alarm leaves as it comes due, with the case's
-    /// line (`CaseStore::alarm_gone`, docs/digital-executive-v1-cases.md §3.4). It records what
-    /// happened, so it runs whether or not identity confirms the ED now. None on a node with no
-    /// cases and for a task of no case; a store that cannot be written is a WARN, and the turn goes
-    /// on without its case.
-    fn alarm_came_due(&self, task: &Task) -> Option<CaseId> {
+    /// line (`CaseStore::alarm_due`, docs/digital-executive-v1-cases.md §3.4), and what the alarm
+    /// kept for its turn: files, a message to forward (docs/digital-executive-v1-files.md §3). It
+    /// records what happened, so it runs whether or not identity confirms the ED now. None on a
+    /// node with no cases and for a task of no case; a store that cannot be written is a WARN, and
+    /// the turn goes on without its case.
+    fn alarm_came_due(&self, task: &Task) -> Option<(CaseId, AlarmKept)> {
         let cases = self.cases.as_ref()?;
         let line = format!("The alarm {} came due.", task.id);
         let now_ms = chrono::Utc::now().timestamp_millis();
         cases
             .store()
-            .and_then(|store| store.alarm_gone(&task.id, Some(line.as_str()), now_ms))
+            .and_then(|store| store.alarm_due(&task.id, Some(line.as_str()), now_ms))
             .inspect_err(|err| {
                 tracing::warn!(
                     node_name = %self.node_name,
@@ -1641,10 +1594,12 @@ impl GenericAiNode {
     }
 
     /// The turn of a task that is due (docs/digital-executive-v1-tasks.md §3.4). First its alarm
-    /// leaves its case (`alarm_came_due`, docs/digital-executive-v1-cases.md §3.4). Its blocks are
-    /// the MEMORY.md block, the time now first and the ED's cases, the task's case first and whole,
-    /// the ED's capabilities (FINDINGS A-479), then the task's (`task_due_prompt_block`): the task in
-    /// its template, its case, how late it is, and whether the answer goes to its conversation.
+    /// leaves its case (`alarm_came_due`, docs/digital-executive-v1-cases.md §3.4), and the turn
+    /// holds what it kept (docs/digital-executive-v1-files.md §3). Its blocks are the MEMORY.md
+    /// block, the time now first and the ED's cases, the task's case first and whole, the ED's
+    /// capabilities (FINDINGS A-479), then the task's (`task_due_prompt_block`): the task in its
+    /// template, its case, how late it is, and whether the answer goes to its conversation; and what
+    /// its alarm kept (`alarm_kept_prompt_block`).
     /// Nothing of the conversation's memory comes with it (the operator's A, §9): a fire has no
     /// thread for the router. Its tools are any turn's, in the task's conversation
     /// (`BehaviorContext::of_task`). Its answer is a `user` message (`build_task_answer`), which
@@ -1656,7 +1611,7 @@ impl GenericAiNode {
         fire: Message,
         task: Task,
     ) -> fluxbee_ai_sdk::Result<Option<Message>> {
-        let due_case = self.alarm_came_due(&task);
+        let came_due = self.alarm_came_due(&task);
         let not_done = |reason: String| {
             tracing::warn!(
                 node_name = %self.node_name,
@@ -1682,13 +1637,20 @@ impl GenericAiNode {
             .map_or(fluxbee_ai_sdk::EdZone::UTC, |files| files.zone());
         let now = chrono::Utc::now();
         let mut ctx = BehaviorContext::of_task(&fire, &task);
-        ctx.origin.due_case = due_case;
+        if let Some((case, kept)) = came_due {
+            ctx.origin.due_case = Some(case);
+            ctx.origin.hold(kept);
+        }
         let own_memory_block = match self.confirmed_own_files() {
             Some(files) => Some(self.own_memory_prompt_block(files, &ctx.origin).await),
             None => None,
         };
         let capabilities_block = self.capabilities_prompt_block().await;
-        let task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
+        let mut task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
+        if let Some(kept) = alarm_kept_prompt_block(&ctx.origin) {
+            task_block.push('\n');
+            task_block.push_str(&kept);
+        }
         let prompt_blocks = [
             own_memory_block.as_deref(),
             capabilities_block.as_deref(),
@@ -1705,6 +1667,8 @@ impl GenericAiNode {
             late_ms = now.timestamp_millis().saturating_sub(task.due_utc_ms),
             case = ?ctx.origin.due_case.as_ref().map(CaseId::as_str),
             conversation = ctx.conversation.is_some(),
+            files = ctx.origin.held.len(),
+            forward = ctx.origin.forwardable.is_some(),
             own_memory = own_memory_block.is_some(),
             capabilities = capabilities_block.is_some(),
             input_len = input.len(),
@@ -1752,7 +1716,7 @@ impl GenericAiNode {
     fn build_tool_registry(
         &self,
         ctx: &BehaviorContext,
-        files: &Arc<ReplyFiles>,
+        files: &Arc<TurnFiles>,
     ) -> fluxbee_ai_sdk::Result<FunctionToolRegistry> {
         let mut registry = FunctionToolRegistry::new();
         self.register_common_tools(&mut registry, ctx, files)?;
@@ -1763,7 +1727,7 @@ impl GenericAiNode {
         &self,
         registry: &mut FunctionToolRegistry,
         ctx: &BehaviorContext,
-        files: &Arc<ReplyFiles>,
+        files: &Arc<TurnFiles>,
     ) -> fluxbee_ai_sdk::Result<()> {
         // Every base tool there is (`base_tool_cards`, the catalog), each when its card's
         // `present_when` holds. The state tools keep the sender's "hard state": bound to its
@@ -1835,7 +1799,7 @@ impl GenericAiNode {
         // And keeps its ED's cases and their tasks, on the same terms, in the ED's zone, from this
         // turn's origin, the task it is due for among them (docs/digital-executive-v1-cases.md §3.2,
         // docs/digital-executive-v1-tasks.md §3.3). Its case tools write as a turn's answer goes.
-        if let (Some(timers), Some(cases), Some(files)) =
+        if let (Some(timers), Some(cases), Some(own_files)) =
             (&self.tasks, &self.cases, &self.own_files)
         {
             let ed = self.runtime_load.speaks_as_person();
@@ -1844,16 +1808,18 @@ impl GenericAiNode {
                 timers.clone(),
                 self.runtime_load.outbox(),
                 ed.clone(),
-                files.zone(),
+                own_files.zone(),
                 ctx.origin.clone(),
+                files(),
             )
             .register_tools(registry)?;
             TaskToolsProvider::new(
                 timers.clone(),
                 cases.clone(),
                 ed,
-                files.zone(),
+                own_files.zone(),
                 ctx.origin.clone(),
+                files(),
             )
             .register_tools(registry)?;
         }
@@ -4175,7 +4141,7 @@ fn default_true() -> bool {
 /// the model gets only its name, type and size (FINDINGS A-98). A file named as an earlier one
 /// takes its place. A reply that already carries `REPLY_FILES_MAX` files takes no more: the model
 /// is told, and the file is dropped.
-fn keep_reply_file(tool_name: &str, files: &ReplyFiles, file: AiUserArtifact) -> Value {
+fn keep_reply_file(tool_name: &str, files: &TurnFiles, file: AiUserArtifact) -> Value {
     let (filename, mime, size_bytes) = (file.filename.clone(), file.mime.clone(), file.bytes.len());
     let kept = files.keep(file);
     if kept == KeptFile::Full {
@@ -4958,7 +4924,7 @@ struct ArtifactToolSpec {
 /// What every file generator's card says, once and in one limit: the reply is the text the model
 /// writes after its last tool call (`tool_loop_text` takes a call's text only when that is
 /// blank), every file the reply's calls make goes with it, up to `REPLY_FILES_MAX`, a file named
-/// as an earlier one takes its place (`ReplyFiles::keep`), and the model gets back only the
+/// as an earlier one takes its place (`TurnFiles::keep`), and the model gets back only the
 /// file's name, type and size (`keep_reply_file`, `tool_loop_output`). The rules of `filename`
 /// are in its input description, which does not count against the description's limit
 /// (`TOOL_DESCRIPTION_MAX_CHARS`).
@@ -11323,7 +11289,7 @@ mod tests {
     // --- The file generators and the reply (FINDINGS A-97, A-98, A-99) ---
 
     /// The one file a call kept for the reply.
-    fn kept_file(files: &ReplyFiles) -> AiUserArtifact {
+    fn kept_file(files: &TurnFiles) -> AiUserArtifact {
         let mut kept = files.take();
         assert_eq!(kept.len(), 1, "one call, one file");
         kept.remove(0)
@@ -11333,7 +11299,7 @@ mod tests {
     /// size.
     #[tokio::test]
     async fn generate_pdf_artifact_tool_keeps_a_pdf_for_the_reply() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let answer = GeneratePdfArtifactTool {
             files: files.clone(),
         }
@@ -11361,7 +11327,7 @@ mod tests {
 
     #[tokio::test]
     async fn generate_textual_artifact_tools_keep_their_mime_and_filenames() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         GenerateTextArtifactTool {
             files: files.clone(),
         }
@@ -11413,7 +11379,7 @@ mod tests {
     /// tab or a carriage return; a plain negative number stays a number.
     #[tokio::test]
     async fn a_csv_cell_never_runs_as_a_formula() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         GenerateCsvArtifactTool {
             files: files.clone(),
         }
@@ -11448,7 +11414,7 @@ mod tests {
 
     #[tokio::test]
     async fn generate_xlsx_artifact_tool_keeps_a_zip_with_workbook_parts() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         GenerateXlsxArtifactTool {
             files: files.clone(),
         }
@@ -11475,7 +11441,7 @@ mod tests {
 
     #[tokio::test]
     async fn generate_docx_artifact_tool_keeps_a_zip_with_document_parts() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         GenerateDocxArtifactTool {
             files: files.clone(),
         }
@@ -11503,7 +11469,7 @@ mod tests {
 
     #[tokio::test]
     async fn generate_png_and_jpeg_artifact_tools_keep_decodable_images() {
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         GeneratePngArtifactTool {
             files: files.clone(),
         }
@@ -11758,7 +11724,7 @@ mod tests {
     /// One message's tool loop with `model`, through the tools every message gets.
     async fn tool_loop_reply(model: &ScriptedModel) -> AiBehaviorOutput {
         let ctx = BehaviorContext::default();
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let tools = test_node()
             .build_tool_registry(&ctx, &files)
             .expect("registry");
@@ -11772,7 +11738,7 @@ mod tests {
     async fn run_tool_loop_with(
         model: &ScriptedModel,
         tools: &FunctionToolRegistry,
-        files: &ReplyFiles,
+        files: &TurnFiles,
     ) -> Option<AiBehaviorOutput> {
         test_node()
             .run_tool_loop(
@@ -11991,7 +11957,7 @@ mod tests {
         );
         let model = ScriptedModel::new(vec![("no_such_tool", json!({}))], None);
         let ctx = BehaviorContext::default();
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let tools = test_node()
             .build_tool_registry(&ctx, &files)
             .expect("registry");
@@ -12057,7 +12023,7 @@ mod tests {
             tools
                 .register(Arc::new(NoAnswerTool::new(ctx.answer.clone())))
                 .expect("register");
-            let files = ReplyFiles::default();
+            let files = TurnFiles::default();
             let text = "gracias!".to_string();
             let answer = test_node()
                 .run_tool_loop(&model, &tools, &files, &ctx, text, None, None)
@@ -12141,7 +12107,7 @@ mod tests {
             tools
                 .register(Arc::new(PublishedPage { answer }))
                 .expect("register");
-            let files = ReplyFiles::default();
+            let files = TurnFiles::default();
             run_tool_loop_with(&model, &tools, &files).await
         };
         let published = json!({
@@ -12265,7 +12231,7 @@ mod tests {
         contract: &MessageContract,
     ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
         let ctx = BehaviorContext::default();
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let tools = test_node()
             .build_tool_registry(&ctx, &files)
             .expect("registry");
@@ -12365,7 +12331,7 @@ mod tests {
             Some(r#"{"reply": "Done.", "area": "sales"}"#),
         );
         let ctx = BehaviorContext::default();
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let tools = test_node()
             .build_tool_registry(&ctx, &files)
             .expect("registry");
@@ -12621,7 +12587,7 @@ mod tests {
             SAMPLE_MESSAGE_LABEL,
         );
         let model = ScriptedModel::new(Vec::new(), None).with_call_text("Hi, what do you need?");
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let ctx = BehaviorContext::default();
         let tools = node.build_tool_registry(&ctx, &files).expect("registry");
         node.run_tool_loop(&model, &tools, &files, &ctx, input.clone(), None, None)
@@ -14123,7 +14089,7 @@ mod tests {
     #[tokio::test]
     async fn the_cards_filename_limit_is_the_sdks() {
         let tool = GenerateTextArtifactTool {
-            files: Arc::new(ReplyFiles::default()),
+            files: Arc::new(TurnFiles::default()),
         };
         let stem_bytes = ARTIFACT_FILENAME_MAX_BYTES - ".txt".len();
         let stem = format!(
@@ -15145,7 +15111,7 @@ mod tests {
             ],
             Some("Done, I took it down."),
         );
-        let files = ReplyFiles::default();
+        let files = TurnFiles::default();
         assert_eq!(
             run_tool_loop_with(&model, &tools, &files).await,
             Some(AiBehaviorOutput::text("Done, I took it down.")),
@@ -15456,7 +15422,7 @@ mod tests {
             "AI.sales@motherbee",
             build_ai_generic_rpc_profile().expect("profile"),
         );
-        let files = Arc::new(ReplyFiles::default());
+        let files = Arc::new(TurnFiles::default());
         let mut tools = FunctionToolRegistry::new();
         tools
             .register(Arc::new(PublishHtmlTool {

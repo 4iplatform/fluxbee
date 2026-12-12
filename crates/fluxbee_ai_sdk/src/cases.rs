@@ -16,10 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use fluxbee_sdk::blob::BlobRef;
 use rusqlite::{
     params, Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::capabilities::CapabilityConversation;
 use crate::tasks::{TaskId, TASK_ID_ALPHABET};
@@ -30,8 +32,9 @@ pub const CASES_FILE_NAME: &str = "cases.db";
 
 /// The file's shape, its `PRAGMA user_version` (§5). It is raised only by additions an older reader
 /// can ignore: a file of a newer shape is read as it is, with a WARN, and its shape is never
-/// lowered.
-pub const CASES_SHAPE: i64 = 1;
+/// lowered. 2: the files and the message an alarm keeps (`case_alarm_files`,
+/// docs/digital-executive-v1-files.md §3).
+pub const CASES_SHAPE: i64 = 2;
 
 /// The open cases an ED keeps (§2.5): past them no case opens (`too_many_cases`).
 pub const OPEN_CASES_MAX: usize = 200;
@@ -134,6 +137,11 @@ CREATE TABLE IF NOT EXISTS case_alarms (
     due_ms  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_case_alarms_case ON case_alarms (case_id, due_ms);
+CREATE TABLE IF NOT EXISTS case_alarm_files (
+    task    TEXT PRIMARY KEY REFERENCES case_alarms (task) ON DELETE CASCADE,
+    files   TEXT NOT NULL,
+    forward TEXT
+);
 CREATE TABLE IF NOT EXISTS case_children (
     case_id   TEXT NOT NULL REFERENCES cases (id) ON DELETE CASCADE,
     child_ref TEXT NOT NULL,
@@ -416,6 +424,23 @@ pub struct CaseAlarm {
     pub due_ms: i64,
 }
 
+/// What an alarm keeps for its due turn (docs/digital-executive-v1-files.md §3): the files the ED
+/// named as it set it, by their blobs, and the message it forwards then, as the turn's origin holds
+/// one (`crate::turn_origin::Forwardable`). It goes with the alarm: when the alarm comes due, is
+/// closed, or its case closes or goes, it is let go, and the blob's GC takes the bytes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AlarmKept {
+    pub files: Vec<BlobRef>,
+    pub forward: Option<Value>,
+}
+
+impl AlarmKept {
+    /// Whether it keeps nothing.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.forward.is_none()
+    }
+}
+
 /// How a case closed (§2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseClosure {
@@ -671,6 +696,17 @@ impl CaseStore {
     /// own root (§2.2). Refused past `OPEN_CASES_MAX` open cases, past a case's bounds, and for a
     /// `what` that is empty or too long: then nothing of it is written.
     pub fn open_case(&self, new: &NewCase, now_ms: i64) -> Refusable<CaseId> {
+        self.open_case_keeping(new, &AlarmKept::default(), now_ms)
+    }
+
+    /// `open_case`, with what its alarm keeps for its due turn (`AlarmKept`): a task set with files
+    /// or a message to forward, for no case (docs/digital-executive-v1-files.md §3).
+    pub fn open_case_keeping(
+        &self,
+        new: &NewCase,
+        kept: &AlarmKept,
+        now_ms: i64,
+    ) -> Refusable<CaseId> {
         let what = or_refuse!(text_within(&new.what, "what", CASE_WHAT_MAX_CHARS));
         let lines = new
             .lines
@@ -713,7 +749,7 @@ impl CaseStore {
                 or_refuse!(add_conversation(tx, &case, entry)?);
             }
             if let Some(alarm) = &new.alarm {
-                put_alarm(tx, &case.id, &alarm.task, alarm.due_ms)?;
+                put_alarm(tx, &case.id, &alarm.task, alarm.due_ms, kept)?;
             }
             tracing::info!(
                 case_id = %case.id,
@@ -807,21 +843,22 @@ impl CaseStore {
         })
     }
 
-    /// Sets `task` as an alarm of a case, due at `due_ms`, with the software's line (§3.4). A task
-    /// that was another case's alarm is this one's now. A closed case opens again with it (§2.3):
-    /// true then. Refused as `join` is.
+    /// Sets `task` as an alarm of a case, due at `due_ms`, keeping `kept` for its due turn, with the
+    /// software's line (§3.4). A task that was another case's alarm is this one's now. A closed case
+    /// opens again with it (§2.3): true then. Refused as `join` is.
     pub fn set_alarm(
         &self,
         id: &CaseId,
         task: &TaskId,
         due_ms: i64,
+        kept: &AlarmKept,
         line: Option<&str>,
         now_ms: i64,
     ) -> Refusable<bool> {
         let line = line.and_then(software_line);
         self.write(|tx| {
             let (case, reopened) = or_refuse!(working_case_row(tx, id, now_ms)?);
-            put_alarm(tx, &case.id, task, due_ms)?;
+            put_alarm(tx, &case.id, task, due_ms, kept)?;
             if let Some(line) = &line {
                 add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
             }
@@ -864,18 +901,34 @@ impl CaseStore {
     }
 
     /// `task` is gone from SY.timer: it came due, or was closed (`task_close`). Its case's alarm
-    /// goes, with the software's line if the case is open. The case, if it had one.
+    /// goes, with what it kept, with the software's line if the case is open. The case, if it had
+    /// one.
     pub fn alarm_gone(
         &self,
         task: &TaskId,
         line: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<CaseId>, CaseStoreError> {
+        Ok(self
+            .alarm_due(task, line, now_ms)?
+            .map(|(case, _kept)| case))
+    }
+
+    /// `task` came due: its case's alarm goes, as `alarm_gone`, and gives what it kept for its turn
+    /// (`AlarmKept`, docs/digital-executive-v1-files.md §3), which the turn holds from then on. The
+    /// case, if it had one.
+    pub fn alarm_due(
+        &self,
+        task: &TaskId,
+        line: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Option<(CaseId, AlarmKept)>, CaseStoreError> {
         let line = line.and_then(software_line);
         self.write_all(|tx| {
             let Some(id) = alarm_case(tx, task)? else {
                 return Ok(None);
             };
+            let kept = alarm_kept(tx, task)?;
             tx.execute(
                 "DELETE FROM case_alarms WHERE task = ?1",
                 params![task.as_str()],
@@ -886,7 +939,7 @@ impl CaseStore {
                     add_line(tx, &case, CaseAuthor::Software, line, now_ms)?;
                 }
             }
-            Ok(Some(id))
+            Ok(Some((id, kept)))
         })
     }
 
@@ -1206,20 +1259,62 @@ impl Cases {
     }
 }
 
-/// Sets `task` as an alarm of the case `id`, due at `due_ms`: a task that was another case's alarm
-/// is this one's now.
+/// Sets `task` as an alarm of the case `id`, due at `due_ms`, keeping `kept` and nothing else: a
+/// task that was another case's alarm is this one's now.
 fn put_alarm(
     tx: &Transaction<'_>,
     id: &CaseId,
     task: &TaskId,
     due_ms: i64,
+    kept: &AlarmKept,
 ) -> Result<(), CaseStoreError> {
     tx.execute(
         "INSERT INTO case_alarms (task, case_id, due_ms) VALUES (?1, ?2, ?3) \
          ON CONFLICT (task) DO UPDATE SET case_id = excluded.case_id, due_ms = excluded.due_ms",
         params![task.as_str(), id.as_str(), due_ms],
     )?;
+    if kept.is_empty() {
+        tx.execute(
+            "DELETE FROM case_alarm_files WHERE task = ?1",
+            params![task.as_str()],
+        )?;
+        return Ok(());
+    }
+    let files = serde_json::to_string(&kept.files)
+        .map_err(|err| corrupt(format!("an alarm's files: {err}")))?;
+    let forward = kept
+        .forward
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|err| corrupt(format!("an alarm's message: {err}")))?;
+    tx.execute(
+        "INSERT INTO case_alarm_files (task, files, forward) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (task) DO UPDATE SET files = excluded.files, forward = excluded.forward",
+        params![task.as_str(), files, forward],
+    )?;
     Ok(())
+}
+
+/// What the alarm `task` keeps for its due turn; nothing when it keeps none.
+fn alarm_kept(conn: &Connection, task: &TaskId) -> Result<AlarmKept, CaseStoreError> {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT files, forward FROM case_alarm_files WHERE task = ?1",
+            params![task.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((files, forward)) = row else {
+        return Ok(AlarmKept::default());
+    };
+    let files = serde_json::from_str(&files)
+        .map_err(|err| corrupt(format!("alarm {task}: its files: {err}")))?;
+    let forward = forward
+        .map(|forward| serde_json::from_str(&forward))
+        .transpose()
+        .map_err(|err| corrupt(format!("alarm {task}: its message: {err}")))?;
+    Ok(AlarmKept { files, forward })
 }
 
 /// A case's own row, without what it holds.
@@ -1862,6 +1957,21 @@ mod tests {
             .expect("count")
     }
 
+    /// What an alarm set with no files and no message keeps.
+    fn nothing() -> AlarmKept {
+        AlarmKept::default()
+    }
+
+    /// The rows of what alarms keep, every alarm's.
+    fn kept_rows(store: &CaseStore) -> i64 {
+        store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM case_alarm_files", [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+    }
+
     fn shape(store: &CaseStore) -> i64 {
         store
             .connection()
@@ -2376,7 +2486,7 @@ mod tests {
         let store = CaseStore::open(&dir).expect("open");
         let id = opened(&store, "whether Carlos can deliver", T0);
         store
-            .set_alarm(&id, &task("tlater"), T0 + 2 * DAY_MS, None, T0)
+            .set_alarm(&id, &task("tlater"), T0 + 2 * DAY_MS, &nothing(), None, T0)
             .expect("store")
             .expect("set");
         store
@@ -2384,6 +2494,7 @@ mod tests {
                 &id,
                 &task("tsoon2"),
                 T0 + DAY_MS,
+                &nothing(),
                 Some("Alarm tsoon2 set."),
                 T0 + 1,
             )
@@ -2504,7 +2615,14 @@ mod tests {
         close(T0 + 4);
         assert_eq!(
             store
-                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, Some("Set."), T0 + 5)
+                .set_alarm(
+                    &id,
+                    &task("tagain"),
+                    T0 + DAY_MS,
+                    &nothing(),
+                    Some("Set."),
+                    T0 + 5
+                )
                 .expect("store"),
             Ok(true)
         );
@@ -2583,7 +2701,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, None, T0 + 4)
+                .set_alarm(&id, &task("tagain"), T0 + DAY_MS, &nothing(), None, T0 + 4)
                 .expect("store"),
             Err(CaseRefusal::TooManyCases)
         );
@@ -2751,7 +2869,7 @@ mod tests {
         let two = opened(&store, "two", T0);
         let alarm = task("t7k2qm");
         store
-            .set_alarm(&one, &alarm, T0 + DAY_MS, None, T0)
+            .set_alarm(&one, &alarm, T0 + DAY_MS, &nothing(), None, T0)
             .expect("store")
             .expect("set");
         assert_eq!(
@@ -2779,7 +2897,7 @@ mod tests {
         assert_eq!(case.moved_at_ms, T0 + 5);
         // Set for another case, it is that case's now.
         store
-            .set_alarm(&two, &alarm, T0 + 3 * DAY_MS, None, T0 + 1)
+            .set_alarm(&two, &alarm, T0 + 3 * DAY_MS, &nothing(), None, T0 + 1)
             .expect("store")
             .expect("set");
         assert_eq!(
@@ -2806,6 +2924,86 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// docs/digital-executive-v1-files.md §3: an alarm keeps its files and its message until it
+    /// comes due, which gives them to its turn; moving it keeps them; set again, it keeps what it is
+    /// given and nothing else; closed, or with its case closed, they go with it.
+    #[test]
+    fn an_alarm_keeps_its_files_until_it_comes_due() {
+        let dir = temp_dir("kept");
+        let store = CaseStore::open(&dir).expect("open");
+        let kept = AlarmKept {
+            files: vec![BlobRef {
+                ref_type: "blob_ref".to_string(),
+                blob_name: "pedido_0123456789abcdef.pdf".to_string(),
+                size: 1_820,
+                mime: "application/pdf".to_string(),
+                filename_original: "pedido.pdf".to_string(),
+                spool_day: "2027-01-15".to_string(),
+            }],
+            forward: Some(json!({
+                "io": {"channel": "email", "message": {"id": "<m1@acme.example>"}},
+                "payload": {"type": "text", "content": "Va el pedido."},
+                "writer": "Juan Perez (juan@acme.example)"
+            })),
+        };
+        let alarm = task("tfiles");
+        let mut new = new_case("send Ana the order on Monday");
+        new.alarm = Some(CaseAlarm {
+            task: alarm.clone(),
+            due_ms: T0 + DAY_MS,
+        });
+        let id = store
+            .open_case_keeping(&new, &kept, T0)
+            .expect("store")
+            .expect("opened");
+        assert_eq!(kept_rows(&store), 1);
+        store
+            .move_alarm(&alarm, T0 + 2 * DAY_MS, None, T0 + 1)
+            .expect("store");
+        assert_eq!(
+            store
+                .alarm_due(&alarm, Some("The alarm tfiles came due."), T0 + 2 * DAY_MS)
+                .expect("store"),
+            Some((id.clone(), kept.clone()))
+        );
+        assert_eq!(kept_rows(&store), 0);
+        // Set again in its due turn (task_move), with what the turn holds; an alarm with nothing
+        // keeps no row, and one set again with nothing keeps nothing.
+        let set = |task: &TaskId, kept: &AlarmKept| {
+            store
+                .set_alarm(&id, task, T0 + 3 * DAY_MS, kept, None, T0 + 2 * DAY_MS)
+                .expect("store")
+                .expect("set");
+        };
+        set(&alarm, &kept);
+        set(&task("tother"), &nothing());
+        assert_eq!(kept_rows(&store), 1);
+        set(&alarm, &nothing());
+        assert_eq!(kept_rows(&store), 0);
+        assert_eq!(
+            store
+                .alarm_due(&alarm, None, T0 + 3 * DAY_MS)
+                .expect("store"),
+            Some((id.clone(), nothing()))
+        );
+        // Closed (task_close), its files go; and with its case closed.
+        set(&alarm, &kept);
+        assert_eq!(
+            store
+                .alarm_gone(&alarm, None, T0 + 3 * DAY_MS)
+                .expect("store"),
+            Some(id.clone())
+        );
+        assert_eq!(kept_rows(&store), 0);
+        set(&alarm, &kept);
+        store
+            .close(&id, "sent", T0 + 3 * DAY_MS)
+            .expect("store")
+            .expect("closed");
+        assert_eq!(kept_rows(&store), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_map_gives_the_soonest_alarm_first() {
         let dir = temp_dir("map");
@@ -2826,7 +3024,7 @@ mod tests {
             (&e, "teeeee", T0 + 2 * DAY_MS),
         ] {
             store
-                .set_alarm(case, &task(alarm), due_ms, None, T0)
+                .set_alarm(case, &task(alarm), due_ms, &nothing(), None, T0)
                 .expect("store")
                 .expect("set");
         }
@@ -2896,7 +3094,7 @@ mod tests {
         };
         let idle = store.open_case(&first, T0).expect("store").expect("idle");
         store
-            .set_alarm(&idle, &task("tidle2"), T0 + DAY_MS, None, T0)
+            .set_alarm(&idle, &task("tidle2"), T0 + DAY_MS, &nothing(), None, T0)
             .expect("store")
             .expect("set");
         let lively = opened(&store, "lively", T0);

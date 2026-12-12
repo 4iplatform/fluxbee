@@ -2,11 +2,13 @@
 //! §3): the conversation the turn is in, never the model's; on a task's due turn, that task and its
 //! case; and the message as its IO wrote it. The tools of tasks and of cases share it.
 
+use fluxbee_sdk::blob::BlobRef;
 use fluxbee_sdk::payload::TextV1Payload;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::capabilities::{capability_result_of, CapabilityConversation};
-use crate::cases::CaseId;
+use crate::cases::{AlarmKept, CaseId};
 use crate::message::Message;
 use crate::runtime::notice_kind;
 use crate::tasks::Task;
@@ -34,14 +36,20 @@ pub struct TurnOrigin {
     pub notice: bool,
     /// The message of the turn as `case_write` and `case_tell` forward it
     /// (docs/digital-executive-v1-forwards.md §2): a person's message an IO wrote, no notice, in a
-    /// conversation that takes an answer. None on any other turn.
+    /// conversation that takes an answer; on the turn a task is due in, the one its alarm kept
+    /// (`hold`, docs/digital-executive-v1-files.md §3). None on any other turn.
     pub forwardable: Option<Forwardable>,
+    /// The files of the turn's message, its `text/v1` attachments: files of the turn the case
+    /// tools and `task_add` name (docs/digital-executive-v1-files.md §2).
+    pub received: Vec<BlobRef>,
+    /// On the turn a task is due in, the files its alarm kept (`hold`); none on any other turn.
+    pub held: Vec<BlobRef>,
 }
 
 /// A message that may be forwarded: what its IO wrote of it in `meta.context.io` (its conversation's
 /// `channel` and `entrypoint`, its `sender`, and its `message`'s `id` and `timestamp`), and its
 /// `text/v1` payload, whose files are blobs already.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Forwardable {
     /// The `meta.context.io` names the forward carries, as its IO wrote them.
     pub io: Map<String, Value>,
@@ -104,7 +112,45 @@ impl TurnOrigin {
             conversation: CapabilityConversation::of_turn(msg),
             notice: matches!(notice_kind(msg), Ok(Some(_))),
             forwardable: Forwardable::of_turn(msg),
+            received: TextV1Payload::from_value(&msg.payload)
+                .map(|payload| payload.attachments)
+                .unwrap_or_default(),
             ..Self::default()
+        }
+    }
+
+    /// On the turn a task is due in, what its alarm kept (`AlarmKept`): its files, and the message
+    /// it forwards, which the turn holds as its own. A message the node cannot read back is left
+    /// out, with a WARN.
+    pub fn hold(&mut self, kept: AlarmKept) {
+        let task = self.due.as_ref().map(|task| task.id.to_string());
+        self.held = kept.files;
+        self.forwardable = kept.forward.and_then(|forward| {
+            serde_json::from_value(forward)
+                .inspect_err(|err| {
+                    tracing::warn!(
+                        task = ?task,
+                        error = %err,
+                        "a due task's alarm kept a message to forward that cannot be read: its \
+                         turn has none"
+                    );
+                })
+                .ok()
+        });
+    }
+
+    /// What the alarm of the task this turn is due for keeps when it is set again in it
+    /// (`task_move`): the files and the message the turn holds from it. Nothing on any other turn.
+    pub fn held_by_alarm(&self) -> AlarmKept {
+        if self.due.is_none() {
+            return AlarmKept::default();
+        }
+        AlarmKept {
+            files: self.held.clone(),
+            forward: self
+                .forwardable
+                .as_ref()
+                .and_then(|forwardable| serde_json::to_value(forwardable).ok()),
         }
     }
 
@@ -230,6 +276,8 @@ mod tests {
                 written: None,
                 notice: false,
                 forwardable: None,
+                received: Vec::new(),
+                held: Vec::new(),
             }
         );
     }

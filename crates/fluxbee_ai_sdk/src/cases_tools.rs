@@ -19,6 +19,9 @@
 //!   tool says so. A turn shows the closed cases its message may go on with.
 //! - **Each call writes once,** after what it sends: a message that went and was not recorded says
 //!   so (`not_recorded`), with an ERROR, and is never sent again by itself.
+//! - **A message carries files of the turn** (docs/digital-executive-v1-files.md §2), named in
+//!   `files` (`TurnFiles`): one the ED made, which then leaves the turn's answer; one of the message
+//!   it answers; one its alarm kept.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,9 +49,8 @@ use crate::tasks::{one_line, TaskId};
 use crate::tasks_tools::{
     arguments, not_confirmed_error, tool_error, within, TaskTimers, NOT_CONFIRMED, TOO_LONG,
 };
-use crate::text_payload::{
-    build_text_response, build_text_response_with_options, TextResponseOptions,
-};
+use crate::text_payload::{build_text_response_with_options, TextResponseOptions};
+use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
     mailbox_of, name_matches, open_conversation, resolve_to, words_of, ToRefused, NOT_OPENED,
@@ -205,9 +207,13 @@ const WRITE_FORWARD_INPUT: &str = "true: the message you are answering goes too,
 const TELL_FORWARD_INPUT: &str = "true: the message you are answering goes too, whole, with its \
     files, below your text, in their conversation.";
 
-const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forward: a task's \
-    turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write \
-    without `forward`, and tell in your text what they need.";
+const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forward: a \
+    capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps \
+    none. Nothing was done: leave out `forward`, and say in your text what they need.";
+
+const FILES_INPUT: &str = "Files of your turn that go with it, by name: one you made in it \
+    (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made \
+    and send so leaves your reply.";
 
 /// The most bytes of a forwarded message's text that go inline beside the ED's message; past them,
 /// by its blob, as a turn's long text goes (docs/digital-executive-v1-forwards.md §2).
@@ -1041,6 +1047,7 @@ struct CaseAccess {
     ed: Option<String>,
     zone: EdZone,
     origin: TurnOrigin,
+    files: Arc<TurnFiles>,
 }
 
 impl CaseAccess {
@@ -1093,13 +1100,7 @@ impl CaseAccess {
     /// stored.
     fn forward(&self, tool: &str) -> std::result::Result<Forwarding, Value> {
         let Some(forwardable) = &self.origin.forwardable else {
-            return Err(tool_error(
-                tool,
-                NOT_FORWARDABLE,
-                "your turn has no person's message to forward: a task's turn, a capability's \
-                 result, a notice, a bounce or a machine's mail. Nothing was sent.",
-                false,
-            ));
+            return Err(not_forwardable(tool));
         };
         let payload = forward_payload(&forwardable.payload).map_err(|err| {
             tool_error(
@@ -1117,14 +1118,25 @@ impl CaseAccess {
         })
     }
 
+    /// The files `names` names, of the turn (`TurnFiles::named`), or the tool's refusal.
+    fn files(
+        &self,
+        tool: &str,
+        names: &[String],
+    ) -> Result<std::result::Result<NamedFiles, Value>> {
+        self.files.named(tool, names)
+    }
+
     /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), with the message it
-    /// forwards, or the tool's `not_sent`.
+    /// forwards and its files, or the tool's `not_sent`. The files the turn made leave its answer
+    /// once it went.
     async fn send(
         &self,
         tool: &str,
         conversation: &CapabilityConversation,
         text: &str,
         forwarding: Option<&Forwarding>,
+        files: &NamedFiles,
     ) -> std::result::Result<String, Value> {
         let not_sent = |err: &AiSdkError, retryable: bool| {
             tool_error(
@@ -1134,12 +1146,20 @@ impl CaseAccess {
                 retryable,
             )
         };
-        let payload = build_text_response(text).map_err(|err| not_sent(&err, false))?;
+        let payload = build_text_response_with_options(
+            text,
+            files.blobs.clone(),
+            &TextResponseOptions::default(),
+        )
+        .map_err(|err| not_sent(&err, false))?;
         let forward = forwarding.map(|forwarding| forwarding.forward.clone());
-        self.outbox
+        let sent = self
+            .outbox
             .send_forwarding(conversation, payload, forward)
             .await
-            .map_err(|err| not_sent(&err, true))
+            .map_err(|err| not_sent(&err, true))?;
+        self.files.took(files);
+        Ok(sent)
     }
 
     /// The message went, `sent` says where, and the case did not record it, for `why`: an ERROR, and
@@ -1159,6 +1179,21 @@ impl CaseAccess {
             false,
         )
     }
+}
+
+/// `tool`'s refusal of `forward` on a turn with no message to forward.
+pub(crate) fn not_forwardable(tool: &str) -> Value {
+    tool_error(
+        tool,
+        NOT_FORWARDABLE,
+        "your turn has no person's message to forward: a capability's result, a notice, a bounce, \
+         a machine's mail, or a task's turn whose alarm keeps none. Nothing was done.",
+        false,
+    )
+}
+
+pub(crate) fn not_forwardable_error() -> ToolErrorCode {
+    ToolErrorCode::new(NOT_FORWARDABLE, NOT_FORWARDABLE_MEANING)
 }
 
 /// The message a `case_write` or a `case_tell` forwards: as its IO takes it, and its writer.
@@ -1236,7 +1271,7 @@ pub struct CaseCloseTool {
 /// The six tools over the node's cases, for one turn: `cases` the node's, `timers` its tasks (a
 /// case's alarms, identity's entries and its mailbox), `outbox` where its messages go, `ed` the ED
 /// the agent speaks as when the turn starts (None while identity does not confirm it), `zone` the
-/// ED's and `origin` the turn's.
+/// ED's, `origin` the turn's and `files` its files.
 #[derive(Clone)]
 pub struct CaseToolsProvider {
     access: CaseAccess,
@@ -1250,6 +1285,7 @@ impl CaseToolsProvider {
         ed: Option<String>,
         zone: EdZone,
         origin: TurnOrigin,
+        files: Arc<TurnFiles>,
     ) -> Self {
         Self {
             access: CaseAccess {
@@ -1261,6 +1297,7 @@ impl CaseToolsProvider {
                     .filter(|ed| !ed.is_empty()),
                 zone,
                 origin,
+                files,
             },
         }
     }
@@ -1296,6 +1333,8 @@ struct CaseWriteArgs {
     what: Option<String>,
     #[serde(default)]
     forward: bool,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1306,6 +1345,8 @@ struct CaseTellArgs {
     text: String,
     #[serde(default)]
     forward: bool,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1503,7 +1544,8 @@ impl AgentTool for CaseWriteTool {
                         "maxLength": CASE_WHAT_MAX_CHARS,
                         "description": WRITE_WHAT_INPUT
                     },
-                    "forward": {"type": "boolean", "description": WRITE_FORWARD_INPUT}
+                    "forward": {"type": "boolean", "description": WRITE_FORWARD_INPUT},
+                    "files": files_input(FILES_INPUT)
                 },
                 "required": ["to", "text"],
                 "additionalProperties": false
@@ -1525,19 +1567,27 @@ impl AgentTool for CaseWriteTool {
                 ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
                 ToolErrorCode::new(NO_SUCH_PERSON, NO_SUCH_PERSON_MEANING),
                 ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
-                ToolErrorCode::new(NOT_FORWARDABLE, NOT_FORWARDABLE_MEANING),
+                not_forwardable_error(),
+            ]
+            .into_iter()
+            .chain(files_errors())
+            .chain([
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
                 cases_unavailable_error(),
-            ],
+            ])
+            .collect(),
         }
     }
 
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
         let tool = CASE_WRITE_TOOL;
-        let args: CaseWriteArgs =
-            arguments(tool, "{to, text, case?, what?, forward?}", arguments_value)?;
+        let args: CaseWriteArgs = arguments(
+            tool,
+            "{to, text, case?, what?, forward?, files?}",
+            arguments_value,
+        )?;
         let access = &self.access;
         let ed = match access.confirmed(tool) {
             Ok(ed) => ed.to_string(),
@@ -1581,6 +1631,11 @@ impl AgentTool for CaseWriteTool {
         // The message it forwards: the turn's, when it has one to forward.
         let forwarding = match args.forward.then(|| access.forward(tool)).transpose() {
             Ok(forwarding) => forwarding,
+            Err(error) => return Ok(refused(error)),
+        };
+        // Its files: files of the turn, by name.
+        let files = match access.files(tool, &args.files)? {
+            Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
         // Its case: the one named, with room for one more conversation, and among the open ones when
@@ -1664,7 +1719,7 @@ impl AgentTool for CaseWriteTool {
             };
         // It goes now.
         if let Err(error) = access
-            .send(tool, &conversation, &text, forwarding.as_ref())
+            .send(tool, &conversation, &text, forwarding.as_ref(), &files)
             .await
         {
             return Ok(refused(error));
@@ -1672,10 +1727,8 @@ impl AgentTool for CaseWriteTool {
         // The case records it, in one write: the case named, or the one it opens with it.
         let label = recipient.line();
         let channel = channel_of(&conversation).to_string();
-        let line = format!(
-            "You wrote to {label}, in a new conversation ({channel}){}.",
-            forwarded_part(forwarding.as_ref())
-        );
+        let with = sent_part(forwarding.as_ref(), &files);
+        let line = format!("You wrote to {label}, in a new conversation ({channel}){with}.");
         let asked = conversation.person_ilk.clone().map(|ilk| CasePerson {
             ilk,
             role: CaseRole::Asked,
@@ -1719,10 +1772,8 @@ impl AgentTool for CaseWriteTool {
                 })
             }
         };
-        let sent = format!(
-            "Your message to {label} went, in a new conversation of the case{}.",
-            forwarded_part(forwarding.as_ref())
-        );
+        let sent =
+            format!("Your message to {label} went, in a new conversation of the case{with}.");
         let written = match recorded {
             Ok(Ok(written)) => written,
             Ok(Err(refusal)) => {
@@ -1745,6 +1796,7 @@ impl AgentTool for CaseWriteTool {
             by_address = recipient.by_address,
             registered = recipient.person.is_some(),
             forwarded = forwarding.is_some(),
+            files = files.blobs.len(),
             latency_ms = started.elapsed().as_millis() as u64,
             "a case's message went, in a new conversation"
         );
@@ -1764,12 +1816,13 @@ impl AgentTool for CaseWriteTool {
     }
 }
 
-/// What a message's answer and line add when it forwarded the turn's: `, forwarding the message of
-/// Juan Perez (juan@acme.example)`.
-fn forwarded_part(forwarding: Option<&Forwarding>) -> String {
-    forwarding.map_or_else(String::new, |forwarding| {
+/// What a message's answer and line add when it forwarded the turn's and carried files: `,
+/// forwarding the message of Juan Perez (juan@acme.example), with pedido.pdf`.
+fn sent_part(forwarding: Option<&Forwarding>, files: &NamedFiles) -> String {
+    let forwarded = forwarding.map_or_else(String::new, |forwarding| {
         format!(", forwarding the message of {}", forwarding.writer)
-    })
+    });
+    format!("{forwarded}{}", files.with_part())
 }
 
 /// The case a `case_write` recorded its message in.
@@ -1865,7 +1918,8 @@ impl AgentTool for CaseTellTool {
                         "description": WHOM_INPUT
                     },
                     "text": text_input(),
-                    "forward": {"type": "boolean", "description": TELL_FORWARD_INPUT}
+                    "forward": {"type": "boolean", "description": TELL_FORWARD_INPUT},
+                    "files": files_input(FILES_INPUT)
                 },
                 "required": ["case", "whom", "text"],
                 "additionalProperties": false
@@ -1883,18 +1937,27 @@ impl AgentTool for CaseTellTool {
                 ToolErrorCode::new(NOT_IN_CASE, NOT_IN_CASE_MEANING),
                 ToolErrorCode::new(SEVERAL_PEOPLE, TELL_SEVERAL_MEANING),
                 ToolErrorCode::new(THIS_CONVERSATION, THIS_CONVERSATION_MEANING),
-                ToolErrorCode::new(NOT_FORWARDABLE, NOT_FORWARDABLE_MEANING),
+                not_forwardable_error(),
+            ]
+            .into_iter()
+            .chain(files_errors())
+            .chain([
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
                 cases_unavailable_error(),
-            ],
+            ])
+            .collect(),
         }
     }
 
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
         let tool = CASE_TELL_TOOL;
-        let args: CaseTellArgs = arguments(tool, "{case, whom, text, forward?}", arguments_value)?;
+        let args: CaseTellArgs = arguments(
+            tool,
+            "{case, whom, text, forward?, files?}",
+            arguments_value,
+        )?;
         let access = &self.access;
         if let Err(error) = access.confirmed(tool) {
             return Ok(error);
@@ -1921,6 +1984,11 @@ impl AgentTool for CaseTellTool {
         // The message it forwards: the turn's, when it has one to forward.
         let forwarding = match args.forward.then(|| access.forward(tool)).transpose() {
             Ok(forwarding) => forwarding,
+            Err(error) => return Ok(refused(error)),
+        };
+        // Its files: files of the turn, by name.
+        let files = match access.files(tool, &args.files)? {
+            Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
         let people = named_people(&case.people, &whom);
@@ -2017,13 +2085,13 @@ impl AgentTool for CaseTellTool {
         };
         let conversation = &target.conversation;
         if let Err(error) = access
-            .send(tool, conversation, &text, forwarding.as_ref())
+            .send(tool, conversation, &text, forwarding.as_ref(), &files)
             .await
         {
             return Ok(refused(error));
         }
         let channel = channel_of(conversation);
-        let forwarded = forwarded_part(forwarding.as_ref());
+        let forwarded = sent_part(forwarding.as_ref(), &files);
         let sent = format!(
             "Your message to {} went, in their conversation ({channel}){forwarded}.",
             person.label
@@ -2049,6 +2117,7 @@ impl AgentTool for CaseTellTool {
             io_node = %conversation.io_node,
             channel = %channel,
             forwarded = forwarding.is_some(),
+            files = files.blobs.len(),
             latency_ms = started.elapsed().as_millis() as u64,
             "a case's message went, in its person's conversation"
         );
@@ -2384,6 +2453,17 @@ mod tests {
         ed: Option<&str>,
         origin: TurnOrigin,
     ) -> (CaseAccess, mpsc::UnboundedReceiver<Message>) {
+        let files = Arc::new(TurnFiles::of_turn(&origin));
+        tools_with(sy_timer, ed, origin, files)
+    }
+
+    /// `tools_of`, with the turn's files `files`.
+    fn tools_with(
+        sy_timer: &SyTimer,
+        ed: Option<&str>,
+        origin: TurnOrigin,
+        files: Arc<TurnFiles>,
+    ) -> (CaseAccess, mpsc::UnboundedReceiver<Message>) {
         let (sent, received) = mpsc::unbounded_channel();
         let access = CaseToolsProvider::new(
             sy_timer.cases(),
@@ -2392,6 +2472,7 @@ mod tests {
             ed.map(str::to_string),
             zone(),
             origin,
+            files,
         )
         .access;
         (access, received)
@@ -2901,6 +2982,7 @@ mod tests {
             Some(ED.to_string()),
             zone(),
             mail_origin(),
+            Arc::default(),
         );
         let answer = call(
             &CaseWriteTool {
@@ -3108,6 +3190,183 @@ mod tests {
             forward_payload(&anas_mail().payload).unwrap(),
             anas_mail().payload
         );
+    }
+
+    /// A blob store of a test's own, and a file written there as an IO writes a message's.
+    fn blob_store(tag: &str) -> fluxbee_sdk::blob::BlobConfig {
+        fluxbee_sdk::blob::BlobConfig {
+            blob_root: std::env::temp_dir().join(format!(
+                "fluxbee-case-files-{tag}-{}",
+                uuid::Uuid::new_v4().simple()
+            )),
+            ..fluxbee_sdk::blob::BlobConfig::default()
+        }
+    }
+
+    fn written(blob: &fluxbee_sdk::blob::BlobConfig, name: &str) -> fluxbee_sdk::blob::BlobRef {
+        let toolkit = fluxbee_sdk::blob::BlobToolkit::new(blob.clone()).expect("a blob store");
+        let written = toolkit
+            .put_bytes(b"%PDF-1.7 remito", name, "application/pdf")
+            .expect("put");
+        toolkit.promote(&written).expect("promote");
+        written
+    }
+
+    /// The names of a message's files.
+    fn attached(message: &Message) -> Vec<String> {
+        message.payload["attachments"]
+            .as_array()
+            .map(|files| {
+                files
+                    .iter()
+                    .map(|file| {
+                        file["filename_original"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// docs/digital-executive-v1-files.md §1, §2: a file the ED made goes to Ana with its message,
+    /// written to the blob, and leaves the turn's answer; the answer and the case's line say so.
+    /// A name the turn has no file of is refused, and nothing goes nor opens.
+    #[tokio::test]
+    async fn a_file_the_ed_made_goes_in_its_message_and_leaves_the_answer() {
+        let sy_timer = SyTimer::new();
+        let blob = blob_store("made");
+        let files = Arc::new(TurnFiles::default().in_blob(blob.clone()));
+        files.keep(crate::output::AiUserArtifact::new(
+            b"PK sheet".to_vec(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pedidos-semana.xlsx",
+        ));
+        files.keep(crate::output::AiUserArtifact::new(
+            b"Pedro's".to_vec(),
+            "text/plain",
+            "para-pedro.txt",
+        ));
+        let (access, mut sent) = tools_with(&sy_timer, Some(ED), mail_origin(), files.clone());
+        let write = CaseWriteTool { access };
+
+        let answer = call(
+            &write,
+            json!({"to": "ana lopez", "text": "Subject: Pedidos\n\nVa la planilla.",
+                   "what": "the week's orders for Ana", "files": ["factura.pdf"]}),
+        )
+        .await;
+        assert_eq!(answer["error_code"], json!("no_such_file"), "{answer}");
+        assert!(sent.try_recv().is_err(), "nothing went");
+        assert!(sy_timer.requests(MSG_CONVERSATION_OPEN).is_empty());
+
+        let answer = call(
+            &write,
+            json!({"to": "ana lopez", "text": "Subject: Pedidos\n\nVa la planilla.",
+                   "what": "the week's orders for Ana", "files": ["Pedidos-Semana.xlsx"]}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Ana López (ana@papelera.example) went, in a new conversation \
+                 of the case, with pedidos-semana.xlsx."
+            )
+        );
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(message.meta.dst_ilk.as_deref(), Some(ANA));
+        assert_eq!(attached(&message), ["pedidos-semana.xlsx"]);
+        let file: fluxbee_sdk::blob::BlobRef =
+            serde_json::from_value(message.payload["attachments"][0].clone()).expect("a blob");
+        let toolkit = fluxbee_sdk::blob::BlobToolkit::new(blob.clone()).expect("blob");
+        assert!(toolkit.exists(&file), "in the blob's active/");
+        // The answer carries only the file no message took.
+        assert_eq!(
+            files
+                .take()
+                .iter()
+                .map(|file| file.filename.as_str())
+                .collect::<Vec<_>>(),
+            ["para-pedro.txt"]
+        );
+        let id = CaseId::parse(answer["case"].as_str().unwrap()).expect("an id");
+        let case = sy_timer
+            .store()
+            .case(&id, CASE_LOG_KEPT)
+            .unwrap()
+            .expect("the case");
+        assert_eq!(
+            case.log.last().map(|line| line.text.as_str()),
+            Some(
+                "You wrote to Ana López (ana@papelera.example), in a new conversation (email), \
+                 with pedidos-semana.xlsx."
+            )
+        );
+        let _ = std::fs::remove_dir_all(&blob.blob_root);
+    }
+
+    /// §2: a file of the message the ED answers goes alone, by name, beside a forward of that
+    /// message or without it: the forward's files and the ED's, each by its blob.
+    #[tokio::test]
+    async fn a_file_of_the_message_answered_goes_by_name() {
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let blob = blob_store("received");
+        let remito = written(&blob, "remito.pdf");
+        let origin = TurnOrigin {
+            forwardable: Some(anas_mail()),
+            received: vec![remito.clone()],
+            ..origin_in(new_conversation(ANA))
+        };
+        let files = Arc::new(TurnFiles::of_turn(&origin).in_blob(blob.clone()));
+        let (access, mut sent) = tools_with(&sy_timer, Some(ED), origin, files.clone());
+        let tell = CaseTellTool { access };
+        let answer = call(
+            &tell,
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "Pedro, el remito de Ana.",
+                   "files": ["remito.pdf"]}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Pedro Ruiz (pedro@client.example) went, in their conversation \
+                 (email), with remito.pdf."
+            )
+        );
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(message.payload["attachments"], json!([remito]));
+        let io = &message.meta.context.as_ref().expect("a context")["io"];
+        assert_eq!(io.get("forward"), None, "the file alone, not Ana's mail");
+        assert!(
+            files.take().is_empty(),
+            "a received file never goes in the answer"
+        );
+
+        let answer = call(
+            &tell,
+            json!({"case": id.as_str(), "whom": "Pedro", "text": "Pedro, el mail de Ana.",
+                   "forward": true, "files": ["remito.pdf"]}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        assert_eq!(
+            answer["sent"],
+            json!(
+                "Your message to Pedro Ruiz (pedro@client.example) went, in their conversation \
+                 (email), forwarding the message of Ana López (ana@papelera.example), with \
+                 remito.pdf."
+            )
+        );
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(attached(&message), ["remito.pdf"]);
+        let io = &message.meta.context.as_ref().expect("a context")["io"];
+        assert_eq!(io["forward"]["payload"], anas_mail().payload);
+        let _ = std::fs::remove_dir_all(&blob.blob_root);
     }
 
     /// §2.3: writing in a closed case opens it again, to someone it has (`case_tell`) or to someone

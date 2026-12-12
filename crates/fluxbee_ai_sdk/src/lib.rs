@@ -25,6 +25,7 @@ pub mod tasks_tools;
 pub mod text_payload;
 pub mod thread_state;
 pub mod thread_state_tools;
+pub mod turn_files;
 pub mod turn_origin;
 pub mod usage;
 pub mod write_first;
@@ -38,12 +39,13 @@ pub use capabilities::{
     MSG_CAPABILITY_REQUEST, MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
 };
 pub use cases::{
-    Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId, CaseJoin,
-    CaseJoined, CaseJoining, CaseLine, CaseMap, CasePerson, CaseRef, CaseReference, CaseRefusal,
-    CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, CasesSwept, ExpiredCase, NewCase,
-    CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX,
-    CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT,
-    CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+    AlarmKept, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId,
+    CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CasePerson, CaseRef, CaseReference,
+    CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, CasesSwept, ExpiredCase,
+    NewCase, CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS,
+    CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS,
+    CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN,
+    CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
 };
 pub use cases_tools::{
     cancel_alarms, case_arrival, cases_turn_block, render_case, CaseCloseTool, CaseNoteTool,
@@ -142,5 +144,6 @@ pub use thread_state::{LanceDbThreadStateStore, ThreadStateRecord, ThreadStateSt
 pub use thread_state_tools::{
     ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateToolsProvider,
 };
+pub use turn_files::{alarm_kept_prompt_block, KeptFile, TurnFiles, MESSAGE_FILES_MAX};
 pub use turn_origin::{Forwardable, TurnOrigin};
 pub use usage::{AiAccount, UsageRecorder, UsageRecorderStats, USAGE_RECORDER_QUEUE};
