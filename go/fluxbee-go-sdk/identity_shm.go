@@ -552,6 +552,8 @@ func ilkTypeName(value byte) string {
 		return "agent"
 	case 2:
 		return "system"
+	case 3:
+		return "legal_entity"
 	default:
 		return "unknown"
 	}

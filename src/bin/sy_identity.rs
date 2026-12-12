@@ -53,6 +53,10 @@ const IDENTITY_NODE_BASE_NAME: &str = "SY.identity";
 const IDENTITY_NODE_VERSION: &str = "2.0";
 const IDENTITY_CONFIG_SCHEMA_VERSION: u32 = 1;
 const IDENTITY_FULL_SYNC_CHUNK_ITEMS: usize = 256;
+/// The most bytes of ILK records one full-sync chunk carries, past its first: a person's document
+/// is up to 64 KiB and a legal entity's up to 1 MiB, so 256 records could pass the line's bound
+/// (`MAX_SYNC_LINE_BYTES`); a chunk closes at this many, or at its items, whichever comes first.
+const IDENTITY_FULL_SYNC_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const IDENTITY_SYNC_VERSION: u32 = 1;
 const SYNC_OP_FULL_SYNC_REQUEST: &str = "IDENTITY_FULL_SYNC_REQUEST";
 const SYNC_OP_FULL_SYNC: &str = "full_sync";
@@ -133,6 +137,8 @@ const AGENT_DEFINITION_MAX_HANDBOOKS: usize = IDENTITY_DEFINITION_MAX_HANDBOOKS;
 const SHM_ILK_TYPE_HUMAN: u8 = 0;
 const SHM_ILK_TYPE_AGENT: u8 = 1;
 const SHM_ILK_TYPE_SYSTEM: u8 = 2;
+/// A tenant's legal entity (docs/digital-executive-v1-layer-3.md §3).
+const SHM_ILK_TYPE_LEGAL_ENTITY: u8 = 3;
 const SHM_REG_STATUS_TEMPORARY: u8 = 0;
 const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
@@ -197,6 +203,19 @@ const MSG_ILK_SET_WORKS_FOR: &str = "ILK_SET_WORKS_FOR";
 const MSG_ILK_SET_WORKS_FOR_RESPONSE: &str = "ILK_SET_WORKS_FOR_RESPONSE";
 const MSG_ILK_SET_DOCUMENT: &str = "ILK_SET_DOCUMENT";
 const MSG_ILK_SET_DOCUMENT_RESPONSE: &str = "ILK_SET_DOCUMENT_RESPONSE";
+/// A tenant's legal entity and its structure (docs/digital-executive-v1-layer-3.md §9, §14 step 1):
+/// its name, one position written or removed at a time, read in pages; and a registered person's
+/// informative data.
+const MSG_LEGAL_ENTITY_SET: &str = "LEGAL_ENTITY_SET";
+const MSG_LEGAL_ENTITY_SET_RESPONSE: &str = "LEGAL_ENTITY_SET_RESPONSE";
+const MSG_LEGAL_ENTITY_SET_POSITION: &str = "LEGAL_ENTITY_SET_POSITION";
+const MSG_LEGAL_ENTITY_SET_POSITION_RESPONSE: &str = "LEGAL_ENTITY_SET_POSITION_RESPONSE";
+const MSG_LEGAL_ENTITY_REMOVE_POSITION: &str = "LEGAL_ENTITY_REMOVE_POSITION";
+const MSG_LEGAL_ENTITY_REMOVE_POSITION_RESPONSE: &str = "LEGAL_ENTITY_REMOVE_POSITION_RESPONSE";
+const MSG_LEGAL_ENTITY_GET: &str = "LEGAL_ENTITY_GET";
+const MSG_LEGAL_ENTITY_GET_RESPONSE: &str = "LEGAL_ENTITY_GET_RESPONSE";
+const MSG_ILK_UPDATE_PERSON: &str = "ILK_UPDATE_PERSON";
+const MSG_ILK_UPDATE_PERSON_RESPONSE: &str = "ILK_UPDATE_PERSON_RESPONSE";
 /// What a virtual person refuses (docs/digital-executive-v1-design.md §3.1): a merge, in or out,
 /// and a channel through ILK_UPDATE, a node's own (docs/digital-executive-v1-stage-4.md §1.2). The
 /// detail names the action refused (`virtual_refusal`).
@@ -227,6 +246,39 @@ const TENANT_MISMATCH: &str = "TENANT_MISMATCH";
 const WORK_ROLE_CAPABILITY: &str = "capability";
 /// A person's document failed to reach the people folder: nothing changed.
 const DOCUMENT_WRITE_FAILED: &str = "DOCUMENT_WRITE_FAILED";
+/// A tenant's legal entity (docs/digital-executive-v1-layer-3.md §3): an ILK of its own type, one
+/// per tenant, its id fixed by the tenant (`fluxbee_sdk::legal_entity_ilk_id`), its document the
+/// structure (§4), at most 1 MiB in its canonical bytes and written one position at a time.
+const ILK_TYPE_LEGAL_ENTITY: &str = "legal_entity";
+const LEGAL_ENTITY_DOCUMENT_SCHEMA: u64 = 1;
+const LEGAL_ENTITY_DOCUMENT_MAX_BYTES: usize = 1024 * 1024;
+/// A legal entity's name and a position's: the identity SHM's display name, 128 bytes.
+const STRUCTURE_NAME_MAX_BYTES: usize = 128;
+/// A position's id and a responsibility's: Cloud's own, lower case letters, digits and hyphens.
+const STRUCTURE_ID_MAX_BYTES: usize = 64;
+const RESPONSIBILITY_TEXT_MAX_BYTES: usize = 2048;
+const RESPONSIBILITY_LIMITS_MAX_BYTES: usize = 2048;
+/// The holder's channels a position may give to a contact.
+const CONTACT_CHANNELS: [&str; 2] = ["email", "phone"];
+/// A person's phone, as ILK_UPDATE_PERSON takes it.
+const PERSON_PHONE_MAX_BYTES: usize = 64;
+/// The refusals of the legal entity's writes and of ILK_UPDATE_PERSON (layer 3's §14, step 1's
+/// contract), each with what failed.
+const LEGAL_ENTITY_NOT_FOUND: &str = "LEGAL_ENTITY_NOT_FOUND";
+const INVALID_POSITION: &str = "INVALID_POSITION";
+const REPORTS_TO_UNKNOWN: &str = "REPORTS_TO_UNKNOWN";
+const REPORTS_IN_A_CYCLE: &str = "REPORTS_IN_A_CYCLE";
+const HOLDER_NOT_A_MEMBER: &str = "HOLDER_NOT_A_MEMBER";
+const ED_WITHOUT_BOSS: &str = "ED_WITHOUT_BOSS";
+const RESPONSIBILITY_ID_TAKEN: &str = "RESPONSIBILITY_ID_TAKEN";
+const APPROVER_UNKNOWN: &str = "APPROVER_UNKNOWN";
+const POSITION_NOT_FOUND: &str = "POSITION_NOT_FOUND";
+const POSITION_HAS_REPORTS: &str = "POSITION_HAS_REPORTS";
+const LEGAL_ENTITY_TOO_LARGE: &str = "LEGAL_ENTITY_TOO_LARGE";
+const PERSON_IS_AN_ED: &str = "PERSON_IS_AN_ED";
+/// The prefix of an ILK's document file in the people folder: a person's, or a legal entity's.
+const PERSON_FILE_PREFIX: &str = "person";
+const LEGAL_ENTITY_FILE_PREFIX: &str = "legal";
 /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): its schema, its size once
 /// serialized canonically, and the top-level keys it may hold. Layer 2 (`display_name` through
 /// `personality`), the profile's room (`position`, `reports_to`, `responsibilities`) and layer 1's
@@ -626,6 +678,124 @@ where
     Option::<String>::deserialize(deserializer)
 }
 
+/// `present_or_null` for any value: a key that must be there, with a value or `null`.
+fn required_or_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// A key that may be left out, apart from one given as `null`: left out is `None`, `null` is
+/// `Some(None)`, a value `Some(Some(value))`. With `default` on the field.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// LEGAL_ENTITY_SET (docs/digital-executive-v1-layer-3.md §14, step 1's contract): the tenant's
+/// legal entity, created by its first call and renamed by any other. The tenant is the one
+/// Fluxbee Cloud claims, which SY.admin stamps.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegalEntitySetRequest {
+    tenant_id: String,
+    name: String,
+}
+
+/// LEGAL_ENTITY_SET_POSITION: one position, whole, created or replaced. `position` is read apart
+/// (`Position`), so that its refusal says what in it is wrong.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegalEntitySetPositionRequest {
+    tenant_id: String,
+    position: Value,
+}
+
+/// LEGAL_ENTITY_REMOVE_POSITION: one position, by its id.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegalEntityRemovePositionRequest {
+    tenant_id: String,
+    id: String,
+}
+
+/// LEGAL_ENTITY_GET: the legal entity in force, its positions in pages (`limit`, `cursor`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegalEntityGetRequest {
+    tenant_id: String,
+    #[serde(default)]
+    limit: Option<Value>,
+    #[serde(default)]
+    cursor: Option<Value>,
+}
+
+/// ILK_UPDATE_PERSON: a registered person's informative data, either or both: the name, and the
+/// phone (`null` removes it). Never the email, the key of the person's account, and never an ED's
+/// data, born once (docs/digital-executive-v1-layer-3.md §9).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IlkUpdatePersonRequest {
+    tenant_id: String,
+    ilk_id: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default, deserialize_with = "present_value")]
+    phone: Option<Option<String>>,
+}
+
+/// A legal entity's document (docs/digital-executive-v1-layer-3.md §4): its name and its
+/// positions, sorted by their ids. The canonical bytes of its JSON are its file's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegalEntityDocument {
+    schema: u64,
+    name: String,
+    positions: Vec<Position>,
+}
+
+/// A position of the structure (§4): the company's need, filled or not. `reports_to` and `holder`
+/// are always named, a value or `null`, so a write that forgets one never empties it by omission.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Position {
+    id: String,
+    name: String,
+    #[serde(deserialize_with = "required_or_null")]
+    reports_to: Option<String>,
+    #[serde(deserialize_with = "required_or_null")]
+    holder: Option<PositionHolder>,
+    responsibilities: Vec<Responsibility>,
+}
+
+/// Who fills a position: one registered person, and which of their channels may be given to a
+/// contact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionHolder {
+    ilk: String,
+    #[serde(default)]
+    contact_channels: Vec<String>,
+}
+
+/// A general responsibility of a position (§4): what it handles, its limits, and who approves
+/// beyond them, a position, or `null` for the position above.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Responsibility {
+    id: String,
+    text: String,
+    #[serde(default)]
+    limits: String,
+    #[serde(default)]
+    approver: Option<String>,
+}
+
 /// Why an ilk is marked deleted (persisted in identity_ilks.deleted_reason, 16 characters at most).
 /// A person's or a node's own delete is `direct`: deleting a tenant marks no ILK
 /// (docs/ilk-tenant-model-v1.md §2.3).
@@ -803,7 +973,7 @@ struct IlkRecord {
     /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): a JSON object of
     /// `"schema": 1`, set by `ILK_SET_DOCUMENT` on the primary, and `document_hash`, the SHA-256
     /// (64 lowercase hex) of its canonical bytes (`check_person_document`), which are the bytes of
-    /// its file in the people folder (`person_document_file_name`). The identity SHM carries the
+    /// its file in the people folder (`document_file_name`). The identity SHM carries the
     /// hash's first 8 bytes. `None` for an ILK without one; absent on the wire when `None`, so a
     /// record or a delta from a binary that predates them reads as having none. Replicated from the
     /// primary like any field.
@@ -1009,9 +1179,14 @@ impl IdentityStore {
             .map(|entry| entry.canonical_ilk_id.clone())
             .unwrap_or_else(|| requested_ilk_id.to_string());
 
-        let Some(ilk) = self.ilks.get(&canonical_ilk_id).cloned() else {
+        let Some(mut ilk) = self.ilks.get(&canonical_ilk_id).cloned() else {
             return Err("NOT_FOUND".to_string());
         };
+        // A legal entity's document, its structure, may pass a frame (1 MiB): ILK_GET names its
+        // hash, and LEGAL_ENTITY_GET reads it in pages (docs/digital-executive-v1-layer-3.md §14).
+        if ilk.ilk_type == ILK_TYPE_LEGAL_ENTITY {
+            ilk.document = None;
+        }
         if let Some(scope) = tenant_scope.map(str::trim).filter(|v| !v.is_empty()) {
             if ilk.tenant_id != scope {
                 return Err("NOT_FOUND".to_string());
@@ -2641,10 +2816,7 @@ impl IdentityStore {
     /// (`document_with_settings`); and the document passes `check_person_document`. The document's
     /// canonical value, bytes and hash, and whether it is a new version: the same document again
     /// (the same hash) is none.
-    fn prepare_person_document(
-        &self,
-        req: IlkSetDocumentRequest,
-    ) -> Result<PersonDocument, String> {
+    fn prepare_person_document(&self, req: IlkSetDocumentRequest) -> Result<IlkDocument, String> {
         let (ilk_id, change) = req.change()?;
         let _ = parse_prefixed_uuid(&ilk_id, "ilk")?;
         let person = match self.ilks.get(&ilk_id) {
@@ -2666,8 +2838,9 @@ impl IdentityStore {
         let (document, bytes) = check_person_document(&document)?;
         let hash = sha256_hex_of(&bytes);
         let changed = person.document_hash.as_deref() != Some(hash.as_str());
-        Ok(PersonDocument {
+        Ok(IlkDocument {
             ilk_id,
+            file_prefix: PERSON_FILE_PREFIX,
             document,
             bytes,
             hash,
@@ -2676,11 +2849,559 @@ impl IdentityStore {
     }
 
     /// Writes a checked document into its person's record (`prepare_person_document`).
-    fn apply_person_document(&mut self, document: &PersonDocument) {
+    fn apply_person_document(&mut self, document: &IlkDocument) {
         if let Some(person) = self.ilks.get_mut(&document.ilk_id) {
             person.document = Some(document.document.clone());
             person.document_hash = Some(document.hash.clone());
         }
+    }
+
+    // ---- The legal entity (docs/digital-executive-v1-layer-3.md §3 to §5, §14 step 1) ----
+    // Fluxbee Cloud writes it (SY.admin stamps the tenant Cloud claims): its name, then one
+    // position at a time; identity applies each change to the whole and checks the whole (§5),
+    // and refuses the change, with each rule it breaks, when it fails.
+
+    /// The tenant a legal entity's request names: canonical, known, not marked, not the root one.
+    fn legal_entity_tenant<'a>(&self, tenant_id: &'a str) -> Result<&'a str, String> {
+        let _ = parse_prefixed_uuid(tenant_id, "tnt")?;
+        let Some(tenant) = self.tenants.get(tenant_id) else {
+            return Err("TENANT_NOT_FOUND".to_string());
+        };
+        if tenant.deleted_at_ms.is_some() {
+            return Err("TENANT_DELETED".to_string());
+        }
+        if tenant_id == DEFAULT_ROOT_TENANT_ID {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "the root tenant holds the system and has no legal entity",
+            ));
+        }
+        Ok(tenant_id)
+    }
+
+    /// The tenant's legal entity, its record and its structure (`LEGAL_ENTITY_NOT_FOUND` when it
+    /// has none yet).
+    fn legal_entity_of(
+        &self,
+        tenant_id: &str,
+    ) -> Result<(&IlkRecord, LegalEntityDocument), String> {
+        let ilk_id = fluxbee_sdk::legal_entity_ilk_id(tenant_id);
+        let record = self
+            .ilks
+            .get(&ilk_id)
+            .filter(|ilk| ilk.ilk_type == ILK_TYPE_LEGAL_ENTITY && ilk.deleted_at_ms.is_none())
+            .ok_or_else(|| {
+                lifecycle_error(
+                    LEGAL_ENTITY_NOT_FOUND,
+                    "the tenant has no legal entity yet: name it first (set_legal_entity)",
+                )
+            })?;
+        let structure = record
+            .document
+            .clone()
+            .and_then(|document| serde_json::from_value::<LegalEntityDocument>(document).ok())
+            .ok_or_else(|| {
+                lifecycle_error(
+                    "INTERNAL",
+                    "the legal entity's document does not read as a structure",
+                )
+            })?;
+        Ok((record, structure))
+    }
+
+    /// Whether `ilk_id` is a member a position may hold (§5): an active registered person of the
+    /// tenant, a human with an email or an ED, never an agent, nor an ILK merged into another. A
+    /// holder that stops being one reads as nobody (§5: its position reads as vacant).
+    fn is_structure_member(&self, tenant_id: &str, ilk_id: &str) -> bool {
+        self.ilks.get(ilk_id).is_some_and(|ilk| {
+            ilk.deleted_at_ms.is_none()
+                && ilk.ilk_type == "human"
+                && ilk.tenant_id == tenant_id
+                && ilk.registration_status == "complete"
+                && !self.aliases.contains_key(ilk_id)
+                && (ilk.is_virtual || identification_str(&ilk.identification, "email").is_some())
+        })
+    }
+
+    /// Whether a position's holder is a member who is an ED.
+    fn holder_is_an_ed(&self, tenant_id: &str, holder: &PositionHolder) -> bool {
+        self.is_structure_member(tenant_id, &holder.ilk)
+            && self.ilks.get(&holder.ilk).is_some_and(|ilk| ilk.is_virtual)
+    }
+
+    /// The positions whose holder is an ED with no filled position above it (§5): up the chain of
+    /// `reports_to`, no position held by a member. A position held by a holder who is gone is
+    /// vacant. A cycle ends the walk.
+    fn eds_without_boss(
+        &self,
+        tenant_id: &str,
+        structure: &LegalEntityDocument,
+    ) -> std::collections::BTreeSet<String> {
+        let by_id: HashMap<&str, &Position> = structure
+            .positions
+            .iter()
+            .map(|position| (position.id.as_str(), position))
+            .collect();
+        let mut out = std::collections::BTreeSet::new();
+        for position in &structure.positions {
+            let Some(holder) = &position.holder else {
+                continue;
+            };
+            if !self.holder_is_an_ed(tenant_id, holder) {
+                continue;
+            }
+            let mut seen = HashSet::from([position.id.as_str()]);
+            let mut above = position.reports_to.as_deref();
+            let mut boss = false;
+            while let Some(id) = above {
+                if !seen.insert(id) {
+                    break;
+                }
+                let Some(up) = by_id.get(id) else {
+                    break;
+                };
+                if up
+                    .holder
+                    .as_ref()
+                    .is_some_and(|holder| self.is_structure_member(tenant_id, &holder.ilk))
+                {
+                    boss = true;
+                    break;
+                }
+                above = up.reports_to.as_deref();
+            }
+            if !boss {
+                out.insert(position.id.clone());
+            }
+        }
+        out
+    }
+
+    /// What `after` breaks of §5, each rule with what fails, as `CODE: detail`: a `reports_to` or
+    /// an approver that names no position, positions in a cycle, a responsibility id two
+    /// responsibilities share, the written position's holder who is no member (`written`), and an
+    /// ED left with no filled position above: the written position's, or one that had a boss
+    /// `before`. Ids are named, never a name or a text.
+    fn structure_failures(
+        &self,
+        tenant_id: &str,
+        before: &LegalEntityDocument,
+        after: &LegalEntityDocument,
+        written: Option<&Position>,
+    ) -> Vec<(&'static str, String)> {
+        let mut failures: Vec<(&'static str, String)> = Vec::new();
+        let ids: HashSet<&str> = after.positions.iter().map(|p| p.id.as_str()).collect();
+        for position in &after.positions {
+            if let Some(boss) = position.reports_to.as_deref() {
+                if !ids.contains(boss) {
+                    failures.push((
+                        REPORTS_TO_UNKNOWN,
+                        format!(
+                            "position {} reports to {boss}, which is no position",
+                            position.id
+                        ),
+                    ));
+                }
+            }
+        }
+        // A cycle: a position whose chain up comes back to it.
+        let by_id: HashMap<&str, &Position> =
+            after.positions.iter().map(|p| (p.id.as_str(), p)).collect();
+        let mut in_cycle: Vec<&str> = Vec::new();
+        for position in &after.positions {
+            let mut above = position.reports_to.as_deref();
+            let mut steps = 0usize;
+            while let Some(id) = above {
+                if id == position.id {
+                    in_cycle.push(position.id.as_str());
+                    break;
+                }
+                steps += 1;
+                if steps > after.positions.len() {
+                    break;
+                }
+                above = by_id.get(id).and_then(|up| up.reports_to.as_deref());
+            }
+        }
+        if !in_cycle.is_empty() {
+            failures.push((
+                REPORTS_IN_A_CYCLE,
+                format!(
+                    "positions that would answer to themselves: {}",
+                    in_cycle.join(", ")
+                ),
+            ));
+        }
+        let mut owners: HashMap<&str, &str> = HashMap::new();
+        for position in &after.positions {
+            for responsibility in &position.responsibilities {
+                if let Some(owner) = owners.insert(responsibility.id.as_str(), position.id.as_str())
+                {
+                    failures.push((
+                        RESPONSIBILITY_ID_TAKEN,
+                        format!(
+                            "responsibility {} of position {} is position {owner}'s too",
+                            responsibility.id, position.id
+                        ),
+                    ));
+                }
+                if let Some(approver) = responsibility.approver.as_deref() {
+                    if !ids.contains(approver) {
+                        failures.push((
+                            APPROVER_UNKNOWN,
+                            format!(
+                                "responsibility {} of position {} is approved by {approver}, which is no position",
+                                responsibility.id, position.id
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(written) = written {
+            if let Some(holder) = &written.holder {
+                if !self.is_structure_member(tenant_id, &holder.ilk) {
+                    failures.push((
+                        HOLDER_NOT_A_MEMBER,
+                        format!(
+                            "the holder of position {}, {}, is no registered person of the tenant \
+                             (a human with an email, or an ED)",
+                            written.id, holder.ilk
+                        ),
+                    ));
+                }
+            }
+        }
+        let had_boss_before = self.eds_without_boss(tenant_id, before);
+        let without_boss: Vec<String> = self
+            .eds_without_boss(tenant_id, after)
+            .into_iter()
+            .filter(|id| {
+                written.is_some_and(|written| &written.id == id) || !had_boss_before.contains(id)
+            })
+            .collect();
+        if !without_boss.is_empty() {
+            failures.push((
+                ED_WITHOUT_BOSS,
+                format!(
+                    "positions held by an ED with no filled position above: {}",
+                    without_boss.join(", ")
+                ),
+            ));
+        }
+        failures
+    }
+
+    /// The legal entity's record with `structure` as its document, checked whole against its
+    /// bound, and the document's bytes and hash (`LEGAL_ENTITY_TOO_LARGE` past 1 MiB).
+    fn legal_entity_with(
+        record: &IlkRecord,
+        structure: &LegalEntityDocument,
+    ) -> Result<(IlkRecord, IlkDocument), String> {
+        let value = serde_json::to_value(structure)
+            .map_err(|_| lifecycle_error("INTERNAL", "the structure could not be serialized"))?;
+        let canonical = canonical_json(&value);
+        let bytes = serde_json::to_vec(&canonical)
+            .map_err(|_| lifecycle_error("INTERNAL", "the structure could not be serialized"))?;
+        if bytes.len() > LEGAL_ENTITY_DOCUMENT_MAX_BYTES {
+            return Err(lifecycle_error(
+                LEGAL_ENTITY_TOO_LARGE,
+                &format!(
+                    "the structure would take {} bytes, past its bound of {LEGAL_ENTITY_DOCUMENT_MAX_BYTES}",
+                    bytes.len()
+                ),
+            ));
+        }
+        let hash = sha256_hex_of(&bytes);
+        let changed = record.document_hash.as_deref() != Some(hash.as_str());
+        let mut record = record.clone();
+        record.document = Some(canonical.clone());
+        record.document_hash = Some(hash.clone());
+        record.identification = json!({ "display_name": structure.name });
+        let document = IlkDocument {
+            ilk_id: record.ilk_id.clone(),
+            file_prefix: LEGAL_ENTITY_FILE_PREFIX,
+            document: canonical,
+            bytes,
+            hash,
+            changed,
+        };
+        Ok((record, document))
+    }
+
+    /// LEGAL_ENTITY_SET: the tenant's legal entity named (§3). The first call creates it, an ILK of
+    /// type `legal_entity` with the id the tenant fixes and an empty structure; any other renames
+    /// it. Answers its record and document to commit, and whether it was created.
+    fn prepare_legal_entity_name(
+        &self,
+        req: &LegalEntitySetRequest,
+    ) -> Result<(IlkRecord, IlkDocument, bool), String> {
+        let tenant_id = self.legal_entity_tenant(&req.tenant_id)?;
+        let name = check_structure_text(&req.name, STRUCTURE_NAME_MAX_BYTES, false)
+            .map_err(|why| lifecycle_error("INVALID_REQUEST", &format!("name {why}")))?;
+        let ilk_id = fluxbee_sdk::legal_entity_ilk_id(tenant_id);
+        let (record, mut structure, created) = match self.ilks.get(&ilk_id) {
+            Some(existing) if existing.ilk_type != ILK_TYPE_LEGAL_ENTITY => {
+                return Err(lifecycle_error(
+                    ILK_ID_TAKEN,
+                    "the legal entity's id is another ILK's",
+                ))
+            }
+            Some(existing) if existing.deleted_at_ms.is_some() => {
+                return Err("ILK_DELETED".to_string())
+            }
+            Some(_) => {
+                let (record, structure) = self.legal_entity_of(tenant_id)?;
+                (record.clone(), structure, false)
+            }
+            None => (
+                IlkRecord {
+                    ilk_id: ilk_id.clone(),
+                    ilk_type: ILK_TYPE_LEGAL_ENTITY.to_string(),
+                    registration_status: "complete".to_string(),
+                    tenant_id: tenant_id.to_string(),
+                    identification: json!({}),
+                    definition: json!({}),
+                    channels: Vec::new(),
+                    deleted_at_ms: None,
+                    deleted_reason: None,
+                    is_virtual: false,
+                    works_for: None,
+                    work_role: None,
+                    document: None,
+                    document_hash: None,
+                },
+                LegalEntityDocument {
+                    schema: LEGAL_ENTITY_DOCUMENT_SCHEMA,
+                    name: String::new(),
+                    positions: Vec::new(),
+                },
+                true,
+            ),
+        };
+        structure.name = name;
+        let (record, document) = Self::legal_entity_with(&record, &structure)?;
+        Ok((record, document, created))
+    }
+
+    /// LEGAL_ENTITY_SET_POSITION: one position, whole, created or replaced (§14, step 1's
+    /// contract), applied to the structure and the whole checked (`structure_failures`). Answers
+    /// the record and document to commit, and whether the position is new.
+    fn prepare_position_write(
+        &self,
+        req: LegalEntitySetPositionRequest,
+    ) -> Result<(IlkRecord, IlkDocument, bool), String> {
+        let tenant_id = self.legal_entity_tenant(&req.tenant_id)?;
+        let position = serde_json::from_value::<Position>(req.position).map_err(|_| {
+            lifecycle_error(
+                INVALID_POSITION,
+                "position takes {id, name, reports_to, holder, responsibilities}: reports_to a \
+                 position's id or null; holder {ilk, contact_channels} or null; responsibilities a \
+                 list of {id, text, limits?, approver?}; and nothing else",
+            )
+        })?;
+        let position = checked_position(position)?;
+        let (record, before) = self.legal_entity_of(tenant_id)?;
+        let mut after = before.clone();
+        let created = match after.positions.iter_mut().find(|p| p.id == position.id) {
+            Some(existing) => {
+                *existing = position.clone();
+                false
+            }
+            None => {
+                after.positions.push(position.clone());
+                after.positions.sort_by(|a, b| a.id.cmp(&b.id));
+                true
+            }
+        };
+        refuse_failures(self.structure_failures(tenant_id, &before, &after, Some(&position)))?;
+        let (record, document) = Self::legal_entity_with(record, &after)?;
+        Ok((record, document, created))
+    }
+
+    /// LEGAL_ENTITY_REMOVE_POSITION: one position, by its id, and never while another answers to
+    /// it or names it as an approver (`POSITION_HAS_REPORTS`): they are moved first.
+    fn prepare_position_removal(
+        &self,
+        req: &LegalEntityRemovePositionRequest,
+    ) -> Result<(IlkRecord, IlkDocument), String> {
+        let tenant_id = self.legal_entity_tenant(&req.tenant_id)?;
+        let (record, before) = self.legal_entity_of(tenant_id)?;
+        if !before.positions.iter().any(|p| p.id == req.id) {
+            return Err(lifecycle_error(
+                POSITION_NOT_FOUND,
+                "the legal entity has no position with that id",
+            ));
+        }
+        let mut dependents: Vec<String> = Vec::new();
+        for position in before.positions.iter().filter(|p| p.id != req.id) {
+            if position.reports_to.as_deref() == Some(req.id.as_str()) {
+                dependents.push(format!("position {} reports to it", position.id));
+            }
+            for responsibility in &position.responsibilities {
+                if responsibility.approver.as_deref() == Some(req.id.as_str()) {
+                    dependents.push(format!(
+                        "responsibility {} of position {} is approved by it",
+                        responsibility.id, position.id
+                    ));
+                }
+            }
+        }
+        if !dependents.is_empty() {
+            return Err(lifecycle_error(
+                POSITION_HAS_REPORTS,
+                &format!("move them first: {}", dependents.join("; ")),
+            ));
+        }
+        let mut after = before.clone();
+        after.positions.retain(|p| p.id != req.id);
+        refuse_failures(self.structure_failures(tenant_id, &before, &after, None))?;
+        Self::legal_entity_with(record, &after)
+    }
+
+    /// LEGAL_ENTITY_GET: the legal entity in force, its positions sorted by id, a page at a time
+    /// (at most `LIST_PAGE_MAX_BYTES` of them, with `next_cursor` while positions follow, and
+    /// `total`), always paged, since the whole may pass a frame. A holder who is no longer a member
+    /// reads `"holder": null, "holder_gone": "ilk:…"` (§5). `document_hash` names the version a
+    /// page is of: a reader that sees it change between pages reads again from the first.
+    fn legal_entity_page(&self, req: &LegalEntityGetRequest) -> Result<Value, String> {
+        let tenant_id = self.legal_entity_tenant(&req.tenant_id)?;
+        let mut ask_fields = Map::new();
+        if let Some(limit) = &req.limit {
+            ask_fields.insert("limit".to_string(), limit.clone());
+        }
+        if let Some(cursor) = &req.cursor {
+            ask_fields.insert("cursor".to_string(), cursor.clone());
+        }
+        let mut ask = mesh_reply::PageAsk::from_payload(&Value::Object(ask_fields))
+            .map_err(|why| lifecycle_error("INVALID_REQUEST", &why))?;
+        if ask
+            .cursor
+            .as_deref()
+            .is_some_and(|cursor| !is_structure_id(cursor))
+        {
+            return Err(lifecycle_error(
+                mesh_reply::INVALID_CURSOR,
+                "cursor must be the next_cursor of the page before",
+            ));
+        }
+        if !ask.is_page() {
+            ask.limit = Some(usize::MAX);
+        }
+        let (record, structure) = self.legal_entity_of(tenant_id)?;
+        let rows: Vec<(String, Value)> = structure
+            .positions
+            .iter()
+            .map(|position| {
+                let mut row = serde_json::to_value(position).unwrap_or(Value::Null);
+                if let Some(holder) = &position.holder {
+                    if !self.is_structure_member(tenant_id, &holder.ilk) {
+                        row["holder"] = Value::Null;
+                        row["holder_gone"] = json!(holder.ilk);
+                    }
+                }
+                (position.id.clone(), row)
+            })
+            .collect();
+        let page =
+            mesh_reply::list_page(rows, &ask, mesh_reply::LIST_PAGE_MAX_BYTES, |id, cursor| {
+                id > cursor
+            });
+        Ok(page.into_answer(
+            "positions",
+            json!({
+                "status": "ok",
+                "legal_entity": record.ilk_id,
+                "tenant_id": tenant_id,
+                "name": structure.name,
+                "document_hash": record.document_hash,
+            }),
+        ))
+    }
+
+    /// ILK_UPDATE_PERSON (docs/digital-executive-v1-layer-3.md §9): a person's informative data,
+    /// the name and the phone, either or both; a `null` phone removes it. The person is an active
+    /// human of the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`),
+    /// never an ED, whose name, surname and email are born once (`PERSON_IS_AN_ED`). The email is
+    /// never changed: it is the key of the person's account. Answers the person's name and phone as
+    /// they stand, and whether the record changed.
+    fn update_person(&mut self, req: &IlkUpdatePersonRequest) -> Result<(Value, bool), String> {
+        let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
+        let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
+        if req.display_name.is_none() && req.phone.is_none() {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "ILK_UPDATE_PERSON changes display_name, phone or both: name at least one",
+            ));
+        }
+        let display_name = req
+            .display_name
+            .as_deref()
+            .map(|name| check_structure_text(name, STRUCTURE_NAME_MAX_BYTES, false))
+            .transpose()
+            .map_err(|why| lifecycle_error("INVALID_REQUEST", &format!("display_name {why}")))?;
+        let phone = match &req.phone {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(phone)) => Some(Some(
+                check_structure_text(phone, PERSON_PHONE_MAX_BYTES, false).map_err(|why| {
+                    lifecycle_error(
+                        "INVALID_REQUEST",
+                        &format!("phone {why}, or null to remove it"),
+                    )
+                })?,
+            )),
+        };
+        let person = match self.ilks.get(&req.ilk_id) {
+            Some(person) if person.deleted_at_ms.is_none() => person,
+            _ => return Err("ILK_NOT_FOUND".to_string()),
+        };
+        if person.ilk_type != "human" {
+            return Err(lifecycle_error(
+                "INVALID_ILK_TYPE",
+                "only a person (human) has a name and a phone to change",
+            ));
+        }
+        if person.tenant_id != req.tenant_id {
+            return Err("ILK_TENANT_MISMATCH".to_string());
+        }
+        if person.is_virtual {
+            return Err(lifecycle_error(
+                PERSON_IS_AN_ED,
+                "an ED's name, surname and email are born once",
+            ));
+        }
+        let mut identification = person.identification.clone();
+        if !identification.is_object() {
+            identification = json!({});
+        }
+        if let Some(fields) = identification.as_object_mut() {
+            if let Some(name) = &display_name {
+                fields.insert("display_name".to_string(), json!(name));
+            }
+            match &phone {
+                Some(Some(phone)) => {
+                    fields.insert("phone".to_string(), json!(phone));
+                }
+                Some(None) => {
+                    fields.remove("phone");
+                }
+                None => {}
+            }
+        }
+        let changed = identification != person.identification;
+        let answer = json!({
+            "status": "ok",
+            "ilk_id": req.ilk_id,
+            "display_name": identification_str(&identification, "display_name"),
+            "phone": identification_str(&identification, "phone"),
+        });
+        if changed {
+            if let Some(person) = self.ilks.get_mut(&req.ilk_id) {
+                person.identification = identification;
+            }
+        }
+        Ok((answer, changed))
     }
 
     // ---- lifecycle: active -> deleted (marked: reversible, hidden, keys RESERVED) -> purged ----
@@ -2918,6 +3639,14 @@ impl IdentityStore {
             .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
         if is_system_ilk(entry) {
             return Err("SYSTEM_ILK_PROTECTED".to_string());
+        }
+        // A tenant's legal entity is neither deleted nor restored on its own: it goes with its
+        // tenant's purge (docs/digital-executive-v1-layer-3.md §3).
+        if entry.ilk_type == ILK_TYPE_LEGAL_ENTITY {
+            return Err(lifecycle_error(
+                "INVALID_ILK_TYPE",
+                "a legal entity goes with its tenant, never on its own",
+            ));
         }
         Ok(entry)
     }
@@ -3864,7 +4593,11 @@ impl IdentityStore {
         expired_old_ids.len()
     }
 
-    fn build_full_sync_chunks(&self, chunk_items: usize) -> Vec<IdentityFullSyncChunk> {
+    fn build_full_sync_chunks(
+        &self,
+        chunk_items: usize,
+        chunk_bytes: usize,
+    ) -> Vec<IdentityFullSyncChunk> {
         let chunk_items = chunk_items.max(1);
         let mut tenants: Vec<TenantRecord> = self.tenants.values().cloned().collect();
         let mut ilks: Vec<IlkRecord> = self.ilks.values().cloned().collect();
@@ -3881,10 +4614,32 @@ impl IdentityStore {
         ilks.sort_by(|a, b| a.ilk_id.cmp(&b.ilk_id));
         aliases.sort_by(|a, b| a.old_ilk_id.cmp(&b.old_ilk_id));
 
+        // The ILKs in groups of at most `chunk_items` records and `chunk_bytes` serialized, each
+        // with one record at least, so a record past the bytes alone still goes, in a chunk of its
+        // own.
+        let mut ilk_groups: Vec<Vec<IlkRecord>> = Vec::new();
+        let mut group: Vec<IlkRecord> = Vec::new();
+        let mut group_bytes = 0usize;
+        for ilk in ilks {
+            let size = serde_json::to_vec(&ilk)
+                .map(|bytes| bytes.len())
+                .unwrap_or(0);
+            if !group.is_empty() && (group.len() >= chunk_items || group_bytes + size > chunk_bytes)
+            {
+                ilk_groups.push(std::mem::take(&mut group));
+                group_bytes = 0;
+            }
+            group_bytes += size;
+            group.push(ilk);
+        }
+        if !group.is_empty() {
+            ilk_groups.push(group);
+        }
         let tenant_chunks = tenants.len().div_ceil(chunk_items);
-        let ilk_chunks = ilks.len().div_ceil(chunk_items);
+        let ilk_chunks = ilk_groups.len();
         let alias_chunks = aliases.len().div_ceil(chunk_items);
         let total_chunks = tenant_chunks.max(ilk_chunks).max(alias_chunks).max(1);
+        let mut ilk_groups = ilk_groups.into_iter();
 
         let mut out = Vec::with_capacity(total_chunks);
         for i in 0..total_chunks {
@@ -3894,7 +4649,7 @@ impl IdentityStore {
                 chunk: (i + 1) as u32,
                 total_chunks: total_chunks as u32,
                 tenants: slice_chunk(&tenants, i, chunk_items),
-                ilks: slice_chunk(&ilks, i, chunk_items),
+                ilks: ilk_groups.next().unwrap_or_default(),
                 aliases: slice_chunk(&aliases, i, chunk_items),
             });
         }
@@ -4044,10 +4799,14 @@ fn ilk_owning_hive(ilk: &IlkRecord) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
-/// A person's document as ILK_SET_DOCUMENT checked it (`IdentityStore::prepare_person_document`).
+/// An ILK's document once checked: a person's, as ILK_SET_DOCUMENT checked it
+/// (`IdentityStore::prepare_person_document`), or a legal entity's, as a write of its structure
+/// left it (`IdentityStore::prepare_legal_entity_*`).
 #[derive(Debug, Clone)]
-struct PersonDocument {
+struct IlkDocument {
     ilk_id: String,
+    /// Its file's prefix in the people folder: `PERSON_FILE_PREFIX` or `LEGAL_ENTITY_FILE_PREFIX`.
+    file_prefix: &'static str,
     /// The document's canonical form, which the record keeps.
     document: Value,
     /// Its canonical bytes (`canonical_document_bytes`), its file's content.
@@ -4058,9 +4817,9 @@ struct PersonDocument {
     changed: bool,
 }
 
-impl PersonDocument {
+impl IlkDocument {
     fn file_name(&self) -> Option<String> {
-        person_document_file_name(&self.ilk_id, &self.hash)
+        document_file_name(self.file_prefix, &self.ilk_id, &self.hash)
     }
 }
 
@@ -4189,6 +4948,114 @@ fn check_person_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
     Ok((canonical, bytes))
 }
 
+/// Whether `value` is an id of the structure: a position's or a responsibility's, Cloud's own, 1
+/// to 64 lower case letters, digits and hyphens.
+fn is_structure_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= STRUCTURE_ID_MAX_BYTES
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// Text of the structure, trimmed: not blank, at most `max_bytes`, with no control character, but
+/// line breaks where `lines`. Answers the trimmed text, or what the text takes.
+fn check_structure_text(value: &str, max_bytes: usize, lines: bool) -> Result<String, String> {
+    let text = value.trim();
+    let control = text
+        .chars()
+        .any(|c| c.is_control() && !(lines && (c == '\n' || c == '\t')));
+    if text.is_empty() || text.len() > max_bytes || control {
+        let breaks = if lines { ", but line breaks" } else { "" };
+        return Err(format!(
+            "is text of at most {max_bytes} bytes, not blank, with no control character{breaks}"
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// A position's form (`INVALID_POSITION`, with what in it is wrong, never a value), its texts
+/// trimmed: its id and every id it names of the structure's form (`is_structure_id`), its name
+/// and texts within their bounds, the holder's ILK canonical and its channels some of `email` and
+/// `phone`, each once. What a position names of the rest of the structure is the whole's check
+/// (`IdentityStore::structure_failures`).
+fn checked_position(mut position: Position) -> Result<Position, String> {
+    let invalid = |detail: String| lifecycle_error(INVALID_POSITION, &detail);
+    let id_form = "1 to 64 lower case letters, digits and hyphens";
+    if !is_structure_id(&position.id) {
+        return Err(invalid(format!("id is {id_form}")));
+    }
+    position.name = check_structure_text(&position.name, STRUCTURE_NAME_MAX_BYTES, false)
+        .map_err(|why| invalid(format!("name {why}")))?;
+    if position
+        .reports_to
+        .as_deref()
+        .is_some_and(|boss| !is_structure_id(boss))
+    {
+        return Err(invalid(format!(
+            "reports_to is a position's id, {id_form}, or null"
+        )));
+    }
+    if let Some(holder) = &position.holder {
+        if !is_canonical_id(&holder.ilk, "ilk") {
+            return Err(invalid(
+                "holder.ilk is ilk:<uuid>, the uuid lower case and hyphenated".to_string(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        if holder
+            .contact_channels
+            .iter()
+            .any(|channel| !CONTACT_CHANNELS.contains(&channel.as_str()) || !seen.insert(channel))
+        {
+            return Err(invalid(format!(
+                "holder.contact_channels takes {}, each once",
+                CONTACT_CHANNELS.join(" and ")
+            )));
+        }
+    }
+    for responsibility in &mut position.responsibilities {
+        if !is_structure_id(&responsibility.id) {
+            return Err(invalid(format!("a responsibility's id is {id_form}")));
+        }
+        let which = format!("responsibility {}'s", responsibility.id);
+        responsibility.text =
+            check_structure_text(&responsibility.text, RESPONSIBILITY_TEXT_MAX_BYTES, true)
+                .map_err(|why| invalid(format!("{which} text {why}")))?;
+        let limits = responsibility.limits.trim();
+        if !limits.is_empty() {
+            responsibility.limits =
+                check_structure_text(limits, RESPONSIBILITY_LIMITS_MAX_BYTES, true)
+                    .map_err(|why| invalid(format!("{which} limits {why}")))?;
+        } else {
+            responsibility.limits = String::new();
+        }
+        if responsibility
+            .approver
+            .as_deref()
+            .is_some_and(|approver| !is_structure_id(approver))
+        {
+            return Err(invalid(format!(
+                "{which} approver is a position's id, {id_form}, or null"
+            )));
+        }
+    }
+    Ok(position)
+}
+
+/// `Ok` for no failure; else the refusal, the first rule's code and every failure, `CODE: detail`.
+fn refuse_failures(failures: Vec<(&'static str, String)>) -> Result<(), String> {
+    let Some((code, _)) = failures.first() else {
+        return Ok(());
+    };
+    let detail = failures
+        .iter()
+        .map(|(code, detail)| format!("{code}: {detail}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(lifecycle_error(code, &detail))
+}
+
 /// A JSON value with every object's keys in sorted order, at every depth. serde_json's `Map` keeps
 /// its keys sorted already, but its `preserve_order` feature, which any crate of the build can turn
 /// on for all of them, keeps them in insertion order instead: rebuilt in sorted order, the value
@@ -4214,21 +5081,23 @@ fn sha256_hex_of(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// A person's document's file in the people folder: `person-<uuid>_<hash16>.json`, the person's
-/// uuid without `ilk:` and the hash's 16-hex prefix, the blob store's flat `<name>_<hash16>.<ext>`
-/// (docs/digital-executive-v1-stage-2.md §1.2). `None` for an id or a hash that is not canonical.
-fn person_document_file_name(ilk_id: &str, hash: &str) -> Option<String> {
+/// An ILK's document's file in the people folder: `person-<uuid>_<hash16>.json` for a person
+/// (docs/digital-executive-v1-stage-2.md §1.2), `legal-<uuid>_<hash16>.json` for a legal entity
+/// (docs/digital-executive-v1-layer-3.md §14): `file_prefix`, the ILK's uuid without `ilk:` and the
+/// hash's 16-hex prefix, the blob store's flat `<name>_<hash16>.<ext>`. `None` for an id or a hash
+/// that is not canonical.
+fn document_file_name(file_prefix: &str, ilk_id: &str, hash: &str) -> Option<String> {
     let uuid = parse_prefixed_uuid(ilk_id, "ilk").ok()?;
-    let prefix = hash.get(..16)?;
+    let short = hash.get(..16)?;
     (hash.len() == 64
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    .then(|| format!("person-{uuid}_{prefix}.json"))
+    .then(|| format!("{file_prefix}-{uuid}_{short}.json"))
 }
 
-/// Whether `name` is one of the person's files: `<person_prefix><16 lowercase hex>.json`, with
-/// `person_prefix` = `person-<uuid>_`.
+/// Whether `name` is one of an ILK's files: `<person_prefix><16 lowercase hex>.json`, with
+/// `person_prefix` = `person-<uuid>_` (or `legal-<uuid>_`).
 fn is_person_document_file(name: &str, person_prefix: &str) -> bool {
     name.strip_prefix(person_prefix)
         .and_then(|rest| rest.strip_suffix(".json"))
@@ -4246,7 +5115,7 @@ fn is_person_document_file(name: &str, person_prefix: &str) -> bool {
 /// written next to it, in the blob root (the same filesystem, and shared by nobody), synced, and
 /// renamed in whole, as SY.architect writes the agent assets: a worker never sees half a file. Its
 /// mode is 0644, whatever the umask. Only the primary writes; a replica never does.
-fn write_person_document_file(people_dir: &Path, document: &PersonDocument) -> io::Result<String> {
+fn write_person_document_file(people_dir: &Path, document: &IlkDocument) -> io::Result<String> {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     let file_name = document.file_name().ok_or_else(|| {
@@ -4290,6 +5159,7 @@ fn write_person_document_file(people_dir: &Path, document: &PersonDocument) -> i
 /// Answers the names it removed.
 fn prune_person_documents(
     people_dir: &Path,
+    file_prefix: &str,
     ilk_id: &str,
     current: &str,
 ) -> io::Result<Vec<String>> {
@@ -4299,7 +5169,7 @@ fn prune_person_documents(
             "the person's id is not canonical",
         )
     })?;
-    let person_prefix = format!("person-{uuid}_");
+    let person_prefix = format!("{file_prefix}-{uuid}_");
     let mut others: Vec<(std::time::SystemTime, String)> = Vec::new();
     for entry in fs::read_dir(people_dir)? {
         let entry = entry?;
@@ -4331,14 +5201,18 @@ fn prune_person_documents(
 
 /// Removes every document of the purged `ilk_ids` from the people folder (FINDINGS A-425): a
 /// purge is physical and final, and the folder reaches every worker, which Syncthing empties of
-/// them too. Only their files (`is_person_document_file`) go, the entries themselves and never
-/// what a link names; an id that is not canonical, or one with no file (a node's), removes nothing,
-/// and so does a folder that is not there. Answers the names it removed, sorted.
+/// them too. Only their files (`is_person_document_file`, a person's or a legal entity's) go, the
+/// entries themselves and never what a link names; an id that is not canonical, or one with no
+/// file (a node's), removes nothing, and so does a folder that is not there. Answers the names it
+/// removed, sorted.
 fn remove_people_documents(people_dir: &Path, ilk_ids: &[String]) -> io::Result<Vec<String>> {
     let prefixes: Vec<String> = ilk_ids
         .iter()
         .filter_map(|ilk_id| parse_prefixed_uuid(ilk_id, "ilk").ok())
-        .map(|uuid| format!("person-{uuid}_"))
+        .flat_map(|uuid| {
+            [PERSON_FILE_PREFIX, LEGAL_ENTITY_FILE_PREFIX]
+                .map(|file_prefix| format!("{file_prefix}-{uuid}_"))
+        })
         .collect();
     if prefixes.is_empty() {
         return Ok(Vec::new());
@@ -4403,6 +5277,7 @@ impl IdentityRuntime {
         allowed_prefixes.insert(MSG_ILK_PROVISION, vec!["IO."]);
         allowed_prefixes.insert(MSG_ILK_LIST, vec!["SY.admin@"]);
         allowed_prefixes.insert(MSG_ILK_GET, vec!["SY.admin@"]);
+        allowed_prefixes.insert(MSG_LEGAL_ENTITY_GET, vec!["SY.admin@"]);
         allowed_prefixes.insert(MSG_TNT_LIST, vec!["SY.admin@"]);
         allowed_prefixes.insert(MSG_TNT_GET, vec!["SY.admin@"]);
         // The orchestrator of any hive registers, updates, deletes and purges the ILKs of the nodes
@@ -4474,6 +5349,20 @@ impl IdentityRuntime {
             MSG_ILK_SET_DOCUMENT,
             HashSet::from([format!("SY.admin@{PRIMARY_HIVE_ID}")]),
         );
+        // A tenant's legal entity and a person's informative data: Fluxbee Cloud writes them,
+        // through SY.admin's actions, which stamp the tenant it claims
+        // (docs/digital-executive-v1-layer-3.md §9).
+        for action in [
+            MSG_LEGAL_ENTITY_SET,
+            MSG_LEGAL_ENTITY_SET_POSITION,
+            MSG_LEGAL_ENTITY_REMOVE_POSITION,
+            MSG_ILK_UPDATE_PERSON,
+        ] {
+            allowed_exacts.insert(
+                action,
+                HashSet::from([format!("SY.admin@{PRIMARY_HIVE_ID}")]),
+            );
+        }
         if let Some(frontdesk_node) = configured_identity_frontdesk_node_name(hive) {
             allowed_exacts
                 .entry(MSG_ILK_REGISTER)
@@ -4625,18 +5514,12 @@ impl IdentityRuntime {
     }
 
     /// ILK_SET_DOCUMENT's write, once its checks passed (`prepare_person_document`;
-    /// docs/digital-executive-v1-stage-2.md §1.2). A new version is written to its file in the people
-    /// folder first (`write_person_document_file`), so the record never names a file that is not
-    /// there; then the record takes it and is persisted, replicated and projected as any ILK write
-    /// (`commit_ilk_changes`); then the person's older files beyond the newest three go
-    /// (`prune_person_documents`). A file that cannot be written answers `DOCUMENT_WRITE_FAILED` and
-    /// changes nothing; a database error leaves the new file unnamed, for the next prune. The same
-    /// document again is no new version: it answers the same, and writes its file again only when the
-    /// file is missing, so a retry converges. Answers `{ilk_id, document_hash, file}`.
+    /// docs/digital-executive-v1-stage-2.md §1.2): `commit_document`, which answers
+    /// `{ilk_id, document_hash, file}`.
     async fn commit_person_document(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
-        document: PersonDocument,
+        document: IlkDocument,
     ) -> Value {
         let Some(file) = document.file_name() else {
             return error_payload("INVALID_REQUEST", "the person's id is not canonical");
@@ -4647,6 +5530,37 @@ impl IdentityRuntime {
             "document_hash": document.hash,
             "file": file,
         });
+        self.commit_document(
+            deltas,
+            document,
+            None,
+            ok,
+            "failed to persist the person's document",
+        )
+        .await
+    }
+
+    /// An ILK's document's write, once its checks passed: a person's (`commit_person_document`) or
+    /// a legal entity's, whose record (`record`, the whole of it with the new document) a write of
+    /// its structure makes or changes. A new version is written to its file in the people folder
+    /// first (`write_person_document_file`), so the record never names a file that is not there;
+    /// then the record takes it and is persisted, replicated and projected as any ILK write
+    /// (`commit_ilk_changes`); then the ILK's older files beyond the newest three go
+    /// (`prune_person_documents`). A file that cannot be written answers `DOCUMENT_WRITE_FAILED` and
+    /// changes nothing; a database error leaves the new file unnamed, for the next prune. The same
+    /// document again is no new version: it answers `ok`, and writes its file again only when the
+    /// file is missing, so a retry converges.
+    async fn commit_document(
+        &mut self,
+        deltas: &mut Vec<IdentityDeltaEnvelope>,
+        document: IlkDocument,
+        record: Option<IlkRecord>,
+        ok: Value,
+        context: &str,
+    ) -> Value {
+        let Some(file) = document.file_name() else {
+            return error_payload("INVALID_REQUEST", "the ILK's id is not canonical");
+        };
         if !document.changed && self.people_dir.join(&file).is_file() {
             return ok;
         }
@@ -4656,18 +5570,18 @@ impl IdentityRuntime {
                 people_dir = %self.people_dir.display(),
                 file = %file,
                 error = %err,
-                "identity could not write a person's document to the people folder; nothing changed"
+                "identity could not write a document to the people folder; nothing changed"
             );
             return error_payload(
                 DOCUMENT_WRITE_FAILED,
-                &format!("the person's document could not be written to the people folder: {err}"),
+                &format!("the document could not be written to the people folder: {err}"),
             );
         }
         if !document.changed {
             tracing::info!(
                 ilk_id = %document.ilk_id,
                 file = %file,
-                "identity wrote a person's document again: its file was missing"
+                "identity wrote a document again: its file was missing"
             );
             return ok;
         }
@@ -4676,29 +5590,39 @@ impl IdentityRuntime {
         } else {
             None
         };
-        self.store.apply_person_document(&document);
+        match record {
+            Some(record) => {
+                self.store.ilks.insert(record.ilk_id.clone(), record);
+            }
+            None => self.store.apply_person_document(&document),
+        }
         let answer = self
             .commit_ilk_changes(
                 deltas,
                 snapshot,
                 std::slice::from_ref(&document.ilk_id),
                 None,
-                "failed to persist the person's document",
+                context,
                 ok,
             )
             .await;
         if answer.get("status").and_then(Value::as_str) == Some("ok") {
-            match prune_person_documents(&self.people_dir, &document.ilk_id, &file) {
+            match prune_person_documents(
+                &self.people_dir,
+                document.file_prefix,
+                &document.ilk_id,
+                &file,
+            ) {
                 Ok(removed) if !removed.is_empty() => tracing::info!(
                     ilk_id = %document.ilk_id,
                     removed = ?removed,
-                    "identity removed a person's documents older than its newest three"
+                    "identity removed an ILK's documents older than its newest three"
                 ),
                 Ok(_) => {}
                 Err(err) => tracing::warn!(
                     ilk_id = %document.ilk_id,
                     error = %err,
-                    "identity could not remove a person's older documents; they stay until its next version"
+                    "identity could not remove an ILK's older documents; they stay until its next version"
                 ),
             }
         }
@@ -5457,6 +6381,203 @@ impl IdentityRuntime {
                     Err(_) => error_payload(
                         "INVALID_REQUEST",
                         "ILK_SET_DOCUMENT takes {ilk_id, document} or {ilk_id, settings}, and nothing else",
+                    ),
+                }
+            }
+            MSG_LEGAL_ENTITY_SET => {
+                match serde_json::from_value::<LegalEntitySetRequest>(msg.payload.clone()) {
+                    Ok(req) => match self.store.prepare_legal_entity_name(&req) {
+                        Ok((record, document, created)) => {
+                            tracing::info!(
+                                action,
+                                trace_id = %trace_id,
+                                src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                tenant_id = %req.tenant_id,
+                                legal_entity = %record.ilk_id,
+                                created,
+                                changed = document.changed,
+                                document_hash = %document.hash,
+                                "identity named a legal entity"
+                            );
+                            let ok = json!({
+                                "status": "ok",
+                                "legal_entity": record.ilk_id,
+                                "tenant_id": record.tenant_id,
+                                "name": identification_str(&record.identification, "display_name"),
+                                "created": created,
+                                "document_hash": document.hash,
+                            });
+                            self.commit_document(
+                                &mut deltas,
+                                document,
+                                Some(record),
+                                ok,
+                                "failed to persist the legal entity",
+                            )
+                            .await
+                        }
+                        Err(code) => op_error_payload(&code, "failed to name the legal entity"),
+                    },
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "LEGAL_ENTITY_SET takes {tenant_id, name}, and nothing else",
+                    ),
+                }
+            }
+            MSG_LEGAL_ENTITY_SET_POSITION => {
+                match serde_json::from_value::<LegalEntitySetPositionRequest>(msg.payload.clone()) {
+                    Ok(req) => {
+                        let tenant_id = req.tenant_id.clone();
+                        let position_id = req
+                            .position
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| is_structure_id(id))
+                            .unwrap_or("<invalid>")
+                            .to_string();
+                        match self.store.prepare_position_write(req) {
+                            Ok((record, document, created)) => {
+                                tracing::info!(
+                                    action,
+                                    trace_id = %trace_id,
+                                    src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                    tenant_id = %tenant_id,
+                                    position = %position_id,
+                                    created,
+                                    changed = document.changed,
+                                    bytes = document.bytes.len(),
+                                    document_hash = %document.hash,
+                                    "identity wrote a position of a legal entity"
+                                );
+                                let ok = json!({
+                                    "status": "ok",
+                                    "legal_entity": record.ilk_id,
+                                    "position": position_id,
+                                    "created": created,
+                                    "document_hash": document.hash,
+                                });
+                                self.commit_document(
+                                    &mut deltas,
+                                    document,
+                                    Some(record),
+                                    ok,
+                                    "failed to persist the legal entity's position",
+                                )
+                                .await
+                            }
+                            Err(code) => {
+                                tracing::info!(
+                                    action,
+                                    trace_id = %trace_id,
+                                    tenant_id = %tenant_id,
+                                    position = %position_id,
+                                    refusal = %code.split('|').next().unwrap_or(""),
+                                    "identity refused a position of a legal entity"
+                                );
+                                op_error_payload(&code, "failed to write the position")
+                            }
+                        }
+                    }
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "LEGAL_ENTITY_SET_POSITION takes {tenant_id, position}, and nothing else",
+                    ),
+                }
+            }
+            MSG_LEGAL_ENTITY_REMOVE_POSITION => {
+                match serde_json::from_value::<LegalEntityRemovePositionRequest>(
+                    msg.payload.clone(),
+                ) {
+                    Ok(req) => match self.store.prepare_position_removal(&req) {
+                        Ok((record, document)) => {
+                            tracing::info!(
+                                action,
+                                trace_id = %trace_id,
+                                src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                tenant_id = %req.tenant_id,
+                                position = %req.id,
+                                document_hash = %document.hash,
+                                "identity removed a position of a legal entity"
+                            );
+                            let ok = json!({
+                                "status": "ok",
+                                "legal_entity": record.ilk_id,
+                                "position": req.id,
+                                "removed": true,
+                                "document_hash": document.hash,
+                            });
+                            self.commit_document(
+                                &mut deltas,
+                                document,
+                                Some(record),
+                                ok,
+                                "failed to persist the legal entity without the position",
+                            )
+                            .await
+                        }
+                        Err(code) => op_error_payload(&code, "failed to remove the position"),
+                    },
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "LEGAL_ENTITY_REMOVE_POSITION takes {tenant_id, id}, and nothing else",
+                    ),
+                }
+            }
+            MSG_LEGAL_ENTITY_GET => {
+                match serde_json::from_value::<LegalEntityGetRequest>(msg.payload.clone()) {
+                    Ok(req) => match self.store.legal_entity_page(&req) {
+                        Ok(page) => page,
+                        Err(code) => op_error_payload(&code, "failed to read the legal entity"),
+                    },
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "LEGAL_ENTITY_GET takes {tenant_id, limit?, cursor?}, and nothing else",
+                    ),
+                }
+            }
+            MSG_ILK_UPDATE_PERSON => {
+                match serde_json::from_value::<IlkUpdatePersonRequest>(msg.payload.clone()) {
+                    Ok(req) => {
+                        let snapshot = if self.is_primary && self.db_config.is_some() {
+                            Some(self.store.clone())
+                        } else {
+                            None
+                        };
+                        match self.store.update_person(&req) {
+                            Ok((ok, changed)) => {
+                                tracing::info!(
+                                    action,
+                                    trace_id = %trace_id,
+                                    src_l2_name = src_l2_name.unwrap_or("<unknown>"),
+                                    ilk_id = %req.ilk_id,
+                                    name = req.display_name.is_some(),
+                                    phone = req.phone.is_some(),
+                                    changed,
+                                    "identity updated a person's data"
+                                );
+                                let changed: Vec<String> =
+                                    changed.then(|| req.ilk_id.clone()).into_iter().collect();
+                                self.commit_ilk_changes(
+                                    &mut deltas,
+                                    snapshot,
+                                    &changed,
+                                    None,
+                                    "failed to persist the person's data",
+                                    ok,
+                                )
+                                .await
+                            }
+                            Err(code) => op_error_payload(&code, "failed to update the person"),
+                        }
+                    }
+                    // A fixed text: the request's values are not repeated (FINDINGS A-232).
+                    Err(_) => error_payload(
+                        "INVALID_REQUEST",
+                        "ILK_UPDATE_PERSON takes {tenant_id, ilk_id, display_name?, phone?}, and nothing else",
                     ),
                 }
             }
@@ -6397,7 +7518,10 @@ async fn main() -> Result<(), IdentityError> {
                     // request (G-9): bounded CPU (clone+sort), no I/O — the
                     // streaming to the peer happens in the spawned handler task.
                     let chunks =
-                        Arc::new(runtime.store.build_full_sync_chunks(IDENTITY_FULL_SYNC_CHUNK_ITEMS));
+                        Arc::new(runtime.store.build_full_sync_chunks(
+                            IDENTITY_FULL_SYNC_CHUNK_ITEMS,
+                            IDENTITY_FULL_SYNC_CHUNK_BYTES,
+                        ));
                     let _ = reply.send(chunks);
                 }
             }
@@ -6567,6 +7691,7 @@ fn parse_ilk_type_for_shm(value: &str) -> u8 {
         "human" => SHM_ILK_TYPE_HUMAN,
         "agent" => SHM_ILK_TYPE_AGENT,
         "system" => SHM_ILK_TYPE_SYSTEM,
+        ILK_TYPE_LEGAL_ENTITY => SHM_ILK_TYPE_LEGAL_ENTITY,
         // Fail SAFE, not open: an unrecognized/empty ilk_type must NOT be
         // published as the most-privileged `system` type (vault treats `system`
         // as a root-pool master key). Map the unknown to the least-privileged
@@ -8768,6 +9893,11 @@ fn response_name(action: &str) -> &'static str {
         MSG_ILK_CREATE_VIRTUAL => MSG_ILK_CREATE_VIRTUAL_RESPONSE,
         MSG_ILK_SET_WORKS_FOR => MSG_ILK_SET_WORKS_FOR_RESPONSE,
         MSG_ILK_SET_DOCUMENT => MSG_ILK_SET_DOCUMENT_RESPONSE,
+        MSG_LEGAL_ENTITY_SET => MSG_LEGAL_ENTITY_SET_RESPONSE,
+        MSG_LEGAL_ENTITY_SET_POSITION => MSG_LEGAL_ENTITY_SET_POSITION_RESPONSE,
+        MSG_LEGAL_ENTITY_REMOVE_POSITION => MSG_LEGAL_ENTITY_REMOVE_POSITION_RESPONSE,
+        MSG_LEGAL_ENTITY_GET => MSG_LEGAL_ENTITY_GET_RESPONSE,
+        MSG_ILK_UPDATE_PERSON => MSG_ILK_UPDATE_PERSON_RESPONSE,
         "IDENTITY_METRICS" => "IDENTITY_METRICS_RESPONSE",
         "CONFIG_GET" | "CONFIG_SET" => "CONFIG_RESPONSE",
         _ => "SYSTEM_ERROR",
@@ -8797,6 +9927,10 @@ fn action_requires_primary(action: &str) -> bool {
             | MSG_ILK_CREATE_VIRTUAL
             | MSG_ILK_SET_WORKS_FOR
             | MSG_ILK_SET_DOCUMENT
+            | MSG_LEGAL_ENTITY_SET
+            | MSG_LEGAL_ENTITY_SET_POSITION
+            | MSG_LEGAL_ENTITY_REMOVE_POSITION
+            | MSG_ILK_UPDATE_PERSON
     )
 }
 
@@ -13736,8 +14870,10 @@ mod tests {
         assert_eq!(replica.aliases[&temp].canonical_ilk_id, ana);
 
         // A cold replica rebuilds its lookup from the ilks: only Ana holds the channel.
-        let rebuilt = IdentityStore::from_full_sync_chunks(&primary.build_full_sync_chunks(2))
-            .expect("full sync");
+        let rebuilt = IdentityStore::from_full_sync_chunks(
+            &primary.build_full_sync_chunks(2, IDENTITY_FULL_SYNC_CHUNK_BYTES),
+        )
+        .expect("full sync");
         assert_eq!(rebuilt.ich_lookup[&key], ana);
         let holders = rebuilt
             .ilks
@@ -16415,8 +17551,10 @@ mod tests {
         assert_eq!(taken, vec![replica.ilks[&timer].clone()]);
         assert!(!primary.ilks.contains_key(&policy));
 
-        let mut synced = IdentityStore::from_full_sync_chunks(&primary.build_full_sync_chunks(8))
-            .expect("the full sync");
+        let mut synced = IdentityStore::from_full_sync_chunks(
+            &primary.build_full_sync_chunks(8, IDENTITY_FULL_SYNC_CHUNK_BYTES),
+        )
+        .expect("the full sync");
         synced.ensure_system_ilks_from_hive(&worker1);
         assert!(!synced.ilks.contains_key(&policy));
         assert!(!rt_in_shm(&synced, &policy));
@@ -17985,7 +19123,7 @@ mod tests {
         store: &IdentityStore,
         ilk_id: &str,
         document: Value,
-    ) -> Result<PersonDocument, String> {
+    ) -> Result<IlkDocument, String> {
         store.prepare_person_document(ed2_whole(ilk_id, document))
     }
 
@@ -18003,7 +19141,7 @@ mod tests {
         store: &IdentityStore,
         ilk_id: &str,
         settings: Value,
-    ) -> Result<PersonDocument, String> {
+    ) -> Result<IlkDocument, String> {
         store.prepare_person_document(IlkSetDocumentRequest {
             ilk_id: ilk_id.to_string(),
             document: None,
@@ -18841,7 +19979,8 @@ mod tests {
         for (age, name) in names.iter().rev().enumerate() {
             ed2_set_mtime(&people.join(name), 100 * (age as u64 + 1));
         }
-        let removed = prune_person_documents(&people, &laura, &names[3]).expect("pruned");
+        let removed =
+            prune_person_documents(&people, PERSON_FILE_PREFIX, &laura, &names[3]).expect("pruned");
         assert_eq!(removed, vec![names[0].clone()]);
         let left = ed2_files(&people);
         for kept in &names[1..] {
@@ -18853,11 +19992,13 @@ mod tests {
 
         // The current file stays even when it is the oldest: version 2 named again.
         ed2_set_mtime(&people.join(&names[1]), 10_000);
-        let removed = prune_person_documents(&people, &laura, &names[1]).expect("pruned");
+        let removed =
+            prune_person_documents(&people, PERSON_FILE_PREFIX, &laura, &names[1]).expect("pruned");
         assert!(removed.is_empty(), "{removed:?}");
         let fifth = version(&store, &laura, 5);
         let fifth_name = write_person_document_file(&people, &fifth).expect("v5");
-        let removed = prune_person_documents(&people, &laura, &names[1]).expect("pruned");
+        let removed =
+            prune_person_documents(&people, PERSON_FILE_PREFIX, &laura, &names[1]).expect("pruned");
         assert_eq!(
             removed,
             vec![names[2].clone()],
@@ -21222,8 +22363,10 @@ mod tests {
             Some(&born_bytes)
         );
 
-        let mut replica = IdentityStore::from_full_sync_chunks(&store.build_full_sync_chunks(2))
-            .expect("a replica");
+        let mut replica = IdentityStore::from_full_sync_chunks(
+            &store.build_full_sync_chunks(2, IDENTITY_FULL_SYNC_CHUNK_BYTES),
+        )
+        .expect("a replica");
         assert_eq!(replica.ilks[&laura], store.ilks[&laura]);
         assert_eq!(
             replica.ich_lookup.get(&ed4_key("email", ED4_EMAIL)),
@@ -21754,5 +22897,605 @@ mod tests {
                 "{address}"
             );
         }
+    }
+
+    // ---- The legal entity (docs/digital-executive-v1-layer-3.md §14, step 1) ----
+
+    /// A registered person of `tenant_id`, a human with an email, through Fluxbee Cloud's channel.
+    fn le_person(store: &mut IdentityStore, tenant_id: &str, name: &str, email: &str) -> String {
+        let temp = rg_provision(store, tenant_id, "cloud", email);
+        rg_register(
+            store,
+            &temp,
+            tenant_id,
+            json!({"display_name": name, "email": email}),
+        )
+        .expect("registered");
+        temp
+    }
+
+    /// Acme with its people: Marta, Juan and Carlos registered, Laura an ED, Olga of another tenant,
+    /// and a contact who wrote once (a temporary person); its legal entity named.
+    struct LeCompany {
+        store: IdentityStore,
+        marta: String,
+        juan: String,
+        carlos: String,
+        laura: String,
+        olga: String,
+        contact: String,
+    }
+
+    fn le_company() -> LeCompany {
+        let mut store = rg_store();
+        let marta = le_person(&mut store, LC_TENANT, "Marta", "marta@acme.com");
+        let juan = le_person(&mut store, LC_TENANT, "Juan", "juan@acme.com");
+        let carlos = le_person(&mut store, LC_TENANT, "Carlos", "carlos@acme.com");
+        let laura = ed_laura(&mut store);
+        let olga = le_person(&mut store, OTHER_TENANT, "Olga", "olga@other.com");
+        let contact = rg_provision(&mut store, LC_TENANT, "slack", "U-contact");
+        le_name(&mut store, LC_TENANT, "Acme S.A.").expect("named");
+        LeCompany {
+            store,
+            marta,
+            juan,
+            carlos,
+            laura,
+            olga,
+            contact,
+        }
+    }
+
+    /// LEGAL_ENTITY_SET, applied to the store as its commit does.
+    fn le_name(store: &mut IdentityStore, tenant_id: &str, name: &str) -> Result<Value, String> {
+        let req = LegalEntitySetRequest {
+            tenant_id: tenant_id.to_string(),
+            name: name.to_string(),
+        };
+        let (record, document, created) = store.prepare_legal_entity_name(&req)?;
+        let answer = json!({"legal_entity": record.ilk_id, "created": created,
+                            "changed": document.changed, "file": document.file_name()});
+        store.ilks.insert(record.ilk_id.clone(), record);
+        Ok(answer)
+    }
+
+    fn le_position(id: &str, reports_to: Option<&str>, holder: Option<&str>) -> Value {
+        json!({
+            "id": id,
+            "name": format!("Position {id}"),
+            "reports_to": reports_to,
+            "holder": holder.map(|ilk| json!({"ilk": ilk, "contact_channels": ["email"]})),
+            "responsibilities": [{"id": format!("r-{id}"), "text": format!("What {id} handles")}],
+        })
+    }
+
+    /// LEGAL_ENTITY_SET_POSITION, applied to the store as its commit does.
+    fn le_set(store: &mut IdentityStore, position: Value) -> Result<bool, String> {
+        let (record, _, created) = store.prepare_position_write(LegalEntitySetPositionRequest {
+            tenant_id: LC_TENANT.to_string(),
+            position,
+        })?;
+        store.ilks.insert(record.ilk_id.clone(), record);
+        Ok(created)
+    }
+
+    fn le_remove(store: &mut IdentityStore, id: &str) -> Result<(), String> {
+        let (record, _) = store.prepare_position_removal(&LegalEntityRemovePositionRequest {
+            tenant_id: LC_TENANT.to_string(),
+            id: id.to_string(),
+        })?;
+        store.ilks.insert(record.ilk_id.clone(), record);
+        Ok(())
+    }
+
+    fn le_get(store: &IdentityStore, limit: Option<usize>, cursor: Option<&str>) -> Value {
+        store
+            .legal_entity_page(&LegalEntityGetRequest {
+                tenant_id: LC_TENANT.to_string(),
+                limit: limit.map(|limit| json!(limit)),
+                cursor: cursor.map(|cursor| json!(cursor)),
+            })
+            .expect("read")
+    }
+
+    /// The structure of the design's example (§4): Marta at the top, Juan under her, Laura (ED)
+    /// under Juan, Carlos under Marta.
+    fn le_example(company: &mut LeCompany) {
+        let (marta, juan, carlos, laura) = (
+            company.marta.clone(),
+            company.juan.clone(),
+            company.carlos.clone(),
+            company.laura.clone(),
+        );
+        let store = &mut company.store;
+        let rows = [
+            ("general-manager", None, marta),
+            ("sales-manager", Some("general-manager"), juan),
+            ("sales-assistant", Some("sales-manager"), laura),
+            ("logistics", Some("general-manager"), carlos),
+        ];
+        for (id, boss, holder) in rows {
+            let created = le_set(store, le_position(id, boss, Some(holder.as_str()))).expect(id);
+            assert!(created, "{id} is new");
+        }
+    }
+
+    fn le_code(err: String) -> String {
+        ed_refusal(err).0
+    }
+
+    #[test]
+    fn the_legal_entity_id_is_fixed_by_its_tenant() {
+        let id = fluxbee_sdk::legal_entity_ilk_id(LC_TENANT);
+        assert!(is_canonical_id(&id, "ilk"));
+        assert_eq!(id, fluxbee_sdk::legal_entity_ilk_id(LC_TENANT));
+        assert_ne!(id, fluxbee_sdk::legal_entity_ilk_id(OTHER_TENANT));
+        assert_ne!(id, deterministic_system_ilk_id(LC_TENANT));
+    }
+
+    #[test]
+    fn a_legal_entity_is_born_once_and_renamed_after() {
+        let mut store = rg_store();
+        let first = le_name(&mut store, LC_TENANT, "  Acme S.A.  ").expect("named");
+        assert_eq!(first["created"], true);
+        let id = first["legal_entity"].as_str().unwrap().to_string();
+        assert_eq!(id, fluxbee_sdk::legal_entity_ilk_id(LC_TENANT));
+        let file = first["file"].as_str().unwrap();
+        assert!(
+            file.starts_with("legal-") && file.ends_with(".json"),
+            "{file}"
+        );
+        let record = &store.ilks[&id];
+        assert_eq!(record.ilk_type, ILK_TYPE_LEGAL_ENTITY);
+        assert_eq!(record.tenant_id, LC_TENANT);
+        assert_eq!(record.identification, json!({"display_name": "Acme S.A."}));
+        assert_eq!(
+            record.document,
+            Some(json!({"name": "Acme S.A.", "positions": [], "schema": 1}))
+        );
+        assert_eq!(
+            parse_ilk_type_for_shm(&record.ilk_type),
+            SHM_ILK_TYPE_LEGAL_ENTITY
+        );
+        // The same name again changes nothing; another renames it, the same ILK.
+        let again = le_name(&mut store, LC_TENANT, "Acme S.A.").expect("again");
+        assert_eq!(
+            (again["created"].clone(), again["changed"].clone()),
+            (json!(false), json!(false))
+        );
+        let renamed = le_name(&mut store, LC_TENANT, "Acme Argentina").expect("renamed");
+        assert_eq!(renamed["legal_entity"], json!(id));
+        assert_eq!(renamed["changed"], true);
+        assert_eq!(
+            store.ilks[&id].identification["display_name"],
+            "Acme Argentina"
+        );
+        // Neither the root tenant, nor one unknown, nor a blank name.
+        assert_eq!(
+            le_code(le_name(&mut store, DEFAULT_ROOT_TENANT_ID, "System").unwrap_err()),
+            "INVALID_REQUEST"
+        );
+        let unknown = format!("tnt:{}", Uuid::new_v4());
+        assert_eq!(
+            le_name(&mut store, &unknown, "X").unwrap_err(),
+            "TENANT_NOT_FOUND"
+        );
+        assert_eq!(
+            le_code(le_name(&mut store, LC_TENANT, "   ").unwrap_err()),
+            "INVALID_REQUEST"
+        );
+        // It is no person of its tenant, and it goes only with its tenant.
+        assert!(!store.tenant_people(LC_TENANT).contains(&id));
+        let err = store
+            .delete_ilk(
+                IlkDeleteRequest {
+                    ilk_id: id.clone(),
+                    ilk_type: None,
+                    tenant_id: None,
+                    reason: None,
+                },
+                1,
+            )
+            .unwrap_err();
+        assert_eq!(le_code(err), "INVALID_ILK_TYPE");
+        // ILK_GET names its hash and leaves its document to LEGAL_ENTITY_GET.
+        let got = store.get_ilk_payload(&id, None).expect("got");
+        assert!(got["ilk"].get("document").is_none());
+        assert!(got["ilk"]["document_hash"].is_string());
+    }
+
+    #[test]
+    fn positions_are_written_one_at_a_time_and_read_in_pages() {
+        let mut company = le_company();
+        // Nothing before the legal entity is named.
+        let mut bare = rg_store();
+        let err = bare
+            .prepare_position_write(LegalEntitySetPositionRequest {
+                tenant_id: LC_TENANT.to_string(),
+                position: le_position("p", None, None),
+            })
+            .unwrap_err();
+        assert_eq!(le_code(err), LEGAL_ENTITY_NOT_FOUND);
+
+        le_example(&mut company);
+        let page = le_get(&company.store, None, None);
+        assert_eq!(page["name"], "Acme S.A.");
+        assert_eq!(page["total"], 4);
+        let ids: Vec<&str> = page["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "general-manager",
+                "logistics",
+                "sales-assistant",
+                "sales-manager"
+            ]
+        );
+        assert!(page.get("next_cursor").is_none());
+        // One at a time, by id, to the end.
+        let mut cursor: Option<String> = None;
+        let mut read = Vec::new();
+        loop {
+            let page = le_get(&company.store, Some(1), cursor.as_deref());
+            read.push(page["positions"][0]["id"].as_str().unwrap().to_string());
+            match page.get("next_cursor").and_then(Value::as_str) {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(read, ids);
+        let err = company
+            .store
+            .legal_entity_page(&LegalEntityGetRequest {
+                tenant_id: LC_TENANT.to_string(),
+                limit: None,
+                cursor: Some(json!("Not An Id")),
+            })
+            .unwrap_err();
+        assert_eq!(le_code(err), mesh_reply::INVALID_CURSOR);
+
+        // Replaced whole: its responsibilities as written, its texts trimmed.
+        let mut assistant = le_position(
+            "sales-assistant",
+            Some("sales-manager"),
+            Some(&company.laura),
+        );
+        assistant["responsibilities"] = json!([{
+            "id": "sales", "text": "  Sales: clients, quotes\nand orders ",
+            "limits": "Discounts up to 5%", "approver": null
+        }]);
+        assert!(!le_set(&mut company.store, assistant).unwrap());
+        let page = le_get(&company.store, None, Some("logistics"));
+        assert_eq!(page["positions"][0]["id"], "sales-assistant");
+        assert_eq!(
+            page["positions"][0]["responsibilities"],
+            json!([{"id": "sales", "text": "Sales: clients, quotes\nand orders",
+                    "limits": "Discounts up to 5%", "approver": null}])
+        );
+    }
+
+    #[test]
+    fn identity_refuses_a_position_that_breaks_the_rules() {
+        let mut company = le_company();
+        le_example(&mut company);
+        let LeCompany {
+            store,
+            marta,
+            laura,
+            olga,
+            contact,
+            ..
+        } = &mut company;
+        let before = store.clone();
+        let refused = |store: &mut IdentityStore, position: Value| {
+            le_code(le_set(store, position).unwrap_err())
+        };
+
+        // Out of its form.
+        assert_eq!(
+            refused(store, le_position("Sales", None, None)),
+            INVALID_POSITION
+        );
+        let mut extra = le_position("x", None, None);
+        extra["salary"] = json!(1);
+        assert_eq!(refused(store, extra), INVALID_POSITION);
+        let mut forgotten = le_position("x", None, None);
+        forgotten.as_object_mut().unwrap().remove("holder");
+        assert_eq!(refused(store, forgotten), INVALID_POSITION);
+        let mut channels = le_position("x", None, Some(marta.as_str()));
+        channels["holder"]["contact_channels"] = json!(["email", "fax"]);
+        assert_eq!(refused(store, channels), INVALID_POSITION);
+        // What it names of the rest.
+        assert_eq!(
+            refused(store, le_position("x", Some("nobody"), None)),
+            REPORTS_TO_UNKNOWN
+        );
+        assert_eq!(
+            refused(
+                store,
+                le_position(
+                    "general-manager",
+                    Some("sales-assistant"),
+                    Some(marta.as_str())
+                )
+            ),
+            REPORTS_IN_A_CYCLE
+        );
+        let mut taken = le_position("x", None, None);
+        taken["responsibilities"] = json!([{"id": "r-logistics", "text": "Stock"}]);
+        assert_eq!(refused(store, taken), RESPONSIBILITY_ID_TAKEN);
+        let mut approver = le_position("x", None, None);
+        approver["responsibilities"] = json!([{"id": "r-x", "text": "Stock", "approver": "board"}]);
+        assert_eq!(refused(store, approver), APPROVER_UNKNOWN);
+        // The holder: a registered person of the tenant, never a contact or another tenant's.
+        for holder in [contact.as_str(), olga.as_str()] {
+            assert_eq!(
+                refused(
+                    store,
+                    le_position("x", Some("general-manager"), Some(holder))
+                ),
+                HOLDER_NOT_A_MEMBER
+            );
+        }
+        // An ED with no filled position above.
+        assert_eq!(
+            refused(store, le_position("x", None, Some(laura.as_str()))),
+            ED_WITHOUT_BOSS
+        );
+        // Each failure named, the first's code.
+        let err = le_set(store, le_position("x", Some("nobody"), Some(olga.as_str()))).unwrap_err();
+        let (code, detail) = ed_refusal(err);
+        assert_eq!(code, REPORTS_TO_UNKNOWN);
+        assert!(detail.contains(HOLDER_NOT_A_MEMBER), "{detail}");
+        // Too large: past 1 MiB, whole.
+        let mut large = le_position("x", None, None);
+        large["responsibilities"] = Value::Array(
+            (0..600)
+                .map(|i| json!({"id": format!("big-{i}"), "text": "t".repeat(2000)}))
+                .collect(),
+        );
+        assert_eq!(refused(store, large), LEGAL_ENTITY_TOO_LARGE);
+        // None of it changed anything.
+        assert_eq!(store.ilks, before.ilks);
+    }
+
+    #[test]
+    fn a_position_may_be_vacated_while_an_ed_keeps_a_boss_above() {
+        let mut company = le_company();
+        le_example(&mut company);
+        let store = &mut company.store;
+        // Juan leaves sales: Laura's boss is Marta, the nearest filled position above.
+        le_set(
+            store,
+            le_position("sales-manager", Some("general-manager"), None),
+        )
+        .expect("vacated");
+        // With Marta gone too, Laura would have nobody: refused.
+        let err = le_set(store, le_position("general-manager", None, None)).unwrap_err();
+        assert_eq!(le_code(err), ED_WITHOUT_BOSS);
+        // An ED is removed from its position at once.
+        le_set(
+            store,
+            le_position("sales-assistant", Some("sales-manager"), None),
+        )
+        .expect("removed");
+        le_set(store, le_position("general-manager", None, None)).expect("now it is fine");
+    }
+
+    #[test]
+    fn a_holder_who_is_gone_reads_as_vacant() {
+        let mut company = le_company();
+        le_example(&mut company);
+        let laura = company.laura.clone();
+        // The ED is removed (its ILK marked): nothing refuses it, and its position reads vacant.
+        company
+            .store
+            .delete_ilk(
+                IlkDeleteRequest {
+                    ilk_id: laura.clone(),
+                    ilk_type: None,
+                    tenant_id: None,
+                    reason: None,
+                },
+                1,
+            )
+            .expect("deleted");
+        let page = le_get(&company.store, None, Some("logistics"));
+        assert_eq!(page["positions"][0]["id"], "sales-assistant");
+        assert_eq!(page["positions"][0]["holder"], Value::Null);
+        assert_eq!(page["positions"][0]["holder_gone"], json!(laura));
+        // The rest of the structure is still written; the gone holder is nobody.
+        le_set(
+            &mut company.store,
+            le_position("sales-manager", Some("general-manager"), None),
+        )
+        .expect("written");
+        // Written again, the gone holder is refused.
+        let err = le_set(
+            &mut company.store,
+            le_position("sales-assistant", Some("sales-manager"), Some(&laura)),
+        )
+        .unwrap_err();
+        assert_eq!(le_code(err), HOLDER_NOT_A_MEMBER);
+    }
+
+    #[test]
+    fn a_position_is_removed_only_when_nothing_depends_on_it() {
+        let mut company = le_company();
+        le_example(&mut company);
+        let store = &mut company.store;
+        assert_eq!(
+            le_code(le_remove(store, "board").unwrap_err()),
+            POSITION_NOT_FOUND
+        );
+        let (code, detail) = ed_refusal(le_remove(store, "sales-manager").unwrap_err());
+        assert_eq!(code, POSITION_HAS_REPORTS);
+        assert!(detail.contains("sales-assistant"), "{detail}");
+        // An approver counts as well.
+        let mut logistics =
+            le_position("logistics", Some("general-manager"), Some(&company.carlos));
+        logistics["responsibilities"] =
+            json!([{"id": "r-logistics", "text": "Stock", "approver": "sales-assistant"}]);
+        le_set(&mut company.store, logistics).expect("approved by the assistant");
+        let store = &mut company.store;
+        assert_eq!(
+            le_code(le_remove(store, "sales-assistant").unwrap_err()),
+            POSITION_HAS_REPORTS
+        );
+        le_remove(store, "logistics").expect("a leaf");
+        le_remove(store, "sales-assistant").expect("now a leaf");
+        assert_eq!(le_get(store, None, None)["total"], 2);
+    }
+
+    #[test]
+    fn update_person_changes_a_name_and_a_phone_never_an_ed() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let update = |store: &mut IdentityStore, ilk: &str, tenant: &str, body: Value| {
+            let mut req = json!({"tenant_id": tenant, "ilk_id": ilk});
+            for (key, value) in body.as_object().unwrap() {
+                req[key] = value.clone();
+            }
+            let req: IlkUpdatePersonRequest = serde_json::from_value(req).expect("request");
+            store.update_person(&req)
+        };
+        let juan = company.juan.clone();
+        let (ok, changed) = update(
+            store,
+            &juan,
+            LC_TENANT,
+            json!({"display_name": " Juan Pérez ", "phone": "+54 9 11 5555-0000"}),
+        )
+        .expect("updated");
+        assert!(changed);
+        assert_eq!(ok["display_name"], "Juan Pérez");
+        assert_eq!(ok["phone"], "+54 9 11 5555-0000");
+        assert_eq!(store.ilks[&juan].identification["email"], "juan@acme.com");
+        let (_, changed) = update(
+            store,
+            &juan,
+            LC_TENANT,
+            json!({"display_name": "Juan Pérez"}),
+        )
+        .unwrap();
+        assert!(!changed);
+        let (ok, changed) = update(store, &juan, LC_TENANT, json!({"phone": null})).unwrap();
+        assert!(changed);
+        assert_eq!(ok["phone"], Value::Null);
+        assert!(store.ilks[&juan].identification.get("phone").is_none());
+        // Never the email, never an ED, never another tenant's, and something to change.
+        let req = serde_json::from_value::<IlkUpdatePersonRequest>(
+            json!({"tenant_id": LC_TENANT, "ilk_id": juan, "email": "x@acme.com"}),
+        );
+        assert!(req.is_err());
+        let laura = company.laura.clone();
+        assert_eq!(
+            le_code(update(store, &laura, LC_TENANT, json!({"display_name": "L"})).unwrap_err()),
+            PERSON_IS_AN_ED
+        );
+        assert_eq!(
+            update(
+                store,
+                &company.olga.clone(),
+                LC_TENANT,
+                json!({"display_name": "O"})
+            )
+            .unwrap_err(),
+            "ILK_TENANT_MISMATCH"
+        );
+        assert_eq!(
+            le_code(update(store, &juan, LC_TENANT, json!({})).unwrap_err()),
+            "INVALID_REQUEST"
+        );
+        assert_eq!(
+            le_code(update(store, &juan, LC_TENANT, json!({"phone": ""})).unwrap_err()),
+            "INVALID_REQUEST"
+        );
+    }
+
+    #[test]
+    fn a_full_sync_chunk_is_bounded_by_its_bytes() {
+        let mut company = le_company();
+        le_example(&mut company);
+        let store = &company.store;
+        let ilks = store.ilks.len();
+        // By items alone, every record in one chunk; with a small bound, a chunk per record or so,
+        // and every record still there.
+        assert_eq!(store.build_full_sync_chunks(1_000, usize::MAX).len(), 1);
+        let chunks = store.build_full_sync_chunks(1_000, 1);
+        assert_eq!(chunks.len(), ilks);
+        assert!(chunks.iter().all(|chunk| chunk.ilks.len() <= 1));
+        let rebuilt = IdentityStore::from_full_sync_chunks(&chunks).expect("rebuilt");
+        assert_eq!(rebuilt.ilks, store.ilks);
+    }
+
+    /// The legal entity's writes and ILK_UPDATE_PERSON are the motherbee's SY.admin's alone, on the
+    /// primary; LEGAL_ENTITY_GET is any SY.admin's, on any replica.
+    #[test]
+    fn only_sy_admin_at_motherbee_writes_the_legal_entity() {
+        let primary = IdentityRuntime::new(
+            &test_hive(Some("SY.frontdesk.gov@motherbee")),
+            PathBuf::from("/tmp"),
+            true,
+            None,
+        );
+        for (action, response) in [
+            (MSG_LEGAL_ENTITY_SET, MSG_LEGAL_ENTITY_SET_RESPONSE),
+            (
+                MSG_LEGAL_ENTITY_SET_POSITION,
+                MSG_LEGAL_ENTITY_SET_POSITION_RESPONSE,
+            ),
+            (
+                MSG_LEGAL_ENTITY_REMOVE_POSITION,
+                MSG_LEGAL_ENTITY_REMOVE_POSITION_RESPONSE,
+            ),
+            (MSG_ILK_UPDATE_PERSON, MSG_ILK_UPDATE_PERSON_RESPONSE),
+        ] {
+            assert!(primary.is_authorized(action, Some("SY.admin@motherbee")));
+            for caller in [
+                None,
+                Some("SY.admin@worker1"),
+                Some("SY.architect@motherbee"),
+                Some("SY.cloud@motherbee"),
+                Some("SY.deploy@motherbee"),
+                Some("AI.ed4qm7k2xa@worker1"),
+            ] {
+                assert!(
+                    !primary.is_authorized(action, caller),
+                    "{action} {caller:?}"
+                );
+            }
+            assert!(action_requires_primary(action));
+            assert!(!is_lifecycle_action(action));
+            assert_eq!(response_name(action), response);
+        }
+        assert!(primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.admin@motherbee")));
+        assert!(primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.admin@worker1")));
+        assert!(!primary.is_authorized(MSG_LEGAL_ENTITY_GET, Some("SY.cloud@motherbee")));
+        assert!(!action_requires_primary(MSG_LEGAL_ENTITY_GET));
+        assert_eq!(
+            response_name(MSG_LEGAL_ENTITY_GET),
+            MSG_LEGAL_ENTITY_GET_RESPONSE
+        );
+    }
+
+    #[test]
+    fn a_legal_entitys_file_is_named_apart_from_a_persons() {
+        let ilk = "ilk:2b7c0e8a-5d2f-4f11-9a3e-0c4b8f6d1e27";
+        let hash = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            document_file_name(LEGAL_ENTITY_FILE_PREFIX, ilk, &hash).as_deref(),
+            Some("legal-2b7c0e8a-5d2f-4f11-9a3e-0c4b8f6d1e27_0123456789abcdef.json")
+        );
+        assert_eq!(
+            document_file_name(PERSON_FILE_PREFIX, ilk, &hash).as_deref(),
+            Some("person-2b7c0e8a-5d2f-4f11-9a3e-0c4b8f6d1e27_0123456789abcdef.json")
+        );
+        assert!(document_file_name(LEGAL_ENTITY_FILE_PREFIX, ilk, "short").is_none());
     }
 }

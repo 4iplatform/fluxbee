@@ -53,6 +53,8 @@ const SEQLOCK_READ_TIMEOUT_MS: u64 = 5;
 const SHM_ILK_TYPE_HUMAN: u8 = 0;
 const SHM_ILK_TYPE_AGENT: u8 = 1;
 const SHM_ILK_TYPE_SYSTEM: u8 = 2;
+/// A tenant's legal entity (docs/digital-executive-v1-layer-3.md §3).
+const SHM_ILK_TYPE_LEGAL_ENTITY: u8 = 3;
 const SHM_REG_STATUS_TEMPORARY: u8 = 0;
 const SHM_REG_STATUS_PARTIAL: u8 = 1;
 const SHM_REG_STATUS_COMPLETE: u8 = 2;
@@ -994,6 +996,23 @@ pub fn deterministic_system_ilk_id(node_name: &str) -> String {
     format!("ilk:{}", Uuid::from_bytes(bytes))
 }
 
+/// The ILK of a tenant's legal entity (docs/digital-executive-v1-layer-3.md §3): one per tenant,
+/// its id fixed by the tenant's (`tnt:<uuid>`, as identity writes it), so a second naming renames
+/// it and never makes another, and a reader finds its tenant's without asking. A name-based UUID
+/// (version 5's bits) of a SHA-256 over a prefix of its own and the tenant id, as
+/// `deterministic_system_ilk_id` does for a system node.
+pub fn legal_entity_ilk_id(tenant_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"fluxbee:identity:legal-entity:v1:");
+    hasher.update(tenant_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!("ilk:{}", Uuid::from_bytes(bytes))
+}
+
 /// Environment variable that the orchestrator injects when spawning a
 /// dynamic node (`AI.*`, `IO.*`, `WF.*`). Holds the `ilk:<uuid>` assigned
 /// by `SY.identity` at registration time. SY system nodes do not use this;
@@ -1607,6 +1626,7 @@ fn ilk_type_from_shm(value: u8) -> String {
         SHM_ILK_TYPE_HUMAN => "human",
         SHM_ILK_TYPE_AGENT => "agent",
         SHM_ILK_TYPE_SYSTEM => "system",
+        SHM_ILK_TYPE_LEGAL_ENTITY => "legal_entity",
         _ => "unknown",
     }
     .to_string()

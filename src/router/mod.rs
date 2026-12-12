@@ -6772,6 +6772,7 @@ fn inject_identity_data(root: &mut serde_json::Value, snapshot: &crate::shm::Ide
             0 => "human",
             1 => "agent",
             2 => "system",
+            3 => "legal_entity",
             // Fail SAFE: an out-of-range byte must NOT be up-converted to the
             // privileged `system` type in the OPA input. Present it as "unknown"
             // (matching the SDK's ilk_type_from_shm) so any policy gating on

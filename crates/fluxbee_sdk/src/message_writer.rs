@@ -59,7 +59,8 @@ pub struct IlkFacts {
 impl IlkFacts {
     /// The kind of party the ILK is, as an agent reads it: `person` for a human ILK, `workflow` for
     /// an agent ILK whose name is a WF node's, `agent` for any other agent ILK, `system` for a
-    /// system ILK. None for a type the identity does not name.
+    /// system ILK. None for a legal entity, which never writes, and for a type the identity does
+    /// not name.
     pub fn kind(&self) -> Option<&'static str> {
         match self.ilk_type.as_str() {
             "human" => Some("person"),
