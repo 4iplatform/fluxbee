@@ -21,7 +21,8 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
-| **0.1.206** | 2026-12-11 | `1090ca40` | motherbee + spokes (core): a forward the ED writes to someone new always goes as `Fwd: ` and the forwarded subject, the ED's `Subject:` line left out (A-488) | ✅ live; its gate, 15 PASS and 0 FAIL: the forward to the gate's Gmail mailbox as `Fwd: Catalogo 92B23`, `fwdask` again | snapshot `pre-fwdsubject-0-1-206` |
+| **0.1.207** | 2026-12-11 | `344d4032` | motherbee + spokes (core): ai.generic warns of a missing person only for a person's message an IO wrote, not at each request a capability's door passes (A-478); the AI SDK's frame-limit test writes no blob (A-480) | ✅ live; its gate, 10 PASS and 0 FAIL: `oeeasy-support` 2's agent took a question with no warning; the test passes as root on fb-build, no blob left | snapshot `pre-srcilk-0-1-207` |
+| **0.1.206** | 2026-12-11 | `1090ca40` | motherbee + spokes (core): a forward the ED writes to someone new always goes as `Fwd: ` and the forwarded subject, the ED's `Subject:` line left out (A-488) | ✅ live, then 0.1.207; its gate, 15 PASS and 0 FAIL: the forward to the gate's Gmail mailbox as `Fwd: Catalogo 92B23`, `fwdask` again | snapshot `pre-fwdsubject-0-1-206`, dropped |
 | **0.1.205** | 2026-12-11 | `513c97d2` | motherbee + spokes (core): an ED forwards the message it answers, with its files, to someone new (`case_write`) or to someone of the case in their thread (`case_tell`), across channels; a person with no name has none in identity's shared memory (A-483); `list_hives`' tenant refusal names no exposure (A-487) | ✅ live, then 0.1.206; its gate, 38 PASS and 2 FAIL: the forwards whole with their PDFs, a 150 KiB mail whole, none of a machine's mail or a bounce; one FAIL the gate tool's, one A-488 (a forward under the ED's own subject, without `Fwd: `) | snapshot `pre-forwards-0-1-205`, dropped |
 | **0.1.204** | 2026-12-11 | `ffe4e9d3` | motherbee + spokes (core): Fluxbee Cloud lists the installation's hives, each with its role and whether it is alive (`list_hives`); an ED tells a case only to its own people (A-486) | ✅ live, then 0.1.205; its gate, 29 PASS and 0 FAIL: `list_hives` through the door, and `samecompany`: someone of the same company told nothing of another's case | snapshot `pre-cloudhives-0-1-204`, dropped |
 | **0.1.203** | 2026-12-11 | `f4b812a7` | motherbee + spokes (core): a closed case stays in the ED's sight and opens again with new work in it, so a matter goes on in its people's threads (A-485) | ✅ live, then 0.1.204; its gate, 64 PASS and 0 FAIL: the two steps that failed on 0.1.202 pass, a case closed on 0.1.202 opened again; the operator's own Gmail tried, on 0.1.202 | snapshot `pre-casereopen-0-1-203`, dropped |
@@ -215,6 +216,44 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.207 — No warning for a node's message with no person (A-478), and a test that writes no blob (A-480)
+
+- **Date:** 2026-12-12 (00:12Z; 2026-12-11 ART) · **Previous version:** 0.1.206 · **Commit:** `344d4032`.
+- **Scope:** motherbee and the three spokes (core); ai.generic and one test of the AI SDK, on `coa/a478-a480`, CI green.
+- **Why:** two known bugs, the operator: *"si, arrancá la versión chica y cerrá A-477 y B-21"*.
+- **What changed:**
+  - **A-478:** ai.generic warned *"missing src_ilk in incoming user message"* at each request a capability's door
+    passed, since a workflow's message names no person. It now warns only for a person's message an IO wrote
+    (`TurnOrigin::by_a_person`); any other node's goes at DEBUG with its sender.
+  - **A-480:** `an_answer_over_the_frame_limit_fails_that_message_alone` answered a 200,000-byte text, which the SDK's
+    sender puts in a blob where `/var/lib/fluxbee/blob` can be written, so the test failed as root. Its big answer is
+    now a payload that is no text, which goes as it is and is refused.
+- **Build:** on fb-build, 7.9 min (00:03:37-00:11:34Z). The VM had 4.6 GB as it began, under the build's floor: no
+  effect on the time. Published in 14 s.
+- **The deploy:** `ops deploy 0.1.207 --snapshot pre-srcilk-0-1-207 --drop pre-fwdsubject-0-1-206`, from 00:12:29Z, in
+  248 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 32.8 s |
+  | the motherbee's apt | 127.1 s |
+  | its admin on the version | 31.6 s |
+  | the spokes answering | 8.8 s |
+  | the installation update call | 21.0 s |
+  | the hives on the target | 13.8 s (worker1 last, 33.8 s after the call) |
+  | health | 5.2 s |
+
+  The timeline (00:12-00:17Z) has no ERROR, and 70 WARN, the deploy's usual ones.
+- **The standing ED:** the mail sent during the deploy (00:12:32Z) was answered once; after it, both nodes on 0.1.207
+  with the mailbox connected; a new mail answered in 4.1 s.
+- **Checked** (00:17-00:23Z; 10 PASS, 0 FAIL):
+  - **`smoke`:** a throwaway node RUNNING in 4.4 s on 0.1.207, then stopped. The stopped `AI.gate0233` reads STOPPED.
+  - **A-478:** `oeeasy-support` 2 added to the gate ED `ed4pxghfvw` (active in 8.1 s). Juan asked whether planned
+    stops lower availability: the ED asked its capability, and answered in 11 s. Its agent's log has the request,
+    `src_ilk=None`, and no warning; the door and the agent have no WARN or ERROR since the capability came.
+  - **A-480:** the AI SDK's `runtime_lanes` tests run as root on fb-build: 5 passed, the frame-limit one among them,
+    and no `/var/lib/fluxbee/blob` before or after. Its build directory (1.2 GB) was removed.
 
 ## 0.1.206 — A forward's subject is always `Fwd: ` and the forwarded one's (A-488)
 
