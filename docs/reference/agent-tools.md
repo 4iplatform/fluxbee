@@ -2252,7 +2252,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. Asked to send someone a file, name it here: it goes alone, with your text, where `forward` sends the whole message it came in. A file you made and send so leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"
@@ -2261,7 +2261,7 @@ Input:
       "type": "array"
     },
     "forward": {
-      "description": "true: the message you are answering goes too, whole, with its files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
+      "description": "true: the message you are answering goes too, whole, with its files, below your text: only when its writer asks that their message itself go. A file of it alone goes in `files`, with your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
       "type": "boolean"
     },
     "text": {
@@ -2335,7 +2335,7 @@ Write now to someone of a case, in the conversation the case has with them.
   - `whom` is one of its people, as the case's block names them: a name or an address.
   - `text` is the message as it goes. Where they have not written yet, it is a first message again: on mail, its first line is `Subject: …`.
   - A closed case opens again with it: close it once that is done.
-  - `forward` sends them the message you are answering, with its files: when what it says or carries is theirs to have.
+  - `forward` sends them the message you are answering, with its files: when what it says is theirs to have. A file of it alone goes in `files`.
 - **Returns:** `{status: "ok", case, to, sent, reopened?}`: whom it went to, and where; `reopened` when the case was closed.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
@@ -2366,7 +2366,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. Asked to send someone a file, name it here: it goes alone, with your text, where `forward` sends the whole message it came in. A file you made and send so leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"
@@ -2375,7 +2375,7 @@ Input:
       "type": "array"
     },
     "forward": {
-      "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation.",
+      "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation. A file of it alone goes in `files`.",
       "type": "boolean"
     },
     "text": {
@@ -2677,7 +2677,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, or one of the message you answer. When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
+      "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, or one of the message you answer. Asked to send someone a file later, keep it here, not with `forward`. When due, its turn lists them, and you send them then in `files` (case_write or case_tell). A file you made and keep so leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"
@@ -2686,7 +2686,7 @@ Input:
       "type": "array"
     },
     "forward": {
-      "description": "true: the alarm keeps the message you are answering, whole, with its files, to forward when due (case_write or case_tell with `forward`).",
+      "description": "true: the alarm keeps the message you are answering, whole, with its files, to forward when due (case_write or case_tell with `forward`): only when its writer asks that their message itself go. A file of it alone is kept in `files`.",
       "type": "boolean"
     },
     "what": {
