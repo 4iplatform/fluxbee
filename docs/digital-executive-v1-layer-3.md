@@ -472,6 +472,84 @@ hash in the SHM. Reading an ILK never carries the document inline.
   with no place cannot act as a member.
 - **It leaves:** EDs that know the structure and escalate to people.
 
+### Step 2's contract
+
+**Proposed** (2026-12-12), for the operator's OK. Nothing is built.
+
+**Read in the code first**, the facts it stands on:
+
+- **The conscious already polls its hive's identity SHM, every 10 s** (`refresh_cognitive_definition`,
+  `nodes/ai/ai-generic/src/bin/ai_node_runner.rs`). It finds its own ILK and the person it speaks as, and reads that
+  person's document from the people folder. It keeps the last document read while a new one has not reached the hive
+  (A-338). The legal entity is read the same way:
+  - its ILK is `legal_entity_ilk_id(<the node's tenant>)`;
+  - its hash is in the SHM;
+  - its file is `legal-<uuid>_<hash16>.json`, at most 1 MiB, parsed once for each hash.
+- **Each turn already carries blocks ahead of the message.** In order: MEMORY.md with the cases, a notice, the
+  capabilities (`capabilities_prompt_block`, bound 8 KiB), the memory package, the trace, the WF's block and a
+  capability's result. Then the line *"Current user message, from …"*, with the writer's name and kind from the SHM
+  (`current_message_label`).
+- **The ED already writes to a registered person by name.** `case_write`'s `to` looks the name up among the people of
+  its tenant, and the mail goes to their Cloud login (`crates/fluxbee_ai_sdk/src/write_first.rs`). So escalating to a
+  boss needs no new tool in this step: the ED only needs to know who the boss is.
+- **A member's mail reaches the ED as that member.** Identity finds the writer of an arrival from their login's address
+  (`person_address`, `crates/fluxbee_sdk/src/identity.rs`).
+- **A holder's phone is on no hive.** A person's email is in the SHM, as the address of their `cloud` channel. Their
+  phone is only in identity's database (`identification.phone`, written by `update_person`). No file and no SHM entry
+  carries it, so an ED on a worker cannot read it.
+- **The tool catalog has about 5 KB left:** 73,465 bytes of the 78,643 that CI allows (80 % of 96 KiB, A-404).
+  `org_chart` takes about 2 KB of it. Step 3's tools will need the bound reviewed (§8).
+
+**The decisions**, each proposed:
+
+1. **The holders' contact data, in the legal entity's file.** For each holder, identity writes the channels that
+   `contact_channels` allows beside the structure: their email (the login) and their phone. It writes them again when
+   `update_person` changes a holder's name or phone. So the ED reads everything from one file on its hive, and Cloud
+   reads the same data in `get_legal_entity`. The other way: only the email in this step, from the SHM, and the phone
+   once a channel carries it. This one touches identity again, a binary of its own in the same release.
+2. **The turn shows the ED's place, not the whole structure.** The place is:
+   - the legal entity's name;
+   - its positions, with their responsibilities, their limits, and who approves beyond them (a position, and who fills
+     it);
+   - its boss, and the chain above;
+   - the people it is the boss of.
+
+   The rest it reads with `org_chart`. The block always stays small: a structure of thousands of positions does not fit
+   a turn.
+3. **A tenant with no legal entity: no block.** Its EDs work as today. Where the legal entity exists and the ED holds
+   no position, the block says so: the ED answers as always, has no boss and no responsibilities of its own, and tells
+   who handles what with `org_chart`.
+4. **What the writer is,** in the *"Current user message, from …"* line, from the structure. One of:
+   - *"your boss (Ventas)"*;
+   - *"above you in your chain (Dirección)"*;
+   - *"you are their boss (Asistente de ventas)"*;
+   - *"a member of Papeles del Sur S.A. (Compras)"*;
+   - *"an ED of Papeles del Sur S.A. (Asistente de compras)"*;
+   - *"a contact: not in the structure"*.
+
+   Someone in two positions is named with both. A node (a WF, a capability) is named as today.
+5. **`org_chart`.**
+   - Its input: `query`, optional. Words matched, case and accents aside, against positions' names, responsibilities'
+     texts and holders' names; any word matches. With no `query`, every position. A `cursor` for the next page; a page
+     is about 6 KB.
+   - Each position it gives: its id, its name, the position above, its responsibilities (id and text), and its holder.
+     The holder comes with their name, whether an ED or a person, and the channels allowed for a contact. A vacant
+     position says whose holder its problems go to.
+   - It never gives another position's limits or approvers. The ED's own are already in its turn.
+   - Its refusals: `no_legal_entity`, and `not_on_this_hive_yet`, while the first file has not arrived.
+6. **Freshness.** A change governs on the ED's hive from when its file arrives: on worker1, some 12 s after the write
+   (0.1.211). Until then the ED keeps the last one read.
+
+**Its gate,** in the test tenant, with the structure step 1 left there:
+
+- Laura Sur fills `asistente-ventas`, under Diego Paz.
+  - A contact asks who handles deliveries, and Laura answers with the owner and their allowed channels, never a limit.
+  - A contact asks for a discount beyond her limits. Laura writes to whoever approves (`case_write` by name) and tells
+    the contact.
+  - Asked who her boss is, she names Diego. Marta's mail reaches her as from above her in her chain.
+- Pedro, the standing ED, holds no position, and says so.
+- What the gate needs: the people's mailboxes on the lab's mail server, which stay.
+
 ### Step 3: the movements (A-492)
 
 - **The AI SDK:** `case_pass`; `case_write` and `case_tell` with members, responsibilities and channels; the internal
