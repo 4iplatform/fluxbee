@@ -2120,6 +2120,15 @@
             "description": "The case's id, as your turn writes it: `c4m2xa`.",
             "type": "string"
           },
+          "files": {
+            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "forward": {
             "description": "true: the message you are answering goes too, whole, with its files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
             "type": "boolean"
@@ -2225,7 +2234,23 @@
         },
         {
           "code": "not_forwardable",
-          "meaning": "Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need."
+          "meaning": "Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need."
+        },
+        {
+          "code": "no_such_file",
+          "meaning": "A name in `files` is no file of your turn: the message names those it has. Nothing was done."
+        },
+        {
+          "code": "two_files_named",
+          "meaning": "Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done."
+        },
+        {
+          "code": "file_gone",
+          "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
+        },
+        {
+          "code": "file_not_written",
+          "meaning": "A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help."
         },
         {
           "code": "not_sent",
@@ -2259,6 +2284,15 @@
             "description": "The case's id, as your turn writes it: `c4m2xa`.",
             "minLength": 1,
             "type": "string"
+          },
+          "files": {
+            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
           },
           "forward": {
             "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation.",
@@ -2342,7 +2376,23 @@
         },
         {
           "code": "not_forwardable",
-          "meaning": "Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need."
+          "meaning": "Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need."
+        },
+        {
+          "code": "no_such_file",
+          "meaning": "A name in `files` is no file of your turn: the message names those it has. Nothing was done."
+        },
+        {
+          "code": "two_files_named",
+          "meaning": "Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done."
+        },
+        {
+          "code": "file_gone",
+          "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
+        },
+        {
+          "code": "file_not_written",
+          "meaning": "A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help."
         },
         {
           "code": "not_sent",
@@ -2590,6 +2640,19 @@
             "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
             "type": "string"
           },
+          "files": {
+            "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, or one of the message you answer. When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "forward": {
+            "description": "true: the alarm keeps the message you are answering, whole, with its files, to forward when due (case_write or case_tell with `forward`).",
+            "type": "boolean"
+          },
           "what": {
             "description": "What to do, with all you will need then.",
             "maxLength": 1000,
@@ -2604,12 +2667,16 @@
         "type": "object"
       },
       "output": {
-        "description": "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its template, and its case.",
+        "description": "`{status: \"ok\", id, task, case, opened?, reopened?, keeps?}`: the task in its template, and its case.",
         "properties": {
           "case": {
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "keeps": {
+            "description": "What the alarm keeps for its turn: files, a message.",
             "type": "string"
           },
           "opened": {
@@ -2672,6 +2739,26 @@
         {
           "code": "too_many_cases",
           "meaning": "You keep 200 open cases: close the ones that are done first."
+        },
+        {
+          "code": "not_forwardable",
+          "meaning": "Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need."
+        },
+        {
+          "code": "no_such_file",
+          "meaning": "A name in `files` is no file of your turn: the message names those it has. Nothing was done."
+        },
+        {
+          "code": "two_files_named",
+          "meaning": "Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done."
+        },
+        {
+          "code": "file_gone",
+          "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
+        },
+        {
+          "code": "file_not_written",
+          "meaning": "A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help."
         },
         {
           "code": "cases_unavailable",

@@ -94,6 +94,23 @@ on Monday the ED forwards it with `forward`, as the forwards do now.
   gets `case_alarm_files`; the due turn's block lists them; the cards and the tool catalog.
 - **The IO:** nothing. io.email.imap already sends the ED's own files in a new mail and in an answer.
 
+As built (0.1.208):
+
+- **The shelf** is the AI SDK's `TurnFiles` (`crates/fluxbee_ai_sdk/src/turn_files.rs`), made per turn from its
+  origin (`TurnOrigin::received`, the message's `text/v1` attachments; `TurnOrigin::held`, the alarm's). A made file
+  is written to the blob (`put_bytes`, `promote`) the first time a message or an alarm takes it, and once; it leaves
+  the answer when its message went, or when `task_add` keeps it: a file the ED keeps for later is not given now
+  either. Made again under its name, it is a new file, and the answer has it unless something takes it again.
+- **A name** matches as written but for spaces around it and case. A fourth refusal beside the three of §2:
+  `file_not_written`, a made file the blob did not take (`retryable`).
+- **The cards:** `files` is told in its input's description, not in a limit: `case_write`'s and `task_add`'s
+  descriptions were within 20 characters of the 1,024 a provider takes. The file generators' cards are as they were.
+- **`cases.db`** is of shape 2: `case_alarm_files (task → case_alarms, files, forward)`, gone with its alarm
+  (`ON DELETE CASCADE`): when it comes due (`CaseStore::alarm_due` gives it to the turn first), when it is closed,
+  when its case closes or goes. Moved, it stays; set again in its due turn (`task_move`), it keeps what the turn
+  holds from it. The forward is kept as the turn held it (`Forwardable`), and the due turn holds it as its own, so
+  `forward` sends it as any turn's.
+
 ## 6. Measured
 
 Syncthing's time between two hives of 8.x, for A-338 (2026-12-12, 00:5xZ; the operator: *"verificaria midiendolo

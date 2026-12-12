@@ -2583,6 +2583,10 @@ mod tests {
                 NO_SUCH_PERSON,
                 NOT_OPENED,
                 NOT_FORWARDABLE,
+                "no_such_file",
+                "two_files_named",
+                "file_gone",
+                "file_not_written",
                 NOT_SENT,
                 NOT_RECORDED,
                 CASES_UNAVAILABLE
@@ -2599,6 +2603,10 @@ mod tests {
                 SEVERAL_PEOPLE,
                 THIS_CONVERSATION,
                 NOT_FORWARDABLE,
+                "no_such_file",
+                "two_files_named",
+                "file_gone",
+                "file_not_written",
                 NOT_SENT,
                 NOT_RECORDED,
                 CASES_UNAVAILABLE

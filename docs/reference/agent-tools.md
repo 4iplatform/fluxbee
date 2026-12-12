@@ -2232,7 +2232,11 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `several_people`: Several people have the name in `to`: the message names up to 5, each with an address. Write `to` with the address of the one you mean, or ask which one.
   - `no_such_person`: Nobody you can write to has the name in `to` (a name finds only people registered with one), or `to` is no address one writes to, yours among them.
   - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
-  - `not_forwardable`: Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need.
+  - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
+  - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
+  - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
+  - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
@@ -2246,6 +2250,15 @@ Input:
     "case": {
       "description": "The case's id, as your turn writes it: `c4m2xa`.",
       "type": "string"
+    },
+    "files": {
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "type": "array"
     },
     "forward": {
       "description": "true: the message you are answering goes too, whole, with its files, below your text. On mail, leave out the `Subject:` line: it goes as `Fwd: ` and that message's subject.",
@@ -2332,7 +2345,11 @@ Write now to someone of a case, in the conversation the case has with them.
   - `not_in_case`: No one of the case is `whom`, or the case has no conversation with them that takes an answer: case_write writes to them in a new one.
   - `several_people`: Several people of the case are `whom`: write the address of the one you mean.
   - `this_conversation`: `whom` is this conversation's person, whom your answer goes to: write it there.
-  - `not_forwardable`: Your turn has no person's message to forward: a task's turn, a capability's result, a notice, a bounce or a machine's mail. Nothing was sent: write without `forward`, and tell in your text what they need.
+  - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
+  - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
+  - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
+  - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
@@ -2347,6 +2364,15 @@ Input:
       "description": "The case's id, as your turn writes it: `c4m2xa`.",
       "minLength": 1,
       "type": "string"
+    },
+    "files": {
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "type": "array"
     },
     "forward": {
       "description": "true: the message you are answering goes too, whole, with its files, below your text, in their conversation.",
@@ -2618,7 +2644,7 @@ Set yourself a task: something to do at a date and time, an alarm of one of your
   - `due` is `YYYY-MM-DD HH:MM` on your clock, the zone of your turn's `Now:` line, from 1 minute to 366 days ahead. `what` up to 1000 characters.
   - When due, it runs as a turn in the conversation it was set in, with its case, and your answer goes to that person.
   - `case` is the case it is for; a closed one opens again. Without it, a case about `what` opens in this conversation, for its person: the answer says so.
-- **Returns:** `{status: "ok", id, task, case, opened?, reopened?}`: the task in its template, and its case.
+- **Returns:** `{status: "ok", id, task, case, opened?, reopened?, keeps?}`: the task in its template, and its case.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
   - `invalid_due`: `due` is no date and time on your clock: not `YYYY-MM-DD HH:MM`, no such day or hour, or one your zone's clock skips at a change of time.
@@ -2629,6 +2655,11 @@ Set yourself a task: something to do at a date and time, an alarm of one of your
   - `timer_unavailable`: SY.timer did not answer, or failed: nothing was changed. `retryable` says whether trying again may help.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
   - `too_many_cases`: You keep 200 open cases: close the ones that are done first.
+  - `not_forwardable`: Your turn has no person's message to forward: a capability's result, a notice, a bounce, a machine's mail, or a task's turn whose alarm keeps none. Nothing was done: leave out `forward`, and say in your text what they need.
+  - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
+  - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
+  - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 
 Input:
@@ -2644,6 +2675,19 @@ Input:
     "due": {
       "description": "`YYYY-MM-DD HH:MM` on your clock, in the zone of your turn's `Now:` line.",
       "type": "string"
+    },
+    "files": {
+      "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, or one of the message you answer. When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "forward": {
+      "description": "true: the alarm keeps the message you are answering, whole, with its files, to forward when due (case_write or case_tell with `forward`).",
+      "type": "boolean"
     },
     "what": {
       "description": "What to do, with all you will need then.",
@@ -2664,12 +2708,16 @@ Output:
 
 ```json
 {
-  "description": "`{status: \"ok\", id, task, case, opened?, reopened?}`: the task in its template, and its case.",
+  "description": "`{status: \"ok\", id, task, case, opened?, reopened?, keeps?}`: the task in its template, and its case.",
   "properties": {
     "case": {
       "type": "string"
     },
     "id": {
+      "type": "string"
+    },
+    "keeps": {
+      "description": "What the alarm keeps for its turn: files, a message.",
       "type": "string"
     },
     "opened": {

@@ -1948,6 +1948,11 @@ pub(crate) mod tests {
                 TIMER_UNAVAILABLE,
                 "no_such_case",
                 "too_many_cases",
+                "not_forwardable",
+                "no_such_file",
+                "two_files_named",
+                "file_gone",
+                "file_not_written",
                 "cases_unavailable"
             ]
         );
