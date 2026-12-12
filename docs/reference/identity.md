@@ -61,7 +61,7 @@ Where identity lives:
 | `deleted_at_ms`, `deleted_reason` | The delete mark (§2.8). The reason is `direct` for a delete, and `retired: node` or `retired: hive` for a retired system ILK (§2.9); the column holds 16 characters. |
 | `virtual` | A virtual person, a Digital Executive (§2.10). On the wire only when true. |
 | `works_for`, `work_role` | Whom a node's ILK works for (a person's `ilk:<uuid>`) and its role to that person: `conscious`, `channel`, `agent`, `connector` or `capability` (§2.10); a `capability` with no `works_for` is one of every ED of its tenant. On the wire only when set. |
-| `document`, `document_hash` | A person's document, a JSON object, and the SHA-256 of its canonical bytes, 64 hex (§2.10). On the wire only when set. |
+| `document`, `document_hash` | A person's document, or a legal entity's structure, a JSON object, and the SHA-256 of its canonical bytes, 64 hex (§2.10, §2.11). On the wire only when set. |
 
 Two identification keys are unique, and the database enforces both
 (`ensure_primary_schema`):
@@ -82,6 +82,7 @@ Two identification keys are unique, and the database enforces both
 | `agent` | SY.orchestrator | Every node it launches: AI, IO, WF and managed RT nodes (`derive_ilk_type_for_node` always answers `agent`). |
 | `agent` | An IO node | `ILK_PROVISION` with `ilk_type: "agent"`, when the counterpart is an agent. |
 | `human` | An IO node, then SY.frontdesk.gov | `ILK_PROVISION` creates it (the default type); `ILK_REGISTER` completes it (§2.6). |
+| `legal_entity` | SY.identity, on Fluxbee Cloud's word | `LEGAL_ENTITY_SET`, one per tenant (§2.11). |
 
 Rules:
 
@@ -100,7 +101,9 @@ Rules:
 - A system ILK cannot be registered over (`SYSTEM_ILK_PROTECTED` in `register_ilk`), nor deleted,
   restored or purged by a caller (`check_ilk_markable`). It is retired instead, and only a retired
   one is purged, by the operator (§2.9).
-- In the SHM the type is a byte: 0 human, 1 agent, 2 system (`SHM_ILK_TYPE_*`). An unknown
+- A legal entity's id is fixed by its tenant: `legal_entity_ilk_id` in the same file hashes
+  `"fluxbee:identity:legal-entity:v1:" + tenant_id` the same way (§2.11).
+- In the SHM the type is a byte: 0 human, 1 agent, 2 system, 3 legal entity (`SHM_ILK_TYPE_*`). An unknown
   string is written as `human`, the least privileged (`parse_ilk_type_for_shm`). The router shows
   an unknown byte to OPA as `"unknown"` (`inject_identity_data` in `src/router/mod.rs`).
 
@@ -551,6 +554,72 @@ refusal comes before anything changes:
 - Persisting a taken-over channel whose id changed removes its row under the old id first
   (`upsert_ilk_rows`), which the key's unique index would otherwise refuse.
 
+### 2.11 A tenant's legal entity
+
+The operational part of the company a tenant is ([layer 3](../digital-executive-v1-layer-3.md)
+§3, §4, §14 step 1): its name and its structure, the positions its needs create, filled or not.
+Fluxbee Cloud is its master and writes it through SY.admin, which stamps the tenant Cloud claims;
+the operator and Archi only read it. There is no relation between a person and the legal entity
+outside its structure.
+
+- **The ILK:** type `legal_entity`, `complete`, charged to its tenant, its id fixed by the tenant
+  (`fluxbee_sdk::legal_entity_ilk_id`), so a second naming renames it and never makes another. Its
+  `identification` holds its `display_name`, its name, which the SHM shows. It has no channel and
+  never writes. It is neither deleted nor restored on its own (`check_ilk_markable`:
+  `INVALID_ILK_TYPE`); a tenant's purge removes it with its file, and it counts as none of the
+  tenant's people or nodes (§3.6).
+- **Its document, the structure:** `{"schema": 1, "name": …, "positions": [...]}`, the positions
+  sorted by id, at most 1 MiB in its canonical bytes (`LEGAL_ENTITY_DOCUMENT_MAX_BYTES`). Its file
+  in the people folder is `legal-<uuid>_<hash16>.json`, beside the people's, kept the same way
+  (the newest three, written whole, synced by Syncthing; §2.10). A position:
+
+  ```json
+  {"id": "sales-assistant", "name": "Sales assistant", "reports_to": "sales-manager",
+   "holder": {"ilk": "ilk:…", "contact_channels": ["email"]},
+   "responsibilities": [{"id": "sales", "text": "Sales: clients, quotes and orders",
+                         "limits": "Discounts up to 5%", "approver": null}]}
+  ```
+
+  Ids are Cloud's own, 1 to 64 lower case letters, digits and hyphens; `reports_to` and `holder`
+  are always named, `null` for a top and for a vacant position; `approver` is a position, `null`
+  for the one above; `contact_channels` some of `email` and `phone`. Names are at most 128 bytes,
+  a responsibility's text and limits at most 2048, texts trimmed.
+- **`LEGAL_ENTITY_SET {tenant_id, name}`** (`prepare_legal_entity_name`): creates the legal entity
+  with an empty structure, or renames it. The tenant is known, not marked, not the root one.
+  Answers `{legal_entity, tenant_id, name, created, document_hash}`.
+- **`LEGAL_ENTITY_SET_POSITION {tenant_id, position}`** (`prepare_position_write`): one position,
+  whole, created or replaced by its id. Identity applies it to the structure and checks the whole
+  (`structure_failures`); a refusal names every rule it breaks, `CODE: detail`, and the first
+  rule's code is the answer's:
+  - `INVALID_POSITION`: a field missing, unknown or out of its form;
+  - `REPORTS_TO_UNKNOWN`, `APPROVER_UNKNOWN`: a position named that does not exist;
+  - `REPORTS_IN_A_CYCLE`: a position that would answer to itself;
+  - `RESPONSIBILITY_ID_TAKEN`: a responsibility id another responsibility has;
+  - `HOLDER_NOT_A_MEMBER`: the written position's holder is no member: an active registered person
+    of the tenant, a human with an email or an ED, never an agent, a contact or another tenant's
+    (`is_structure_member`);
+  - `ED_WITHOUT_BOSS`: an ED with no position held by a member above it, the written position's,
+    or one that had one before the change (`eds_without_boss`);
+  - `LEGAL_ENTITY_TOO_LARGE`: the whole past 1 MiB.
+
+  Answers `{legal_entity, position, created, document_hash}`.
+- **`LEGAL_ENTITY_REMOVE_POSITION {tenant_id, id}`** (`prepare_position_removal`):
+  `POSITION_NOT_FOUND`; `POSITION_HAS_REPORTS` while another position reports to it or one of its
+  responsibilities names it as approver, which are moved first.
+- **A holder who is gone** (marked, purged, merged into another, charged elsewhere) reads as
+  nobody: nothing refuses an ED's removal or a person's deletion, the position reads vacant, and a
+  write of another position does not count it. Written again, the gone holder is refused.
+- **`LEGAL_ENTITY_GET {tenant_id, limit?, cursor?}`** (`legal_entity_page`): always in pages of at
+  most `LIST_PAGE_MAX_BYTES` of positions, by id, with `next_cursor` while positions follow and
+  `total`; a position whose holder is gone reads `"holder": null, "holder_gone": "ilk:…"`.
+  `document_hash` names the version a page is of. `ILK_GET` of the legal entity names its
+  `document_hash` and leaves its document out, which may pass a frame.
+- **`ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phone?}`** (`update_person`): a person's
+  informative data, either or both, a `null` phone removing it. The person is an active human of
+  the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`), never an ED,
+  whose name, surname and email are born once (`PERSON_IS_AN_ED`). The email is never changed: it
+  is the key of the person's account. Answers `{ilk_id, display_name, phone}`.
+
 ---
 
 ## 3. Tenant
@@ -765,7 +834,9 @@ workers, so an agent with a definition runs on a worker too.
 
 - the ILK writes: `ILK_PROVISION`, `ILK_REGISTER`, `ILK_SET_TENANT`, `ILK_ADD_CHANNEL`,
   `ILK_UPDATE`, `ILK_SET_DEFINITION`, and the Digital Executive's `ILK_CREATE_VIRTUAL`,
-  `ILK_SET_WORKS_FOR` and `ILK_SET_DOCUMENT` (§2.10);
+  `ILK_SET_WORKS_FOR` and `ILK_SET_DOCUMENT` (§2.10), and `ILK_UPDATE_PERSON` (§2.11);
+- the legal entity's writes: `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`,
+  `LEGAL_ENTITY_REMOVE_POSITION` (§2.11);
 - the channel switch `ICH_SET_ENABLED`;
 - the tenant writes: `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`;
 - the lifecycle: delete, restore and purge, of ILKs and of tenants, and a removed hive's
@@ -775,7 +846,7 @@ A replica answers them with `NOT_PRIMARY`; it does not forward them. The callers
 `SY.identity@motherbee` directly (`IDENTITY_TARGET` in `nodes/io/skeleton/src/inbound.rs`,
 `IdentityProvisionConfig` in `nodes/sy/common/src/provision.rs`;
 `resolve_identity_primary_hive_id` in the orchestrator). A replica answers the reads
-(`ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`) from its copy, to its own hive's callers: it takes
+(`ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`, `LEGAL_ENTITY_GET`) from its copy, to its own hive's callers: it takes
 no admin request from another hive's SY.admin (F-07). So SY.admin sends every identity action,
 reads included, to the primary, whatever hive the path names (`identity_command_hive`, A-143 and
 2026-11-07); every replica holds the primary's identities.
@@ -789,8 +860,10 @@ TCP, one JSON line per frame, port `identity.sync.port` (default 9100,
 
 **Primary → replicas:**
 
-- **Full sync:** the whole store in chunks of 256 records (`build_full_sync_chunks`,
-  `IDENTITY_FULL_SYNC_CHUNK_ITEMS`). A replica takes one at boot (`fetch_full_sync_from_primary`)
+- **Full sync:** the whole store in chunks of 256 records, an ILK chunk closing earlier at 4 MiB
+  of records (`build_full_sync_chunks`, `IDENTITY_FULL_SYNC_CHUNK_ITEMS`,
+  `IDENTITY_FULL_SYNC_CHUNK_BYTES`), so documents of 64 KiB and a legal entity's of 1 MiB never
+  pass the line's 16 MiB. A replica takes one at boot (`fetch_full_sync_from_primary`)
   and one at the start of every delta subscription.
 - **Deltas** (`IdentityDelta`, tagged by `type` in snake case): `tenant_upsert`, `tenant_delete`,
   `ilk_upsert`, `ilk_delete`, `alias_upsert`, `alias_delete`.
@@ -912,8 +985,9 @@ of it could only be as new or older. So that is all it sends, and all the primar
   - ILKs not marked, with tenant, type, status, display name, `handler_node`, definition
     hashes, the virtual flag, and whom the ILK works for and its role (`works_for`,
     `work_role`, empty for an ILK that works for nobody; `ILK_SET_WORKS_FOR` sets them, §2.10),
-    and a person's document's hash prefix (`document_hash`, the first 8 bytes of its SHA-256, all
-    zeros for none; `ILK_SET_DOCUMENT` sets it, §2.10);
+    and a person's or a legal entity's document's hash prefix (`document_hash`, the first 8 bytes
+    of its SHA-256, all zeros for none; `ILK_SET_DOCUMENT` sets a person's, §2.10, and the legal
+    entity's writes its, §2.11);
   - channels with their scope, and the `(type, address, scope)` mappings;
   - aliases;
   - the vocabulary region, which nothing fills: it is always empty, and the layout keeps it.
@@ -975,6 +1049,8 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 | `ILK_PURGE` | `SY.admin@` (same hive), `SY.orchestrator@` (its own hive's nodes, never a system ILK) |
 | `ILK_RETIRE_HIVE` | `SY.admin@motherbee` only |
 | `ILK_CREATE_VIRTUAL`, `ILK_SET_WORKS_FOR`, `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only (§2.10) |
+| `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`, `LEGAL_ENTITY_REMOVE_POSITION`, `ILK_UPDATE_PERSON` | `SY.admin@motherbee` only (§2.11) |
+| `LEGAL_ENTITY_GET` | `SY.admin@` (same hive) |
 | `ICH_SET_ENABLED` | `IO.*` and `SY.cloud@motherbee` (its own channel only), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@` (same hive), the configured frontdesk |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` (same hive) |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` (same hive) |
@@ -1089,7 +1165,9 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `ADDRESS_TAKEN` | A Digital Executive's address (its email at `ILK_CREATE_VIRTUAL`, one its IO adds, or one of its addresses at `ILK_RESTORE`) that another ILK holds: an ED's address, a Fluxbee Cloud login, a vouched email or a channel of any tenant; or an ED's email that a Fluxbee Cloud signup or a person's `ILK_REGISTER`, in any tenant, asks for. The detail names the form, never the address (§2.6, §2.8, §2.10). |
 | `NOT_ITS_CHANNEL` | `ILK_ADD_CHANNEL` to a virtual person from a caller whose ILK does not work for it as its `channel` (§2.10). |
 | `PERSON_NOT_FOUND`, `TENANT_MISMATCH` | `ILK_SET_WORKS_FOR` naming no active person, or one of another tenant than the ILK's (§2.10). |
-| `DOCUMENT_WRITE_FAILED` | `ILK_SET_DOCUMENT` could not write the file to the people folder; nothing changed (§2.10). |
+| `DOCUMENT_WRITE_FAILED` | `ILK_SET_DOCUMENT`, or a write of the legal entity, could not write the file to the people folder; nothing changed (§2.10, §2.11). |
+| `LEGAL_ENTITY_NOT_FOUND`, `INVALID_POSITION`, `REPORTS_TO_UNKNOWN`, `REPORTS_IN_A_CYCLE`, `HOLDER_NOT_A_MEMBER`, `ED_WITHOUT_BOSS`, `RESPONSIBILITY_ID_TAKEN`, `APPROVER_UNKNOWN`, `POSITION_NOT_FOUND`, `POSITION_HAS_REPORTS`, `LEGAL_ENTITY_TOO_LARGE` | A write of the legal entity's structure refused; the message names every rule it breaks (§2.11). |
+| `PERSON_IS_AN_ED` | `ILK_UPDATE_PERSON` of an ED (§2.11). |
 | `ILK_VIRTUAL` | A virtual person refuses the action: a merge, in or out, a registration of it, or a channel through `ILK_UPDATE`; the detail names the action. |
 | `DUPLICATE_EMAIL` | The vouched email (`identification.email`) is taken in that tenant and no merge applies. A `claimed_email` never answers it. |
 | `CLOUD_CHANNEL_RESERVED`, `INVALID_SCOPE`, `ICH_ID_CONFLICT`, `ICH_CONFLICT`, `ACCOUNT_AMBIGUOUS` | Channel and scope rules (§2.5, §2.6). `ICH_CONFLICT`: another ILK holds the channel. |

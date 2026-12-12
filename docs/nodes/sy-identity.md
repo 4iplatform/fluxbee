@@ -158,8 +158,9 @@ Identity is created in two steps:
   0.8 s at a start, longer than the 5 ms they wait. Measured on 8.x since: 0.12 ms at most.
 - Contents: tenants, ILKs (with `handler_node`, the node an ILK belongs to; since the region's
   version 7, `works_for` and `work_role`, whom it works for and its role, which only
-  `ILK_SET_WORKS_FOR` sets; and `document_hash`, a person's document's hash prefix, the first 8
-  bytes of its SHA-256, which only `ILK_SET_DOCUMENT` sets, all zeros for none), ICHs and their
+  `ILK_SET_WORKS_FOR` sets; and `document_hash`, a person's or a legal entity's document's hash
+  prefix, the first 8 bytes of its SHA-256, which only `ILK_SET_DOCUMENT` and the legal entity's
+  writes set, all zeros for none), ICHs and their
   lookup mappings, and unexpired aliases (`sync_identity_shm_mappings`). Marked (deleted)
   tenants and ILKs are left out. The vocabulary region is part of the layout and always empty:
   nothing fills it.
@@ -214,7 +215,8 @@ Identity is created in two steps:
   while the join runs, fails or is resumed; only the removal deletes it for good. With
   `identity.sync.auth` off there is no hive to check, and only the publish drop below applies.
 - **Primary to replica:** `IDENTITY_FULL_SYNC_REQUEST` returns the whole store in chunks of 256
-  items per kind. `IDENTITY_DELTA_SUBSCRIBE` starts a stream of `IDENTITY_DELTA` frames
+  items per kind, an ILK chunk closing earlier at 4 MiB of records
+  (`IDENTITY_FULL_SYNC_CHUNK_BYTES`). `IDENTITY_DELTA_SUBSCRIBE` starts a stream of `IDENTITY_DELTA` frames
   (tenant, ILK and alias upserts and deletes), each acknowledged with `IDENTITY_DELTA_ACK`
   (2 s, 3 tries); the primary sends `IDENTITY_SYNC_HEARTBEAT` every 20 s and a replica that hears
   nothing for 60 s subscribes again from a full snapshot. A replica takes the snapshot as its whole
@@ -301,10 +303,11 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 | `ILK_CREATE_VIRTUAL` | `SY.admin@motherbee` only | yes |
 | `ILK_SET_WORKS_FOR` | `SY.admin@motherbee` only | yes |
 | `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only | yes |
+| `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`, `LEGAL_ENTITY_REMOVE_POSITION`, `ILK_UPDATE_PERSON` | `SY.admin@motherbee` only, for Fluxbee Cloud | yes |
 | `ICH_SET_ENABLED` | `IO.*` and `SY.cloud@motherbee` (only for an ICH it owns), `SY.admin@`, `SY.architect@`, `SY.frontdesk.gov@`, the configured frontdesk | yes |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` | yes |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` | yes |
-| `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` | no |
+| `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`, `LEGAL_ENTITY_GET` | `SY.admin@` | no |
 | `CONFIG_GET`, `CONFIG_SET` | `SY.admin@` (the router also allows only `SY.admin@motherbee`) | no |
 | `IDENTITY_METRICS`, `PING`, `STATUS` | anyone | no |
 
@@ -459,6 +462,26 @@ virtual person, with no merge (a merge stays `ILK_VIRTUAL`), is `add_virtual_cha
   its id the request's, and no second record is made, so the IO then switches it with
   `ICH_SET_ENABLED`. Another address is a new channel of the IO's, disabled until it enables it;
 - `ILK_UPDATE` adds no channel to a virtual person (`ILK_VIRTUAL`).
+
+## A tenant's legal entity
+
+The company a tenant is, its operational part: its name and its structure of positions and general
+responsibilities ([digital-executive-v1-layer-3](../digital-executive-v1-layer-3.md) §3, §4, §14
+step 1; the reference's [§2.11](../reference/identity.md)). Fluxbee Cloud writes it through
+SY.admin, which stamps the tenant Cloud claims; the operator and Archi read it.
+
+- An ILK of type `legal_entity` (the SHM's `ilk_type` 3), one per tenant, its id fixed by the
+  tenant (`fluxbee_sdk::legal_entity_ilk_id`). It goes only with its tenant's purge.
+- `LEGAL_ENTITY_SET {tenant_id, name}` creates it, or renames it.
+- `LEGAL_ENTITY_SET_POSITION {tenant_id, position}` writes one position whole, and
+  `LEGAL_ENTITY_REMOVE_POSITION {tenant_id, id}` removes one. Identity applies each change to the
+  whole and checks the whole: each refusal names every rule the change breaks.
+- `LEGAL_ENTITY_GET {tenant_id, limit?, cursor?}` reads it in pages; a holder who is gone reads as
+  nobody (`holder_gone`).
+- The structure is the ILK's document, at most 1 MiB, written as `legal-<uuid>_<hash16>.json` in
+  the people folder like a person's; `ILK_GET` leaves it out and names its hash.
+- `ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phone?}` changes a registered person's name
+  and phone; never the email, the key of the person's account, and never an ED's data.
 
 ## Delete marks, purge removes
 

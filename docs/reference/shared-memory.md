@@ -319,7 +319,7 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 - `TenantEntry`: `tenant_id`, `name`, `domain` (128 B each), `status` (0 pending, 1 active,
   2 suspended), `flags`, `max_ilks`, `sponsor_tenant_id`, `created_at`, `updated_at`. Tenants
   marked deleted are left out.
-- `IlkEntry`: `ilk_id`; `ilk_type` (0 human, 1 agent, 2 system); `registration_status`
+- `IlkEntry`: `ilk_id`; `ilk_type` (0 human, 1 agent, 2 system, 3 legal entity); `registration_status`
   (0 temporary, 1 partial, 2 complete); `flags`; `tenant_id`, the tenant the ILK is charged to;
   `display_name`; `handler_node`, the serving node's L2 name (the ILK's `node_name`); `ich_offset`
   and `ich_count`, its channels, contiguous in the channel section; `role_hash`,
@@ -331,8 +331,9 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
   ([digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md) §1.1), but for a capability
   of every ED of its tenant: 5 and all zeros
   ([digital-executive-v1-stage-3](../digital-executive-v1-stage-3.md) §2); last,
-  `document_hash`, a person's document: the first 8 bytes of its SHA-256, its 16-hex prefix,
-  which names its file in the people folder (all zeros = none; §1.2), written by SY.identity from
+  `document_hash`, a person's document, or a legal entity's structure (`legal-<uuid>_<hash16>.json`,
+  [layer 3](../digital-executive-v1-layer-3.md) §14): the first 8 bytes of its SHA-256, its 16-hex
+  prefix, which names its file in the people folder (all zeros = none; §1.2), written by SY.identity from
   the Digital Executive's release 2C and all zeros until then; the Rust SDK reads it as
   `IdentityIlkOption.document_hash`. `flags` carries `FLAG_ACTIVE` and, for a virtual person, `ILK_FLAG_VIRTUAL` (0x0100).
 - `IchEntry`: `ich_id`, `ilk_id`, `tenant_id` (the channel's scope), `channel_type` (32 B) and
