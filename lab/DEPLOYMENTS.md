@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.216** | 2026-12-13 | `4cb3f36f` | motherbee + spokes (core): A-499 (one blob root for SDK nodes, the hive's; ai.generic refuses a set `blob_root`), A-500 with A-338's ED part (every wait for a file looks every 500 ms; a named file not here yet is waited for up to 20 s, then `file_not_here`, retryable, `file_gone` only past its 30 days; the model input waits for the message's blobs within the turn's one deadline), A-501 (a run's desired state that fails says why, `DESIRED_STATE_INVALID`; `SOURCE_NOT_FOUND` only for a package with no copy); the cases plan's step 4 (docs) | ✅ live; its gate in tenant `pruebas`: a file written on the motherbee and sent at once to `AI.pruebas@worker1` waited for and read, one model call, the code in 11.63 s (on 0.1.215 refused at once, read only through the model's `read_blob`, two calls, 15.45 s); a file that never comes waited for about 20 s; the door's 46 ops and catalog, plain-ed 5 refused; a capability's PDF in juan's answer; A-502 found | snapshot `pre-blobwait-0-1-216` |
 | **0.1.215** | 2026-12-13 | `3d4969d9` | motherbee + spokes (core): the ED's layer 3, step 4 (A-493): a capability's particular responsibilities (a package's `responsibilities`; the door's capability document, written by SY.deploy with `set_capability_document` into identity; the ED reads them on each capability's line, and beyond their limits its boss approves) and its files (wf-generic's `reply` and `notify` carry `files`; what a capability returns goes in the ED's answer); A-498 (a case passed again from its contact's new thread forwards the message and takes the thread) | ✅ live; its gate in tenant `pruebas`, 28 PASS (2 FAIL of the tool's own): oeeasy-support 3 and pdf-maker 1 released through Archi; an upgrade that writes the document alone, in 4.6 s; beyond the limits Laura Gate asked Carlos, her boss, and told juan so, within them she decided alone; a capability's PDF in juan's answer; A-498 validated; A-499, A-500 and A-501 found | snapshot `pre-caps-0-1-215` |
 | **0.1.214** | 2026-12-13 | `ca92795d` | motherbee + spokes (core): A-497, the ED's case tools (the AI SDK): a pass names its contact by its ICH (`<channel>://<address>`, identity's order) and never by ILK, in the case, in the mail to a person and in what the receiving ED reads; it carries the message answered once (forwarded, not in the history too); a person in a case with no name and no address is labeled by their ICH | ✅ live; its gate in tenant `pruebas`: Carlos's pass mails read *"Its contact: email://ana@lab.test"*, no ILK, Ana's message once and forwarded; Laura Gate's pass to Laura Sur with the history and the message forwarded; A-497 validated; the tool's FAIL explained (content repeated from 0.1.213's gate, a check that read the copy, a label check too strict); A-498 found | snapshot `pre-ich-0-1-214` |
 | **0.1.213** | 2026-12-13 | `aad2123a` | motherbee + spokes (core): the ED's layer 3, step 3 (A-492): the movements between EDs (`case_pass`, a consult by `case_write`, the answer) by the internal path between the EDs' conscious nodes, the receiver's screen, the copies (Cc) after a pass (the IO skeleton and io.email), `cases.db` shape 3 and the fuse; plain-ed 6 with the recipe; A-495 (a registration's phone refused with its reason) and A-496 (`forward` a name of the skeleton) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): a pass introduced in copy, the reply to both answered by the new owner alone, the old thread going on, a consult with no mail between the EDs, a pass to a person by mail, a forged message dropped, an ED with no position writing by mail, the fuse still; A-495 validated; A-497 found | snapshot `pre-moves-0-1-213` |
@@ -224,6 +225,83 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.216 — One blob root (A-499), a file not here yet waited for (A-500), a desired state that says why (A-501)
+
+- **Date:** 2026-12-13 (23:19Z; 20:19 ART) · **Previous version:** 0.1.215 · **Commit:** `4cb3f36f`.
+- **Scope:** motherbee and the three spokes (core): the SDK (the blob's steady wait), the AI SDK and ai.generic,
+  SY.admin, SY.architect, SY.deploy; on `coa/a499-a500-blob` and `coa/a501-desired-state`, joined on the working
+  branch with the cases plan's step 4 (docs only); CI green on each branch and on the joined head (rust-tests 5.9 min,
+  the three guards).
+- **Why:** FINDINGS A-499, A-500 and A-501, found reading the code during 0.1.215's build, and step 4 of the cases
+  plan (docs/digital-executive-v1-cases.md). The operator chose them as what came next (*"Cerrar casos + 3 fixes"*)
+  and approved the proposal as made (*"si, avanzá así con todo, página de Cloud incluida"*).
+- **What changed:**
+  - A-499: an SDK node's blob is the hive's (`BlobConfig::default()`, /var/lib/fluxbee/blob). Model input reads
+    neither `FLUXBEE_BLOB_ROOT` nor `BLOB_ROOT` any more, nor does SY.architect. ai.generic refuses a non-null
+    `runtime.cognitive_definition.blob_root`, and still reads the `null` old configs carry.
+  - A-500, with A-338's ED part: every wait for a file looks every 500 ms (`ResolveRetryConfig::steady`, SY.admin's
+    publish wait too). A file a tool names that is not here yet is waited for up to 20 s (`FILES_WAIT`), then refused
+    `file_not_here`, retryable; `file_gone` only past the 30 days the blob keeps a file. ai.generic's model input
+    waits for the message's blobs, all at once, within the turn's one 20 s deadline, shared with a capability's
+    returned files.
+  - A-501: SY.deploy fails a run's desired state with `DESIRED_STATE_INVALID` when the package's own checks refuse a
+    value, and with `SOURCE_NOT_FOUND` only when it holds no copy of the package (docs/io-cloud-api.md §5.9, §9).
+  - The cases plan's step 4, docs only: the two READMEs, the tasks doc, FINDINGS A-114, A-408, A-458, A-476.
+- **Build:** on fb-build, 27.2 min (22:51:30-23:18:39Z); the build VM started with 8,192 MB, above its 7,168 floor.
+  Published in 18 s (0.1.206 pruned).
+- **The deploy:** `ops deploy 0.1.216 --snapshot pre-blobwait-0-1-216 --drop pre-caps-0-1-215`, from 23:19:40Z, in
+  250 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 31.0 s |
+  | the motherbee's apt | 119.0 s |
+  | its admin on the version | 40.6 s |
+  | the spokes answering | 9.0 s |
+  | the installation update call | 20.0 s |
+  | the hives on the target | 15.1 s (worker1 last, 33.9 s after the call) |
+  | health | 6.1 s |
+
+  After the update call: the motherbee on the target at 11.5 s, egress1 and ingress1 at 29.5 s, worker1 at 33.9 s (by
+  its own records its restarts ran from +19.1 to +22.0 s, and it settled at +29.1 s). The timeline
+  (23:19:40-23:25:00Z, 406 lines) has 59 WARN, the deploy's usual ones: 26 RPC links lost or refused while their peers
+  restarted, 7 hive.yaml notices, 6 WAN connection errors, 5 `EGRESS_MOTHERBEE_BYPASS`, 4 rt-gateway SIGTERMs, 4 of
+  identity's links reconnecting, 3 vault reads with no verdict yet, 2 node disconnects, and 2 of the orchestrator's
+  readiness probe while SY.storage waited for the vault. No ERROR. One snapshot per VM, `pre-blobwait-0-1-216`.
+- **The standing ED:** before the deploy both nodes on 0.1.215, healthy, the mailbox connected. The mail sent during
+  the deploy (23:19:47Z) was answered once, at 23:19:49Z, before its nodes restarted (23:22:38Z and 23:22:43Z). After
+  it, both nodes on 0.1.216 with the mailbox connected; a new mail answered in 4.1 s.
+- **Checked** (22:57Z on 0.1.215, then 23:25-23:31Z; `blobwait_gate.py`, `caps_gate.py`), in tenant `pruebas`:
+  - **`smoke`:** a throwaway node RUNNING in 11.9 s on 0.1.216 (2.8 to 12.5 s over the last twenty releases), then
+    stopped; the stopped `AI.gate0233` reads STOPPED; the catalog lists email-imap 2 in 0.78 s.
+  - **The baseline, on 0.1.215** (22:57Z): a text file renamed into the motherbee's blob, and at once a message with
+    it from a throwaway mesh client there (`IO.blobgate@motherbee`) to `AI.pruebas@worker1`. The file reached worker1
+    11.68 s after it was written. AI.pruebas refused it at once, under a second after the send (*"an attachment's blob
+    was not read"* `BLOB_NOT_FOUND`, then *"not given to the model … its file could not be read in this hive"*). Its
+    answer still had the file's code, 15.45 s after the send, because the model fetched the file itself with its
+    `read_blob` tool: two model calls (`get_usage`), the first asking for the file, the second 13.4 s later with the
+    code. On 0.1.215 the right answer depends on the model's choice.
+  - **`send late216`, on 0.1.216:** the same. The file reached worker1 about 10 s after the send; AI.pruebas's turn
+    started within half a second of it (by worker1's own clock), the file given to the model, with no WARN. One model
+    call; the answer was the file's code, 11.63 s after the send.
+  - **`send never216 --never`:** a message naming a file that never comes. The model input waited about 20 s, then
+    wrote the two lines above and went on. The model then asked `read_blob`, which waited 20 s more, and answered
+    *"No me llegó."* 42.72 s after the message, two model calls: FINDINGS A-502.
+  - **`door`:** `list_cloud_actions` 46 ops in 0.72 s. `cd_catalog` for `pruebas`: plain-ed 6, email-imap 2,
+    oeeasy-support 1, 2 and 3 (3 with its blank `support_promises`) for every tenant, pdf-maker 1 for `pruebas`. An
+    order of plain-ed 5 answered `SOURCE_NOT_FOUND` in 0.60 s, nothing recorded (21 deployments, then 21).
+  - **`pdf`** (`caps_gate.py`, the returned files' path, now on the turn's one deadline): Laura Gate asked
+    `pdf-maker`; its file joined her turn 2.9 s later, and juan's answer, in 3 s, carried *lista-de-precios-15506.pdf*
+    (795 bytes) with the capability's letterhead.
+  - **A-499:** `AI.pruebas@worker1`'s config carries `"blob_root": null`; it ran on 0.1.216 with no refusal and read the
+    file above from the hive's blob. No node's config sets a root.
+  - **A-501:** not triggered on 8.x, since an order's own checks refuse a bad value first (`BLANK_INVALID`); its test
+    covers both codes.
+  - **Logs:** since 23:23:50Z no WARN or ERROR in sy-architect, sy-deploy, sy-admin, sy-cloud or sy-identity on the
+    motherbee, or in sy-identity and sy-cognition on worker1; AI.pruebas's one WARN is `never216`'s, as expected. The
+    EDs' and doors' WARN are from the restart (23:23:20Z) or 0.1.215's.
+- **Rollback:** snapshot `pre-blobwait-0-1-216`, or `apt install fluxbee=0.1.215`.
 
 ## 0.1.215 — The ED's layer 3, step 4: a capability's responsibilities, and its files (A-493)
 

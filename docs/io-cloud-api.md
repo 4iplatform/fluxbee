@@ -3180,6 +3180,12 @@ What the tests of 0.1.192 found, fixed. No operation changed.
 
 ## 10. Checked live
 
+**0.1.216:** on PROD, 2026-12-13 from 23:25Z (`lab/DEPLOYMENTS.md`, 0.1.216). `list_cloud_actions` answered its
+46 ops in 0.72 s; `cd_catalog` offered `plain-ed` 6, `email-imap` 2 and `oeeasy-support` 1, 2 and 3 (3 with its
+blank `support_promises`); an order of `plain-ed` 5 answered `SOURCE_NOT_FOUND` in 0.60 s, nothing recorded.
+`DESIRED_STATE_INVALID` was not triggered: an order's own checks refuse a bad value first (`BLANK_INVALID`), and
+SY.deploy's test covers both codes.
+
 **0.1.204:** on PROD, 2026-12-11 from 21:11Z (`lab/DEPLOYMENTS.md`, 0.1.204). `list_cloud_actions` answered its
 41 ops in 0.71 s, `list_hives` among them. `list_hives` answered in 0.54 s: the four hives (egress1, ingress1,
 motherbee, worker1), each `alive: true`, with no address. With an envelope `tenant_id` it answered
