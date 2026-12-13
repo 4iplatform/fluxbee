@@ -4430,9 +4430,10 @@ mod tests {
         );
         assert!(introduce.contains("in copy"), "{introduce}");
         let message = sent.recv().await.expect("the pass");
-        assert_eq!(
-            message.routing.dst,
-            Destination::Unicast(LAURA_NODE.to_string())
+        assert!(
+            matches!(&message.routing.dst, Destination::Unicast(node) if node == LAURA_NODE),
+            "{:?}",
+            message.routing.dst
         );
         assert_eq!(message.meta.dst_ilk.as_deref(), Some(LAURA));
         let context = message.meta.context.clone().expect("its context");
@@ -4480,9 +4481,10 @@ mod tests {
         .await;
         assert_eq!(consult["status"], "ok", "{consult}");
         let message = sent.recv().await.expect("the consult");
-        assert_eq!(
-            message.routing.dst,
-            Destination::Unicast(LAURA_NODE.to_string())
+        assert!(
+            matches!(&message.routing.dst, Destination::Unicast(node) if node == LAURA_NODE),
+            "{:?}",
+            message.routing.dst
         );
         assert_eq!(
             message.meta.context.unwrap()["between_eds"]["kind"],
