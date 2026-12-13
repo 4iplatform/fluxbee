@@ -13553,6 +13553,12 @@ mod tests {
             TaskTimers::new(dispatcher.clone(), "AI.generic@motherbee").expect("timers"),
         ));
         node.cases = Some(cases_of_its_own("every-tool"));
+        node.org_chart = Some(Arc::new(OrgChartSource::new(
+            std::env::temp_dir().join(format!("ai-generic-tools-people-{}", Uuid::new_v4())),
+            None,
+            Arc::new(|| Err("no identity here".to_string())),
+            Arc::new(|| Ok(Vec::new())),
+        )));
         let every_condition = BehaviorContext {
             src_ilk: Some("ilk:22222222-2222-4222-8222-222222222222".to_string()),
             ..BehaviorContext::default()

@@ -31,6 +31,7 @@ UPDATE_AGENT_TOOLS_CATALOG=1 cargo test -p fluxbee-ai-nodes --bin ai_node_runner
 | [`unpublish_html_page`](#unpublish_html_page) | Take down a page you published with `publish_html_page`, before it expires. | the node has its identity: it was launched with its ILK |
 | [`ask_capability`](#ask_capability) | Ask one of your executive's capabilities for data or an action, and get its answer. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it lists or asks a capability only while identity confirms that person |
 | [`no_answer`](#no_answer) | Leave this message unanswered: nothing is sent to anyone. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious |
+| [`org_chart`](#org_chart) | Who handles what in your legal entity: its positions, their responsibilities and who fills each. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious |
 | [`own_file_read`](#own_file_read) | Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`own_file_edit`](#own_file_edit) | Make one change to your own MEMORY.md or EVENTS.md: add, replace or remove. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches the files only while identity confirms that person |
 | [`case_open`](#case_open) | Open a case: work you carry for someone, with its people, conversations, log and alarms. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
@@ -1924,6 +1925,76 @@ Output:
   "required": [
     "status",
     "answered"
+  ],
+  "type": "object"
+}
+```
+
+## `org_chart`
+
+Who handles what in your legal entity: its positions, their responsibilities and who fills each.
+
+- **When to use:** When something is not yours, to find whose it is; when anyone asks who handles what: the structure is public. Without query, every position.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious
+- **Limits:**
+  - Never another position's limits or approvers: yours are in your turn.
+  - A holder's email and phone only when the structure allows giving them.
+- **Returns:** `{status: "ok", legal_entity, total, matched, positions, next_cursor?}`: each position with its id, name, reports_to, holder ({name, kind, email?, phone?} or null with vacant_goes_to) and responsibilities ({id, text}).
+- **Errors:**
+  - `no_legal_entity`: Your tenant has no legal entity: there is no structure to read.
+  - `not_on_this_hive_yet`: The structure has not reached this hive yet: ask again in a few seconds.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "description": "The next_cursor of an earlier answer.",
+      "type": "string"
+    },
+    "query": {
+      "description": "Words of the matter or of a name; a position matches any of them.",
+      "maxLength": 200,
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", legal_entity, total, matched, positions, next_cursor?}`: each position with its id, name, reports_to, holder ({name, kind, email?, phone?} or null with vacant_goes_to) and responsibilities ({id, text}).",
+  "properties": {
+    "legal_entity": {
+      "type": "string"
+    },
+    "matched": {
+      "type": "integer"
+    },
+    "next_cursor": {
+      "type": "string"
+    },
+    "positions": {
+      "type": "array"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "status",
+    "legal_entity",
+    "total",
+    "matched",
+    "positions"
   ],
   "type": "object"
 }

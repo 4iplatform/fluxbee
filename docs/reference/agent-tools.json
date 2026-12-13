@@ -1818,6 +1818,72 @@
       ]
     },
     {
+      "name": "org_chart",
+      "summary": "Who handles what in your legal entity: its positions, their responsibilities and who fills each.",
+      "when_to_use": "When something is not yours, to find whose it is; when anyone asks who handles what: the structure is public. Without query, every position.",
+      "limits": [
+        "Never another position's limits or approvers: yours are in your turn.",
+        "A holder's email and phone only when the structure allows giving them."
+      ],
+      "present_when": "the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious",
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "The next_cursor of an earlier answer.",
+            "type": "string"
+          },
+          "query": {
+            "description": "Words of the matter or of a name; a position matches any of them.",
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "description": "`{status: \"ok\", legal_entity, total, matched, positions, next_cursor?}`: each position with its id, name, reports_to, holder ({name, kind, email?, phone?} or null with vacant_goes_to) and responsibilities ({id, text}).",
+        "properties": {
+          "legal_entity": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "integer"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "positions": {
+            "type": "array"
+          },
+          "status": {
+            "const": "ok"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "legal_entity",
+          "total",
+          "matched",
+          "positions"
+        ],
+        "type": "object"
+      },
+      "errors": [
+        {
+          "code": "no_legal_entity",
+          "meaning": "Your tenant has no legal entity: there is no structure to read."
+        },
+        {
+          "code": "not_on_this_hive_yet",
+          "meaning": "The structure has not reached this hive yet: ask again in a few seconds."
+        }
+      ]
+    },
+    {
       "name": "own_file_read",
       "summary": "Read one of your own files: MEMORY.md, what lasts, or EVENTS.md, the short term.",
       "when_to_use": "Read EVENTS.md whenever you doubt what happened lately, before you answer. MEMORY.md is in every turn already: read it to quote a line exactly in a change.",

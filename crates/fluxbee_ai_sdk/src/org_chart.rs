@@ -134,6 +134,8 @@ pub struct OrgChart {
     by_id: HashMap<String, usize>,
     /// The people who fill a position, by their ILK in lower case. A holder not here is gone.
     people: HashMap<String, Person>,
+    /// The name of every human of the tenant, by their ILK in lower case: an unplaced ED's too.
+    names: HashMap<String, String>,
 }
 
 /// The ED's place: the positions it fills, and from them its bosses, the chain above and whom it
@@ -205,11 +207,23 @@ impl OrgChart {
                 (key(&ilk.ilk_id), person)
             })
             .collect();
+        let names = ilks
+            .iter()
+            .filter(|ilk| {
+                ilk.ilk_type.trim() == "human" && ilk.tenant_id.eq_ignore_ascii_case(tenant)
+            })
+            .filter_map(|ilk| {
+                let name = ilk.display_name.as_deref().map(str::trim)?;
+                (!name.is_empty() && !name.eq_ignore_ascii_case(&ilk.ilk_id))
+                    .then(|| (key(&ilk.ilk_id), name.to_string()))
+            })
+            .collect();
         Self {
             name: document.name,
             positions: document.positions,
             by_id,
             people,
+            names,
         }
     }
 
@@ -327,6 +341,7 @@ impl OrgChart {
             .people
             .get(&key(ed))
             .map(Person::label)
+            .or_else(|| self.names.get(&key(ed)).cloned())
             .unwrap_or_else(|| "this ED".to_string());
         let place = self.place(ed);
         let mut lines = vec!["Your place:".to_string()];
