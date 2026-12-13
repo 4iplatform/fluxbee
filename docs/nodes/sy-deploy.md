@@ -829,11 +829,10 @@ drops its CRM connector. Its upgrade, in `ed4qm7k2xa`:
 | 3 | `run_node:erp` | `run_node` `{node_name: IO.erp.ed4qm7k2xa@worker1, ...}` |
 | 4 | `set_ilk_works_for:erp` | `{ilk_id, works_for: <the ED>, work_role: connector}` |
 | 5 | `wf_rules_compile_apply:door` | its new definition |
-| 6 | `read_node:door` | none: the nodes read again |
-| 7 | `set_capability_document:door` | `{ilk_id, document}`: version 2's |
-| 8 | `vault_assign:erp` | the ERP's key, to its connector |
-| 9 | `retire_node:crm` | `kill_node` `{node_name: IO.crm.ed4qm7k2xa@worker1, retire_instance: true}` |
-| 10 | `record_active` | none: version 2 |
+| 6 | `set_capability_document:door` | `{ilk_id, document}`: version 2's |
+| 7 | `vault_assign:erp` | the ERP's key, to its connector |
+| 8 | `retire_node:crm` | `kill_node` `{node_name: IO.crm.ed4qm7k2xa@worker1, retire_instance: true}` |
+| 9 | `record_active` | none: version 2 |
 
 Its going back to 1 gives the agent its config of version 1 again (and restarts it), restores the
 CRM connector's ILK and launches it on it, compiles the door again, writes its document of version

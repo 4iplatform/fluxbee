@@ -331,8 +331,9 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
   ([digital-executive-v1-stage-2](../digital-executive-v1-stage-2.md) §1.1), but for a capability
   of every ED of its tenant: 5 and all zeros
   ([digital-executive-v1-stage-3](../digital-executive-v1-stage-3.md) §2); last,
-  `document_hash`, a person's document, or a legal entity's structure (`legal-<uuid>_<hash16>.json`,
-  [layer 3](../digital-executive-v1-layer-3.md) §14): the first 8 bytes of its SHA-256, its 16-hex
+  `document_hash`, a person's document, a capability's door's (`capability-<uuid>_<hash16>.json`,
+  [layer 3](../digital-executive-v1-layer-3.md) §14 step 4), or a legal entity's structure
+  (`legal-<uuid>_<hash16>.json`, §14): the first 8 bytes of its SHA-256, its 16-hex
   prefix, which names its file in the people folder (all zeros = none; §1.2), written by SY.identity from
   the Digital Executive's release 2C and all zeros until then; the Rust SDK reads it as
   `IdentityIlkOption.document_hash`. `flags` carries `FLAG_ACTIVE` and, for a virtual person, `ILK_FLAG_VIRTUAL` (0x0100).

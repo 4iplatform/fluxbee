@@ -454,12 +454,15 @@ sends no delta.
     text at most 2048 bytes, its limits at most 2048 or `""`, each kept trimmed), at most 64 KiB in
     its canonical bytes (`check_capability_document`). Its file is
     `<blob_root>/people/capability-<uuid>_<hash16>.json`, written, kept and purged as a person's;
-    the record, the SHM entry and the replicas take it as a person's.
+    the record, the SHM entry and the replicas take it as a person's. Only the ED the capability
+    works for reads it, from its file by the SHM's hash: `ILK_GET` names its hash alone (below).
   - The same document again (the same hash, whatever its keys' order) is no new version; it
     writes its file again only when the file is missing. Answers `{ilk_id, document_hash, file}`.
     The log line `identity received an ILK's document` names the mode.
-  - `ILK_GET` returns the document and its hash with the record; an `ILK_LIST` row carries only
-    `document_hash`, and only for an ILK that has one. No replica changes a document.
+  - `ILK_GET` returns a person's document and its hash with the record. Of an `agent` ILK, whose
+    only document is a capability's door's, it returns the hash alone, the door marked or its
+    relation cleared too, as of a legal entity. An `ILK_LIST` row carries only `document_hash`,
+    and only for an ILK that has one. No replica changes a document.
 
 **An ED's channels come from the IOs that work for it**
 ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.2). `ILK_ADD_CHANNEL` to a

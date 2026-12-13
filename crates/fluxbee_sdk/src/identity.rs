@@ -151,10 +151,12 @@ pub struct IdentityIlkOption {
     /// (docs/digital-executive-v1-stage-3.md §2). Absent on the wire when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_role: Option<String>,
-    /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): the 16 lowercase hex of
-    /// the first 8 bytes of its SHA-256, which name its file in the people folder
-    /// (`person-<uuid>_<hash16>.json`); `None` for none. Written from release 2C. Absent on the
-    /// wire when `None`.
+    /// An ILK's document: a person's (docs/digital-executive-v1-stage-2.md §1.2), a capability's
+    /// door's (docs/digital-executive-v1-layer-3.md §14, step 4) or a legal entity's structure
+    /// (§14): the 16 lowercase hex of the first 8 bytes of its SHA-256, which name its file in the
+    /// people folder (`person-<uuid>_<hash16>.json`, `capability-<uuid>_<hash16>.json`,
+    /// `legal-<uuid>_<hash16>.json`); `None` for none. Written from release 2C. Absent on the wire
+    /// when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_hash: Option<String>,
 }
@@ -1637,7 +1639,8 @@ fn identity_ilk_option_from_entry(ilk: &IlkEntry) -> IdentityIlkOption {
     }
 }
 
-/// A person's document's hash prefix as 16 lowercase hex; `None` for all zeros (none).
+/// An ILK's document's hash prefix (a person's, a capability's door's or a legal entity's) as 16
+/// lowercase hex; `None` for all zeros (none).
 fn document_hash_from_shm(bytes: &[u8; 8]) -> Option<String> {
     bytes
         .iter()

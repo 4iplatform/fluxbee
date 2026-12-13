@@ -61,7 +61,7 @@ Where identity lives:
 | `deleted_at_ms`, `deleted_reason` | The delete mark (§2.8). The reason is `direct` for a delete, and `retired: node` or `retired: hive` for a retired system ILK (§2.9); the column holds 16 characters. |
 | `virtual` | A virtual person, a Digital Executive (§2.10). On the wire only when true. |
 | `works_for`, `work_role` | Whom a node's ILK works for (a person's `ilk:<uuid>`) and its role to that person: `conscious`, `channel`, `agent`, `connector` or `capability` (§2.10); a `capability` with no `works_for` is one of every ED of its tenant. On the wire only when set. |
-| `document`, `document_hash` | A person's document, or a legal entity's structure, a JSON object, and the SHA-256 of its canonical bytes, 64 hex (§2.10, §2.11). On the wire only when set. |
+| `document`, `document_hash` | A person's document, a capability's door's, or a legal entity's structure, a JSON object, and the SHA-256 of its canonical bytes, 64 hex (§2.10, §2.11). On the wire only when set. |
 
 Two identification keys are unique, and the database enforces both
 (`ensure_primary_schema`):
@@ -500,7 +500,9 @@ settings; or a capability's door's:
   responsibility (§2.11: its id of the structure's form, unique in the document, its text at most
   2048 bytes, its limits at most 2048 or `""`, each kept trimmed); at most 64 KiB in its canonical
   bytes. Its file is `capability-<uuid>_<hash16>.json`, beside the people's, written, kept and
-  purged as a person's; its record, its SHM entry and the replicas take it as a person's.
+  purged as a person's; its record, its SHM entry and the replicas take it as a person's. Only
+  the ED the capability works for reads it, from its file by the SHM's hash: `ILK_GET` names its
+  hash alone.
 - The document (`check_person_document`, each refusal `INVALID_REQUEST`): a JSON object, with
   `"schema": 1`; top-level keys only from `schema`, `display_name`, `company_name`, `short_id`,
   `personality`, `position`, `reports_to`, `responsibilities` and `public` (layer 2,
@@ -539,8 +541,10 @@ settings; or a capability's door's:
   `fluxbee-dist-people` carries the folder to the workers, and on another hive the SHM may name a
   file that has not arrived yet (A-338).
 - The same document again is no new version; its file is written again only when it is missing.
-- Answers `{ilk_id, document_hash, file}`. `ILK_GET` returns the document and its hash with the
-  record; an `ILK_LIST` row carries `document_hash` only, for an ILK that has one.
+- Answers `{ilk_id, document_hash, file}`. `ILK_GET` returns a person's document and its hash
+  with the record; of an `agent` ILK, whose only document is a capability's door's, the hash
+  alone, the door marked or its relation cleared too (`get_ilk_payload`, as of a legal entity,
+  §2.11). An `ILK_LIST` row carries `document_hash` only, for an ILK that has one.
 - No replica changes it: a replica publishes its hive's system ILKs alone (§5.4).
 
 **`ILK_ADD_CHANNEL` to a virtual person** (`add_virtual_channel`,
@@ -997,9 +1001,9 @@ of it could only be as new or older. So that is all it sends, and all the primar
   - ILKs not marked, with tenant, type, status, display name, `handler_node`, definition
     hashes, the virtual flag, and whom the ILK works for and its role (`works_for`,
     `work_role`, empty for an ILK that works for nobody; `ILK_SET_WORKS_FOR` sets them, §2.10),
-    and a person's or a legal entity's document's hash prefix (`document_hash`, the first 8 bytes
-    of its SHA-256, all zeros for none; `ILK_SET_DOCUMENT` sets a person's, §2.10, and the legal
-    entity's writes its, §2.11);
+    and a person's, a capability's door's or a legal entity's document's hash prefix
+    (`document_hash`, the first 8 bytes of its SHA-256, all zeros for none; `ILK_SET_DOCUMENT` sets
+    a person's and a door's, §2.10, and the legal entity's writes its, §2.11);
   - channels with their scope, and the `(type, address, scope)` mappings;
   - aliases;
   - the vocabulary region, which nothing fills: it is always empty, and the layout keeps it.

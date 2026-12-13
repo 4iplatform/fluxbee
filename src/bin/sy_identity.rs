@@ -1215,7 +1215,11 @@ impl IdentityStore {
         };
         // A legal entity's document, its structure, may pass a frame (1 MiB): ILK_GET names its
         // hash, and LEGAL_ENTITY_GET reads it in pages (docs/digital-executive-v1-layer-3.md §14).
-        if ilk.ilk_type == ILK_TYPE_LEGAL_ENTITY {
+        // A capability's door's document is its ED's alone to read, from its file by the SHM's
+        // hash (§14, step 4's contract, point 4): ILK_GET names its hash. An agent ILK holds no
+        // other document (only ILK_SET_DOCUMENT's capability mode writes one on an agent), so no
+        // agent's is shown, a door marked or whose relation was cleared among them.
+        if ilk.ilk_type == ILK_TYPE_LEGAL_ENTITY || ilk.ilk_type == "agent" {
             ilk.document = None;
         }
         if let Some(scope) = tenant_scope.map(str::trim).filter(|v| !v.is_empty()) {
@@ -8550,10 +8554,11 @@ fn apply_work_relation_to_ilk_entry(entry: &mut IlkEntry, ilk: &IlkRecord) {
     entry.work_role = work_role;
 }
 
-/// An ILK's document in its SHM entry, a person's (docs/digital-executive-v1-stage-2.md §1.2) or a
-/// capability's door's (docs/digital-executive-v1-layer-3.md §14, step 4): the first 8 bytes of its
-/// hash, which name its file in the people folder (`person-<uuid>_<hash16>.json`,
-/// `capability-<uuid>_<hash16>.json`). All zeros for an ILK without one, or whose record holds no
+/// An ILK's document in its SHM entry, a person's (docs/digital-executive-v1-stage-2.md §1.2), a
+/// capability's door's (docs/digital-executive-v1-layer-3.md §14, step 4) or a legal entity's
+/// (§14): the first 8 bytes of its hash, which name its file in the people folder
+/// (`person-<uuid>_<hash16>.json`, `capability-<uuid>_<hash16>.json`,
+/// `legal-<uuid>_<hash16>.json`). All zeros for an ILK without one, or whose record holds no
 /// 64-hex hash.
 fn apply_document_hash_to_ilk_entry(entry: &mut IlkEntry, ilk: &IlkRecord) {
     entry.document_hash = ilk
@@ -21128,6 +21133,44 @@ mod tests {
         left.sort();
         assert_eq!(ed2_files(&runtime.people_dir), left);
         let _ = fs::remove_dir_all(&blob_root);
+    }
+
+    /// ILK_GET never shows a capability's door's document (docs/digital-executive-v1-layer-3.md
+    /// §14, step 4's contract, point 4: only its ED reads it, from its file by the SHM's hash): it
+    /// names its hash, as for a legal entity; a door whose relation was cleared, or marked, the
+    /// same. The record keeps the document, and a person's is read whole as before.
+    #[test]
+    fn ilk_get_names_a_capability_s_document_by_its_hash_alone() {
+        let mut store = rg_store();
+        let laura = ed_laura(&mut store);
+        let door = cap_door(&mut store, "WF.billing.ed4qm7k2xa@motherbee", Some(&laura));
+        let document = store
+            .prepare_person_document(cap_request(&door, cap_document()))
+            .expect("the door's");
+        store.apply_person_document(&document);
+        let lauras = ed2_document(&store, &laura, ed2_laura_document()).expect("Laura's");
+        store.apply_person_document(&lauras);
+        let read = |store: &IdentityStore, ilk_id: &str| {
+            store.get_ilk_payload(ilk_id, None).expect("got")["ilk"].clone()
+        };
+
+        let got = read(&store, &door);
+        assert!(got.get("document").is_none(), "{got}");
+        assert_eq!(got["document_hash"], json!(document.hash));
+        assert_eq!(got["work_role"], json!("capability"));
+        // Its relation cleared, then the door marked: still its hash alone.
+        ed2_works_for(&mut store, &door, None, None).expect("cleared");
+        assert!(read(&store, &door).get("document").is_none());
+        store.ilks.get_mut(&door).unwrap().deleted_at_ms = Some(1);
+        let got = read(&store, &door);
+        assert!(got.get("document").is_none(), "{got}");
+        assert_eq!(got["document_hash"], json!(document.hash));
+        // Only the read leaves it out: the record keeps it, for its file and the replicas.
+        assert_eq!(store.ilks[&door].document.as_ref(), Some(&cap_document()));
+        // A person's document is read whole.
+        let got = read(&store, &laura);
+        assert_eq!(got["document"], ed2_laura_document());
+        assert_eq!(got["document_hash"], json!(lauras.hash));
     }
 
     /// `person-<the ilk's uuid>_<n as 16 hex>.json`: a document file's name for the folder tests.

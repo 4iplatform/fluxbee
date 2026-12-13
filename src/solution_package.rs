@@ -139,6 +139,11 @@ const RESPONSIBILITY_LIMITS_MAX_BYTES: usize = 2048;
 /// The schema of a capability's document (`capability_document`).
 const CAPABILITY_DOCUMENT_SCHEMA: u64 = 1;
 
+/// The most a capability's door's document may be in its canonical bytes, SY.identity's bound
+/// (`check_capability_document`, 64 KiB as a person's): a capability whose document may pass it
+/// is refused at its release (`check_responsibilities`).
+const CAPABILITY_DOCUMENT_MAX_BYTES: usize = 64 * 1024;
+
 /// The kinds of solution (stage 3 §1, stage 4 §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PackageKind {
@@ -1137,7 +1142,10 @@ const RESPONSIBILITY_LIMITS_FORM: &str = "a text, \"\" for none, or exactly {\"$
 /// contract, point 1): at most `RESPONSIBILITIES_MAX`; each id of the structure's form, once; its
 /// text within its bounds once trimmed (`responsibility_text`); its limits such a text, `""`, or
 /// exactly `{"$blank": "<name>"}`, whole and not optional, of a declared blank of type `value` that
-/// is not optional, as an executive's person names its email's blank (`check_person_email`).
+/// is not optional, as an executive's person names its email's blank (`check_person_email`). Then
+/// the door's document at its largest, each blank's limits filled with text at their bound, within
+/// `CAPABILITY_DOCUMENT_MAX_BYTES`: one that may pass it would be refused by SY.identity at a
+/// deployment's step, so the release refuses it first.
 fn check_responsibilities(package: &Package) -> Result<(), String> {
     if package.responsibilities.len() > RESPONSIBILITIES_MAX {
         return Err(format!(
@@ -1181,6 +1189,34 @@ fn check_responsibilities(package: &Package) -> Result<(), String> {
                 responsibility_text_form(RESPONSIBILITY_LIMITS_MAX_BYTES)
             ));
         }
+    }
+    // The door's document at its largest: each blank a responsibility's limits name filled with
+    // text at their bound, the texts and the written limits as they are.
+    let at_their_bound: Map<String, Value> = package
+        .responsibilities
+        .iter()
+        .filter_map(|responsibility| {
+            match placeholder(&responsibility.limits, TemplateKind::Plain) {
+                Ok(Some(Placeholder::Blank { path, .. })) => Some((
+                    path.to_string(),
+                    json!("x".repeat(RESPONSIBILITY_LIMITS_MAX_BYTES)),
+                )),
+                _ => None,
+            }
+        })
+        .collect();
+    let largest = canonical_bytes(&capability_document(
+        package,
+        &Value::Object(at_their_bound),
+    )?);
+    if largest.len() > CAPABILITY_DOCUMENT_MAX_BYTES {
+        return Err(format!(
+            "the capability's responsibilities may make its door's document {} bytes, each \
+             blank's limits counted at {RESPONSIBILITY_LIMITS_MAX_BYTES} bytes: past the \
+             {CAPABILITY_DOCUMENT_MAX_BYTES} (64 KiB) SY.identity keeps; shorten their texts or \
+             their limits, or bring fewer",
+            largest.len()
+        ));
     }
     Ok(())
 }
@@ -3180,6 +3216,30 @@ pub mod tests {
                 value["id"]
             );
         }
+    }
+
+    /// The door's document at its largest fits SY.identity's 64 KiB (docs/digital-executive-v1-
+    /// layer-3.md §14, step 4), each blank's limits counted at 2048 bytes and the rest as written:
+    /// sixteen texts of 2048 bytes fit with written limits and not when each takes a blank, which
+    /// the refusal says; shorter texts fit with blanks.
+    #[test]
+    fn a_capability_s_door_s_document_at_its_largest_fits_identity_s_bound() {
+        let sixteen = |text_bytes: usize, limits: Value| {
+            let responsibilities: Vec<Value> = (0..16)
+                .map(|n| responsibility(&format!("r{n}"), &"t".repeat(text_bytes), limits.clone()))
+                .collect();
+            with_responsibilities(json!(responsibilities))
+        };
+        let blank = json!({"$blank": "oe_limits"});
+        parse_package_value(&sixteen(2048, json!("Up to 10%."))).expect("written limits");
+        parse_package_value(&sixteen(1800, blank.clone())).expect("shorter texts");
+        let err = refused(&sixteen(2048, blank));
+        assert!(err.contains("may make its door's document"), "{err}");
+        assert!(
+            err.contains("each blank's limits counted at 2048 bytes"),
+            "{err}"
+        );
+        assert!(err.contains("65536 (64 KiB) SY.identity keeps"), "{err}");
     }
 
     #[test]

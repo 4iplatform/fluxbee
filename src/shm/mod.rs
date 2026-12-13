@@ -454,10 +454,12 @@ pub struct IlkEntry {
     /// tenant.
     pub work_role: u8,
     pub _pad1: [u8; 7],
-    /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): the first 8 bytes of its
-    /// SHA-256, its 16-hex prefix, which names its file in the people folder
-    /// (`person-<uuid>_<hash16>.json`); all zeros for none. SY.identity writes it from release
-    /// 2C; until then every entry holds zeros.
+    /// An ILK's document: a person's (docs/digital-executive-v1-stage-2.md §1.2), a capability's
+    /// door's (docs/digital-executive-v1-layer-3.md §14, step 4) or a legal entity's structure
+    /// (§14): the first 8 bytes of its SHA-256, its 16-hex prefix, which names its file in the
+    /// people folder (`person-<uuid>_<hash16>.json`, `capability-<uuid>_<hash16>.json`,
+    /// `legal-<uuid>_<hash16>.json`); all zeros for none. SY.identity writes it from release 2C;
+    /// until then every entry holds zeros.
     pub document_hash: [u8; 8],
 }
 
