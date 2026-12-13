@@ -602,8 +602,8 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
 
 ### Step 3's contract
 
-**Proposed** (2026-12-13), for the operator's decision. §6 and §7 decided what a pass, a consult and the recipe are;
-this says how they are built, and asks four questions (marked **To decide**).
+**Decided** (the operator, 2026-12-13: *"si a todo"*). §6 and §7 decided what a pass, a consult and the recipe are;
+this says how they are built. The four questions it asked were answered as proposed (marked **Decided**).
 
 **Read in the code first**, the facts it stands on:
 
@@ -651,24 +651,24 @@ this says how they are built, and asks four questions (marked **To decide**).
    - **The introduction,** by the conversation's channel: on mail, the ED answers the contact in their thread with the
      new owner in `Cc` (§6); on a channel of messages, one message to the contact and the new owner writes to them.
    - **The passing ED's case closes,** as passed to the new owner (`passed_to`, its log says so).
-5. **The new owner answers the contact.** **To decide (1):** the contact answers the introduction to all, so the new
-   owner, an ED, receives it in copy, and a copy's answer is never sent today. Proposed: a copy from the person of an
+5. **The new owner answers the contact.** **Decided (1):** the contact answers the introduction to all, so the new
+   owner, an ED, receives it in copy, and a copy's answer is never sent today. So: a copy from the person of an
    open case passed to this ED is answered as a mail to it, to all; the passing ED then gets the answer in copy, and its
    own answer goes nowhere: it is out, as §6 says. The case is found by the person identity knows, never by a header
    (the cases' §4.3). A person, the new owner, answers as anyone does.
-6. **The contact writes to the old thread.** **To decide (2):** the passing ED's case is closed as passed. Proposed: its
+6. **The contact writes to the old thread.** **Decided (2):** the passing ED's case is closed as passed. Its
    turn runs, shows *"passed to B"*, and `case_pass` on that case sends the new message on to B, unless it is about the
    passing ED's own part (§6: *"el que derivó sale, solo si … le vuelve con el tema"*): the model decides, the recipe
-   says how. The other way: the runtime sends it on with no turn.
+   says how. Not the other way (the runtime sending it on with no turn).
 7. **The fuse:** each ED counts in its `cases.db` the internal messages of each root, sent and received. Past 20 a send
    is refused, the tool answers *"escalate to your boss"*, and a WARN names the root.
 8. **Mail copies:** io.email.imap writes a `Cc` the conscious asks for (`context.io.cc`, through the skeleton's
    `Outbound`), on a new mail and on an answer, for the introduction.
 9. **The recipe, plain-ed 6:** §7's five lines in the conscious's handbook, and when to pass, consult or escalate. Each
    test ED moves to it by `cd_upgrade`.
-10. **References in mail.** **To decide (3):** proposed, none. EDs of one entity talk by the internal path, which
+10. **References in mail.** **Decided (3):** none. EDs of one entity talk by the internal path, which
     carries the references; EDs of others are strangers. The `X-Fluxbee-Case` header of the cases' step 3 stays out.
-11. **The release.** **To decide (4):** proposed, one release, 0.1.213, with A-495: io.email.imap, the skeleton, the AI
+11. **The release.** **Decided (4):** one release, 0.1.213, with A-495: io.email.imap, the skeleton, the AI
     SDK, ai.generic and plain-ed 6, one gate.
 
 **Its gate,** in the test tenant, with Laura Gate (`asistente-compras`) and Laura Sur (`asistente-ventas`) of
@@ -682,6 +682,48 @@ this says how they are built, and asks four questions (marked **To decide**).
 - The recipe: no thank-yous back and forth (`no_answer`), nothing sent back to whoever passed it.
 - The fuse, by tests; the counts in each ED's `cases.db`, watched live.
 - A message to a conscious from a node outside the entity, dropped.
+
+### Step 3's build
+
+How the contract is built, settled while reading the code (2026-12-13). Each point is the contract's, made concrete.
+
+- **The message between EDs.** A `user` message, unicast to the other ED's conscious by its node name (its agent ILK
+  in identity's SHM: `work_role` `conscious`, `works_for` the ED, `handler_node`). Its thread is
+  `thread:case:<the case's reference>`; its `dst_ilk` the other ED. Its `meta.context`:
+  - `case`: `{ref, root}` of the sender's case;
+  - `between_eds`: `{kind}`, `consult`, `pass` or `answer`; a pass adds `pass`: the case's `what`, its log's last
+    lines, the contact (`name`, `ilk`, `channel`, `address`), and the conversation's last turns (the memory package's,
+    and the message answered), each turn `{from, text, at}`;
+  - `writer`: the ED, not the node (`stamp_reply` writes the ED for a message that carries `between_eds`).
+
+  Its payload is `text/v1`: the text, and the files named.
+- **The receiver's screen** (the AI node's `screen`, before the turn): a message with `between_eds` is taken only from
+  the conscious of an ED that holds a position in the receiver's legal entity, and whose `src_ilk` is that ED. Any
+  other is dropped with a WARN. One taken has its `writer` written as that ED. The fuse counts it.
+- **Its turn:** a block, *"A message from another ED of your legal entity"*: who, their position, what it is (a
+  consult, a pass, an answer), and for a pass the problem, the contact and the conversation's history. Its answer
+  goes back to the sender as an `answer`, in the same thread; `no_answer` may leave it unsent.
+- **The conversation in a case:** a `CapabilityConversation` whose node is the other conscious and whose channel is
+  `internal`; a case holds it as it holds an IO's.
+- **`case_write` and `case_tell` to an ED of the legal entity** go by this path. To anyone else, as before.
+- **The case's new facts** (`cases.db` shape 3): `passed_by`, the ED that passed it, and `passed_to`, whom it was
+  passed to, closing it; and a table `case_fuse` of the internal messages of each root, sent and received.
+- **`case_open` on a pass:** the case is for the contact (their ILK and label from the pass), its parent the pass's
+  case, `passed_by` the ED that passed it.
+- **`case_pass {case, to, why}`.** Its refusals, the contract's. To an ED, the internal `pass`; to a person, a mail
+  with the history, forwarding the message answered when the turn has it. The introduction: the tool's answer says
+  how. After it, what goes to the contact in that conversation in the same turn, the turn's answer or a
+  `case_tell`, carries the new owner's mail in `Cc` (`meta.context.io.cc`), on mail only. The case closes as passed.
+  On a case already passed, it sends the turn's message on, and the case stays closed.
+- **A copy from a passed case's person** (decided 1): the screen finds an open case of the ED with `passed_by` whose
+  person is the copy's sender; the copy then runs as their message, its conversation joins that case, and its answer
+  goes.
+- **The answer to a copy** (io.email): to the writer, with the mail's `To` and `Cc` in `Cc`, never the ED. So the ED
+  that passed the case gets it in copy, and stays silent.
+- **The fuse:** past 20 internal messages of a root, a send is refused (*"escalate to your boss"*), a message that
+  comes is dropped, and a turn's answer is not sent; each a WARN that names the root.
+- **The history** travels when the turn has it: a pass made in the contact's conversation carries its last turns; one
+  made elsewhere carries the case's log alone, and says so.
 
 ### Step 4: the capabilities (A-493)
 
