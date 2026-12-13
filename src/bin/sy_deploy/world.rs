@@ -474,6 +474,28 @@ pub mod fake {
                         json!({"status": "ok", "ilk_id": ilk_id, "document_hash": hash}),
                     )
                 }
+                // As SY.identity's capability mode (docs/digital-executive-v1-layer-3.md §14, step
+                // 4): the document of an active agent ILK whose role is capability, a door's.
+                "set_capability_document" => {
+                    let ilk_id = text("ilk_id");
+                    let document = params["document"].clone();
+                    let hash = json_router::agent_assets::sha256_hex(
+                        &json_router::solution_package::canonical_bytes(&document),
+                    );
+                    let Some(ilk) = state.ilks.get_mut(&ilk_id) else {
+                        return refused("ILK_NOT_FOUND");
+                    };
+                    if ilk.ilk_type != "agent" || ilk.work_role.as_deref() != Some("capability") {
+                        return refused("INVALID_ILK_TYPE");
+                    }
+                    ilk.document_hash = Some(hash[..16].to_string());
+                    state
+                        .documents
+                        .insert(format!("{ilk_id}/{}", &hash[..16]), document);
+                    AdminOutcome::Ok(
+                        json!({"status": "ok", "ilk_id": ilk_id, "document_hash": hash}),
+                    )
+                }
                 // As the orchestrator's ILK_REGISTER to identity: the active ILK that holds the
                 // node's name is its ILK, whatever the request names, and keeps its relation and
                 // definition; a name only a marked ILK holds is refused (ILK_DELETED); else the

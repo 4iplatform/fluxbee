@@ -2,9 +2,11 @@
 //! plus its blanks' values, with every name and id made concrete: the grouping's refs first (the
 //! ED's ILK, its short id, its tenant, its hive, its conscious), the deployment's creation, then
 //! each node's name and ILK, each agent's assets, each config and WF definition, and whom each
-//! node works for; a founded person with its email, and a connection's channel. It is computed
-//! from the deployment's record (its ids, its hive, its creation) and the package's copy, whose
-//! nodes name their runtime versions (FINDINGS A-417), so a restart computes the same.
+//! node works for; a founded person with its email, a connection's channel, and a capability's
+//! door's document, its particular responsibilities (docs/digital-executive-v1-layer-3.md §14,
+//! step 4). It is computed from the deployment's record (its ids, its hive, its creation) and the
+//! package's copy, whose nodes name their runtime versions (FINDINGS A-417), so a restart computes
+//! the same.
 
 use std::collections::BTreeMap;
 
@@ -16,10 +18,10 @@ use json_router::agent_assets::{
 };
 
 use json_router::solution_package::{
-    asset_ref, connection_address, node_ilk_ref, node_name_ref, resolve_template, resolve_workflow,
-    rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF, REF_DEPLOYMENT_CREATED_AT,
-    REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK, REF_GROUPING_SHORT_ID,
-    REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
+    asset_ref, capability_document, connection_address, node_ilk_ref, node_name_ref,
+    resolve_template, resolve_workflow, rfc3339_utc, ParsedPackage, NODE_IO, NODE_WF,
+    REF_DEPLOYMENT_CREATED_AT, REF_GROUPING_CONSCIOUS, REF_GROUPING_HIVE, REF_GROUPING_ILK,
+    REF_GROUPING_SHORT_ID, REF_GROUPING_TENANT, WORK_ROLE_CAPABILITY, WORK_ROLE_CHANNEL,
 };
 
 use crate::store::{DeploymentRecord, GroupingRef, RecordAssets, RecordNode, RecordVault};
@@ -89,6 +91,10 @@ pub struct DesiredNode {
     /// Whom it works for, and as what (`set_ilk_works_for`); `None` for a node that carries no
     /// relation (an infrastructure's, an agent's or a connector's of every ED).
     pub relation: Option<Relation>,
+    /// A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4): its
+    /// package's particular responsibilities, their limits filled (`capability_document`), which
+    /// `set_capability_document` writes to the door's ILK; `None` for every other node.
+    pub capability_document: Option<Value>,
     /// Whether it takes back the retired ILK a node of its name left, of a removed deployment
     /// (FINDINGS A-373): its ILK is restored before its launch.
     pub revived: bool,
@@ -363,6 +369,11 @@ pub fn desired_state(
             .as_ref()
             .map(|template| resolve_workflow(template, blanks, &refs))
             .transpose()?;
+        // A capability's door carries the capability's document, whatever its package brings
+        // (`[]` for none): its particular responsibilities, their limits filled.
+        let document = (node.work_role == WORK_ROLE_CAPABILITY)
+            .then(|| capability_document(package, blanks))
+            .transpose()?;
         nodes.push(DesiredNode {
             role: node.role.clone(),
             kind: node.kind.clone(),
@@ -375,6 +386,7 @@ pub fn desired_state(
             definition: definitions.remove(&node.role),
             workflow,
             relation,
+            capability_document: document,
             revived: made.revived_from.is_some(),
         });
     }
@@ -447,7 +459,9 @@ pub fn record_parts(desired: &DesiredState) -> (BTreeMap<String, RecordAssets>, 
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::fixtures::{billing, billing_blanks, ed_blanks, email_imap, every_ed, plain_ed};
+    use crate::fixtures::{
+        billing, billing_blanks, billing_responsible, ed_blanks, email_imap, every_ed, plain_ed,
+    };
     use crate::store::{DeploymentState, RecordNode, SourceRef};
 
     pub const PERSON: &str = "ilk:550e8400-e29b-41d4-a716-446655440001";
@@ -681,6 +695,59 @@ pub mod tests {
         }
         assert_eq!(desired.vault[0].node_name, "IO.crm.ed4qm7k2xa@worker1");
         assert_eq!(desired.vault[0].key, "acme-crm");
+        // Its door alone carries the capability's document (docs/digital-executive-v1-layer-3.md
+        // §14, step 4): its id and version, and no particular responsibility.
+        assert_eq!(
+            door.capability_document,
+            Some(json!({
+                "schema": 1,
+                "capability": "billing",
+                "version": "1",
+                "responsibilities": [],
+            }))
+        );
+        assert!(agent.capability_document.is_none() && connector.capability_document.is_none());
+    }
+
+    /// A capability's particular responsibilities in its door's document (docs/digital-executive-
+    /// v1-layer-3.md §14, step 4): each limits a text, or the value its blank is given, trimmed; a
+    /// value that is no such text leaves no desired state, its responsibility named.
+    #[test]
+    fn a_capability_s_door_s_document_carries_its_responsibilities_with_their_limits_filled() {
+        let parsed = billing_responsible();
+        let mut record = billing_record();
+        record.source.version = "2".to_string();
+        record.source.hash = parsed.hash.clone();
+        record.blanks = json!({"crm_key": "acme-crm", "discount_limits": "  Up to 10%.\n"});
+        let desired = desired_state(&parsed, &record).expect("desired");
+        assert_eq!(
+            desired.nodes[2].capability_document,
+            Some(json!({
+                "schema": 1,
+                "capability": "billing",
+                "version": "2",
+                "responsibilities": [
+                    {
+                        "id": "invoices",
+                        "text": "The state of the ED's invoices, by their number.",
+                        "limits": "Never another company's invoice.",
+                    },
+                    {
+                        "id": "discounts",
+                        "text": "A discount on an overdue invoice.",
+                        "limits": "Up to 10%.",
+                    },
+                ],
+            }))
+        );
+        for value in [json!(10), json!({"percent": 10}), json!("\u{7}")] {
+            record.blanks["discount_limits"] = value.clone();
+            let err = desired_state(&parsed, &record).expect_err("no text");
+            assert!(
+                err.contains("the responsibility 'discounts'"),
+                "{value}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -714,6 +781,16 @@ pub mod tests {
         assert_eq!(
             desired.nodes[2].workflow.as_ref().expect("wf")["start_from"],
             json!([{"consciouses": "tenant"}])
+        );
+        // Its door has its document as a door of one ED's capability has.
+        assert_eq!(
+            desired.nodes[2].capability_document,
+            Some(json!({
+                "schema": 1,
+                "capability": "billing-all",
+                "version": "1",
+                "responsibilities": [],
+            }))
         );
     }
 

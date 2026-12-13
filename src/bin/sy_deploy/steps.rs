@@ -9,7 +9,11 @@
 //!
 //! A WF node (stage 3 §4) is deployed by `wf_rules_compile_apply`, its definition with the blanks
 //! in place, which SY.wf-rules makes its node from; its ILK is the orchestrator's, so the plan stops
-//! there and SY.deploy reads the node again (`read_node`) before its relation.
+//! there and SY.deploy reads the node again (`read_node`) before its relation. A capability's door
+//! has its document written right after its relation (`set_capability_document`,
+//! docs/digital-executive-v1-layer-3.md §14, step 4): its package's particular responsibilities,
+//! unless the identity SHM holds that document's hash already, so an upgrade or a going back
+//! writes it only when it changed.
 //!
 //! An ED is born with its email and no connector (docs/digital-executive-v1.md §61): the ED's
 //! person carries its email (`create_virtual_person`), and each connection is a later deployment
@@ -41,7 +45,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use json_router::solution_package::{NODE_IO, RUNTIME_AI_GENERIC};
+use json_router::agent_assets::sha256_hex;
+use json_router::solution_package::{canonical_bytes, NODE_IO, RUNTIME_AI_GENERIC};
 
 use crate::desired::{DesiredNode, DesiredState};
 use crate::world::{AdminCall, IlkView};
@@ -145,6 +150,11 @@ pub enum StepKind {
         role: String,
     },
     SetDefinition {
+        role: String,
+    },
+    /// A capability's door's document written to its ILK (`set_capability_document`,
+    /// docs/digital-executive-v1-layer-3.md §14, step 4), right after its relation.
+    SetCapabilityDocument {
         role: String,
     },
     VaultAssign {
@@ -340,6 +350,32 @@ fn push_relation(steps: &mut Vec<Step>, node: &DesiredNode, ilk: Option<&IlkView
     }
 }
 
+/// A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4), unless the
+/// identity SHM holds its hash already: the 16-hex prefix of the SHA-256 of its canonical bytes, as
+/// SY.identity takes it. The door's relation comes first: identity keeps a capability's document
+/// only on an agent ILK whose work_role is capability.
+fn push_capability_document(steps: &mut Vec<Step>, node: &DesiredNode, ilk: Option<&IlkView>) {
+    let Some(document) = &node.capability_document else {
+        return;
+    };
+    let hash = sha256_hex(&canonical_bytes(document));
+    if ilk.and_then(|ilk| ilk.document_hash.as_deref()) == hash.get(..16) {
+        return;
+    }
+    steps.push(step(
+        StepKind::SetCapabilityDocument {
+            role: node.role.clone(),
+        },
+        format!("set_capability_document:{}", node.role),
+        admin(
+            "set_capability_document",
+            MOTHERBEE,
+            json!({"ilk_id": node.ilk_id, "document": document}),
+            ACTION_WAIT,
+        ),
+    ));
+}
+
 /// A revived node's ILK restored (FINDINGS A-373), unless the identity SHM holds it active: what
 /// comes right before the node is launched on it. Identity refuses to register a node on a name a
 /// marked ILK holds (`ILK_DELETED`), and registers it on the active ILK that holds the name.
@@ -482,7 +518,7 @@ fn compile_step(desired: &DesiredState, node: &DesiredNode) -> Step {
 
 /// Each node in the package's order: its assets, its launch (or, in place, its new config), its
 /// relation and its definition, then its restart when its new config needs one; a WF by its
-/// compile, read again before its relation.
+/// compile, read again before its relation, and a capability's door's document after it.
 fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed) -> Flow {
     for node in &desired.nodes {
         let seen = observed.nodes.get(&node.role);
@@ -545,6 +581,7 @@ fn push_nodes(steps: &mut Vec<Step>, desired: &DesiredState, observed: &Observed
                 return Flow::Stop;
             }
             push_relation(steps, node, ilk);
+            push_capability_document(steps, node, ilk);
             continue;
         }
         push_launch(steps, desired, node, seen);
@@ -715,7 +752,7 @@ mod tests {
         billing_record, founding_record, mailbox_record, AGENT, CONNECTOR, CONSCIOUS, MAILBOX,
         PERSON,
     };
-    use crate::fixtures::{billing, email_imap, plain_ed};
+    use crate::fixtures::{billing, billing_responsible, email_imap, plain_ed};
 
     fn desired() -> DesiredState {
         desired_state(&plain_ed(), &founding_record()).expect("desired")
@@ -950,6 +987,40 @@ mod tests {
         }
     }
 
+    /// A document's hash as the identity SHM holds it: the 16-hex prefix of its canonical bytes'
+    /// SHA-256.
+    fn hash16(document: &Value) -> String {
+        sha256_hex(&canonical_bytes(document))[..16].to_string()
+    }
+
+    /// billing's deployment done but for its door, as the SHM, the disk, the nodes and the vault
+    /// show it: its agent and its connector running, related and defined, its key given, its door
+    /// running on the ILK `door` says.
+    fn billing_done(desired: &DesiredState, door: IlkView) -> Observed {
+        let definition = desired.nodes[0].definition.as_ref().expect("definition");
+        let agent = IlkView {
+            role_hash: definition.role.as_ref().map(|asset| asset.hash.clone()),
+            ..working_for(AGENT, "agent")
+        };
+        Observed {
+            nodes: BTreeMap::from([
+                ("billing".to_string(), running(agent)),
+                (
+                    "crm".to_string(),
+                    running(working_for(CONNECTOR, "connector")),
+                ),
+                ("door".to_string(), running(door)),
+            ]),
+            assets_present: definition
+                .assets()
+                .iter()
+                .map(|asset| asset.hash.clone())
+                .collect(),
+            vault_assigned: BTreeMap::from([("acme-crm".to_string(), vec![CONNECTOR.to_string()])]),
+            ..Observed::default()
+        }
+    }
+
     #[test]
     fn ai_generic_restarts_for_a_key_it_reads_at_its_start_and_an_io_never() {
         let before = json!({"behavior": {"kind": "ai_chat", "model": "a"}, "speaks_as": PERSON});
@@ -1139,6 +1210,7 @@ mod tests {
             labels(&steps),
             [
                 "set_ilk_works_for:door",
+                "set_capability_document:door",
                 "vault_assign:crm",
                 "record_active"
             ]
@@ -1147,9 +1219,24 @@ mod tests {
             steps[0].call.as_ref().expect("call").params,
             json!({"ilk_id": DOOR, "works_for": PERSON, "work_role": "capability"})
         );
-        observed
-            .nodes
-            .insert("door".to_string(), running(working_for(DOOR, "capability")));
+        // Its document: the capability's id and version, and no particular responsibility.
+        let document = json!({
+            "schema": 1,
+            "capability": "billing",
+            "version": "1",
+            "responsibilities": [],
+        });
+        assert_eq!(
+            steps[1].call.as_ref().expect("call").params,
+            json!({"ilk_id": DOOR, "document": document})
+        );
+        observed.nodes.insert(
+            "door".to_string(),
+            running(IlkView {
+                document_hash: Some(hash16(&document)),
+                ..working_for(DOOR, "capability")
+            }),
+        );
         observed
             .vault_assigned
             .insert("acme-crm".to_string(), vec![CONNECTOR.to_string()]);
@@ -1368,6 +1455,98 @@ mod tests {
         assert!(
             !names.contains(&"restore_ilk:door".to_string()),
             "{names:?}"
+        );
+    }
+
+    /// A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4): its
+    /// particular responsibilities, their limits filled, written right after the door's relation;
+    /// not again while the identity SHM holds its hash; again when the SHM holds another's, as an
+    /// upgrade's or a going back's run finds the version before it.
+    #[test]
+    fn a_capability_s_door_has_its_document_written_unless_identity_holds_its_hash() {
+        let mut record = billing_record();
+        record.nodes[2].ilk_id = DOOR.to_string();
+        record.blanks = json!({"crm_key": "acme-crm", "discount_limits": "Up to 10%."});
+        let desired = desired_state(&billing_responsible(), &record).expect("desired");
+        let document = desired.nodes[2]
+            .capability_document
+            .clone()
+            .expect("the door's document");
+        assert_eq!(
+            document["responsibilities"][1],
+            json!({
+                "id": "discounts",
+                "text": "A discount on an overdue invoice.",
+                "limits": "Up to 10%.",
+            })
+        );
+
+        // Its relation not held yet: the relation, then the document.
+        let door = IlkView {
+            ilk_id: DOOR.to_string(),
+            ..IlkView::default()
+        };
+        let steps = build_steps(&desired, &billing_done(&desired, door));
+        assert_eq!(
+            labels(&steps),
+            [
+                "set_ilk_works_for:door",
+                "set_capability_document:door",
+                "record_active"
+            ]
+        );
+        assert_eq!(
+            steps[1].kind,
+            StepKind::SetCapabilityDocument {
+                role: "door".to_string()
+            }
+        );
+        let call = steps[1].call.clone().expect("the document");
+        assert_eq!(
+            (call.action.as_str(), call.target.as_str()),
+            ("set_capability_document", MOTHERBEE)
+        );
+        assert_eq!(call.timeout, ACTION_WAIT);
+        assert_eq!(call.params, json!({"ilk_id": DOOR, "document": document}));
+
+        // Related, with no document yet: the document alone.
+        let unwritten = billing_done(&desired, working_for(DOOR, "capability"));
+        assert_eq!(
+            labels(&build_steps(&desired, &unwritten)),
+            ["set_capability_document:door", "record_active"]
+        );
+
+        // Identity holds its hash: nothing more.
+        let held = IlkView {
+            document_hash: Some(hash16(&document)),
+            ..working_for(DOOR, "capability")
+        };
+        assert_eq!(
+            labels(&build_steps(&desired, &billing_done(&desired, held))),
+            ["record_active"]
+        );
+
+        // A run in place that finds another's hash, every node as it was last given: the
+        // document alone, written again.
+        let mut desired = desired;
+        desired.in_place = true;
+        let before = IlkView {
+            document_hash: Some(hash16(&json!({
+                "schema": 1,
+                "capability": "billing",
+                "version": "1",
+                "responsibilities": [],
+            }))),
+            ..working_for(DOOR, "capability")
+        };
+        let mut observed = billing_done(&desired, before);
+        for node in &desired.nodes {
+            let given = node.workflow.clone().unwrap_or_else(|| node.config.clone());
+            observed.given.insert(node.role.clone(), given);
+        }
+        assert_eq!(
+            labels(&build_steps(&desired, &observed)),
+            ["set_capability_document:door", "record_active"]
         );
     }
 }

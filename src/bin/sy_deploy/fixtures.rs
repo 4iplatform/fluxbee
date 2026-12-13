@@ -1,7 +1,7 @@
 //! The packages SY.deploy's tests deploy: the plain ED and the email connection as the .deb ships
 //! them (plain-ed 6, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
 //! and a capability with a WF at its door, an agent and a connector (of one ED, and of every ED of
-//! its tenant).
+//! its tenant; and its version 2, which brings particular responsibilities).
 
 use serde_json::{json, Value};
 
@@ -244,6 +244,36 @@ pub fn billing() -> ParsedPackage {
 
 pub fn billing_blanks() -> Value {
     json!({"crm_key": "acme-crm"})
+}
+
+/// billing's version 2, the same nodes with two particular responsibilities
+/// (docs/digital-executive-v1-layer-3.md §14, step 4): one whose limits are a text, one whose
+/// limits a blank of type value gives at deploy.
+pub fn billing_responsible_value() -> Value {
+    let mut value = billing_value();
+    value["version"] = json!("2");
+    value["blanks"].as_array_mut().expect("blanks").push(json!({
+        "name": "discount_limits",
+        "type": "value",
+        "description": "How far a discount goes before the ED's boss approves it."
+    }));
+    value["responsibilities"] = json!([
+        {
+            "id": "invoices",
+            "text": "The state of the ED's invoices, by their number.",
+            "limits": "Never another company's invoice."
+        },
+        {
+            "id": "discounts",
+            "text": "A discount on an overdue invoice.",
+            "limits": {"$blank": "discount_limits"}
+        }
+    ]);
+    value
+}
+
+pub fn billing_responsible() -> ParsedPackage {
+    parse_package_value(&billing_responsible_value()).expect("billing 2 parses")
 }
 
 /// The billing capability for every ED of its tenant: its door starts from the consciouses.

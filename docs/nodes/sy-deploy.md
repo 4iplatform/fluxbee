@@ -597,11 +597,16 @@ door last (so the conscious finds the door only once the rest runs), into the ED
 | 7 | `wf_rules_compile_apply:door` | `wf_rules_compile_apply` (the hive) `{workflow_name: billing.ed4qm7k2xa, definition, auto_spawn: true, tenant_id}`: SY.wf-rules makes `WF.billing.ed4qm7k2xa@worker1`, and the orchestrator its ILK |
 | 8 | `read_node:door` | none: the nodes are read again (`get_node_status`), and the WF's ILK, from its status's `identity.ilk_id`, goes into the record (the journal's `learned`) |
 | 9 | `set_ilk_works_for:door` | `{ilk_id: <the WF's>, works_for: <the ED>, work_role: capability}` |
-| 10 | `vault_assign:crm` | the connector's key |
-| 11 | `record_active` | none |
+| 10 | `set_capability_document:door` | `set_capability_document` (motherbee) `{ilk_id: <the WF's>, document: {schema: 1, capability: billing, version: "1", responsibilities: []}}` |
+| 11 | `vault_assign:crm` | the connector's key |
+| 12 | `record_active` | none |
 
 Its WF definition goes with its blanks and SY.deploy's refs in place: `start_from` the ED's
-conscious (`AI.ed4qm7k2xa@worker1`), the agent's and the connector's names where it sends. The read
+conscious (`AI.ed4qm7k2xa@worker1`), the agent's and the connector's names where it sends. The
+door's document (step 10, [digital-executive-v1-layer-3](../digital-executive-v1-layer-3.md) §14
+step 4) is the package's `responsibilities`, `[]` for none, with their limits' blanks filled (a
+value that is not text fails the order, `BLANK_INVALID`, naming the responsibility); the step is
+skipped once the identity SHM's `document_hash` of the door's ILK names it. The read
 again (step 8) is part of the same try, and `cd_get`'s progress shows it with the rest. A WF that
 runs and whose status names no ILK yet is tried again (`NODE_ILK_UNKNOWN`), and SY.wf-rules'
 `WF_NODE_NOT_DEPLOYED` (its definition current, its node not running it) is retryable. In the
@@ -825,13 +830,14 @@ drops its CRM connector. Its upgrade, in `ed4qm7k2xa`:
 | 4 | `set_ilk_works_for:erp` | `{ilk_id, works_for: <the ED>, work_role: connector}` |
 | 5 | `wf_rules_compile_apply:door` | its new definition |
 | 6 | `read_node:door` | none: the nodes read again |
-| 7 | `vault_assign:erp` | the ERP's key, to its connector |
-| 8 | `retire_node:crm` | `kill_node` `{node_name: IO.crm.ed4qm7k2xa@worker1, retire_instance: true}` |
-| 9 | `record_active` | none: version 2 |
+| 7 | `set_capability_document:door` | `{ilk_id, document}`: version 2's |
+| 8 | `vault_assign:erp` | the ERP's key, to its connector |
+| 9 | `retire_node:crm` | `kill_node` `{node_name: IO.crm.ed4qm7k2xa@worker1, retire_instance: true}` |
+| 10 | `record_active` | none: version 2 |
 
 Its going back to 1 gives the agent its config of version 1 again (and restarts it), restores the
-CRM connector's ILK and launches it on it, compiles the door again and retires the ERP connector:
-version 3, with version 1's hash.
+CRM connector's ILK and launches it on it, compiles the door again, writes its document of version
+1 again and retires the ERP connector: version 3, with version 1's hash.
 
 ## The end: `cd_remove`
 
@@ -958,8 +964,9 @@ life (`run_node`, `start_node`, `restart_node`, `kill_node` plain or retiring, `
 `get_node_config`, `set_node_config`, `node_control_config_set`), a WF's
 (`wf_rules_compile_apply`, `wf_rules_delete`, `wf_rules_get_workflow`, `wf_rules_get_status`), a
 deployment's people (`create_virtual_person`, `set_person_document`, `set_ilk_works_for`,
-`set_ilk_definition`, `delete_ilk`, `restore_ilk`) and its tenant's keys (`vault_list`,
-`vault_assign`), and nothing else.
+`set_ilk_definition`, `delete_ilk`, `restore_ilk`), a capability's door's document
+(`set_capability_document`, its alone) and its tenant's keys (`vault_list`, `vault_assign`), and
+nothing else.
 
 ## Operations
 

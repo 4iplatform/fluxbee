@@ -281,9 +281,18 @@ const POSITION_NOT_FOUND: &str = "POSITION_NOT_FOUND";
 const POSITION_HAS_REPORTS: &str = "POSITION_HAS_REPORTS";
 const LEGAL_ENTITY_TOO_LARGE: &str = "LEGAL_ENTITY_TOO_LARGE";
 const PERSON_IS_AN_ED: &str = "PERSON_IS_AN_ED";
-/// The prefix of an ILK's document file in the people folder: a person's, or a legal entity's.
+/// The prefix of an ILK's document file in the people folder: a person's, a legal entity's, or a
+/// capability's door's (docs/digital-executive-v1-layer-3.md §14, step 4).
 const PERSON_FILE_PREFIX: &str = "person";
 const LEGAL_ENTITY_FILE_PREFIX: &str = "legal";
+const CAPABILITY_FILE_PREFIX: &str = "capability";
+/// A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4): its schema,
+/// its keys, and its particular responsibilities, at most 16, each exactly `{id, text, limits}`;
+/// at most `PERSON_DOCUMENT_MAX_BYTES` in its canonical bytes, as a person's.
+const CAPABILITY_DOCUMENT_SCHEMA: u64 = 1;
+const CAPABILITY_DOCUMENT_KEYS: [&str; 4] = ["schema", "capability", "version", "responsibilities"];
+const CAPABILITY_RESPONSIBILITIES_MAX: usize = 16;
+const CAPABILITY_RESPONSIBILITY_KEYS: [&str; 3] = ["id", "text", "limits"];
 /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): its schema, its size once
 /// serialized canonically, and the top-level keys it may hold. Layer 2 (`display_name` through
 /// `personality`), the profile's room (`position`, `reports_to`, `responsibilities`) and layer 1's
@@ -638,8 +647,9 @@ struct IlkSetWorksForRequest {
 }
 
 /// ILK_SET_DOCUMENT: a person's document (docs/digital-executive-v1-stage-2.md §1.2), whole
-/// (`document`), or only its settings (`settings`, docs/digital-executive-v1-cloud-asks.md §1.4):
-/// exactly one of the two, a `null` one read as absent.
+/// (`document`), or only its settings (`settings`, docs/digital-executive-v1-cloud-asks.md §1.4);
+/// or a capability's door's document (`capability`, docs/digital-executive-v1-layer-3.md §14, step
+/// 4): exactly one of the three, a `null` one read as absent.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IlkSetDocumentRequest {
@@ -648,32 +658,42 @@ struct IlkSetDocumentRequest {
     document: Option<Value>,
     #[serde(default)]
     settings: Option<Value>,
+    #[serde(default)]
+    capability: Option<Value>,
 }
 
-/// What an ILK_SET_DOCUMENT writes: a whole document, or only a person's settings.
+/// What an ILK_SET_DOCUMENT writes: a person's whole document, only a person's settings, or a
+/// capability's door's document.
 enum DocumentChange {
     Whole(Value),
     Settings(Value),
+    Capability(Value),
 }
 
 impl IlkSetDocumentRequest {
     /// The mode it asks for, for the log.
     fn mode(&self) -> &'static str {
-        if self.settings.is_some() {
+        if self.capability.is_some() {
+            "capability"
+        } else if self.settings.is_some() {
             "settings"
         } else {
             "document"
         }
     }
 
-    /// Its person and its one change, or why not: exactly one of `document` and `settings`.
+    /// Its ILK and its one change, or why not: exactly one of `document`, `settings` and
+    /// `capability`.
     fn change(self) -> Result<(String, DocumentChange), String> {
-        match (self.document, self.settings) {
-            (Some(document), None) => Ok((self.ilk_id, DocumentChange::Whole(document))),
-            (None, Some(settings)) => Ok((self.ilk_id, DocumentChange::Settings(settings))),
+        match (self.document, self.settings, self.capability) {
+            (Some(document), None, None) => Ok((self.ilk_id, DocumentChange::Whole(document))),
+            (None, Some(settings), None) => Ok((self.ilk_id, DocumentChange::Settings(settings))),
+            (None, None, Some(capability)) => {
+                Ok((self.ilk_id, DocumentChange::Capability(capability)))
+            }
             _ => Err(lifecycle_error(
                 "INVALID_REQUEST",
-                "ILK_SET_DOCUMENT takes exactly one of document and settings",
+                "ILK_SET_DOCUMENT takes exactly one of document, settings and capability",
             )),
         }
     }
@@ -980,10 +1000,11 @@ struct IlkRecord {
     works_for: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_role: Option<String>,
-    /// A person's document (docs/digital-executive-v1-stage-2.md §1.2): a JSON object of
-    /// `"schema": 1`, set by `ILK_SET_DOCUMENT` on the primary, and `document_hash`, the SHA-256
-    /// (64 lowercase hex) of its canonical bytes (`check_person_document`), which are the bytes of
-    /// its file in the people folder (`document_file_name`). The identity SHM carries the
+    /// A person's document (docs/digital-executive-v1-stage-2.md §1.2), or a capability's door's
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4): a JSON object of `"schema": 1`, set by
+    /// `ILK_SET_DOCUMENT` on the primary, and `document_hash`, the SHA-256 (64 lowercase hex) of
+    /// its canonical bytes (`check_person_document`, `check_capability_document`), which are the
+    /// bytes of its file in the people folder (`document_file_name`). The identity SHM carries the
     /// hash's first 8 bytes. `None` for an ILK without one; absent on the wire when `None`, so a
     /// record or a delta from a binary that predates them reads as having none. Replicated from the
     /// primary like any field.
@@ -1290,8 +1311,9 @@ impl IdentityStore {
                     "deleted_reason": ilk.deleted_reason,
                 }))
                 // `virtual` only on a virtual person's row, whom it works for only on the row of an
-                // ILK that works for someone, and a person's document's hash only on the row of a
-                // person who has one, as its record carries them. The document itself is ILK_GET's.
+                // ILK that works for someone, and a document's hash only on the row of an ILK that
+                // has one (a person's, a capability's door's), as its record carries them. The
+                // document itself is ILK_GET's.
                 .map(|mut row| {
                     if ilk.is_virtual {
                         row["virtual"] = Value::Bool(true);
@@ -2844,36 +2866,55 @@ impl IdentityStore {
     }
 
     /// ILK_SET_DOCUMENT's checks (docs/digital-executive-v1-stage-2.md §1.2), which change nothing:
-    /// exactly one of `document` and `settings`; the ILK is an active `human`, real or virtual
-    /// (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`); settings change the document it holds
-    /// (`document_with_settings`); and the document passes `check_person_document`. The document's
+    /// exactly one of `document`, `settings` and `capability`; the ILK is active (`ILK_NOT_FOUND`).
+    /// A person's two modes: the ILK is a `human`, real or virtual (`INVALID_ILK_TYPE`); settings
+    /// change the document it holds (`document_with_settings`); and the document passes
+    /// `check_person_document`. The capability mode (docs/digital-executive-v1-layer-3.md §14, step
+    /// 4): the ILK is a capability's door, an `agent` whose `work_role` is `capability`
+    /// (`INVALID_ILK_TYPE`), and the document passes `check_capability_document`. The document's
     /// canonical value, bytes and hash, and whether it is a new version: the same document again
     /// (the same hash) is none.
     fn prepare_person_document(&self, req: IlkSetDocumentRequest) -> Result<IlkDocument, String> {
         let (ilk_id, change) = req.change()?;
         let _ = parse_prefixed_uuid(&ilk_id, "ilk")?;
-        let person = match self.ilks.get(&ilk_id) {
-            Some(person) if person.deleted_at_ms.is_none() => person,
+        let ilk = match self.ilks.get(&ilk_id) {
+            Some(ilk) if ilk.deleted_at_ms.is_none() => ilk,
             _ => return Err("ILK_NOT_FOUND".to_string()),
         };
-        if person.ilk_type != "human" {
-            return Err(lifecycle_error(
-                "INVALID_ILK_TYPE",
-                "only a person (human), real or virtual, has a document",
-            ));
-        }
-        let document = match change {
-            DocumentChange::Whole(document) => document,
+        let (file_prefix, (document, bytes)) = match change {
+            DocumentChange::Capability(document) => {
+                if ilk.ilk_type != "agent" || ilk.work_role.as_deref() != Some(WORK_ROLE_CAPABILITY)
+                {
+                    return Err(lifecycle_error(
+                        "INVALID_ILK_TYPE",
+                        "only a capability's door, an agent ILK whose work_role is capability, \
+                         has a capability's document",
+                    ));
+                }
+                (
+                    CAPABILITY_FILE_PREFIX,
+                    check_capability_document(&document)?,
+                )
+            }
+            DocumentChange::Whole(_) | DocumentChange::Settings(_) if ilk.ilk_type != "human" => {
+                return Err(lifecycle_error(
+                    "INVALID_ILK_TYPE",
+                    "only a person (human), real or virtual, has a document",
+                ));
+            }
+            DocumentChange::Whole(document) => {
+                (PERSON_FILE_PREFIX, check_person_document(&document)?)
+            }
             DocumentChange::Settings(settings) => {
-                document_with_settings(person.document.as_ref(), &settings)?
+                let document = document_with_settings(ilk.document.as_ref(), &settings)?;
+                (PERSON_FILE_PREFIX, check_person_document(&document)?)
             }
         };
-        let (document, bytes) = check_person_document(&document)?;
         let hash = sha256_hex_of(&bytes);
-        let changed = person.document_hash.as_deref() != Some(hash.as_str());
+        let changed = ilk.document_hash.as_deref() != Some(hash.as_str());
         Ok(IlkDocument {
             ilk_id,
-            file_prefix: PERSON_FILE_PREFIX,
+            file_prefix,
             document,
             bytes,
             hash,
@@ -2881,7 +2922,8 @@ impl IdentityStore {
         })
     }
 
-    /// Writes a checked document into its person's record (`prepare_person_document`).
+    /// Writes a checked document into its ILK's record, a person's or a capability's door's
+    /// (`prepare_person_document`).
     fn apply_person_document(&mut self, document: &IlkDocument) {
         if let Some(person) = self.ilks.get_mut(&document.ilk_id) {
             person.document = Some(document.document.clone());
@@ -4949,13 +4991,14 @@ fn ilk_owning_hive(ilk: &IlkRecord) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
-/// An ILK's document once checked: a person's, as ILK_SET_DOCUMENT checked it
-/// (`IdentityStore::prepare_person_document`), or a legal entity's, as a write of its structure
-/// left it (`IdentityStore::prepare_legal_entity_*`).
+/// An ILK's document once checked: a person's or a capability's door's, as ILK_SET_DOCUMENT
+/// checked it (`IdentityStore::prepare_person_document`), or a legal entity's, as a write of its
+/// structure left it (`IdentityStore::prepare_legal_entity_*`).
 #[derive(Debug, Clone)]
 struct IlkDocument {
     ilk_id: String,
-    /// Its file's prefix in the people folder: `PERSON_FILE_PREFIX` or `LEGAL_ENTITY_FILE_PREFIX`.
+    /// Its file's prefix in the people folder: `PERSON_FILE_PREFIX`, `CAPABILITY_FILE_PREFIX` or
+    /// `LEGAL_ENTITY_FILE_PREFIX`.
     file_prefix: &'static str,
     /// The document's canonical form, which the record keeps.
     document: Value,
@@ -5096,6 +5139,126 @@ fn check_person_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
         ));
     }
     Ok((canonical, bytes))
+}
+
+/// A capability's door's document's checks (docs/digital-executive-v1-layer-3.md §14, step 4): a
+/// JSON object with exactly the keys `CAPABILITY_DOCUMENT_KEYS`: `"schema": 1`, `capability` and
+/// `version` (its package's id and version, each 1 to 64 of `[a-z0-9._-]`), and
+/// `responsibilities`, at most `CAPABILITY_RESPONSIBILITIES_MAX`, each exactly `{id, text, limits}`
+/// checked as a position's responsibility (`checked_position`): its id of the structure's form
+/// (`is_structure_id`) and unique in the document, its text within its bounds, its limits within
+/// theirs or `""` for none, each kept trimmed. At most 64 KiB in its canonical bytes. Each refusal
+/// is `INVALID_REQUEST` and names what the document takes, never a value it holds but a
+/// responsibility's id once its form passed (FINDINGS A-232). Answers its canonical form and its
+/// canonical bytes, as `check_person_document` does.
+fn check_capability_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
+    let invalid = |detail: &str| lifecycle_error("INVALID_REQUEST", detail);
+    let Some(fields) = document.as_object() else {
+        return Err(invalid("a capability's document must be a JSON object"));
+    };
+    if fields.len() != CAPABILITY_DOCUMENT_KEYS.len()
+        || !CAPABILITY_DOCUMENT_KEYS
+            .iter()
+            .all(|key| fields.contains_key(*key))
+    {
+        return Err(invalid(&format!(
+            "a capability's document takes exactly the keys {}",
+            CAPABILITY_DOCUMENT_KEYS.join(", ")
+        )));
+    }
+    if fields.get("schema").and_then(Value::as_u64) != Some(CAPABILITY_DOCUMENT_SCHEMA) {
+        return Err(invalid("a capability's document must hold \"schema\": 1"));
+    }
+    for key in ["capability", "version"] {
+        if !fields
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(is_capability_token)
+        {
+            return Err(invalid(&format!(
+                "a capability's document's {key} is 1 to 64 of [a-z0-9._-]"
+            )));
+        }
+    }
+    let Some(responsibilities) = fields.get("responsibilities").and_then(Value::as_array) else {
+        return Err(invalid(
+            "a capability's document's responsibilities is a list of {id, text, limits}",
+        ));
+    };
+    if responsibilities.len() > CAPABILITY_RESPONSIBILITIES_MAX {
+        return Err(invalid(&format!(
+            "a capability's document holds at most \
+             {CAPABILITY_RESPONSIBILITIES_MAX} responsibilities"
+        )));
+    }
+    let mut ids = HashSet::new();
+    let mut checked = Vec::with_capacity(responsibilities.len());
+    for responsibility in responsibilities {
+        let Some(entry) = responsibility.as_object().filter(|entry| {
+            entry.len() == CAPABILITY_RESPONSIBILITY_KEYS.len()
+                && CAPABILITY_RESPONSIBILITY_KEYS
+                    .iter()
+                    .all(|key| entry.contains_key(*key))
+        }) else {
+            return Err(invalid(
+                "each responsibility is exactly {id, text, limits}, and nothing else",
+            ));
+        };
+        let Some(id) = entry["id"].as_str().filter(|id| is_structure_id(id)) else {
+            return Err(invalid(
+                "a responsibility's id is 1 to 64 lower case letters, digits and hyphens",
+            ));
+        };
+        if !ids.insert(id) {
+            return Err(invalid(&format!(
+                "the responsibility {id} is there twice: each id is unique in the document"
+            )));
+        }
+        let which = format!("responsibility {id}'s");
+        let text = check_structure_text(
+            entry["text"].as_str().unwrap_or_default(),
+            RESPONSIBILITY_TEXT_MAX_BYTES,
+            true,
+        )
+        .map_err(|why| invalid(&format!("{which} text {why}")))?;
+        let limits = match entry["limits"].as_str().map(str::trim) {
+            Some("") => String::new(),
+            Some(limits) => check_structure_text(limits, RESPONSIBILITY_LIMITS_MAX_BYTES, true)
+                .map_err(|why| invalid(&format!("{which} limits {why}, or \"\" for none")))?,
+            None => {
+                return Err(invalid(&format!(
+                    "{which} limits is text of at most {RESPONSIBILITY_LIMITS_MAX_BYTES} bytes, \
+                     or \"\" for none"
+                )))
+            }
+        };
+        checked.push(json!({"id": id, "text": text, "limits": limits}));
+    }
+    let checked = json!({
+        "schema": CAPABILITY_DOCUMENT_SCHEMA,
+        "capability": fields["capability"],
+        "version": fields["version"],
+        "responsibilities": checked,
+    });
+    let canonical = canonical_json(&checked);
+    let bytes = serde_json::to_vec(&canonical)
+        .map_err(|_| invalid("a capability's document could not be serialized"))?;
+    if bytes.len() > PERSON_DOCUMENT_MAX_BYTES {
+        return Err(invalid(
+            "a capability's document must be at most 65536 bytes serialized",
+        ));
+    }
+    Ok((canonical, bytes))
+}
+
+/// Whether `value` is a capability's id or version as its package names them: 1 to 64 of
+/// `[a-z0-9._-]`.
+fn is_capability_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
 }
 
 /// ILK_UPDATE_PERSON's `phones`, each as its channel's key (`phone_key`): at most
@@ -5295,9 +5458,10 @@ fn sha256_hex_of(bytes: &[u8]) -> String {
 
 /// An ILK's document's file in the people folder: `person-<uuid>_<hash16>.json` for a person
 /// (docs/digital-executive-v1-stage-2.md §1.2), `legal-<uuid>_<hash16>.json` for a legal entity
-/// (docs/digital-executive-v1-layer-3.md §14): `file_prefix`, the ILK's uuid without `ilk:` and the
-/// hash's 16-hex prefix, the blob store's flat `<name>_<hash16>.<ext>`. `None` for an id or a hash
-/// that is not canonical.
+/// (docs/digital-executive-v1-layer-3.md §14), `capability-<uuid>_<hash16>.json` for a capability's
+/// door (§14, step 4): `file_prefix`, the ILK's uuid without `ilk:` and the hash's 16-hex prefix,
+/// the blob store's flat `<name>_<hash16>.<ext>`. `None` for an id or a hash that is not
+/// canonical.
 fn document_file_name(file_prefix: &str, ilk_id: &str, hash: &str) -> Option<String> {
     let uuid = parse_prefixed_uuid(ilk_id, "ilk").ok()?;
     let short = hash.get(..16)?;
@@ -5309,7 +5473,7 @@ fn document_file_name(file_prefix: &str, ilk_id: &str, hash: &str) -> Option<Str
 }
 
 /// Whether `name` is one of an ILK's files: `<person_prefix><16 lowercase hex>.json`, with
-/// `person_prefix` = `person-<uuid>_` (or `legal-<uuid>_`).
+/// `person_prefix` = `person-<uuid>_` (or `legal-<uuid>_`, `capability-<uuid>_`).
 fn is_person_document_file(name: &str, person_prefix: &str) -> bool {
     name.strip_prefix(person_prefix)
         .and_then(|rest| rest.strip_suffix(".json"))
@@ -5413,17 +5577,21 @@ fn prune_person_documents(
 
 /// Removes every document of the purged `ilk_ids` from the people folder (FINDINGS A-425): a
 /// purge is physical and final, and the folder reaches every worker, which Syncthing empties of
-/// them too. Only their files (`is_person_document_file`, a person's or a legal entity's) go, the
-/// entries themselves and never what a link names; an id that is not canonical, or one with no
-/// file (a node's), removes nothing, and so does a folder that is not there. Answers the names it
-/// removed, sorted.
+/// them too. Only their files (`is_person_document_file`, a person's, a legal entity's or a
+/// capability's door's) go, the entries themselves and never what a link names; an id that is not
+/// canonical, or one with no file (a node's but a capability's door), removes nothing, and so does
+/// a folder that is not there. Answers the names it removed, sorted.
 fn remove_people_documents(people_dir: &Path, ilk_ids: &[String]) -> io::Result<Vec<String>> {
     let prefixes: Vec<String> = ilk_ids
         .iter()
         .filter_map(|ilk_id| parse_prefixed_uuid(ilk_id, "ilk").ok())
         .flat_map(|uuid| {
-            [PERSON_FILE_PREFIX, LEGAL_ENTITY_FILE_PREFIX]
-                .map(|file_prefix| format!("{file_prefix}-{uuid}_"))
+            [
+                PERSON_FILE_PREFIX,
+                LEGAL_ENTITY_FILE_PREFIX,
+                CAPABILITY_FILE_PREFIX,
+            ]
+            .map(|file_prefix| format!("{file_prefix}-{uuid}_"))
         })
         .collect();
     if prefixes.is_empty() {
@@ -5726,7 +5894,8 @@ impl IdentityRuntime {
     }
 
     /// ILK_SET_DOCUMENT's write, once its checks passed (`prepare_person_document`;
-    /// docs/digital-executive-v1-stage-2.md §1.2): `commit_document`, which answers
+    /// docs/digital-executive-v1-stage-2.md §1.2), a person's document or a capability's door's
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4): `commit_document`, which answers
     /// `{ilk_id, document_hash, file}`.
     async fn commit_person_document(
         &mut self,
@@ -5734,7 +5903,7 @@ impl IdentityRuntime {
         document: IlkDocument,
     ) -> Value {
         let Some(file) = document.file_name() else {
-            return error_payload("INVALID_REQUEST", "the person's id is not canonical");
+            return error_payload("INVALID_REQUEST", "the ILK's id is not canonical");
         };
         let ok = json!({
             "status": "ok",
@@ -5747,21 +5916,21 @@ impl IdentityRuntime {
             document,
             None,
             ok,
-            "failed to persist the person's document",
+            "failed to persist the ILK's document",
         )
         .await
     }
 
-    /// An ILK's document's write, once its checks passed: a person's (`commit_person_document`) or
-    /// a legal entity's, whose record (`record`, the whole of it with the new document) a write of
-    /// its structure makes or changes. A new version is written to its file in the people folder
-    /// first (`write_person_document_file`), so the record never names a file that is not there;
-    /// then the record takes it and is persisted, replicated and projected as any ILK write
-    /// (`commit_ilk_changes`); then the ILK's older files beyond the newest three go
-    /// (`prune_person_documents`). A file that cannot be written answers `DOCUMENT_WRITE_FAILED` and
-    /// changes nothing; a database error leaves the new file unnamed, for the next prune. The same
-    /// document again is no new version: it answers `ok`, and writes its file again only when the
-    /// file is missing, so a retry converges.
+    /// An ILK's document's write, once its checks passed: a person's or a capability's door's
+    /// (`commit_person_document`), or a legal entity's, whose record (`record`, the whole of it
+    /// with the new document) a write of its structure makes or changes. A new version is written
+    /// to its file in the people folder first (`write_person_document_file`), so the record never
+    /// names a file that is not there; then the record takes it and is persisted, replicated and
+    /// projected as any ILK write (`commit_ilk_changes`); then the ILK's older files beyond the
+    /// newest three go (`prune_person_documents`). A file that cannot be written answers
+    /// `DOCUMENT_WRITE_FAILED` and changes nothing; a database error leaves the new file unnamed,
+    /// for the next prune. The same document again is no new version: it answers `ok`, and writes
+    /// its file again only when the file is missing, so a retry converges.
     async fn commit_document(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
@@ -6580,19 +6749,20 @@ impl IdentityRuntime {
                                     document_hash = %document.hash,
                                     bytes = document.bytes.len(),
                                     changed = document.changed,
-                                    "identity received a person's document"
+                                    "identity received an ILK's document"
                                 );
                                 self.commit_person_document(&mut deltas, document).await
                             }
                             Err(code) => {
-                                op_error_payload(&code, "failed to set the person's document")
+                                op_error_payload(&code, "failed to set the ILK's document")
                             }
                         }
                     }
                     // A fixed text: the request's values are not repeated (FINDINGS A-232).
                     Err(_) => error_payload(
                         "INVALID_REQUEST",
-                        "ILK_SET_DOCUMENT takes {ilk_id, document} or {ilk_id, settings}, and nothing else",
+                        "ILK_SET_DOCUMENT takes {ilk_id, document}, {ilk_id, settings} or \
+                         {ilk_id, capability}, and nothing else",
                     ),
                 }
             }
@@ -8380,9 +8550,11 @@ fn apply_work_relation_to_ilk_entry(entry: &mut IlkEntry, ilk: &IlkRecord) {
     entry.work_role = work_role;
 }
 
-/// A person's document in its SHM entry (docs/digital-executive-v1-stage-2.md §1.2): the first 8
-/// bytes of its hash, which name its file in the people folder (`person-<uuid>_<hash16>.json`).
-/// All zeros for an ILK without one, or whose record holds no 64-hex hash.
+/// An ILK's document in its SHM entry, a person's (docs/digital-executive-v1-stage-2.md §1.2) or a
+/// capability's door's (docs/digital-executive-v1-layer-3.md §14, step 4): the first 8 bytes of its
+/// hash, which name its file in the people folder (`person-<uuid>_<hash16>.json`,
+/// `capability-<uuid>_<hash16>.json`). All zeros for an ILK without one, or whose record holds no
+/// 64-hex hash.
 fn apply_document_hash_to_ilk_entry(entry: &mut IlkEntry, ilk: &IlkRecord) {
     entry.document_hash = ilk
         .document_hash
@@ -19488,6 +19660,7 @@ mod tests {
             ilk_id: ilk_id.to_string(),
             document: Some(document),
             settings: None,
+            capability: None,
         }
     }
 
@@ -19501,6 +19674,7 @@ mod tests {
             ilk_id: ilk_id.to_string(),
             document: None,
             settings: Some(settings),
+            capability: None,
         })
     }
 
@@ -20086,9 +20260,9 @@ mod tests {
         );
     }
 
-    /// ILK_SET_DOCUMENT's request: its person and one of `document` and `settings`, a null one read
-    /// as absent; any other field, or no person, is refused before any check, with a fixed text
-    /// (`process_system_message`).
+    /// ILK_SET_DOCUMENT's request: its ILK and one of `document`, `settings` and `capability`, a
+    /// null one read as absent; any other field, or no ILK, is refused before any check, with a
+    /// fixed text (`process_system_message`).
     #[test]
     fn the_document_request_reads_a_document_or_settings_and_nothing_else() {
         let parse = serde_json::from_value::<IlkSetDocumentRequest>;
@@ -20096,10 +20270,21 @@ mod tests {
             .expect("settings");
         assert_eq!(settings.mode(), "settings");
         assert!(settings.document.is_none());
+        assert!(settings.capability.is_none());
         let whole = parse(json!({"ilk_id": "ilk:x", "document": {"schema": 1}, "settings": null}))
             .expect("a document");
         assert_eq!(whole.mode(), "document");
         assert!(whole.settings.is_none());
+        // A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4).
+        let capability = parse(json!({
+            "ilk_id": "ilk:x",
+            "capability": cap_document(),
+            "document": null,
+        }))
+        .expect("a capability's document");
+        assert_eq!(capability.mode(), "capability");
+        assert!(capability.document.is_none() && capability.settings.is_none());
+        assert_eq!(capability.capability, Some(cap_document()));
         for payload in [
             json!({"ilk_id": "ilk:x", "document": {"schema": 1}, "tenant_id": "tnt:x"}),
             json!({"document": {"schema": 1}}),
@@ -20245,13 +20430,19 @@ mod tests {
         assert_eq!(code, "INVALID_REQUEST");
         assert!(detail.contains("no personality"), "{detail}");
 
-        // Both modes at once, or neither.
-        for (document, settings) in [
+        // Two modes at once, a capability's among them, or none.
+        for (document, settings, capability) in [
             (
                 Some(ed2_plain_ed_document()),
                 Some(json!({"timezone": "Europe/Madrid"})),
+                None,
             ),
-            (None, None),
+            (
+                None,
+                Some(json!({"timezone": "Europe/Madrid"})),
+                Some(cap_document()),
+            ),
+            (None, None, None),
         ] {
             let (code, detail) = ed_refusal(
                 store
@@ -20259,12 +20450,13 @@ mod tests {
                         ilk_id: laura.clone(),
                         document,
                         settings,
+                        capability,
                     })
                     .expect_err("exactly one"),
             );
             assert_eq!(code, "INVALID_REQUEST");
             assert!(
-                detail.contains("exactly one of document and settings"),
+                detail.contains("exactly one of document, settings and capability"),
                 "{detail}"
             );
         }
@@ -20487,14 +20679,475 @@ mod tests {
         let _ = fs::remove_dir_all(&blob_root);
     }
 
+    // ---- A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4) ----
+
+    /// Billing's door's document as SY.deploy writes it for billing's version 2: a responsibility
+    /// with no limits and one with its limits filled.
+    fn cap_document() -> Value {
+        json!({
+            "schema": 1,
+            "capability": "billing",
+            "version": "2",
+            "responsibilities": [
+                {
+                    "id": "invoices",
+                    "text": "The state of the ED's invoices, by their number.",
+                    "limits": "",
+                },
+                {
+                    "id": "discounts",
+                    "text": "A discount on an overdue invoice.",
+                    "limits": "Up to 10%.",
+                },
+            ],
+        })
+    }
+
+    /// A capability's door: a WF node's ILK of Acme's whose work_role is capability, of the ED
+    /// `works_for` names, or of every ED of its tenant for `None`.
+    fn cap_door(store: &mut IdentityStore, node_name: &str, works_for: Option<&str>) -> String {
+        let door = ed2_node(store, node_name, LC_TENANT);
+        ed2_works_for(store, &door, works_for, Some("capability")).expect("a capability");
+        door
+    }
+
+    /// ILK_SET_DOCUMENT's capability mode, as SY.admin sends it for SY.deploy's step.
+    fn cap_request(ilk_id: &str, document: Value) -> IlkSetDocumentRequest {
+        IlkSetDocumentRequest {
+            ilk_id: ilk_id.to_string(),
+            document: None,
+            settings: None,
+            capability: Some(document),
+        }
+    }
+
+    /// The document is a capability's door's, an active agent ILK whose work_role is capability,
+    /// of an ED or of every ED: another node, one of another role, a person, a system ILK, a marked
+    /// door and an unknown id are refused, and a person's two modes refuse a door. The same
+    /// document again, its keys in another order and its texts padded, is no new version.
+    #[test]
+    fn only_a_capability_s_door_has_a_capability_s_document() {
+        let mut store = rg_store();
+        let laura = ed_laura(&mut store);
+        let door = cap_door(&mut store, "WF.billing.ed4qm7k2xa@motherbee", Some(&laura));
+        let every_ed = cap_door(&mut store, "WF.billing@motherbee", None);
+        let plain = ed2_node(&mut store, "AI.billing.ed4qm7k2xa@worker1", LC_TENANT);
+        let agent = ed2_node(&mut store, "AI.ed4qm7k2xa@worker1", LC_TENANT);
+        ed2_works_for(&mut store, &agent, Some(&laura), Some("agent")).expect("Laura's agent");
+        let system = deterministic_system_ilk_id("SY.admin@motherbee");
+        store
+            .ilks
+            .insert(system.clone(), rt_seeded("SY.admin", "motherbee"));
+        let gone = cap_door(&mut store, "WF.gone.ed4qm7k2xa@motherbee", Some(&laura));
+        store.ilks.get_mut(&gone).unwrap().deleted_at_ms = Some(1);
+        let door_upper = door.to_ascii_uppercase();
+        for (ilk_id, code) in [
+            (plain.as_str(), "INVALID_ILK_TYPE"),
+            (agent.as_str(), "INVALID_ILK_TYPE"),
+            (laura.as_str(), "INVALID_ILK_TYPE"),
+            (system.as_str(), "INVALID_ILK_TYPE"),
+            (gone.as_str(), "ILK_NOT_FOUND"),
+            ("ilk:9d9d9d9d-9d9d-49d9-89d9-9d9d9d9d9d9d", "ILK_NOT_FOUND"),
+            (door_upper.as_str(), "INVALID_REQUEST"),
+        ] {
+            let (seen, detail) = ed_refusal(
+                store
+                    .prepare_person_document(cap_request(ilk_id, cap_document()))
+                    .expect_err("refused"),
+            );
+            assert_eq!(seen, code, "{ilk_id}");
+            if code == "INVALID_ILK_TYPE" {
+                assert!(detail.contains("only a capability's door"), "{detail}");
+            }
+        }
+        // A person's two modes refuse a door.
+        for refused in [
+            ed2_document(&store, &door, ed2_laura_document()),
+            ed2_settings(&store, &door, json!({"timezone": "Europe/Madrid"})),
+        ] {
+            let (seen, detail) = ed_refusal(refused.expect_err("a door is no person"));
+            assert_eq!(seen, "INVALID_ILK_TYPE");
+            assert!(detail.contains("only a person"), "{detail}");
+        }
+
+        for door in [&door, &every_ed] {
+            let document = store
+                .prepare_person_document(cap_request(door, cap_document()))
+                .expect("a door's");
+            assert!(document.changed);
+            assert_eq!(document.file_prefix, CAPABILITY_FILE_PREFIX);
+            assert_eq!(document.hash, sha256_hex_of(&document.bytes));
+            // Checking changes nothing; applying does.
+            assert_eq!(store.ilks[door].document_hash, None);
+            store.apply_person_document(&document);
+            assert_eq!(
+                store.ilks[door].document_hash.as_deref(),
+                Some(document.hash.as_str())
+            );
+            assert_eq!(store.ilks[door].document.as_ref(), Some(&cap_document()));
+            // The same document, its keys in another order and its texts padded, is the same
+            // version: the hash SY.deploy compares to skip its step.
+            let padded = json!({
+                "responsibilities": [
+                    {
+                        "limits": " ",
+                        "text": "  The state of the ED's invoices, by their number.\n",
+                        "id": "invoices",
+                    },
+                    {
+                        "limits": "\tUp to 10%. ",
+                        "text": "A discount on an overdue invoice.",
+                        "id": "discounts",
+                    },
+                ],
+                "version": "2",
+                "capability": "billing",
+                "schema": 1,
+            });
+            let again = store
+                .prepare_person_document(cap_request(door, padded))
+                .expect("again");
+            assert!(!again.changed);
+            assert_eq!(again.hash, document.hash);
+            // Another version is a new one.
+            let mut changed = cap_document();
+            changed["version"] = json!("3");
+            assert!(
+                store
+                    .prepare_person_document(cap_request(door, changed))
+                    .expect("another")
+                    .changed
+            );
+        }
+        let uuid = door.trim_start_matches("ilk:");
+        let document = store
+            .prepare_person_document(cap_request(&door, cap_document()))
+            .expect("the door's");
+        assert_eq!(
+            document.file_name().as_deref(),
+            Some(format!("capability-{uuid}_{}.json", &document.hash[..16]).as_str())
+        );
+    }
+
+    /// A capability's door's document's checks: its canonical bytes are SY.deploy's
+    /// (`solution_package::canonical_bytes`), every key sorted, no spaces, its texts trimmed and
+    /// limits of blanks only `""`; 16 responsibilities at their bounds are taken. Each refusal is
+    /// INVALID_REQUEST and names what the document takes, never a value it holds.
+    #[test]
+    fn a_capability_s_document_is_checked_and_kept_trimmed() {
+        let (document, bytes) = check_capability_document(&json!({
+            "version": "2",
+            "schema": 1,
+            "responsibilities": [
+                {
+                    "text": " A discount on an overdue invoice.\n",
+                    "limits": "\tUp to 10%.\nNever twice. ",
+                    "id": "discounts",
+                },
+                {"text": "Line one.\n\tLine two.", "limits": "   ", "id": "credit-notes"},
+            ],
+            "capability": "billing",
+        }))
+        .expect("a capability's document");
+        let expected = concat!(
+            r#"{"capability":"billing","responsibilities":["#,
+            r#"{"id":"discounts","limits":"Up to 10%.\nNever twice.","#,
+            r#""text":"A discount on an overdue invoice."},"#,
+            r#"{"id":"credit-notes","limits":"","text":"Line one.\n\tLine two."}],"#,
+            r#""schema":1,"version":"2"}"#
+        );
+        assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+        assert_eq!(serde_json::to_vec(&document).unwrap(), bytes);
+        // A capability that brings none has a document too.
+        let (none, _) = check_capability_document(&json!({
+            "schema": 1,
+            "capability": "billing",
+            "version": "1",
+            "responsibilities": [],
+        }))
+        .expect("none");
+        assert_eq!(none["responsibilities"], json!([]));
+        // 16 responsibilities, each id of 64 and each text of 2048 bytes, a character of two
+        // bytes among them, and limits of 1024.
+        let most: Vec<Value> = (0..CAPABILITY_RESPONSIBILITIES_MAX)
+            .map(|n| {
+                json!({
+                    "id": format!("{n:0>64}"),
+                    "text": format!("é{}", "a".repeat(RESPONSIBILITY_TEXT_MAX_BYTES - 2)),
+                    "limits": "b".repeat(1024),
+                })
+            })
+            .collect();
+        let mut at_most = cap_document();
+        at_most["responsibilities"] = json!(most);
+        check_capability_document(&at_most).expect("16 at their bounds");
+
+        let with = |key: &str, value: Value| {
+            let mut document = cap_document();
+            document[key] = value;
+            document
+        };
+        let with_entry = |field: &str, value: Value| {
+            let mut document = cap_document();
+            document["responsibilities"][1][field] = value;
+            document
+        };
+        let without_version = {
+            let mut document = cap_document();
+            document.as_object_mut().unwrap().remove("version");
+            document
+        };
+        let mut without_limits = cap_document();
+        without_limits["responsibilities"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("limits");
+        let mut twice = cap_document();
+        twice["responsibilities"][1]["id"] = json!("invoices");
+        let too_many: Vec<Value> = (0..=CAPABILITY_RESPONSIBILITIES_MAX)
+            .map(|n| json!({"id": format!("r{n}"), "text": "A duty.", "limits": ""}))
+            .collect();
+        let too_long: Vec<Value> = (0..CAPABILITY_RESPONSIBILITIES_MAX)
+            .map(|n| {
+                json!({
+                    "id": format!("r{n}"),
+                    "text": "a".repeat(RESPONSIBILITY_TEXT_MAX_BYTES),
+                    "limits": "b".repeat(RESPONSIBILITY_LIMITS_MAX_BYTES),
+                })
+            })
+            .collect();
+        for (document, reason) in [
+            (json!(["billing"]), "must be a JSON object"),
+            (without_version, "takes exactly the keys"),
+            (with("tenant_id", json!("tnt:x")), "takes exactly the keys"),
+            (with("schema", json!(2)), "\"schema\": 1"),
+            (with("schema", json!("1")), "\"schema\": 1"),
+            (
+                with("capability", json!("Billing")),
+                "capability is 1 to 64",
+            ),
+            (with("capability", json!("")), "capability is 1 to 64"),
+            (
+                with("capability", json!("b".repeat(65))),
+                "capability is 1 to 64",
+            ),
+            (with("version", json!("2 beta")), "version is 1 to 64"),
+            (with("version", json!(2)), "version is 1 to 64"),
+            (
+                with("responsibilities", json!({})),
+                "responsibilities is a list",
+            ),
+            (
+                with("responsibilities", json!(too_many)),
+                "at most 16 responsibilities",
+            ),
+            (
+                with("responsibilities", json!(["approver"])),
+                "exactly {id, text, limits}",
+            ),
+            (without_limits, "exactly {id, text, limits}"),
+            (
+                with_entry("approver", json!("cfo")),
+                "exactly {id, text, limits}",
+            ),
+            (
+                with_entry("id", json!("Discounts")),
+                "id is 1 to 64 lower case",
+            ),
+            (
+                with_entry("id", json!("credit_notes")),
+                "id is 1 to 64 lower case",
+            ),
+            (with_entry("id", json!("")), "id is 1 to 64 lower case"),
+            (
+                with_entry("id", json!("d".repeat(65))),
+                "id is 1 to 64 lower case",
+            ),
+            (with_entry("id", json!(7)), "id is 1 to 64 lower case"),
+            (twice, "the responsibility invoices is there twice"),
+            (
+                with_entry("text", json!("")),
+                "discounts's text is text of at most 2048",
+            ),
+            (
+                with_entry("text", json!(" \n ")),
+                "discounts's text is text of at most 2048",
+            ),
+            (
+                with_entry("text", json!("t".repeat(2049))),
+                "text is text of at most 2048",
+            ),
+            (
+                with_entry("text", json!("one\rtwo")),
+                "text is text of at most 2048",
+            ),
+            (with_entry("text", json!(7)), "text is text of at most 2048"),
+            (
+                with_entry("limits", json!("l".repeat(2049))),
+                "limits is text of at most 2048",
+            ),
+            (
+                with_entry("limits", json!("ten\u{7}")),
+                "limits is text of at most 2048",
+            ),
+            (
+                with_entry("limits", json!(10)),
+                "limits is text of at most 2048",
+            ),
+            (
+                with_entry("limits", json!({"$blank": "oe_limits"})),
+                "limits is text of",
+            ),
+            (
+                with_entry("limits", Value::Null),
+                "limits is text of at most 2048",
+            ),
+            (
+                with("responsibilities", json!(too_long)),
+                "at most 65536 bytes",
+            ),
+        ] {
+            let (code, detail) =
+                ed_refusal(check_capability_document(&document).expect_err(reason));
+            assert_eq!(code, "INVALID_REQUEST", "{reason}");
+            assert!(detail.contains(reason), "{reason}: {detail}");
+            for value in [
+                "Billing",
+                "2 beta",
+                "Discounts",
+                "credit_notes",
+                "one\r",
+                "ten\u{7}",
+                "cfo",
+            ] {
+                assert!(!detail.contains(value), "{detail}");
+            }
+        }
+    }
+
+    /// ILK_SET_DOCUMENT's capability mode on the primary, as a person's: the file
+    /// `capability-<uuid>_<hash16>.json`, then the record and its delta, which carries the document
+    /// to the replicas, and the SHM entry's hash; the same again is no delta; the door keeps its
+    /// newest three files, and a person's are never its.
+    #[tokio::test]
+    async fn the_primary_writes_a_capability_s_document_as_a_person_s() {
+        let blob_root = ed2_temp_blob_root("capability");
+        let mut runtime = IdentityRuntime::new(
+            &test_hive(Some("SY.frontdesk.gov@motherbee")),
+            PathBuf::from("/tmp"),
+            true,
+            None,
+        );
+        runtime.people_dir = blob_root.join(PEOPLE_DIR_NAME);
+        runtime.store = rg_store();
+        let laura = ed_laura(&mut runtime.store);
+        let door = cap_door(
+            &mut runtime.store,
+            "WF.billing.ed4qm7k2xa@motherbee",
+            Some(&laura),
+        );
+        // Laura's own document, whose file the door's never prunes.
+        let lauras = runtime
+            .store
+            .prepare_person_document(ed2_whole(&laura, ed2_laura_document()))
+            .expect("Laura's");
+        let lauras_file = lauras.file_name().expect("its file");
+        let mut deltas = Vec::new();
+        let answer = runtime.commit_person_document(&mut deltas, lauras).await;
+        assert_eq!(answer["status"], json!("ok"));
+
+        let document = runtime
+            .store
+            .prepare_person_document(cap_request(&door, cap_document()))
+            .expect("checked");
+        let hash = document.hash.clone();
+        let file = document.file_name().expect("its file");
+        assert!(file.starts_with(&format!("capability-{}_", door.trim_start_matches("ilk:"))));
+        let mut deltas = Vec::new();
+        let answer = runtime
+            .commit_person_document(&mut deltas, document.clone())
+            .await;
+        assert_eq!(
+            answer,
+            json!({"status": "ok", "ilk_id": door, "document_hash": hash, "file": file})
+        );
+        assert_eq!(
+            fs::read(runtime.people_dir.join(&file)).expect("its file"),
+            document.bytes
+        );
+        assert_eq!(
+            runtime.store.ilks[&door].document_hash.as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(deltas.len(), 1);
+        let IdentityDelta::IlkUpsert { ilk } = &deltas[0].delta else {
+            panic!("an ilk upsert");
+        };
+        assert_eq!(ilk.document.as_ref(), Some(&cap_document()));
+        assert_eq!(ilk.document_hash.as_deref(), Some(hash.as_str()));
+        let entry = ilk_entry_from_record(&runtime.store.ilks[&door]).expect("its entry");
+        assert_eq!(hex::encode(entry.document_hash), &hash[..16]);
+
+        // The same again: no delta.
+        let again = runtime
+            .store
+            .prepare_person_document(cap_request(&door, cap_document()))
+            .expect("checked");
+        assert!(!again.changed);
+        let mut deltas = Vec::new();
+        assert_eq!(
+            runtime.commit_person_document(&mut deltas, again).await,
+            answer
+        );
+        assert!(deltas.is_empty());
+
+        // Four versions more: the door's newest three files are left, and Laura's.
+        let mut files = vec![file];
+        for n in 3..=6 {
+            let mut changed = cap_document();
+            changed["version"] = json!(n.to_string());
+            let next = runtime
+                .store
+                .prepare_person_document(cap_request(&door, changed))
+                .expect("checked");
+            // Each file older than the next, whatever the clock's grain.
+            for (index, name) in files.iter().enumerate() {
+                let path = runtime.people_dir.join(name);
+                if path.exists() {
+                    ed2_set_mtime(&path, 1_000 - 10 * index as u64);
+                }
+            }
+            files.push(next.file_name().unwrap());
+            let mut deltas = Vec::new();
+            let answer = runtime.commit_person_document(&mut deltas, next).await;
+            assert_eq!(answer["status"], json!("ok"));
+            assert_eq!(deltas.len(), 1);
+        }
+        let mut left = files[files.len() - PERSON_DOCUMENT_VERSIONS_KEPT..].to_vec();
+        left.push(lauras_file);
+        left.sort();
+        assert_eq!(ed2_files(&runtime.people_dir), left);
+        let _ = fs::remove_dir_all(&blob_root);
+    }
+
     /// `person-<the ilk's uuid>_<n as 16 hex>.json`: a document file's name for the folder tests.
     fn ed2_file_of(ilk_id: &str, n: u64) -> String {
         format!("person-{}_{n:016x}.json", ilk_id.trim_start_matches("ilk:"))
     }
 
-    /// A purge's documents (FINDINGS A-425): every file of the purged people goes, theirs alone:
-    /// another person's, a name that is no document's and a link named as theirs stay. Ids that
-    /// are not canonical, none at all, or a folder that is not there remove nothing.
+    /// `capability-<the ilk's uuid>_<n as 16 hex>.json`: a capability's door's document file's
+    /// name for the folder tests.
+    fn cap_file_of(ilk_id: &str, n: u64) -> String {
+        format!(
+            "capability-{}_{n:016x}.json",
+            ilk_id.trim_start_matches("ilk:")
+        )
+    }
+
+    /// A purge's documents (FINDINGS A-425): every file of the purged people goes, and of a purged
+    /// capability's door (docs/digital-executive-v1-layer-3.md §14, step 4), theirs alone: another
+    /// person's, another door's, a name that is no document's and a link named as theirs stay. Ids
+    /// that are not canonical, none at all, or a folder that is not there remove nothing.
     #[test]
     fn remove_people_documents_takes_the_purged_peoples_files_alone() {
         let blob_root = ed2_temp_blob_root("remove-documents");
@@ -20505,11 +21158,18 @@ mod tests {
             format!("ilk:{}", Uuid::new_v4()),
             format!("ilk:{}", Uuid::new_v4()),
         );
+        let (door, other_door) = (
+            format!("ilk:{}", Uuid::new_v4()),
+            format!("ilk:{}", Uuid::new_v4()),
+        );
         for name in [
             ed2_file_of(&laura, 1),
             ed2_file_of(&laura, 2),
             ed2_file_of(&pedro, 1),
             ed2_file_of(&ana, 1),
+            cap_file_of(&door, 1),
+            cap_file_of(&door, 2),
+            cap_file_of(&other_door, 1),
         ] {
             fs::write(people.join(name), b"{}").unwrap();
         }
@@ -20524,16 +21184,24 @@ mod tests {
             ed2_file_of(&laura, 1),
             ed2_file_of(&laura, 2),
             ed2_file_of(&pedro, 1),
+            cap_file_of(&door, 1),
+            cap_file_of(&door, 2),
         ];
         purged.sort();
         let removed = remove_people_documents(
             &people,
-            &[laura.clone(), pedro.clone(), "not-an-ilk".to_string()],
+            &[
+                laura.clone(),
+                pedro.clone(),
+                door.clone(),
+                "not-an-ilk".to_string(),
+            ],
         )
         .expect("removed");
         assert_eq!(removed, purged);
         let mut left = vec![
             ed2_file_of(&ana, 1),
+            cap_file_of(&other_door, 1),
             "README".to_string(),
             not_hex.clone(),
             link.clone(),

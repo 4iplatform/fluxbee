@@ -483,12 +483,24 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
   (`apply_work_relation_to_ilk_entry`, §6).
 - No replica changes it: a replica publishes its hive's system ILKs alone (§5.4).
 
-**`ILK_SET_DOCUMENT {ilk_id, document}` or `{ilk_id, settings}`** (`prepare_person_document`,
-`commit_person_document`): a person's document, whole, or only its settings:
+**`ILK_SET_DOCUMENT {ilk_id, document}`, `{ilk_id, settings}` or `{ilk_id, capability}`**
+(`prepare_person_document`, `commit_person_document`): a person's document, whole, or only its
+settings; or a capability's door's:
 
-- Exactly one of `document` and `settings` (a `null` one is absent); anything else, or another
-  field, `INVALID_REQUEST`.
-- The ILK is an active `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`).
+- Exactly one of `document`, `settings` and `capability` (a `null` one is absent); anything else,
+  or another field, `INVALID_REQUEST`.
+- A person's two modes: the ILK is an active `human`, real or virtual (`ILK_NOT_FOUND`,
+  `INVALID_ILK_TYPE`).
+- **A capability's door's document** (`capability`, `docs/digital-executive-v1-layer-3.md` §14
+  step 4; SY.admin's `set_capability_document`, which only SY.deploy calls): the ILK is an active
+  `agent` whose `work_role` is `capability` (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document
+  (`check_capability_document`, each refusal `INVALID_REQUEST`) has exactly the keys `schema` (1),
+  `capability` and `version` (its package's id and version, each 1 to 64 of `[a-z0-9._-]`) and
+  `responsibilities`: at most 16, each exactly `{id, text, limits}`, checked as a position's
+  responsibility (§2.11: its id of the structure's form, unique in the document, its text at most
+  2048 bytes, its limits at most 2048 or `""`, each kept trimmed); at most 64 KiB in its canonical
+  bytes. Its file is `capability-<uuid>_<hash16>.json`, beside the people's, written, kept and
+  purged as a person's; its record, its SHM entry and the replicas take it as a person's.
 - The document (`check_person_document`, each refusal `INVALID_REQUEST`): a JSON object, with
   `"schema": 1`; top-level keys only from `schema`, `display_name`, `company_name`, `short_id`,
   `personality`, `position`, `reports_to`, `responsibilities` and `public` (layer 2,
@@ -528,7 +540,7 @@ addresses themselves (`ILK_ADD_CHANNEL`, last below).
   file that has not arrived yet (A-338).
 - The same document again is no new version; its file is written again only when it is missing.
 - Answers `{ilk_id, document_hash, file}`. `ILK_GET` returns the document and its hash with the
-  record; an `ILK_LIST` row carries `document_hash` only, for a person who has one.
+  record; an `ILK_LIST` row carries `document_hash` only, for an ILK that has one.
 - No replica changes it: a replica publishes its hive's system ILKs alone (§5.4).
 
 **`ILK_ADD_CHANNEL` to a virtual person** (`add_virtual_channel`,

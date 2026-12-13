@@ -16,6 +16,9 @@
 //! - `founds` (an executive only): the person it founds, its names and its email from the blanks
 //!   (an ED is born with its email and no connector, docs/digital-executive-v1.md §61), and its
 //!   document;
+//! - `responsibilities` (a capability only): its particular responsibilities, each `{id, text,
+//!   limits}`, which SY.deploy writes as the document of its door's ILK, the limits filled
+//!   (`capability_document`; docs/digital-executive-v1-layer-3.md §14, step 4);
 //! - a connection's `family` (`email`, ...), its `address` (the blank that holds it),
 //!   its `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its
 //!   IO's status says its connection's state, which SY.deploy waits for);
@@ -59,6 +62,7 @@ const PACKAGE_SECTIONS: &[&str] = &[
     "description",
     "blanks",
     "founds",
+    "responsibilities",
     "family",
     "address",
     "credential",
@@ -123,6 +127,17 @@ pub const WORK_ROLE_CAPABILITY: &str = "capability";
 
 /// The AI providers an agent may name.
 const AI_PROVIDERS: &[&str] = &["anthropic", "openai"];
+
+/// A capability's particular responsibilities (docs/digital-executive-v1-layer-3.md §14, step 4's
+/// contract, point 1): at most 16, each id of the structure's form (1 to 64 of `[a-z0-9-]`), its
+/// text and its limits each at most 2048 bytes once trimmed, as SY.identity bounds a position's.
+const RESPONSIBILITIES_MAX: usize = 16;
+const RESPONSIBILITY_ID_MAX_BYTES: usize = 64;
+const RESPONSIBILITY_TEXT_MAX_BYTES: usize = 2048;
+const RESPONSIBILITY_LIMITS_MAX_BYTES: usize = 2048;
+
+/// The schema of a capability's document (`capability_document`).
+const CAPABILITY_DOCUMENT_SCHEMA: u64 = 1;
 
 /// The kinds of solution (stage 3 §1, stage 4 §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -456,6 +471,20 @@ pub struct PersonSpec {
     pub email: Value,
 }
 
+/// A particular responsibility a capability brings (docs/digital-executive-v1-layer-3.md §14, step
+/// 4's contract, point 1): its id, unique in the package, which the ED reads as
+/// `<capability>/<id>`; what it is about, written by whoever designs the capability; and its
+/// limits, what the ED decides alone: a text, `""` for none, or exactly `{"$blank": "<name>"}` of
+/// a blank of type `value` that is not optional, which Cloud's form asks for at deploy. Only the
+/// ED the capability works for reads it, and beyond its limits the ED's boss approves.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResponsibilitySpec {
+    pub id: String,
+    pub text: String,
+    pub limits: Value,
+}
+
 /// An agent's definition: its assets, each a template.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -532,6 +561,8 @@ pub struct Package {
     pub description: String,
     pub blanks: Vec<BlankSpec>,
     pub founds: Option<FoundsSpec>,
+    /// A capability's particular responsibilities (a capability only; none for every other kind).
+    pub responsibilities: Vec<ResponsibilitySpec>,
     /// A connection's family, address, credential and status (a connection only).
     pub connection: Option<ConnectionSpec>,
     pub nodes: Vec<NodeSpec>,
@@ -682,6 +713,8 @@ struct RawPackage {
     #[serde(default)]
     founds: Option<FoundsSpec>,
     #[serde(default)]
+    responsibilities: Option<Vec<ResponsibilitySpec>>,
+    #[serde(default)]
     family: Option<String>,
     #[serde(default)]
     address: Option<Value>,
@@ -764,6 +797,14 @@ fn read_package(raw: RawPackage) -> Result<Package, String> {
         raw.credential,
         raw.reports_connection,
     )?;
+    // Only a capability brings particular responsibilities (docs/digital-executive-v1-layer-3.md
+    // §14, step 4): an executive's are the structure's, a position's.
+    let responsibilities = match raw.responsibilities {
+        Some(_) if kind != PackageKind::Capability => {
+            return Err("only a capability brings particular responsibilities".to_string())
+        }
+        responsibilities => responsibilities.unwrap_or_default(),
+    };
     let mut nodes = Vec::with_capacity(raw.nodes.len());
     for node in raw.nodes {
         nodes.push(read_node(node)?);
@@ -778,6 +819,7 @@ fn read_package(raw: RawPackage) -> Result<Package, String> {
         description: raw.description,
         blanks: raw.blanks,
         founds: raw.founds,
+        responsibilities,
         connection,
         nodes,
         vault: raw.vault,
@@ -940,6 +982,7 @@ fn check_package(package: &Package) -> Result<(), String> {
     if let Some(connection) = &package.connection {
         check_connection(package, connection)?;
     }
+    check_responsibilities(package)?;
     if package.for_every_ed() && package.offer.eds != Audience::All {
         return Err(
             "a capability for every ED of its tenant is offered to all of them: its offered_to names no eds"
@@ -1085,6 +1128,137 @@ fn check_person_email(package: &Package, email: &Value) -> Result<(), String> {
         return Err(PERSON_EMAIL_FORM.to_string());
     }
     Ok(())
+}
+
+/// How a responsibility's limits are written (docs/digital-executive-v1-layer-3.md §14, step 4).
+const RESPONSIBILITY_LIMITS_FORM: &str = "a text, \"\" for none, or exactly {\"$blank\": \"<blank>\"} of a blank of type value that is not optional";
+
+/// A capability's particular responsibilities (docs/digital-executive-v1-layer-3.md §14, step 4's
+/// contract, point 1): at most `RESPONSIBILITIES_MAX`; each id of the structure's form, once; its
+/// text within its bounds once trimmed (`responsibility_text`); its limits such a text, `""`, or
+/// exactly `{"$blank": "<name>"}`, whole and not optional, of a declared blank of type `value` that
+/// is not optional, as an executive's person names its email's blank (`check_person_email`).
+fn check_responsibilities(package: &Package) -> Result<(), String> {
+    if package.responsibilities.len() > RESPONSIBILITIES_MAX {
+        return Err(format!(
+            "a capability brings at most {RESPONSIBILITIES_MAX} particular responsibilities"
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    for responsibility in &package.responsibilities {
+        let id = responsibility.id.as_str();
+        if !is_structure_id(id) {
+            return Err(format!(
+                "a responsibility's id is 1 to {RESPONSIBILITY_ID_MAX_BYTES} lower case letters, \
+                 digits and hyphens, not '{id}'"
+            ));
+        }
+        if !ids.insert(id) {
+            return Err(format!("the responsibility '{id}' is declared twice"));
+        }
+        if responsibility_text(&responsibility.text, RESPONSIBILITY_TEXT_MAX_BYTES).is_none() {
+            return Err(format!(
+                "the responsibility '{id}' has a text of {}",
+                responsibility_text_form(RESPONSIBILITY_TEXT_MAX_BYTES)
+            ));
+        }
+        let limits = match &responsibility.limits {
+            Value::String(_) => responsibility_limits(&responsibility.limits).is_some(),
+            limits => match placeholder(limits, TemplateKind::Plain) {
+                Ok(Some(Placeholder::Blank {
+                    path,
+                    optional: false,
+                })) => package.blank(path).is_some_and(|blank| {
+                    blank.name == path && blank.blank_type == BlankType::Value && !blank.optional
+                }),
+                _ => false,
+            },
+        };
+        if !limits {
+            return Err(format!(
+                "the responsibility '{id}' takes as its limits {RESPONSIBILITY_LIMITS_FORM}; a \
+                 text of {}",
+                responsibility_text_form(RESPONSIBILITY_LIMITS_MAX_BYTES)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `value` is an id of the structure's form (docs/digital-executive-v1-layer-3.md §14): 1
+/// to 64 lower case letters, digits and hyphens, as SY.identity checks a position's.
+fn is_structure_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= RESPONSIBILITY_ID_MAX_BYTES
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+/// What a responsibility's text and its limits take, for a refusal.
+fn responsibility_text_form(max_bytes: usize) -> String {
+    format!(
+        "1 to {max_bytes} bytes once trimmed, with no control character but line breaks and tabs"
+    )
+}
+
+/// A responsibility's text, trimmed: 1 to `max_bytes` bytes once trimmed, with no control
+/// character but line breaks and tabs, as SY.identity checks the structure's texts; `None`
+/// otherwise.
+fn responsibility_text(value: &str, max_bytes: usize) -> Option<&str> {
+    let text = value.trim();
+    let control = text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t');
+    (!text.is_empty() && text.len() <= max_bytes && !control).then_some(text)
+}
+
+/// A responsibility's limits as written or filled: a text within its bounds, trimmed, or `""` for
+/// none (a text that trims to nothing is none, as SY.identity reads a position's limits); `None`
+/// for anything else.
+fn responsibility_limits(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    if text.trim().is_empty() {
+        return Some(String::new());
+    }
+    responsibility_text(text, RESPONSIBILITY_LIMITS_MAX_BYTES).map(str::to_string)
+}
+
+/// The document of a capability's door (docs/digital-executive-v1-layer-3.md §14, step 4's
+/// contract, point 2), which SY.deploy writes to the door's ILK (`set_capability_document`) and
+/// SY.identity keeps as that ILK's: `{"schema": 1, "capability": <the package's id>, "version":
+/// <its version>, "responsibilities": [{id, text, limits}]}`, each text trimmed and each limits
+/// filled from `blanks` and trimmed, `""` for none; `[]` for a capability that brings none. A
+/// filled limits that is not such a text is an error that names the responsibility, never the
+/// value.
+pub fn capability_document(package: &Package, blanks: &Value) -> Result<Value, String> {
+    let mut responsibilities = Vec::with_capacity(package.responsibilities.len());
+    for responsibility in &package.responsibilities {
+        let id = responsibility.id.as_str();
+        let text = responsibility_text(&responsibility.text, RESPONSIBILITY_TEXT_MAX_BYTES)
+            .ok_or_else(|| {
+                format!(
+                    "the responsibility '{id}' has a text of {}",
+                    responsibility_text_form(RESPONSIBILITY_TEXT_MAX_BYTES)
+                )
+            })?;
+        // A responsibility's limits name a blank or none: never a ref.
+        let filled = resolve_template(&responsibility.limits, blanks, &BTreeMap::new())
+            .map_err(|err| format!("the responsibility '{id}' has no limits: {err}"))?;
+        let limits = responsibility_limits(&filled).ok_or_else(|| {
+            format!(
+                "the responsibility '{id}' is given limits that are not \"\" nor text of {}",
+                responsibility_text_form(RESPONSIBILITY_LIMITS_MAX_BYTES)
+            )
+        })?;
+        responsibilities.push(json!({"id": id, "text": text, "limits": limits}));
+    }
+    Ok(json!({
+        "schema": CAPABILITY_DOCUMENT_SCHEMA,
+        "capability": package.id,
+        "version": package.version,
+        "responsibilities": responsibilities,
+    }))
 }
 
 /// A connection's checks (stage 4 §2.1): one IO node, its `channel`; its address in a blank that
@@ -2781,6 +2955,231 @@ pub mod tests {
         let mut narrowed = value;
         narrowed["offered_to"]["eds"] = json!(["ed4qm7k2xa"]);
         assert!(refused(&narrowed).contains("all of them"));
+    }
+
+    /// The billing capability with `responsibilities`, and a blank of type value for a
+    /// responsibility's limits, `oe_limits`.
+    fn with_responsibilities(responsibilities: Value) -> Value {
+        let mut value = billing();
+        value["blanks"].as_array_mut().expect("blanks").push(json!({
+            "name": "oe_limits",
+            "type": "value",
+            "description": "What the ED decides alone.",
+        }));
+        value["responsibilities"] = responsibilities;
+        value
+    }
+
+    /// One responsibility with its limits, as a package writes it.
+    fn responsibility(id: &str, text: &str, limits: Value) -> Value {
+        json!({"id": id, "text": text, "limits": limits})
+    }
+
+    /// A capability's particular responsibilities (docs/digital-executive-v1-layer-3.md §14, step
+    /// 4's contract, point 1), and its door's document (point 2): each text trimmed, each limits
+    /// a text, `""`, or a value blank's, filled at deploy; a filled value that is not such a text
+    /// names its responsibility, never the value.
+    #[test]
+    fn a_capability_brings_its_responsibilities_and_its_door_s_document_fills_their_limits() {
+        let value = with_responsibilities(json!([
+            responsibility(
+                "invoices",
+                "  Invoices: their state and their copies.\n\tBy their number.  ",
+                json!("Copies to the client alone."),
+            ),
+            responsibility(
+                "credit-notes",
+                "Credit notes.",
+                json!({"$blank": "oe_limits"}),
+            ),
+            responsibility("reminders", "Payment reminders.", json!("")),
+        ]));
+        let parsed = parse_package_value(&value).expect("a capability with its responsibilities");
+        let package = &parsed.package;
+        assert_eq!(package.responsibilities.len(), 3);
+        assert_eq!(
+            package.responsibilities[1].limits,
+            json!({"$blank": "oe_limits"})
+        );
+        let blanks = json!({"crm_key": "acme-crm", "oe_limits": "  Up to 5%.\nNever twice.  "});
+        assert_eq!(
+            capability_document(package, &blanks).expect("its door's document"),
+            json!({
+                "schema": 1,
+                "capability": "billing",
+                "version": "1",
+                "responsibilities": [
+                    {
+                        "id": "invoices",
+                        "text": "Invoices: their state and their copies.\n\tBy their number.",
+                        "limits": "Copies to the client alone.",
+                    },
+                    {
+                        "id": "credit-notes",
+                        "text": "Credit notes.",
+                        "limits": "Up to 5%.\nNever twice.",
+                    },
+                    {"id": "reminders", "text": "Payment reminders.", "limits": ""},
+                ],
+            })
+        );
+        // A filled value that trims to nothing is no limits; one that is not such a text, or none,
+        // names its responsibility and never the value.
+        let none = capability_document(package, &json!({"oe_limits": " \n "})).expect("none");
+        assert_eq!(none["responsibilities"][1]["limits"], json!(""));
+        for filled in [
+            json!(5),
+            json!({"discount": "5%"}),
+            json!(["5%"]),
+            json!("discount\u{7}"),
+            json!("discount".repeat(300)),
+            Value::Null,
+        ] {
+            let err = capability_document(package, &json!({"oe_limits": filled}))
+                .expect_err("not a responsibility's limits");
+            assert!(err.contains("the responsibility 'credit-notes'"), "{err}");
+            assert!(!err.contains("discount"), "{err}");
+        }
+        // A capability that brings none: its door's document lists none.
+        let bare = parse_package_value(&billing()).expect("billing");
+        assert!(bare.package.responsibilities.is_empty());
+        assert_eq!(
+            capability_document(&bare.package, &json!({"crm_key": "acme-crm"})).expect("none"),
+            json!({"schema": 1, "capability": "billing", "version": "1", "responsibilities": []})
+        );
+    }
+
+    /// A responsibility's checks at release (docs/digital-executive-v1-layer-3.md §14, step 4): at
+    /// most 16; its id of the structure's form, once; its text 1 to 2048 bytes once trimmed, line
+    /// breaks and tabs its only control characters; its limits such a text, `""`, or exactly
+    /// `{"$blank": "<name>"}` of a blank of type value that is not optional. Only a capability
+    /// brings them.
+    #[test]
+    fn a_responsibility_is_checked_at_release_and_only_a_capability_brings_one() {
+        let sixteen: Vec<Value> = (0..16)
+            .map(|n| responsibility(&format!("r{n}"), "A responsibility.", json!("")))
+            .collect();
+        parse_package_value(&with_responsibilities(json!(sixteen))).expect("sixteen");
+        let edge = with_responsibilities(json!([responsibility(
+            &"a".repeat(64),
+            &format!(" {} ", "x".repeat(2048)),
+            json!(format!("{}\n", "y".repeat(2048))),
+        )]));
+        parse_package_value(&edge).expect("each at its bound");
+        let one = |id: &str, text: &str, limits: Value| {
+            with_responsibilities(json!([responsibility(id, text, limits)]))
+        };
+        let seventeen: Vec<Value> = (0..17)
+            .map(|n| responsibility(&format!("r{n}"), "A responsibility.", json!("")))
+            .collect();
+        let mut optional = one("discounts", "Discounts.", json!({"$blank": "oe_limits"}));
+        optional["blanks"][1]["optional"] = json!(true);
+        let mut unknown = one("discounts", "Discounts.", json!(""));
+        unknown["responsibilities"][0]["approver"] = json!("ceo");
+        let mut limitless = one("discounts", "Discounts.", json!(""));
+        limitless["responsibilities"][0]
+            .as_object_mut()
+            .expect("o")
+            .remove("limits");
+        let cases: Vec<(Value, &str)> = vec![
+            (with_responsibilities(json!(seventeen)), "at most 16"),
+            (
+                one("Discounts", "Discounts.", json!("")),
+                "lower case letters",
+            ),
+            (
+                one("dis_counts", "Discounts.", json!("")),
+                "lower case letters",
+            ),
+            (one("", "Discounts.", json!("")), "lower case letters"),
+            (
+                one(&"a".repeat(65), "Discounts.", json!("")),
+                "lower case letters",
+            ),
+            (
+                with_responsibilities(json!([
+                    responsibility("discounts", "Discounts.", json!("")),
+                    responsibility("discounts", "Other discounts.", json!("")),
+                ])),
+                "declared twice",
+            ),
+            (one("discounts", " \n ", json!("")), "has a text of"),
+            (
+                one("discounts", &"x".repeat(2049), json!("")),
+                "has a text of",
+            ),
+            (one("discounts", "Dis\rcounts.", json!("")), "has a text of"),
+            (
+                one("discounts", "Discounts.", json!("y".repeat(2049))),
+                "its limits",
+            ),
+            (
+                one("discounts", "Discounts.", json!("Up to\u{0}5%")),
+                "its limits",
+            ),
+            (one("discounts", "Discounts.", Value::Null), "its limits"),
+            (one("discounts", "Discounts.", json!(5)), "its limits"),
+            (
+                one("discounts", "Discounts.", json!({"text": "Up to 5%"})),
+                "its limits",
+            ),
+            (
+                one(
+                    "discounts",
+                    "Discounts.",
+                    json!({"$ref": "grouping.short_id"}),
+                ),
+                "its limits",
+            ),
+            // A blank of another type, a field of one, an optional $blank, one not declared, and an
+            // optional blank.
+            (
+                one("discounts", "Discounts.", json!({"$blank": "crm_key"})),
+                "its limits",
+            ),
+            (
+                one(
+                    "discounts",
+                    "Discounts.",
+                    json!({"$blank": "oe_limits.max"}),
+                ),
+                "its limits",
+            ),
+            (
+                one(
+                    "discounts",
+                    "Discounts.",
+                    json!({"$blank": "oe_limits", "optional": true}),
+                ),
+                "its limits",
+            ),
+            (
+                one("discounts", "Discounts.", json!({"$blank": "nobody"})),
+                "its limits",
+            ),
+            (optional, "its limits"),
+            // Exactly {id, text, limits}.
+            (unknown, "does not read"),
+            (limitless, "does not read"),
+            (
+                with_responsibilities(json!({"discounts": "x"})),
+                "does not read",
+            ),
+        ];
+        for (value, expected) in cases {
+            let err = refused(&value);
+            assert!(err.contains(expected), "{expected:?} not in {err:?}");
+        }
+        // Only a capability brings particular responsibilities, not even an empty list.
+        for raw in [PLAIN_ED, EMAIL_IMAP] {
+            let mut value = json_of(raw);
+            value["responsibilities"] = json!([]);
+            assert!(
+                refused(&value).contains("only a capability brings particular responsibilities"),
+                "{}",
+                value["id"]
+            );
+        }
     }
 
     #[test]

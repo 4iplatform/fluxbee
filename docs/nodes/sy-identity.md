@@ -409,10 +409,11 @@ sends no delta.
   `change_reason` goes to the log (`identity set whom an ILK works for`). Answers `{ilk_id,
   works_for, work_role}`. No replica changes it: a replica publishes its hive's system ILKs alone
   (FINDINGS A-385).
-- **`ILK_SET_DOCUMENT {ilk_id, document}` or `{ilk_id, settings}`** (`prepare_person_document`,
-  `commit_person_document`): a person's document, layer 2 now, whole or only its settings; exactly
-  one of the two (a `null` one is absent), anything else `INVALID_REQUEST`. The ILK is an active
-  `human`, real or virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
+- **`ILK_SET_DOCUMENT {ilk_id, document}`, `{ilk_id, settings}` or `{ilk_id, capability}`**
+  (`prepare_person_document`, `commit_person_document`): a person's document, layer 2 now, whole or
+  only its settings, or a capability's door's (below); exactly one of the three (a `null` one is
+  absent), anything else `INVALID_REQUEST`. A person's two modes take an active `human`, real or
+  virtual (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document is a JSON object with
   `"schema": 1`, top-level keys from `schema`, `display_name`, `company_name`, `short_id`,
   `personality`, `position`, `reports_to`, `responsibilities` and `public` only, its
   `personality.timezone`, when it names one, a zone as the IANA database spells it
@@ -443,11 +444,22 @@ sends no delta.
     document, its zone with it. A person with no document yet, or whose document has no
     `personality`, has none to change (`INVALID_REQUEST`). The change is one step on the primary:
     identity takes one message at a time, so two edits never lose each other.
+  - **A capability's door's document** (`capability`,
+    [digital-executive-v1-layer-3](../digital-executive-v1-layer-3.md) §14 step 4), which SY.admin
+    sends for SY.deploy alone (`set_capability_document`): the ILK is an active `agent` whose
+    `work_role` is `capability` (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`). The document has exactly the
+    keys `schema` (1), `capability` and `version` (its package's id and version, each 1 to 64 of
+    `[a-z0-9._-]`) and `responsibilities`: at most 16, each exactly `{id, text, limits}`, checked as
+    a position's responsibility (its id of the structure's form and unique in the document, its
+    text at most 2048 bytes, its limits at most 2048 or `""`, each kept trimmed), at most 64 KiB in
+    its canonical bytes (`check_capability_document`). Its file is
+    `<blob_root>/people/capability-<uuid>_<hash16>.json`, written, kept and purged as a person's;
+    the record, the SHM entry and the replicas take it as a person's.
   - The same document again (the same hash, whatever its keys' order) is no new version; it
     writes its file again only when the file is missing. Answers `{ilk_id, document_hash, file}`.
-    The log line `identity received a person's document` names the mode.
+    The log line `identity received an ILK's document` names the mode.
   - `ILK_GET` returns the document and its hash with the record; an `ILK_LIST` row carries only
-    `document_hash`, and only for a person who has one. No replica changes a document.
+    `document_hash`, and only for an ILK that has one. No replica changes a document.
 
 **An ED's channels come from the IOs that work for it**
 ([digital-executive-v1-stage-4](../digital-executive-v1-stage-4.md) §1.2). `ILK_ADD_CHANNEL` to a
@@ -506,7 +518,7 @@ Deleting is reversible; purging is physical and final (`delete_ilk`, `restore_il
   answers `ILK_KEY_CONFLICT`, a person's email only within its tenant.
 - `ILK_PURGE` removes a marked ILK and its aliases (`ILK_NOT_DELETED` if it is not marked).
 - A purge, an ILK's or a tenant's (which takes the people marked in it), removes the purged
-  people's documents from the people folder too, on the primary once the database holds it
+  people's documents (and a capability's door's) from the people folder too, on the primary once the database holds it
   (`run_lifecycle_op`, `remove_people_documents`; FINDINGS A-425, from 0.1.184): their files
   alone, never what a link names, and Syncthing removes them from the workers. A file that cannot
   be removed leaves the purge as it is, and a WARN names the folder for the operator. Up to
@@ -558,7 +570,7 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   `identity_ilks.is_virtual`, v7 `identity_ilks.works_for` and `work_role`, and v8
   `identity_ilks.document` (JSONB) and `document_hash`.
 - The people folder (primary): `<blob_root>/people/person-<uuid>_<hash16>.json`, each person's
-  newest three documents (above).
+  newest three documents, and `capability-<uuid>_<hash16>.json`, each capability's door's (above).
 - A replica has no database: its state is in memory and in its SHM region, rebuilt from the
   primary at every start.
 - `/var/lib/fluxbee/identity/keys/<hive>.key`: sync HMAC keys (0600, directory 0700).

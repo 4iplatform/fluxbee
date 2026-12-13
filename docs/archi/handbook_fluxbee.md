@@ -2038,8 +2038,8 @@ package, a released version of a solution, in SY.deploy's format; a `cd_deploy` 
 
 - `schema` 1, `id` and `version` (each 1 to 64 of `[a-z0-9._-]`), `kind`, `origin`,
   `offered_to`, `title` and `description` (Cloud's catalog shows both), `blanks`, `founds` (an
-  executive only), `nodes`, `vault`; a connection's `family`, `address`, `credential` and
-  `reports_connection` (Fluxbee's, as above).
+  executive only), `nodes`, `vault`; a capability's `responsibilities` (below); a connection's
+  `family`, `address`, `credential` and `reports_connection` (Fluxbee's, as above).
 - **`blanks`:** what the user fills in Cloud's form, each `{name, type, description}`, and
   `"optional": true` for one the user may leave out. The types: `name`, `personality`,
   `vault_key` (with its `resource_type`), `tenant_ilk`, `value`, `email`,
@@ -2091,6 +2091,24 @@ talks with people.
   `event_match.src`.
 - **Check the door before you release it:** `POST /hives/{hive}/wf-rules/check` with its
   templates filled with sample values (a conscious `AI.ed4qm7k2xa@worker1`).
+- **Its particular responsibilities** (`responsibilities`, docs/digital-executive-v1-layer-3.md
+  §14 step 4): what the capability lets the ED decide, a capability's section only (any other kind
+  is refused: *"only a capability brings particular responsibilities"*; an executive's are its
+  tenant's structure's). At most 16, each `{id, text, limits}`:
+  - `id`: 1 to 64 of `[a-z0-9-]`, unique in the package;
+  - `text`: what it is about, 1 to 2048 bytes, line breaks allowed;
+  - `limits`: what the ED decides alone, such a text, `""` for none, or exactly
+    `{"$blank": "<name>"}` of a blank of type `value` that is not optional, which the user fills in
+    Cloud's form, as text.
+
+  SY.deploy writes them, their limits filled, as the document of the door's ILK when it deploys
+  the capability, and again when an upgrade or a going back changes them. Only the ED the
+  capability works for reads them (each ED of its tenant, for a capability of every ED), each as
+  `<capability>/<id>`: within a responsibility's limits it decides alone, and beyond them its boss
+  approves. For example, with the blank `{"name": "discount_limits", "type": "value",
+  "description": "How far a discount goes before the ED's boss approves it."}`:
+  `"responsibilities": [{"id": "discounts", "text": "A discount on an overdue invoice.",
+  "limits": {"$blank": "discount_limits"}}]`.
 
 The smallest capability: §4.2.8's door before one agent that reads the CRM.
 

@@ -21,8 +21,8 @@ use json_router::package_store::{
 use json_router::solution_package::{parse_package_value, rfc3339_utc};
 
 use crate::fixtures::{
-    billing_blanks, billing_value, ed_blanks, email_imap_value, email_other_value, every_ed_value,
-    mailbox_blanks, plain_ed, plain_ed_value,
+    billing_blanks, billing_responsible_value, billing_value, ed_blanks, email_imap_value,
+    email_other_value, every_ed_value, mailbox_blanks, plain_ed, plain_ed_value,
 };
 use crate::service::{Deployer, Job, Timings};
 use crate::steps::NodePresence;
@@ -205,6 +205,14 @@ fn assert_writes(fake: &Fake, expected: &[&str]) {
             "{write} is not {expected}: {writes:#?}"
         );
     }
+}
+
+/// The document a capability's door's ILK holds (docs/digital-executive-v1-layer-3.md §14, step
+/// 4): the one the identity SHM's hash names.
+fn door_document(fake: &Fake, ilk_id: &str) -> Option<Value> {
+    let state = fake.state.lock().expect("fake");
+    let hash = state.ilks.get(ilk_id)?.document_hash.clone()?;
+    state.documents.get(&format!("{ilk_id}/{hash}")).cloned()
 }
 
 fn lock_records(deployer: &Deployer) -> usize {
@@ -2634,11 +2642,17 @@ async fn a_capability_goes_into_its_ed_its_door_last_and_leaves_first() {
             "set_ilk_works_for",
             "wf_rules_compile_apply billing.",
             "set_ilk_works_for",
+            "set_capability_document",
             "vault_assign acme-crm",
         ],
     );
     let door_ilk = record.nodes[2].ilk_id.clone();
     assert!(crate::ids::is_ilk_id(&door_ilk), "{record:#?}");
+    // Its door's ILK holds the capability's document: billing 1, no particular responsibility.
+    assert_eq!(
+        door_document(&fake, &door_ilk),
+        Some(json!({"schema": 1, "capability": "billing", "version": "1", "responsibilities": []}))
+    );
     {
         let state = fake.state.lock().expect("fake");
         for (node, role) in record
@@ -2902,6 +2916,16 @@ async fn the_tenant_s_grouping_is_made_by_the_first_deployment_that_needs_it() {
     assert_eq!(
         relations,
         [json!({"ilk_id": record.nodes[2].ilk_id, "works_for": null, "work_role": "capability"})]
+    );
+    // Its door holds its document as any capability's door does.
+    assert_eq!(
+        door_document(&fake, &record.nodes[2].ilk_id),
+        Some(json!({
+            "schema": 1,
+            "capability": "billing-all",
+            "version": "1",
+            "responsibilities": [],
+        }))
     );
     // The capability's connector holds its CRM key (FINDINGS A-395): an infrastructure that names
     // it too is refused, its vault_key blank named.
@@ -4431,6 +4455,7 @@ async fn an_upgrade_runs_in_place_and_makes_the_next_version() {
             "run_node IO.erp.",
             "set_ilk_works_for",
             "wf_rules_compile_apply billing.",
+            "set_capability_document",
             "vault_assign acme-erp",
             "kill_node IO.crm.",
         ],
@@ -4545,6 +4570,138 @@ async fn an_upgrade_runs_in_place_and_makes_the_next_version() {
     assert_eq!(shown("crm")["retired"], json!(true), "{got}");
     assert!(shown("crm").get("status").is_none(), "{got}");
     assert!(shown("erp").get("status").is_some(), "{got}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A capability's particular responsibilities (docs/digital-executive-v1-layer-3.md §14, step 4):
+/// billing 1 brings none, and its door's ILK holds `[]`. An upgrade to billing 2, which brings two,
+/// writes the door's document again, the limits its blank is given filled and trimmed, and nothing
+/// else, since no node changed. An upgrade of another blank leaves the document as it is; one of
+/// the limits' blank writes it again. A limits value that is no text is refused at the order,
+/// its responsibility named, before anything moves.
+#[tokio::test]
+async fn a_capability_s_door_holds_its_responsibilities_and_an_upgrade_writes_them_when_they_change(
+) {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let (_, id) = billing_1_in_an_ed(&deployer, &mut rx, &store, "cloud-ed-duty").await;
+    let door = deployer
+        .record(&id)
+        .and_then(|record| record.node("door").map(|node| node.ilk_id.clone()))
+        .expect("the door's ILK");
+    let none = json!({
+        "schema": 1,
+        "capability": "billing",
+        "version": "1",
+        "responsibilities": [],
+    });
+    assert_eq!(door_document(&fake, &door), Some(none));
+    release(&store, billing_responsible_value());
+
+    fake.clear_calls();
+    for (key, value) in [("duty-0", json!(10)), ("duty-00", json!({"percent": 10}))] {
+        let refused = deployer
+            .handle(
+                "command",
+                "cd_upgrade",
+                upgrade(key, &id, "2", json!({"discount_limits": value})),
+            )
+            .await;
+        assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("the responsibility 'discounts'")),
+            "{refused}"
+        );
+    }
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade(
+                "duty-1",
+                &id,
+                "2",
+                json!({"discount_limits": " Up to 10%. "}),
+            ),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.current),
+        (DeploymentState::Active, Some(2)),
+        "{record:#?}"
+    );
+    assert_writes(&fake, &["set_capability_document"]);
+    let document = |limits: &str| {
+        json!({
+            "schema": 1,
+            "capability": "billing",
+            "version": "2",
+            "responsibilities": [
+                {
+                    "id": "invoices",
+                    "text": "The state of the ED's invoices, by their number.",
+                    "limits": "Never another company's invoice.",
+                },
+                {"id": "discounts", "text": "A discount on an overdue invoice.", "limits": limits},
+            ],
+        })
+    };
+    let call = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.action == "set_capability_document")
+        .expect("the document");
+    assert_eq!(call.target, "motherbee");
+    assert_eq!(
+        call.params,
+        json!({"ilk_id": door, "document": document("Up to 10%.")})
+    );
+    assert_eq!(door_document(&fake, &door), Some(document("Up to 10%.")));
+
+    // Another blank changed: the document stands.
+    add_secret(&fake, "acme-crm-2", "api_key");
+    fake.clear_calls();
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("duty-2", &id, "2", json!({"crm_key": "acme-crm-2"})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    assert_writes(
+        &fake,
+        &["node_control_config_set IO.crm.", "vault_assign acme-crm-2"],
+    );
+
+    // The limits' blank changed: the document written again.
+    fake.clear_calls();
+    let taken = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("duty-3", &id, "2", json!({"discount_limits": "Up to 5%."})),
+        )
+        .await;
+    assert_eq!(taken["accepted"], json!(true), "{taken}");
+    drain(&deployer, &mut rx).await;
+    assert_writes(&fake, &["set_capability_document"]);
+    assert_eq!(door_document(&fake, &door), Some(document("Up to 5%.")));
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.current),
+        (DeploymentState::Active, Some(4)),
+        "{record:#?}"
+    );
     let _ = std::fs::remove_dir_all(store.root());
 }
 
@@ -4731,8 +4888,14 @@ async fn a_failed_upgrade_keeps_its_version_and_the_same_order_again_converges()
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
     assert_eq!((record.current, record.versions.len()), (Some(2), 2));
     assert!(record.failure.is_none() && record.target.is_none());
-    // Its behavior alone changed: live, no restart.
-    assert_writes(&fake, &["node_control_config_set AI.billing."]);
+    // Its behavior alone changed: live, no restart; its door's document names version 2.
+    assert_writes(
+        &fake,
+        &[
+            "node_control_config_set AI.billing.",
+            "set_capability_document",
+        ],
+    );
     let history: Vec<&str> = record
         .history
         .iter()
@@ -5082,6 +5245,7 @@ async fn a_rollback_goes_back_in_place_to_an_earlier_version_as_a_new_one() {
             "run_node IO.crm.",
             "set_ilk_works_for",
             "wf_rules_compile_apply billing.",
+            "set_capability_document",
             "kill_node IO.erp.",
         ],
     );
@@ -5144,6 +5308,12 @@ async fn a_rollback_goes_back_in_place_to_an_earlier_version_as_a_new_one() {
             billing_value()["nodes"][2]["definition"]["description"]
         );
     }
+    // Its door's document names version 1 again.
+    let door = record.node("door").expect("door");
+    assert_eq!(
+        door_document(&fake, &door.ilk_id).map(|document| document["version"].clone()),
+        Some(json!("1"))
+    );
     let history: Vec<&str> = record
         .history
         .iter()

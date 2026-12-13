@@ -5500,7 +5500,7 @@ struct InternalActionSpec {
     allow_legacy_hive_id: bool,
 }
 
-const INTERNAL_ACTION_REGISTRY_VERSION: &str = "37";
+const INTERNAL_ACTION_REGISTRY_VERSION: &str = "38";
 
 /// The action catalog. Every action in it also names who on the mesh may ask for it, in
 /// `mesh_access` right below: one without an entry is closed to the mesh.
@@ -5890,6 +5890,15 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
         action: "set_person_document",
         route: InternalActionRoute::Command("set_person_document"),
         requires_target: true,
+        allow_legacy_hive_id: false,
+    },
+    // A capability's door's document (docs/digital-executive-v1-layer-3.md §14, step 4):
+    // SY.deploy's alone, a step of its deployments. It names no hive (identity's primary answers
+    // it) and has no HTTP route.
+    InternalActionSpec {
+        action: "set_capability_document",
+        route: InternalActionRoute::Command("set_capability_document"),
+        requires_target: false,
         allow_legacy_hive_id: false,
     },
     // The tenant's legal entity and a person's own data (docs/digital-executive-v1-layer-3.md §9,
@@ -6405,10 +6414,11 @@ const INTERNAL_ACTION_REGISTRY: &[InternalActionSpec] = &[
 ];
 
 /// A-62: who on the mesh may ask for an action (docs/control-path-hardening-v1.md §2). The HTTP
-/// API and the executor are not mesh callers and reach every action but Fluxbee Cloud's (`Cloud`,
-/// whose handlers refuse every other origin). Over the mesh, `SY.architect@motherbee` (Archi, the
-/// operator's agent) may ask for every action listed in `mesh_access` but those closed to the
-/// mesh (`Nobody`) and Cloud's (`Cloud`), Fluxbee Cloud's door `SY.cloud@motherbee`
+/// API and the executor are not mesh callers and reach every action but Fluxbee Cloud's (`Cloud`)
+/// and SY.deploy's own (`Deploy`), whose handlers refuse every other origin. Over the mesh,
+/// `SY.architect@motherbee` (Archi, the operator's agent) may ask for every action listed in
+/// `mesh_access` but those closed to the mesh (`Nobody`), Cloud's (`Cloud`) and SY.deploy's own
+/// (`Deploy`), Fluxbee Cloud's door `SY.cloud@motherbee`
 /// (`CLOUD_DOOR_NODE`, by its exact name, and no `IO.*` rule) for each of
 /// `CLOUD_EXPOSED_ACTIONS`, `SY.deploy@motherbee` for the steps of its deployments
 /// (`DEPLOY_STEP_ACTIONS`), and the access of the action names who else may. A caller on an ingress
@@ -6439,6 +6449,11 @@ enum MeshAccess {
     /// docs/digital-executive-v1-layer-3.md §9). Not Archi, nobody else on the mesh, and the
     /// handlers refuse the HTTP API and the executor too.
     Cloud,
+    /// SY.deploy's alone, `SY.deploy@motherbee`, for a step of its deployments in its row
+    /// (`DEPLOY_STEP_ACTIONS`) that no one else takes: a capability's door's document
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4). Not Archi, nobody else on the mesh, and
+    /// the handler refuses the HTTP API and the executor too (`refuse_deploy_only_write`).
+    Deploy,
 }
 
 /// The mesh decision of each action of the catalog and of each mesh command off it. `None`, an
@@ -6477,6 +6492,10 @@ fn mesh_access(action: &str) -> Option<MeshAccess> {
         // A tenant's legal entity and a person's own data: Fluxbee Cloud writes them, the operator
         // and Archi only read the legal entity (docs/digital-executive-v1-layer-3.md §9).
         action if CLOUD_IDENTITY_WRITES.contains(&action) => MeshAccess::Cloud,
+        // A capability's door's document: SY.deploy writes it from the capability's package, a
+        // step of its deployment (docs/digital-executive-v1-layer-3.md §14, step 4); neither Archi
+        // nor Fluxbee Cloud.
+        "set_capability_document" => MeshAccess::Deploy,
         // Every enabled exposure closes at once, whoever is in one cut: the operator's brake, on
         // the operator's word alone, never Fluxbee Cloud's (the operator, 2026-12-02).
         "close_all_exposures" => MeshAccess::Nobody,
@@ -6720,7 +6739,8 @@ enum MeshAdmission {
 /// never a field of the params, and `caller_hive` the role of its hive (`caller_hive_role`). In
 /// order: a caller on an ingress or egress hive, or on a hive the registry does not hold, gets
 /// nothing; nobody gets an action closed to the mesh (`MeshAccess::Nobody`); Archi gets every other
-/// listed action but Fluxbee Cloud's (`MeshAccess::Cloud`); Fluxbee Cloud's door, SY.cloud by its
+/// listed action but Fluxbee Cloud's (`MeshAccess::Cloud`) and SY.deploy's own
+/// (`MeshAccess::Deploy`); Fluxbee Cloud's door, SY.cloud by its
 /// exact name (`CLOUD_DOOR_NODE`), the Cloud-exposed ones and nothing else, no `IO.*` rule being
 /// its; SY.deploy the steps of its deployments and nothing else (`authorize_deploy_step`); then
 /// the action's own `MeshAccess`.
@@ -6761,7 +6781,8 @@ fn authorize_mesh_caller(
         }
         Some(access) => access,
     };
-    if (caller == format!("SY.architect@{admin_hive}") && access != MeshAccess::Cloud)
+    if (caller == format!("SY.architect@{admin_hive}")
+        && !matches!(access, MeshAccess::Cloud | MeshAccess::Deploy))
         || (is_cloud_door_node(caller) && CLOUD_EXPOSED_ACTIONS.contains(&action))
     {
         return Ok(MeshAdmission::Admitted);
@@ -6807,7 +6828,7 @@ const DEPLOY_NODE_ROLE: &str = "SY.deploy";
 /// 3 adds its workflows (docs/digital-executive-v1-stage-3.md §4): `wf_rules_delete` has
 /// SY.wf-rules purge the workflow's WF node under SY.wf-rules' own row, SY.deploy asking for no
 /// purge itself.
-const DEPLOY_STEP_ACTIONS: [&str; 20] = [
+const DEPLOY_STEP_ACTIONS: [&str; 21] = [
     // A node's whole life.
     "run_node",
     "start_node",
@@ -6817,9 +6838,11 @@ const DEPLOY_STEP_ACTIONS: [&str; 20] = [
     "get_node_config",
     "set_node_config",
     "node_control_config_set",
-    // A deployment's people.
+    // A deployment's people, and a capability's door's document, which SY.deploy alone writes
+    // (docs/digital-executive-v1-layer-3.md §14, step 4).
     "create_virtual_person",
     "set_person_document",
+    "set_capability_document",
     "set_ilk_works_for",
     "set_ilk_definition",
     "delete_ilk",
@@ -17750,6 +17773,9 @@ fn admin_action_is_read_only(action: &str) -> bool {
             | "create_virtual_person"
             | "set_ilk_works_for"
             | "set_person_document"
+            // SY.deploy's write of a capability's door's document
+            // (docs/digital-executive-v1-layer-3.md §14, step 4).
+            | "set_capability_document"
             // Fluxbee Cloud's writes of a tenant's legal entity and of a person's data
             // (docs/digital-executive-v1-layer-3.md §9).
             | "set_legal_entity"
@@ -17971,6 +17997,9 @@ fn admin_action_summary(action: &str) -> &'static str {
         }
         "set_person_document" => {
             "Write a new version of a person's document, whole or only its settings (zone, country, region, default language): SY.identity keeps it on the person, writes it once as blob/people/person-<uuid>_<hash16>.json on the motherbee, and the identity SHM names its hash."
+        }
+        "set_capability_document" => {
+            "SY.deploy's alone, a step of its deployments: write a new version of the document of a capability's door, an agent ILK whose work_role is capability: the capability's id, version and particular responsibilities, from its package, their limits filled. SY.identity keeps it on the ILK, writes it once as blob/people/capability-<uuid>_<hash16>.json on the motherbee, and the identity SHM names its hash."
         }
         "get_legal_entity" => {
             "Read a tenant's legal entity, the one in force: its ILK, name and document_hash, and one page of its positions sorted by id (?limit=&cursor=; always paged, at most 64 KiB of positions a page), with next_cursor while more follow and total. A holder who is no longer a member of the tenant reads holder null and holder_gone. The primary answers for any hive; its writes are Fluxbee Cloud's alone."
@@ -18819,6 +18848,7 @@ fn admin_action_body_required(action: &str) -> bool {
             | "create_virtual_person"
             | "set_ilk_works_for"
             | "set_person_document"
+            | "set_capability_document"
             | "create_tenant"
             | "update_tenant"
             | "set_tenant_sponsor"
@@ -18854,6 +18884,19 @@ fn admin_action_body_required(action: &str) -> bool {
 
 fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
+        // SY.deploy's (docs/digital-executive-v1-layer-3.md §14, step 4).
+        "set_capability_document" => vec![
+            admin_action_body_field(
+                "ilk_id",
+                "string",
+                "The capability's door, ilk:<uuid>: an active agent ILK whose work_role is capability.",
+            ),
+            admin_action_body_field(
+                "document",
+                "object",
+                "The door's document, whole: {\"schema\": 1, \"capability\": <the package's id>, \"version\": <its version>, \"responsibilities\": [{id, text, limits}]} and nothing else; capability and version 1 to 64 of [a-z0-9._-]; at most 16 responsibilities, each id 1 to 64 lower case letters, digits and hyphens, unique, its text 1 to 2048 bytes, its limits a text of at most 2048 bytes or \"\" for none, line breaks and tabs their only control characters; at most 64 KiB.",
+            ),
+        ],
         // Fluxbee Cloud's writes of a tenant's legal entity and of a person's data, each with the
         // claimed tenant (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract").
         "set_legal_entity" => vec![
@@ -20215,6 +20258,22 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
                 "timezone": "Europe/Madrid"
             }
         }),
+        // SY.deploy's (docs/digital-executive-v1-layer-3.md §14, step 4).
+        "set_capability_document" => serde_json::json!({
+            "ilk_id": "ilk:2b7c4e1a-9d3f-4c2b-8a6e-5f1d0c9b7a31",
+            "document": {
+                "schema": 1,
+                "capability": "billing",
+                "version": "2",
+                "responsibilities": [
+                    {
+                        "id": "discounts",
+                        "text": "A discount on an overdue invoice",
+                        "limits": "Up to 10% of the invoice"
+                    }
+                ]
+            }
+        }),
         // Fluxbee Cloud's, through its door (docs/digital-executive-v1-layer-3.md §14 "Step 1's
         // contract").
         "set_legal_entity" => serde_json::json!({
@@ -21167,6 +21226,15 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
             "The answer is {status, ilk_id, document_hash (the full SHA-256, 64 hex), file}. The document is never read through read_blob.",
             "503 DOCUMENT_WRITE_FAILED (the file could not be written) and 503 DB_NOT_READY (SY.identity's database not ready) changed nothing and carry payload.retryable true: ask again.",
             "Callers: the operator's HTTP API and Archi, either way; SY.deploy, which writes an ED's document whole under its own row. Fluxbee Cloud only through SY.cloud's set_ed_settings: the settings alone, never a document (UNAUTHORIZED, 403), of an ED of the tenant it claims; any other ILK answers ILK_NOT_FOUND (404), and nothing is changed.",
+        ],
+        "set_capability_document" => vec![
+            "SY.deploy's alone (docs/digital-executive-v1-layer-3.md §14, step 4): a step of a capability's deployment, right after its door's relation, and again when an upgrade or a going back changes the document. SY.admin takes it only from SY.deploy@motherbee; any other caller, Archi, Fluxbee Cloud, the HTTP API and the executor included, gets 403 UNAUTHORIZED: say so, and never retry it. There is no HTTP route.",
+            "Sent to the primary's SY.identity as ILK_SET_DOCUMENT {ilk_id, capability: <the document>}, which takes it from SY.admin@motherbee alone.",
+            "Body: {ilk_id, document}, both named, and nothing else (INVALID_REQUEST, 400, otherwise). The document has exactly the keys schema (1), capability and version (each 1 to 64 of [a-z0-9._-]) and responsibilities: at most 16, each exactly {id, text, limits}, id 1 to 64 lower case letters, digits and hyphens and unique in the document, text 1 to 2048 bytes, limits a text of at most 2048 bytes or \"\" for none, line breaks and tabs their only control characters; at most 64 KiB. SY.identity keeps each text trimmed, and answers INVALID_REQUEST (400) for anything else.",
+            "A capability's door only: an active agent ILK whose work_role is capability (set_ilk_works_for comes first); INVALID_ILK_TYPE (400) for any other ILK, ILK_NOT_FOUND (404) for one SY.identity does not hold.",
+            "Each write is a new version: SY.identity keeps it on the ILK and writes it once as blob/people/capability-<uuid>_<hash16>.json on the motherbee, which the people folder sends to the workers; the identity SHM's document_hash, its hash's first 16 hex, names it. Only the ED the capability works for reads it: within a responsibility's limits it decides alone, and beyond them its boss approves.",
+            "The answer is {status, ilk_id, document_hash (the full SHA-256, 64 hex), file}.",
+            "503 DOCUMENT_WRITE_FAILED (the file could not be written) and 503 DB_NOT_READY (SY.identity's database not ready) changed nothing and carry payload.retryable true: ask again.",
         ],
         "get_legal_entity" => vec![
             "A tenant's legal entity (docs/digital-executive-v1-layer-3.md §3, §14 \"Step 1's contract\"): sent to the primary's SY.identity as LEGAL_ENTITY_GET, which any SY.admin may ask. The hive in the path is the target; the primary answers for any hive.",
@@ -24468,6 +24536,7 @@ async fn handle_admin_command_inner(
             | "create_virtual_person"
             | "set_ilk_works_for"
             | "set_person_document"
+            | "set_capability_document"
             | "get_legal_entity"
             | "set_legal_entity"
             | "set_position"
@@ -24481,7 +24550,9 @@ async fn handle_admin_command_inner(
             | "restore_tenant"
             | "purge_tenant"
     ) {
-        if let Some(refusal) = refuse_cloud_identity_write(action, origin) {
+        if let Some(refusal) = refuse_cloud_identity_write(action, origin)
+            .or_else(|| refuse_deploy_only_write(action, origin, &ctx.hive_id))
+        {
             return Ok(refusal);
         }
         return handle_identity_command(ctx, client, action, payload, hive).await;
@@ -25990,6 +26061,71 @@ fn person_document_request(payload: &serde_json::Value) -> Result<serde_json::Va
     }
 }
 
+/// The ILK_SET_DOCUMENT request of a `set_capability_document`
+/// (docs/digital-executive-v1-layer-3.md §14, step 4): the capability's door and its document, an
+/// object, both named, the document as identity's capability mode takes it. A field beyond these
+/// is refused, never dropped. SY.identity decides the rest: the ILK is a capability's door; the
+/// document's keys, its responsibilities and its size.
+fn capability_document_request(payload: &serde_json::Value) -> Result<serde_json::Value, String> {
+    const FIELDS: [&str; 2] = ["ilk_id", "document"];
+    let Some(object) = payload.as_object() else {
+        return Err("the request must be a JSON object".to_string());
+    };
+    if let Some(extra) = object.keys().find(|key| !FIELDS.contains(&key.as_str())) {
+        return Err(format!(
+            "set_capability_document takes only {FIELDS:?}, not '{extra}'"
+        ));
+    }
+    let ilk_id = identity_request_ilk_id(object, "the capability's door whose document it is")?;
+    match object.get("document") {
+        Some(document) if document.is_object() => {
+            Ok(serde_json::json!({ "ilk_id": ilk_id, "capability": document }))
+        }
+        _ => Err(
+            "document is required: the capability's door's document, whole, a JSON object with \
+             \"schema\": 1"
+                .to_string(),
+        ),
+    }
+}
+
+/// The refusal of `set_capability_document`, SY.deploy's alone
+/// (docs/digital-executive-v1-layer-3.md §14, step 4), to any origin but SY.deploy on the
+/// motherbee (`DEPLOY_NODE_ROLE@<admin_hive>`) by its exact name, whatever the mesh's table says:
+/// the HTTP API (which has no route to it) and the executor included. `None` for SY.deploy, and
+/// for any other action.
+fn refuse_deploy_only_write(
+    action: &str,
+    origin: AdminOrigin<'_>,
+    admin_hive: &str,
+) -> Option<(u16, String)> {
+    if action != "set_capability_document" {
+        return None;
+    }
+    let who = match origin {
+        AdminOrigin::Mesh(caller) if caller == format!("{DEPLOY_NODE_ROLE}@{admin_hive}") => {
+            return None
+        }
+        AdminOrigin::Mesh("") => "a caller with no name may not ask for it".to_string(),
+        AdminOrigin::Mesh(caller) => format!("{caller} may not ask for it"),
+        AdminOrigin::Http => "the HTTP API may not ask for it".to_string(),
+        AdminOrigin::Executor => "the executor may not run it".to_string(),
+    };
+    tracing::warn!(
+        action = %action,
+        origin = %origin.audit_label(),
+        "a capability's document refused: it is SY.deploy's alone"
+    );
+    Some(admin_error_response(
+        action,
+        "UNAUTHORIZED",
+        &format!(
+            "{action} is SY.deploy's alone, a step of its deployments \
+             (docs/digital-executive-v1-layer-3.md §14, step 4); {who}"
+        ),
+    ))
+}
+
 /// The writes of a tenant's legal entity and of a person's own data: Fluxbee Cloud's alone,
 /// through its door (docs/digital-executive-v1-layer-3.md §9, §14 "Step 1's contract"). The
 /// operator and Archi read the legal entity; they never write it.
@@ -26076,6 +26212,14 @@ async fn handle_identity_command(
             Err(detail) => Ok(admin_invalid_request_response(action, &detail)),
         },
         "set_person_document" => match person_document_request(&payload) {
+            Ok(request) => send_identity_command(ctx, client, action, request)
+                .await
+                .map(with_identity_retryable),
+            Err(detail) => Ok(admin_invalid_request_response(action, &detail)),
+        },
+        // A capability's door's document, SY.deploy's (docs/digital-executive-v1-layer-3.md §14,
+        // step 4): the document goes as ILK_SET_DOCUMENT's capability.
+        "set_capability_document" => match capability_document_request(&payload) {
             Ok(request) => send_identity_command(ctx, client, action, request)
                 .await
                 .map(with_identity_retryable),
@@ -26289,6 +26433,9 @@ async fn send_identity_command(
         // Both from SY.admin@motherbee alone (docs/digital-executive-v1-stage-2.md §1.1, §1.2).
         "set_ilk_works_for" => ("ILK_SET_WORKS_FOR", "ILK_SET_WORKS_FOR_RESPONSE"),
         "set_person_document" => ("ILK_SET_DOCUMENT", "ILK_SET_DOCUMENT_RESPONSE"),
+        // A capability's door's document, the same message in its capability mode
+        // (docs/digital-executive-v1-layer-3.md §14, step 4).
+        "set_capability_document" => ("ILK_SET_DOCUMENT", "ILK_SET_DOCUMENT_RESPONSE"),
         // The tenant's legal entity and a person's own data (docs/digital-executive-v1-layer-3.md
         // §14 "Step 1's contract"): the read from any SY.admin, the writes from
         // SY.admin@motherbee alone.
@@ -30817,15 +30964,16 @@ mod tests {
     }
 
     /// Archi, the operator's agent on the motherbee, may ask for every listed action but those
-    /// closed to the mesh, which no caller may, and Fluxbee Cloud's (docs/io-web-v2-stage-2-1.md
-    /// §5.1); Archi's name on another hive is no one's agent.
+    /// closed to the mesh, which no caller may, Fluxbee Cloud's (docs/io-web-v2-stage-2-1.md
+    /// §5.1) and SY.deploy's own (docs/digital-executive-v1-layer-3.md §14, step 4); Archi's name
+    /// on another hive is no one's agent.
     #[test]
     fn archi_on_the_motherbee_may_ask_for_every_listed_action() {
         for action in every_mesh_action() {
             let archi = mesh_admits("SY.architect@motherbee", action, None, &json!({}));
             if matches!(
                 mesh_access(action),
-                Some(MeshAccess::Nobody | MeshAccess::Cloud)
+                Some(MeshAccess::Nobody | MeshAccess::Cloud | MeshAccess::Deploy)
             ) {
                 assert!(archi.is_err(), "{action}");
             } else {
@@ -42379,7 +42527,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "37");
+        assert_eq!(INTERNAL_ACTION_REGISTRY_VERSION, "38");
     }
 
     /// The manifest of a motherbee where `ai.generic` runs a hand publish, `0.1.88-gate1`, over
@@ -52526,6 +52674,181 @@ mod tests {
         assert_eq!(result.envelope["error_code"], json!("PERSON_IS_AN_ED"));
     }
 
+    /// A capability's door's document is SY.deploy's alone (docs/digital-executive-v1-layer-3.md
+    /// §14, step 4): the mesh table gives it SY.deploy's class, in SY.deploy's row, which neither
+    /// Archi nor Fluxbee Cloud's door reaches; it has no route, and the handler refuses every
+    /// origin but SY.deploy@motherbee, the HTTP API and the executor included, 403 UNAUTHORIZED
+    /// with nothing sent. SY.deploy's request with another field, or with no document, is refused
+    /// before identity is asked; its own goes to the primary's SY.identity as ILK_SET_DOCUMENT with
+    /// the document as its capability, and SY.identity's answer is the answer.
+    #[tokio::test]
+    async fn a_capability_s_document_is_sy_deploy_s_alone() {
+        let (ctx, mut harness) = opa_test_admin("capability-document-deploy-alone");
+        let action = "set_capability_document";
+        let document = json!({
+            "schema": 1,
+            "capability": "billing",
+            "version": "2",
+            "responsibilities": [
+                { "id": "discounts", "text": "A discount on an overdue invoice", "limits": "" },
+            ],
+        });
+        let params = json!({ "ilk_id": TEST_ILK, "document": document });
+        let deploy = AdminOrigin::Mesh("SY.deploy@motherbee");
+        let archi = AdminOrigin::Mesh("SY.architect@motherbee");
+        assert_eq!(mesh_access(action), Some(MeshAccess::Deploy));
+        assert!(DEPLOY_STEP_ACTIONS.contains(&action));
+        assert!(!CLOUD_EXPOSED_ACTIONS.contains(&action));
+        assert!(mesh_admits("SY.deploy@motherbee", action, None, &params).is_ok());
+        for caller in [
+            "SY.architect@motherbee",
+            "SY.cloud@motherbee",
+            "SY.deploy@worker1",
+            "SY.wf-rules@motherbee",
+            "AI.support@motherbee",
+        ] {
+            assert!(
+                mesh_admits(caller, action, None, &params).is_err(),
+                "{caller}"
+            );
+        }
+        let spec = resolve_internal_action_spec(action).expect("registered");
+        assert!(matches!(spec.route, InternalActionRoute::Command(name) if name == action));
+        assert!(!spec.requires_target);
+        let doc = build_admin_action_doc(spec);
+        assert_eq!(doc["read_only"], json!(false));
+        assert_eq!(doc["path_patterns"], json!([]));
+        assert!(admin_action_summary(action).starts_with("SY.deploy's alone"));
+        assert!(!admin_action_requires_confirmation(action));
+
+        // The handler, whatever the table says: every origin but SY.deploy on the motherbee.
+        for origin in [
+            AdminOrigin::Http,
+            AdminOrigin::Executor,
+            archi,
+            AdminOrigin::Mesh("SY.cloud@motherbee"),
+            AdminOrigin::Mesh("SY.deploy@worker1"),
+            AdminOrigin::Mesh(""),
+        ] {
+            let (status, body) = handle_admin_command_with_origin(
+                &ctx,
+                &ctx.rpc,
+                action,
+                params.clone(),
+                Some(PRIMARY_HIVE_ID.to_string()),
+                origin,
+            )
+            .await
+            .expect("answered");
+            assert_eq!(status, 403, "{origin:?}: {body}");
+            let envelope: Value = serde_json::from_str(&body).expect("JSON");
+            assert_eq!(envelope["error_code"], json!("UNAUTHORIZED"), "{envelope}");
+            assert!(
+                envelope["error_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("SY.deploy's alone")),
+                "{envelope}"
+            );
+        }
+        // A plan's step, and Archi's ask, through the dispatcher.
+        for (origin, target) in [
+            (AdminOrigin::Executor, None),
+            (archi, Some(PRIMARY_HIVE_ID)),
+        ] {
+            let refused = dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                action,
+                target,
+                params.clone(),
+                origin,
+            )
+            .await
+            .expect("dispatch");
+            assert_eq!(refused.http_status, 403, "{origin:?}: {}", refused.envelope);
+            assert_eq!(refused.envelope["error_code"], json!("UNAUTHORIZED"));
+        }
+        // SY.deploy's, with a field identity's capability mode does not take, or no document.
+        for wrong in [
+            json!({ "ilk_id": TEST_ILK, "document": document, "settings": {} }),
+            json!({ "ilk_id": TEST_ILK }),
+            json!({ "ilk_id": TEST_ILK, "document": [] }),
+            json!({ "document": document }),
+        ] {
+            let refused = dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                action,
+                Some(PRIMARY_HIVE_ID),
+                wrong.clone(),
+                deploy,
+            )
+            .await
+            .expect("dispatch");
+            assert_eq!(refused.http_status, 400, "{wrong}: {}", refused.envelope);
+            assert_eq!(refused.envelope["error_code"], json!("INVALID_REQUEST"));
+        }
+        assert!(harness
+            .next_outgoing_within(Duration::from_millis(100))
+            .await
+            .is_none());
+
+        // SY.deploy's: to the primary's SY.identity, the document as its capability.
+        let (result, sent) = tokio::join!(
+            dispatch_internal_admin_command(
+                &ctx,
+                &ctx.rpc,
+                action,
+                Some(PRIMARY_HIVE_ID),
+                params.clone(),
+                deploy,
+            ),
+            answer_teardown(
+                &mut harness,
+                vec![("ILK_SET_DOCUMENT", json!({ "status": "ok" }))]
+            )
+        );
+        assert_eq!(
+            dst_of(&sent[0]),
+            json!(format!("SY.identity@{PRIMARY_HIVE_ID}"))
+        );
+        assert_eq!(
+            sent[0].payload,
+            json!({ "ilk_id": TEST_ILK, "capability": document })
+        );
+        let result = result.expect("dispatch");
+        assert_eq!(result.http_status, 200, "{}", result.envelope);
+
+        // SY.identity's refusal is the answer; a file it could not write changed nothing, and
+        // asked again it may pass.
+        for (code, status, retryable) in [
+            ("INVALID_ILK_TYPE", 400, false),
+            ("DOCUMENT_WRITE_FAILED", 503, true),
+        ] {
+            let refused = json!({ "status": "error", "error_code": code, "message": "refused" });
+            let (result, _) = tokio::join!(
+                dispatch_internal_admin_command(
+                    &ctx,
+                    &ctx.rpc,
+                    action,
+                    Some(PRIMARY_HIVE_ID),
+                    params.clone(),
+                    deploy,
+                ),
+                answer_teardown(&mut harness, vec![("ILK_SET_DOCUMENT", refused)])
+            );
+            let result = result.expect("dispatch");
+            assert_eq!(result.http_status, status, "{code}: {}", result.envelope);
+            assert_eq!(result.envelope["error_code"], json!(code));
+            assert_eq!(
+                result.envelope["payload"]["retryable"].as_bool() == Some(true),
+                retryable,
+                "{code}: {}",
+                result.envelope
+            );
+        }
+    }
+
     /// A tenant's legal entity is read three ways (docs/digital-executive-v1-layer-3.md §9): by the
     /// operator, over its route, ?limit=&cursor= asking a page; by Archi, a read the mesh table
     /// admits; and by Fluxbee Cloud, for the tenant it claims. Each goes to the primary's
@@ -53343,6 +53666,7 @@ mod tests {
             "node_control_config_set",
             "create_virtual_person",
             "set_person_document",
+            "set_capability_document",
             "set_ilk_works_for",
             "set_ilk_definition",
             "delete_ilk",

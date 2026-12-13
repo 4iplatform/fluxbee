@@ -145,6 +145,9 @@ mesh_only = {
     "set_position",
     "remove_position",
     "update_person",
+    # A capability's door's document: SY.deploy's alone, a step of its deployments
+    # (docs/digital-executive-v1-layer-3.md §14, step 4).
+    "set_capability_document",
 }
 extra_in_registry = sorted(set(extra_in_registry) - mesh_only)
 stale_mesh_only = sorted(mesh_only - registry_actions)
