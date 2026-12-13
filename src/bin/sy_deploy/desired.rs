@@ -469,7 +469,7 @@ pub mod tests {
             request_hash: "x".to_string(),
             source: SourceRef {
                 id: "plain-ed".to_string(),
-                version: "5".to_string(),
+                version: "6".to_string(),
                 hash: parsed.hash.clone(),
             },
             founding: true,
@@ -539,7 +539,18 @@ pub mod tests {
             conscious.config,
             json!({"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"}, "speaks_as": PERSON})
         );
-        assert_eq!(definition.handbooks.len(), 1);
+        let handbooks: Vec<&str> = definition
+            .handbooks
+            .iter()
+            .filter_map(|handbook| handbook.value["name"].as_str())
+            .collect();
+        assert_eq!(
+            handbooks,
+            [
+                "Working with people on messaging channels",
+                "Working with the other Digital Executives of your company"
+            ]
+        );
         let role = definition.role.as_ref().expect("a role");
         assert!(role.value["description"]
             .as_str()
@@ -553,7 +564,7 @@ pub mod tests {
             json!({
                 "role_hash": role.hash,
                 "skill_hashes": [],
-                "handbook_hashes": [definition.handbooks[0].hash],
+                "handbook_hashes": [definition.handbooks[0].hash, definition.handbooks[1].hash],
                 "personality_hash": personality.hash,
             })
         );

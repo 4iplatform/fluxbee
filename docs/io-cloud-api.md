@@ -1374,14 +1374,14 @@ ships; capabilities Archi releases (`catalog` or `custom`) are listed beside the
 
 | package | kind | versions | what |
 |---|---|---|---|
-| `plain-ed` | `executive` | `5` | the ED: its names, its email and its personality (below). From 0.1.192 in place of `4`: an order of an older version answers `SOURCE_NOT_FOUND`, and the EDs born from it keep running |
+| `plain-ed` | `executive` | `6` | the ED: its names, its email and its personality (below). From 0.1.213 in place of `5`: an order of an older version answers `SOURCE_NOT_FOUND`, and the EDs born from it keep running |
 | `email-imap` | `connection` | `2` | from 0.1.189: the ED's mailbox on a mail server, IMAP in and SMTP out, one `io.email.imap` per mailbox (a cPanel mailbox, or Gmail with an app password). Version `1` went with io.imap in 0.1.180 |
 
 **The channel IOs come back one by one** (from 0.1.189), each on one skeleton with its own
 connection package: the email's first. The others of 0.1.168–0.1.179 (io.wapp, io.slack, io.api)
 are still being written again.
 
-`plain-ed` 5's blanks:
+`plain-ed` 6's blanks:
 
 | blank | type | optional | what |
 |---|---|---|---|
@@ -1459,7 +1459,7 @@ A connection without TLS is never made.
 {"op": "cd_deploy", "tenant_id": "tnt:94cd37b8-…", "request_id": "…",
  "params": {
    "request_key": "cloud-ed-laura-1",
-   "source": {"id": "plain-ed", "version": "5"},
+   "source": {"id": "plain-ed", "version": "6"},
    "grouping": {"kind": "ed"},
    "blanks": {"display_name": "Laura Gómez", "company_name": "Acme",
               "email": "laura@acme.example",
@@ -1472,7 +1472,7 @@ A connection without TLS is never made.
 {"status": "ok", "op": "cd_deploy", "result": {
   "status": "ok", "accepted": true, "deployment_id": "dp7xk3m2qa",
   "grouping": {"kind": "ed", "id": "ilk:…", "short_id": "ed4qm7k2xa"},
-  "source": {"id": "plain-ed", "version": "5", "hash": "sha256:…"},
+  "source": {"id": "plain-ed", "version": "6", "hash": "sha256:…"},
   "state": "deploying", "email": "laura@acme.example"}}
 ```
 
@@ -2442,6 +2442,9 @@ post '{"op":"list_cloud_actions"}'
   phone, `INVALID_REQUEST` naming `params.subject.phone`; one another person of your tenant has,
   `ADDRESS_TAKEN` naming the phone (§5.2). In 0.1.212 they came back as the frontdesk's
   `invalid_request` and `register_failed`, with no reason, and left a temporary identity.
+- **`plain-ed` 6** takes the place of 5: its conscious works with the other EDs of its legal
+  entity (a handbook of its own). An order of 5 answers `SOURCE_NOT_FOUND`; the EDs born from 5
+  keep running, and take 6's texts with a `cd_upgrade` to it.
 
 ### 0.1.212
 

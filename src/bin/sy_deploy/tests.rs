@@ -70,7 +70,7 @@ fn open_empty(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::Unbounde
     (deployer, rx)
 }
 
-/// SY.deploy started on an installation that ships plain-ed 5, and the connection email-imap 2,
+/// SY.deploy started on an installation that ships plain-ed 6, and the connection email-imap 2,
 /// io.email.imap's mailbox.
 async fn open(fake: &Arc<Fake>, store: &Store) -> (Arc<Deployer>, mpsc::UnboundedReceiver<Job>) {
     ship(store, plain_ed_value());
@@ -145,13 +145,13 @@ fn add_secret(fake: &Fake, key: &str, resource_type: &str) {
     );
 }
 
-/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 5 with the ED's
+/// An ED's birth, as Cloud orders it (docs/digital-executive-v1.md §61): plain-ed 6 with the ED's
 /// email, which Cloud proved the user holds, and no connector.
 fn birth(key: &str, email: &str) -> Value {
     json!({
         "tenant_id": TENANT,
         "request_key": key,
-        "source": {"id": "plain-ed", "version": "5"},
+        "source": {"id": "plain-ed", "version": "6"},
         "grouping": {"kind": "ed"},
         "blanks": ed_blanks(email),
         "_caller": cloud(TENANT),
@@ -286,7 +286,7 @@ async fn an_ed_is_born_with_its_email_and_no_connector_and_its_mailbox_is_added_
     assert_eq!(answer["status"], json!("ok"), "{answer}");
     assert_eq!(answer["accepted"], json!(true));
     assert_eq!(answer["state"], json!("deploying"));
-    assert_eq!(answer["source"]["version"], json!("5"));
+    assert_eq!(answer["source"]["version"], json!("6"));
     assert_eq!(answer["email"], json!(LAURA));
     assert!(answer.get("connections").is_none(), "{answer}");
     let short_id = answer["grouping"]["short_id"]
@@ -1775,7 +1775,7 @@ async fn the_catalog_lists_the_shipped_packages_and_each_connection_with_its_she
     assert_eq!(plain["origin"], json!("system"));
     assert_eq!(plain["offered_to"], json!({"tenants": "all"}));
     assert_eq!(plain["deploys_into"], json!("ed"));
-    assert_eq!(plain["newest"], json!("5"));
+    assert_eq!(plain["newest"], json!("6"));
     assert_eq!(plain["founds"], json!(true));
     assert!(plain.get("family").is_none());
     assert_eq!(plain["blanks"], plain["versions"][0]["blanks"]);
@@ -1852,14 +1852,14 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     let ed = born(&deployer, &mut rx, "cloud-ed-up").await;
-    // An update ships plain-ed 6 and drops 5.
-    let mut six = plain_ed_value();
-    six["version"] = json!("6");
-    ship(&store, six);
+    // An update ships plain-ed 7 and drops 6.
+    let mut seven = plain_ed_value();
+    seven["version"] = json!("7");
+    ship(&store, seven);
     std::fs::remove_file(
         deployer
             .packages
-            .place(PackageStore::System, "plain-ed", "5"),
+            .place(PackageStore::System, "plain-ed", "6"),
     )
     .expect("dropped");
     let catalog = deployer
@@ -1871,13 +1871,13 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
         .iter()
         .filter_map(|version| version["version"].as_str())
         .collect();
-    assert_eq!(versions, ["6"], "{catalog}");
-    let mut five = birth("cloud-ed-up-5", "ana@lab.test");
-    let refused = deployer.handle("command", "cd_deploy", five.clone()).await;
+    assert_eq!(versions, ["7"], "{catalog}");
+    let mut six = birth("cloud-ed-up-6", "ana@lab.test");
+    let refused = deployer.handle("command", "cd_deploy", six.clone()).await;
     assert_eq!(code(&refused), "SOURCE_NOT_FOUND", "{refused}");
-    // A new ED is born of 6, which its order pins.
-    five["source"]["version"] = json!("6");
-    let newer = deployer.handle("command", "cd_deploy", five).await;
+    // A new ED is born of 7, which its order pins.
+    six["source"]["version"] = json!("7");
+    let newer = deployer.handle("command", "cd_deploy", six).await;
     assert_eq!(newer["accepted"], json!(true), "{newer}");
     drain(&deployer, &mut rx).await;
     let copies: Vec<String> = store
@@ -1885,8 +1885,8 @@ async fn a_version_the_deb_drops_leaves_the_catalog_and_its_eds_run_on_their_cop
         .into_iter()
         .map(|(id, version, _)| format!("{id}/{version}"))
         .collect();
-    assert_eq!(copies, ["plain-ed/5", "plain-ed/6"]);
-    // The ED of 5 runs on its copy: it is removed with it, after a restart too.
+    assert_eq!(copies, ["plain-ed/6", "plain-ed/7"]);
+    // The ED of 6 runs on its copy: it is removed with it, after a restart too.
     drop(deployer);
     let (deployer, mut rx) = open_empty(&fake, &store);
     let removing = deployer
@@ -2039,7 +2039,7 @@ async fn a_new_installation_offers_what_the_deb_ships_from_its_first_answer() {
         store.source_copies(),
         [(
             "plain-ed".to_string(),
-            "5".to_string(),
+            "6".to_string(),
             plain_ed().canonical
         )]
     );
@@ -2056,13 +2056,13 @@ async fn a_version_the_stores_hold_with_another_content_is_left_out() {
     let store = temp_store();
     let (deployer, mut rx) = open(&fake, &store).await;
     let ed = born(&deployer, &mut rx, "cloud-ed-ch").await;
-    // An update ships plain-ed 5 changed: a change is a new version, so it is left out. A package
+    // An update ships plain-ed 6 changed: a change is a new version, so it is left out. A package
     // that does not pass its check is left out as well.
     let mut changed = plain_ed_value();
     changed["title"] = json!("Another title");
     ship(&store, changed.clone());
     let mut kindless = plain_ed_value();
-    kindless["version"] = json!("6");
+    kindless["version"] = json!("7");
     kindless.as_object_mut().expect("o").remove("kind");
     ship(&store, kindless);
     let catalog = deployer
@@ -2118,17 +2118,17 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     let ed = born(&deployer, &mut rx, "cloud-ed-w").await;
     // A newer version, then the ED's own withdrawn.
     let mut newer = plain_ed_value();
-    newer["version"] = json!("6");
+    newer["version"] = json!("7");
     ship(&store, newer);
     assert!(matches!(
-        deployer.packages.withdraw("plain-ed", "5", "operator", 1),
+        deployer.packages.withdraw("plain-ed", "6", "operator", 1),
         Ok(WithdrawOutcome::Withdrawn(_))
     ));
     let catalog = deployer
         .handle("query", "cd_catalog", json!({"kind": "executive"}))
         .await;
-    // Version 6 is still offered: the newest offered is the catalog's.
-    assert_eq!(catalog["sources"][0]["newest"], json!("6"), "{catalog}");
+    // Version 7 is still offered: the newest offered is the catalog's.
+    assert_eq!(catalog["sources"][0]["newest"], json!("7"), "{catalog}");
     assert_eq!(
         catalog["sources"][0]["versions"].as_array().map(Vec::len),
         Some(1),
@@ -2165,7 +2165,7 @@ async fn a_withdrawn_version_is_not_offered_and_its_deployments_keep_it() {
     assert_eq!(record_of(&deployer, &ed).state, DeploymentState::Removed);
     // Offered again, it is listed again.
     assert_eq!(
-        deployer.packages.offer("plain-ed", "5"),
+        deployer.packages.offer("plain-ed", "6"),
         Ok(OfferOutcome::Offered)
     );
     let catalog = deployer
@@ -2258,12 +2258,12 @@ async fn a_deleted_version_leaves_the_catalog_and_its_deployment_runs_on_its_cop
             .map(|(id, version, _)| format!("{id}/{version}"))
             .collect()
     };
-    assert_eq!(copies(&store), ["billing/1", "plain-ed/5"]);
+    assert_eq!(copies(&store), ["billing/1", "plain-ed/6"]);
     assert_eq!(
         forget(&deployer, id, operator()).await["forgotten"],
         json!(true)
     );
-    assert_eq!(copies(&store), ["plain-ed/5"]);
+    assert_eq!(copies(&store), ["plain-ed/6"]);
     let founding = ed["deployment_id"].as_str().expect("id");
     assert_eq!(
         forget(&deployer, founding, operator()).await["forgotten"],
@@ -4253,7 +4253,7 @@ async fn at_the_start_a_copy_out_of_every_record_s_last_three_versions_goes() {
     let fake = Arc::new(Fake::installation());
     let store = temp_store();
     let mut record = crate::desired::tests::founding_record();
-    let packages: Vec<_> = ["5", "6", "7", "8"].into_iter().map(plain_ed_as).collect();
+    let packages: Vec<_> = ["6", "7", "8", "9"].into_iter().map(plain_ed_as).collect();
     for (n, parsed) in packages.iter().enumerate() {
         store
             .keep_source_copy("plain-ed", &parsed.package.version, &parsed.canonical)
@@ -4290,7 +4290,7 @@ async fn at_the_start_a_copy_out_of_every_record_s_last_three_versions_goes() {
         .into_iter()
         .map(|(_, version, _)| version)
         .collect();
-    assert_eq!(kept, ["6", "7", "8"]);
+    assert_eq!(kept, ["7", "8", "9"]);
     let inner = deployer.inner.lock().expect("inner");
     assert_eq!(inner.sources.len(), 3);
     drop(inner);
@@ -4831,10 +4831,10 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     let ed = born(&deployer, &mut rx, "cloud-ed-x").await;
     let id = ed["deployment_id"].as_str().expect("id").to_string();
     let person = ed["grouping"]["id"].clone();
-    let mut six = plain_ed_value();
-    six["version"] = json!("6");
-    six["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
-    ship(&store, six);
+    let mut seven = plain_ed_value();
+    seven["version"] = json!("7");
+    seven["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
+    ship(&store, seven);
     let mut personality = ed_blanks(LAURA)["personality"].clone();
     personality["narrative"] = json!({"voice": "calm"});
 
@@ -4843,7 +4843,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-ed", &id, "6", json!({"personality": personality})),
+            upgrade("up-ed", &id, "7", json!({"personality": personality})),
         )
         .await;
     assert_eq!(taken["accepted"], json!(true), "{taken}");
@@ -4856,7 +4856,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
     assert_eq!(
         (record.current, record.source.version.as_str()),
-        (Some(2), "6")
+        (Some(2), "7")
     );
     assert_eq!(record.email.as_deref(), Some(LAURA));
     let set = fake
@@ -4888,7 +4888,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
             .handle(
                 "command",
                 "cd_upgrade",
-                upgrade(&format!("up-{blank}"), &id, "6", json!({blank: value})),
+                upgrade(&format!("up-{blank}"), &id, "7", json!({blank: value})),
             )
             .await;
         assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
@@ -4905,7 +4905,7 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-zone", &id, "6", json!({"personality": moved})),
+            upgrade("up-zone", &id, "7", json!({"personality": moved})),
         )
         .await;
     assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");

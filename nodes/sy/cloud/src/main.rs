@@ -3898,7 +3898,7 @@ mod tests {
                 "cd_deploy",
                 json!({
                     "request_key": "cloud-ed-7f3a",
-                    "source": {"id": "plain-ed", "version": "5"},
+                    "source": {"id": "plain-ed", "version": "6"},
                     "grouping": {"kind": "ed"},
                     "blanks": blanks,
                     "hive": "worker1",

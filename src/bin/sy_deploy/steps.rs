@@ -819,7 +819,8 @@ mod tests {
         let StepKind::WriteAssets { hashes, .. } = &steps[2].kind else {
             panic!("assets")
         };
-        assert_eq!(hashes.len(), 3);
+        // Its role, its two handbooks and its personality.
+        assert_eq!(hashes.len(), 4);
         let run = call(3);
         assert_eq!(run.target, "worker1");
         assert_eq!(run.timeout, ACTION_WAIT);

@@ -1840,7 +1840,7 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
 - **Deployments are SY.deploy's to run.** SY.admin forwards the `cd_*` actions to it, and it
   answers each before it starts any step:
   - `cd_deploy` (`POST /cd/deployments`): a source with its blanks, into a grouping. Without a
-    grouping id it founds a new ED (`plain-ed` 5), born with its email (a blank of its own, free in
+    grouping id it founds a new ED (`plain-ed` 6), born with its email (a blank of its own, free in
     the whole installation, `ADDRESS_TAKEN` otherwise) and no connection
     (docs/digital-executive-v1.md §61). With an ED's id, a capability or a connection of that ED,
     each an order of its own: a connection's IO comes first, then its key and its check, which

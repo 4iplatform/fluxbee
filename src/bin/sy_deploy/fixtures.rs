@@ -1,5 +1,5 @@
 //! The packages SY.deploy's tests deploy: the plain ED and the email connection as the .deb ships
-//! them (plain-ed 5, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
+//! them (plain-ed 6, born with its email and no connector; email-imap 2, io.email.imap's mailbox),
 //! and a capability with a WF at its door, an agent and a connector (of one ED, and of every ED of
 //! its tenant).
 
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use json_router::solution_package::{parse_package_value, ParsedPackage};
 
 /// The plain ED, as the .deb ships it (docs/digital-executive-v1.md §61).
-pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/5.json");
+pub const PLAIN_ED: &str = include_str!("../../../packaging/solutions/plain-ed/6.json");
 /// The email connection, as the .deb ships it (docs/io/io-email-imap-v1.md §3).
 pub const EMAIL_IMAP: &str = include_str!("../../../packaging/solutions/email-imap/2.json");
 

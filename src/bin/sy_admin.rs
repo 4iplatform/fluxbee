@@ -20322,7 +20322,7 @@ fn admin_action_example_payload(action: &str) -> serde_json::Value {
         "cd_deploy" => serde_json::json!({
             "tenant_id": "tnt:11111111-1111-4111-8111-111111111111",
             "request_key": "ed-laura-1",
-            "source": { "id": "plain-ed", "version": "5" },
+            "source": { "id": "plain-ed", "version": "6" },
             "grouping": { "kind": "ed" },
             "blanks": {
                 "display_name": "Laura",
@@ -20683,7 +20683,7 @@ fn admin_action_example_scmd(action: &str) -> Option<String> {
         "list_exposures" => "curl -X GET /web/exposures",
         "close_all_exposures" => "curl -X POST /web/exposures/close",
         "cd_deploy" => {
-            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"5"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
+            r#"curl -X POST /cd/deployments -d '{"tenant_id":"tnt:11111111-1111-4111-8111-111111111111","request_key":"ed-laura-1","source":{"id":"plain-ed","version":"6"},"grouping":{"kind":"ed"},"blanks":{"display_name":"Laura","company_name":"Client Co","email":"laura@client.example","personality":{"timezone":"America/Argentina/Buenos_Aires","country_code":"AR","primary_language":"es"}},"hive":"worker1"}'"#
         }
         "cd_get" => "curl -X GET /cd/deployments/dp7xk3m2qa",
         // One filter each, unquoted: Archi's SCMD routes for /cd/* come with its own release, and
@@ -21589,7 +21589,7 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "cd_deploy" => vec![
             "SY.deploy checks everything first (the tenant, the request_key, the source, the grouping, every blank, each credential key one node's (CREDENTIAL_IN_USE), the AI key and the credential in the tenant's vault, the hive, an ED's email and a connection's address), writes the record and answers before any step: 202, {status: ok, accepted: true, deployment_id, grouping: {kind, id, short_id}, state: deploying}. cd_get follows it to active or failed.",
-            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 5), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
+            "An ED's birth (docs/digital-executive-v1.md §61): source an executive (plain-ed 6), grouping {kind: ed}, and its blanks, its email among them, and no connection (each is an order of its own, below). The email must be free: no other ED's address, Fluxbee Cloud login or person's email in identity, nor another deployment's (ADDRESS_TAKEN); Fluxbee Cloud proves the user holds it before it orders. The steps: the ED (its person with its email, its document, its conscious) and its conscious's relation; the ED is active with no channel until a connection is added.",
             "A connection, always added after the ED is born (stage 4 §2.4): source a connection package (cd_catalog, kind connection), grouping {kind: ed, id: <the ED's ILK or short id>}, whose founding deployment is active; its IO runs first with its key, and its connection is checked (docs/io/io-email-imap-v1.md §4): the first state its IO says that is not connecting, within 90 s, is recorded (the deployment's connection_check), and the deployment goes on to active whatever it says (connected, waiting_credential, auth_failed, untrusted_certificate or unreachable); then the IO works for the ED. No state retires it: each heals by itself (unreachable), by a put_token (waiting_credential, auth_failed) or by a cd_upgrade with the right blanks (untrusted_certificate with its fingerprint in tls_fingerprint, a wrong host or port). An ED holds one email connection (ONE_EMAIL_PER_ED); one added after its removal carries the ED's email (ADDRESS_NOT_THE_EDS), and revives its IO on the same ILK (restore_ilk first).",
             "A connection's own credential may come after its order: the tenant need not hold its key (no CREDENTIAL_MISSING for it), which is reserved for its IO with no value (vault_list's has_value false); the IO waits for it (waiting_credential) and connects once a put_token of the credential's resource_type gives it its value. A key of that name of another resource_type answers RESOURCE_TYPE_MISMATCH (409) before anything, payload.blank naming the blank. Every other key the blanks name must be in the tenant's vault with a value (CREDENTIAL_MISSING).",
             "Each credential key the blanks give a node is that node's alone (a vault_assign names the node and replaces the one before): a key another deployment of the tenant holds (not removed), or that two blanks of the order name, answers CREDENTIAL_IN_USE (409) before anything, payload.blank naming the blank (blanks.credential_key) and payload.held_by the deployment or payload.same_key_as the other blank. Store each connection's credential under a key of its own: a put_token on a key another connection holds replaces its value before the order is refused.",
@@ -53729,7 +53729,7 @@ mod tests {
             .collect();
         assert_eq!(optional, ["hive"]);
         let example = admin_action_example_payload("cd_deploy");
-        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "5"}));
+        assert_eq!(example["source"], json!({"id": "plain-ed", "version": "6"}));
         assert_eq!(example["blanks"]["email"], json!("laura@client.example"));
         assert!(example.get("connections").is_none());
         // The SCMD's body is the example, as the payload names it.

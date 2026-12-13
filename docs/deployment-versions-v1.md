@@ -111,7 +111,8 @@ versión nueva, esto para el CD"*.
     (`src/bin/sy_orchestrator.rs:2939-2942`; A-109).
   - A version published by hand outlives releases, and `remove_runtime_version` refuses it while a
     node runs it (`RUNTIME_IN_USE`).
-- **Only `plain-ed` 4 ships** (`packaging/solutions/plain-ed/4.json`; 5 in its place since 0.1.192).
+- **Only `plain-ed` 4 ships** (`packaging/solutions/plain-ed/4.json`; 5 in its place since 0.1.192,
+  6 since 0.1.213).
   It names no runtime version.
 - **SY.deploy runs its jobs one at a time, in the order they came** (`runner.rs:219-227`).
 

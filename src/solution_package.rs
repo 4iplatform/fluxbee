@@ -2129,7 +2129,7 @@ pub mod tests {
 
     /// The plain ED, as the .deb ships it: born with its email and no connector
     /// (docs/digital-executive-v1.md §61).
-    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/5.json");
+    pub const PLAIN_ED: &str = include_str!("../packaging/solutions/plain-ed/6.json");
 
     /// The mailbox on a mail server, as the .deb ships it (docs/io/io-email-imap-v1.md §3): the
     /// generic connection's checks read it.
@@ -2391,7 +2391,7 @@ pub mod tests {
         let parsed = plain_ed();
         let package = &parsed.package;
         assert_eq!(package.id, "plain-ed");
-        assert_eq!(package.version, "5");
+        assert_eq!(package.version, "6");
         assert_eq!(package.kind, PackageKind::Executive);
         assert_eq!(
             package.offer,
@@ -2410,8 +2410,8 @@ pub mod tests {
         assert_eq!(agent_providers(package), ["anthropic"]);
         // The same bytes always give the same hash; a change gives another.
         assert_eq!(plain_ed().hash, parsed.hash);
-        let changed = PLAIN_ED.replace("\"version\": \"5\"", "\"version\": \"6\"");
-        assert_ne!(parse_package(&changed).expect("v6").hash, parsed.hash);
+        let changed = PLAIN_ED.replace("\"version\": \"6\"", "\"version\": \"7\"");
+        assert_ne!(parse_package(&changed).expect("v7").hash, parsed.hash);
     }
 
     #[test]

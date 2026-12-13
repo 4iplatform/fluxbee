@@ -282,9 +282,10 @@ the update. A test of the core library reads every file there (`every_package_th
 
 ### The plain ED (`plain-ed`)
 
-**Version 5** (docs/digital-executive-v1.md §61 and §64, docs/digital-executive-v1-cloud-asks.md
-§1), the one a new ED is born from: an executive born with its email and no connector. Each of its channels
-is a connection added later into its grouping, an email connection with the ED's email.
+**Version 6** (docs/digital-executive-v1.md §61 and §64, docs/digital-executive-v1-cloud-asks.md
+§1, docs/digital-executive-v1-layer-3.md §7), the one a new ED is born from: an executive born with
+its email and no connector. Each of its channels is a connection added later into its grouping, an
+email connection with the ED's email.
 
 - **Its blanks:** `display_name` and `company_name` (names, at most 128 bytes); `email` (`email`,
   not optional: the ED's email, which no one else in the installation may hold; Fluxbee Cloud
@@ -300,10 +301,10 @@ is a connection added later into its grouping, an email connection with the ED's
   the conscious reads them there, and an edit changes them there.
 - **Its conscious** (`conscious`): `AI`, `ai.generic`, `work_role` `conscious`, provider
   `anthropic`, config `{"behavior": {"kind": "ai_chat", "model": "claude-sonnet-5-5"},
-  "speaks_as": <the ED>}`; its definition: the native role ("Digital executive") and handbook
-  ("Working with people on messaging channels"), the operator's texts, and the personality made
-  from its blank under the ED's name, with no settings: its name, description, biography and
-  narrative.
+  "speaks_as": <the ED>}`; its definition: the native role ("Digital executive") and handbooks
+  ("Working with people on messaging channels" and "Working with the other Digital Executives of
+  your company"), the operator's texts, and the personality made from its blank under the ED's
+  name, with no settings: its name, description, biography and narrative.
 - **Its vault:** none.
 
 ### The connections
@@ -407,7 +408,7 @@ The order (docs/digital-executive-v1.md §61), through Cloud or the operator's
 {
   "tenant_id": "tnt:43d576a3-d712-4d91-9245-5d5463dd693e",
   "request_key": "ed-laura-1",
-  "source": {"id": "plain-ed", "version": "4"},
+  "source": {"id": "plain-ed", "version": "6"},
   "grouping": {"kind": "ed"},
   "blanks": {"display_name": "Laura", "company_name": "Acme", "email": "laura@acme.example",
              "personality": {"timezone": "America/Argentina/Buenos_Aires", "country_code": "AR", "primary_language": "es"}}
