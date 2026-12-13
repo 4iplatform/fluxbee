@@ -1044,11 +1044,15 @@ impl AiNode for GenericAiNode {
             contract.as_ref().and_then(MessageContract::menu),
         );
         let capability_block = capability_result_prompt_block(&msg);
-        let capabilities_block = self.capabilities_prompt_block().await;
         // The ED's place in its legal entity, and what the writer is to it
-        // (docs/digital-executive-v1-layer-3.md §8).
+        // (docs/digital-executive-v1-layer-3.md §8); its capabilities, with who approves beyond
+        // their responsibilities' limits (§14, step 4).
         let org_chart = self.org_chart_for_turn();
         let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
+        let beyond = org_chart
+            .as_ref()
+            .map(|(ed, chart)| chart.beyond_capability_limits(ed));
+        let capabilities_block = self.capabilities_prompt_block(beyond.as_deref()).await;
         // Another ED's message: what it is, and the case it opened here for it, if any
         // (docs/digital-executive-v1-layer-3.md, step 3).
         let between_block = behavior_ctx
@@ -1712,10 +1716,12 @@ impl GenericAiNode {
     /// The block of the ED's capabilities, which its conscious reads in each turn (FINDINGS
     /// A-479): none on any other node, while identity does not confirm the person this agent
     /// speaks as, or when that ED has none.
-    async fn capabilities_prompt_block(&self) -> Option<String> {
+    /// `beyond` says who approves beyond its capabilities' limits (docs/digital-executive-v1-layer-3.md
+    /// §14, step 4): its boss, from its place.
+    async fn capabilities_prompt_block(&self, beyond: Option<&str>) -> Option<String> {
         let directory = self.capabilities.as_ref()?;
         let ed = self.runtime_load.speaks_as_person()?;
-        directory.prompt_block(&ed).await
+        directory.prompt_block(&ed, beyond).await
     }
 
     /// The ED's legal entity's structure for one turn (docs/digital-executive-v1-layer-3.md §8,
@@ -1949,10 +1955,12 @@ impl GenericAiNode {
             Some(files) => Some(self.own_memory_prompt_block(files, &ctx.origin).await),
             None => None,
         };
-        let capabilities_block = self.capabilities_prompt_block().await;
-        let place_block = self
-            .org_chart_for_turn()
-            .map(|(ed, chart)| chart.place_block(&ed));
+        let org_chart = self.org_chart_for_turn();
+        let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
+        let beyond = org_chart
+            .as_ref()
+            .map(|(ed, chart)| chart.beyond_capability_limits(ed));
+        let capabilities_block = self.capabilities_prompt_block(beyond.as_deref()).await;
         let mut task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
         if let Some(kept) = alarm_kept_prompt_block(&ctx.origin) {
             task_block.push('\n');
@@ -7083,12 +7091,13 @@ async fn run_managed_node(
     let installation_file = installation_file_of_hive(Path::new(&node_config_dir));
     // `ask_capability` for a Digital Executive's conscious: a node whose config names the person
     // it speaks as.
+    // Its capabilities' documents are in the people folder its hive receives
+    // (docs/digital-executive-v1-layer-3.md §14, step 4).
     let capabilities = runtime_config.speaks_as.is_some().then(|| {
-        Arc::new(CapabilityDirectory::new(
-            dispatcher.clone(),
-            node_name.clone(),
-            self_ilk_id.clone(),
-        ))
+        Arc::new(
+            CapabilityDirectory::new(dispatcher.clone(), node_name.clone(), self_ilk_id.clone())
+                .with_people_dir(cognitive_definition_config.blob_root.join("people")),
+        )
     });
     // The same node's own files, beside its config.json in its own directory, so a purge of the
     // node takes them too (docs/digital-executive-v1-memory.md §2).

@@ -498,6 +498,33 @@ impl OrgChart {
         bounded(lines)
     }
 
+    /// Who approves beyond the limits of a capability's responsibilities, for the ED `ed`
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4's decided (1)): its boss, named as its
+    /// place names them; nobody when it holds no position, or nobody fills one above it.
+    pub fn beyond_capability_limits(&self, ed: &str) -> String {
+        let place = self.place(ed);
+        if place.held.is_empty() {
+            return "nobody is above you to approve, since you hold no position: tell the person \
+                    you cannot decide it."
+                .to_string();
+        }
+        if place.bosses.is_empty() {
+            return "nobody fills a position above yours to approve: tell the person you cannot \
+                    decide it."
+                .to_string();
+        }
+        let bosses = place
+            .bosses
+            .iter()
+            .map(|&index| self.person_at(index))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "your boss approves: {bosses}. Ask them (case_write by their name), and tell the \
+             person it is being decided."
+        )
+    }
+
     /// What the writer `writer` of a message is to the ED `ed`, from the structure: its boss, above
     /// it in its chain, someone it is the boss of, a member or an ED of the legal entity with their
     /// positions, or a contact. None for the ED itself, and for a writer who is no person (a node),
@@ -1213,6 +1240,24 @@ pub(crate) mod tests {
         assert!(marta.contains(
             "You are the boss of: Temporal (Asistente de administración), Carlos Medina (Compras), Diego Paz (Ventas)."
         ), "{marta}");
+    }
+
+    /// Step 4: beyond a capability's limits the ED's boss approves, named as its place names them;
+    /// nobody when it holds no position or nobody fills one above it.
+    #[test]
+    fn beyond_a_capabilitys_limits_the_boss_approves() {
+        let chart = chart();
+        assert_eq!(
+            chart.beyond_capability_limits(LAURA),
+            "your boss approves: Diego Paz (Ventas). Ask them (case_write by their name), and tell \
+             the person it is being decided."
+        );
+        assert!(chart
+            .beyond_capability_limits(MARTA)
+            .starts_with("nobody fills a position above yours to approve"));
+        assert!(chart
+            .beyond_capability_limits(PEDRO)
+            .starts_with("nobody is above you to approve, since you hold no position"));
     }
 
     #[test]

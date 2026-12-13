@@ -20,6 +20,8 @@
 //!   From any other sender the field is taken out and the message runs as any other.
 
 use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -29,6 +31,7 @@ use fluxbee_sdk::protocol::{Destination, Message};
 use fluxbee_sdk::{RouterDispatcher, RpcError, SystemRpcRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -78,6 +81,23 @@ const CAPABILITIES_BLOCK_HEAD: &str = "Your capabilities:\nThe systems behind yo
     ask that one with ask_capability (its `capability`, and an `input` by its input_schema) \
     before you answer.";
 
+/// What the head adds when a capability carries responsibilities (docs/digital-executive-v1-layer-3.md
+/// §14, step 4): they are the ED's with it, and who approves beyond their limits, `{beyond}`.
+const RESPONSIBILITIES_HEAD: &str = "A capability's `responsibilities` are yours with it: \
+    within their limits you decide alone; beyond them, {beyond}";
+
+/// Who approves beyond a capability's limits when the ED's place is not read in this turn.
+const BEYOND_NOT_READ: &str = "your boss approves: ask them (case_write by their name), and tell \
+    the person it is being decided.";
+
+/// A responsibility with no limits stated, as the ED's place says it.
+const NO_LIMITS_STATED: &str = "none stated";
+
+/// A capability's document in the people folder: `capability-<uuid>_<hash16>.json`, at most 64
+/// KiB (docs/digital-executive-v1-layer-3.md §14, step 4).
+const CAPABILITY_FILE_PREFIX: &str = "capability";
+const CAPABILITY_DOCUMENT_MAX_BYTES: u64 = 64 * 1024;
+
 /// What `ask_capability` names its failures with (its card's `errors`).
 const NO_CAPABILITIES: &str = "no_capabilities";
 const UNKNOWN_CAPABILITY: &str = "unknown_capability";
@@ -94,6 +114,9 @@ pub struct CapabilityDoor {
     pub ilk_id: String,
     /// A capability of every ED of its tenant (its ILK works for nobody), not of this ED alone.
     pub for_every_ed: bool,
+    /// Its document's hash in the identity SHM, 16 lowercase hex, which names its file
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4); `None` for none.
+    pub document_hash: Option<String>,
 }
 
 /// The capabilities of the ED `ed`, for a conscious whose node is of `tenant` (stage 3 §2): the
@@ -128,6 +151,11 @@ pub fn capabilities_of(
                 node_name: node_name.to_string(),
                 ilk_id: ilk.ilk_id.clone(),
                 for_every_ed,
+                document_hash: ilk
+                    .document_hash
+                    .as_deref()
+                    .map(|hash| hash.trim().to_ascii_lowercase())
+                    .filter(|hash| !hash.is_empty()),
             })
         })
         .collect::<Vec<_>>();
@@ -472,16 +500,33 @@ pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
 
 /// The block of an ED's capabilities that its conscious reads in each turn, ahead of the message
 /// (FINDINGS A-479): the head, then each capability as `ask_capability`'s list gives it, one JSON
-/// line each. Past `CAPABILITIES_PROMPT_MAX_BYTES`, each goes with its description alone, and a
-/// line says the list has their inputs; past it still, each one that does not fit is left out,
-/// the next ones still tried, with a line that counts them. None for an empty list.
-pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
+/// line each, with its `responsibilities` when its document has any (docs/digital-executive-v1-layer-3.md
+/// §14, step 4). When one has, the head says they are the ED's and who approves beyond their
+/// limits, `beyond` (its boss, named from its place; `BEYOND_NOT_READ` when its place is not read).
+/// Past `CAPABILITIES_PROMPT_MAX_BYTES`, each goes with its description and its responsibilities
+/// alone, and a line says the list has their inputs; past it still, each one that does not fit is
+/// left out, the next ones still tried, with a line that counts them. None for an empty list.
+pub fn capabilities_prompt_block(listed: &[Value], beyond: Option<&str>) -> Option<String> {
     if listed.is_empty() {
         return None;
     }
+    let carries = listed.iter().any(|entry| {
+        entry
+            .get("responsibilities")
+            .and_then(Value::as_array)
+            .is_some_and(|lines| !lines.is_empty())
+    });
+    let head = if carries {
+        format!(
+            "{CAPABILITIES_BLOCK_HEAD}\n{}",
+            RESPONSIBILITIES_HEAD.replace("{beyond}", beyond.unwrap_or(BEYOND_NOT_READ))
+        )
+    } else {
+        CAPABILITIES_BLOCK_HEAD.to_string()
+    };
     let whole = listed.iter().map(Value::to_string).collect::<Vec<_>>();
     let fits = |lines: &[String]| {
-        CAPABILITIES_BLOCK_HEAD.len() + lines.iter().map(|line| line.len() + 1).sum::<usize>()
+        head.len() + lines.iter().map(|line| line.len() + 1).sum::<usize>()
             <= CAPABILITIES_PROMPT_MAX_BYTES
     };
     let (lines, short) = if fits(&whole) {
@@ -491,7 +536,12 @@ pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
             .iter()
             .map(|entry| {
                 let mut kept = Map::new();
-                for key in ["capability", "description", "help_error"] {
+                for key in [
+                    "capability",
+                    "description",
+                    "responsibilities",
+                    "help_error",
+                ] {
                     if let Some(value) = entry.get(key) {
                         kept.insert(key.to_string(), value.clone());
                     }
@@ -501,7 +551,7 @@ pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
             .collect::<Vec<_>>();
         (short, true)
     };
-    let mut block = CAPABILITIES_BLOCK_HEAD.to_string();
+    let mut block = head;
     let mut left_out = 0;
     for line in lines {
         if block.len() + 1 + line.len() > CAPABILITIES_PROMPT_MAX_BYTES {
@@ -524,6 +574,74 @@ pub fn capabilities_prompt_block(listed: &[Value]) -> Option<String> {
     Some(block)
 }
 
+/// A capability's document (docs/digital-executive-v1-layer-3.md §14, step 4): its particular
+/// responsibilities, which SY.deploy writes from its package as its door's ILK's document, and
+/// only the EDs it works for read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CapabilityDocument {
+    /// Its package's id.
+    pub capability: String,
+    #[serde(default)]
+    pub responsibilities: Vec<CapabilityResponsibility>,
+}
+
+/// One of a capability's responsibilities: what it is about, and what the ED decides alone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CapabilityResponsibility {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub limits: String,
+}
+
+impl CapabilityDocument {
+    /// Its responsibilities as a capability's line carries them: each id as `<capability>/<id>`,
+    /// and its limits, none stated when it has none, as the ED's place says it.
+    pub fn lines(&self) -> Vec<Value> {
+        self.responsibilities
+            .iter()
+            .map(|responsibility| {
+                let limits = responsibility.limits.trim();
+                let limits = if limits.is_empty() {
+                    NO_LIMITS_STATED
+                } else {
+                    limits
+                };
+                json!({
+                    "id": format!("{}/{}", self.capability, responsibility.id),
+                    "text": responsibility.text,
+                    "limits": limits,
+                })
+            })
+            .collect()
+    }
+}
+
+/// A capability's file, at most `CAPABILITY_DOCUMENT_MAX_BYTES`, whose SHA-256 starts with
+/// `hash16`, the name identity gave it.
+fn read_capability_file(
+    path: &Path,
+    hash16: &str,
+) -> std::result::Result<CapabilityDocument, String> {
+    let file = std::fs::File::open(path).map_err(|err| format!("cannot be opened: {err}"))?;
+    let mut bytes = Vec::new();
+    file.take(CAPABILITY_DOCUMENT_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("cannot be read: {err}"))?;
+    if bytes.len() as u64 > CAPABILITY_DOCUMENT_MAX_BYTES {
+        return Err("is past its bound of 64 KiB".to_string());
+    }
+    let hex: String = Sha256::digest(&bytes)
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if hex != hash16 {
+        return Err("its bytes are not the ones its name says".to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|err| format!("is not a capability's document: {err}"))
+}
+
 /// What `ask_capability` keeps across turns: the node's link to its router, its name and its own
 /// ILK, and each door's help, kept until the identity region's sequence moves or the ED changes.
 /// A help that could not be read is asked again at the next listing.
@@ -535,6 +653,12 @@ pub struct CapabilityDirectory {
     help_timeout: Duration,
     request_timeout: Duration,
     cache: Mutex<HelpCache>,
+    /// The people folder its hive receives (`with_people_dir`), where each door's document is;
+    /// none, and the block carries no responsibilities.
+    people_dir: Option<PathBuf>,
+    /// Each door's document by its ILK, with the hash it was read at: the last one read stays
+    /// while a newer one has not reached this hive.
+    documents: Mutex<HashMap<String, (String, CapabilityDocument)>>,
 }
 
 #[derive(Default)]
@@ -563,6 +687,84 @@ impl CapabilityDirectory {
             help_timeout: CAPABILITY_HELP_TIMEOUT,
             request_timeout: CAPABILITY_REQUEST_TIMEOUT,
             cache: Mutex::default(),
+            people_dir: None,
+            documents: Mutex::default(),
+        }
+    }
+
+    /// The same, reading each door's document in `people_dir` (`<blob_root>/people`), whose
+    /// responsibilities the block carries (docs/digital-executive-v1-layer-3.md §14, step 4).
+    pub fn with_people_dir(mut self, people_dir: PathBuf) -> Self {
+        self.people_dir = Some(people_dir);
+        self
+    }
+
+    /// The responsibilities of `door`'s document as its line carries them: its file read by its
+    /// SHM hash, and kept by it. One not on this hive yet leaves the last one read in force (none,
+    /// the first time).
+    fn responsibilities(&self, door: &CapabilityDoor) -> Vec<Value> {
+        let (Some(dir), Some(hash16)) = (self.people_dir.as_ref(), door.document_hash.as_deref())
+        else {
+            return Vec::new();
+        };
+        let mut documents = self
+            .documents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((hash, document)) = documents.get(&door.ilk_id) {
+            if hash == hash16 {
+                return document.lines();
+            }
+        }
+        let uuid = door
+            .ilk_id
+            .trim()
+            .strip_prefix("ilk:")
+            .unwrap_or(door.ilk_id.as_str())
+            .to_ascii_lowercase();
+        let file = format!("{CAPABILITY_FILE_PREFIX}-{uuid}_{hash16}.json");
+        match read_capability_file(&dir.join(&file), hash16) {
+            Ok(document) => {
+                let lines = document.lines();
+                documents.insert(door.ilk_id.clone(), (hash16.to_string(), document));
+                lines
+            }
+            Err(reason) => {
+                tracing::debug!(
+                    node_name = %self.node_name,
+                    capability = %door.node_name,
+                    file = %file,
+                    reason = %reason,
+                    "a capability's document is not readable on this hive yet: the last one read stays"
+                );
+                documents
+                    .get(&door.ilk_id)
+                    .map(|(_, document)| document.lines())
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// Each capability's responsibilities on its line of `listed`, from its document.
+    fn add_responsibilities(&self, ed: &str, listed: &mut [Value]) {
+        if self.people_dir.is_none() {
+            return;
+        }
+        let Ok((_, doors)) = self.doors(ed) else {
+            return;
+        };
+        for entry in listed.iter_mut() {
+            let Some(door) = entry
+                .get("capability")
+                .and_then(Value::as_str)
+                .and_then(|name| doors.iter().find(|door| door.node_name == name))
+            else {
+                continue;
+            };
+            let lines = self.responsibilities(door);
+            if let (false, Some(object)) = (lines.is_empty(), entry.as_object_mut()) {
+                object.insert("responsibilities".to_string(), Value::Array(lines));
+            }
         }
     }
 
@@ -579,12 +781,16 @@ impl CapabilityDirectory {
 
     /// The block of `ed`'s capabilities for a turn of its conscious (`capabilities_prompt_block`,
     /// FINDINGS A-479), from the list `ask_capability` gives, each door's help waited for at most
-    /// `CAPABILITIES_BLOCK_HELP_TIMEOUT`. None when the ED has none, or identity cannot be read
-    /// (a WARN).
-    pub async fn prompt_block(&self, ed: &str) -> Option<String> {
+    /// `CAPABILITIES_BLOCK_HELP_TIMEOUT`, and each one's responsibilities; `beyond` says who
+    /// approves beyond their limits. None when the ED has none, or identity cannot be read (a
+    /// WARN).
+    pub async fn prompt_block(&self, ed: &str, beyond: Option<&str>) -> Option<String> {
         let help_timeout = self.help_timeout.min(CAPABILITIES_BLOCK_HELP_TIMEOUT);
         match self.listing_within(ed, help_timeout).await {
-            Ok(listed) => capabilities_prompt_block(&listed),
+            Ok(mut listed) => {
+                self.add_responsibilities(ed, &mut listed);
+                capabilities_prompt_block(&listed, beyond)
+            }
             Err(reason) => {
                 tracing::warn!(
                     node_name = %self.node_name,
@@ -1230,11 +1436,13 @@ mod tests {
                     node_name: DOOR.to_string(),
                     ilk_id: "ilk:00000000-0000-4000-8000-000000000001".to_string(),
                     for_every_ed: false,
+                    document_hash: None,
                 },
                 CapabilityDoor {
                     node_name: DOOR_FOR_ALL.to_string(),
                     ilk_id: "ilk:00000000-0000-4000-8000-000000000002".to_string(),
                     for_every_ed: true,
+                    document_hash: None,
                 },
             ]
         );
@@ -1852,13 +2060,14 @@ mod tests {
     /// its bound, each with its description alone; past it still, the last ones are counted.
     #[test]
     fn the_turns_block_lists_each_capability_within_its_bound() {
-        assert_eq!(capabilities_prompt_block(&[]), None);
+        assert_eq!(capabilities_prompt_block(&[], None), None);
         let billing = json!({"capability": DOOR, "workflow_type": "billing",
             "description": "billing: what it does",
             "input_schema": {"type": "object", "properties": {"number": {"type": "string"}}}});
         let failed = json!({"capability": DOOR_FOR_ALL,
             "help_error": "it did not answer its help: timeout"});
-        let block = capabilities_prompt_block(&[billing.clone(), failed.clone()]).expect("a block");
+        let block =
+            capabilities_prompt_block(&[billing.clone(), failed.clone()], None).expect("a block");
         assert_eq!(
             block,
             format!("{CAPABILITIES_BLOCK_HEAD}\n{billing}\n{failed}")
@@ -1868,7 +2077,7 @@ mod tests {
         // Past the bound: each with its description alone, and a line that says so.
         let mut big = billing.clone();
         big["input_schema"]["description"] = json!("x".repeat(CAPABILITIES_PROMPT_MAX_BYTES));
-        let block = capabilities_prompt_block(&[big, failed.clone()]).expect("a block");
+        let block = capabilities_prompt_block(&[big, failed.clone()], None).expect("a block");
         let short = json!({"capability": DOOR, "description": "billing: what it does"});
         assert!(block.contains(&format!("\n{short}\n{failed}\n")), "{block}");
         assert!(!block.contains("\"input_schema\""), "{block}");
@@ -1883,7 +2092,7 @@ mod tests {
         let huge = json!({"capability": "WF.a.ed4qm7k2xa@worker1",
             "description": "h".repeat(CAPABILITIES_PROMPT_MAX_BYTES)});
         let small = json!({"capability": "WF.b.ed4qm7k2xa@worker1", "description": "small"});
-        let block = capabilities_prompt_block(&[huge, small.clone()]).expect("a block");
+        let block = capabilities_prompt_block(&[huge, small.clone()], None).expect("a block");
         assert!(block.contains(&format!("\n{small}\n")), "{block}");
         assert!(!block.contains("hhhh"), "{block}");
         assert!(
@@ -1900,7 +2109,7 @@ mod tests {
                     "description": "d".repeat(200)})
             })
             .collect::<Vec<_>>();
-        let block = capabilities_prompt_block(&many).expect("a block");
+        let block = capabilities_prompt_block(&many, None).expect("a block");
         let listed = block.lines().filter(|line| line.starts_with('{')).count();
         let last = block.lines().last().expect("a last line");
         assert!(
@@ -1918,6 +2127,122 @@ mod tests {
             .map(|line| line.len() + 1)
             .sum::<usize>();
         assert!(kept <= CAPABILITIES_PROMPT_MAX_BYTES + 1, "{kept}");
+    }
+
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): a capability's responsibilities go on its
+    /// line, the head says they are the ED's and who approves beyond them, and past the bound the
+    /// short line keeps them; a list with none leaves the head as it was.
+    #[test]
+    fn a_capabilitys_responsibilities_go_on_its_line() {
+        let document = CapabilityDocument {
+            capability: "oeeasy-support".to_string(),
+            responsibilities: vec![
+                CapabilityResponsibility {
+                    id: "support".to_string(),
+                    text: "Answer OEEasy questions".to_string(),
+                    limits: "Never promise a date".to_string(),
+                },
+                CapabilityResponsibility {
+                    id: "tickets".to_string(),
+                    text: "Open a ticket".to_string(),
+                    limits: " ".to_string(),
+                },
+            ],
+        };
+        let lines = document.lines();
+        assert_eq!(
+            lines,
+            vec![
+                json!({"id": "oeeasy-support/support", "text": "Answer OEEasy questions",
+                    "limits": "Never promise a date"}),
+                json!({"id": "oeeasy-support/tickets", "text": "Open a ticket",
+                    "limits": NO_LIMITS_STATED}),
+            ]
+        );
+        let mut support = json!({"capability": DOOR, "description": "OEEasy's support",
+            "input_schema": {"type": "object"}});
+        support["responsibilities"] = Value::Array(lines);
+        let beyond = "your boss approves: Carlos Medina (Compras).";
+        let block = capabilities_prompt_block(&[support.clone()], Some(beyond)).expect("a block");
+        assert_eq!(
+            block,
+            format!(
+                "{CAPABILITIES_BLOCK_HEAD}\n{}\n{support}",
+                RESPONSIBILITIES_HEAD.replace("{beyond}", beyond)
+            )
+        );
+        // Its place not read: who approves, in general.
+        let block = capabilities_prompt_block(&[support.clone()], None).expect("a block");
+        assert!(block.contains(BEYOND_NOT_READ), "{block}");
+        // Past the bound, the short line keeps them.
+        let mut big = support.clone();
+        big["input_schema"]["description"] = json!("x".repeat(CAPABILITIES_PROMPT_MAX_BYTES));
+        let block = capabilities_prompt_block(&[big], Some(beyond)).expect("a block");
+        assert!(block.contains("\"oeeasy-support/support\""), "{block}");
+        assert!(!block.contains("\"input_schema\""), "{block}");
+        // None carried: the head as it was.
+        let plain = json!({"capability": DOOR, "description": "billing"});
+        let block = capabilities_prompt_block(&[plain.clone()], Some(beyond)).expect("a block");
+        assert_eq!(block, format!("{CAPABILITIES_BLOCK_HEAD}\n{plain}"));
+    }
+
+    /// Step 4: a door's document is read in the people folder by its SHM hash, and kept by it; a
+    /// file whose bytes are not the ones its name says is not read, and a newer one not on this
+    /// hive yet leaves the last one read in force.
+    #[tokio::test]
+    async fn a_doors_document_is_read_by_its_hash() {
+        let (router, _harness) =
+            RouterDispatcherTestHarness::new("AI.ed4qm7k2xa@worker1", profile());
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-capability-documents-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let directory =
+            CapabilityDirectory::new(router, "AI.ed4qm7k2xa@worker1", Some(CONSCIOUS.to_string()))
+                .with_people_dir(dir.clone());
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let bytes = serde_json::to_vec(&json!({"schema": 1, "capability": "oeeasy-support",
+            "version": "3", "responsibilities": [{"id": "support", "text": "Answer",
+            "limits": "No dates"}]}))
+        .expect("bytes");
+        let hash16: String = Sha256::digest(&bytes)
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        std::fs::write(dir.join(format!("capability-{uuid}_{hash16}.json")), &bytes)
+            .expect("its file");
+        let door = |hash: Option<&str>| CapabilityDoor {
+            node_name: DOOR.to_string(),
+            ilk_id: format!("ilk:{uuid}"),
+            for_every_ed: false,
+            document_hash: hash.map(str::to_string),
+        };
+        let lines = directory.responsibilities(&door(Some(&hash16)));
+        assert_eq!(
+            lines,
+            vec![json!({"id": "oeeasy-support/support", "text": "Answer", "limits": "No dates"})]
+        );
+        // A newer one not here yet: the last one read stays.
+        assert_eq!(
+            directory.responsibilities(&door(Some("ffffffffffffffff"))),
+            lines
+        );
+        // Bytes that are not their name's are not read.
+        let other = CapabilityDoor {
+            ilk_id: "ilk:00000000-0000-4000-8000-000000000009".to_string(),
+            ..door(Some("0000000000000000"))
+        };
+        std::fs::write(
+            dir.join("capability-00000000-0000-4000-8000-000000000009_0000000000000000.json"),
+            b"{}",
+        )
+        .expect("its file");
+        assert!(directory.responsibilities(&other).is_empty());
+        // No document, none.
+        assert!(directory.responsibilities(&door(None)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// FINDINGS A-479: a turn's block reads each door's help as the list does, keeps it while the

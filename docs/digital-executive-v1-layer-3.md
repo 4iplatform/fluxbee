@@ -902,8 +902,8 @@ at once.
    - CI's catalog check goes to 90% (`the_packaged_tool_catalog_fits_get_runtime_with_room`, 88,473 bytes).
 3. **`coa/a493-ed-reads`: what the ED reads, and A-498** (mine).
    - The conscious reads each door's document by its SHM hash (`capability-<uuid>_<hash16>.json`), its bytes checked
-     against its name and kept by hash, as the legal entity's. One not on this hive yet leaves its line without
-     them.
+     against its name and kept by hash, as the legal entity's. One not on this hive yet leaves the last one read in
+     force (none, the first time).
    - Each line of the capabilities block carries `responsibilities`, with each `id` as `<capability>/<id>`; past 8 KiB
      the short line keeps them.
    - When any line carries them, the block's head says that within a capability's limits the ED decides alone, and

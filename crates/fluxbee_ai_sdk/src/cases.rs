@@ -997,12 +997,15 @@ impl CaseStore {
 
     /// The case was passed to `to` (`case_pass`, docs/digital-executive-v1-layer-3.md, step 3): it
     /// closes as passed, with `line` in its log, and its alarms leave it as on `close`. A case passed
-    /// already takes only the line, and stays closed: its message was sent on.
+    /// already takes only the line, and stays closed: its message was sent on. `joins` is the
+    /// turn's conversation with its contact, which the case may not hold yet (FINDINGS A-498): it
+    /// joins in this same write, so a passed case does not open again for it.
     pub fn pass(
         &self,
         id: &CaseId,
         to: &CaseParty,
         line: &str,
+        joins: Option<&CaseConversation>,
         now_ms: i64,
     ) -> Refusable<Vec<TaskId>> {
         let Some(line) = software_line(line) else {
@@ -1016,6 +1019,9 @@ impl CaseStore {
             };
             let passed_already = raw.passed_to.is_some();
             let case = raw.row()?;
+            if let Some(entry) = joins {
+                or_refuse!(add_conversation(tx, &case, entry)?);
+            }
             add_line(tx, &case, CaseAuthor::Software, &line, now_ms)?;
             if passed_already {
                 return Ok(Ok(Vec::new()));
@@ -3561,7 +3567,13 @@ mod tests {
             label: "Laura Sur".to_string(),
         };
         store
-            .pass(&passed_in, &laura_sur, "You passed it to Laura Sur.", 2_000)
+            .pass(
+                &passed_in,
+                &laura_sur,
+                "You passed it to Laura Sur.",
+                None,
+                2_000,
+            )
             .expect("store")
             .expect("passed");
         let case = whole(&store, &passed_in);
@@ -3569,12 +3581,15 @@ mod tests {
         let closure = case.closed.clone().expect("closed");
         assert_eq!(closure.outcome, "passed to Laura Sur");
         assert!(store.passed_cases_of(juan).expect("store").is_empty());
-        // Passed again: only its line, and it stays closed as it was.
+        // Passed again from a new conversation of its contact (FINDINGS A-498): the line, the
+        // conversation joined, and it stays closed as it was.
+        let new_thread = in_case("thread-juan-again", juan, CaseJoin::AskedIn);
         store
             .pass(
                 &passed_in,
                 &laura_sur,
                 "You sent Juan's new message on.",
+                Some(&new_thread),
                 3_000,
             )
             .expect("store")
@@ -3585,6 +3600,11 @@ mod tests {
             again.log.last().map(|line| line.text.as_str()),
             Some("You sent Juan's new message on.")
         );
+        assert!(again
+            .conversations
+            .iter()
+            .any(|entry| entry.conversation.thread_id == "thread-juan-again"
+                && entry.joined == CaseJoin::AskedIn));
         // The fuse, by root.
         assert_eq!(store.fuse_count(&parent).expect("store"), 0);
         assert_eq!(store.fuse_add(&parent, 1_000).expect("store"), 1);

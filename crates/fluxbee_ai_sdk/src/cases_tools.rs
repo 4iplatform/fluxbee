@@ -625,6 +625,16 @@ pub(crate) fn turn_case(
     (new, Some(label))
 }
 
+/// Whether `conversation` is with the person `ilk` on a channel: an IO's, not the internal path
+/// between EDs.
+fn is_with(conversation: &CapabilityConversation, ilk: &str) -> bool {
+    !is_internal(conversation)
+        && conversation
+            .person_ilk
+            .as_deref()
+            .is_some_and(|person| person.eq_ignore_ascii_case(ilk))
+}
+
 /// How a tool's answer says it opened a case.
 pub(crate) fn opened_sentence(id: &CaseId, for_label: Option<&str>) -> String {
     match for_label {
@@ -2972,19 +2982,35 @@ impl AgentTool for CasePassTool {
                 false,
             )));
         };
-        let contact_conversation = case
-            .conversations
-            .iter()
-            .rev()
-            .map(|entry| &entry.conversation)
-            .find(|conversation| {
-                !is_internal(conversation)
-                    && conversation
-                        .person_ilk
-                        .as_deref()
-                        .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&contact.ilk))
-            })
+        // The turn's conversation is theirs whenever its person is the contact, one the case holds
+        // or a new one, which joins the case with the pass (FINDINGS A-498); else the last the case
+        // holds with them.
+        let turns = access
+            .origin
+            .conversation
+            .as_ref()
+            .filter(|conversation| is_with(conversation, &contact.ilk))
             .cloned();
+        let joins = turns
+            .as_ref()
+            .filter(|turn| {
+                !case
+                    .conversations
+                    .iter()
+                    .any(|entry| entry.conversation.thread_id == turn.thread_id)
+            })
+            .map(|turn| CaseConversation {
+                conversation: turn.clone(),
+                joined: CaseJoin::AskedIn,
+            });
+        let contact_conversation = turns.or_else(|| {
+            case.conversations
+                .iter()
+                .rev()
+                .map(|entry| &entry.conversation)
+                .find(|conversation| is_with(conversation, &contact.ilk))
+                .cloned()
+        });
         let in_its_conversation = contact_conversation
             .as_ref()
             .is_some_and(|conversation| access.here() == Some(conversation.thread_id.as_str()));
@@ -3265,7 +3291,7 @@ impl AgentTool for CasePassTool {
             ilk: member.ilk.clone(),
             label: label.clone(),
         };
-        let alarms = match store.pass(&case.id, &party, &line, now_ms) {
+        let alarms = match store.pass(&case.id, &party, &line, joins.as_ref(), now_ms) {
             Ok(Ok(alarms)) => alarms,
             Ok(Err(refusal)) => {
                 return Ok(access.not_recorded(tool, Some(&case.id), &sent, &refusal.message()))
@@ -4815,6 +4841,91 @@ mod tests {
             json!([{"from": "Ana López (ana@papelera.example)", "text": "¿Recibieron el remito?",
                     "at": "2026-12-11T13:00:00Z"}])
         );
+    }
+
+    /// FINDINGS A-498: a case passed already, whose contact writes again in a new conversation,
+    /// goes on with that message forwarded; the new conversation joins the case, which stays
+    /// closed as passed, and the answer in it goes with the new owner in copy.
+    #[tokio::test]
+    async fn a_passed_case_s_message_in_a_new_conversation_goes_on() {
+        use crate::org_chart::tests::{papeles_source, LAURA, TEMPORAL};
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let old = CapabilityConversation {
+            thread_id: "thread:sha256:vieja".to_string(),
+            reply_target: Some(
+                json!({"kind": "mail_new", "params": {"thread": "thread:sha256:vieja"}}),
+            ),
+            ..new_conversation(ANA)
+        };
+        let id = store
+            .open_case(
+                &NewCase {
+                    what: "the signed delivery note".to_string(),
+                    people: vec![CasePerson {
+                        ilk: ANA.to_string(),
+                        role: CaseRole::For,
+                        label: "ana@papelera.example".to_string(),
+                    }],
+                    conversations: vec![CaseConversation {
+                        conversation: old,
+                        joined: CaseJoin::AskedIn,
+                    }],
+                    ..NewCase::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .unwrap();
+        let laura = CaseParty {
+            ilk: LAURA.to_string(),
+            label: "Laura Sur (Asistente de ventas)".to_string(),
+        };
+        store
+            .pass(&id, &laura, "You passed it to Laura Sur.", None, T0)
+            .unwrap()
+            .unwrap();
+        let closure = store
+            .case(&id, CASE_LOG_SHOWN)
+            .unwrap()
+            .unwrap()
+            .closed
+            .expect("closed as passed");
+        // Ana writes again, in a new conversation.
+        let mail = anas_mail();
+        let origin = TurnOrigin {
+            written: TextV1Payload::from_value(&mail.payload)
+                .ok()
+                .and_then(|payload| payload.content),
+            forwardable: Some(mail),
+            ..origin_in(new_conversation(ANA))
+        };
+        let (mut access, mut sent) = tools_of(&sy_timer, Some(TEMPORAL), origin);
+        access.chart = Some(papeles_source());
+        let passed = call(
+            &CasePassTool {
+                access: access.clone(),
+            },
+            json!({"case": id.as_str(), "to": "Laura Sur", "why": "Ana escribió de nuevo."}),
+        )
+        .await;
+        assert_eq!(passed["status"], "ok", "{passed}");
+        let introduce = passed["introduce"].as_str().unwrap();
+        assert!(introduce.contains("Your answer to"), "{introduce}");
+        let message = sent.recv().await.expect("her message, on");
+        let text = message.payload["content"].as_str().expect("its text");
+        assert_eq!(text.matches("Va el remito firmado.").count(), 1, "{text}");
+        let case = store.case(&id, CASE_LOG_SHOWN).unwrap().unwrap();
+        assert_eq!(case.closed, Some(closure), "it stays closed as passed");
+        assert!(case
+            .conversations
+            .iter()
+            .any(|entry| entry.conversation.thread_id == "thread:sha256:nueva"));
+        assert_eq!(
+            access.copies.of_thread("thread:sha256:nueva"),
+            vec!["laura@ed.example".to_string()]
+        );
+        assert!(access.copies.of_thread("thread:sha256:vieja").is_empty());
     }
 
     /// FINDINGS A-497: a person is named by identity's name and their ICH, `<channel>://<address>`:
