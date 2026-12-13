@@ -1,7 +1,8 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine as _;
-use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig};
+use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit};
 use fluxbee_sdk::payload::TextV1Payload;
 use mail_parser::{Address, MessageParser, MimeHeaders};
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,11 @@ pub struct ModelInputOptions {
     pub max_attachments: usize,
     pub max_attachment_bytes: u64,
     pub max_attachment_text_chars: usize,
-    pub resolve_retry: Option<ResolveRetryConfig>,
+    /// How long the message's blobs not yet in the hive's are waited for, all of them at once
+    /// (`wait_for_files`): a message from another hive comes before them, as Syncthing brings them
+    /// in 11 to 14 s (docs/digital-executive-v1-files.md §6, FINDINGS A-338). None looks for each
+    /// once.
+    pub blob_wait: Option<Duration>,
     pub blob_root: Option<PathBuf>,
 }
 
@@ -44,7 +49,7 @@ impl Default for ModelInputOptions {
             max_attachments: DEFAULT_MAX_ATTACHMENTS,
             max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
             max_attachment_text_chars: DEFAULT_MAX_ATTACHMENT_TEXT_CHARS,
-            resolve_retry: None,
+            blob_wait: None,
             blob_root: None,
         }
     }
@@ -351,11 +356,31 @@ pub async fn resolve_model_input_from_payload_with_options(
     })?;
 
     let blob = blob_toolkit(options.blob_root.as_ref())?;
+    if let Some(wait) = options.blob_wait {
+        // Those it reads: its text's, and the files it gives the model. One that does not come is
+        // read as one that is not here.
+        let awaited = text_payload
+            .content_ref
+            .iter()
+            .chain(
+                text_payload
+                    .attachments
+                    .iter()
+                    .filter(|file| file.size <= options.max_attachment_bytes)
+                    .take(options.max_attachments),
+            )
+            .cloned()
+            .collect::<Vec<_>>();
+        if !awaited.is_empty() {
+            let cfg = blob_config(options.blob_root.as_ref());
+            crate::turn_files::wait_for_files(&cfg, &awaited, wait).await;
+        }
+    }
     let main_text = if let Some(inline) = text_payload.content {
         inline
     } else if let Some(content_ref) = text_payload.content_ref {
         validate_content_ref(&content_ref, options.max_attachment_bytes)?;
-        load_blob_text(&blob, &content_ref, "content_ref", options.resolve_retry).await?
+        load_blob_text(&blob, &content_ref, "content_ref").await?
     } else {
         String::new()
     };
@@ -438,7 +463,7 @@ async fn read_attachment(
             options.max_attachment_bytes / (1024 * 1024)
         ));
     }
-    match read_blob_bytes(blob, attachment, "attachments[]", options.resolve_retry).await {
+    match read_blob_bytes(blob, attachment, "attachments[]").await {
         Ok(data) => attachment_content(&attachment.mime, data, options.multimodal),
         Err(err) => {
             // The code alone: the error names the blob, which is the permission to read it (A-106).
@@ -541,19 +566,21 @@ fn mail_text(raw: &[u8]) -> Option<String> {
     Some(text.trim_end().to_string()).filter(|text| !text.is_empty())
 }
 
+/// The hive's blob, the same root as the turn's files (`BlobConfig::default`, FINDINGS A-499), or
+/// `blob_root_override` (a test's).
+fn blob_config(blob_root_override: Option<&PathBuf>) -> BlobConfig {
+    let mut cfg = BlobConfig::default();
+    if let Some(root) = blob_root_override {
+        cfg.blob_root = root.clone();
+    }
+    cfg
+}
+
+/// The store of `blob_config`.
 fn blob_toolkit(
     blob_root_override: Option<&PathBuf>,
 ) -> std::result::Result<BlobToolkit, ModelInputPayloadError> {
-    let blob_root = blob_root_override
-        .map(|v| v.to_string_lossy().to_string())
-        .or_else(|| env_nonempty("FLUXBEE_BLOB_ROOT"))
-        .or_else(|| env_nonempty("BLOB_ROOT"))
-        .unwrap_or_else(|| "/var/lib/fluxbee/blob".to_string());
-    let cfg = BlobConfig {
-        blob_root: PathBuf::from(blob_root),
-        ..Default::default()
-    };
-    BlobToolkit::new(cfg)
+    BlobToolkit::new(blob_config(blob_root_override))
         .map_err(|err| ModelInputPayloadError::BlobToolkitUnavailable(err.to_string()))
 }
 
@@ -561,24 +588,19 @@ async fn load_blob_text(
     blob: &BlobToolkit,
     blob_ref: &BlobRef,
     field: &str,
-    resolve_retry: Option<ResolveRetryConfig>,
 ) -> std::result::Result<String, ModelInputPayloadError> {
-    let data = read_blob_bytes(blob, blob_ref, field, resolve_retry).await?;
+    let data = read_blob_bytes(blob, blob_ref, field).await?;
     Ok(String::from_utf8_lossy(&data).to_string())
 }
 
-/// Reads a blob checked against its BlobRef (FINDINGS A-56), waiting for it to arrive when asked.
+/// Reads a blob checked against its BlobRef (FINDINGS A-56): one not here is not waited for, which
+/// `ModelInputOptions::blob_wait` did before.
 async fn read_blob_bytes(
     blob: &BlobToolkit,
     blob_ref: &BlobRef,
     field: &str,
-    resolve_retry: Option<ResolveRetryConfig>,
 ) -> std::result::Result<Vec<u8>, ModelInputPayloadError> {
-    let read = match resolve_retry {
-        Some(cfg) => blob.read_blob_with_retry(blob_ref, cfg).await,
-        None => blob.read_blob_async(blob_ref).await,
-    };
-    read.map_err(|err| {
+    blob.read_blob_async(blob_ref).await.map_err(|err| {
         if matches!(err, fluxbee_sdk::blob::BlobError::NotFound(_)) {
             ModelInputPayloadError::BlobNotFound(format!(
                 "Failed to resolve {field} blob '{}': {}",
@@ -632,13 +654,6 @@ fn attachment_text(text: &str, max_chars: usize, blob_ref: &BlobRef) -> String {
             &text[..cut]
         ),
     }
-}
-
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
 }
 
 /// Whether `content_ref`, the blob of the message's own text, can be read.
@@ -904,8 +919,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A message's text in a blob that comes after it, as from another hive, is waited for
+    /// (`blob_wait`, FINDINGS A-338).
     #[tokio::test]
-    async fn model_input_resolves_content_ref_with_retry_when_blob_appears_late() {
+    async fn model_input_waits_for_a_content_ref_that_comes_late() {
         let root = temp_blob_root();
         let toolkit = blob_toolkit(Some(&root)).expect("toolkit");
         // The real name and size of these bytes (read_blob checks them), staged in a scratch root.
@@ -941,11 +958,7 @@ mod tests {
             "attachments": []
         });
         let options = ModelInputOptions {
-            resolve_retry: Some(ResolveRetryConfig {
-                max_wait_ms: 500,
-                initial_delay_ms: 10,
-                backoff_factor: 1.4,
-            }),
+            blob_wait: Some(Duration::from_secs(2)),
             blob_root: Some(root.clone()),
             ..ModelInputOptions::default()
         };

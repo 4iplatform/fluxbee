@@ -62,7 +62,6 @@ use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
 const AI_RUNTIME_KIND: &str = "ai.generic";
-const DEFAULT_AGENT_ASSET_BLOB_ROOT: &str = "/var/lib/fluxbee/blob";
 const AGENT_ASSET_MAX_BYTES: u64 = 256 * 1024;
 /// A person's document is at most this, as SY.identity takes it (docs/digital-executive-v1-stage-2.md
 /// §1.2).
@@ -82,8 +81,9 @@ const READ_BLOB_PIECE_BYTES: usize = 64 * 1024;
 /// The most text `read_blob` returns to one message, in bytes, over all its calls: the tool loop
 /// sends every piece back to the model on each of its turns, up to `DEFAULT_MAX_TURNS`.
 const READ_BLOB_BUDGET_BYTES: usize = 192 * 1024;
-/// How long `read_blob` waits for a blob still on its way from another hive.
-const READ_BLOB_WAIT: Duration = Duration::from_secs(20);
+/// How long `read_blob` waits for a blob still on its way from another hive: as long as a turn
+/// waits for its files (`FILES_WAIT`), looking every half second.
+const READ_BLOB_WAIT: Duration = fluxbee_ai_sdk::FILES_WAIT;
 /// The files one reply carries at most: its channel's IO sends them in one message. A file holds
 /// what the model wrote in one call.
 const REPLY_FILES_MAX: usize = MESSAGE_FILES_MAX;
@@ -137,8 +137,11 @@ struct NodeSection {
 #[serde(default, deny_unknown_fields)]
 struct CognitiveDefinitionSection {
     poll_interval_secs: u64,
-    #[serde(default)]
-    blob_root: Option<String>,
+    /// What the configs an earlier version wrote carry, `null`: read, never written again. The
+    /// node's blob is the hive's, the SDK's root, so a value is refused
+    /// (`parse_effective_config_doc`, FINDINGS A-499).
+    #[serde(rename = "blob_root", skip_serializing)]
+    _blob_root: Option<()>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -221,7 +224,7 @@ impl Default for CognitiveDefinitionSection {
     fn default() -> Self {
         Self {
             poll_interval_secs: DEFAULT_COGNITIVE_POLL_INTERVAL_SECS,
-            blob_root: None,
+            _blob_root: None,
         }
     }
 }
@@ -681,6 +684,8 @@ impl Default for ControlPlaneState {
 #[derive(Debug, Clone)]
 struct CognitiveDefinitionRuntimeConfig {
     poll_interval: Duration,
+    /// The hive's blob, where the agent's assets and identity's documents are: the SDK's root, the
+    /// same as the turn's files (FINDINGS A-499).
     blob_root: PathBuf,
 }
 
@@ -689,10 +694,7 @@ impl From<CognitiveDefinitionSection> for CognitiveDefinitionRuntimeConfig {
         let poll_secs = value.poll_interval_secs.clamp(1, 300);
         Self {
             poll_interval: Duration::from_secs(poll_secs),
-            blob_root: value
-                .blob_root
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_AGENT_ASSET_BLOB_ROOT)),
+            blob_root: fluxbee_sdk::blob::BlobConfig::default().blob_root,
         }
     }
 }
@@ -984,17 +986,19 @@ impl AiNode for GenericAiNode {
             }
         };
 
+        // The message's files from another hive come by Syncthing in 11 to 14 s, after it
+        // (docs/digital-executive-v1-files.md §6): its turn waits for them, `FILES_WAIT` at most in
+        // all from here, before the model reads them (FINDINGS A-338).
+        let files_until = std::time::Instant::now() + fluxbee_ai_sdk::FILES_WAIT;
         // A capability's later result carries the files it returned as attachments
-        // (docs/digital-executive-v1-layer-3.md §14, step 4): from a door on another hive they come
-        // by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6), after the result, so
-        // its turn waits for them as `ask_capability` waits for those of an answer, before the
-        // model reads them. Those that arrived are the turn's, which its answer carries unless a
-        // message takes them; the others are none.
+        // (docs/digital-executive-v1-layer-3.md §14, step 4), waited for as `ask_capability` waits
+        // for those of an answer. Those that arrived are the turn's, which its answer carries unless
+        // a message takes them; the others are none.
         if capability_result.is_some() && !behavior_ctx.origin.returned.is_empty() {
             let missing = fluxbee_ai_sdk::wait_for_files(
                 &fluxbee_sdk::blob::BlobConfig::default(),
                 &behavior_ctx.origin.returned,
-                fluxbee_ai_sdk::RETURNED_FILES_WAIT,
+                files_until.saturating_duration_since(std::time::Instant::now()),
             )
             .await;
             if !missing.is_empty() {
@@ -1017,6 +1021,9 @@ impl AiNode for GenericAiNode {
             if msg.meta.msg_type.eq_ignore_ascii_case("user") {
                 let options = ModelInputOptions {
                     multimodal: matches!(&behavior, NodeBehavior::AiChat(ai) if ai.multimodal),
+                    blob_wait: Some(
+                        files_until.saturating_duration_since(std::time::Instant::now()),
+                    ),
                     ..ModelInputOptions::default()
                 };
                 match resolve_model_input_from_payload_with_options(&msg.payload, &options).await {
@@ -2886,7 +2893,7 @@ impl GenericAiNode {
                     "ai.generic defaults behavior.multimodal=true unless explicitly overridden.",
                     "Cognitive role/skill/handbook prompt definition is loaded from identity SHM and blob://agent-assets/<hash>.json.",
                     "The prompt is the agent ILK's definition; while it has none (no hashes, no asset loaded, ILK not found) the model runs a fixed unconfigured prompt.",
-                    "config.runtime.cognitive_definition (poll_interval_secs, blob_root) applies at the next start.",
+                    "config.runtime.cognitive_definition (poll_interval_secs) applies at the next start; a blob_root is refused: the node's blob is the hive's.",
                     "config.speaks_as (an ilk:<uuid>) names the person this agent speaks as, a Digital Executive's for its conscious: its solution replies carry that person as src_ilk while identity confirms it (this node's ILK works for the person, in the role conscious), and its own ILK otherwise; NODE_STATUS_GET's extensions.speaks_as says which and why. It applies at the next start.",
                     "config.runtime.immediate_memory is refused: the agent's memory is the cognition package of its conversation, which the router attaches to its messages; ai.generic keeps none of its own."
                 ]
@@ -6786,10 +6793,7 @@ impl AgentTool for ReadBlobTool {
         }
         let read = async {
             let blob = fluxbee_sdk::blob::BlobToolkit::new(self.blob.clone())?;
-            let wait = fluxbee_sdk::blob::ResolveRetryConfig {
-                max_wait_ms: self.wait.as_millis() as u64,
-                ..fluxbee_sdk::blob::ResolveRetryConfig::default()
-            };
+            let wait = fluxbee_sdk::blob::ResolveRetryConfig::steady(self.wait);
             blob.read_blob_by_name_with_retry(blob_name, READ_BLOB_MAX_BYTES, wait)
                 .await
         };
@@ -7525,6 +7529,21 @@ fn parse_effective_config_doc(
         return Err(
             "runtime.immediate_memory is not accepted: ai.generic keeps no memory of its own; \
              an agent's memory is the cognition package of its conversation"
+                .into(),
+        );
+    }
+    // FINDINGS A-499: the node's blob is the hive's, the SDK's root, as the turn's files are. The
+    // configs an earlier version wrote carry `blob_root: null`, which is read and never written
+    // again; a value is refused with the reason.
+    if config
+        .get("runtime")
+        .and_then(|runtime| runtime.get("cognitive_definition"))
+        .and_then(|section| section.get("blob_root"))
+        .is_some_and(|root| !root.is_null())
+    {
+        return Err(
+            "runtime.cognitive_definition.blob_root is not accepted: the node's blob is the \
+             hive's"
                 .into(),
         );
     }
@@ -9642,12 +9661,31 @@ mod tests {
         // BUG-3: the managed bootstrap must honor runtime.cognitive_definition (previously ignored).
         let configured = parse_effective_config_doc(&json!({
             "behavior": {"kind": "ai_chat", "model": "gpt-5.5"},
-            "runtime": {"cognitive_definition": {"poll_interval_secs": 30, "blob_root": "/srv/blob"}}
+            "runtime": {"cognitive_definition": {"poll_interval_secs": 30}}
         }))
         .expect("config parses");
         let section = effective_cognitive_section(Some(&configured));
         assert_eq!(section.poll_interval_secs, 30);
-        assert_eq!(section.blob_root.as_deref(), Some("/srv/blob"));
+        // The blob is the hive's, the SDK's root: a config cannot name another (FINDINGS A-499);
+        // the `null` the configs an earlier version wrote carry is read.
+        let refused = parse_effective_config_doc(&json!({
+            "behavior": {"kind": "ai_chat", "model": "gpt-5.5"},
+            "runtime": {"cognitive_definition": {"poll_interval_secs": 30, "blob_root": "/srv/blob"}}
+        }))
+        .expect_err("a blob root refused");
+        assert!(
+            refused.to_string().contains("blob_root is not accepted"),
+            "{refused}"
+        );
+        let earlier = parse_effective_config_doc(&json!({
+            "behavior": {"kind": "ai_chat", "model": "gpt-5.5"},
+            "runtime": {"cognitive_definition": {"poll_interval_secs": 30, "blob_root": null}}
+        }))
+        .expect("an earlier config parses");
+        assert_eq!(
+            effective_cognitive_section(Some(&earlier)).poll_interval_secs,
+            30
+        );
         // No config, or a config without it: the defaults.
         for config in [None, Some(&EffectiveConfigDocument::default())] {
             let section = effective_cognitive_section(config);
@@ -9655,7 +9693,6 @@ mod tests {
                 section.poll_interval_secs,
                 DEFAULT_COGNITIVE_POLL_INTERVAL_SECS
             );
-            assert!(section.blob_root.is_none());
         }
     }
 
@@ -10594,7 +10631,7 @@ mod tests {
         let runtime = serde_json::to_value(&doc).expect("serialize")["runtime"].clone();
         assert_eq!(
             runtime,
-            json!({"cognitive_definition": {"poll_interval_secs": 10, "blob_root": null}})
+            json!({"cognitive_definition": {"poll_interval_secs": 10}})
         );
         // What it writes reads back.
         assert!(

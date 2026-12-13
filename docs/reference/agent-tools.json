@@ -2344,6 +2344,10 @@
           "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
         },
         {
+          "code": "file_not_here",
+          "meaning": "A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked."
+        },
+        {
           "code": "file_not_written",
           "meaning": "A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help."
         },
@@ -2484,6 +2488,10 @@
         {
           "code": "file_gone",
           "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
+        },
+        {
+          "code": "file_not_here",
+          "meaning": "A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked."
         },
         {
           "code": "file_not_written",
@@ -2974,6 +2982,10 @@
         {
           "code": "file_gone",
           "meaning": "A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked."
+        },
+        {
+          "code": "file_not_here",
+          "meaning": "A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked."
         },
         {
           "code": "file_not_written",

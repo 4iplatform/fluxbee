@@ -13,12 +13,16 @@
 //!   whoever wrote, and a case is told only to its own people. Those of the message and of the
 //!   alarm never go in it by themselves.
 //! - **A name finds one file,** whatever its case: one it is not, or two it is, are refused, and
-//!   nothing goes.
+//!   nothing goes. A file it finds that is not in the blob yet is waited for while the blob may
+//!   still get it (`TurnFiles::named_when_here`); one past the days the blob keeps a file is gone.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig};
+use chrono::{NaiveDate, Utc};
+use fluxbee_sdk::blob::{
+    BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig, BLOB_ACTIVE_RETAIN_DAYS,
+};
 use serde_json::{json, Value};
 
 use crate::errors::{AiSdkError, Result};
@@ -31,16 +35,18 @@ use crate::turn_origin::TurnOrigin;
 /// sends them in one message.
 pub const MESSAGE_FILES_MAX: usize = 8;
 
-/// How long a turn waits for the files a capability returns, for all of them, in its hive's blob
-/// (docs/digital-executive-v1-layer-3.md §14, step 4): as long as ai.generic's `read_blob` waits
-/// for a blob, past the 11 to 14 s Syncthing takes between two hives
-/// (docs/digital-executive-v1-files.md §6).
-pub const RETURNED_FILES_WAIT: Duration = Duration::from_secs(20);
+/// How long a turn waits for files not yet in its hive's blob, for all it waits for at once: those
+/// a capability returns (docs/digital-executive-v1-layer-3.md §14, step 4), those a tool names
+/// (`TurnFiles::named_when_here`) and those of the message it answers
+/// (`ModelInputOptions::blob_wait`), and ai.generic's `read_blob` for a blob: past the 11 to 14 s
+/// Syncthing takes between two hives (docs/digital-executive-v1-files.md §6).
+pub const FILES_WAIT: Duration = Duration::from_secs(20);
 
 /// What the tools that take `files` name their refusals with (their cards' `errors`).
 const NO_SUCH_FILE: &str = "no_such_file";
 const TWO_FILES_NAMED: &str = "two_files_named";
 const FILE_GONE: &str = "file_gone";
+const FILE_NOT_HERE: &str = "file_not_here";
 const FILE_NOT_WRITTEN: &str = "file_not_written";
 
 const NO_SUCH_FILE_MEANING: &str = "A name in `files` is no file of your turn: the message names \
@@ -51,6 +57,10 @@ const TWO_FILES_NAMED_MEANING: &str = "Two files of your turn have a name in `fi
 
 const FILE_GONE_MEANING: &str = "A file in `files` is no longer kept: the blob keeps a file 30 \
     days. Nothing was done: tell whoever asked.";
+
+const FILE_NOT_HERE_MEANING: &str = "A file in `files` is not here yet: it may still be on its way \
+    from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever \
+    asked.";
 
 const FILE_NOT_WRITTEN_MEANING: &str = "A file you made could not be written to go. Nothing was \
     done; `retryable` says whether trying again may help.";
@@ -203,9 +213,10 @@ fn put_by_name(files: &mut Vec<BlobRef>, file: BlobRef) {
 }
 
 /// The files of `files` that are not in `blob` after waiting `wait` at most for all of them, each
-/// as `read_blob` waits for a blob (`resolve_with_retry`): a file from another hive comes by
-/// Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6). Past `wait`, each is looked for
-/// once. A ref that is no blob's is one of them; all are, when the store cannot be opened.
+/// looked for every half second as `read_blob` looks for a blob (`ResolveRetryConfig::steady`): a
+/// file from another hive comes by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6).
+/// Past `wait`, each is looked for once. A ref that is no blob's is one of them; all are, when the
+/// store cannot be opened.
 pub async fn wait_for_files(blob: &BlobConfig, files: &[BlobRef], wait: Duration) -> Vec<BlobRef> {
     let Ok(store) = BlobToolkit::new(blob.clone()) else {
         return files.to_vec();
@@ -213,15 +224,34 @@ pub async fn wait_for_files(blob: &BlobConfig, files: &[BlobRef], wait: Duration
     let until = Instant::now() + wait;
     let mut missing = Vec::new();
     for file in files {
-        let retry = ResolveRetryConfig {
-            max_wait_ms: until.saturating_duration_since(Instant::now()).as_millis() as u64,
-            ..ResolveRetryConfig::default()
-        };
+        let retry = ResolveRetryConfig::steady(until.saturating_duration_since(Instant::now()));
         if store.resolve_with_retry(file, retry).await.is_err() {
             missing.push(file.clone());
         }
     }
     missing
+}
+
+/// Whether a file of `spool_day` is past the days the blob keeps one, on `today`
+/// (`BLOB_ACTIVE_RETAIN_DAYS`): its GC may have let it go, by the file's time, which is its day's.
+/// Before them, a file not in the blob may still come. A day that is no date is past them: no
+/// blob is found by it.
+fn past_its_days(spool_day: &str, today: NaiveDate) -> bool {
+    match NaiveDate::parse_from_str(spool_day.trim(), "%Y-%m-%d") {
+        Ok(day) => today.signed_duration_since(day).num_days() >= BLOB_ACTIVE_RETAIN_DAYS as i64,
+        Err(_) => true,
+    }
+}
+
+/// The names of `names`, trimmed, each once, in the order first named.
+fn wanted(names: &[String]) -> Vec<&str> {
+    let mut wanted: Vec<&str> = Vec::new();
+    for name in names.iter().map(|name| name.trim()) {
+        if !wanted.iter().any(|earlier| same_name(earlier, name)) {
+            wanted.push(name);
+        }
+    }
+    wanted
 }
 
 impl TurnFiles {
@@ -383,22 +413,90 @@ impl TurnFiles {
         AnswerFiles { made, returned }
     }
 
+    /// `named`, once the files `names` names that may still come are in the blob, `wait` at most
+    /// for all of them (`wait_for_files`): a file of a message from another hive comes by Syncthing
+    /// in 11 to 14 s (docs/digital-executive-v1-files.md §6). Those are the files of the message, of
+    /// the alarm and of capabilities that a name alone finds, within the days the blob keeps a file
+    /// (`on_their_way`); one that does not come is refused, `file_not_here`, and nothing goes.
+    pub(crate) async fn named_when_here(
+        &self,
+        tool: &str,
+        names: &[String],
+        wait: Duration,
+    ) -> Result<std::result::Result<NamedFiles, Value>> {
+        let awaited = self.on_their_way(names);
+        if !awaited.is_empty() {
+            wait_for_files(&self.blob, &awaited, wait).await;
+        }
+        self.named(tool, names)
+    }
+
+    /// The files `names` names that are not in the blob but may still come: each one of the
+    /// message, of the alarm or of a capability that its name alone finds (no file the turn made
+    /// has it, nor another), not past the days the blob keeps a file (`past_its_days`). None past
+    /// `MESSAGE_FILES_MAX` names, which `named` refuses.
+    fn on_their_way(&self, names: &[String]) -> Vec<BlobRef> {
+        let wanted = wanted(names);
+        if wanted.is_empty() || wanted.len() > MESSAGE_FILES_MAX {
+            return Vec::new();
+        }
+        let Ok(blob) = BlobToolkit::new(self.blob.clone()) else {
+            return Vec::new();
+        };
+        let returned = self
+            .returned()
+            .iter()
+            .map(|returned| returned.blob.clone())
+            .collect::<Vec<_>>();
+        let made = self.made();
+        let today = Utc::now().date_naive();
+        let mut awaited: Vec<BlobRef> = Vec::new();
+        for name in wanted {
+            if made.iter().any(|made| same_name(&made.file.filename, name)) {
+                continue;
+            }
+            if let [one] = self.theirs(&returned, name).as_slice() {
+                if !blob.exists(one) && !past_its_days(&one.spool_day, today) {
+                    awaited.push((*one).clone());
+                }
+            }
+        }
+        awaited
+    }
+
+    /// The files of the message, those of the alarm and those capabilities `returned` that are
+    /// named `name`, each blob once.
+    fn theirs<'a>(&'a self, returned: &'a [BlobRef], name: &str) -> Vec<&'a BlobRef> {
+        let mut theirs: Vec<&BlobRef> = Vec::new();
+        for found in self
+            .received
+            .iter()
+            .chain(&self.held)
+            .chain(returned)
+            .filter(|found| same_name(&found.filename_original, name))
+        {
+            if !theirs
+                .iter()
+                .any(|earlier| earlier.blob_name == found.blob_name)
+            {
+                theirs.push(found);
+            }
+        }
+        theirs
+    }
+
     /// The files `names` names, each once, in the order named (`NamedFiles`): a file made in this
     /// turn, written to the blob now if nothing wrote it yet; one of the message the turn answers;
     /// one its alarm kept; one a capability returned in it. Or `tool`'s refusal, and nothing goes:
-    /// `no_such_file`, `two_files_named`, `file_gone`, `file_not_written`. Past `MESSAGE_FILES_MAX`
-    /// names, an argument error.
+    /// `no_such_file`, `two_files_named`, `file_gone`, `file_not_here`, `file_not_written`. Past
+    /// `MESSAGE_FILES_MAX` names, an argument error. A file not in the blob is refused at once:
+    /// `named_when_here` waits for those that may still come.
     pub(crate) fn named(
         &self,
         tool: &str,
         names: &[String],
     ) -> Result<std::result::Result<NamedFiles, Value>> {
-        let mut wanted: Vec<&str> = Vec::new();
-        for name in names.iter().map(|name| name.trim()) {
-            if !wanted.iter().any(|earlier| same_name(earlier, name)) {
-                wanted.push(name);
-            }
-        }
+        let wanted = wanted(names);
         if wanted.len() > MESSAGE_FILES_MAX {
             return Err(AiSdkError::Protocol(format!(
                 "{tool}: `files` names {} files, past the {MESSAGE_FILES_MAX} one message carries",
@@ -419,25 +517,12 @@ impl TurnFiles {
             .map(|returned| returned.blob.clone())
             .collect::<Vec<_>>();
         let mut made = self.made();
+        let today = Utc::now().date_naive();
         for name in wanted {
             let ours = made
                 .iter()
                 .position(|made| same_name(&made.file.filename, name));
-            let mut theirs: Vec<&BlobRef> = Vec::new();
-            for found in self
-                .received
-                .iter()
-                .chain(&self.held)
-                .chain(&returned)
-                .filter(|found| same_name(&found.filename_original, name))
-            {
-                if !theirs
-                    .iter()
-                    .any(|earlier| earlier.blob_name == found.blob_name)
-                {
-                    theirs.push(found);
-                }
-            }
+            let theirs = self.theirs(&returned, name);
             match (ours, theirs.as_slice()) {
                 (None, []) => return Ok(Err(self.no_such_file(tool, name, &made, &returned))),
                 (Some(_), [_, ..]) | (None, [_, _, ..]) => {
@@ -453,15 +538,28 @@ impl TurnFiles {
                 }
                 (None, [one]) => {
                     if !blob.exists(one) {
-                        return Ok(Err(tool_error(
-                            tool,
-                            FILE_GONE,
-                            &format!(
-                                "{name:?} is no longer kept: the blob keeps a file 30 days. \
-                                 Nothing was done: tell whoever asked."
-                            ),
-                            false,
-                        )));
+                        return Ok(Err(if past_its_days(&one.spool_day, today) {
+                            tool_error(
+                                tool,
+                                FILE_GONE,
+                                &format!(
+                                    "{name:?} is no longer kept: the blob keeps a file 30 days. \
+                                     Nothing was done: tell whoever asked."
+                                ),
+                                false,
+                            )
+                        } else {
+                            tool_error(
+                                tool,
+                                FILE_NOT_HERE,
+                                &format!(
+                                    "{name:?} is not here yet: it may still be on its way from \
+                                     another hive. Nothing was done: try again in a while, and \
+                                     if it has not come, tell whoever asked."
+                                ),
+                                true,
+                            )
+                        }));
                     }
                     named.blobs.push((*one).clone());
                 }
@@ -569,6 +667,7 @@ pub(crate) fn files_errors() -> Vec<ToolErrorCode> {
         ToolErrorCode::new(NO_SUCH_FILE, NO_SUCH_FILE_MEANING),
         ToolErrorCode::new(TWO_FILES_NAMED, TWO_FILES_NAMED_MEANING),
         ToolErrorCode::new(FILE_GONE, FILE_GONE_MEANING),
+        ToolErrorCode::new(FILE_NOT_HERE, FILE_NOT_HERE_MEANING),
         ToolErrorCode::new(FILE_NOT_WRITTEN, FILE_NOT_WRITTEN_MEANING),
     ]
 }
@@ -632,6 +731,13 @@ mod tests {
 
     fn code(refusal: &Value) -> &str {
         refusal["error_code"].as_str().unwrap_or_default()
+    }
+
+    /// The spool day `days` days before today's.
+    fn days_ago(days: u64) -> String {
+        (Utc::now().date_naive() - chrono::Days::new(days))
+            .format("%F")
+            .to_string()
     }
 
     /// §2: a name finds a file the turn made, one of its message, or one its alarm kept, whatever its
@@ -699,7 +805,8 @@ mod tests {
     }
 
     /// §2: a name that is no file of the turn, or that names two, is refused, naming the turn's
-    /// files; a kept file the blob let go is gone; past eight names, an argument error.
+    /// files; a kept file not in the blob is not here yet within the days the blob keeps one, which
+    /// trying again may mend, and gone past them (A-500); past eight names, an argument error.
     #[test]
     fn a_name_that_finds_none_or_two_is_refused() {
         let root = blob_root("refused");
@@ -745,22 +852,98 @@ mod tests {
             .expect("blob")
             .resolve(&pedido);
         std::fs::remove_file(gone).expect("the GC takes it");
-        let kept = TurnFiles::new(Vec::new(), vec![pedido]).in_blob(store(&root));
-        assert_eq!(
-            code(
-                &kept
-                    .named("case_write", &names(&["pedido.pdf"]))
-                    .expect("arguments")
-                    .expect_err("refused")
-            ),
-            FILE_GONE
-        );
+        let kept = TurnFiles::new(Vec::new(), vec![pedido.clone()]).in_blob(store(&root));
+        let refusal = kept
+            .named("case_write", &names(&["pedido.pdf"]))
+            .expect("arguments")
+            .expect_err("refused");
+        assert_eq!(code(&refusal), FILE_NOT_HERE);
+        assert_eq!(refusal["retryable"], json!(true));
+        let old = BlobRef {
+            spool_day: days_ago(BLOB_ACTIVE_RETAIN_DAYS),
+            ..pedido
+        };
+        let kept = TurnFiles::new(Vec::new(), vec![old]).in_blob(store(&root));
+        let refusal = kept
+            .named("case_write", &names(&["pedido.pdf"]))
+            .expect("arguments")
+            .expect_err("refused");
+        assert_eq!(code(&refusal), FILE_GONE);
+        assert_eq!(refusal["retryable"], json!(false));
 
         let nine = (0..=MESSAGE_FILES_MAX)
             .map(|at| format!("f{at}.csv"))
             .collect::<Vec<_>>();
         assert!(files.named("case_write", &nine).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A-500: a file is past its days from the 30th day after its own, when the blob's GC may let
+    /// it go; before them, or on a day ahead of this hive's, a file not here may still come.
+    #[test]
+    fn a_file_is_past_its_days_from_the_thirtieth() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 13).expect("a day");
+        assert!(!past_its_days("2026-11-14", today), "29 days");
+        assert!(past_its_days("2026-11-13", today), "30 days");
+        assert!(!past_its_days("2026-12-14", today), "a day ahead");
+        assert!(past_its_days("13/12/2026", today), "no date");
+    }
+
+    /// A-500: a file of the message not in the blob yet is waited for, and named once it comes; one
+    /// that does not come is not here yet, which trying again may mend; one past the days the blob
+    /// keeps a file is gone, and not waited for.
+    #[tokio::test]
+    async fn a_named_file_on_its_way_is_waited_for() {
+        let (root, other_hive) = (blob_root("on-its-way"), blob_root("on-its-way-elsewhere"));
+        let late = received(&other_hive, "pedido.pdf", b"%PDF-1.7 pedido");
+        let never = received(&other_hive, "remito.pdf", b"%PDF-1.7 remito");
+        let old = BlobRef {
+            spool_day: days_ago(BLOB_ACTIVE_RETAIN_DAYS + 1),
+            ..received(&other_hive, "factura.pdf", b"%PDF-1.7 factura")
+        };
+        let files =
+            TurnFiles::new(vec![late.clone(), never, old], Vec::new()).in_blob(store(&root));
+        let syncthing = {
+            let (from, to, late) = (other_hive.clone(), root.clone(), late.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                arrive(&from, &to, &late);
+            })
+        };
+        let named = files
+            .named_when_here(
+                "case_write",
+                &names(&["pedido.pdf"]),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("arguments")
+            .expect("it came");
+        syncthing.await.expect("Syncthing");
+        assert_eq!(named.blobs, [late]);
+
+        let refusal = files
+            .named_when_here(
+                "case_tell",
+                &names(&["remito.pdf"]),
+                Duration::from_millis(600),
+            )
+            .await
+            .expect("arguments")
+            .expect_err("it did not come");
+        assert_eq!(code(&refusal), FILE_NOT_HERE);
+        assert_eq!(refusal["retryable"], json!(true));
+
+        let started = Instant::now();
+        let refusal = files
+            .named_when_here("task_add", &names(&["factura.pdf"]), Duration::from_secs(5))
+            .await
+            .expect("arguments")
+            .expect_err("gone");
+        assert_eq!(code(&refusal), FILE_GONE);
+        assert!(started.elapsed() < Duration::from_secs(4), "not waited for");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&other_hive);
     }
 
     /// `file`, written to another hive's blob under `from`, reaches the one under `to`, as

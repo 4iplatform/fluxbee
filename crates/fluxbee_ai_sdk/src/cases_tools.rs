@@ -60,7 +60,7 @@ use crate::tasks_tools::{
     arguments, not_confirmed_error, tool_error, within, TaskTimers, NOT_CONFIRMED, TOO_LONG,
 };
 use crate::text_payload::{build_text_response_with_options, TextResponseOptions};
-use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
+use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles, FILES_WAIT};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
     mailbox_of, name_matches, open_conversation, resolve_to, words_of, Mailbox, Recipient,
@@ -1269,13 +1269,14 @@ impl CaseAccess {
         })
     }
 
-    /// The files `names` names, of the turn (`TurnFiles::named`), or the tool's refusal.
-    fn files(
+    /// The files `names` names, of the turn, once those that may still come are here
+    /// (`TurnFiles::named_when_here`), or the tool's refusal.
+    async fn files(
         &self,
         tool: &str,
         names: &[String],
     ) -> Result<std::result::Result<NamedFiles, Value>> {
-        self.files.named(tool, names)
+        self.files.named_when_here(tool, names, FILES_WAIT).await
     }
 
     /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), with the message it
@@ -1983,7 +1984,7 @@ impl AgentTool for CaseWriteTool {
             Err(error) => return Ok(refused(error)),
         };
         // Its files: files of the turn, by name.
-        let files = match access.files(tool, &args.files)? {
+        let files = match access.files(tool, &args.files).await? {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
@@ -2441,7 +2442,7 @@ impl AgentTool for CaseTellTool {
             Err(error) => return Ok(refused(error)),
         };
         // Its files: files of the turn, by name.
-        let files = match access.files(tool, &args.files)? {
+        let files = match access.files(tool, &args.files).await? {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
@@ -3117,7 +3118,7 @@ impl AgentTool for CasePassTool {
         }
         // What goes with it: the case, its contact, and, when this turn is in its conversation, the
         // conversation and the message answered, forwarded with its files.
-        let files = match access.files(tool, &[])? {
+        let files = match access.files(tool, &[]).await? {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
@@ -3608,6 +3609,7 @@ mod tests {
                 "no_such_file",
                 "two_files_named",
                 "file_gone",
+                "file_not_here",
                 "file_not_written",
                 NOT_SENT,
                 NOT_RECORDED,
@@ -3628,6 +3630,7 @@ mod tests {
                 "no_such_file",
                 "two_files_named",
                 "file_gone",
+                "file_not_here",
                 "file_not_written",
                 NOT_SENT,
                 NOT_RECORDED,

@@ -28,6 +28,8 @@ pub mod constants {
     pub const BLOB_RETRY_MAX_MS: u64 = 5_000;
     pub const BLOB_RETRY_INITIAL_MS: u64 = 100;
     pub const BLOB_RETRY_BACKOFF: f64 = 2.0;
+    /// The step of a steady wait for a blob (`ResolveRetryConfig::steady`).
+    pub const BLOB_RETRY_STEADY_MS: u64 = 500;
     pub const BLOB_STAGING_TTL_HOURS: u64 = 24;
     pub const BLOB_ACTIVE_RETAIN_DAYS: u64 = 30;
     pub const BLOB_DEFAULT_MAX_BYTES: u64 = 100 * 1024 * 1024;
@@ -38,7 +40,7 @@ pub mod constants {
 pub use constants::{
     BLOB_ACTIVE_RETAIN_DAYS, BLOB_DEFAULT_MAX_BYTES, BLOB_HASH_LEN, BLOB_MAX_EXT_CHARS,
     BLOB_NAME_ALLOWED, BLOB_NAME_MAX_CHARS, BLOB_PREFIX_LEN, BLOB_RETRY_BACKOFF,
-    BLOB_RETRY_INITIAL_MS, BLOB_RETRY_MAX_MS, BLOB_STAGING_TTL_HOURS,
+    BLOB_RETRY_INITIAL_MS, BLOB_RETRY_MAX_MS, BLOB_RETRY_STEADY_MS, BLOB_STAGING_TTL_HOURS,
     TEXT_V1_DEFAULT_OVERHEAD_BYTES,
 };
 
@@ -72,6 +74,19 @@ impl Default for ResolveRetryConfig {
             max_wait_ms: BLOB_RETRY_MAX_MS,
             initial_delay_ms: BLOB_RETRY_INITIAL_MS,
             backoff_factor: BLOB_RETRY_BACKOFF,
+        }
+    }
+}
+
+impl ResolveRetryConfig {
+    /// A wait of `wait` at most that looks every half second (`BLOB_RETRY_STEADY_MS`): a blob from
+    /// another hive comes by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6), which
+    /// the default's doubling delay, made for 5 s, sees seconds late (FINDINGS A-500).
+    pub fn steady(wait: Duration) -> Self {
+        Self {
+            max_wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            initial_delay_ms: BLOB_RETRY_STEADY_MS,
+            backoff_factor: 1.0,
         }
     }
 }

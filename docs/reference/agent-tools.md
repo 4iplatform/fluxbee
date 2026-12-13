@@ -2337,6 +2337,7 @@ Write to someone new for a case: open a conversation with them and send your mes
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
   - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
   - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_here`: A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked.
   - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
@@ -2450,6 +2451,7 @@ Write now to someone of a case, in the conversation the case has with them.
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
   - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
   - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_here`: A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked.
   - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
   - `not_recorded`: It went, but the case did not record it: never send it again.
@@ -2852,6 +2854,7 @@ Set yourself a task: something to do at a date and time, an alarm of one of your
   - `no_such_file`: A name in `files` is no file of your turn: the message names those it has. Nothing was done.
   - `two_files_named`: Two files of your turn have a name in `files`: make yours again with another name, or forward the message whole. Nothing was done.
   - `file_gone`: A file in `files` is no longer kept: the blob keeps a file 30 days. Nothing was done: tell whoever asked.
+  - `file_not_here`: A file in `files` is not here yet: it may still be on its way from another hive. Nothing was done: try again in a while, and if it has not come, tell whoever asked.
   - `file_not_written`: A file you made could not be written to go. Nothing was done; `retryable` says whether trying again may help.
   - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
 

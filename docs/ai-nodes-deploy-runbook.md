@@ -157,8 +157,9 @@ EOF
     package, per conversation (FINDINGS A-133). Every `config.json` a `CONFIG_SET` wrote before its
     removal has it: such a node boots FAILED_CONFIG until a `CONFIG_SET` without it;
   - any unknown field under `behavior` or `runtime`, `behavior.instructions` included.
-- **`runtime` has one part,** `runtime.cognitive_definition` (`poll_interval_secs`, `blob_root`),
-  which applies at the next start.
+- **`runtime` has one part,** `runtime.cognitive_definition` (`poll_interval_secs`), which applies
+  at the next start. Since 0.1.216 a `blob_root` is refused: the node's blob is the hive's, the SDK's
+  root; the `null` the configs before carry is read (FINDINGS A-499).
 - **When the provider gives no answer** (no key for it in SY.vault, an error status after the AI
   SDK's retries, no connection, none in time, no text when asked twice, or a refusal), the person
   gets one fixed text in English, that the agent's AI provider has a problem and to contact the

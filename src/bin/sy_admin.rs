@@ -8614,12 +8614,10 @@ async fn await_producer_blob(
     }
     // A steady look every half second: the SDK's doubling delay, made for 5 s, would leave
     // gaps of 13 s within these 30.
-    let retry = ResolveRetryConfig {
-        max_wait_ms: wait.as_millis() as u64,
-        initial_delay_ms: 500,
-        backoff_factor: 1.0,
-    };
-    match toolkit.resolve_with_retry(blob_ref, retry).await {
+    match toolkit
+        .resolve_with_retry(blob_ref, ResolveRetryConfig::steady(wait))
+        .await
+    {
         Ok(_) => true,
         Err(err) => {
             tracing::warn!(

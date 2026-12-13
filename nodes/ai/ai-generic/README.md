@@ -146,8 +146,10 @@ To create and configure a node, follow [docs/ai-nodes-deploy-runbook.md](../../.
 
 ### `config.runtime`
 
-- **`runtime.cognitive_definition`:** `poll_interval_secs` (default 10, between 1 and 300) and
-  `blob_root` (default `/var/lib/fluxbee/blob`). It applies at the next start.
+- **`runtime.cognitive_definition`:** `poll_interval_secs` (default 10, between 1 and 300). It
+  applies at the next start. The node's blob is the hive's, the SDK's root (`/var/lib/fluxbee/blob`),
+  for its assets, identity's documents and its turns' files alike: since 0.1.216 a `blob_root` is
+  refused, and the `null` the configs before carry is read and never written again (FINDINGS A-499).
 - **Nothing else:** any other `runtime` field is refused. Timeouts, workers and queue are the AI
   runtime's (`RuntimeConfig::default()`); see [Messages](#messages).
 - **`runtime.immediate_memory` is refused with its reason** (FINDINGS A-133): the node kept that
@@ -529,6 +531,10 @@ come from one source, never mixed field by field:
   - **The journal:** the "AI chat request prepared" line names the message's contract, `none`,
     `envelope` or `menu`.
 - **Attachments** (`text/v1` `attachments[]` and `content_ref`):
+  - a message from another hive comes before its blobs, which Syncthing brings in 11 to 14 s: the
+    turn waits for them, 20 s at most in all, looking every half second, before the model reads them
+    (`FILES_WAIT`, since 0.1.216, FINDINGS A-338's ED part and A-500). One that does not come is a
+    blob that cannot be read, below;
   - a file is what its bytes say before what its type says: mail programs send a PDF or a CSV as
     `application/octet-stream`, and a photo as `image/jpg`;
   - text (`text/*`, JSON, and any other file that is UTF-8 with no NUL byte) goes in as text, decoded
@@ -655,8 +661,9 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     tool loop sends every piece back to the model on each turn. Past it, `read_budget_exhausted`,
     not retryable within the message; the next message starts again. It reads with the SDK's
     `read_blob_by_name` (no link followed, the bytes checked against the hash in the name) and
-    waits up to 20 s for a blob on its way from another hive. The store has no tenant: an agent
-    reads any text blob of its hive whose name reached it in an attachment (FINDINGS A-106);
+    waits up to 20 s for a blob on its way from another hive, looking every half second. The store
+    has no tenant: an agent reads any text blob of its hive whose name reached it in an attachment
+    (FINDINGS A-106);
   - the thread-state tools when the message has a `src_ilk`: they read and write only that
     sender's record;
   - `publish_html_page` and `unpublish_html_page` when the node has its ILK. The first publishes a

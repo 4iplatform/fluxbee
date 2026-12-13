@@ -7917,18 +7917,6 @@ fn architect_blob_root_from_config_dir(config_dir: &Path) -> Result<PathBuf, Arc
     {
         return Ok(PathBuf::from(path));
     }
-    if let Ok(path) = std::env::var("FLUXBEE_BLOB_ROOT") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    if let Ok(path) = std::env::var("BLOB_ROOT") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
     Ok(BlobConfig::default().blob_root)
 }
 

@@ -647,10 +647,13 @@ Conversational text is `TextV1Payload` (`crates/fluxbee_sdk/src/payload.rs`):
   router cuts the memory package it adds to fit the frame ([cognition](cognition.md) §7), so a
   WF's long inline text costs the package its oldest turns, or all of it.
 - **A reader on another hive** gets an offloaded text's blob through Syncthing, whose watcher scans
-  a change 10 s after it (`fsWatcherDelayS`), so the message comes first. Today ai.generic and
-  SY.frontdesk.gov read a `content_ref` at once (`ModelInputOptions::default()`, no
-  `resolve_retry`), io.slack and io.wapp wait 5 s (`resolve_text_v1_text_only_for_outbound`), and
-  a WF, io.api and io.linkedhelper read none: such a text fails at a reader on another hive.
+  a change 10 s after it (`fsWatcherDelayS`), so the message comes first: 11 to 14 s measured on
+  8.x ([digital-executive-v1-files](../digital-executive-v1-files.md) §6). Since 0.1.216 ai.generic
+  waits for a message's blobs, its text's and its files', 20 s at most in all, looking every half
+  second (`ModelInputOptions::blob_wait`, FINDINGS A-500); SY.frontdesk.gov reads a `content_ref`
+  at once (`ModelInputOptions::default()`), io.slack and io.wapp wait 5 s
+  (`resolve_text_v1_text_only_for_outbound`), and a WF, io.api and io.linkedhelper read none: such
+  a text fails at those readers on another hive.
   That holds for an agent's long answer (the Rust SDK, over about 62 KiB) and, since 0.1.141, for a
   WF's text over the frame (the Go SDK), which could not be sent at all before. Getting the blob to
   the reader's hive in time is a topic of its own (FINDINGS A-338).

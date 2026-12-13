@@ -40,7 +40,7 @@ use tokio::time::Instant;
 
 use crate::between_eds::{says_between_eds, INTERNAL_CHANNEL};
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
-use crate::turn_files::{TurnFiles, MESSAGE_FILES_MAX, RETURNED_FILES_WAIT};
+use crate::turn_files::{TurnFiles, FILES_WAIT, MESSAGE_FILES_MAX};
 use crate::{AiSdkError, Result};
 
 /// The tool's name.
@@ -1090,7 +1090,7 @@ pub struct AskCapabilityTool {
     ed: Option<String>,
     conversation: Option<CapabilityConversation>,
     files: Arc<TurnFiles>,
-    /// How long it waits for the files of an answer, for all of them (`RETURNED_FILES_WAIT`).
+    /// How long it waits for the files of an answer, for all of them (`FILES_WAIT`).
     files_wait: Duration,
 }
 
@@ -1108,7 +1108,7 @@ impl AskCapabilityTool {
                 .filter(|ed| !ed.is_empty()),
             conversation,
             files,
-            files_wait: RETURNED_FILES_WAIT,
+            files_wait: FILES_WAIT,
         }
     }
 
