@@ -1105,6 +1105,9 @@ impl AiNode for GenericAiNode {
                 place = place_block.is_some(),
                 between_eds = between_block.is_some(),
                 capabilities = capabilities_block.is_some(),
+                responsibilities = capabilities_block
+                    .as_deref()
+                    .is_some_and(fluxbee_ai_sdk::carries_responsibilities),
                 wf_block = wf_block.is_some(),
                 capability_result = capability_result.is_some(),
                 input_len = input.len(),
@@ -1987,6 +1990,9 @@ impl GenericAiNode {
             forward = ctx.origin.forwardable.is_some(),
             own_memory = own_memory_block.is_some(),
             capabilities = capabilities_block.is_some(),
+            responsibilities = capabilities_block
+                .as_deref()
+                .is_some_and(fluxbee_ai_sdk::carries_responsibilities),
             input_len = input.len(),
             "a task is due: its turn runs"
         );

@@ -574,6 +574,15 @@ pub fn capabilities_prompt_block(listed: &[Value], beyond: Option<&str>) -> Opti
     Some(block)
 }
 
+/// Whether a turn's block of capabilities carries responsibilities: its head says so only then.
+pub fn carries_responsibilities(block: &str) -> bool {
+    let start = RESPONSIBILITIES_HEAD
+        .split("{beyond}")
+        .next()
+        .unwrap_or(RESPONSIBILITIES_HEAD);
+    block.contains(start)
+}
+
 /// A capability's document (docs/digital-executive-v1-layer-3.md §14, step 4): its particular
 /// responsibilities, which SY.deploy writes from its package as its door's ILK's document, and
 /// only the EDs it works for read.
@@ -2163,7 +2172,8 @@ mod tests {
             "input_schema": {"type": "object"}});
         support["responsibilities"] = Value::Array(lines);
         let beyond = "your boss approves: Carlos Medina (Compras).";
-        let block = capabilities_prompt_block(&[support.clone()], Some(beyond)).expect("a block");
+        let block = capabilities_prompt_block(std::slice::from_ref(&support), Some(beyond))
+            .expect("a block");
         assert_eq!(
             block,
             format!(
@@ -2171,8 +2181,10 @@ mod tests {
                 RESPONSIBILITIES_HEAD.replace("{beyond}", beyond)
             )
         );
+        assert!(carries_responsibilities(&block), "{block}");
         // Its place not read: who approves, in general.
-        let block = capabilities_prompt_block(&[support.clone()], None).expect("a block");
+        let block =
+            capabilities_prompt_block(std::slice::from_ref(&support), None).expect("a block");
         assert!(block.contains(BEYOND_NOT_READ), "{block}");
         // Past the bound, the short line keeps them.
         let mut big = support.clone();
@@ -2182,8 +2194,10 @@ mod tests {
         assert!(!block.contains("\"input_schema\""), "{block}");
         // None carried: the head as it was.
         let plain = json!({"capability": DOOR, "description": "billing"});
-        let block = capabilities_prompt_block(&[plain.clone()], Some(beyond)).expect("a block");
+        let block =
+            capabilities_prompt_block(std::slice::from_ref(&plain), Some(beyond)).expect("a block");
         assert_eq!(block, format!("{CAPABILITIES_BLOCK_HEAD}\n{plain}"));
+        assert!(!carries_responsibilities(&block), "{block}");
     }
 
     /// Step 4: a door's document is read in the people folder by its SHM hash, and kept by it; a

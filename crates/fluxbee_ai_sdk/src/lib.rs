@@ -41,10 +41,11 @@ pub use between_eds::{
 };
 pub use capabilities::{
     capabilities_of, capabilities_prompt_block, capability_result_of,
-    capability_result_prompt_block, AskCapabilityTool, CapabilityConversation, CapabilityDirectory,
-    CapabilityDoor, CapabilityResult, ASK_CAPABILITY_TOOL, CAPABILITIES_PROMPT_MAX_BYTES,
-    CAPABILITY_REQUEST_TIMEOUT, CAPABILITY_RESULT_KEY, CAPABILITY_WORK_ROLE,
-    MSG_CAPABILITY_REQUEST, MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
+    capability_result_prompt_block, carries_responsibilities, AskCapabilityTool,
+    CapabilityConversation, CapabilityDirectory, CapabilityDoor, CapabilityResult,
+    ASK_CAPABILITY_TOOL, CAPABILITIES_PROMPT_MAX_BYTES, CAPABILITY_REQUEST_TIMEOUT,
+    CAPABILITY_RESULT_KEY, CAPABILITY_WORK_ROLE, MSG_CAPABILITY_REQUEST,
+    MSG_CAPABILITY_REQUEST_RESPONSE, MSG_WF_HELP, MSG_WF_HELP_RESPONSE,
 };
 pub use cases::{
     AlarmKept, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId,
