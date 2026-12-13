@@ -2186,8 +2186,15 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
     consciouses, and drive its instances as any agent.
 - **`reply`, a new action,** answers the request that started the instance: a
   `CAPABILITY_REQUEST_RESPONSE`, on the request's trace, `{request_id, status, result?,
-  error_code?, message?}`. Its status is `done`, `pending` (the result comes later) or `error`.
+  error_code?, message?, files?}`. Its status is `done`, `pending` (the result comes later) or
+  `error`.
   - Once per request: a second reply is not sent, whatever its `on_error`, and the log says so.
+  - **Its `files`** ([layer 3](digital-executive-v1-layer-3.md) §14, step 4): a value
+    resolved as `result` is, a `$ref` or a list of `$ref`s and blob refs, which must give a list of
+    at most 8 blob refs when it runs; anything else fails the action. The WF reads no blob: its files
+    are those of the messages it gets, `{"$ref": "event.payload.attachments"}` of its agent's
+    answer. The conscious waits for each in its hive's blob, 20 s at most for all, and those that
+    arrived join its turn's files, which its case tools send by name.
   - The conscious waits 60 s, and a timer fires 60 s ahead at the earliest. A request that may take
     longer replies `pending` at once.
 - **`notify`, a new action,** gives the result after a reply `pending`, from any state, a timer's
@@ -2195,6 +2202,8 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
   person's thread. Its `meta.context.capability_result` is `{request_id, capability, status,
   result?, error_code?, message?, conversation}`, and its text renders the result for the model.
   The conscious answers the person through the conversation's IO node, never the WF.
+  - **Its `files`,** as a reply's, go as its `text/v1` payload's `attachments`, which its text
+    names: its turn's received files, which the conscious waits for as a reply's.
   - **The WF keeps it until it arrives** (since 0.1.192, FINDINGS A-454; schema v9): with the agent
     down, stopping or not confirmed yet by identity, it goes again for an hour, across a restart of
     the WF; past that, the instance's log says it is lost.

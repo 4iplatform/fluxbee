@@ -1,19 +1,22 @@
 //! The files of one turn (docs/digital-executive-v1-files.md §2): those the agent makes in it, those
-//! of the message it answers, and those the alarm that woke it keeps. A Digital Executive names them
-//! in a message of a case (`case_write`, `case_tell`) or keeps them with an alarm (`task_add`); the
+//! of the message it answers, those the alarm that woke it keeps, and those a capability returns
+//! in it (docs/digital-executive-v1-layer-3.md §14, step 4). A Digital Executive names them in a
+//! message of a case (`case_write`, `case_tell`) or keeps them with an alarm (`task_add`); the
 //! turn's answer carries the files it made that nothing took.
 //!
 //! - **A file travels by the blob,** never in a message (docs/blob-annex-spec.md §1): a file the
 //!   agent made is written there once, when something takes it, and the message carries its
-//!   `BlobRef`. The files of the message it answers, and those an alarm keeps, are blobs already.
+//!   `BlobRef`. The files of the message it answers, those an alarm keeps and those a capability
+//!   returns are blobs already: a capability's are waited for, as they may come from another hive.
 //! - **A file a message or an alarm takes leaves the answer** (§0, point 2): the answer goes to
 //!   whoever wrote, and a case is told only to its own people.
 //! - **A name finds one file,** whatever its case: one it is not, or two it is, are refused, and
 //!   nothing goes.
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit};
+use fluxbee_sdk::blob::{BlobConfig, BlobRef, BlobToolkit, ResolveRetryConfig};
 use serde_json::{json, Value};
 
 use crate::errors::{AiSdkError, Result};
@@ -25,6 +28,12 @@ use crate::turn_origin::TurnOrigin;
 /// The files one message carries at most: a turn's answer, or a message of a case. Its channel's IO
 /// sends them in one message.
 pub const MESSAGE_FILES_MAX: usize = 8;
+
+/// How long a turn waits for the files a capability returns, for all of them, in its hive's blob
+/// (docs/digital-executive-v1-layer-3.md §14, step 4): as long as ai.generic's `read_blob` waits
+/// for a blob, past the 11 to 14 s Syncthing takes between two hives
+/// (docs/digital-executive-v1-files.md §6).
+pub const RETURNED_FILES_WAIT: Duration = Duration::from_secs(20);
 
 /// What the tools that take `files` name their refusals with (their cards' `errors`).
 const NO_SUCH_FILE: &str = "no_such_file";
@@ -67,15 +76,19 @@ struct MadeFile {
 }
 
 /// The files of one turn: those its tools make (`keep`), which the answer carries unless a message
-/// or an alarm takes them (`take`); those of the message it answers, `text/v1`'s attachments; and,
-/// on the turn a task is due in, those its alarm kept. A file generator keeps its file here and
-/// answers the model only the file's name, type and size, so the bytes never go back into the
-/// model's context (FINDINGS A-98, A-99).
+/// or an alarm takes them (`take`); those of the message it answers, `text/v1`'s attachments; on
+/// the turn a task is due in, those its alarm kept; and those a capability returned in it
+/// (`join_returned`), which, as the message's, never go in the answer by themselves. A file
+/// generator keeps its file here and answers the model only the file's name, type and size, so the
+/// bytes never go back into the model's context (FINDINGS A-98, A-99).
 pub struct TurnFiles {
     made: Mutex<Vec<MadeFile>>,
     received: Vec<BlobRef>,
     held: Vec<BlobRef>,
-    /// The blob store a made file is written to when something takes it: the node's own.
+    /// The files capabilities returned in the turn (`ask_capability`), once in the blob.
+    returned: Mutex<Vec<BlobRef>>,
+    /// The blob store a made file is written to when something takes it, and where a returned
+    /// one is waited for: the node's own.
     blob: BlobConfig,
 }
 
@@ -127,6 +140,34 @@ fn same_name(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
+/// Puts `file` last in `files`, taking out the file of its name there was.
+fn put_by_name(files: &mut Vec<BlobRef>, file: BlobRef) {
+    files.retain(|earlier| !same_name(&earlier.filename_original, &file.filename_original));
+    files.push(file);
+}
+
+/// The files of `files` that are not in `blob` after waiting `wait` at most for all of them, each
+/// as `read_blob` waits for a blob (`resolve_with_retry`): a file from another hive comes by
+/// Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6). Past `wait`, each is looked for
+/// once. A ref that is no blob's is one of them; all are, when the store cannot be opened.
+pub async fn wait_for_files(blob: &BlobConfig, files: &[BlobRef], wait: Duration) -> Vec<BlobRef> {
+    let Ok(store) = BlobToolkit::new(blob.clone()) else {
+        return files.to_vec();
+    };
+    let until = Instant::now() + wait;
+    let mut missing = Vec::new();
+    for file in files {
+        let retry = ResolveRetryConfig {
+            max_wait_ms: until.saturating_duration_since(Instant::now()).as_millis() as u64,
+            ..ResolveRetryConfig::default()
+        };
+        if store.resolve_with_retry(file, retry).await.is_err() {
+            missing.push(file.clone());
+        }
+    }
+    missing
+}
+
 impl TurnFiles {
     /// The files of a turn whose message carries `received`, woken by an alarm that kept `held`.
     pub fn new(received: Vec<BlobRef>, held: Vec<BlobRef>) -> Self {
@@ -134,6 +175,7 @@ impl TurnFiles {
             made: Mutex::default(),
             received,
             held,
+            returned: Mutex::default(),
             blob: BlobConfig::default(),
         }
     }
@@ -154,6 +196,36 @@ impl TurnFiles {
         self.made
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The files returned so far, whatever a call that panicked holding them left.
+    fn returned(&self) -> MutexGuard<'_, Vec<BlobRef>> {
+        self.returned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Joins `files`, which a capability returned in this turn, to the turn's
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4): each is waited for in the blob, `wait`
+    /// at most for all of them (`wait_for_files`). Those that arrived are the turn's from now on,
+    /// a file of a name returned before in the earlier one's place, as a file made again under its
+    /// name is (`keep`); they are given back first, each name once, and those that did not arrive
+    /// second.
+    pub(crate) async fn join_returned(
+        &self,
+        files: Vec<BlobRef>,
+        wait: Duration,
+    ) -> (Vec<BlobRef>, Vec<BlobRef>) {
+        let missing = wait_for_files(&self.blob, &files, wait).await;
+        let mut arrived = Vec::new();
+        for file in files.into_iter().filter(|file| !missing.contains(file)) {
+            put_by_name(&mut arrived, file);
+        }
+        let mut returned = self.returned();
+        for file in &arrived {
+            put_by_name(&mut returned, file.clone());
+        }
+        (arrived, missing)
     }
 
     /// Keeps `file`, made in this turn (`KeptFile`).
@@ -193,8 +265,9 @@ impl TurnFiles {
 
     /// The files `names` names, each once, in the order named (`NamedFiles`): a file made in this
     /// turn, written to the blob now if nothing wrote it yet; one of the message the turn answers;
-    /// one its alarm kept. Or `tool`'s refusal, and nothing goes: `no_such_file`, `two_files_named`,
-    /// `file_gone`, `file_not_written`. Past `MESSAGE_FILES_MAX` names, an argument error.
+    /// one its alarm kept; one a capability returned in it. Or `tool`'s refusal, and nothing goes:
+    /// `no_such_file`, `two_files_named`, `file_gone`, `file_not_written`. Past `MESSAGE_FILES_MAX`
+    /// names, an argument error.
     pub(crate) fn named(
         &self,
         tool: &str,
@@ -220,6 +293,7 @@ impl TurnFiles {
             Ok(blob) => blob,
             Err(err) => return Ok(Err(not_written(tool, &err.to_string()))),
         };
+        let returned = self.returned().clone();
         let mut made = self.made();
         for name in wanted {
             let ours = made
@@ -230,6 +304,7 @@ impl TurnFiles {
                 .received
                 .iter()
                 .chain(&self.held)
+                .chain(&returned)
                 .filter(|found| same_name(&found.filename_original, name))
             {
                 if !theirs
@@ -240,7 +315,7 @@ impl TurnFiles {
                 }
             }
             match (ours, theirs.as_slice()) {
-                (None, []) => return Ok(Err(self.no_such_file(tool, name, &made))),
+                (None, []) => return Ok(Err(self.no_such_file(tool, name, &made, &returned))),
                 (Some(_), [_, ..]) | (None, [_, _, ..]) => {
                     return Ok(Err(tool_error(
                         tool,
@@ -301,8 +376,15 @@ impl TurnFiles {
         }
     }
 
-    /// `tool`'s refusal of `name`, which no file of the turn has, naming those it has.
-    fn no_such_file(&self, tool: &str, name: &str, made: &[MadeFile]) -> Value {
+    /// `tool`'s refusal of `name`, which no file of the turn has, naming those it has: `made`, its
+    /// message's, its alarm's and those capabilities `returned`.
+    fn no_such_file(
+        &self,
+        tool: &str,
+        name: &str,
+        made: &[MadeFile],
+        returned: &[BlobRef],
+    ) -> Value {
         let names = made
             .iter()
             .map(|made| made.file.filename.as_str())
@@ -310,6 +392,7 @@ impl TurnFiles {
                 self.received
                     .iter()
                     .chain(&self.held)
+                    .chain(returned)
                     .map(|blob| blob.filename_original.as_str()),
             )
             .collect::<Vec<_>>();
@@ -542,6 +625,90 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(files.named("case_write", &nine).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `file`, written to another hive's blob under `from`, reaches the one under `to`, as
+    /// Syncthing brings it.
+    fn arrive(from: &Path, to: &Path, file: &BlobRef) {
+        let source = BlobToolkit::new(store(from)).expect("blob").resolve(file);
+        let target = BlobToolkit::new(store(to)).expect("blob").resolve(file);
+        std::fs::create_dir_all(target.parent().expect("its folder")).expect("its folder");
+        std::fs::copy(source, target).expect("Syncthing brings it");
+    }
+
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the files a capability returned are the
+    /// turn's once in its blob, waited for, one that comes during the wait too; one that does not
+    /// come is given back, and is no file of the turn. A name finds them as any file of the turn,
+    /// a name returned again the later file, and none goes in the answer by itself.
+    #[tokio::test]
+    async fn a_capabilitys_files_are_the_turns_once_they_arrive() {
+        let (root, other_hive) = (blob_root("returned"), blob_root("returned-elsewhere"));
+        let informe = received(&root, "informe.pdf", b"%PDF-1.7 informe");
+        let late = received(&other_hive, "anexo.pdf", b"%PDF-1.7 anexo");
+        let never = received(&other_hive, "nunca.pdf", b"%PDF-1.7 nunca");
+        let pedido = received(&root, "pedido.pdf", b"%PDF-1.7 pedido");
+        let files = TurnFiles::new(vec![pedido], Vec::new()).in_blob(store(&root));
+        let syncthing = {
+            let (from, to, late) = (other_hive.clone(), root.clone(), late.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                arrive(&from, &to, &late);
+            })
+        };
+        let (arrived, missing) = files
+            .join_returned(
+                vec![informe.clone(), late.clone(), never.clone()],
+                Duration::from_secs(2),
+            )
+            .await;
+        syncthing.await.expect("Syncthing");
+        assert_eq!(arrived, [informe.clone(), late.clone()]);
+        assert_eq!(missing, [never]);
+
+        let named = files
+            .named(
+                "case_tell",
+                &names(&["Informe.PDF", "anexo.pdf", "pedido.pdf"]),
+            )
+            .expect("arguments")
+            .expect("found");
+        assert_eq!(named.blobs[..2], [informe, late]);
+        let refusal = files
+            .named("case_write", &names(&["nunca.pdf"]))
+            .expect("arguments")
+            .expect_err("refused");
+        assert_eq!(code(&refusal), NO_SUCH_FILE);
+        let message = refusal["message"].as_str().expect("message");
+        assert!(
+            message.contains("pedido.pdf, informe.pdf, anexo.pdf"),
+            "{message}"
+        );
+
+        // Returned again under its name, the later file; under the name of the message's, two.
+        let again = received(&root, "informe.pdf", b"%PDF-1.7 informe, again");
+        let other = received(&root, "pedido.pdf", b"%PDF-1.7 another pedido");
+        let (arrived, missing) = files
+            .join_returned(vec![again.clone(), other], Duration::ZERO)
+            .await;
+        assert_eq!((arrived.len(), missing.len()), (2, 0));
+        let named = files
+            .named("task_add", &names(&["informe.pdf"]))
+            .expect("arguments")
+            .expect("found");
+        assert_eq!(named.blobs, [again]);
+        assert_eq!(
+            code(
+                &files
+                    .named("case_write", &names(&["pedido.pdf"]))
+                    .expect("arguments")
+                    .expect_err("refused")
+            ),
+            TWO_FILES_NAMED
+        );
+        // As the message's, they never go in the answer by themselves.
+        assert!(files.take().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&other_hive);
     }
 
     /// The answer's files: at most `MESSAGE_FILES_MAX` made, a name made again in the place of the

@@ -107,8 +107,9 @@ const ADD_RETURNS: &str =
     its template, and its case.";
 
 const ADD_FILES_INPUT: &str = "Files of your turn the alarm keeps for its turn, by name: one you \
-    made in it, or one of the message you answer. When due, its turn lists them, and you send them \
-    then (case_write or case_tell). A file you made and keep so leaves your reply.";
+    made in it, one of the message you answer, or one a capability returned (ask_capability). When \
+    due, its turn lists them, and you send them then (case_write or case_tell). A file you made \
+    and keep so leaves your reply.";
 
 const ADD_FORWARD_INPUT: &str = "true: the alarm keeps the message you are answering, whole, \
     with its files, to forward when due (case_write or case_tell with `forward`).";

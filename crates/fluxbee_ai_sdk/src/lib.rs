@@ -157,6 +157,9 @@ pub use thread_state::{LanceDbThreadStateStore, ThreadStateRecord, ThreadStateSt
 pub use thread_state_tools::{
     ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateToolsProvider,
 };
-pub use turn_files::{alarm_kept_prompt_block, KeptFile, TurnFiles, MESSAGE_FILES_MAX};
+pub use turn_files::{
+    alarm_kept_prompt_block, wait_for_files, KeptFile, TurnFiles, MESSAGE_FILES_MAX,
+    RETURNED_FILES_WAIT,
+};
 pub use turn_origin::{Forwardable, TurnOrigin};
 pub use usage::{AiAccount, UsageRecorder, UsageRecorderStats, USAGE_RECORDER_QUEUE};

@@ -1628,7 +1628,7 @@
         "type": "object"
       },
       "output": {
-        "description": "Without `capability`: `{status: \"ok\", capabilities: [{capability, description, input_schema, actions?}]}`. With one: its answer, `{status: \"done\" | \"pending\" | \"error\", request_id, capability, result?, error_code?, message?}`.",
+        "description": "Without `capability`: `{status: \"ok\", capabilities: [{capability, description, input_schema, actions?}]}`. With one: its answer, `{status: \"done\" | \"pending\" | \"error\", request_id, capability, result?, error_code?, message?, files?, files_missing?, note?}`.",
         "oneOf": [
           {
             "properties": {
@@ -1680,7 +1680,36 @@
               "error_code": {
                 "type": "string"
               },
+              "files": {
+                "description": "The files it returned, once in this hive's blob (it waits up to 20 s for them): your turn's now, which case_write, case_tell and task_add send by name. None goes in your reply by itself.",
+                "items": {
+                  "properties": {
+                    "mime": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "files_missing": {
+                "description": "The names of the files it returned that did not reach this hive's blob: they cannot be sent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "message": {
+                "type": "string"
+              },
+              "note": {
+                "description": "What you may do with its files.",
                 "type": "string"
               },
               "request_id": {
@@ -2187,7 +2216,7 @@
             "type": "string"
           },
           "files": {
-            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). A file you made and send so leaves your reply.",
             "items": {
               "minLength": 1,
               "type": "string"
@@ -2352,7 +2381,7 @@
             "type": "string"
           },
           "files": {
-            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made and send so leaves your reply.",
+            "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). A file you made and send so leaves your reply.",
             "items": {
               "minLength": 1,
               "type": "string"
@@ -2831,7 +2860,7 @@
             "type": "string"
           },
           "files": {
-            "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, or one of the message you answer. When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
+            "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, one of the message you answer, or one a capability returned (ask_capability). When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
             "items": {
               "minLength": 1,
               "type": "string"

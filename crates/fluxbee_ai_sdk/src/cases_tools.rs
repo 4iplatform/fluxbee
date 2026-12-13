@@ -256,8 +256,8 @@ const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forw
     none. Nothing was done: leave out `forward`, and say in your text what they need.";
 
 const FILES_INPUT: &str = "Files of your turn that go with it, by name: one you made in it \
-    (generate_*_artifact), one of the message you answer, or one your alarm keeps. A file you made \
-    and send so leaves your reply.";
+    (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a \
+    capability returned (ask_capability). A file you made and send so leaves your reply.";
 
 /// The most bytes of a forwarded message's text that go inline beside the ED's message; past them,
 /// by its blob, as a turn's long text goes (docs/digital-executive-v1-forwards.md §2).

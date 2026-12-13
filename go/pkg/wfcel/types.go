@@ -115,6 +115,10 @@ const (
 	AnswerError   = "error"
 )
 
+// MaxAnswerFiles is the most files a reply or a notify carries: a message's, the AI SDK's
+// MESSAGE_FILES_MAX (docs/digital-executive-v1-layer-3.md §14, step 4).
+const MaxAnswerFiles = 8
+
 type StateDefinition struct {
 	Name         string                 `json:"name"`
 	Description  string                 `json:"description"`
@@ -312,6 +316,11 @@ type ActionDefinition struct {
 	Status    string `json:"status,omitempty"`
 	Result    any    `json:"result,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
+	// Files are the files a reply or a notify carries (docs/digital-executive-v1-layer-3.md §14,
+	// step 4): a $ref, or a list of $refs and blob refs, resolved as Result is, which gives a list of
+	// at most MaxAnswerFiles blob refs when the action runs. A WF reads no blob: its files are those of
+	// the messages it gets, an agent's made files above all ({"$ref": "event.payload.attachments"}).
+	Files any `json:"files,omitempty"`
 	// OnError is the failure policy for this action (gap-2): "continue" logs the error and proceeds
 	// (legacy behavior), "fail" halts the transition and routes the instance to a loud terminal
 	// failure. Empty = the per-type default (EffectiveOnError): "fail" for the actions that drive the

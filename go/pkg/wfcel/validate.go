@@ -95,6 +95,7 @@ func normalizeActionNumbers(def *WorkflowDefinition) {
 			actions[i].FireAt = normalizeNumbers(actions[i].FireAt)
 			actions[i].Value = normalizeNumbers(actions[i].Value)
 			actions[i].Result = normalizeNumbers(actions[i].Result)
+			actions[i].Files = normalizeNumbers(actions[i].Files)
 			if actions[i].Meta != nil {
 				actions[i].Meta.Context = normalizeNumbers(actions[i].Meta.Context)
 			}
@@ -125,8 +126,8 @@ var (
 		"cancel_timer":        {"timer_key"},
 		"reschedule_timer":    {"timer_key", "fire_in", "fire_at"},
 		"set_variable":        {"name", "value"},
-		"reply":               {"status", "result", "error_code", "message"},
-		"notify":              {"status", "result", "error_code", "message"},
+		"reply":               {"status", "result", "error_code", "message", "files"},
+		"notify":              {"status", "result", "error_code", "message", "files"},
 	}
 	actionMetaFields = map[string][]string{
 		"send_message":        {"msg", "context"},
@@ -1150,7 +1151,7 @@ var errorCodePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 // pending or error for a reply; done or error for a notify, the result that came later); with status
 // error an error_code, a literal code ([A-Za-z][A-Za-z0-9_.-], 64 characters at most), and with no
 // other; a message, when it has one, of maxAnswerMessage characters at most; its result, any value,
-// under the $ref rules of a payload.
+// under the $ref rules of a payload; its files (validateAnswerFiles).
 func validateAnswer(path string, action ActionDefinition) ValidationErrors {
 	var errs ValidationErrors
 	statuses := []string{AnswerDone, AnswerPending, AnswerError}
@@ -1181,7 +1182,41 @@ func validateAnswer(path string, action ActionDefinition) ValidationErrors {
 	case utf8.RuneCountInString(action.Message) > maxAnswerMessage:
 		errs = append(errs, ValidationError{Path: path + ".message", Message: fmt.Sprintf("must be %d characters at most", maxAnswerMessage)})
 	}
-	return append(errs, validateRefPayload(path+".result", action.Result)...)
+	errs = append(errs, validateRefPayload(path+".result", action.Result)...)
+	return append(errs, validateAnswerFiles(path+".files", action.Files)...)
+}
+
+// validateAnswerFiles checks the files of a reply or a notify (docs/digital-executive-v1-layer-3.md
+// §14, step 4), when it has them: a $ref, or a list of at most MaxAnswerFiles entries, each a $ref or
+// a blob ref, under the $ref rules of a payload. What they give is checked when the action runs, a
+// list of blob refs (the engine's answerFiles): anything else would never be one.
+func validateAnswerFiles(path string, value any) ValidationErrors {
+	shape := fmt.Sprintf(`must be a $ref, such as {"$ref": "event.payload.attachments"}, or a list of %d blob refs at most`, MaxAnswerFiles)
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		if _, ok := typed["$ref"]; ok {
+			if errs := validateRefPayload(path, typed); len(errs) > 0 || IsWorkflowRef(typed) {
+				return errs
+			}
+		}
+	case []any:
+		if len(typed) > MaxAnswerFiles {
+			return ValidationErrors{{Path: path, Message: fmt.Sprintf("holds %d files: a reply or a notify carries %d at most", len(typed), MaxAnswerFiles)}}
+		}
+		var errs ValidationErrors
+		for i, entry := range typed {
+			entryPath := fmt.Sprintf("%s[%d]", path, i)
+			if _, ok := entry.(map[string]any); !ok {
+				errs = append(errs, ValidationError{Path: entryPath, Message: "must be a $ref or a blob ref"})
+				continue
+			}
+			errs = append(errs, validateRefPayload(entryPath, entry)...)
+		}
+		return errs
+	}
+	return ValidationErrors{{Path: path, Message: shape}}
 }
 
 // validateTarget checks the target of a send_message or a forward: a node name written in the
@@ -1480,6 +1515,7 @@ func (names menuNames) refErrors(path string, action ActionDefinition) Validatio
 	}
 	check("vars", action.Vars)
 	check("result", action.Result)
+	check("files", action.Files)
 	check("fire_in", action.FireIn)
 	check("fire_at", action.FireAt)
 	return errs

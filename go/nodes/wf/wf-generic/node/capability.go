@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -297,8 +298,9 @@ func (e alreadyRepliedError) Error() string {
 
 // execReply answers the request that started the instance (wf-orchestration-v1 §5.6): a
 // CAPABILITY_REQUEST_RESPONSE, a system message to the conscious that asked, on the request's trace,
-// {request_id, status, result?, error_code?, message?}. A request is answered once: a second reply is
-// refused (alreadyRepliedError). The request goes as answered with the instance's commit.
+// {request_id, status, result?, error_code?, message?, files?}, its files the blob refs the reply
+// carries (answerFiles). A request is answered once: a second reply is refused
+// (alreadyRepliedError). The request goes as answered with the instance's commit.
 func execReply(ctx context.Context, action ActionDefinition, inst *WFInstance, event sdk.Message, actx ActionContext) error {
 	if actx.Dispatcher == nil {
 		return fmt.Errorf("reply: no dispatcher configured")
@@ -313,6 +315,13 @@ func execReply(ctx context.Context, action ActionDefinition, inst *WFInstance, e
 	answer, err := answerOf(action, inst, event)
 	if err != nil {
 		return fmt.Errorf("reply: %w", err)
+	}
+	files, err := answerFiles(action, inst, event)
+	if err != nil {
+		return fmt.Errorf("reply: %w", err)
+	}
+	if len(files) > 0 {
+		answer["files"] = files
 	}
 	answer["request_id"] = req.RequestID
 	raw, err := wfcel.EncodeJSON(answer)
@@ -340,9 +349,11 @@ func execReply(ctx context.Context, action ActionDefinition, inst *WFInstance, e
 // (wf-orchestration-v1 §5.6; docs/digital-executive-v1-stage-3.md §6.1): a user message to it, and
 // only to it, on the person's conversation (meta.thread_id, the conversation's thread_id), whose
 // meta.context.capability_result is {request_id, capability (the door's node name), status, result?,
-// error_code?, message?, conversation (as the request carried it)}, and whose payload is a short text
-// rendering the result for the model. The conscious answers the person through the IO node the
-// conversation names, never the WF. The store keeps what goes until it arrives (resultSent).
+// error_code?, message?, conversation (as the request carried it)}, and whose payload is a text/v1
+// payload: a short text rendering the result for the model, and the files the notify carries
+// (answerFiles) as its attachments, which its text names (docs/digital-executive-v1-layer-3.md §14,
+// step 4). The conscious answers the person through the IO node the conversation names, never the
+// WF. The store keeps what goes until it arrives (resultSent).
 func execNotify(ctx context.Context, action ActionDefinition, inst *WFInstance, event sdk.Message, actx ActionContext) error {
 	if actx.Dispatcher == nil {
 		return fmt.Errorf("notify: no dispatcher configured")
@@ -362,6 +373,10 @@ func execNotify(ctx context.Context, action ActionDefinition, inst *WFInstance, 
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
+	files, err := answerFiles(action, inst, event)
+	if err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
 	capability := actx.Dispatcher.NodeL2Name()
 	result := map[string]any{"request_id": req.RequestID, "capability": capability}
 	for key, value := range answer {
@@ -377,11 +392,15 @@ func execNotify(ctx context.Context, action ActionDefinition, inst *WFInstance, 
 	if err != nil {
 		return fmt.Errorf("notify: marshal meta.context: %w", err)
 	}
-	text, err := renderCapabilityResult(capability, req.RequestID, answer)
+	text, err := renderCapabilityResult(capability, req.RequestID, answer, files)
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	payload, err := wfcel.EncodeJSON(map[string]any{"type": "text", "content": text})
+	textPayload := map[string]any{"type": "text", "content": text}
+	if len(files) > 0 {
+		textPayload["attachments"] = files
+	}
+	payload, err := wfcel.EncodeJSON(textPayload)
 	if err != nil {
 		return fmt.Errorf("notify: marshal payload: %w", err)
 	}
@@ -450,9 +469,80 @@ func answerOf(action ActionDefinition, inst *WFInstance, event sdk.Message) (map
 	return answer, nil
 }
 
+// answerFiles is what a reply's or a notify's files give when it runs
+// (docs/digital-executive-v1-layer-3.md §14, step 4): its files, $ref-resolved as its result is,
+// which must give a list of at most wfcel.MaxAnswerFiles blob refs (blobRefOf); anything else fails
+// the action. None without files, nor for an empty list. The WF reads no blob: the refs are those of
+// the messages it got, an agent's made files above all, its answer's text/v1 attachments.
+func answerFiles(action ActionDefinition, inst *WFInstance, event sdk.Message) ([]sdk.BlobRef, error) {
+	if action.Files == nil {
+		return nil, nil
+	}
+	resolved, err := Resolve(action.Files, inst.Input, inst.StateVars, messageToMap(event))
+	if err != nil {
+		return nil, fmt.Errorf("resolve files: %w", err)
+	}
+	entries, ok := resolved.([]any)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("files resolved to %T, not a list of blob refs", resolved)
+	case len(entries) > wfcel.MaxAnswerFiles:
+		return nil, fmt.Errorf("files resolved to %d blob refs: a reply or a notify carries %d at most", len(entries), wfcel.MaxAnswerFiles)
+	}
+	files := make([]sdk.BlobRef, 0, len(entries))
+	for i, entry := range entries {
+		file, err := blobRefOf(entry)
+		if err != nil {
+			return nil, fmt.Errorf("files[%d]: %w", i, err)
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+// blobNamePattern is a blob's name as the Rust SDK takes one (validate_blob_name,
+// crates/fluxbee_sdk/src/blob/mod.rs): <name>_<hash16>.<ext>, its name 128 of [A-Za-z0-9._-] at
+// most, its hash the first 16 hex digits of the SHA-256 of its bytes, its extension 10 lowercase
+// letters or digits at most; never with "..". spoolDayPattern is a blob ref's spool_day.
+var (
+	blobNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}_[0-9A-Fa-f]{16}\.[a-z0-9]{1,10}$`)
+	spoolDayPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+)
+
+// blobRefOf reads value, an entry of a reply's or a notify's files, as the blob ref a message carries
+// (the Rust SDK's BlobRef, and what its validate checks): {"type": "blob_ref", blob_name, size,
+// mime, filename_original, spool_day}, written back with those keys alone. Only its shape is
+// checked, never the file: a ref the conscious cannot read would fail the text/v1 payload of a
+// notify whole. The errors never name the blob, which is the permission to read it (FINDINGS A-106).
+func blobRefOf(value any) (sdk.BlobRef, error) {
+	var ref sdk.BlobRef
+	if _, ok := value.(map[string]any); !ok {
+		return ref, fmt.Errorf("is a %T, not a blob ref", value)
+	}
+	raw, err := wfcel.EncodeJSON(value)
+	if err == nil {
+		err = json.Unmarshal(raw, &ref)
+	}
+	switch {
+	case err != nil:
+		return ref, fmt.Errorf("is no blob ref: %v", err)
+	case ref.Type != "blob_ref":
+		return ref, fmt.Errorf(`is no blob ref: its type is not "blob_ref"`)
+	case !blobNamePattern.MatchString(ref.BlobName) || strings.Contains(ref.BlobName, ".."):
+		return ref, fmt.Errorf("is no blob ref: its blob_name is no blob's name, <name>_<hash16>.<ext>")
+	case strings.TrimSpace(ref.Mime) == "":
+		return ref, fmt.Errorf("is no blob ref: it has no mime")
+	case strings.TrimSpace(ref.FilenameOriginal) == "":
+		return ref, fmt.Errorf("is no blob ref: it has no filename_original")
+	case !spoolDayPattern.MatchString(ref.SpoolDay):
+		return ref, fmt.Errorf("is no blob ref: its spool_day is not YYYY-MM-DD")
+	}
+	return ref, nil
+}
+
 // renderCapabilityResult is a notify's text: what the capability says of the request, for the model,
-// with its result as JSON, cut at maxResultText.
-func renderCapabilityResult(capability, requestID string, answer map[string]any) (string, error) {
+// with its result as JSON, cut at maxResultText, and the names of its files.
+func renderCapabilityResult(capability, requestID string, answer map[string]any, files []sdk.BlobRef) (string, error) {
 	var text strings.Builder
 	if answer["status"] == wfcel.AnswerError {
 		fmt.Fprintf(&text, "The capability %s could not complete your request %s: error %v.", capability, requestID, answer["error_code"])
@@ -476,6 +566,13 @@ func renderCapabilityResult(capability, requestID string, answer map[string]any)
 			shown = shown[:cut] + " [cut]"
 		}
 		text.WriteString("\nResult: " + shown)
+	}
+	if len(files) > 0 {
+		names := make([]string, len(files))
+		for i, file := range files {
+			names[i] = file.FilenameOriginal
+		}
+		text.WriteString("\nFiles: " + strings.Join(names, ", "))
 	}
 	return text.String(), nil
 }

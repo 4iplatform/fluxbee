@@ -32,8 +32,10 @@ How it runs a workflow (0.1.90, 0.1.91, Case 3 and Case 4, docs/wf-orchestration
   kept, schema v8) once identity's SHM confirms the conscious (`capability.go`, `identity.go`);
   anything else is answered `status: error`. `reply` answers the request once, on its trace;
   `notify`, after a reply `pending`, gives the result to the conscious alone, on the person's
-  conversation. A door never sends the conscious a message, and answers `WF_HELP` to its
-  consciouses, with its `request_actions`.
+  conversation. Both carry `files`, at most 8 blob refs the WF passes on and never reads (a
+  reply's `files`, a notify's `text/v1` attachments; docs/digital-executive-v1-layer-3.md §14,
+  step 4). A door never sends the conscious a message, and answers `WF_HELP` to its consciouses,
+  with its `request_actions`.
 - **A result not lost** (FINDINGS A-454, since 0.1.192; `results.go`, schema v9). The store keeps what
   a `notify` sent until it arrives. On the router's `UNREACHABLE`, or its conscious's `NOT_TAKEN`, it
   goes again on its trace after 5, 10, 20 and 40 s, then each minute, for an hour, across a restart;

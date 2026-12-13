@@ -470,7 +470,8 @@ Common guards:
     only a fire that SY.timer itself delivers late.
 - **`reply` and `notify`** answer the capability request that started the instance, a capability's
   door's only (§4.2.8). Their fields are `status`, `result` (`$ref`-resolved), `error_code` (with
-  status `error` only, and required with it) and `message` (a literal text).
+  status `error` only, and required with it), `message` (a literal text) and `files` (the files
+  they carry, as blob refs).
 - **`subject`,** on a send or a forward to an `IO.*` node only, tells the IO node where the message
   stands. The WF knows the subject; the IO node knows its places and places the message.
   - `new`: the message opens a subject;
@@ -1164,6 +1165,11 @@ never talks with people.
 - **`notify`** gives the result after a reply `pending`, from any state, a timer's fire included:
   `{"type": "notify", "status": "done", "result": {...}}`. It goes to the conscious that asked, on
   the person's conversation; the conscious tells the person.
+- **Files go with `files`,** on a `reply` or a `notify`: `{"$ref": "event.payload.attachments"}`
+  passes on the files of the agent's answer, the ones it made (a PDF, a sheet). The WF never reads
+  a file: it passes on the blob refs of the messages it gets, at most 8; anything else fails the
+  action. The conscious gets them as its turn's files: its case tools send them by name, and none
+  goes to the person by itself.
 - **Never send the conscious a message:** only `reply` and `notify` reach it. A send or a forward
   to it is a `COMPILE_ERROR`, since it would start a turn whose answer comes back (a loop). Nor
   wait for one from it: the WF drops every message of a conscious but its request.

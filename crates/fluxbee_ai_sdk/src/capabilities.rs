@@ -9,7 +9,9 @@
 //!   door's `WF_HELP` (`CapabilityDirectory`, which keeps the help until the identity region's
 //!   sequence moves), and sends a door a `CAPABILITY_REQUEST` within the turn, carrying the turn's
 //!   conversation (`CapabilityConversation`), which the model never writes. Its result is the
-//!   door's `CAPABILITY_REQUEST_RESPONSE`.
+//!   door's `CAPABILITY_REQUEST_RESPONSE`, whose files join the turn's once they are in the hive's
+//!   blob, the model reading their names, never their refs (docs/digital-executive-v1-layer-3.md
+//!   §14, step 4).
 //! - **Each turn of the conscious lists them** (`CapabilityDirectory::prompt_block`, FINDINGS
 //!   A-479): the same list, a block ahead of the message, so the model knows what each covers
 //!   without asking for the list first.
@@ -26,6 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fluxbee_sdk::blob::BlobRef;
 use fluxbee_sdk::identity::{list_ilks_from_hive_id, IdentityIlkOption, IdentityIlkSnapshot};
 use fluxbee_sdk::protocol::{Destination, Message};
 use fluxbee_sdk::{RouterDispatcher, RpcError, SystemRpcRequest};
@@ -37,6 +40,7 @@ use tokio::time::Instant;
 
 use crate::between_eds::{says_between_eds, INTERNAL_CHANNEL};
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
+use crate::turn_files::{TurnFiles, MESSAGE_FILES_MAX, RETURNED_FILES_WAIT};
 use crate::{AiSdkError, Result};
 
 /// The tool's name.
@@ -1060,11 +1064,15 @@ fn tool_error(code: &str, message: &str, retryable: bool, request: Option<(&str,
 }
 
 /// `ask_capability` for one turn: the directory the node keeps, the ED the agent speaks as when the
-/// turn starts (None while identity does not confirm it), and the turn's conversation.
+/// turn starts (None while identity does not confirm it), the turn's conversation, and the turn's
+/// files, which those a capability returns join (docs/digital-executive-v1-layer-3.md §14, step 4).
 pub struct AskCapabilityTool {
     directory: Arc<CapabilityDirectory>,
     ed: Option<String>,
     conversation: Option<CapabilityConversation>,
+    files: Arc<TurnFiles>,
+    /// How long it waits for the files of an answer, for all of them (`RETURNED_FILES_WAIT`).
+    files_wait: Duration,
 }
 
 impl AskCapabilityTool {
@@ -1072,6 +1080,7 @@ impl AskCapabilityTool {
         directory: Arc<CapabilityDirectory>,
         ed: Option<String>,
         conversation: Option<CapabilityConversation>,
+        files: Arc<TurnFiles>,
     ) -> Self {
         Self {
             directory,
@@ -1079,7 +1088,103 @@ impl AskCapabilityTool {
                 .map(|ed| ed.trim().to_string())
                 .filter(|ed| !ed.is_empty()),
             conversation,
+            files,
+            files_wait: RETURNED_FILES_WAIT,
         }
+    }
+
+    /// What the model reads of `files`, those `door`'s answer to `request_id` carries
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4): `files`, the name, type and size of each
+    /// one that is in the hive's blob within `files_wait`, which joins the turn's files
+    /// (`TurnFiles::join_returned`); `files_missing`, the names of those that are not, or whose ref
+    /// is no blob's, past `MESSAGE_FILES_MAX` as well; and a `note` on what it may do with them.
+    /// Never their refs: the case tools name a file of the turn, and the blob's name is the
+    /// permission to read it (FINDINGS A-106).
+    async fn returned_files(
+        &self,
+        door: &str,
+        request_id: &str,
+        files: Value,
+    ) -> Map<String, Value> {
+        let entries = match files {
+            Value::Null => Vec::new(),
+            Value::Array(entries) => entries,
+            other => vec![other],
+        };
+        if entries.is_empty() {
+            return Map::new();
+        }
+        let mut refs = Vec::new();
+        let mut missing = Vec::new();
+        for (at, entry) in entries.iter().enumerate() {
+            match serde_json::from_value::<BlobRef>(entry.clone()) {
+                Ok(file) if at < MESSAGE_FILES_MAX && file.validate().is_ok() => refs.push(file),
+                _ => missing.push(
+                    entry
+                        .get("filename_original")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("a file with no name")
+                        .to_string(),
+                ),
+            }
+        }
+        let refused = missing.len();
+        let (arrived, late) = self.files.join_returned(refs, self.files_wait).await;
+        missing.extend(
+            late.iter()
+                .map(|file| file.filename_original.trim().to_string()),
+        );
+        // Their number alone: their names are the person's, their blobs' the permission to read
+        // them (FINDINGS A-106).
+        if missing.is_empty() {
+            tracing::info!(
+                node_name = %self.directory.node_name,
+                capability = %door,
+                request_id = %request_id,
+                files = arrived.len(),
+                "ask_capability: the capability's files joined the turn's"
+            );
+        } else {
+            tracing::warn!(
+                node_name = %self.directory.node_name,
+                capability = %door,
+                request_id = %request_id,
+                files = arrived.len(),
+                refused,
+                not_arrived = late.len(),
+                wait_ms = self.files_wait.as_millis() as u64,
+                "ask_capability: some of the capability's files are not the turn's"
+            );
+        }
+        let mut view = Map::new();
+        let mut note = Vec::new();
+        if !arrived.is_empty() {
+            let listed = arrived
+                .iter()
+                .map(|file| {
+                    json!({
+                        "name": file.filename_original.trim(),
+                        "mime": file.mime,
+                        "size": file.size,
+                    })
+                })
+                .collect::<Vec<_>>();
+            view.insert("files".to_string(), Value::Array(listed));
+            note.push(
+                "Its files are your turn's now: case_write, case_tell and task_add send them by \
+                 name. None goes in your reply by itself.",
+            );
+        }
+        if !missing.is_empty() {
+            view.insert("files_missing".to_string(), json!(missing));
+            note.push("`files_missing` did not reach this hive's blob: they cannot be sent.");
+        }
+        if !note.is_empty() {
+            view.insert("note".to_string(), json!(note.join(" ")));
+        }
+        view
     }
 }
 
@@ -1141,7 +1246,8 @@ impl AgentTool for AskCapabilityTool {
                 "description": "Without `capability`: `{status: \"ok\", capabilities: \
                     [{capability, description, input_schema, actions?}]}`. With one: its \
                     answer, `{status: \"done\" | \"pending\" | \"error\", request_id, \
-                    capability, result?, error_code?, message?}`.",
+                    capability, result?, error_code?, message?, files?, files_missing?, \
+                    note?}`.",
                 "oneOf": [
                     {
                         "type": "object",
@@ -1182,7 +1288,32 @@ impl AgentTool for AskCapabilityTool {
                             "capability": { "type": "string" },
                             "result": { "description": "What the capability answered." },
                             "error_code": { "type": "string" },
-                            "message": { "type": "string" }
+                            "message": { "type": "string" },
+                            "files": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": { "type": "string" },
+                                        "mime": { "type": "string" },
+                                        "size": { "type": "integer" }
+                                    }
+                                },
+                                "description": "The files it returned, once in this hive's blob \
+                                    (it waits up to 20 s for them): your turn's now, which \
+                                    case_write, case_tell and task_add send by name. None goes \
+                                    in your reply by itself."
+                            },
+                            "files_missing": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "The names of the files it returned that did not \
+                                    reach this hive's blob: they cannot be sent."
+                            },
+                            "note": {
+                                "type": "string",
+                                "description": "What you may do with its files."
+                            }
                         },
                         "required": ["status", "request_id", "capability"]
                     },
@@ -1326,14 +1457,27 @@ impl AgentTool for AskCapabilityTool {
             io_node = %conversation.io_node,
             "ask_capability: asking a capability"
         );
-        Ok(directory
+        let mut answer = directory
             .request(&door.node_name, payload, &request_id)
-            .await)
+            .await;
+        let files = answer
+            .as_object_mut()
+            .and_then(|answer| answer.remove("files"));
+        if let (Some(files), Value::Object(answer)) = (files, &mut answer) {
+            let view = self
+                .returned_files(&door.node_name, &request_id, files)
+                .await;
+            answer.extend(view);
+        }
+        Ok(answer)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use fluxbee_sdk::blob::{BlobConfig, BlobToolkit};
     use fluxbee_sdk::protocol::{Meta, Routing};
     use fluxbee_sdk::{
         OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcherTestHarness,
@@ -1789,6 +1933,33 @@ mod tests {
         Arc::new(directory)
     }
 
+    /// The files of a turn that has none.
+    fn no_files() -> Arc<TurnFiles> {
+        Arc::new(TurnFiles::default())
+    }
+
+    /// A blob store under `root`.
+    fn store(root: &Path) -> BlobConfig {
+        BlobConfig {
+            blob_root: root.to_path_buf(),
+            ..BlobConfig::default()
+        }
+    }
+
+    /// A PDF, `name`, written to the blob store under `root` as a capability's agent writes it.
+    fn pdf_in(root: &Path, name: &str) -> BlobRef {
+        let blob = BlobToolkit::new(store(root)).expect("a blob store");
+        let written = blob
+            .put_bytes(
+                format!("%PDF-1.7 {name}").as_bytes(),
+                name,
+                "application/pdf",
+            )
+            .expect("put");
+        blob.promote(&written).expect("promote");
+        written
+    }
+
     fn answer_to(request: &Message, msg: &str, payload: Value) -> Message {
         Message {
             routing: Routing {
@@ -1838,7 +2009,12 @@ mod tests {
         let (router, mut harness) =
             RouterDispatcherTestHarness::new("AI.ed4qm7k2xa@worker1", profile());
         let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
-        let tool = AskCapabilityTool::new(directory(router, seq), None, Some(conversation()));
+        let tool = AskCapabilityTool::new(
+            directory(router, seq),
+            None,
+            Some(conversation()),
+            no_files(),
+        );
         for arguments in [json!({}), json!({"capability": DOOR, "input": {}})] {
             let out = AgentTool::call(&tool, arguments).await.expect("a result");
             assert_eq!(out["status"], json!("error"));
@@ -1862,6 +2038,7 @@ mod tests {
             directory.clone(),
             Some(ED.to_string()),
             Some(conversation()),
+            no_files(),
         ));
 
         // The first list asks both doors; the tenant's one refuses.
@@ -1951,6 +2128,7 @@ mod tests {
             directory(router, seq),
             Some(ED.to_string()),
             Some(conversation()),
+            no_files(),
         ));
         for (answer, expected) in [
             (
@@ -2021,6 +2199,87 @@ mod tests {
         assert_eq!(out["capability"], json!(DOOR));
     }
 
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the files of a door's answer join the
+    /// turn's once they are in the hive's blob, waited for; the model reads their names, types and
+    /// sizes, never their refs, with what it may do with them, and the names of those that did not
+    /// arrive or whose ref is no blob's. A case tool finds them by name; the answer does not carry
+    /// them by itself.
+    #[tokio::test]
+    async fn the_files_of_an_answer_join_the_turns_once_in_the_blob() {
+        let (router, mut harness) =
+            RouterDispatcherTestHarness::new("AI.ed4qm7k2xa@worker1", profile());
+        let seq = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let here = std::env::temp_dir().join(format!("fluxbee-capability-files-{tag}"));
+        let other_hive = std::env::temp_dir().join(format!("fluxbee-capability-elsewhere-{tag}"));
+        let informe = pdf_in(&here, "informe.pdf");
+        let late = pdf_in(&other_hive, "anexo.pdf");
+        let mut no_blob = serde_json::to_value(pdf_in(&here, "roto.pdf")).expect("a ref");
+        no_blob["blob_name"] = json!("../roto.pdf");
+        let files = Arc::new(TurnFiles::default().in_blob(store(&here)));
+        let mut tool = AskCapabilityTool::new(
+            directory(router, seq),
+            Some(ED.to_string()),
+            Some(conversation()),
+            files.clone(),
+        );
+        tool.files_wait = Duration::from_millis(300);
+        let tool = Arc::new(tool);
+
+        let call = {
+            let tool = tool.clone();
+            tokio::spawn(async move {
+                AgentTool::call(tool.as_ref(), json!({"capability": DOOR, "input": {}})).await
+            })
+        };
+        let request = harness.next_outgoing().await.expect("a request");
+        let request_id = request.payload["request_id"]
+            .as_str()
+            .expect("an id")
+            .to_string();
+        harness
+            .inject(answer_to(
+                &request,
+                MSG_CAPABILITY_REQUEST_RESPONSE,
+                json!({"request_id": request_id, "status": "done", "result": {"state": "paid"},
+                       "files": [informe, late, no_blob]}),
+            ))
+            .await
+            .unwrap();
+        let out = call.await.unwrap().expect("a result");
+        assert_eq!(out["status"], json!("done"));
+        assert_eq!(out["result"], json!({"state": "paid"}));
+        assert_eq!(
+            out["files"],
+            json!([{"name": "informe.pdf", "mime": "application/pdf", "size": informe.size}])
+        );
+        assert_eq!(out["files_missing"], json!(["roto.pdf", "anexo.pdf"]));
+        let note = out["note"].as_str().expect("a note");
+        assert!(
+            note.contains("case_write, case_tell and task_add send them by name")
+                && note.contains("`files_missing`"),
+            "{note}"
+        );
+        let text = out.to_string();
+        assert!(
+            !text.contains(&informe.blob_name) && !text.contains("blob_ref"),
+            "{text}"
+        );
+
+        let named = files
+            .named("case_write", &["informe.pdf".to_string()])
+            .expect("arguments")
+            .expect("found");
+        assert_eq!(named.blobs, [informe]);
+        assert!(files
+            .named("case_tell", &["anexo.pdf".to_string()])
+            .expect("arguments")
+            .is_err());
+        assert!(files.take().is_empty());
+        let _ = std::fs::remove_dir_all(&here);
+        let _ = std::fs::remove_dir_all(&other_hive);
+    }
+
     #[tokio::test]
     async fn a_request_names_a_capability_of_the_ed_and_goes_with_a_conversation() {
         let (router, mut harness) =
@@ -2031,6 +2290,7 @@ mod tests {
             directory.clone(),
             Some(ED.to_string()),
             Some(conversation()),
+            no_files(),
         );
         for name in ["WF.billing.other@worker1", "billing"] {
             let out = AgentTool::call(&tool, json!({"capability": name, "input": {}}))
@@ -2043,7 +2303,7 @@ mod tests {
                 "{message}"
             );
         }
-        let tool = AskCapabilityTool::new(directory, Some(ED.to_string()), None);
+        let tool = AskCapabilityTool::new(directory, Some(ED.to_string()), None, no_files());
         let out = AgentTool::call(&tool, json!({"capability": DOOR, "input": {}}))
             .await
             .expect("a result");

@@ -490,6 +490,132 @@ func TestReplyAndNotifyNeedTheirRequest(t *testing.T) {
 	}
 }
 
+// agentFile is the ref of name, a file an agent made, as its answer's text/v1 attachments carry it
+// (crates/fluxbee_sdk/src/blob/mod.rs, BlobRef), its keys in the order the engine writes them.
+func agentFile(name string) string {
+	return fmt.Sprintf(`{"type":"blob_ref","blob_name":"%s_0123456789abcdef.pdf","size":2048,"mime":"application/pdf","filename_original":%q,"spool_day":"2026-12-13"}`,
+		strings.TrimSuffix(name, ".pdf"), name)
+}
+
+// A reply's files (docs/digital-executive-v1-layer-3.md §14, step 4): the blob refs its $ref gives,
+// the files of the agent's answer, go in the answer as files, beside its status and result, each
+// written back as a blob ref and nothing more; an answer with no files has none. A ref that is no
+// blob ref fails the reply, and the instance: nothing goes.
+func TestAReplyCarriesItsFiles(t *testing.T) {
+	const done = `{"type": "reply", "status": "done", "result": {"number": {"$ref": "input.number"}, "state": {"$ref": "event.payload.content"}}}`
+	definition := strings.Replace(doorWorkflowJSON, done, strings.TrimSuffix(done, "}")+`, "files": {"$ref": "event.payload.attachments"}}`, 1)
+	if definition == doorWorkflowJSON {
+		t.Fatal("the fixture did not change")
+	}
+	rt, disp := newDoorRuntime(t, "", definition, "ilk:ed1", nil)
+	answerWith := func(requestID, attachments string) string {
+		startInstance(t, rt, capabilityRequestFrom("AI.ed1@motherbee", requestID, "ilk:ed1", `{"action":"invoice_state","number":"A-1032"}`))
+		sent := len(disp.sent)
+		asked := sentTo(t, disp, "AI.billing.ed1@motherbee")
+		dispatchOK(t, rt, agentAnswer(t, "AI.billing.ed1@motherbee", asked, `{"type":"text","content":"paid","attachments":`+attachments+`}`, nil))
+		if len(disp.sent) == sent {
+			return ""
+		}
+		requestAnswer(t, disp.sent[len(disp.sent)-1], requestID)
+		return string(disp.sent[len(disp.sent)-1].Payload)
+	}
+
+	withMore := strings.Replace(agentFile("informe.pdf"), `{"type"`, `{"note":"no ref's","type"`, 1)
+	want := `{"files":[` + agentFile("informe.pdf") + `,` + agentFile("anexo.pdf") + `],"request_id":"r-1","result":{"number":"A-1032","state":"paid"},"status":"done"}`
+	if got := answerWith("r-1", `[`+withMore+`,`+agentFile("anexo.pdf")+`]`); got != want {
+		t.Fatalf("the reply carries the agent's files:\n%s\nwant\n%s", got, want)
+	}
+	if got := answerWith("r-2", `[]`); got != `{"request_id":"r-2","result":{"number":"A-1032","state":"paid"},"status":"done"}` {
+		t.Fatalf("an answer with no files has none: %s", got)
+	}
+	if got := answerWith("r-3", `[`+strings.Replace(agentFile("informe.pdf"), `"application/pdf"`, `""`, 1)+`]`); got != "" {
+		t.Fatalf("a ref that is no blob ref answers nothing: %s", got)
+	}
+	failed, _ := rt.Store.ListInstances(context.Background(), "failed", 1, 0)
+	if len(failed) != 1 || !strings.Contains(lastLog(t, rt, failed[0].InstanceID).ErrorDetail, "reply: files[0]: is no blob ref: it has no mime") {
+		t.Fatalf("the reply fails, and the instance: %+v", failed)
+	}
+}
+
+// A notify's files go as the attachments of its text/v1 payload, which names them, and nowhere else:
+// the conscious waits for them as for the files of any message it gets.
+func TestANotifyCarriesItsFilesAsAttachments(t *testing.T) {
+	disp := &mockDispatcher{l2name: testNodeName}
+	actx := makeActx(t, disp, &mockTimerSender{})
+	def, err := LoadDefinitionBytes([]byte(doorWorkflowJSON), "", fixedClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstance(def, "wfi:1", "wfi:1", def.WorkflowType, map[string]any{}, fixedClock)
+	inst.request = &capabilityRequest{RequestID: "r-1", Sender: "AI.ed1@motherbee", SenderUUID: "conscious-uuid", TraceID: "trace-r-1",
+		Conversation: json.RawMessage(personConversation), Replied: wfcel.AnswerPending}
+	event := msgWithName("ANSWER")
+	event.Payload = json.RawMessage(`{"type":"text","content":"done","attachments":[` + agentFile("informe.pdf") + `,` + agentFile("anexo.pdf") + `]}`)
+	notify := ActionDefinition{Type: "notify", Status: "done", Message: "the report", Files: map[string]any{"$ref": "event.payload.attachments"}}
+	if err := executeAction(context.Background(), "a", notify, inst, event, actx, nil); err != nil || len(disp.sent) != 1 {
+		t.Fatalf("one notify: %v, sent %d", err, len(disp.sent))
+	}
+	want := `{"attachments":[` + agentFile("informe.pdf") + `,` + agentFile("anexo.pdf") + `],` +
+		`"content":"The capability WF.invoice@motherbee completed your request r-1. the report\nFiles: informe.pdf, anexo.pdf","type":"text"}`
+	if got := string(disp.sent[0].Payload); got != want {
+		t.Fatalf("its payload:\n%s\nwant\n%s", got, want)
+	}
+	if strings.Contains(string(disp.sent[0].Meta.Context), "blob_ref") {
+		t.Fatalf("its files go as its attachments alone: %s", disp.sent[0].Meta.Context)
+	}
+}
+
+// What a reply's or a notify's files give must be a list of at most eight blob refs, each of the shape
+// a message's attachment has (the Rust SDK's BlobRef::validate): anything else fails the action, and
+// nothing goes. The errors never name a blob (FINDINGS A-106).
+func TestFilesThatAreNoBlobRefsFailTheAnswer(t *testing.T) {
+	disp := &mockDispatcher{l2name: testNodeName}
+	actx := makeActx(t, disp, &mockTimerSender{})
+	def, err := LoadDefinitionBytes([]byte(doorWorkflowJSON), "", fixedClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstance(def, "wfi:1", "wfi:1", def.WorkflowType, map[string]any{}, fixedClock)
+	inst.request = &capabilityRequest{RequestID: "r-1", Sender: "AI.ed1@motherbee", SenderUUID: "conscious-uuid", TraceID: "trace-r-1",
+		Conversation: json.RawMessage(personConversation)}
+	file := agentFile("informe.pdf")
+	ref := func(from, to string) string { return "[" + strings.Replace(file, from, to, 1) + "]" }
+	for attachments, want := range map[string]string{
+		`"informe.pdf"`: "files resolved to string, not a list of blob refs",
+		`null`:          "files resolved to <nil>, not a list of blob refs",
+		"[" + strings.TrimSuffix(strings.Repeat(file+",", wfcel.MaxAnswerFiles+1), ",") + "]": "files resolved to 9 blob refs: a reply or a notify carries 8 at most",
+		"[" + file + `, "anexo.pdf"]`:                 "files[1]: is a string, not a blob ref",
+		ref(`"blob_ref"`, `"blob"`):                   `files[0]: is no blob ref: its type is not "blob_ref"`,
+		ref(`"informe_`, `"../informe_`):              "files[0]: is no blob ref: its blob_name is no blob's name, <name>_<hash16>.<ext>",
+		ref(`"informe_`, `"in..forme_`):               "files[0]: is no blob ref: its blob_name is no blob's name",
+		ref(`_0123456789abcdef.pdf`, `.pdf`):          "files[0]: is no blob ref: its blob_name is no blob's name",
+		ref(`2048`, `-1`):                             "files[0]: is no blob ref: json: cannot unmarshal number -1",
+		ref(`2048`, `2048.5`):                         "files[0]: is no blob ref: json: cannot unmarshal number 2048.5",
+		ref(`"application/pdf"`, `" "`):               "files[0]: is no blob ref: it has no mime",
+		ref(`"filename_original":"informe.pdf",`, ``): "files[0]: is no blob ref: it has no filename_original",
+		ref(`2026-12-13`, `13/12/2026`):               "files[0]: is no blob ref: its spool_day is not YYYY-MM-DD",
+	} {
+		event := msgWithName("ANSWER")
+		event.Payload = json.RawMessage(`{"type":"text","content":"x","attachments":` + attachments + `}`)
+		for _, action := range []ActionDefinition{
+			{Type: "reply", Status: "done", Files: map[string]any{"$ref": "event.payload.attachments"}},
+			{Type: "notify", Status: "done", Files: map[string]any{"$ref": "event.payload.attachments"}},
+		} {
+			inst.request.Replied = ""
+			if action.Type == "notify" {
+				inst.request.Replied = wfcel.AnswerPending
+			}
+			err := executeAction(context.Background(), "a", action, inst, event, actx, nil)
+			if err == nil || !strings.Contains(err.Error(), action.Type+": "+want) || strings.Contains(err.Error(), "informe_") {
+				t.Fatalf("%s with %s: %v", action.Type, attachments, err)
+			}
+		}
+	}
+	if len(disp.sent) != 0 {
+		t.Fatalf("nothing went: %d", len(disp.sent))
+	}
+}
+
 // WF_HELP is the capability's interface: a door answers it to the consciouses its start_from takes,
 // checked in identity as a request is, with its request actions; any other agent is refused, and so
 // is every other control verb.

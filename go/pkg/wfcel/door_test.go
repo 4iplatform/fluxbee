@@ -157,6 +157,50 @@ func TestReplyAndNotify(t *testing.T) {
 	}
 }
 
+// A reply's and a notify's files (docs/digital-executive-v1-layer-3.md §14, step 4): a $ref, or a
+// list of at most eight $refs and blob refs, under the $ref rules of a payload, its literals' numbers
+// read as the engine reads them. What they give is the engine's to check, when the action runs.
+func TestReplyAndNotifyFiles(t *testing.T) {
+	reply := `{"type": "reply", "status": "done", "result": {"$ref": "event.payload"}}`
+	pdf := `{"type": "blob_ref", "blob_name": "informe_0123456789abcdef.pdf", "size": 3, "mime": "application/pdf", "filename_original": "informe.pdf", "spool_day": "2026-12-13"}`
+	for _, ok := range []string{
+		`{"type": "reply", "status": "done", "result": {"$ref": "event.payload.content"}, "files": {"$ref": "event.payload.attachments"}}`,
+		`{"type": "reply", "status": "pending", "files": {"$ref": "event.payload.attachments", "default": []}}`,
+		`{"type": "notify", "status": "done", "files": [{"$ref": "state.report"}, ` + pdf + `]}`,
+		`{"type": "notify", "status": "error", "error_code": "CRM_DOWN", "files": []}`,
+	} {
+		if _, err := loadDoor(t, reply, ok); err != nil {
+			t.Fatalf("%s: %v", ok, err)
+		}
+	}
+	def, err := loadDoor(t, reply, `{"type": "reply", "status": "done", "files": [`+pdf+`]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _ := def.States[0].Transitions[0].Actions[0].Files.([]any)
+	if size := files[0].(map[string]any)["size"]; size != int64(3) {
+		t.Fatalf("a literal's size is read as the engine reads numbers: %T %v", size, size)
+	}
+
+	nine := strings.TrimSuffix(strings.Repeat(pdf+", ", MaxAnswerFiles+1), ", ")
+	for to, want := range map[string]string{
+		`{"type": "reply", "status": "done", "files": "informe.pdf"}`:                                            `actions[0].files: must be a $ref, such as {"$ref": "event.payload.attachments"}, or a list of 8 blob refs at most`,
+		`{"type": "reply", "status": "done", "files": ` + pdf + `}`:                                              `actions[0].files: must be a $ref`,
+		`{"type": "reply", "status": "done", "files": {"$ref": "#/defs/files"}}`:                                 `actions[0].files: must be a $ref`,
+		`{"type": "reply", "status": "done", "files": {"$ref": "x.attachments"}}`:                                "actions[0].files.$ref: root must be input, state, or event",
+		`{"type": "reply", "status": "done", "files": {"$ref": "event.payload.attachments", "defualt": []}}`:     "actions[0].files: a $ref holds only $ref and default",
+		`{"type": "notify", "status": "done", "files": ["informe.pdf"]}`:                                         "actions[0].files[0]: must be a $ref or a blob ref",
+		`{"type": "notify", "status": "done", "files": [{"$ref": "x.y"}]}`:                                       "actions[0].files[0].$ref: root must be input, state, or event",
+		`{"type": "reply", "status": "done", "files": [{"$ref": "event.context.evaluation.params.nope"}]}`:       "actions[0].files[0].$ref: reads event.context.evaluation.params.nope, a param no menu of the definition offers",
+		`{"type": "reply", "status": "done", "files": [` + nine + `]}`:                                           "actions[0].files: holds 9 files: a reply or a notify carries 8 at most",
+		`{"type": "send_message", "target": "AI.billing.ed4qm7k2xa@worker1", "meta": {"msg": "X"}, "files": []}`: "actions[0].files: is not a field of send_message",
+		`{"type": "reply", "status": "done", "Files": {"$ref": "event.payload.attachments"}}`:                    "actions[0].files: is written Files",
+	} {
+		_, err := loadDoor(t, reply, to)
+		assertErrorContains(t, err, want)
+	}
+}
+
 // request_actions: a door's alone; each named as a menu option is, once, its description optional.
 func TestRequestActions(t *testing.T) {
 	def, err := loadDoor(t, `[{"name": "invoice_state", "description": "The state of an invoice."}]`,

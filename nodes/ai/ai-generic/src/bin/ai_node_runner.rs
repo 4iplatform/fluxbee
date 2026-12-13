@@ -984,6 +984,30 @@ impl AiNode for GenericAiNode {
             }
         };
 
+        // A capability's later result carries its files as attachments
+        // (docs/digital-executive-v1-layer-3.md §14, step 4): from a door on another hive they come
+        // by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6), after the result, so
+        // its turn waits for them as `ask_capability` waits for those of an answer, before the
+        // model reads them and a case tool names them.
+        if capability_result.is_some() && !behavior_ctx.origin.received.is_empty() {
+            let missing = fluxbee_ai_sdk::wait_for_files(
+                &fluxbee_sdk::blob::BlobConfig::default(),
+                &behavior_ctx.origin.received,
+                fluxbee_ai_sdk::RETURNED_FILES_WAIT,
+            )
+            .await;
+            if !missing.is_empty() {
+                // Their number alone: their names and blobs are the permission to read them
+                // (FINDINGS A-106).
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    trace_id = %msg.routing.trace_id,
+                    files = behavior_ctx.origin.received.len(),
+                    not_arrived = missing.len(),
+                    "a capability's result came without some of its files in this hive's blob"
+                );
+            }
+        }
         let (input, resolved_user_input): (String, Option<ResolvedModelInput>) =
             if msg.meta.msg_type.eq_ignore_ascii_case("user") {
                 let options = ModelInputOptions {
@@ -2102,12 +2126,14 @@ impl GenericAiNode {
             }))?;
         }
         // A Digital Executive's conscious asks its ED's capabilities, as the ED it speaks as while
-        // identity confirms it (docs/digital-executive-v1-stage-3.md §6).
+        // identity confirms it (docs/digital-executive-v1-stage-3.md §6); the files one returns
+        // join the turn's (docs/digital-executive-v1-layer-3.md §14, step 4).
         if let Some(directory) = &self.capabilities {
             registry.register(Arc::new(AskCapabilityTool::new(
                 directory.clone(),
                 self.runtime_load.speaks_as_person(),
                 ctx.conversation.clone(),
+                files(),
             )))?;
         }
         // And may leave a person's message unanswered (FINDINGS A-457), which asks nothing of
@@ -13747,17 +13773,18 @@ mod tests {
 
     /// FINDINGS A-404: the package writes the catalog compact (packaging/build-deb.sh), and
     /// SY.orchestrator's `get_runtime` carries at most 96 KiB of it in one message
-    /// (`RUNTIME_TOOL_CATALOG_MAX_BYTES`): past that Archi gets none. This fails at 80% of it, while
-    /// there is still room, so the catalog's growth is decided before Archi loses it.
+    /// (`RUNTIME_TOOL_CATALOG_MAX_BYTES`): past that Archi gets none. This fails at 90% of it, while
+    /// there is still room, so the catalog's growth is decided before Archi loses it (the operator,
+    /// 2026-12-13: docs/digital-executive-v1-layer-3.md §14, step 4).
     #[test]
     fn the_packaged_tool_catalog_fits_get_runtime_with_room() {
         let catalog: serde_json::Value =
             serde_json::from_str(&tool_catalog_json(&tool_catalog(None))).expect("the catalog");
         let compact = serde_json::to_string(&catalog).expect("compact").len();
-        let room = 96 * 1024 * 8 / 10;
+        let room = 96 * 1024 * 9 / 10;
         assert!(
             compact <= room,
-            "the packaged tool catalog is {compact} bytes, past {room}, 80% of the 96 KiB \
+            "the packaged tool catalog is {compact} bytes, past {room}, 90% of the 96 KiB \
              get_runtime carries (FINDINGS A-404): shorten the cards or read the catalog in parts"
         );
     }
