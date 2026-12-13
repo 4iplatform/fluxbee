@@ -75,7 +75,7 @@ rompen esos esquemas"*. The structure comes before more tools between EDs and IO
 | Layer | What it is | Where it lives today |
 | --- | --- | --- |
 | 1 | What the ED shows on the internet | the person document's `public` key, reserved and empty ([cloud asks](digital-executive-v1-cloud-asks.md) §4) |
-| 2 | Who it is: its names, personality, settings, and how it relates: whether it answers, how it reacts to whom | identity's person document, and its conscious's definition from the native ED's package (`packaging/solutions/plain-ed/5.json`: role, handbook, personality). Born with it; a version does not rewrite its personality (FINDINGS A-431) |
+| 2 | Who it is: its names, personality, settings, and how it relates: whether it answers, how it reacts to whom | identity's person document, and its conscious's definition from the native ED's package (`packaging/solutions/plain-ed/6.json`: role, handbooks, personality). Born with it; a version does not rewrite its personality (FINDINGS A-431) |
 | 3 | What it does in a legal entity: its position, its responsibilities, its capabilities, whom it answers to | this design |
 | 4 | The legal entity's operational practices | not designed (§13) |
 
@@ -251,8 +251,8 @@ email, eso lo sabe solo el modelo"*, one or more (a quote may go by two).
   - never send a problem back to whoever passed it: look up the owner in the structure, and if it is the ED's, solve
     it or escalate to its boss.
 - **It lives in layer 2:** the native ED's package, its conscious's role and handbook
-  (`packaging/solutions/plain-ed/5.json`, which already holds *"never pass on what one person told you to
-  another"*). It is the same for every ED, and a new version of the package brings it to all.
+  (`packaging/solutions/plain-ed/6.json`, whose first handbook holds *"never pass on what one person told you
+  to another"*). It is the same for every ED, and a new version of the package brings it to all.
 - **Why it can work:** on 0.1.198 two EDs thanked each other three times each in 27 s; from 0.1.199, with
   `no_answer`'s card, one thanked once and the other left it unanswered (FINDINGS A-477, A-457).
 - **The fuse** is the software's: each ED counts the messages between EDs of each root in its `cases.db`. Past a
@@ -622,7 +622,7 @@ this says how they are built. The four questions it asked were answered as propo
   it and stays silent. io.email.imap writes no `Cc` of its own; an answer replays the copies the mail came with.
 - **A message's writer is the node** (`stamp_reply`: the conscious's agent ILK), and its `src_ilk` the ED it speaks
   as. Over mail the receiving IO maps the address to the ED; over an internal message the writer reads as an agent.
-- **plain-ed 5** holds the conscious's role and handbook (packaging/solutions/plain-ed/5.json); a new version reaches
+- **plain-ed 5** held the conscious's role and handbook (packaging/solutions/plain-ed/5.json; 6.json from 0.1.213); a new version reaches
   running EDs by `cd_upgrade`.
 
 **What it builds, point by point:**
