@@ -2079,15 +2079,24 @@ fn provision_error_reply(err: &IdentityError) -> Value {
         "INVALID_SCOPE",
         "ADDRESS_TAKEN",
     ];
+    // `provision rejected: CODE`, or `provision rejected: CODE: why` (A-495: a phone another
+    // person holds and an ED's email are both ADDRESS_TAKEN, and the why tells them apart).
     let refused = match err {
         IdentityError::Other(message) => message
             .strip_prefix("provision rejected: ")
-            .map(str::trim)
-            .filter(|code| PASSED_THROUGH.contains(code)),
+            .map(|rest| match rest.split_once(": ") {
+                Some((code, why)) => (code.trim(), Some(why.trim())),
+                None => (rest.trim(), None),
+            })
+            .filter(|(code, _)| PASSED_THROUGH.contains(code)),
         _ => None,
     };
-    if let Some(code) = refused {
-        return cloud_error_code(code, &format!("SY.identity refused the account: {code}"));
+    if let Some((code, why)) = refused {
+        let detail = match why {
+            Some(why) => format!("SY.identity refused the account: {code}: {why}"),
+            None => format!("SY.identity refused the account: {code}"),
+        };
+        return cloud_error_code(code, &detail);
     }
     cloud_error_code(
         "IDENTITY_UNAVAILABLE",
@@ -2103,6 +2112,8 @@ struct RegisterHumanRequest {
     tenant_id: String,
     email: String,
     request_id: Option<String>,
+    /// The subject's phone, a phone by `phone_key`: identity checks it at the provision (A-495).
+    phone: Option<String>,
 }
 
 /// Validate a `register_human` Cloud request and extract what SY.cloud needs. SY.cloud owns NO
@@ -2181,6 +2192,12 @@ fn parse_register_human_request(payload: &Value) -> Result<RegisterHumanRequest,
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(ToString::to_string);
+    let phone = handoff["subject"]
+        .get("phone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToString::to_string);
     // Inject the root tenant_id into the handoff so the frontdesk (which reads handoff.tenant_id) gets
     // it: the Cloud envelope carries tenant_id at the root; the frontdesk_handoff contract carries it
     // inside. This is the same "root tenant → injected downstream" pattern the relay ops use.
@@ -2204,6 +2221,7 @@ fn parse_register_human_request(payload: &Value) -> Result<RegisterHumanRequest,
         tenant_id,
         email,
         request_id,
+        phone,
     })
 }
 
@@ -2230,6 +2248,20 @@ fn check_handoff_subject(subject: &Value) -> Result<(), String> {
             None | Some(Value::Null | Value::String(_))
         ) {
             return Err(format!("params.subject.{field} must be a string"));
+        }
+    }
+    // A phone is the key of the person's `phone` channel: one that is no phone is refused here,
+    // before anything is created, not at the frontdesk, whose codes carry no reason (A-495).
+    if let Some(phone) = subject
+        .get("phone")
+        .and_then(Value::as_str)
+        .filter(|phone| !phone.trim().is_empty())
+    {
+        if fluxbee_sdk::phone_key(phone).is_none() {
+            return Err(format!(
+                "params.subject.phone is no phone: {}",
+                fluxbee_sdk::PHONE_RULE
+            ));
         }
     }
     if !matches!(
@@ -2283,6 +2315,7 @@ async fn handle_register_human(
         tenant_id,
         email,
         request_id,
+        phone,
     } = match parse_register_human_request(&msg.payload) {
         Ok(req) => req,
         Err(error) => return error,
@@ -2301,6 +2334,7 @@ async fn handle_register_human(
         scope: fluxbee_sdk::DEFAULT_ROOT_TENANT_ID.to_string(),
         tenant_id,
         ilk_type: "human".to_string(),
+        phone,
     };
     let outcome = match provision_ilk(&state.dispatcher, &cfg, &input).await {
         Ok(outcome) => outcome,
@@ -2732,6 +2766,12 @@ mod tests {
                 json!({"display_name": "Juan Perez", "email": "juan@acme.com",
                        "phone": 5491100000000_u64}),
             ),
+            // A-495: a phone that is no phone, refused here and not at the frontdesk.
+            (
+                "phone",
+                json!({"display_name": "Juan Perez", "email": "juan@acme.com",
+                       "phone": "llamame a la tarde"}),
+            ),
             (
                 "display_name",
                 json!({"display_name": ["Juan", "Perez"], "email": "juan@acme.com"}),
@@ -2774,6 +2814,8 @@ mod tests {
             "company_name": null, "attributes": {"crm_customer_id": "crm-123"}, "nickname": 7
         })))
         .expect("a handoff the frontdesk reads");
+        // Its phone goes to the provision, for identity to check (A-495).
+        assert_eq!(ok.phone.as_deref(), Some("+54 9 11 0000-0000"));
         // What SY.cloud forwards is a handoff the frontdesk parses, with its own contract.
         assert!(gov_common::frontdesk_contract::parse_frontdesk_handoff(
             Some(FRONTDESK_HANDOFF_MSG),
@@ -4412,6 +4454,17 @@ mod tests {
                 provision_error_reply(&IdentityError::Other(format!("provision rejected: {code}")));
             assert_eq!(reply["error_code"], code);
         }
+        // A-495: identity's reason goes along, and tells a phone from an ED's email.
+        let reply = provision_error_reply(&IdentityError::Other(
+            "provision rejected: ADDRESS_TAKEN: the phone +541155550101 is another person's of the tenant"
+                .to_string(),
+        ));
+        assert_eq!(reply["error_code"], "ADDRESS_TAKEN");
+        assert_eq!(
+            reply["error_detail"],
+            "SY.identity refused the account: ADDRESS_TAKEN: the phone +541155550101 is another \
+             person's of the tenant"
+        );
         let reply = provision_error_reply(&IdentityError::Other(
             "provision rejected: SOMETHING_ELSE".to_string(),
         ));

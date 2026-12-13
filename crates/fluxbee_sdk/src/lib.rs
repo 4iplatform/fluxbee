@@ -34,8 +34,8 @@ pub mod vault;
 pub use identity::{
     deterministic_system_ilk_id, identity_shm_name_for_hive, legal_entity_ilk_id,
     list_ich_options_from_hive_config, list_ich_options_from_hive_id,
-    list_ich_options_from_shm_name, load_hive_id, person_address, read_self_ilk_from_env,
-    read_self_tenant_from_env, resolve_identity_option_from_hive_config,
+    list_ich_options_from_shm_name, load_hive_id, person_address, phone_key,
+    read_self_ilk_from_env, read_self_tenant_from_env, resolve_identity_option_from_hive_config,
     resolve_identity_option_from_hive_id, resolve_identity_option_from_shm_name,
     resolve_ilk_from_hive_config, resolve_ilk_from_hive_id, resolve_ilk_from_shm_name,
     stable_ich_id, IchSetEnabledResponse, IdentityError, IdentityIchOption, IdentityIlkOption,
@@ -44,7 +44,8 @@ pub use identity::{
     TenantUpdateResponse, DEFAULT_ROOT_TENANT_ID, ENV_SELF_ILK_ID, ENV_SELF_TENANT_ID,
     MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE, MSG_IDENTITY_METRICS, MSG_ILK_ADD_CHANNEL,
     MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE, MSG_ILK_REGISTER, MSG_ILK_SET_DEFINITION,
-    MSG_ILK_UPDATE, MSG_TNT_CREATE, MSG_TNT_SET_SPONSOR, MSG_TNT_UPDATE,
+    MSG_ILK_UPDATE, MSG_TNT_CREATE, MSG_TNT_SET_SPONSOR, MSG_TNT_UPDATE, PHONE_DIGITS_MAX,
+    PHONE_DIGITS_MIN, PHONE_MAX_BYTES, PHONE_RULE,
 };
 pub use managed_node::{
     is_root_tenant, managed_node_config_path, managed_node_config_path_with_root,

@@ -462,6 +462,43 @@ pub fn stable_ich_id(
     Ok(format!("ich:{uuid}"))
 }
 
+/// A phone as the key of its `phone` channel (docs/digital-executive-v1-layer-3.md §14, step 2's
+/// contract, point 1): its digits, with the `+` when it starts with one; spaces, dots, hyphens and
+/// brackets dropped. None for anything else, past `PHONE_MAX_BYTES`, or for fewer than
+/// `PHONE_DIGITS_MIN` or more than `PHONE_DIGITS_MAX` digits. Identity keys phones with it, and
+/// SY.cloud refuses a registration's phone with it before anything is created (FINDINGS A-495).
+pub fn phone_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() > PHONE_MAX_BYTES {
+        return None;
+    }
+    let (plus, rest) = match raw.strip_prefix('+') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let mut digits = String::new();
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => digits.push(c),
+            ' ' | '.' | '-' | '(' | ')' => {}
+            _ => return None,
+        }
+    }
+    (PHONE_DIGITS_MIN..=PHONE_DIGITS_MAX)
+        .contains(&digits.len())
+        .then(|| if plus { format!("+{digits}") } else { digits })
+}
+
+/// The longest text `phone_key` reads as a phone.
+pub const PHONE_MAX_BYTES: usize = 64;
+/// The fewest digits of a phone.
+pub const PHONE_DIGITS_MIN: usize = 6;
+/// The most digits of a phone (E.164's 15).
+pub const PHONE_DIGITS_MAX: usize = 15;
+/// What `phone_key` takes, in words, for the refusals that name it.
+pub const PHONE_RULE: &str =
+    "6 to 15 digits, with a + first if it has one, and only spaces, dots, hyphens or brackets between";
+
 /// Canonical identity SHM name for a hive.
 pub fn identity_shm_name_for_hive(hive_id: &str) -> Result<String, IdentityShmError> {
     let trimmed = hive_id.trim();

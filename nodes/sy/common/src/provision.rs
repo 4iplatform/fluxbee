@@ -45,6 +45,9 @@ pub struct ProvisionInput {
     pub scope: String,
     pub tenant_id: String,
     pub ilk_type: String,
+    /// A Fluxbee Cloud registration's phone, for identity to check before it creates anything
+    /// (FINDINGS A-495); None for any other provision.
+    pub phone: Option<String>,
 }
 
 /// What ILK_PROVISION answered: the ILK, whether it was created now, its registration status and
@@ -110,14 +113,25 @@ fn provision_request(
             msg: Some(MSG_ILK_PROVISION.to_string()),
             ..Meta::default()
         },
-        payload: serde_json::json!({
-            "ich_id": ich_id,
-            "channel_type": channel_type,
-            "address": address,
-            "scope": scope,
-            "tenant_id": input.tenant_id.trim(),
-            "ilk_type": input.ilk_type.trim(),
-        }),
+        payload: {
+            let mut payload = serde_json::json!({
+                "ich_id": ich_id,
+                "channel_type": channel_type,
+                "address": address,
+                "scope": scope,
+                "tenant_id": input.tenant_id.trim(),
+                "ilk_type": input.ilk_type.trim(),
+            });
+            if let Some(phone) = input
+                .phone
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                payload["phone"] = serde_json::Value::String(phone.to_string());
+            }
+            payload
+        },
     })
 }
 
@@ -405,7 +419,15 @@ fn parse_provision_response(msg: WireMessage) -> Result<ProvisionOutcome, Identi
             .get("error_code")
             .and_then(|v| v.as_str())
             .unwrap_or("error");
-        return Err(IdentityError::Other(format!("provision rejected: {code}")));
+        // Identity's reason goes after the code, so SY.cloud can tell Cloud which (FINDINGS A-495).
+        return Err(IdentityError::Other(
+            match msg.payload.get("message").and_then(|v| v.as_str()) {
+                Some(message) if !message.trim().is_empty() => {
+                    format!("provision rejected: {code}: {}", message.trim())
+                }
+                _ => format!("provision rejected: {code}"),
+            },
+        ));
     }
     if msg.meta.msg.as_deref() == Some(MSG_UNREACHABLE)
         || msg.meta.msg.as_deref() == Some(MSG_TTL_EXCEEDED)
@@ -482,6 +504,7 @@ mod tests {
             scope: DEFAULT_ROOT_TENANT_ID.to_string(),
             tenant_id: TENANT.to_string(),
             ilk_type: "human".to_string(),
+            phone: None,
         };
         let request = provision_request(SY_CLOUD, IDENTITY, &input).expect("a request");
         assert_eq!(request.routing.src_l2_name.as_deref(), Some(SY_CLOUD));
@@ -496,6 +519,12 @@ mod tests {
                 "tenant_id": TENANT,
                 "ilk_type": "human",
             })
-        );
+        ); // A registration's phone goes along, for identity to check (FINDINGS A-495).
+        let with_phone = ProvisionInput {
+            phone: Some(" +54 11 5555 0100 ".to_string()),
+            ..input
+        };
+        let request = provision_request(SY_CLOUD, IDENTITY, &with_phone).expect("a request");
+        assert_eq!(request.payload["phone"], "+54 11 5555 0100");
     }
 }

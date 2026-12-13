@@ -23,9 +23,10 @@ use fluxbee_sdk::protocol::{
     VaultSecretInterest, MSG_VAULT_SECRET_CHANGED, SYSTEM_KIND,
 };
 use fluxbee_sdk::{
-    build_node_config_response_message, managed_node_config_path, try_handle_default_node_status,
-    NodeConfig, NodeSender, OperationalRouteProfile, RouteMatch, RouteTarget, RouterDispatcher,
-    VaultCallerOwned, VaultClient, NODE_CONFIG_APPLY_MODE_REPLACE,
+    build_node_config_response_message, managed_node_config_path, phone_key,
+    try_handle_default_node_status, NodeConfig, NodeSender, OperationalRouteProfile, RouteMatch,
+    RouteTarget, RouterDispatcher, VaultCallerOwned, VaultClient, NODE_CONFIG_APPLY_MODE_REPLACE,
+    PHONE_RULE,
 };
 // The zone an ED's clock runs in, as its conscious reads it: a person's document names one the same
 // way (`check_person_document`).
@@ -265,9 +266,6 @@ const CONTACT_CHANNELS: [&str; 2] = ["email", "phone"];
 /// number is one key, written as its digits, with the `+` when it starts with one
 /// (`phone_key`); ILK_UPDATE_PERSON takes the whole list, at most `PERSON_PHONES_MAX`.
 const PHONE_CHANNEL: &str = "phone";
-const PERSON_PHONE_MAX_BYTES: usize = 64;
-const PHONE_DIGITS_MIN: usize = 6;
-const PHONE_DIGITS_MAX: usize = 15;
 const PERSON_PHONES_MAX: usize = 5;
 /// The refusals of the legal entity's writes and of ILK_UPDATE_PERSON (layer 3's §14, step 1's
 /// contract), each with what failed.
@@ -475,6 +473,11 @@ struct IlkProvisionRequest {
     /// channel: a Fluxbee Cloud account's email.
     #[serde(default)]
     scope: Option<String>,
+    /// A Fluxbee Cloud registration's phone (SY.cloud's `register_human`): checked, never written
+    /// here. One another person of the tenant holds refuses the account with ADDRESS_TAKEN before
+    /// anything is created (FINDINGS A-495); the registration writes it as a channel.
+    #[serde(default)]
+    phone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1813,6 +1816,9 @@ impl IdentityStore {
                 .contains(&req.address.trim().to_ascii_lowercase())
         {
             return Err("ACCOUNT_AMBIGUOUS".to_string());
+        }
+        if let Some(raw) = req.phone.as_deref() {
+            self.check_provision_phone(raw, account_key, &key, &tenant_id, &req.address)?;
         }
         if let Some(existing) = self.ich_lookup.get(&key).cloned() {
             let mut change = None;
@@ -3434,6 +3440,41 @@ impl IdentityStore {
     /// Whether `phone` (a `phone_key`) may be a channel of one of `allowed`, in the scope of
     /// `tenant_id` (step 2's contract, point 1): `ILK_DELETED` while a marked ILK keeps it reserved,
     /// `ADDRESS_TAKEN` while another ILK of the tenant holds it.
+    /// A provision's phone (FINDINGS A-495): only a Fluxbee Cloud account's provision carries one,
+    /// it must be a phone (`phone_key`), and nobody of the tenant may hold it but the person the
+    /// account's email already names (its key's ILK, or the person whose vouched email it is, whom
+    /// the registration merges into).
+    fn check_provision_phone(
+        &self,
+        raw: &str,
+        account_key: bool,
+        key: &(String, String, String),
+        tenant_id: &str,
+        address: &str,
+    ) -> Result<(), String> {
+        if !account_key {
+            return Err(lifecycle_error(
+                "INVALID_REQUEST",
+                "a phone goes only with a Fluxbee Cloud account's provision",
+            ));
+        }
+        let phone = phone_key(raw).ok_or_else(|| {
+            lifecycle_error(
+                "INVALID_REQUEST",
+                &format!("phone is no phone: {PHONE_RULE}"),
+            )
+        })?;
+        let allowed: Vec<String> = self
+            .ich_lookup
+            .get(key)
+            .cloned()
+            .into_iter()
+            .chain(self.vouched_email_holder(tenant_id, address))
+            .collect();
+        let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        self.check_phone_free(tenant_id, &phone, &allowed)
+    }
+
     fn check_phone_free(
         &self,
         tenant_id: &str,
@@ -5057,31 +5098,6 @@ fn check_person_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
     Ok((canonical, bytes))
 }
 
-/// A phone as the key of its channel (layer 3's §14, step 2's contract, point 1): its digits, with
-/// the `+` when it starts with one; spaces, dots, hyphens and brackets dropped. None for anything
-/// else, or for fewer than `PHONE_DIGITS_MIN` or more than `PHONE_DIGITS_MAX` digits.
-fn phone_key(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.len() > PERSON_PHONE_MAX_BYTES {
-        return None;
-    }
-    let (plus, rest) = match raw.strip_prefix('+') {
-        Some(rest) => (true, rest),
-        None => (false, raw),
-    };
-    let mut digits = String::new();
-    for c in rest.chars() {
-        match c {
-            '0'..='9' => digits.push(c),
-            ' ' | '.' | '-' | '(' | ')' => {}
-            _ => return None,
-        }
-    }
-    (PHONE_DIGITS_MIN..=PHONE_DIGITS_MAX)
-        .contains(&digits.len())
-        .then(|| if plus { format!("+{digits}") } else { digits })
-}
-
 /// ILK_UPDATE_PERSON's `phones`, each as its channel's key (`phone_key`): at most
 /// `PERSON_PHONES_MAX`, none twice. Why not, naming the first that fails.
 fn person_phone_keys(phones: &[String]) -> Result<Vec<String>, String> {
@@ -5094,10 +5110,7 @@ fn person_phone_keys(phones: &[String]) -> Result<Vec<String>, String> {
     let mut keys: Vec<String> = Vec::new();
     for (index, phone) in phones.iter().enumerate() {
         let Some(key) = phone_key(phone) else {
-            return Err(format!(
-                "phones[{index}] is no phone: {PHONE_DIGITS_MIN} to {PHONE_DIGITS_MAX} digits, \
-                 with a + first if it has one, and only spaces, dots, hyphens or brackets between"
-            ));
+            return Err(format!("phones[{index}] is no phone: {PHONE_RULE}"));
         };
         if keys.contains(&key) {
             return Err(format!("phones[{index}] is {key} again"));
@@ -5132,10 +5145,7 @@ fn take_registration_phone(
     value.as_str().and_then(phone_key).map(Some).ok_or_else(|| {
         lifecycle_error(
             "INVALID_IDENTIFICATION",
-            &format!(
-                "phone is no phone: {PHONE_DIGITS_MIN} to {PHONE_DIGITS_MAX} digits, with a + first \
-                 if it has one, and only spaces, dots, hyphens or brackets between"
-            ),
+            &format!("phone is no phone: {PHONE_RULE}"),
         )
     })
 }
@@ -14433,6 +14443,7 @@ mod tests {
                     tenant_id: Some(LC_TENANT.to_string()),
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -14490,6 +14501,7 @@ mod tests {
                     tenant_id: Some(LC_TENANT.to_string()),
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -14796,6 +14808,7 @@ mod tests {
                     tenant_id: Some(tenant_id.to_string()),
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -14874,6 +14887,7 @@ mod tests {
                     tenant_id: None,
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -14972,6 +14986,7 @@ mod tests {
                     tenant_id: None,
                     ilk_type: Some("agent".to_string()),
                     scope: None,
+                    phone: None,
                 },
                 None,
                 TEST_CLOUD_RELAY,
@@ -15317,6 +15332,80 @@ mod tests {
         .unwrap_err();
         assert!(bad.contains("INVALID_IDENTIFICATION"), "{bad}");
         assert_eq!(store.ilks[&other].registration_status, "temporary");
+    }
+
+    /// FINDINGS A-495: a Fluxbee Cloud account's provision carries the registration's phone, and a
+    /// phone another person of the tenant holds refuses the account (ADDRESS_TAKEN) before anything
+    /// is created; one that is no phone, too (INVALID_REQUEST). The person the email already names
+    /// may hold it. Nothing writes it here: the registration does.
+    #[test]
+    fn a_cloud_accounts_provision_refuses_a_taken_phone_before_anything_is_created() {
+        let mut store = rg_store();
+        let eva = rg_provision(&mut store, LC_TENANT, "slack", "U7");
+        rg_register(
+            &mut store,
+            &eva,
+            LC_TENANT,
+            json!({"display_name": "Eva", "email": "eva@acme.com", "phone": "+54 11 4444-0001"}),
+        )
+        .expect("registered");
+        let account = |address: &str, phone: &str| IlkProvisionRequest {
+            ich_id: format!("ich:{}", Uuid::new_v4()),
+            channel_type: "cloud".to_string(),
+            address: address.to_string(),
+            tenant_id: Some(LC_TENANT.to_string()),
+            ilk_type: None,
+            scope: Some(INSTALLATION_SCOPE.to_string()),
+            phone: Some(phone.to_string()),
+        };
+        let before = store.ilks.len();
+        let taken = store
+            .provision_temporary_ilk(
+                account("leo@acme.com", "+54 11 4444 0001"),
+                Some(TEST_CLOUD_RELAY),
+                TEST_CLOUD_RELAY,
+            )
+            .unwrap_err();
+        assert!(taken.starts_with(&format!("{ADDRESS_TAKEN}|")), "{taken}");
+        let bad = store
+            .provision_temporary_ilk(
+                account("leo@acme.com", "anytime"),
+                Some(TEST_CLOUD_RELAY),
+                TEST_CLOUD_RELAY,
+            )
+            .unwrap_err();
+        assert!(
+            bad.starts_with("INVALID_REQUEST|phone is no phone"),
+            "{bad}"
+        );
+        assert_eq!(store.ilks.len(), before, "nothing created");
+        // Eva's own email, with her own phone: her account is provisioned.
+        let (ok, _) = store
+            .provision_temporary_ilk(
+                account("eva@acme.com", "+541144440001"),
+                Some(TEST_CLOUD_RELAY),
+                TEST_CLOUD_RELAY,
+            )
+            .expect("her own phone");
+        assert_eq!(ok["status"], "ok");
+        // A free phone: provisioned, and not written.
+        let (leo, _) = store
+            .provision_temporary_ilk(
+                account("leo@acme.com", "+541144440009"),
+                Some(TEST_CLOUD_RELAY),
+                TEST_CLOUD_RELAY,
+            )
+            .expect("a free phone");
+        let leo = leo["ilk_id"].as_str().expect("ilk").to_string();
+        assert!(person_phones(&store.ilks[&leo]).is_empty());
+        // Only a Fluxbee Cloud account's provision carries a phone.
+        let mut io = account("U9", "+541144440010");
+        io.channel_type = "slack".to_string();
+        io.scope = None;
+        let refused = store
+            .provision_temporary_ilk(io, None, TEST_CLOUD_RELAY)
+            .unwrap_err();
+        assert!(refused.starts_with("INVALID_REQUEST|"), "{refused}");
     }
 
     #[test]
@@ -15775,6 +15864,7 @@ mod tests {
                 tenant_id: Some(tenant_id),
                 ilk_type: None,
                 scope: None,
+                phone: None,
             };
             let err = store
                 .provision_temporary_ilk(provision, None, TEST_CLOUD_RELAY)
@@ -15851,6 +15941,7 @@ mod tests {
                     tenant_id: Some(LC_TENANT.to_string()),
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 Some("IO.slack@worker1"),
                 TEST_CLOUD_RELAY,
@@ -16186,6 +16277,7 @@ mod tests {
                 tenant_id: Some(tenant_id.to_string()),
                 ilk_type: Some("human".to_string()),
                 scope: scope.map(str::to_string),
+                phone: None,
             },
             caller,
             TEST_CLOUD_RELAY,
@@ -17044,6 +17136,7 @@ mod tests {
                     tenant_id: Some(DEFAULT_ROOT_TENANT_ID.to_string()),
                     ilk_type: Some("agent".to_string()),
                     scope: None,
+                    phone: None,
                 },
                 Some(TEST_CLOUD_RELAY),
                 TEST_CLOUD_RELAY,
@@ -17068,6 +17161,7 @@ mod tests {
                     tenant_id: Some(LC_TENANT.to_string()),
                     ilk_type: None,
                     scope: None,
+                    phone: None,
                 },
                 Some(TEST_CLOUD_RELAY),
                 TEST_CLOUD_RELAY,
@@ -17251,6 +17345,7 @@ mod tests {
                     tenant_id: Some(LC_TENANT.to_string()),
                     ilk_type: Some("agent".to_string()),
                     scope: None,
+                    phone: None,
                 },
                 Some("IO.api@motherbee"),
                 TEST_CLOUD_RELAY,

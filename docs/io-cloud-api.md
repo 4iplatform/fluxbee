@@ -405,10 +405,11 @@ A required field missing or empty, or a field of another type, is refused with `
 before anything is created; `error_detail` names the field (0.1.137 for `display_name` and the
 types of `phone`, `company_name` and `attributes`, which went on to the frontdesk before). From
 0.1.212 a registration adds its phone to the person's and never removes one (`update_person`
-writes the whole list). A `phone` that is no phone, or one another person of your tenant has,
-refuses the registration at the frontdesk: `success:false` with `invalid_request` for the first
-and `register_failed` for the second, no reason given, and the identity SY.cloud created stays
-temporary (below). Naming the reason, before anything is created, is pending (lab FINDINGS A-495).
+writes the whole list). From 0.1.213 a `phone` that is no phone is refused with `INVALID_REQUEST`
+(`error_detail` names `params.subject.phone`), and one another person of your tenant has with
+`ADDRESS_TAKEN` (`error_detail` names the phone), both before anything is created. (In 0.1.212
+the frontdesk refused them, as `invalid_request` and `register_failed` with no reason, and the
+identity SY.cloud created stayed temporary: lab FINDINGS A-495.)
 
 **One email is one account, in the whole hive.** The person is charged to the tenant at the root;
 their email (the account's `cloud` channel) belongs to no tenant.
@@ -448,6 +449,8 @@ anyone. Send only emails Cloud has verified.
   - `INVALID_SCOPE`: the hive refused the account's scope, a fault on its side: give the operator
     the `request_id`.
   - `CLOUD_CHANNEL_RESERVED`: the email is the address of a node's own channel, not a person's.
+  - `ADDRESS_TAKEN` with `error_detail` naming a phone (from 0.1.213): `subject.phone` is another
+    person's of your tenant. Nothing is created; send another phone, or none.
   - `ADDRESS_TAKEN`: the email is a Digital Executive's (§5.9), the mailbox its conscious reads,
     where a proof code would reach it. Nothing is created and nothing is handed to the frontdesk.
     It is final: the person signs up with another email. A removed Digital Executive's email
@@ -2433,6 +2436,13 @@ post '{"op":"list_cloud_actions"}'
 
 ## 9. What changed for Cloud
 
+### 0.1.213
+
+- **`register_human` names why a phone is refused,** before anything is created: one that is no
+  phone, `INVALID_REQUEST` naming `params.subject.phone`; one another person of your tenant has,
+  `ADDRESS_TAKEN` naming the phone (§5.2). In 0.1.212 they came back as the frontdesk's
+  `invalid_request` and `register_failed`, with no reason, and left a temporary identity.
+
 ### 0.1.212
 
 - **`update_person` takes `phones`, a list,** the person's whole list (at most 5, `[]` removes them
@@ -2440,8 +2450,8 @@ post '{"op":"list_cloud_actions"}'
 - **A phone is a channel of the person:** `update_person`'s and `register_human`'s, kept as its
   digits. `update_person` refuses one that is no phone (`INVALID_REQUEST`) and one another person
   of your tenant has (`ADDRESS_TAKEN`). `register_human` refuses them too, but through the
-  frontdesk, whose codes carry no reason: `invalid_request` and `register_failed` (§5.2); naming
-  the reason there is pending (lab FINDINGS A-495).
+  frontdesk, whose codes carry no reason: `invalid_request` and `register_failed` (§5.2); fixed in
+  0.1.213 (below).
 - **Each ED reads its place in your legal entity:** its positions, its boss, and who handles what,
   and gives a contact the channels a position allows (`contact_channels`). Nothing else changes in
   your calls.
