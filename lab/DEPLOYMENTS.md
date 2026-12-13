@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.214** | 2026-12-13 | `ca92795d` | motherbee + spokes (core): A-497, the ED's case tools (the AI SDK): a pass names its contact by its ICH (`<channel>://<address>`, identity's order) and never by ILK, in the case, in the mail to a person and in what the receiving ED reads; it carries the message answered once (forwarded, not in the history too); a person in a case with no name and no address is labeled by their ICH | ✅ live; its gate in tenant `pruebas`: Carlos's pass mails read *"Its contact: email://ana@lab.test"*, no ILK, Ana's message once and forwarded; Laura Gate's pass to Laura Sur with the history and the message forwarded; A-497 validated; the tool's FAIL explained (content repeated from 0.1.213's gate, a check that read the copy, a label check too strict); A-498 found | snapshot `pre-ich-0-1-214` |
 | **0.1.213** | 2026-12-13 | `aad2123a` | motherbee + spokes (core): the ED's layer 3, step 3 (A-492): the movements between EDs (`case_pass`, a consult by `case_write`, the answer) by the internal path between the EDs' conscious nodes, the receiver's screen, the copies (Cc) after a pass (the IO skeleton and io.email), `cases.db` shape 3 and the fuse; plain-ed 6 with the recipe; A-495 (a registration's phone refused with its reason) and A-496 (`forward` a name of the skeleton) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): a pass introduced in copy, the reply to both answered by the new owner alone, the old thread going on, a consult with no mail between the EDs, a pass to a person by mail, a forged message dropped, an ED with no position writing by mail, the fuse still; A-495 validated; A-497 found | snapshot `pre-moves-0-1-213` |
 | **0.1.212** | 2026-12-13 | `7962e7f7` | motherbee + spokes (core): the ED's layer 3, step 2 (A-491): each turn of an ED's conscious carries its place in the tenant's legal entity, the message says what its writer is to the ED, and `org_chart` reads who handles what; a person's phones are channels in identity's SHM (`update_person`'s `phones`, a registration's phone) | ✅ live; its gate in tenant `pruebas`, 30 PASS and 1 FAIL (A-495: a registration's taken phone reaches Cloud as `register_failed`): Laura Sur names owners and their allowed channels without limits, takes a discount to its approver, knows her boss and Marta above her; Pedro, unplaced, says so; phones written, refused, held by worker1 | snapshot `pre-place-0-1-212` |
 | **0.1.211** | 2026-12-12 | `45bebba4` | motherbee + spokes (core): the ED's layer 3, step 1 (A-490): the tenant's legal entity (a new ILK type, `legal_entity`, SHM code 3) with its positions, written by Fluxbee Cloud one position at a time and checked whole by identity; read by the operator and Archi; `update_person` (a registered person's name and phone) | ✅ live; its gate in tenant `pruebas`, 77 PASS: the legal entity named and renamed, six positions with two EDs, every rule refused with each failure named and nothing changed, a holder who is gone reads as vacant (people marked, an ED removed), the 1 MiB bound, the pages, the files on both hives, the operator's and Archi's reads | snapshot `pre-legal-0-1-211` |
@@ -222,6 +223,65 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.214 — A pass names its contact by its ICH (A-497)
+
+- **Date:** 2026-12-13 (17:13Z; 14:13 ART) · **Previous version:** 0.1.213 · **Commit:** `ca92795d`.
+- **Scope:** motherbee and the three spokes (core): the AI SDK (the ED's case tools), on `coa/a497-contact-ich`; CI
+  green on the branch (rust-tests 5.0 min).
+- **Why:** FINDINGS A-497, found by 0.1.213's gate: Carlos's pass mail named its contact by ILK and carried Ana's
+  message twice. The operator (2026-12-13): *"si, el ICH tal cual, arreglá A-497 así"*, the ICH being general where
+  a mail address or a phone is not, and a person holding more than one of each.
+- **What changed:** a pass's contact is `(name, ilk, channel, ich)`. Its ICH is `<channel>://<address>` of the
+  contact's entry in identity: on the conversation's channel, the address the contact wrote from when identity holds
+  it as theirs, else identity's own order (`person_address`); with no conversation, any channel's entry, enabled and
+  primary first. It reads *"Juan Perez (email://juan@acme.example)"*, the ICH alone with no name, the ILK only when
+  there is neither. The history names its writers the same way, never by ILK. A pass that forwards the message
+  answered keeps it out of the history, so it goes once. A person in a case with no name and no address is labeled
+  by their ICH. `to` takes an `email://` address as a mail address (write first).
+- **Build:** on fb-build, 22.4 min (16:49:30-17:11:54Z); the build VM started with 6,030 MB free, under its 7,168
+  floor, and built anyway. Published in 13 s (0.1.204 pruned).
+- **The deploy:** `ops deploy 0.1.214 --snapshot pre-ich-0-1-214 --drop pre-moves-0-1-213`, from 17:13:04Z, in 250 s,
+  clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 33.2 s |
+  | the motherbee's apt | 114.0 s |
+  | its admin on the version | 32.4 s |
+  | the spokes answering | 14.4 s |
+  | the installation update call | 20.8 s |
+  | the hives on the target | 19.5 s (worker1 last, 39.1 s after the call) |
+  | health | 7.4 s |
+
+  The timeline (17:13:04-17:19Z, 426 lines) has 74 WARN, the deploy's usual ones (16 node disconnects, 7
+  `EGRESS_MOTHERBEE_BYPASS`, 3 WAN connection errors, the identity and config-routes reconnects), and no ERROR.
+- **The standing ED:** the mail sent during the deploy (17:13:11Z) was answered once, at 17:13:13Z, before its nodes
+  restarted (17:16:04Z and 17:16:08Z); after it, both nodes on 0.1.214 with the mailbox connected; a new mail
+  answered in 3.6 s.
+- **Checked** (17:18-17:27Z; `moves_gate.py`), in tenant `pruebas`, where what it made stays:
+  - **`smoke`:** a throwaway node RUNNING in 12.5 s on 0.1.214, then stopped; the stopped `AI.gate0233` reads STOPPED;
+    the catalog lists email-imap 2 in 1.49 s.
+  - **`pass` and `carlos`, 0.1.213's content again** (12 PASS, 4 FAIL):
+    - Laura Gate answered juan in 11 s with Laura Sur in copy, and passed the case by the internal path, with the
+      history and the message forwarded.
+    - Laura Sur opened no new case: she read and noted her two cases of juan's earlier order and left it unanswered.
+      The model took it as the same matter. Two FAIL follow from it.
+    - Ana's proposal again, in a new thread: Laura Sur passed her old case to Carlos a second time
+      (`passed_already`). Its mail read *"Its contact: email://ana@lab.test"*, with no ILK. Nothing of Ana's new
+      message went with it, though the case's log says it did, and Ana got two mails: one with Carlos in copy in her
+      old thread, one with no copy in the new (FINDINGS A-498). The other two FAIL were the tool's: it read the copy
+      of the answer to Ana instead of the pass mail, and it wanted the copy on the turn's answer.
+  - **`pass2` and `carlos2`, new content** (4 PASS, 1 FAIL of the tool):
+    - juan ordered sobres and carpetas from Laura Gate: she answered in 9 s with Laura Sur in copy and passed the case
+      with the history and the message forwarded.
+    - Laura Sur opened her case from the pass 3 s later, asked Laura Gate by the internal path and wrote to juan.
+    - The FAIL: the tool wanted the contact's label to be the ICH, and it read `juan@lab.test`. A person's label
+      follows the last tool that names them (`case_write` gives the address). No ILK, so A-497 holds.
+    - Ana offered corrugated boxes to Laura Sur: she answered in 6 s with Carlos in copy, and Carlos's mail *"Fwd: Cajas
+      corrugadas AEC61"* came 5 s later. It read *"Its contact: email://ana@lab.test"*, with Ana's message once, and
+      forwarded.
+  - **`logs`:** both EDs with no WARN or ERROR, and no case function refused, since 17:19Z.
 
 ## 0.1.213 — The ED's layer 3, step 3: the movements between EDs (A-492)
 

@@ -606,6 +606,10 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
   pass's mail to a person names its contact by ILK and carries the message twice (FINDINGS A-497). Built with it: an
   ED that holds no position writes by no internal path and passes nothing, since the other ED's screen takes only a
   member's messages.
+- **A-497 fixed, live in 0.1.214** (2026-12-13; lab/DEPLOYMENTS.md 0.1.214): a pass names its contact by name and
+  ICH, never by ILK, and carries the message answered once. Its gate found that a case passed already, passed again
+  from a turn outside its contact's conversation, sends nothing of the new message, while the contact gets two mails
+  (FINDINGS A-498, to talk).
 
 ### Step 3's contract
 
@@ -745,6 +749,109 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
 - **Its gate:** a new version of `oeeasy-support` with its responsibilities, on the gate ED: they are in its turn and
   nobody else reads them; a test capability that returns a PDF, which the ED sends to a contact.
 - **It leaves:** layer 3 whole.
+
+### Step 4's contract
+
+**Proposed** (2026-12-13), for the operator's call before any code. §2 and §10 decided where a capability's particular
+responsibilities live (the package; deployed, the document of the capability's ILK; read by its ED only), and §8 and
+§11 that `ask_capability`'s result may bring files; this says how. Five questions close it (**To decide**, each with
+what is proposed).
+
+**Read in the code first**, the facts it stands on:
+
+- **A package is SY.deploy's format, parsed in one place** (`src/solution_package.rs`): a closed list of sections,
+  each `deny_unknown_fields`, at most 128 KiB. A user's blank is a whole value, `{"$blank": "<name>"}`, declared in
+  `blanks` and filled in Cloud's form at deploy; SY.deploy's own values are `{"$ref": "grouping.…"}`. Only an
+  executive has a document, its `founds`. Archi's model writes the whole package and releases it with
+  `release_package`, which the same parser checks. No section can carry responsibilities today.
+- **A capability's door is a WF, and its ILK is minted after it starts:** SY.deploy compiles the door
+  (`wf_rules_compile_apply`), SY.orchestrator mints its ILK as an `agent` when the WF runs, and SY.deploy learns it
+  from the node's status; only then does it set `works_for` and `work_role: capability` (`AwaitIlk`,
+  src/bin/sy_deploy/steps.rs).
+- **Identity keeps a document for a person only:** `ILK_SET_DOCUMENT` refuses an ILK that is not `human` (*"only a
+  person (human), real or virtual, has a document"*, src/bin/sy_identity.rs), with a person's keys and 64 KiB, and
+  takes it only from SY.admin@motherbee (SY.deploy calls `set_person_document`). Its file is
+  `person-<uuid>_<hash16>.json` in the people folder (`legal-` for a legal entity). Every ILK's SHM entry already
+  has its `document_hash`, written for any type: **no SHM change**.
+- **The ED finds its capabilities in the SHM** (`capabilities_of`: the `capability` ILKs that work for it, or for
+  every ED of its tenant), with each door's ILK, and shows them each turn: one JSON line each from the door's
+  `HELP`, 8 KiB at most (`capabilities_prompt_block`).
+- **Nothing on a capability's path carries a file:** wf-generic's `reply` and `notify` take `status`, `result`,
+  `error_code` and `message` (`payload` refused), `notify`'s text is the engine's, and the AI SDK hands a door's
+  answer to the model as JSON. A blob ref inside `result` reaches the model as text, and no case tool can send it.
+- **The turn's files are fixed when it starts** (`TurnFiles`: made, received, held; [files](digital-executive-v1-files.md)
+  §2); `ask_capability` has no handle on them. A message's `text/v1` attachments are its turn's received files, so a
+  later result (`notify`) that carried them needs nothing new to be sent on.
+- **A WF never reads or writes a blob,** but passes blob refs on as data: an agent answers its WF with its made files
+  as `text/v1` attachments, promoted in its hive's blob, which the WF reads as `event.payload.attachments`.
+- **The blob reaches every hive by Syncthing,** in 11-14 s (files §6). A capability of one ED runs on its ED's hive;
+  one of every ED, on its tenant's grouping's, which may be another. `TurnFiles::named` does not wait for a file.
+- **The tool catalog** is 78,434 bytes; CI fails at 78,643, 80% of the 96 KiB `get_runtime` carries in one message
+  (A-404): some 200 bytes of room.
+
+**The contract:**
+
+1. **The package: `responsibilities`, a capability's section.** A list of at most 16, each `{id, text, limits}`:
+   - `id`: unique in the package, of the structure's form (64 bytes at most); the ED reads it as `<capability>/<id>`;
+   - `text`: what it is about, written by whoever designs the capability (2048 bytes at most);
+   - `limits`: what the ED decides alone (2048 bytes at most): a text, or a user's blank of type `value`
+     (`{"$blank": "oe_limits"}`), which Cloud's form asks for at deploy as it asks for any blank.
+
+   Only a capability has it (*"only a capability brings particular responsibilities"*); an executive's are the
+   structure's. Archi writes it as any section: its guide (docs/archi/handbook_fluxbee.md §4.4.7) and
+   `release_package`'s text say so, and the parser checks it at release.
+2. **SY.deploy: the document of the door's ILK.** Once the door's ILK is learned, after `set_ilk_works_for`, a new
+   step through SY.admin, `set_capability_document {ilk_id, document}`, with the limits filled:
+   `{"schema": 1, "capability": <the package's id>, "version": <its version>, "responsibilities": [{id, text, limits}]}`.
+   An upgrade writes it again when it changed: a capability's responsibilities follow its version, where a person's
+   document is never rewritten. The removal deletes the ILK, and the document with it.
+3. **Identity: a capability's document.** `ILK_SET_DOCUMENT` takes, beside a person's, the document of an `agent`
+   ILK whose `work_role` is `capability`: its own keys (`schema`, `capability`, `version`, `responsibilities`), each
+   responsibility checked as the structure's (its bounds, ids unique), 64 KiB at most, no `settings`. Its file is
+   `capability-<uuid>_<hash16>.json` in the people folder, three kept, as a person's. Still only from
+   SY.admin@motherbee, where only SY.deploy calls `set_capability_document`.
+4. **The ED's turn shows them.** The conscious reads its own doors' documents by their SHM hash (hash-checked, kept
+   by hash, as the legal entity's), and each capability's line in the capabilities block carries its
+   `responsibilities`. The block's head says what they mean: within a capability's limits the ED decides alone, and
+   beyond them its boss approves. Past 8 KiB a line keeps its responsibilities and loses its input schema first.
+   Nobody else reads them: another ED's turn, `org_chart` and Cloud never show them. Their file reaches every hive,
+   as every document does; the software that shows them is their reader, as a general responsibility's limits are
+   shown only to its member.
+5. **`ask_capability`'s files.**
+   - A door's answer may carry `files`, at most 8 blob refs, beside `result`.
+   - The conscious checks each ref, waits for its file in its hive's blob (20 s at most, as `read_blob`; a
+     capability on another hive takes 11-14 s), and adds those that arrived to the turn's files (`TurnFiles`, a
+     fourth list, shared with `ask_capability`).
+   - The model gets their names, never their refs: `files: [{name, mime, size}]`, with what it may do with them
+     (*"case_write, case_tell and task_add send them by name"*), and the ones that did not arrive, named.
+   - A later result (`notify`) carries them as its message's attachments: they are its turn's received files,
+     waited for as these.
+   - As any received file, it never goes in the ED's answer by itself: the ED decides (files §2).
+6. **wf-generic: `reply` and `notify` take `files`.** A value resolved as `result` is (a `$ref` from `input.`,
+   `state.` or `event.`), which at run time must be a list of at most 8 blob refs; anything else fails the action,
+   loudly by default. `reply` puts it in its answer as `files`; `notify`, as its message's `attachments`, its text
+   naming them. The WF still reads no blob: its files come in the messages it gets, `{"$ref":
+   "event.payload.attachments"}` of its agent's answer.
+7. **The catalog:** `ask_capability`'s card and the case tools' `files` text grow some 400 bytes (point 4 below).
+
+**To decide:**
+
+1. **Beyond a particular responsibility's limits, who approves?** Proposed: **the ED's boss**, as for a general
+   responsibility with no approver; a capability's package knows no tenant's positions.
+2. **Where does the turn show them?** Proposed: **in each capability's line** of the capabilities block, since they
+   say what the capability covers and what the ED may do with it, rather than in its place's block.
+3. **The limits:** proposed **a whole text or a whole user's blank**, what blanks are today, not a blank inside a
+   text, which the package format does not have.
+4. **The catalog's room:** proposed **CI's check at 90%** of `get_runtime`'s 96 KiB (88,473 bytes, 7.5 KiB still
+   under the hard bound), rather than cutting the cards' texts now.
+5. **One release:** proposed **both parts in one**, on two branches, with one gate. Responsibilities: the package,
+   Archi's texts, SY.deploy, SY.admin, identity, the AI SDK. Files: wf-generic, the AI SDK. The gate: a new
+   `oeeasy-support` (3) with its responsibilities, upgraded on Laura Gate (Laura Sur does not see them, nor
+   `org_chart`); a test capability whose agent makes a PDF and whose door replies with it, which the ED sends to juan.
+
+**Also found:** docs/digital-executive-v1-stage-3.md disagrees with the code in three places: its "two classes of
+blanks" are `$blank` and `$ref`; its `source.rs` is `src/solution_package.rs`; and its §3 compiles manifests into a
+package, where Archi's model writes the package. They are fixed with this step's docs.
 
 ### The test data
 
