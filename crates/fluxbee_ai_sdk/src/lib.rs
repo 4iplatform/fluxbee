@@ -12,6 +12,7 @@ pub mod llm;
 pub mod message;
 pub mod no_answer;
 pub mod node_trait;
+pub mod org_chart;
 pub mod output;
 pub mod own_files;
 pub mod own_files_tools;
@@ -96,6 +97,9 @@ pub use message::{
 };
 pub use no_answer::{NoAnswerTool, TurnAnswer, NO_ANSWER_TOOL};
 pub use node_trait::AiNode;
+pub use org_chart::{
+    LegalEntityDocument, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, ORG_CHART_TOOL,
+};
 pub use output::{
     allowed_user_artifact_mime, build_ai_behavior_response,
     build_ai_behavior_response_with_options, materialize_user_artifacts, AiBehaviorOutput,

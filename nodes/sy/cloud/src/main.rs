@@ -1495,10 +1495,11 @@ fn translate_cloud_op(
             }
             Ok(("get_legal_entity", admin_params))
         }
-        // A person's name and phone, either or both, a null phone removing it; never the email.
+        // A person's name and phones, either or both, `phones` the whole list (`[]` removes them
+        // all); never the email (docs/digital-executive-v1-layer-3.md §14, step 2's contract).
         "update_person" => {
             let tenant_id = claimed_tenant(tenant_id, op)?;
-            let fields = params_of(params, op, &["ilk_id", "display_name", "phone"])?;
+            let fields = params_of(params, op, &["ilk_id", "display_name", "phones"])?;
             let ilk_id = required_string(params, "ilk_id")?;
             if !ilk_id.starts_with("ilk:") {
                 return Err(cloud_error(
@@ -1514,17 +1515,21 @@ fn translate_cloud_op(
                 }
                 update.insert("display_name".to_string(), name.clone());
             }
-            if let Some(phone) = fields.get("phone") {
-                if !(phone.is_string() || phone.is_null()) {
+            if let Some(phones) = fields.get("phones") {
+                let listed = phones
+                    .as_array()
+                    .is_some_and(|phones| phones.iter().all(Value::is_string));
+                if !listed {
                     return Err(cloud_error(
-                        "params.phone must be a string, or null to remove it",
+                        "params.phones must be a list of strings, the person's whole list ([] \
+                         removes them all)",
                     ));
                 }
-                update.insert("phone".to_string(), phone.clone());
+                update.insert("phones".to_string(), phones.clone());
             }
             if update.len() == 2 {
                 return Err(cloud_error(
-                    "update_person changes params.display_name, params.phone or both: name at \
+                    "update_person changes params.display_name, params.phones or both: name at \
                      least one",
                 ));
             }
@@ -3247,18 +3252,19 @@ mod tests {
             ),
             (
                 "update_person",
-                json!({"ilk_id": person, "display_name": "Ana Ruiz", "phone": "+54 11 5555 0100"}),
+                json!({"ilk_id": person, "display_name": "Ana Ruiz",
+                       "phones": ["+54 11 5555 0100", "+54 9 11 5555 0101"]}),
                 json!({
                     "tenant_id": tenant,
                     "ilk_id": person,
                     "display_name": "Ana Ruiz",
-                    "phone": "+54 11 5555 0100",
+                    "phones": ["+54 11 5555 0100", "+54 9 11 5555 0101"],
                 }),
             ),
             (
                 "update_person",
-                json!({"ilk_id": person, "phone": null}),
-                json!({"tenant_id": tenant, "ilk_id": person, "phone": null}),
+                json!({"ilk_id": person, "phones": []}),
+                json!({"tenant_id": tenant, "ilk_id": person, "phones": []}),
             ),
         ] {
             let (action, payload) = translate_cloud_op(op, Some(tenant), &params)
@@ -3283,16 +3289,22 @@ mod tests {
             ("get_legal_entity", json!({"cursor": 5})),
             ("get_legal_entity", json!({"scope": "all"})),
             ("update_person", json!({"ilk_id": person})),
-            ("update_person", json!({"phone": "+54 11 5555 0100"})),
-            (
-                "update_person",
-                json!({"ilk_id": "22222222", "phone": null}),
-            ),
+            ("update_person", json!({"phones": ["+54 11 5555 0100"]})),
+            ("update_person", json!({"ilk_id": "22222222", "phones": []})),
             (
                 "update_person",
                 json!({"ilk_id": person, "display_name": null}),
             ),
-            ("update_person", json!({"ilk_id": person, "phone": 5})),
+            ("update_person", json!({"ilk_id": person, "phones": [5]})),
+            (
+                "update_person",
+                json!({"ilk_id": person, "phones": "+54 11 5555 0100"}),
+            ),
+            ("update_person", json!({"ilk_id": person, "phones": null})),
+            (
+                "update_person",
+                json!({"ilk_id": person, "phone": "+54 11 5555 0100"}),
+            ),
             (
                 "update_person",
                 json!({"ilk_id": person, "email": "ana@example.com"}),

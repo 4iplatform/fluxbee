@@ -260,8 +260,15 @@ const RESPONSIBILITY_TEXT_MAX_BYTES: usize = 2048;
 const RESPONSIBILITY_LIMITS_MAX_BYTES: usize = 2048;
 /// The holder's channels a position may give to a contact.
 const CONTACT_CHANNELS: [&str; 2] = ["email", "phone"];
-/// A person's phone, as ILK_UPDATE_PERSON takes it.
+/// A person's phones (layer 3's §14, step 2's contract, point 1): channels of type `phone`, in the
+/// scope of their tenant, beside their email, so every node reads them in the identity SHM. One
+/// number is one key, written as its digits, with the `+` when it starts with one
+/// (`phone_key`); ILK_UPDATE_PERSON takes the whole list, at most `PERSON_PHONES_MAX`.
+const PHONE_CHANNEL: &str = "phone";
 const PERSON_PHONE_MAX_BYTES: usize = 64;
+const PHONE_DIGITS_MIN: usize = 6;
+const PHONE_DIGITS_MAX: usize = 15;
+const PERSON_PHONES_MAX: usize = 5;
 /// The refusals of the legal entity's writes and of ILK_UPDATE_PERSON (layer 3's §14, step 1's
 /// contract), each with what failed.
 const LEGAL_ENTITY_NOT_FOUND: &str = "LEGAL_ENTITY_NOT_FOUND";
@@ -687,16 +694,6 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
-/// A key that may be left out, apart from one given as `null`: left out is `None`, `null` is
-/// `Some(None)`, a value `Some(Some(value))`. With `default` on the field.
-fn present_value<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
 /// LEGAL_ENTITY_SET (docs/digital-executive-v1-layer-3.md §14, step 1's contract): the tenant's
 /// legal entity, created by its first call and renamed by any other. The tenant is the one
 /// Fluxbee Cloud claims, which SY.admin stamps.
@@ -745,8 +742,10 @@ struct IlkUpdatePersonRequest {
     ilk_id: String,
     #[serde(default)]
     display_name: Option<String>,
-    #[serde(default, deserialize_with = "present_value")]
-    phone: Option<Option<String>>,
+    /// The person's phones, the whole list: each a channel `phone` of theirs (step 2's contract,
+    /// point 1); `[]` removes them all.
+    #[serde(default)]
+    phones: Option<Vec<String>>,
 }
 
 /// A legal entity's document (docs/digital-executive-v1-layer-3.md §4): its name and its
@@ -2094,12 +2093,15 @@ impl IdentityStore {
 
     fn register_ilk(
         &mut self,
-        req: IlkRegisterRequest,
+        mut req: IlkRegisterRequest,
         merge_alias_ttl_secs: u64,
     ) -> Result<Value, String> {
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
         let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
         validate_ilk_type(&req.ilk_type)?;
+        // A person's phone is a channel of theirs, never their identification (layer 3's §14, step
+        // 2's contract, point 1): taken out here, and added to whoever the registration lands on.
+        let phone = take_registration_phone(&mut req.identification, &req.ilk_type)?;
         // A registration of the ILK itself replaces its identification whole, and a virtual
         // person's is SY.admin's to give (ILK_CREATE_VIRTUAL), never a frontdesk's or a node's.
         if self.ilks.get(&req.ilk_id).is_some_and(|ilk| ilk.is_virtual) {
@@ -2170,7 +2172,7 @@ impl IdentityStore {
             match self.ilk_holding_email(&req.tenant_id, &email, false) {
                 // The email is already registered in this tenant: the person is known.
                 Some(holder) if holder != req.ilk_id => {
-                    return self.merge_registration(req, holder, merge_alias_ttl_secs);
+                    return self.merge_registration(req, holder, phone, merge_alias_ttl_secs);
                 }
                 Some(_) => {}
                 None => {
@@ -2196,6 +2198,9 @@ impl IdentityStore {
             .as_deref()
             .and_then(|name| self.find_active_ilk_by_identification_key("node_name", name))
             .unwrap_or_else(|| requested_ilk_id.clone());
+        if let Some(phone) = &phone {
+            self.check_phone_free(&req.tenant_id, phone, &[canonical_ilk_id.as_str()])?;
+        }
 
         match self.ilks.get_mut(&canonical_ilk_id) {
             Some(existing) => {
@@ -2250,6 +2255,9 @@ impl IdentityStore {
                 );
             }
         }
+        if let Some(phone) = phone {
+            self.put_person_phones(&canonical_ilk_id, &[phone], true)?;
+        }
 
         Ok(json!({
             "status": "ok",
@@ -2270,6 +2278,7 @@ impl IdentityStore {
         &mut self,
         req: IlkRegisterRequest,
         holder_id: String,
+        phone: Option<String>,
         merge_alias_ttl_secs: u64,
     ) -> Result<Value, String> {
         let Some(source) = self.ilks.get(&req.ilk_id) else {
@@ -2295,7 +2304,17 @@ impl IdentityStore {
         {
             return Err("DUPLICATE_EMAIL".to_string());
         }
+        if let Some(phone) = &phone {
+            self.check_phone_free(
+                &req.tenant_id,
+                phone,
+                &[holder_id.as_str(), req.ilk_id.as_str()],
+            )?;
+        }
         self.merge_temporary_ilk(&req.ilk_id, &holder_id, merge_alias_ttl_secs)?;
+        if let Some(phone) = phone {
+            self.put_person_phones(&holder_id, &[phone], true)?;
+        }
         let holder = self
             .ilks
             .get_mut(&holder_id)
@@ -3337,10 +3356,10 @@ impl IdentityStore {
     fn update_person(&mut self, req: &IlkUpdatePersonRequest) -> Result<(Value, bool), String> {
         let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
-        if req.display_name.is_none() && req.phone.is_none() {
+        if req.display_name.is_none() && req.phones.is_none() {
             return Err(lifecycle_error(
                 "INVALID_REQUEST",
-                "ILK_UPDATE_PERSON changes display_name, phone or both: name at least one",
+                "ILK_UPDATE_PERSON changes display_name, phones or both: name at least one",
             ));
         }
         let display_name = req
@@ -3349,18 +3368,12 @@ impl IdentityStore {
             .map(|name| check_structure_text(name, STRUCTURE_NAME_MAX_BYTES, false))
             .transpose()
             .map_err(|why| lifecycle_error("INVALID_REQUEST", &format!("display_name {why}")))?;
-        let phone = match &req.phone {
-            None => None,
-            Some(None) => Some(None),
-            Some(Some(phone)) => Some(Some(
-                check_structure_text(phone, PERSON_PHONE_MAX_BYTES, false).map_err(|why| {
-                    lifecycle_error(
-                        "INVALID_REQUEST",
-                        &format!("phone {why}, or null to remove it"),
-                    )
-                })?,
-            )),
-        };
+        let phones = req
+            .phones
+            .as_deref()
+            .map(person_phone_keys)
+            .transpose()
+            .map_err(|why| lifecycle_error("INVALID_REQUEST", &why))?;
         let person = match self.ilks.get(&req.ilk_id) {
             Some(person) if person.deleted_at_ms.is_none() => person,
             _ => return Err("ILK_NOT_FOUND".to_string()),
@@ -3368,7 +3381,7 @@ impl IdentityStore {
         if person.ilk_type != "human" {
             return Err(lifecycle_error(
                 "INVALID_ILK_TYPE",
-                "only a person (human) has a name and a phone to change",
+                "only a person (human) has a name and phones to change",
             ));
         }
         if person.tenant_id != req.tenant_id {
@@ -3386,37 +3399,118 @@ impl IdentityStore {
                 "only a registered person's data change: a contact who wrote is not registered",
             ));
         }
-        let mut identification = person.identification.clone();
-        if !identification.is_object() {
-            identification = json!({});
-        }
-        if let Some(fields) = identification.as_object_mut() {
-            if let Some(name) = &display_name {
-                fields.insert("display_name".to_string(), json!(name));
-            }
-            match &phone {
-                Some(Some(phone)) => {
-                    fields.insert("phone".to_string(), json!(phone));
-                }
-                Some(None) => {
-                    fields.remove("phone");
-                }
-                None => {}
+        if let Some(phones) = &phones {
+            for phone in phones {
+                self.check_phone_free(&req.tenant_id, phone, &[req.ilk_id.as_str()])?;
             }
         }
-        let changed = identification != person.identification;
+        let mut changed = false;
+        if let Some(name) = &display_name {
+            if let Some(person) = self.ilks.get_mut(&req.ilk_id) {
+                if !person.identification.is_object() {
+                    person.identification = json!({});
+                }
+                if let Some(fields) = person.identification.as_object_mut() {
+                    if fields.get("display_name") != Some(&json!(name)) {
+                        fields.insert("display_name".to_string(), json!(name));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(phones) = &phones {
+            changed |= self.put_person_phones(&req.ilk_id, phones, false)?;
+        }
+        let person = &self.ilks[&req.ilk_id];
         let answer = json!({
             "status": "ok",
             "ilk_id": req.ilk_id,
-            "display_name": identification_str(&identification, "display_name"),
-            "phone": identification_str(&identification, "phone"),
+            "display_name": identification_str(&person.identification, "display_name"),
+            "phones": person_phones(person),
         });
-        if changed {
-            if let Some(person) = self.ilks.get_mut(&req.ilk_id) {
-                person.identification = identification;
+        Ok((answer, changed))
+    }
+
+    /// Whether `phone` (a `phone_key`) may be a channel of one of `allowed`, in the scope of
+    /// `tenant_id` (step 2's contract, point 1): `ILK_DELETED` while a marked ILK keeps it reserved,
+    /// `ADDRESS_TAKEN` while another ILK of the tenant holds it.
+    fn check_phone_free(
+        &self,
+        tenant_id: &str,
+        phone: &str,
+        allowed: &[&str],
+    ) -> Result<(), String> {
+        let key = canonical_ich_key(PHONE_CHANNEL, phone, tenant_id);
+        match self.check_channel_free(&key, allowed) {
+            Err(code) if code == "ICH_CONFLICT" => Err(lifecycle_error(
+                ADDRESS_TAKEN,
+                &format!("the phone {phone} is another person's of the tenant"),
+            )),
+            other => other,
+        }
+    }
+
+    /// Makes `phones` (each a `phone_key`, checked with `check_phone_free`) the channels `phone`
+    /// of the person `ilk_id`, in their tenant's scope: in place of the ones they hold, or, when
+    /// `keep`, beside them, as a registration adds a phone and never removes one. An old
+    /// `identification.phone` goes. Whether anything changed.
+    fn put_person_phones(
+        &mut self,
+        ilk_id: &str,
+        phones: &[String],
+        keep: bool,
+    ) -> Result<bool, String> {
+        let Some(person) = self.ilks.get_mut(ilk_id) else {
+            return Err("ILK_NOT_FOUND".to_string());
+        };
+        let scope = person.tenant_id.clone();
+        let mut wanted = Vec::new();
+        for phone in phones {
+            let ich_id = fluxbee_sdk::stable_ich_id(PHONE_CHANNEL, phone, &scope)
+                .map_err(|err| lifecycle_error("INVALID_REQUEST", &err.to_string()))?;
+            wanted.push(ChannelRecord {
+                ich_id,
+                channel_type: PHONE_CHANNEL.to_string(),
+                address: phone.clone(),
+                owner_l2_name: None,
+                enabled: false,
+                scope: scope.clone(),
+            });
+        }
+        let before = person.channels.clone();
+        let (held, others): (Vec<ChannelRecord>, Vec<ChannelRecord>) = before
+            .iter()
+            .cloned()
+            .partition(|channel| channel.channel_type == PHONE_CHANNEL);
+        let mut phones_after = if keep { held.clone() } else { Vec::new() };
+        for channel in wanted {
+            if !phones_after
+                .iter()
+                .any(|kept| channel_key(kept) == channel_key(&channel))
+            {
+                phones_after.push(channel);
             }
         }
-        Ok((answer, changed))
+        let mut channels = others;
+        channels.extend(phones_after.iter().cloned());
+        let old_phone = person
+            .identification
+            .as_object_mut()
+            .and_then(|fields| fields.remove("phone"))
+            .is_some();
+        let changed = old_phone || channels != before;
+        person.channels = channels;
+        for channel in &held {
+            let key = channel_key(channel);
+            if self.ich_lookup.get(&key).map(String::as_str) == Some(ilk_id) {
+                self.ich_lookup.remove(&key);
+            }
+        }
+        for channel in &phones_after {
+            self.ich_lookup
+                .insert(channel_key(channel), ilk_id.to_string());
+        }
+        Ok(changed)
     }
 
     // ---- lifecycle: active -> deleted (marked: reversible, hidden, keys RESERVED) -> purged ----
@@ -4961,6 +5055,99 @@ fn check_person_document(document: &Value) -> Result<(Value, Vec<u8>), String> {
         ));
     }
     Ok((canonical, bytes))
+}
+
+/// A phone as the key of its channel (layer 3's §14, step 2's contract, point 1): its digits, with
+/// the `+` when it starts with one; spaces, dots, hyphens and brackets dropped. None for anything
+/// else, or for fewer than `PHONE_DIGITS_MIN` or more than `PHONE_DIGITS_MAX` digits.
+fn phone_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() > PERSON_PHONE_MAX_BYTES {
+        return None;
+    }
+    let (plus, rest) = match raw.strip_prefix('+') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let mut digits = String::new();
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => digits.push(c),
+            ' ' | '.' | '-' | '(' | ')' => {}
+            _ => return None,
+        }
+    }
+    (PHONE_DIGITS_MIN..=PHONE_DIGITS_MAX)
+        .contains(&digits.len())
+        .then(|| if plus { format!("+{digits}") } else { digits })
+}
+
+/// ILK_UPDATE_PERSON's `phones`, each as its channel's key (`phone_key`): at most
+/// `PERSON_PHONES_MAX`, none twice. Why not, naming the first that fails.
+fn person_phone_keys(phones: &[String]) -> Result<Vec<String>, String> {
+    if phones.len() > PERSON_PHONES_MAX {
+        return Err(format!(
+            "phones holds {} numbers, past its {PERSON_PHONES_MAX}",
+            phones.len()
+        ));
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for (index, phone) in phones.iter().enumerate() {
+        let Some(key) = phone_key(phone) else {
+            return Err(format!(
+                "phones[{index}] is no phone: {PHONE_DIGITS_MIN} to {PHONE_DIGITS_MAX} digits, \
+                 with a + first if it has one, and only spaces, dots, hyphens or brackets between"
+            ));
+        };
+        if keys.contains(&key) {
+            return Err(format!("phones[{index}] is {key} again"));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+/// The phone a registration carries in its identification (`register_human`'s, the frontdesk's),
+/// taken out of it as its channel's key (`phone_key`): None when it carries none, or an empty
+/// one. Only a person's registration carries one.
+fn take_registration_phone(
+    identification: &mut Value,
+    ilk_type: &str,
+) -> Result<Option<String>, String> {
+    let Some(value) = identification
+        .as_object_mut()
+        .and_then(|fields| fields.remove("phone"))
+    else {
+        return Ok(None);
+    };
+    if identification_value_is_empty(&value) {
+        return Ok(None);
+    }
+    if ilk_type.trim() != "human" {
+        return Err(lifecycle_error(
+            "INVALID_IDENTIFICATION",
+            "only a person's registration carries a phone",
+        ));
+    }
+    value.as_str().and_then(phone_key).map(Some).ok_or_else(|| {
+        lifecycle_error(
+            "INVALID_IDENTIFICATION",
+            &format!(
+                "phone is no phone: {PHONE_DIGITS_MIN} to {PHONE_DIGITS_MAX} digits, with a + first \
+                 if it has one, and only spaces, dots, hyphens or brackets between"
+            ),
+        )
+    })
+}
+
+/// A person's phones: their channels `phone`, in the order they hold them.
+fn person_phones(person: &IlkRecord) -> Vec<String> {
+    person
+        .channels
+        .iter()
+        .filter(|channel| channel.channel_type == PHONE_CHANNEL)
+        .map(|channel| channel.address.clone())
+        .collect()
 }
 
 /// Whether `value` is an id of the structure: a position's or a responsibility's, Cloud's own, 1
@@ -6570,7 +6757,7 @@ impl IdentityRuntime {
                                     src_l2_name = src_l2_name.unwrap_or("<unknown>"),
                                     ilk_id = %req.ilk_id,
                                     name = req.display_name.is_some(),
-                                    phone = req.phone.is_some(),
+                                    phones = req.phones.as_ref().map(Vec::len),
                                     changed,
                                     "identity updated a person's data"
                                 );
@@ -6592,7 +6779,7 @@ impl IdentityRuntime {
                     // A fixed text: the request's values are not repeated (FINDINGS A-232).
                     Err(_) => error_payload(
                         "INVALID_REQUEST",
-                        "ILK_UPDATE_PERSON takes {tenant_id, ilk_id, display_name?, phone?}, and nothing else",
+                        "ILK_UPDATE_PERSON takes {tenant_id, ilk_id, display_name?, phones?}, and nothing else",
                     ),
                 }
             }
@@ -14832,7 +15019,15 @@ mod tests {
         let registered = &store.ilks[&ana];
         assert_eq!(registered.registration_status, "complete");
         assert_eq!(registered.identification["display_name"], "Ana Perez");
-        assert_eq!(registered.identification["phone"], "+5491100000001");
+        // Its phone is a channel of the person, never their identification (layer 3's §14, step
+        // 2's contract, point 1).
+        assert!(registered.identification.get("phone").is_none());
+        assert!(registered
+            .channels
+            .iter()
+            .any(|ch| ch.channel_type == PHONE_CHANNEL
+                && ch.address == "+5491100000001"
+                && ch.scope == LC_TENANT));
         assert_eq!(registered.identification["company_name"], "Acme");
         assert_eq!(
             registered.identification["attributes"],
@@ -15072,6 +15267,56 @@ mod tests {
         assert!(channels.iter().any(|ch| ch.address == "U9"));
         assert!(channels.iter().any(|ch| ch.address == "ana@mail.com"));
         assert_eq!(store.aliases[&temp].canonical_ilk_id, ana);
+    }
+
+    #[test]
+    fn a_registrations_phone_is_a_channel_of_the_person() {
+        let mut store = rg_store();
+        let temp = rg_provision(&mut store, LC_TENANT, "slack", "U7");
+        rg_register(
+            &mut store,
+            &temp,
+            LC_TENANT,
+            json!({"display_name": "Eva", "email": "eva@acme.com", "phone": "+54 11 4444-0001"}),
+        )
+        .expect("registered");
+        let eva = &store.ilks[&temp];
+        assert!(eva.identification.get("phone").is_none());
+        assert_eq!(person_phones(eva), vec!["+541144440001".to_string()]);
+        let key = canonical_ich_key(PHONE_CHANNEL, "+541144440001", LC_TENANT);
+        assert_eq!(store.ich_lookup.get(&key), Some(&temp));
+        // Registered again with another phone: it is added, and none is removed.
+        rg_register(
+            &mut store,
+            &temp,
+            LC_TENANT,
+            json!({"display_name": "Eva", "email": "eva@acme.com", "phone": "+54 11 4444-0002"}),
+        )
+        .expect("registered again");
+        assert_eq!(
+            person_phones(&store.ilks[&temp]),
+            vec!["+541144440001".to_string(), "+541144440002".to_string()]
+        );
+        // Another person's phone, or no phone, refuses the registration before anything changes.
+        let other = rg_provision(&mut store, LC_TENANT, "slack", "U8");
+        let taken = rg_register(
+            &mut store,
+            &other,
+            LC_TENANT,
+            json!({"display_name": "Leo", "email": "leo@acme.com", "phone": "+541144440001"}),
+        )
+        .unwrap_err();
+        assert!(taken.contains(ADDRESS_TAKEN), "{taken}");
+        assert_eq!(store.ilks[&other].registration_status, "temporary");
+        let bad = rg_register(
+            &mut store,
+            &other,
+            LC_TENANT,
+            json!({"display_name": "Leo", "email": "leo@acme.com", "phone": "anytime"}),
+        )
+        .unwrap_err();
+        assert!(bad.contains("INVALID_IDENTIFICATION"), "{bad}");
+        assert_eq!(store.ilks[&other].registration_status, "temporary");
     }
 
     #[test]
@@ -23369,7 +23614,27 @@ mod tests {
     }
 
     #[test]
-    fn update_person_changes_a_name_and_a_phone_never_an_ed() {
+    fn a_phone_is_its_digits_with_its_plus() {
+        assert_eq!(
+            phone_key(" +54 9 (11) 5555-0000 ").as_deref(),
+            Some("+5491155550000")
+        );
+        assert_eq!(phone_key("011.4444.5555").as_deref(), Some("01144445555"));
+        assert_eq!(phone_key("123456").as_deref(), Some("123456"));
+        for bad in [
+            "12345",
+            "+1234567890123456",
+            "+54 11 5555 0101 ext 2",
+            "54+11",
+            "",
+            "++54111111",
+        ] {
+            assert_eq!(phone_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn update_person_changes_a_name_and_the_phones_never_an_ed() {
         let mut company = le_company();
         let store = &mut company.store;
         let update = |store: &mut IdentityStore, ilk: &str, tenant: &str, body: Value| {
@@ -23381,34 +23646,99 @@ mod tests {
             store.update_person(&req)
         };
         let juan = company.juan.clone();
+        // An old phone in the identification goes with the first write of phones.
+        store.ilks.get_mut(&juan).unwrap().identification["phone"] = json!("+54 11 0000 0000");
         let (ok, changed) = update(
             store,
             &juan,
             LC_TENANT,
-            json!({"display_name": " Juan Pérez ", "phone": "+54 9 11 5555-0000"}),
+            json!({"display_name": " Juan Pérez ",
+                   "phones": ["+54 9 11 5555-0000", "011 4444 5555"]}),
         )
         .expect("updated");
         assert!(changed);
         assert_eq!(ok["display_name"], "Juan Pérez");
-        assert_eq!(ok["phone"], "+54 9 11 5555-0000");
-        assert_eq!(store.ilks[&juan].identification["email"], "juan@acme.com");
+        assert_eq!(ok["phones"], json!(["+5491155550000", "01144445555"]));
+        let person = &store.ilks[&juan];
+        assert_eq!(person.identification["email"], "juan@acme.com");
+        assert!(person.identification.get("phone").is_none());
+        let phone = person
+            .channels
+            .iter()
+            .find(|channel| channel.address == "+5491155550000")
+            .expect("a channel");
+        assert_eq!(phone.channel_type, PHONE_CHANNEL);
+        assert_eq!(phone.scope, LC_TENANT);
+        assert!(!phone.enabled);
+        assert_eq!(
+            phone.ich_id,
+            fluxbee_sdk::stable_ich_id(PHONE_CHANNEL, "+5491155550000", LC_TENANT).unwrap()
+        );
+        let key = canonical_ich_key(PHONE_CHANNEL, "+5491155550000", LC_TENANT);
+        assert_eq!(store.ich_lookup.get(&key), Some(&juan));
+        // The same data changes nothing.
         let (_, changed) = update(
             store,
             &juan,
             LC_TENANT,
-            json!({"display_name": "Juan Pérez"}),
+            json!({"display_name": "Juan Pérez", "phones": ["+5491155550000", "01144445555"]}),
         )
         .unwrap();
         assert!(!changed);
-        let (ok, changed) = update(store, &juan, LC_TENANT, json!({"phone": null})).unwrap();
+        // The list is whole: one left, then none.
+        let (ok, changed) =
+            update(store, &juan, LC_TENANT, json!({"phones": ["01144445555"]})).unwrap();
         assert!(changed);
-        assert_eq!(ok["phone"], Value::Null);
-        assert!(store.ilks[&juan].identification.get("phone").is_none());
-        // Never the email, never an ED, never another tenant's, and something to change.
-        let req = serde_json::from_value::<IlkUpdatePersonRequest>(
-            json!({"tenant_id": LC_TENANT, "ilk_id": juan, "email": "x@acme.com"}),
+        assert_eq!(ok["phones"], json!(["01144445555"]));
+        assert_eq!(store.ich_lookup.get(&key), None);
+        let (ok, changed) = update(store, &juan, LC_TENANT, json!({"phones": []})).unwrap();
+        assert!(changed);
+        assert_eq!(ok["phones"], json!([]));
+        assert!(store.ilks[&juan]
+            .channels
+            .iter()
+            .all(|channel| channel.channel_type != PHONE_CHANNEL));
+        // A number another person of the tenant holds; no number; twice; too many.
+        let carlos = company.carlos.clone();
+        update(
+            store,
+            &carlos,
+            LC_TENANT,
+            json!({"phones": ["+54 11 5555 0101"]}),
+        )
+        .unwrap();
+        let taken = update(
+            store,
+            &juan,
+            LC_TENANT,
+            json!({"phones": ["+541155550101"]}),
         );
-        assert!(req.is_err());
+        assert_eq!(le_code(taken.unwrap_err()), ADDRESS_TAKEN);
+        for phones in [
+            json!(["call me"]),
+            json!(["+541155550102", "+54 11 5555 0102"]),
+            json!(["1111111", "2222222", "3333333", "4444444", "5555555", "6666666"]),
+            json!([""]),
+        ] {
+            let refused = update(store, &juan, LC_TENANT, json!({"phones": phones}));
+            assert_eq!(le_code(refused.unwrap_err()), "INVALID_REQUEST");
+        }
+        assert!(store.ilks[&juan]
+            .channels
+            .iter()
+            .all(|channel| channel.channel_type != PHONE_CHANNEL));
+        // Never the email, never step 1's `phone`, never an ED, never another tenant's, and
+        // something to change.
+        for body in [
+            json!({"email": "x@acme.com"}),
+            json!({"phone": "+541155550000"}),
+        ] {
+            let mut req = json!({"tenant_id": LC_TENANT, "ilk_id": juan});
+            req.as_object_mut()
+                .unwrap()
+                .extend(body.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<IlkUpdatePersonRequest>(req).is_err());
+        }
         let laura = company.laura.clone();
         assert_eq!(
             le_code(update(store, &laura, LC_TENANT, json!({"display_name": "L"})).unwrap_err()),
@@ -23426,10 +23756,6 @@ mod tests {
         );
         assert_eq!(
             le_code(update(store, &juan, LC_TENANT, json!({})).unwrap_err()),
-            "INVALID_REQUEST"
-        );
-        assert_eq!(
-            le_code(update(store, &juan, LC_TENANT, json!({"phone": ""})).unwrap_err()),
             "INVALID_REQUEST"
         );
         let contact = company.contact.clone();

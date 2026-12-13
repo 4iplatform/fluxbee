@@ -1,0 +1,1366 @@
+//! A Digital Executive's place in its legal entity (docs/digital-executive-v1-layer-3.md §8, and
+//! §14's step 2 with its contract).
+//!
+//! - **The structure** is the document of its tenant's legal entity, which identity writes as a
+//!   file of the people folder (`legal-<uuid>_<hash16>.json`) and names by its hash in the identity
+//!   SHM. `OrgChartSource` reads it once for each hash and keeps the last one read while a new one
+//!   has not reached the hive (on a worker, some seconds after identity names it).
+//! - **The people** are identity's, from the same SHM: a holder that is no active person there is
+//!   gone, and their position reads as vacant (§5). A person's emails and phones are their
+//!   channels there (step 2's contract, point 1).
+//! - **The turn** carries the ED's place (`OrgChart::place_block`): its positions, their
+//!   responsibilities with their limits and approvers, its boss and the chain above, and whom it is
+//!   the boss of. And what the writer of the message is to it (`OrgChart::writer_relation`).
+//! - **`org_chart`** (`OrgChartTool`) reads the rest: who handles what, never another position's
+//!   limits or approvers. The structure is public: the ED tells anyone who asks.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use fluxbee_sdk::identity::{
+    legal_entity_ilk_id, list_ich_options_from_hive_id, list_ilks_from_hive_id, person_address,
+    IdentityIchOption, IdentityIlkOption, IdentityIlkSnapshot,
+};
+use serde::{Deserialize, Deserializer};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
+use crate::{AiSdkError, Result};
+
+/// The tool's name.
+pub const ORG_CHART_TOOL: &str = "org_chart";
+
+/// A legal entity's document, at most (docs/digital-executive-v1-layer-3.md §3).
+pub const LEGAL_ENTITY_DOCUMENT_MAX_BYTES: u64 = 1024 * 1024;
+
+/// How much of `org_chart`'s positions one answer carries, at most; past it, `next_cursor`.
+pub const ORG_CHART_PAGE_MAX_BYTES: usize = 6 * 1024;
+
+/// How much the ED's place takes in its turn, at most; past it, a line says what was left out.
+pub const PLACE_PROMPT_MAX_BYTES: usize = 8 * 1024;
+
+/// The longest `query` `org_chart` takes.
+const QUERY_MAX_CHARS: usize = 200;
+
+/// The shortest word of a query that is matched: shorter ones (*"de"*, *"la"*) would match all.
+const QUERY_WORD_MIN_CHARS: usize = 3;
+
+/// The identity ILK type of a legal entity, and the channel of a person's phone.
+const LEGAL_ENTITY_TYPE: &str = "legal_entity";
+const PHONE_CHANNEL: &str = "phone";
+const EMAIL_CHANNEL: &str = "email";
+
+/// What `org_chart` names its refusals with (its card's `errors`).
+const NO_LEGAL_ENTITY: &str = "no_legal_entity";
+const NOT_ON_THIS_HIVE_YET: &str = "not_on_this_hive_yet";
+
+/// A legal entity's document, as identity writes it (docs/digital-executive-v1-layer-3.md §14,
+/// step 1's contract): its name and its positions, sorted by their ids. Read leniently: identity
+/// checked it whole when it wrote it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct LegalEntityDocument {
+    pub name: String,
+    #[serde(default)]
+    pub positions: Vec<Position>,
+}
+
+/// A position: the company's need, filled or not.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Position {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub reports_to: Option<String>,
+    #[serde(default)]
+    pub holder: Option<PositionHolder>,
+    #[serde(default)]
+    pub responsibilities: Vec<Responsibility>,
+}
+
+/// Who fills a position, and which of their channels may be given to a contact.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PositionHolder {
+    pub ilk: String,
+    #[serde(default)]
+    pub contact_channels: Vec<String>,
+}
+
+/// A general responsibility: what it handles, its limits, and the position that approves beyond
+/// them, or `None` for the position above.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Responsibility {
+    pub id: String,
+    pub text: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub limits: String,
+    #[serde(default)]
+    pub approver: Option<String>,
+}
+
+fn null_as_empty<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+/// A person who fills a position, as identity's SHM has them now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Person {
+    pub ilk: String,
+    pub name: Option<String>,
+    /// A Digital Executive: a virtual person.
+    pub is_ed: bool,
+    /// Their email, as an IO writes to them (`person_address`): an ED's own, or a person's login.
+    pub emails: Vec<String>,
+    /// Their phones: their channels `phone` of the tenant's scope.
+    pub phones: Vec<String>,
+}
+
+impl Person {
+    fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.ilk.clone())
+    }
+}
+
+/// The structure of a legal entity with its people as identity has them now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrgChart {
+    pub name: String,
+    positions: Vec<Position>,
+    by_id: HashMap<String, usize>,
+    /// The people who fill a position, by their ILK in lower case. A holder not here is gone.
+    people: HashMap<String, Person>,
+}
+
+/// The ED's place: the positions it fills, and from them its bosses, the chain above and whom it
+/// is the boss of, each as positions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Place {
+    held: Vec<usize>,
+    bosses: Vec<usize>,
+    chain: Vec<usize>,
+    reports: Vec<usize>,
+}
+
+fn key(ilk: &str) -> String {
+    ilk.trim().to_ascii_lowercase()
+}
+
+impl OrgChart {
+    /// The structure `document`, with the people of `ilks` (the active ILKs of the identity SHM)
+    /// and their channels in `ichs`, of `tenant`.
+    pub fn new(
+        document: LegalEntityDocument,
+        ilks: &[IdentityIlkOption],
+        ichs: &[IdentityIchOption],
+        tenant: &str,
+    ) -> Self {
+        let by_id = document
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(index, position)| (position.id.clone(), index))
+            .collect();
+        let holders: HashSet<String> = document
+            .positions
+            .iter()
+            .filter_map(|position| position.holder.as_ref().map(|holder| key(&holder.ilk)))
+            .collect();
+        let people = ilks
+            .iter()
+            .filter(|ilk| ilk.ilk_type.trim() == "human" && holders.contains(&key(&ilk.ilk_id)))
+            .map(|ilk| {
+                let mut phones: Vec<String> = ichs
+                    .iter()
+                    .filter(|option| {
+                        option.channel_type.eq_ignore_ascii_case(PHONE_CHANNEL)
+                            && option.scope.eq_ignore_ascii_case(tenant)
+                            && option
+                                .ilks
+                                .iter()
+                                .any(|held| held.ilk_id.eq_ignore_ascii_case(&ilk.ilk_id))
+                    })
+                    .map(|option| option.address.clone())
+                    .collect();
+                phones.sort();
+                phones.dedup();
+                let person = Person {
+                    ilk: ilk.ilk_id.clone(),
+                    name: ilk
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(&ilk.ilk_id))
+                        .map(ToString::to_string),
+                    is_ed: ilk.is_virtual,
+                    emails: person_address(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id)
+                        .into_iter()
+                        .collect(),
+                    phones,
+                };
+                (key(&ilk.ilk_id), person)
+            })
+            .collect();
+        Self {
+            name: document.name,
+            positions: document.positions,
+            by_id,
+            people,
+        }
+    }
+
+    /// Who fills the position `index` now, or nobody: vacant, or its holder gone.
+    fn holder(&self, index: usize) -> Option<&Person> {
+        let holder = self.positions.get(index)?.holder.as_ref()?;
+        self.people.get(&key(&holder.ilk))
+    }
+
+    fn above(&self, index: usize) -> Option<usize> {
+        let up = self.positions.get(index)?.reports_to.as_deref()?;
+        self.by_id.get(up).copied()
+    }
+
+    /// The positions above `index`, nearest first, that someone other than `except` fills. A
+    /// cycle ends the walk.
+    fn filled_above(&self, index: usize, except: Option<&str>) -> Vec<usize> {
+        let mut seen = HashSet::from([index]);
+        let mut out = Vec::new();
+        let mut at = self.above(index);
+        while let Some(up) = at {
+            if !seen.insert(up) {
+                break;
+            }
+            if let Some(holder) = self.holder(up) {
+                if except.is_none_or(|except| !holder.ilk.eq_ignore_ascii_case(except)) {
+                    out.push(up);
+                }
+            }
+            at = self.above(up);
+        }
+        out
+    }
+
+    /// The boss of whoever fills `index`: the nearest filled position above it that someone else
+    /// fills (§4).
+    fn boss_of(&self, index: usize) -> Option<usize> {
+        let holder = self.holder(index).map(|holder| holder.ilk.clone());
+        self.filled_above(index, holder.as_deref()).first().copied()
+    }
+
+    /// The positions `ilk` fills now, in the structure's order.
+    fn held_by(&self, ilk: &str) -> Vec<usize> {
+        (0..self.positions.len())
+            .filter(|&index| {
+                self.holder(index)
+                    .is_some_and(|holder| holder.ilk.eq_ignore_ascii_case(ilk))
+            })
+            .collect()
+    }
+
+    fn place(&self, ed: &str) -> Place {
+        let held = self.held_by(ed);
+        let mut place = Place {
+            held: held.clone(),
+            ..Place::default()
+        };
+        for &index in &held {
+            for (nearest, up) in self.filled_above(index, Some(ed)).into_iter().enumerate() {
+                let list = if nearest == 0 {
+                    &mut place.bosses
+                } else {
+                    &mut place.chain
+                };
+                if !list.contains(&up) {
+                    list.push(up);
+                }
+            }
+        }
+        place.chain.retain(|up| !place.bosses.contains(up));
+        place.reports = (0..self.positions.len())
+            .filter(|&index| !held.contains(&index) && self.holder(index).is_some())
+            .filter(|&index| self.boss_of(index).is_some_and(|boss| held.contains(&boss)))
+            .collect();
+        place
+    }
+
+    /// The position that decides beyond the limits of `responsibility` of the position `index`:
+    /// its approver, or the position above; when that one is vacant, the nearest filled one above
+    /// it. With the position the structure names, for the line that says it.
+    fn deciding(
+        &self,
+        index: usize,
+        responsibility: &Responsibility,
+    ) -> Option<(usize, Option<usize>)> {
+        let named = match responsibility.approver.as_deref() {
+            Some(approver) => self.by_id.get(approver).copied(),
+            None => self.above(index),
+        }?;
+        let filled = if self.holder(named).is_some() {
+            Some(named)
+        } else {
+            self.filled_above(named, None).first().copied()
+        };
+        Some((named, filled))
+    }
+
+    fn position_label(&self, index: usize) -> String {
+        let position = &self.positions[index];
+        format!("{} ({})", position.name, position.id)
+    }
+
+    /// `name (Position)` for the person who fills `index`.
+    fn person_at(&self, index: usize) -> String {
+        match self.holder(index) {
+            Some(holder) => format!("{} ({})", holder.label(), self.positions[index].name),
+            None => format!("nobody ({})", self.positions[index].name),
+        }
+    }
+
+    /// The block of the ED `ed`'s place, ahead of the message in each turn of its conscious
+    /// (docs/digital-executive-v1-layer-3.md §8). At most `PLACE_PROMPT_MAX_BYTES`.
+    pub fn place_block(&self, ed: &str) -> String {
+        let me = self
+            .people
+            .get(&key(ed))
+            .map(Person::label)
+            .unwrap_or_else(|| "this ED".to_string());
+        let place = self.place(ed);
+        let mut lines = vec!["Your place:".to_string()];
+        if place.held.is_empty() {
+            lines.push(format!(
+                "You are {me}, and you hold no position in {}, your legal entity: you have no boss \
+                 and no responsibilities of your own. Its structure is public: org_chart says who \
+                 handles what, and you may tell anyone who asks.",
+                self.name
+            ));
+            return bounded(lines);
+        }
+        lines.push(format!(
+            "You are {me}, of {}, your legal entity. Its structure is public: tell anyone who asks \
+             who handles what; org_chart reads it.",
+            self.name
+        ));
+        for &index in &place.held {
+            let position = &self.positions[index];
+            let under = match self.above(index) {
+                Some(up) => format!(", under {}", self.position_label(up)),
+                None => ", at the top".to_string(),
+            };
+            lines.push(format!(
+                "Your position: {}{under}.",
+                self.position_label(index)
+            ));
+            for responsibility in &position.responsibilities {
+                lines.push(format!(
+                    "- {}: {}",
+                    responsibility.id,
+                    one_line(&responsibility.text)
+                ));
+                let limits = one_line(&responsibility.limits);
+                let limits = if limits.is_empty() {
+                    "none stated".to_string()
+                } else {
+                    limits
+                };
+                let beyond = match self.deciding(index, responsibility) {
+                    Some((named, Some(filled))) if named == filled => {
+                        format!("Beyond them, {} approves.", self.person_at(filled))
+                    }
+                    Some((named, Some(filled))) => format!(
+                        "Beyond them, {} approves, vacant now: {} decides.",
+                        self.positions[named].name,
+                        self.person_at(filled)
+                    ),
+                    Some((named, None)) => format!(
+                        "Beyond them, {} approves, and nobody fills it or a position above.",
+                        self.positions[named].name
+                    ),
+                    None => "Nobody is above to approve beyond them.".to_string(),
+                };
+                lines.push(format!("  Your limits: {limits}. {beyond}"));
+            }
+        }
+        let people = |list: &[usize]| {
+            list.iter()
+                .map(|&index| self.person_at(index))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if place.bosses.is_empty() {
+            lines.push("Your boss: nobody fills a position above yours.".to_string());
+        } else {
+            lines.push(format!("Your boss: {}.", people(&place.bosses)));
+        }
+        if !place.chain.is_empty() {
+            lines.push(format!("Above in your chain: {}.", people(&place.chain)));
+        }
+        if place.reports.is_empty() {
+            lines.push("You are the boss of: nobody.".to_string());
+        } else {
+            lines.push(format!("You are the boss of: {}.", people(&place.reports)));
+        }
+        lines.push(
+            "What is not yours is its owner's: org_chart says whose, so tell the person who \
+             handles it. A decision beyond your limits is taken by whoever approves it: ask them \
+             (case_write by their name) and tell the person it is being decided."
+                .to_string(),
+        );
+        bounded(lines)
+    }
+
+    /// What the writer `writer` of a message is to the ED `ed`, from the structure: its boss, above
+    /// it in its chain, someone it is the boss of, a member or an ED of the legal entity with their
+    /// positions, or a contact. None for the ED itself, and for a writer who is no person (a node),
+    /// whom `is_person` tells. Whether a holder is an ED, the structure's people tell.
+    pub fn writer_relation(&self, ed: &str, writer: &str, is_person: bool) -> Option<String> {
+        if writer.trim().is_empty() || writer.eq_ignore_ascii_case(ed) {
+            return None;
+        }
+        let place = self.place(ed);
+        let theirs = self.held_by(writer);
+        let names = |list: &[usize]| {
+            list.iter()
+                .map(|&index| self.positions[index].name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let among = |list: &[usize]| {
+            list.iter()
+                .copied()
+                .filter(|index| theirs.contains(index))
+                .collect::<Vec<_>>()
+        };
+        let writer_is_ed = self
+            .people
+            .get(&key(writer))
+            .is_some_and(|person| person.is_ed);
+        let an_ed = if writer_is_ed { ", an ED" } else { "" };
+        let bosses = among(&place.bosses);
+        if !bosses.is_empty() {
+            return Some(format!("your boss ({}){an_ed}", names(&bosses)));
+        }
+        let chain = among(&place.chain);
+        if !chain.is_empty() {
+            return Some(format!(
+                "above you in your chain ({}){an_ed}",
+                names(&chain)
+            ));
+        }
+        let reports = among(&place.reports);
+        if !reports.is_empty() {
+            return Some(format!(
+                "someone you are the boss of ({}){an_ed}",
+                names(&reports)
+            ));
+        }
+        if !theirs.is_empty() {
+            let kind = if writer_is_ed { "an ED" } else { "a member" };
+            return Some(format!("{kind} of {} ({})", self.name, names(&theirs)));
+        }
+        is_person.then(|| format!("a contact, not in the structure of {}", self.name))
+    }
+
+    /// The position `index` as `org_chart` gives it: never its limits nor its approvers.
+    fn public_position(&self, index: usize) -> Value {
+        let position = &self.positions[index];
+        let mut out = Map::new();
+        out.insert("id".to_string(), json!(position.id));
+        out.insert("name".to_string(), json!(position.name));
+        out.insert(
+            "reports_to".to_string(),
+            match self.above(index) {
+                Some(up) => json!({"id": self.positions[up].id, "name": self.positions[up].name}),
+                None => Value::Null,
+            },
+        );
+        match (self.holder(index), position.holder.as_ref()) {
+            (Some(holder), Some(named)) => {
+                let mut person = Map::new();
+                person.insert("name".to_string(), json!(holder.label()));
+                person.insert(
+                    "kind".to_string(),
+                    json!(if holder.is_ed { "ED" } else { "person" }),
+                );
+                let allows = |channel: &str| {
+                    named
+                        .contact_channels
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(channel))
+                };
+                if allows("email") && !holder.emails.is_empty() {
+                    person.insert("email".to_string(), json!(holder.emails));
+                }
+                if allows("phone") && !holder.phones.is_empty() {
+                    person.insert("phone".to_string(), json!(holder.phones));
+                }
+                out.insert("holder".to_string(), Value::Object(person));
+            }
+            _ => {
+                out.insert("holder".to_string(), Value::Null);
+                let goes = self.filled_above(index, None).first().copied();
+                out.insert(
+                    "vacant_goes_to".to_string(),
+                    match goes {
+                        Some(up) => json!({
+                            "position": self.positions[up].id,
+                            "name": self.holder(up).map(Person::label),
+                        }),
+                        None => Value::Null,
+                    },
+                );
+            }
+        }
+        out.insert(
+            "responsibilities".to_string(),
+            Value::Array(
+                position
+                    .responsibilities
+                    .iter()
+                    .map(|responsibility| json!({"id": responsibility.id, "text": responsibility.text}))
+                    .collect(),
+            ),
+        );
+        Value::Object(out)
+    }
+
+    /// Whether the position `index` matches `words` (folded, `QUERY_WORD_MIN_CHARS` or longer): any
+    /// word of its name, id, responsibilities or holder's name that starts with one of them, or
+    /// that one of them starts with.
+    fn matches(&self, index: usize, words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let position = &self.positions[index];
+        let mut text = format!("{} {}", position.name, position.id);
+        for responsibility in &position.responsibilities {
+            text.push(' ');
+            text.push_str(&responsibility.id);
+            text.push(' ');
+            text.push_str(&responsibility.text);
+        }
+        if let Some(holder) = self.holder(index) {
+            text.push(' ');
+            text.push_str(&holder.label());
+        }
+        let haystack = words_of(&text);
+        words.iter().any(|word| {
+            haystack.iter().any(|seen| {
+                seen.starts_with(word.as_str())
+                    || (seen.chars().count() >= 4 && word.starts_with(seen.as_str()))
+            })
+        })
+    }
+
+    /// `org_chart`'s answer: the positions that match `query` (every one without it), from after
+    /// the position `cursor` names, within `ORG_CHART_PAGE_MAX_BYTES`.
+    pub fn search(&self, query: Option<&str>, cursor: Option<&str>) -> Value {
+        let words: Vec<String> = query
+            .map(words_of)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|word| word.chars().count() >= QUERY_WORD_MIN_CHARS)
+            .collect();
+        let matched: Vec<usize> = (0..self.positions.len())
+            .filter(|&index| self.matches(index, &words))
+            .collect();
+        let from = cursor.map(str::trim).filter(|cursor| !cursor.is_empty());
+        let mut page = Vec::new();
+        let mut bytes = 0;
+        let mut next_cursor = None;
+        for &index in matched
+            .iter()
+            .filter(|&&index| from.is_none_or(|from| self.positions[index].id.as_str() > from))
+        {
+            let entry = self.public_position(index);
+            let size = entry.to_string().len() + 1;
+            if !page.is_empty() && bytes + size > ORG_CHART_PAGE_MAX_BYTES {
+                next_cursor = page.last().and_then(|last: &Value| last.get("id").cloned());
+                break;
+            }
+            bytes += size;
+            page.push(entry);
+        }
+        let mut answer = json!({
+            "status": "ok",
+            "legal_entity": self.name,
+            "total": self.positions.len(),
+            "matched": matched.len(),
+            "positions": page,
+        });
+        if let Some(next) = next_cursor {
+            answer["next_cursor"] = next;
+        }
+        answer
+    }
+}
+
+/// `lines`, joined, within `PLACE_PROMPT_MAX_BYTES`: the lines past it are left out, with one that
+/// says so.
+fn bounded(lines: Vec<String>) -> String {
+    const LEFT_OUT: &str =
+        "[The rest of your place is left out here: org_chart reads your positions.]";
+    let mut block = String::new();
+    for line in &lines {
+        if block.len() + line.len() + 1 + LEFT_OUT.len() + 1 > PLACE_PROMPT_MAX_BYTES {
+            block.push('\n');
+            block.push_str(LEFT_OUT);
+            return block.trim_start().to_string();
+        }
+        block.push('\n');
+        block.push_str(line);
+    }
+    block.trim_start().to_string()
+}
+
+/// A text on one line, its runs of whitespace one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The words of `text`, in lower case and with their accents taken off, as a query matches them.
+fn words_of(text: &str) -> Vec<String> {
+    let folded: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect();
+    folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// What reading the structure gave.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OrgChartRead {
+    /// The node's tenant has no legal entity: its EDs work as before layer 3.
+    NoLegalEntity,
+    /// Identity names a structure whose file has not reached this hive yet, and none was read
+    /// before.
+    NotOnThisHiveYet,
+    Read(Box<OrgChart>),
+}
+
+/// Reads the identity SHM of the node's hive: its active ILKs, and its channels.
+pub type IlksRead = Arc<dyn Fn() -> std::result::Result<IdentityIlkSnapshot, String> + Send + Sync>;
+pub type IchsRead =
+    Arc<dyn Fn() -> std::result::Result<Vec<IdentityIchOption>, String> + Send + Sync>;
+
+/// Where an ED's conscious reads its legal entity's structure: the people folder of its hive, and
+/// its identity SHM. It keeps the last document read, by its hash.
+pub struct OrgChartSource {
+    people_dir: PathBuf,
+    tenant: Option<String>,
+    ilks: IlksRead,
+    ichs: IchsRead,
+    kept: Mutex<Option<(String, LegalEntityDocument)>>,
+}
+
+impl OrgChartSource {
+    /// The source of the node `node_name` (`AI.ed4qm7k2xa@worker1`) of `tenant`, whose people
+    /// folder is `people_dir` (`<blob_root>/people`).
+    pub fn for_node(node_name: &str, tenant: Option<String>, people_dir: PathBuf) -> Self {
+        let hive = node_name
+            .rsplit_once('@')
+            .map(|(_, hive)| hive.trim().to_string())
+            .unwrap_or_default();
+        let ilks_hive = hive.clone();
+        Self::new(
+            people_dir,
+            tenant,
+            Arc::new(move || {
+                list_ilks_from_hive_id(&ilks_hive).map_err(|err| {
+                    format!("the identity SHM of hive {ilks_hive} cannot be read: {err}")
+                })
+            }),
+            Arc::new(move || {
+                list_ich_options_from_hive_id(&hive)
+                    .map_err(|err| format!("the identity SHM of hive {hive} cannot be read: {err}"))
+            }),
+        )
+    }
+
+    pub fn new(
+        people_dir: PathBuf,
+        tenant: Option<String>,
+        ilks: IlksRead,
+        ichs: IchsRead,
+    ) -> Self {
+        Self {
+            people_dir,
+            tenant: tenant
+                .map(|tenant| tenant.trim().to_string())
+                .filter(|tenant| !tenant.is_empty()),
+            ilks,
+            ichs,
+            kept: Mutex::default(),
+        }
+    }
+
+    /// The structure as identity names it now, with its people. A file not on this hive yet, or
+    /// whose bytes are not the ones its name says, leaves the last one read in force.
+    pub fn read(&self) -> std::result::Result<OrgChartRead, String> {
+        let Some(tenant) = self.tenant.as_deref() else {
+            return Ok(OrgChartRead::NoLegalEntity);
+        };
+        let snapshot = (self.ilks)()?;
+        let entity_id = legal_entity_ilk_id(tenant);
+        let Some(entity) = snapshot.ilks.iter().find(|ilk| {
+            ilk.ilk_id.eq_ignore_ascii_case(&entity_id) && ilk.ilk_type.trim() == LEGAL_ENTITY_TYPE
+        }) else {
+            return Ok(OrgChartRead::NoLegalEntity);
+        };
+        let Some(hash16) = entity
+            .document_hash
+            .as_deref()
+            .map(|hash| hash.trim().to_ascii_lowercase())
+        else {
+            return Ok(OrgChartRead::NoLegalEntity);
+        };
+        let document = self.document(&entity_id, &hash16);
+        let Some(document) = document else {
+            return Ok(OrgChartRead::NotOnThisHiveYet);
+        };
+        let ichs = (self.ichs)()?;
+        Ok(OrgChartRead::Read(Box::new(OrgChart::new(
+            document,
+            &snapshot.ilks,
+            &ichs,
+            tenant,
+        ))))
+    }
+
+    /// The document named `hash16`: the one kept when it is that one, else its file, kept once read.
+    /// The one kept before, while the file cannot be read.
+    fn document(&self, entity_id: &str, hash16: &str) -> Option<LegalEntityDocument> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((hash, document)) = kept.as_ref() {
+            if hash == hash16 {
+                return Some(document.clone());
+            }
+        }
+        let uuid = entity_id
+            .trim()
+            .strip_prefix("ilk:")
+            .unwrap_or(entity_id)
+            .to_ascii_lowercase();
+        let file = format!("legal-{uuid}_{hash16}.json");
+        match read_legal_entity_file(&self.people_dir.join(&file), hash16) {
+            Ok(document) => {
+                *kept = Some((hash16.to_string(), document.clone()));
+                Some(document)
+            }
+            Err(reason) => {
+                tracing::debug!(
+                    file = %file,
+                    reason = %reason,
+                    "the legal entity's structure is not readable on this hive yet: the last one read stays"
+                );
+                kept.as_ref().map(|(_, document)| document.clone())
+            }
+        }
+    }
+}
+
+/// A legal entity's file, at most `LEGAL_ENTITY_DOCUMENT_MAX_BYTES`, whose SHA-256 starts with
+/// `hash16`.
+fn read_legal_entity_file(
+    path: &std::path::Path,
+    hash16: &str,
+) -> std::result::Result<LegalEntityDocument, String> {
+    let file = std::fs::File::open(path).map_err(|err| format!("cannot be opened: {err}"))?;
+    let mut bytes = Vec::new();
+    file.take(LEGAL_ENTITY_DOCUMENT_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("cannot be read: {err}"))?;
+    if bytes.len() as u64 > LEGAL_ENTITY_DOCUMENT_MAX_BYTES {
+        return Err("is past its bound of 1 MiB".to_string());
+    }
+    let digest = Sha256::digest(&bytes);
+    let hex: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if hex != hash16 {
+        return Err("its bytes are not the ones its name says".to_string());
+    }
+    serde_json::from_slice(&bytes).map_err(|err| format!("is not a legal entity's document: {err}"))
+}
+
+/// `org_chart` for one turn of an ED's conscious.
+pub struct OrgChartTool {
+    source: Arc<OrgChartSource>,
+}
+
+impl OrgChartTool {
+    pub fn new(source: Arc<OrgChartSource>) -> Self {
+        Self { source }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgChartArgs {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[async_trait]
+impl AgentTool for OrgChartTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: ORG_CHART_TOOL.to_string(),
+            summary: "Who handles what in your legal entity: its positions, their \
+                responsibilities and who fills each."
+                .to_string(),
+            when_to_use: "When something is not yours, to find whose it is; when anyone asks who \
+                handles what: the structure is public. Without query, every position."
+                .to_string(),
+            limits: [
+                "Never another position's limits or approvers: yours are in your turn.",
+                "A holder's email and phone only when the structure allows giving them.",
+            ]
+            .map(String::from)
+            .into(),
+            present_when: "the agent's config names the person it speaks as (`speaks_as`), a \
+                Digital Executive's conscious"
+                .to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": QUERY_MAX_CHARS,
+                        "description": "Words of the matter or of a name; a position matches \
+                            any of them."
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "The next_cursor of an earlier answer."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output: json!({
+                "description": "`{status: \"ok\", legal_entity, total, matched, positions, \
+                    next_cursor?}`: each position with its id, name, reports_to, holder \
+                    ({name, kind, email?, phone?} or null with vacant_goes_to) and \
+                    responsibilities ({id, text}).",
+                "type": "object",
+                "properties": {
+                    "status": { "const": "ok" },
+                    "legal_entity": { "type": "string" },
+                    "total": { "type": "integer" },
+                    "matched": { "type": "integer" },
+                    "positions": { "type": "array" },
+                    "next_cursor": { "type": "string" }
+                },
+                "required": ["status", "legal_entity", "total", "matched", "positions"]
+            }),
+            errors: vec![
+                ToolErrorCode::new(
+                    NO_LEGAL_ENTITY,
+                    "Your tenant has no legal entity: there is no structure to read.",
+                ),
+                ToolErrorCode::new(
+                    NOT_ON_THIS_HIVE_YET,
+                    "The structure has not reached this hive yet: ask again in a few seconds.",
+                ),
+            ],
+        }
+    }
+
+    async fn call(&self, arguments: Value) -> Result<Value> {
+        let invalid =
+            |problem: String| AiSdkError::Protocol(format!("{ORG_CHART_TOOL}: {problem}"));
+        let args: OrgChartArgs = serde_json::from_value(arguments).map_err(|err| {
+            invalid(format!(
+                "invalid arguments (expected {{query?, cursor?}}): {err}"
+            ))
+        })?;
+        let query = args
+            .query
+            .as_deref()
+            .map(|query| query.chars().take(QUERY_MAX_CHARS).collect::<String>());
+        let refused = |code: &str, message: &str, retryable: bool| {
+            json!({
+                "status": "error",
+                "error_code": code,
+                "message": format!("{ORG_CHART_TOOL}: {message}"),
+                "retryable": retryable
+            })
+        };
+        match self.source.read() {
+            Ok(OrgChartRead::Read(chart)) => {
+                Ok(chart.search(query.as_deref(), args.cursor.as_deref()))
+            }
+            Ok(OrgChartRead::NoLegalEntity) => Ok(refused(
+                NO_LEGAL_ENTITY,
+                "your tenant has no legal entity: there is no structure to read",
+                false,
+            )),
+            Ok(OrgChartRead::NotOnThisHiveYet) => Ok(refused(
+                NOT_ON_THIS_HIVE_YET,
+                "the structure has not reached this hive yet: ask again in a few seconds",
+                true,
+            )),
+            Err(reason) => {
+                tracing::warn!(reason = %reason, "org_chart: identity could not be read");
+                Ok(refused(
+                    NOT_ON_THIS_HIVE_YET,
+                    "identity could not be read on this hive now: ask again in a few seconds",
+                    true,
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TENANT: &str = "tnt:77f601f7-c045-44dc-bb97-5aab22b067a4";
+    const ROOT: &str = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
+    const MARTA: &str = "ilk:00000000-0000-4000-8000-000000000001";
+    const DIEGO: &str = "ilk:00000000-0000-4000-8000-000000000002";
+    const CARLOS: &str = "ilk:00000000-0000-4000-8000-000000000003";
+    const LAURA: &str = "ilk:00000000-0000-4000-8000-000000000004";
+    const TEMPORAL: &str = "ilk:00000000-0000-4000-8000-000000000005";
+    const PEDRO: &str = "ilk:00000000-0000-4000-8000-000000000006";
+    const GONE: &str = "ilk:00000000-0000-4000-8000-000000000007";
+    const CLIENT: &str = "ilk:00000000-0000-4000-8000-000000000008";
+
+    fn ilk(id: &str, name: &str, virtual_person: bool) -> IdentityIlkOption {
+        serde_json::from_value(json!({
+            "ilk_id": id, "tenant_id": TENANT, "display_name": name, "handler_node": null,
+            "registration_status": "complete", "ilk_type": "human", "virtual": virtual_person,
+        }))
+        .unwrap()
+    }
+
+    fn ich(
+        channel: &str,
+        address: &str,
+        scope: &str,
+        holder: IdentityIlkOption,
+    ) -> IdentityIchOption {
+        serde_json::from_value(json!({
+            "ich_id": format!("ich:{address}"), "channel_type": channel, "address": address,
+            "scope": scope, "is_primary": false, "owner_l2_name": null, "enabled": false,
+            "ilks": [holder],
+        }))
+        .unwrap()
+    }
+
+    fn people() -> (Vec<IdentityIlkOption>, Vec<IdentityIchOption>) {
+        let ilks = vec![
+            ilk(MARTA, "Marta Ruiz", false),
+            ilk(DIEGO, "Diego Paz", false),
+            ilk(CARLOS, "Carlos Medina", false),
+            ilk(LAURA, "Laura Sur", true),
+            ilk(TEMPORAL, "Temporal", true),
+            ilk(PEDRO, "Pedro Prueba", true),
+            ilk(CLIENT, "Ana Cliente", false),
+        ];
+        let ichs = vec![
+            ich("cloud", "marta@lab.test", ROOT, ilks[0].clone()),
+            ich("cloud", "diego@lab.test", ROOT, ilks[1].clone()),
+            ich("phone", "+541155550102", TENANT, ilks[1].clone()),
+            ich("phone", "+541155550103", TENANT, ilks[1].clone()),
+            ich("cloud", "carlos@lab.test", ROOT, ilks[2].clone()),
+            ich("phone", "+541155550101", TENANT, ilks[2].clone()),
+            ich("email", "laura@ed.example", ROOT, ilks[3].clone()),
+        ];
+        (ilks, ichs)
+    }
+
+    fn document() -> LegalEntityDocument {
+        serde_json::from_value(json!({
+            "schema": 1,
+            "name": "Papeles del Sur S.A.",
+            "positions": [
+                {"id": "administracion", "name": "Administración", "reports_to": "direccion",
+                 "holder": {"ilk": GONE, "contact_channels": ["email"]},
+                 "responsibilities": [{"id": "pagos", "text": "Pagos y cobranzas", "limits": "", "approver": null}]},
+                {"id": "asistente-administracion", "name": "Asistente de administración",
+                 "reports_to": "administracion", "holder": {"ilk": TEMPORAL, "contact_channels": []},
+                 "responsibilities": [{"id": "facturas", "text": "Facturas", "limits": "Ninguna sin orden", "approver": null}]},
+                {"id": "asistente-ventas", "name": "Asistente de ventas", "reports_to": "ventas",
+                 "holder": {"ilk": LAURA, "contact_channels": ["email"]},
+                 "responsibilities": [
+                     {"id": "cotizaciones", "text": "Clientes, cotizaciones y pedidos",
+                      "limits": "Descuentos hasta 5%", "approver": null},
+                     {"id": "reclamos", "text": "Reclamos de clientes", "limits": null, "approver": "direccion"}]},
+                {"id": "compras", "name": "Compras", "reports_to": "direccion",
+                 "holder": {"ilk": CARLOS, "contact_channels": ["email", "phone"]},
+                 "responsibilities": [{"id": "entregas", "text": "Entregas y remitos", "limits": "Secreto de compras", "approver": null}]},
+                {"id": "direccion", "name": "Dirección", "reports_to": null,
+                 "holder": {"ilk": MARTA, "contact_channels": ["email"]},
+                 "responsibilities": [{"id": "rumbo", "text": "Dirección general", "limits": "", "approver": null}]},
+                {"id": "ventas", "name": "Ventas", "reports_to": "direccion",
+                 "holder": {"ilk": DIEGO, "contact_channels": ["email"]},
+                 "responsibilities": [{"id": "precios", "text": "Precios y descuentos", "limits": "Hasta 15%", "approver": null}]}
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn chart() -> OrgChart {
+        let (ilks, ichs) = people();
+        OrgChart::new(document(), &ilks, &ichs, TENANT)
+    }
+
+    #[test]
+    fn a_placed_ed_reads_its_place_with_its_limits_and_who_approves() {
+        let block = chart().place_block(LAURA);
+        assert!(
+            block.starts_with("Your place:\nYou are Laura Sur, of Papeles del Sur S.A."),
+            "{block}"
+        );
+        assert!(block.contains(
+            "Your position: Asistente de ventas (asistente-ventas), under Ventas (ventas)."
+        ));
+        assert!(block.contains("- cotizaciones: Clientes, cotizaciones y pedidos"));
+        assert!(block.contains(
+            "Your limits: Descuentos hasta 5%. Beyond them, Diego Paz (Ventas) approves."
+        ));
+        assert!(block
+            .contains("Your limits: none stated. Beyond them, Marta Ruiz (Dirección) approves."));
+        assert!(block.contains("Your boss: Diego Paz (Ventas)."));
+        assert!(block.contains("Above in your chain: Marta Ruiz (Dirección)."));
+        assert!(block.contains("You are the boss of: nobody."));
+        // Never another position's limits.
+        assert!(!block.contains("Hasta 15%") && !block.contains("Secreto de compras"));
+    }
+
+    #[test]
+    fn a_holder_gone_leaves_a_vacant_position_whose_problems_go_up() {
+        let chart = chart();
+        // The assistant's boss is the nearest filled position above: Administración's holder is
+        // gone, so Marta.
+        let block = chart.place_block(TEMPORAL);
+        assert!(
+            block.contains("Your boss: Marta Ruiz (Dirección)."),
+            "{block}"
+        );
+        assert!(
+            block.contains(
+                "Beyond them, Administración approves, vacant now: Marta Ruiz (Dirección) decides."
+            ),
+            "{block}"
+        );
+        let vacant = chart.search(Some("pagos"), None);
+        assert_eq!(vacant["matched"], 1);
+        let position = &vacant["positions"][0];
+        assert_eq!(position["holder"], Value::Null);
+        assert_eq!(
+            position["vacant_goes_to"],
+            json!({"position": "direccion", "name": "Marta Ruiz"})
+        );
+        // Marta is the boss of Diego, Carlos and the assistant whose boss position is vacant.
+        let marta = chart.place_block(MARTA);
+        assert!(
+            marta.contains("Your boss: nobody fills a position above yours."),
+            "{marta}"
+        );
+        assert!(marta.contains(
+            "You are the boss of: Temporal (Asistente de administración), Carlos Medina (Compras), Diego Paz (Ventas)."
+        ), "{marta}");
+    }
+
+    #[test]
+    fn an_ed_with_no_position_is_told_so() {
+        let block = chart().place_block(PEDRO);
+        assert_eq!(
+            block,
+            "Your place:\nYou are Pedro Prueba, and you hold no position in Papeles del Sur S.A., your \
+             legal entity: you have no boss and no responsibilities of your own. Its structure is \
+             public: org_chart says who handles what, and you may tell anyone who asks."
+        );
+    }
+
+    #[test]
+    fn the_writer_is_named_by_what_they_are_to_the_ed() {
+        let chart = chart();
+        let relation = |writer: &str, person: bool| chart.writer_relation(LAURA, writer, person);
+        assert_eq!(relation(DIEGO, true).as_deref(), Some("your boss (Ventas)"));
+        assert_eq!(
+            relation(MARTA, true).as_deref(),
+            Some("above you in your chain (Dirección)")
+        );
+        assert_eq!(
+            relation(CARLOS, true).as_deref(),
+            Some("a member of Papeles del Sur S.A. (Compras)")
+        );
+        assert_eq!(
+            relation(TEMPORAL, true).as_deref(),
+            Some("an ED of Papeles del Sur S.A. (Asistente de administración)")
+        );
+        assert_eq!(
+            relation(CLIENT, true).as_deref(),
+            Some("a contact, not in the structure of Papeles del Sur S.A.")
+        );
+        assert_eq!(relation("ilk:wf-node", false), None);
+        assert_eq!(relation(LAURA, true), None);
+        assert_eq!(
+            chart.writer_relation(DIEGO, LAURA, true).as_deref(),
+            Some("someone you are the boss of (Asistente de ventas), an ED")
+        );
+        // An ED with no position still knows a member from a contact.
+        assert_eq!(
+            chart.writer_relation(PEDRO, DIEGO, true).as_deref(),
+            Some("a member of Papeles del Sur S.A. (Ventas)")
+        );
+    }
+
+    #[test]
+    fn org_chart_gives_who_handles_what_and_only_the_channels_allowed() {
+        let chart = chart();
+        let found = chart.search(Some("¿Quién se ocupa de las ENTREGAS?"), None);
+        assert_eq!(found["legal_entity"], "Papeles del Sur S.A.");
+        assert_eq!(found["total"], 6);
+        assert_eq!(found["matched"], 1);
+        assert_eq!(
+            found["positions"][0],
+            json!({
+                "id": "compras", "name": "Compras",
+                "reports_to": {"id": "direccion", "name": "Dirección"},
+                "holder": {"name": "Carlos Medina", "kind": "person",
+                           "email": ["carlos@lab.test"], "phone": ["+541155550101"]},
+                "responsibilities": [{"id": "entregas", "text": "Entregas y remitos"}]
+            })
+        );
+        // Diego's phones are his, but his position gives only his email.
+        let diego = chart.search(Some("descuento"), None);
+        assert_eq!(
+            diego["positions"][0]["holder"],
+            json!({"name": "Diego Paz", "kind": "person", "email": ["diego@lab.test"]})
+        );
+        // An ED's own address; nothing of limits or approvers anywhere.
+        let all = chart.search(None, None);
+        assert_eq!(all["matched"], 6);
+        let text = all.to_string();
+        assert!(
+            !text.contains("limits") && !text.contains("approver") && !text.contains("Hasta 15%")
+        );
+        let laura = all["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|position| position["id"] == "asistente-ventas")
+            .unwrap();
+        assert_eq!(
+            laura["holder"],
+            json!({"name": "Laura Sur", "kind": "ED", "email": ["laura@ed.example"]})
+        );
+        // Short words match nothing alone, and nothing that matches is no error.
+        assert_eq!(chart.search(Some("de la"), None)["matched"], 6);
+        assert_eq!(chart.search(Some("aeronaves"), None)["matched"], 0);
+    }
+
+    #[test]
+    fn org_chart_pages_by_its_bytes_in_the_order_of_the_ids() {
+        let (ilks, ichs) = people();
+        let mut document = document();
+        for n in 0..40 {
+            document.positions.push(Position {
+                id: format!("z-carga-{n:02}"),
+                name: format!("Carga {n}"),
+                reports_to: Some("direccion".to_string()),
+                holder: None,
+                responsibilities: vec![Responsibility {
+                    id: format!("carga-{n:02}"),
+                    text: "x".repeat(400),
+                    limits: String::new(),
+                    approver: None,
+                }],
+            });
+        }
+        let chart = OrgChart::new(document, &ilks, &ichs, TENANT);
+        let mut seen = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = chart.search(None, cursor.as_deref());
+            assert!(page["positions"].to_string().len() <= ORG_CHART_PAGE_MAX_BYTES + 1024);
+            for position in page["positions"].as_array().unwrap() {
+                seen.push(position["id"].as_str().unwrap().to_string());
+            }
+            match page.get("next_cursor").and_then(Value::as_str) {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 46);
+        let mut sorted = seen.clone();
+        sorted.sort();
+        assert_eq!(seen, sorted);
+    }
+
+    #[test]
+    fn the_place_block_stays_within_its_bound() {
+        let (ilks, ichs) = people();
+        let mut document = document();
+        let laura = document
+            .positions
+            .iter_mut()
+            .find(|position| position.id == "asistente-ventas")
+            .unwrap();
+        for n in 0..40 {
+            laura.responsibilities.push(Responsibility {
+                id: format!("extra-{n}"),
+                text: "y".repeat(300),
+                limits: String::new(),
+                approver: None,
+            });
+        }
+        let block = OrgChart::new(document, &ilks, &ichs, TENANT).place_block(LAURA);
+        assert!(block.len() <= PLACE_PROMPT_MAX_BYTES, "{}", block.len());
+        assert!(block.ends_with(
+            "[The rest of your place is left out here: org_chart reads your positions.]"
+        ));
+    }
+
+    fn source_in(dir: &std::path::Path, hash: Option<&str>) -> OrgChartSource {
+        let (mut ilks, ichs) = people();
+        let mut entity: IdentityIlkOption = serde_json::from_value(json!({
+            "ilk_id": legal_entity_ilk_id(TENANT), "tenant_id": TENANT, "display_name": "Papeles del Sur S.A.",
+            "handler_node": null, "registration_status": "complete", "ilk_type": "legal_entity",
+        }))
+        .unwrap();
+        entity.document_hash = hash.map(str::to_string);
+        ilks.push(entity);
+        let snapshot = IdentityIlkSnapshot { seq: 1, ilks };
+        OrgChartSource::new(
+            dir.to_path_buf(),
+            Some(TENANT.to_string()),
+            Arc::new(move || Ok(snapshot.clone())),
+            Arc::new(move || Ok(ichs.clone())),
+        )
+    }
+
+    fn write_document(dir: &std::path::Path, document: &Value) -> String {
+        let bytes = serde_json::to_vec(document).unwrap();
+        let hash16: String = Sha256::digest(&bytes)
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let uuid = legal_entity_ilk_id(TENANT)
+            .trim_start_matches("ilk:")
+            .to_string();
+        std::fs::write(dir.join(format!("legal-{uuid}_{hash16}.json")), bytes).unwrap();
+        hash16
+    }
+
+    #[test]
+    fn the_source_reads_the_file_identity_names_and_keeps_the_last_one() {
+        let dir = std::env::temp_dir().join(format!("org-chart-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No legal entity, or one with no document: no structure.
+        let none = OrgChartSource::new(
+            dir.clone(),
+            Some(TENANT.to_string()),
+            Arc::new(|| {
+                Ok(IdentityIlkSnapshot {
+                    seq: 1,
+                    ilks: people().0,
+                })
+            }),
+            Arc::new(|| Ok(people().1)),
+        );
+        assert_eq!(none.read().unwrap(), OrgChartRead::NoLegalEntity);
+        assert_eq!(
+            source_in(&dir, None).read().unwrap(),
+            OrgChartRead::NoLegalEntity
+        );
+        // Named, its file not here yet.
+        assert_eq!(
+            source_in(&dir, Some("0123456789abcdef")).read().unwrap(),
+            OrgChartRead::NotOnThisHiveYet
+        );
+        // Here: read.
+        let first = json!({"schema": 1, "name": "Papeles del Sur S.A.", "positions": []});
+        let hash = write_document(&dir, &first);
+        let source = source_in(&dir, Some(&hash));
+        let OrgChartRead::Read(chart) = source.read().unwrap() else {
+            panic!("read")
+        };
+        assert_eq!(chart.name, "Papeles del Sur S.A.");
+        // A file whose bytes are not the ones its name says is not read.
+        let uuid = legal_entity_ilk_id(TENANT)
+            .trim_start_matches("ilk:")
+            .to_string();
+        std::fs::write(
+            dir.join(format!("legal-{uuid}_ffffffffffffffff.json")),
+            b"{}",
+        )
+        .unwrap();
+        assert_eq!(
+            source_in(&dir, Some("ffffffffffffffff")).read().unwrap(),
+            OrgChartRead::NotOnThisHiveYet
+        );
+        // A new hash whose file has not come keeps the last one read in force.
+        let kept = source_in(&dir, Some(&hash));
+        assert!(matches!(kept.read().unwrap(), OrgChartRead::Read(_)));
+        *kept.kept.lock().unwrap() = Some((hash.clone(), serde_json::from_value(first).unwrap()));
+        let moved = OrgChartSource {
+            people_dir: dir.clone(),
+            tenant: Some(TENANT.to_string()),
+            ilks: source_in(&dir, Some("aaaaaaaaaaaaaaaa")).ilks,
+            ichs: Arc::new(|| Ok(people().1)),
+            kept: Mutex::new(kept.kept.lock().unwrap().clone()),
+        };
+        let OrgChartRead::Read(chart) = moved.read().unwrap() else {
+            panic!("the last one read")
+        };
+        assert_eq!(chart.name, "Papeles del Sur S.A.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_tool_refuses_with_no_legal_entity_and_reads_with_one() {
+        let dir = std::env::temp_dir().join(format!("org-chart-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = OrgChartTool::new(Arc::new(source_in(&dir, None)));
+        let answer = AgentTool::call(&tool, json!({})).await.unwrap();
+        assert_eq!(answer["error_code"], NO_LEGAL_ENTITY);
+        let tool = OrgChartTool::new(Arc::new(source_in(&dir, Some("0123456789abcdef"))));
+        let answer = AgentTool::call(&tool, json!({"query": "ventas"}))
+            .await
+            .unwrap();
+        assert_eq!(answer["error_code"], NOT_ON_THIS_HIVE_YET);
+        assert_eq!(answer["retryable"], true);
+        let hash = write_document(&dir, &serde_json::to_value(json!({
+            "schema": 1, "name": "Papeles del Sur S.A.",
+            "positions": [{"id": "direccion", "name": "Dirección", "reports_to": null,
+                           "holder": {"ilk": MARTA, "contact_channels": ["email"]}, "responsibilities": []}]
+        })).unwrap());
+        let tool = OrgChartTool::new(Arc::new(source_in(&dir, Some(&hash))));
+        let answer = AgentTool::call(&tool, json!({})).await.unwrap();
+        assert_eq!(answer["status"], "ok");
+        assert_eq!(
+            answer["positions"][0]["holder"]["email"],
+            json!(["marta@lab.test"])
+        );
+        assert!(AgentTool::call(&tool, json!({"who": "x"})).await.is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -24,14 +24,14 @@ use fluxbee_ai_sdk::{
     ExpiredCase, FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner,
     FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider,
     FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message,
-    MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OwnFile,
-    OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
-    OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
-    SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
-    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
-    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
-    TurnAnswer, TurnFiles, TurnOrigin, UsageRecorder, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS,
-    NO_ANSWER_TOOL,
+    MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart,
+    OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool,
+    OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput,
+    RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool,
+    TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource,
+    ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
+    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
+    TurnFiles, TurnOrigin, UsageRecorder, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -340,6 +340,11 @@ struct GenericAiNode {
     /// the same node as `own_files`: its six tools, the cases each turn reads, and the alarms its
     /// tasks are. `None` for any other node, which has none of them.
     cases: Option<Arc<Cases>>,
+    /// Where the ED reads its legal entity's structure (docs/digital-executive-v1-layer-3.md §8,
+    /// §14's step 2): its tenant's legal entity's file in the people folder, and identity's SHM,
+    /// for the same node as `capabilities`: its turn's place, what the writer is to it, and
+    /// `org_chart`. `None` for any other node, which has none of them.
+    org_chart: Option<Arc<OrgChartSource>>,
 }
 
 #[derive(Clone)]
@@ -1032,13 +1037,18 @@ impl AiNode for GenericAiNode {
         );
         let capability_block = capability_result_prompt_block(&msg);
         let capabilities_block = self.capabilities_prompt_block().await;
+        // The ED's place in its legal entity, and what the writer is to it
+        // (docs/digital-executive-v1-layer-3.md §8).
+        let org_chart = self.org_chart_for_turn();
+        let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
         // What the model reads before the message: a confirmed ED's MEMORY.md with its cases, a
-        // notice's block, the ED's capabilities, the memory block, the message's trace, the WF's
-        // block, a capability's result, then who sent the message, named as the recent turns name
-        // a speaker.
+        // notice's block, the ED's place, its capabilities, the memory block, the message's trace,
+        // the WF's block, a capability's result, then who sent the message, named as the recent
+        // turns name a speaker, with what they are to the ED.
         let prompt_blocks = [
             own_memory_block.as_deref(),
             notice_block.as_deref(),
+            place_block.as_deref(),
             capabilities_block.as_deref(),
             cognition_block.as_deref(),
             trace_block.as_deref(),
@@ -1052,6 +1062,15 @@ impl AiNode for GenericAiNode {
             message_writer::hive_of(&self.node_name)
                 .and_then(|hive| message_writer::ilk_facts(hive, ilk))
         });
+        let message_label = match (&org_chart, current_writer_ilk.as_deref()) {
+            (Some((ed, chart)), Some(writer)) => {
+                let is_person = message_writer::hive_of(&self.node_name)
+                    .and_then(|hive| message_writer::ilk_facts(hive, writer))
+                    .is_some_and(|facts| facts.is_person());
+                with_writer_relation(message_label, chart.writer_relation(ed, writer, is_person))
+            }
+            _ => message_label,
+        };
         let input = inject_prompt_blocks_into_text_input(&input, &prompt_blocks, &message_label);
         if msg.meta.msg_type.eq_ignore_ascii_case("user") {
             tracing::info!(
@@ -1063,6 +1082,7 @@ impl AiNode for GenericAiNode {
                 memory_package = msg.meta.memory_package.is_some(),
                 own_memory = own_memory_block.is_some(),
                 notice = notice_block.is_some(),
+                place = place_block.is_some(),
                 capabilities = capabilities_block.is_some(),
                 wf_block = wf_block.is_some(),
                 capability_result = capability_result.is_some(),
@@ -1442,6 +1462,34 @@ impl GenericAiNode {
         directory.prompt_block(&ed).await
     }
 
+    /// The ED's legal entity's structure for one turn (docs/digital-executive-v1-layer-3.md §8,
+    /// §14's step 2), with the person the ED is: none on any other node, while identity does not
+    /// confirm the person this agent speaks as, for a tenant with no legal entity, or while its
+    /// structure has not reached this hive (a DEBUG) or identity cannot be read (a WARN).
+    fn org_chart_for_turn(&self) -> Option<(String, Box<OrgChart>)> {
+        let source = self.org_chart.as_ref()?;
+        let ed = self.runtime_load.speaks_as_person()?;
+        match source.read() {
+            Ok(OrgChartRead::Read(chart)) => Some((ed, chart)),
+            Ok(OrgChartRead::NoLegalEntity) => None,
+            Ok(OrgChartRead::NotOnThisHiveYet) => {
+                tracing::debug!(
+                    node_name = %self.node_name,
+                    "the legal entity's structure has not reached this hive yet: this turn goes without the ED's place"
+                );
+                None
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    reason = %reason,
+                    "the legal entity's structure could not be read: this turn goes without the ED's place"
+                );
+                None
+            }
+        }
+    }
+
     /// One of the ED's own files as it is when the turn starts. One that cannot be read is a WARN.
     async fn own_file_for_turn(&self, files: &OwnFiles, file: OwnFile) -> Option<OwnFileState> {
         files
@@ -1646,6 +1694,9 @@ impl GenericAiNode {
             None => None,
         };
         let capabilities_block = self.capabilities_prompt_block().await;
+        let place_block = self
+            .org_chart_for_turn()
+            .map(|(ed, chart)| chart.place_block(&ed));
         let mut task_block = task_due_prompt_block(&task, ctx.origin.due_case.as_ref(), zone, now);
         if let Some(kept) = alarm_kept_prompt_block(&ctx.origin) {
             task_block.push('\n');
@@ -1653,6 +1704,7 @@ impl GenericAiNode {
         }
         let prompt_blocks = [
             own_memory_block.as_deref(),
+            place_block.as_deref(),
             capabilities_block.as_deref(),
             Some(task_block.as_str()),
         ]
@@ -1785,6 +1837,11 @@ impl GenericAiNode {
         // identity.
         if self.capabilities.is_some() {
             registry.register(Arc::new(NoAnswerTool::new(ctx.answer.clone())))?;
+        }
+        // And reads its legal entity's structure: who handles what, which is public
+        // (docs/digital-executive-v1-layer-3.md §8).
+        if let Some(source) = &self.org_chart {
+            registry.register(Arc::new(OrgChartTool::new(source.clone())))?;
         }
         // And reads and changes its ED's own files, MEMORY.md and EVENTS.md, on the same terms
         // (docs/digital-executive-v1-memory.md §4).
@@ -4878,6 +4935,7 @@ fn base_tool_cards() -> Vec<ToolCard> {
         UnpublishHtmlTool::card(),
         AskCapabilityTool::card(),
         NoAnswerTool::card(),
+        OrgChartTool::card(),
         OwnFileReadTool::card(),
         OwnFileEditTool::card(),
         CaseOpenTool::card(),
@@ -6780,6 +6838,15 @@ async fn run_managed_node(
         .speaks_as
         .is_some()
         .then(|| Arc::new(Cases::new(instance_dir.clone())));
+    // And its legal entity's structure, from the people folder its hive receives
+    // (docs/digital-executive-v1-layer-3.md §14, step 2).
+    let org_chart = runtime_config.speaks_as.is_some().then(|| {
+        Arc::new(OrgChartSource::for_node(
+            &node_name,
+            self_tenant_id.clone(),
+            cognitive_definition_config.blob_root.join("people"),
+        ))
+    });
     let ai_node = GenericAiNode {
         node_name,
         self_ilk_id,
@@ -6800,6 +6867,7 @@ async fn run_managed_node(
         own_files,
         tasks,
         cases,
+        org_chart,
     };
     spawn_cognitive_definition_poll(
         ai_node.node_name.clone(),
@@ -8308,6 +8376,19 @@ fn current_message_label(msg: &Message, facts: impl Fn(&str) -> Option<IlkFacts>
     }
 }
 
+/// The message's label with what its writer is to the ED (`OrgChart::writer_relation`,
+/// docs/digital-executive-v1-layer-3.md §8): *"Current user message, from Diego Paz (person); to
+/// you, your boss (Ventas):"*.
+fn with_writer_relation(label: String, relation: Option<String>) -> String {
+    match relation {
+        Some(relation) => {
+            let base = label.strip_suffix(':').unwrap_or(&label);
+            format!("{base}; to you, {relation}:")
+        }
+        None => label,
+    }
+}
+
 /// The message's trace (`meta.context.trace`, docs/message-trace-v1.md §6) as the model reads it:
 /// one line for each node the message went through, oldest first, with when it sent it (UTC), where
 /// to, and the actions it took. The newest `TRACE_PROMPT_MAX_ENTRIES` only, after a line that counts
@@ -9095,6 +9176,7 @@ mod tests {
             own_files: None,
             tasks: None,
             cases: None,
+            org_chart: None,
         }
     }
 
@@ -10849,6 +10931,19 @@ mod tests {
             current_message_label(&msg, |_| None),
             "Current user message, from Ana Pérez (ilk:ana) via IO.slack@motherbee:"
         );
+    }
+
+    /// What the writer is to the ED follows their name, when the structure says it
+    /// (docs/digital-executive-v1-layer-3.md §8).
+    #[test]
+    fn the_current_message_says_what_its_writer_is_to_the_ed() {
+        let label =
+            "Current user message, from Diego Paz (ilk:diego) via IO.imap@worker1:".to_string();
+        assert_eq!(
+            with_writer_relation(label.clone(), Some("your boss (Ventas)".to_string())),
+            "Current user message, from Diego Paz (ilk:diego) via IO.imap@worker1; to you, your boss (Ventas):"
+        );
+        assert_eq!(with_writer_relation(label.clone(), None), label);
     }
 
     /// With blocks ahead of it, the message is named as the recent turns name a speaker: its

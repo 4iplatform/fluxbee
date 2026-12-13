@@ -258,7 +258,7 @@ snapshot: a row written or removed meanwhile may be in it or not, though never t
 | `set_position` | relay | yes | write one position of your legal entity, whole: created or replaced (from 0.1.211, §5.11) |
 | `remove_position` | relay | yes | remove one position of your legal entity (from 0.1.211, §5.11) |
 | `get_legal_entity` | relay | yes | your legal entity: its name and a page of its positions (from 0.1.211, §5.11) |
-| `update_person` | relay | yes | change a person's name or phone, never the email (from 0.1.211, §5.11) |
+| `update_person` | relay | yes | change a person's name or phones, never the email (from 0.1.211, §5.11; `phones` from 0.1.212) |
 
 *relay* = SY.cloud turns it into a hive admin action; *local* = SY.cloud answers it itself, the fast
 identity reads straight from the hive's registry in memory. *refused*: the op takes no tenant and
@@ -398,11 +398,15 @@ handed out (§5.3, §5.4). The pages its nodes published stay up until they expi
 | `params.operation` | required | `"complete_registration"` |
 | `params.subject.display_name` | required | the person's name, a string with text |
 | `params.subject.email` | required | a real address; the person's account key, in the whole hive |
-| `params.subject.phone`, `.company_name`, `.attributes` | optional | stored on the identity; strings, `.attributes` an object |
+| `params.subject.phone` | optional | a string; the person's phone, kept as a channel of theirs (from 0.1.212): 6 to 15 digits, with a `+` first if it has one, and only spaces, dots, hyphens or brackets between |
+| `params.subject.company_name`, `.attributes` | optional | stored on the identity; a string, and an object |
 
 A required field missing or empty, or a field of another type, is refused with `INVALID_REQUEST`
 before anything is created; `error_detail` names the field (0.1.137 for `display_name` and the
-types of `phone`, `company_name` and `attributes`, which went on to the frontdesk before).
+types of `phone`, `company_name` and `attributes`, which went on to the frontdesk before). From
+0.1.212 a `phone` that is no phone refuses the registration with `INVALID_IDENTIFICATION`, and one
+another person of your tenant has with `ADDRESS_TAKEN`; a registration adds the phone to the
+person's and never removes one (`update_person` writes the whole list).
 
 **One email is one account, in the whole hive.** The person is charged to the tenant at the root;
 their email (the account's `cloud` channel) belongs to no tenant.
@@ -2177,25 +2181,31 @@ A position others report to, or whose `id` a responsibility names as its `approv
 
 #### `update_person`
 
-A person's informative data, after `register_human`: their name and their phone. **Never the
+A person's informative data, after `register_human`: their name and their phones. **Never the
 email:** it is the key of the person's account.
 
 | field | | |
 |---|---|---|
 | `params.ilk_id` | required | the person's `ilk_id` |
 | `params.display_name` | optional | the person's name: text of at most 128 bytes, as for the legal entity's name |
-| `params.phone` | optional | text of at most 64 bytes, or `null` to remove it |
+| `params.phones` | optional | the person's phones, the whole list, at most 5, none twice; `[]` removes them all (from 0.1.212; `phone` before) |
 
-At least one of `display_name` and `phone`. The person is one of your tenant's (charged to it),
+Each phone is 6 to 15 digits, with a `+` first if it has one, and only spaces, dots, hyphens or
+brackets between; the hive keeps its digits (`"+54 11 5555-0100"` is `"+541155550100"`). It is a
+channel of the person, which every node of the hive reads: an ED gives it to a contact when the
+person's position allows `phone`. One number is one person's in your tenant: one another person
+has answers `ADDRESS_TAKEN`.
+
+At least one of `display_name` and `phones`. The person is one of your tenant's (charged to it),
 registered (never a contact known only because they wrote), never an ED: an ED's name, surname and email are born once, and its settings change with
 `set_ed_settings` (§5.9).
 
 ```json
 {"status":"ok","op":"update_person","result":{"status":"ok","ilk_id":"ilk:…",
- "display_name":"Laura Gómez","phone":"+54 11 5555 0100"}}
+ "display_name":"Laura Gómez","phones":["+541155550100"]}}
 ```
 
-The answer names the person's name and phone as they stand now (`phone: null` for none). The same
+The answer names the person's name and phones as they stand now (`phones: []` for none). The same
 values again change nothing.
 
 #### Errors
@@ -2203,6 +2213,7 @@ values again change nothing.
 | `error_code` | op | when | what to do |
 |---|---|---|---|
 | `INVALID_REQUEST` | any | a param missing, not of its type, or one the op does not take; a name or phone out of its form | fix the request; `error_detail` says what |
+| `ADDRESS_TAKEN` | person | a phone another person of your tenant has | |
 | `TENANT_NOT_FOUND`, `TENANT_DELETED` | legal entity | a tenant the hive does not know, or one marked deleted | |
 | `LEGAL_ENTITY_NOT_FOUND` | position, read | your tenant's legal entity has no name yet | `set_legal_entity` first |
 | `INVALID_POSITION` | set | a key of the position missing, unknown, or out of its form; `error_detail` says which, never its value | fix the position |
@@ -2419,6 +2430,17 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.212
+
+- **`update_person` takes `phones`, a list,** the person's whole list (at most 5, `[]` removes them
+  all), in place of `phone`, which it refuses now (§5.11). A person may have several phones.
+- **A phone is a channel of the person:** `update_person`'s and `register_human`'s, kept as its
+  digits. One that is no phone is refused (`INVALID_REQUEST`, or `INVALID_IDENTIFICATION` in a
+  registration), and so is one another person of your tenant has (`ADDRESS_TAKEN`).
+- **Each ED reads its place in your legal entity:** its positions, its boss, and who handles what,
+  and gives a contact the channels a position allows (`contact_channels`). Nothing else changes in
+  your calls.
 
 ### 0.1.211
 
