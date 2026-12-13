@@ -752,7 +752,8 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
 
 ### Step 4's contract
 
-**Proposed** (2026-12-13), for the operator's call before any code. §2 and §10 decided where a capability's particular
+**Proposed** (2026-12-13), for the operator's call before any code; **decided** the same day but for its point 2, which
+is talked in detail first. §2 and §10 decided where a capability's particular
 responsibilities live (the package; deployed, the document of the capability's ILK; read by its ED only), and §8 and
 §11 that `ask_capability`'s result may bring files; this says how. Five questions close it (**To decide**, each with
 what is proposed).
@@ -837,17 +838,21 @@ what is proposed).
 **To decide:**
 
 1. **Beyond a particular responsibility's limits, who approves?** Proposed: **the ED's boss**, as for a general
-   responsibility with no approver; a capability's package knows no tenant's positions.
+   responsibility with no approver; a capability's package knows no tenant's positions. **Decided:** *"SI, el jefe"*.
 2. **Where does the turn show them?** Proposed: **in each capability's line** of the capabilities block, since they
-   say what the capability covers and what the ED may do with it, rather than in its place's block.
+   say what the capability covers and what the ED may do with it, rather than in its place's block. **Open:** the
+   operator, *"no entendi esto, hablemos mas en detalle"*; talked with an example of both blocks.
 3. **The limits:** proposed **a whole text or a whole user's blank**, what blanks are today, not a blank inside a
-   text, which the package format does not have.
+   text, which the package format does not have. **Decided:** *"si, texto no queda otra, definido en el organigrama
+   de la empresa o en las capacidades, segun sea"*: a position's limits in the structure, a capability's in its
+   package.
 4. **The catalog's room:** proposed **CI's check at 90%** of `get_runtime`'s 96 KiB (88,473 bytes, 7.5 KiB still
-   under the hard bound), rather than cutting the cards' texts now.
+   under the hard bound), rather than cutting the cards' texts now. **Decided** (*"ok"*).
 5. **One release:** proposed **both parts in one**, on two branches, with one gate. Responsibilities: the package,
    Archi's texts, SY.deploy, SY.admin, identity, the AI SDK. Files: wf-generic, the AI SDK. The gate: a new
    `oeeasy-support` (3) with its responsibilities, upgraded on Laura Gate (Laura Sur does not see them, nor
    `org_chart`); a test capability whose agent makes a PDF and whose door replies with it, which the ED sends to juan.
+   **Decided** (*"ok"*); A-498's fix rides in it.
 
 **Also found:** docs/digital-executive-v1-stage-3.md disagrees with the code in three places: its "two classes of
 blanks" are `$blank` and `$ref`; its `source.rs` is `src/solution_package.rs`; and its §3 compiles manifests into a
