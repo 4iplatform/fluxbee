@@ -2757,7 +2757,7 @@
         },
         {
           "code": "no_legal_entity",
-          "meaning": "Your tenant has no legal entity, or its structure has not reached you: there is nobody to pass it to."
+          "meaning": "Your tenant has no legal entity, its structure has not reached you, or you hold no position in it: there is nobody to pass it to."
         },
         {
           "code": "no_such_case",

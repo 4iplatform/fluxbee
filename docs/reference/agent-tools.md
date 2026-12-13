@@ -2718,7 +2718,7 @@ Pass a case's problem to its owner in your legal entity, who takes over its cont
 - **Returns:** `{status: "ok", case, to, sent, introduce}`: whom it went to, and how to introduce them to the contact now.
 - **Errors:**
   - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
-  - `no_legal_entity`: Your tenant has no legal entity, or its structure has not reached you: there is nobody to pass it to.
+  - `no_legal_entity`: Your tenant has no legal entity, its structure has not reached you, or you hold no position in it: there is nobody to pass it to.
   - `no_such_case`: No case of yours has that id: your turn shows your open cases.
   - `case_closed`: That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again.
   - `no_contact`: The case is for no one but you: there is no contact to pass.
