@@ -1,9 +1,9 @@
 # The Digital Executive v1: layer 3, the legal entity's structure
 
-**Status:** designed in the talk of 2026-12-12 (§0), reviewed by the operator the same day; the plan of its
-build in §14, for their OK. Nothing is built. It
-rebuilds November's draft of the profile ([the ED's design](digital-executive-v1-design.md) §10; notes §22–§24 of
-[the talk](digital-executive-v1.md)), which it replaces.
+**Status:** designed in the talk of 2026-12-12 (§0), reviewed by the operator the same day; built in the four steps
+of §14, each on their OK, all live: step 1 in 0.1.211, step 2 in 0.1.212, step 3 in 0.1.213 and step 4 in 0.1.215
+(2026-12-13). It rebuilds November's draft of the profile ([the ED's design](digital-executive-v1-design.md) §10;
+notes §22–§24 of [the talk](digital-executive-v1.md)), which it replaces.
 
 **How to read it:**
 
@@ -609,7 +609,7 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
 - **A-497 fixed, live in 0.1.214** (2026-12-13; lab/DEPLOYMENTS.md 0.1.214): a pass names its contact by name and
   ICH, never by ILK, and carries the message answered once. Its gate found that a case passed already, passed again
   from a turn outside its contact's conversation, sends nothing of the new message, while the contact gets two mails
-  (FINDINGS A-498, to talk).
+  (FINDINGS A-498, fixed with step 4 in 0.1.215).
 
 ### Step 3's contract
 
@@ -749,6 +749,12 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
 - **Its gate:** a new version of `oeeasy-support` with its responsibilities, on the gate ED: they are in its turn and
   nobody else reads them; a test capability that returns a PDF, which the ED sends to a contact.
 - **It leaves:** layer 3 whole.
+- **Live in 0.1.215** (2026-12-13), with A-498's fix; its gate passed in the test tenant (lab/DEPLOYMENTS.md
+  0.1.215). Measured: the upgrade of `oeeasy-support` from 2 to 3 wrote the door's document alone in 4.6 s, its
+  agent untouched, and worker1 held it within 5 s. Asked for more than its limits, Laura Gate answered in 10 s that
+  her boss decides it, and his mail came 7 s later; within them she decided alone, and nothing went to him.
+  `pdf-maker`'s PDF joined her turn 3 s after she asked, and went in juan's answer. Laura Sur's turns carried no
+  responsibilities. Found: A-499, A-500 and A-501, low, by reading the code in the build.
 
 ### Step 4's contract
 
@@ -829,7 +835,8 @@ what is proposed).
    - A later result (`notify`) carries them as its message's attachments: they are its turn's returned files,
      waited for as these.
    - As a file the ED made, it goes in the ED's answer unless a message of the turn takes it (files §2): the answer
-     is the only way back to whoever asked, whom `case_tell` never writes to.
+     is the only way back to whoever asked, whom `case_tell` never writes to. **Changed in the build** with the
+     operator's word (*"En la respuesta"*): the contract had kept them out of the answer by itself.
 6. **wf-generic: `reply` and `notify` take `files`.** A value resolved as `result` is (a `$ref` from `input.`,
    `state.` or `event.`), which at run time must be a list of at most 8 blob refs; anything else fails the action,
    loudly by default. `reply` puts it in its answer as `files`; `notify`, as its message's `attachments`, its text
@@ -859,7 +866,7 @@ what is proposed).
 
 **Also found:** docs/digital-executive-v1-stage-3.md disagrees with the code in three places: its "two classes of
 blanks" are `$blank` and `$ref`; its `source.rs` is `src/solution_package.rs`; and its §3 compiles manifests into a
-package, where Archi's model writes the package. They are fixed with this step's docs.
+package, where Archi's model writes the package. They were fixed with this step's docs (`914f24d4`).
 
 ### Step 4's build
 

@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.215** | 2026-12-13 | `3d4969d9` | motherbee + spokes (core): the ED's layer 3, step 4 (A-493): a capability's particular responsibilities (a package's `responsibilities`; the door's capability document, written by SY.deploy with `set_capability_document` into identity; the ED reads them on each capability's line, and beyond their limits its boss approves) and its files (wf-generic's `reply` and `notify` carry `files`; what a capability returns goes in the ED's answer); A-498 (a case passed again from its contact's new thread forwards the message and takes the thread) | ✅ live; its gate in tenant `pruebas`, 28 PASS (2 FAIL of the tool's own): oeeasy-support 3 and pdf-maker 1 released through Archi; an upgrade that writes the document alone, in 4.6 s; beyond the limits Laura Gate asked Carlos, her boss, and told juan so, within them she decided alone; a capability's PDF in juan's answer; A-498 validated; A-499, A-500 and A-501 found | snapshot `pre-caps-0-1-215` |
 | **0.1.214** | 2026-12-13 | `ca92795d` | motherbee + spokes (core): A-497, the ED's case tools (the AI SDK): a pass names its contact by its ICH (`<channel>://<address>`, identity's order) and never by ILK, in the case, in the mail to a person and in what the receiving ED reads; it carries the message answered once (forwarded, not in the history too); a person in a case with no name and no address is labeled by their ICH | ✅ live; its gate in tenant `pruebas`: Carlos's pass mails read *"Its contact: email://ana@lab.test"*, no ILK, Ana's message once and forwarded; Laura Gate's pass to Laura Sur with the history and the message forwarded; A-497 validated; the tool's FAIL explained (content repeated from 0.1.213's gate, a check that read the copy, a label check too strict); A-498 found | snapshot `pre-ich-0-1-214` |
 | **0.1.213** | 2026-12-13 | `aad2123a` | motherbee + spokes (core): the ED's layer 3, step 3 (A-492): the movements between EDs (`case_pass`, a consult by `case_write`, the answer) by the internal path between the EDs' conscious nodes, the receiver's screen, the copies (Cc) after a pass (the IO skeleton and io.email), `cases.db` shape 3 and the fuse; plain-ed 6 with the recipe; A-495 (a registration's phone refused with its reason) and A-496 (`forward` a name of the skeleton) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): a pass introduced in copy, the reply to both answered by the new owner alone, the old thread going on, a consult with no mail between the EDs, a pass to a person by mail, a forged message dropped, an ED with no position writing by mail, the fuse still; A-495 validated; A-497 found | snapshot `pre-moves-0-1-213` |
 | **0.1.212** | 2026-12-13 | `7962e7f7` | motherbee + spokes (core): the ED's layer 3, step 2 (A-491): each turn of an ED's conscious carries its place in the tenant's legal entity, the message says what its writer is to the ED, and `org_chart` reads who handles what; a person's phones are channels in identity's SHM (`update_person`'s `phones`, a registration's phone) | ✅ live; its gate in tenant `pruebas`, 30 PASS and 1 FAIL (A-495: a registration's taken phone reaches Cloud as `register_failed`): Laura Sur names owners and their allowed channels without limits, takes a discount to its approver, knows her boss and Marta above her; Pedro, unplaced, says so; phones written, refused, held by worker1 | snapshot `pre-place-0-1-212` |
@@ -223,6 +224,86 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.215 — The ED's layer 3, step 4: a capability's responsibilities, and its files (A-493)
+
+- **Date:** 2026-12-13 (20:00Z; 17:00 ART) · **Previous version:** 0.1.214 · **Commit:** `3d4969d9`.
+- **Scope:** motherbee and the three spokes (core): solution packages, SY.deploy, SY.admin (registry v38), SY.identity,
+  the SDK, the AI SDK and ai.generic, wf-generic; on `coa/a493-cap-document`, `coa/a493-cap-files` and
+  `coa/a493-ed-reads`, joined on the working branch; CI green on the joined head (rust-tests 6.1 min; go-tests and the
+  admin catalog's guard on `914f24d4`).
+- **Why:** step 4 of the layer-3 plan (docs/digital-executive-v1-layer-3.md §14), decided with the operator on
+  2026-12-13 (its point 2: *"vayamos por A, esto es más prueba error cuando empiece a trabajar"*); and FINDINGS A-498,
+  found by 0.1.214's gate, whose fix the operator approved (*"coincido con el arreglo"*).
+- **What changed:**
+  - A capability's package may carry `responsibilities`, at most 16 `{id, text, limits}`, a limit a text or a whole
+    value blank. SY.deploy builds the door's capability document and writes it with a new step,
+    `set_capability_document:door` (SY.admin's action of that name, SY.deploy's alone); identity keeps it as a file
+    named by its hash, and `ILK_GET` names an agent's document by its hash alone.
+  - The ED's conscious reads each door's document and shows its responsibilities on that capability's line, with the
+    rule: within their limits the ED decides alone, beyond them its boss approves, named from its place.
+  - Files: a door's `reply` and `notify` carry `files`; `ask_capability` waits up to 20 s for the files a capability
+    returns, and the ED's answer carries them unless a message of the turn takes them (the operator, during the build:
+    *"En la respuesta"*).
+  - A-498: a case passed already, passed again from its contact's new thread, forwards the message with the history
+    and takes the thread; the case stays closed.
+- **Build:** on fb-build, 28.5 min (19:31:02-19:59:33Z); the build VM started with 7,404 MB free, above its 7,168
+  floor. Published in 14 s (0.1.205 pruned).
+- **The deploy:** `ops deploy 0.1.215 --snapshot pre-caps-0-1-215 --drop pre-ich-0-1-214`, from 20:00:38Z, in 259 s,
+  clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 30.0 s |
+  | the motherbee's apt | 113.0 s |
+  | its admin on the version | 39.8 s |
+  | the spokes answering | 9.0 s |
+  | the installation update call | 34.3 s |
+  | the hives on the target | 19.1 s (worker1 last, 52.3 s after the call) |
+  | health | 5.4 s |
+
+  After the update call: the motherbee on the target at 12.7 s, egress1 and ingress1 at 39.5 s, worker1 at 52.3 s (by
+  its own records its restarts ran from +30.4 to +33.8 s, and it settled at +45.4 s). The timeline
+  (20:00:38-20:06:00Z, 2,964 lines) has 78 WARN, the deploy's usual ones (19 node disconnects, 29 RPC links lost or
+  refused while their peers restarted, 7 hive.yaml notices, 6 WAN connection errors, 5 `EGRESS_MOTHERBEE_BYPASS`, 4
+  rt-gateway SIGTERMs, 4 of identity's links to the primary reconnecting, 2 vault reads with no verdict yet, 1 partial
+  frame), and one of worker1's watchdog: during the motherbee's apt it read the new runtime manifest
+  before its files had arrived, and left its retention pass for later, as it should. No ERROR.
+- **The standing ED:** before the deploy both nodes on 0.1.214, healthy, the mailbox connected; the mail sent during
+  the deploy (20:00:46Z) was answered once, at 20:00:48Z, before its nodes restarted (20:03:53Z and 20:03:57Z); after
+  it, both nodes on 0.1.215 with the mailbox connected; a new mail answered in 4.2 s.
+- **Checked** (20:06-20:17Z; `caps_gate.py`), in tenant `pruebas`, where what it made stays:
+  - **`smoke`:** a throwaway node RUNNING in 4.3 s on 0.1.215, then stopped; the stopped `AI.gate0233` reads STOPPED;
+    the catalog lists email-imap 2 in 0.64 s.
+  - **`check`:** worker1's SY.wf-rules checked both packages' doors in 1.3 s. The tool's first `pdf-maker` door had a
+    menu option with no description and was refused (*"must not be empty"*), as it should be; fixed, it passed.
+  - **`release`:** Archi released `oeeasy-support` 3 in 43.1 s and `pdf-maker` 1 in 33.4 s, each CONFIRM in about 3 s;
+    both are in the door's catalog, `oeeasy-support` 3 with its blank `support_promises`, `pdf-maker` offered to Laura
+    Gate alone.
+  - **`upgrade`:** Laura Gate's oeeasy deployment (`dp7sjrqsho`) from 2 to 3, active in 4.6 s with the steps
+    `set_capability_document:door` and `record_active` alone, its agent's process untouched. The door's ILK carries the
+    document's hash `60b5a52d08dc24f7` on the motherbee and on worker1; worker1 held the document within 5 s, the blank
+    filled.
+  - **`add`:** `pdf-maker` 1 into Laura Gate (`dp2j7jgx22`), active in 9.0 s, `set_capability_document:door` after the
+    door's `set_ilk_works_for`; its door's document has no responsibilities. Its agent warned once, 3 s after, that its
+    role was not on worker1 yet, and took it at its next read, 10 s later (A-428's wait).
+  - **`beyond`:** juan asked Laura Gate for two 8-hour days of training for 25 operators. Her turn logged
+    `responsibilities=true`; she answered in 10 s that it is more than she organizes alone and that she asked Carlos
+    Medina (Jefatura de Compras), her boss, whose mail came 7 s later (`case_write`, case `c3lgra`). The ask stays
+    unanswered, in `pruebas`.
+  - **`within`:** 2 hours for 6 people at no cost: she answered in 11 s that it is hers to coordinate; nothing went to
+    Carlos.
+  - **`pdf`:** asked for a price list in PDF, she asked `pdf-maker`; its file joined her turn 3 s later, and juan's
+    answer, in 6 s, carried *lista-de-precios-8D61A.pdf* (795 bytes) with the capability's letterhead.
+  - **`again`** (A-498): Ana wrote again about her paper contract (case `cqfyi7`) in a new thread. She got one answer
+    there, in 5 s, To her and Cc Carlos, and nothing in her old thread. The pass went with the message forwarded and
+    the history (`passed_already=true history_turns=true forwarded=true`), and Carlos's *"Fwd: Contrato de papel
+    reciclado D46A9"* came 3 s later. The case stayed closed and took the new thread (3 conversations, 2 before); Laura
+    Sur's turn logged `responsibilities=false`. One FAIL was the tool's: it counted a phrase of Ana's that Laura Sur's
+    own words above the forward repeat. Re-judged on the same mail, Ana's sentence is there once, in the forward, and
+    the check now counts only the part the system builds.
+  - **`logs`:** both EDs and both doors with no WARN or ERROR since 20:09Z (`pdf-maker`'s agent's one above); none in
+    sy-identity, sy-admin or sy-cloud.
 
 ## 0.1.214 — A pass names its contact by its ICH (A-497)
 
