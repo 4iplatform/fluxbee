@@ -2544,7 +2544,7 @@ mod tests {
                 "get_legal_entity" => json!({}),
                 "update_person" => json!({
                     "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
-                    "phone": "+54 11 5555 0100",
+                    "phones": ["+54 11 5555 0100"],
                 }),
                 // SY.deploy's orders take only their own params (docs/io-cloud-api.md §5.9).
                 deploy_op if cloud_deploy_op_params(deploy_op).is_some() => json!({}),
@@ -3058,7 +3058,7 @@ mod tests {
                 "get_legal_entity" => json!({}),
                 "update_person" => json!({
                     "ilk_id": "ilk:22222222-2222-4222-8222-222222222222",
-                    "phone": null,
+                    "phones": [],
                 }),
                 _ => params.clone(),
             };
