@@ -79,6 +79,11 @@ use crate::world::{
 pub const NOT_FOUND: &str = "NOT_FOUND";
 pub const REQUEST_KEY_REUSED: &str = "REQUEST_KEY_REUSED";
 pub const SOURCE_NOT_FOUND: &str = "SOURCE_NOT_FOUND";
+/// A run's desired state its package's copy and its record do not make (FINDINGS A-501): a value
+/// the package's own checks refuse, a template that does not resolve, a node its record lacks. An
+/// order's checks refuse a bad value first (`BLANK_INVALID`), so a run meets it rarely. A run's
+/// failure code alone, never an order's answer.
+pub const DESIRED_STATE_INVALID: &str = "DESIRED_STATE_INVALID";
 pub const INVALID_REQUEST: &str = "INVALID_REQUEST";
 pub const BLANK_INVALID: &str = "BLANK_INVALID";
 pub const AI_KEY_MISSING: &str = "AI_KEY_MISSING";
@@ -942,10 +947,15 @@ impl Deployer {
     }
 
     /// What a deployment's run converges on: its target's package and values while an upgrade or
-    /// a going back runs (D1), else its first order's.
-    pub fn desired_for(&self, record: &DeploymentRecord) -> Result<DesiredState, String> {
+    /// a going back runs (D1), else its first order's. Or a run's failure, a code and its detail:
+    /// `SOURCE_NOT_FOUND` when SY.deploy holds no copy of the package, `DESIRED_STATE_INVALID`
+    /// when the copy and the record make none (FINDINGS A-501).
+    pub fn desired_for(&self, record: &DeploymentRecord) -> Result<DesiredState, (String, String)> {
         let (source, _) = record.run_source();
-        desired_state(&self.copy_of(source)?, record)
+        let copy = self
+            .copy_of(source)
+            .map_err(|err| (SOURCE_NOT_FOUND.to_string(), err))?;
+        desired_state(&copy, record).map_err(|err| (DESIRED_STATE_INVALID.to_string(), err))
     }
 
     /// Serves one order: a write as a `command`, a read as a `query` (the 2D contracts §1, §2).

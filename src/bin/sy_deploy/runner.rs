@@ -383,8 +383,8 @@ impl Deployer {
         };
         let mut desired = match self.desired_for(&record) {
             Ok(desired) => desired,
-            Err(err) => {
-                self.fail_run(deployment_id, "desired_state", "SOURCE_NOT_FOUND", &err);
+            Err((code, detail)) => {
+                self.fail_run(deployment_id, "desired_state", &code, &detail);
                 return;
             }
         };
@@ -414,8 +414,8 @@ impl Deployer {
             match self.learn_wf_ilks(deployment_id, &observed) {
                 Ok(Some(learned)) => desired = learned,
                 Ok(None) => {}
-                Err(err) => {
-                    self.fail_run(deployment_id, "desired_state", "SOURCE_NOT_FOUND", &err);
+                Err((code, detail)) => {
+                    self.fail_run(deployment_id, "desired_state", &code, &detail);
                     return;
                 }
             }
@@ -743,22 +743,19 @@ impl Deployer {
         );
         tracing::info!(deployment_id = %deployment_id, role, purged = %purged, "a retired ILK to revive was purged: the node takes a new one");
         match updated {
-            Some(record) => self
-                .desired_for(&record)
-                .map(Some)
-                .map_err(|err| ("SOURCE_NOT_FOUND".to_string(), err)),
+            Some(record) => self.desired_for(&record).map(Some),
             None => Ok(None),
         }
     }
 
     /// A WF's ILK, which its status names once its node runs, written into its record (stage 3
     /// §4); a node made again (compiled again after it was gone) names its new one. The desired
-    /// state again when one was learned.
+    /// state again when one was learned, or its failure (`desired_for`).
     fn learn_wf_ilks(
         &self,
         deployment_id: &str,
         observed: &Observed,
-    ) -> Result<Option<DesiredState>, String> {
+    ) -> Result<Option<DesiredState>, (String, String)> {
         let Some(record) = self.record(deployment_id) else {
             return Ok(None);
         };

@@ -1726,6 +1726,8 @@ it (from 0.1.189): read its `connection_check`.
 |---|---|---|---|
 | `PERSON_NOT_CONFIRMED` | `check_person:<role>` | the IO did not confirm its ED within 30 s on each of the run's four tries, about 3 minutes; it runs and works for the ED | the same order again resumes it |
 | `ADDRESS_TAKEN`, `ILK_DELETED` | `create_virtual_person` | identity holds the email: a person's vouched email, or a removed ED's or person's (`ILK_DELETED`, until the operator purges it). No ED was made | `cd_remove` the deployment, and another email |
+| `SOURCE_NOT_FOUND` | `desired_state` | the hive holds no copy of the package the deployment runs | give the operator the `deployment_id` |
+| `DESIRED_STATE_INVALID` | `desired_state` | the package and the deployment's values make no state to run: a value the package's own checks refuse (from 0.1.216; before, `SOURCE_NOT_FOUND`). The order's checks refuse a bad value first (`BLANK_INVALID`), so a run meets it rarely | give the operator the `deployment_id` |
 | any other | any | a step the hive refused, or did not answer, after its tries | the same order again resumes it; if it fails the same way, give the operator the `deployment_id` |
 
 #### `cd_get` / `cd_list`
@@ -2435,6 +2437,13 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.216
+
+- **A run that cannot make its state says so:** `failure.error_code` `DESIRED_STATE_INVALID` at
+  the step `desired_state` (§5.9, `cd_deploy`'s table of failures), a value the package's own checks refuse;
+  `SOURCE_NOT_FOUND` there is only a package the hive holds no copy of. Before, both were
+  `SOURCE_NOT_FOUND`. Nothing else changed in your calls.
 
 ### 0.1.213
 

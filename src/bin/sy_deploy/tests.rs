@@ -1183,6 +1183,32 @@ async fn a_step_with_no_answer_is_tried_again_after_reading_the_state() {
     let _ = std::fs::remove_dir_all(store.root());
 }
 
+/// FINDINGS A-501: a run's desired state that fails says why, with its own code:
+/// `SOURCE_NOT_FOUND` when SY.deploy holds no copy of its package, `DESIRED_STATE_INVALID` when
+/// the copy and its record make none.
+#[tokio::test]
+async fn a_runs_desired_state_names_why_it_fails() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, _rx) = open(&fake, &store).await;
+    let answer = deployer
+        .handle("command", "cd_deploy", order("cloud-ed-a501"))
+        .await;
+    let founding = record_of(&deployer, &answer);
+    assert!(deployer.desired_for(&founding).is_ok());
+
+    let mut no_copy = founding.clone();
+    no_copy.source.version = "9".to_string();
+    let (code, detail) = deployer.desired_for(&no_copy).expect_err("no copy");
+    assert_eq!(code, "SOURCE_NOT_FOUND", "{detail}");
+
+    let mut no_node = founding;
+    no_node.nodes.clear();
+    let (code, detail) = deployer.desired_for(&no_node).expect_err("no node");
+    assert_eq!(code, "DESIRED_STATE_INVALID", "{detail}");
+    assert!(detail.contains("holds no node of the role"), "{detail}");
+}
+
 #[tokio::test]
 async fn a_restart_in_the_middle_of_a_birth_resumes_its_run_and_converges_on_one_ed() {
     let fake = Arc::new(Fake::installation());
