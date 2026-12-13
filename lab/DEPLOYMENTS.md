@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.213** | 2026-12-13 | `aad2123a` | motherbee + spokes (core): the ED's layer 3, step 3 (A-492): the movements between EDs (`case_pass`, a consult by `case_write`, the answer) by the internal path between the EDs' conscious nodes, the receiver's screen, the copies (Cc) after a pass (the IO skeleton and io.email), `cases.db` shape 3 and the fuse; plain-ed 6 with the recipe; A-495 (a registration's phone refused with its reason) and A-496 (`forward` a name of the skeleton) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): a pass introduced in copy, the reply to both answered by the new owner alone, the old thread going on, a consult with no mail between the EDs, a pass to a person by mail, a forged message dropped, an ED with no position writing by mail, the fuse still; A-495 validated; A-497 found | snapshot `pre-moves-0-1-213` |
 | **0.1.212** | 2026-12-13 | `7962e7f7` | motherbee + spokes (core): the ED's layer 3, step 2 (A-491): each turn of an ED's conscious carries its place in the tenant's legal entity, the message says what its writer is to the ED, and `org_chart` reads who handles what; a person's phones are channels in identity's SHM (`update_person`'s `phones`, a registration's phone) | ✅ live; its gate in tenant `pruebas`, 30 PASS and 1 FAIL (A-495: a registration's taken phone reaches Cloud as `register_failed`): Laura Sur names owners and their allowed channels without limits, takes a discount to its approver, knows her boss and Marta above her; Pedro, unplaced, says so; phones written, refused, held by worker1 | snapshot `pre-place-0-1-212` |
 | **0.1.211** | 2026-12-12 | `45bebba4` | motherbee + spokes (core): the ED's layer 3, step 1 (A-490): the tenant's legal entity (a new ILK type, `legal_entity`, SHM code 3) with its positions, written by Fluxbee Cloud one position at a time and checked whole by identity; read by the operator and Archi; `update_person` (a registered person's name and phone) | ✅ live; its gate in tenant `pruebas`, 77 PASS: the legal entity named and renamed, six positions with two EDs, every rule refused with each failure named and nothing changed, a holder who is gone reads as vacant (people marked, an ED removed), the 1 MiB bound, the pages, the files on both hives, the operator's and Archi's reads | snapshot `pre-legal-0-1-211` |
 | **0.1.210** | 2026-12-12 | `b1ee576c` | motherbee + spokes (core): the form is the ED's (A-489): 0.1.209's card words reverted to 0.1.208's, which say what `files` and `forward` do with no preference between them | ✅ live; its gate, 20 PASS: asked to send Juan's PDF, now and in 3 minutes, the ED forwarded his mail, Carlos got the PDF and nobody else did; a case's answer with a PDF reached Juan forwarded again (the forwards' §1.2); asked to forward, it forwarded | snapshot `pre-outcome-0-1-210` |
@@ -221,6 +222,79 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.213 — The ED's layer 3, step 3: the movements between EDs (A-492)
+
+- **Date:** 2026-12-13 (15:54Z; 12:54 ART) · **Previous version:** 0.1.212 · **Commit:** `aad2123a`.
+- **Scope:** motherbee and the three spokes (core): the AI SDK and ai.generic, the IO skeleton and io.email, SY.cloud
+  and SY.identity (A-495), the packaging (plain-ed 6); on `coa/a492-ed-moves`, `coa/a492-io-cc` and
+  `coa/a492-plain-ed-6`, integrated with A-495 (297f6a06); CI green on each branch and on the combined commit. The
+  SDK's branch took six rounds: a test's equality, the tool catalog's bound twice, two tests, and an ED with no
+  position, found reading the code for the gate.
+- **Why:** the ED's layer 3 (docs/digital-executive-v1-layer-3.md), step 3: the EDs of a legal entity coordinate. The
+  contract decided by the operator (§14, "Step 3's contract"), *"si a todo, arrancá con el paso 3"*.
+- **What changed:** two EDs of one legal entity talk by the internal path, a `user` message from one conscious to the
+  other's, by node name, in the thread `thread:case:<ref>`, with `meta.context.case` and `meta.context.between_eds`
+  (`consult`, `pass`, `answer`). `case_pass {case, to, why}` hands a case to its owner (an ED by the internal path, a
+  person by mail) with its contact, its log and the conversation; the case closes as passed (`cases.db` shape 3,
+  `passed_by` and `passed_to`), and what goes to its contact in that turn goes with the new owner in copy. The
+  contact's next message in the old thread goes on, unless it copies the new owner. `case_write` to an ED consults it
+  by the same path. The receiver screens each message (its node the conscious of the ED it comes as, a member of the
+  same legal entity), and drops anything else with a WARN. A copy from the contact of a case passed to the ED joins
+  that case and is answered; io.email answers a mail the ED was only copied on To its writer, with its To and Cc in
+  Cc (`meta.context.io.cc`, at most 5). The fuse: 20 messages between EDs per root, counted in `cases.db`. An ED with
+  no position writes by no internal path and passes nothing. plain-ed 6: a second handbook of the conscious, how to
+  work with the other EDs; an order of plain-ed 5 answers `SOURCE_NOT_FOUND`. A-495: a registration's malformed
+  phone is refused by SY.cloud (`INVALID_REQUEST`), a taken one by identity (`ADDRESS_TAKEN`), before anything is
+  created. A-496: `forward` is a name of the IO skeleton, as `cc`.
+- **Build:** on fb-build, 28.3 min (15:07:15-15:35:31Z). The build waiter lost Proxmox's API at 15:21Z: the VPN
+  dropped until about 15:50Z, and the build went on by itself. Published in 16 s.
+- **The deploy:** `ops deploy 0.1.213 --snapshot pre-moves-0-1-213 --drop pre-place-0-1-212`, from 15:54:12Z, in
+  249 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 33.6 s |
+  | the motherbee's apt | 114.2 s |
+  | its admin on the version | 32.4 s |
+  | the spokes answering | 10.6 s |
+  | the installation update call | 27.0 s |
+  | the hives on the target | 15.1 s (worker1 and ingress1 last, 40.7 s after the call) |
+  | health | 6.7 s |
+
+  The timeline (15:54:06-16:00Z) has 72 WARN, the deploy's usual ones, and no ERROR.
+- **The standing ED:** the mail sent during the deploy (15:54:20Z) was answered once, at 15:54:23Z, before its nodes
+  restarted; after it, both nodes on 0.1.213 with the mailbox connected; a new mail answered in 4.3 s. Then upgraded
+  to plain-ed 6 (7.2 s, its process and its files the same).
+- **Checked** (16:00-16:12Z; `moves_gate.py`, 29 PASS, 2 FAIL of the tool), in tenant `pruebas`, where what it made
+  stays:
+  - **`smoke`:** a throwaway node RUNNING in 12.1 s on 0.1.213, then stopped; the stopped `AI.gate0233` reads STOPPED.
+  - **`upgrade`:** Laura Gate and Laura Sur from plain-ed 5 to 6, 4.0 s each, their processes the same.
+  - **`look`:** both on plain-ed 6. The 2 FAIL: the tool wanted `cases.db` in shape 3 before the first turn that opens
+    it (the store migrates as it opens, after the restart); checked again after the first turn, both in shape 3 with
+    the fuse.
+  - **`pass`:** juan asked Laura Gate (Compras) to take an order of 300 reams: in 5 s she introduced Laura Sur
+    (Ventas), in copy, and passed her the case by the internal path; her case closed as passed. Laura Sur's conscious
+    took it, opened her case passed by Laura Gate 2 s later, asked Diego Paz the delivery time and wrote to juan.
+  - **`replyall`:** juan answered the introduction to both: Laura Sur answered him in 5 s, To juan and Cc Laura Gate,
+    and the conversation joined her case; Laura Gate wrote nothing (*"a passed case's new message copies its owner:
+    nothing went on"*, then `no_answer`).
+  - **`oldthread`:** juan wrote again to Laura Gate alone in that thread: it went on to Laura Sur by the internal
+    path, and Laura Gate told him with Laura Sur in copy, in 4 s; Laura Sur answered him in 11 s.
+  - **`consult`:** juan asked Laura Sur for kraft paper: she asked Laura Gate by the internal path, with no mail
+    between them, and told juan twice.
+  - **`carlos`:** Ana offered Laura Sur a supply contract: in 9 s it went to Carlos Medina by mail (*"Fwd: Propuesta
+    de provision …"*, with the case, its contact and the conversation), and Ana was told with Carlos in copy. The
+    mail names its contact by ILK and carries Ana's message twice (FINDINGS A-497, to talk).
+  - **`forged`:** a throwaway mesh client claimed to be Laura Gate to Laura Sur: dropped, *"its node is not the
+    conscious of the ED it comes as"*, and no turn ran.
+  - **`pedro`:** juan asked Pedro (no position) to write to Laura Sur: by mail in 2 s, never by the internal path.
+  - **`loops`:** four minutes later the fuse was still, 2 per matter on each side; the only mails between the two EDs
+    were the copies of their answers to juan.
+  - **`logs`:** Laura Gate 6 turns, Laura Sur 9, 4 of them between EDs; the only WARN, the forged message's drop.
+  - **A-495** (`place_gate.py register`): Carlos's number refused with `ADDRESS_TAKEN`, *"the phone +541155550101 is
+    another person's of the tenant"*, in 0.58 s; "a la tarde" with `INVALID_REQUEST` naming `params.subject.phone`,
+    in 0.59 s; nobody registered.
 
 ## 0.1.212 — The ED's layer 3, step 2: the ED reads its place (A-491)
 

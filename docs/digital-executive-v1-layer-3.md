@@ -599,6 +599,13 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
   - the recipe holding: no thanks back and forth, nothing sent back to who passed it;
   - the fuse, by tests, and the counts watched live.
 - **It leaves:** problems that flow between EDs and people as the structure says.
+- **Live in 0.1.213** (2026-12-13), its gate passed in the test tenant (lab/DEPLOYMENTS.md 0.1.213). Measured: the
+  passing ED introduced the new owner in copy within 4-5 s of the contact's mail, and the new owner's conscious took
+  the case 2 s later; the new owner answered the contact's reply to both in 5 s while the passing ED wrote nothing; a
+  forged message was dropped at the screen; four minutes after it all, the fuse stood at 2 per matter. Found: a
+  pass's mail to a person names its contact by ILK and carries the message twice (FINDINGS A-497). Built with it: an
+  ED that holds no position writes by no internal path and passes nothing, since the other ED's screen takes only a
+  member's messages.
 
 ### Step 3's contract
 
