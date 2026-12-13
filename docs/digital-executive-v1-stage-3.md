@@ -34,8 +34,9 @@ capability works as now.
   <version>.json` and reads them through one reader. `plain-ed` 1 is built into its binary
   (`src/bin/sy_deploy/sources/plain-ed-1.json`, since removed). A deployment into an existing
   grouping is its model; its groupings are of kind `ed` only.
-- **The package format** is SY.deploy's (`src/bin/sy_deploy/source.rs`): blanks with types,
-  `founds`, nodes with their roles, configs and assets, vault mappings, templates `$blank`/`$ref`.
+- **The package format** is SY.deploy's, read by Archi and SY.deploy alike (`src/solution_package.rs`; the
+  2026-11-28 reading named `src/bin/sy_deploy/source.rs`, since moved): blanks with types, `founds`, nodes with
+  their roles, configs and assets, vault mappings, templates `$blank`/`$ref`.
 - **Identity's relation** (0.1.157): `work_role` 0 none, 1 conscious, 2 channel, 3 agent.
 - **A WF** (`go/nodes/wf/wf-generic`, `go/sy-wf-rules`):
   - `start_from` never names `SY.*`, `RT.*` or `AI.*` (docs/wf-orchestration-v1.md §5.2): an agent's
@@ -69,10 +70,11 @@ Two attributes, so that the kinds stay three:
 A package is a released version of a solution, in SY.deploy's format (§0), with:
 
 - **`kind`, `origin`, `offered_to`,** and a `description` for Cloud's catalog;
-- **blanks of two classes:**
-  - **filled by SY.deploy from the grouping:** the ED's ILK, its tenant, its short id, its
-    conscious's node name; for infrastructure, the tenant;
-  - **filled by the user** in Cloud's form: names, keys in SY.vault, values;
+- **templates of two classes** (as the code names them):
+  - **`{"$blank": "<name>"}`, a blank the user fills** in Cloud's form, declared in `blanks` with its type: names,
+    keys in SY.vault, values;
+  - **`{"$ref": "grouping.…"}` (and `nodes.<role>.node_name`), SY.deploy's own values,** never a blank: the ED's
+    ILK, its tenant, its short id, its hive, its conscious's node name; for infrastructure, the tenant;
 - **nodes:** each with its kind (`AI`, `IO`, `WF`), its middle name, its runtime, its config with
   the blanks in place, its `work_role`, and for an agent its definition's assets;
 - **`founds`** (an executive only): the person and its document;
@@ -89,9 +91,9 @@ external system; `capability` (5), a capability's entry WF.
 > `cd_delete_source` and `CATALOG_NOT_READY` are gone; a withdrawal and a deletion are Archi's own
 > SCMDs, and Archi's store keeps three versions. What follows is the design as it was.
 
-- **Packages apart from the design:** Archi keeps designing in its manifests. Releasing one
-  compiles it into a package (its blanks declared, its nodes' roles and assets), kept at
-  `state/packages/<solution>/<version>.json`, written once.
+- **Packages apart from the design:** Archi keeps designing in its manifests, and its model writes a package
+  whole in SY.deploy's format (`release_package`, handbook §4.4.7): nothing compiles a manifest into a package.
+  It is checked as SY.deploy reads it and kept at `state/packages/<id>/<version>.json`, written once.
 - **System packages ship with Fluxbee** in the .deb, read-only (`/usr/share/fluxbee/solutions/`).
   Archi lists them as `system`; it may derive a `custom` copy, never edit one. `plain-ed` 1 moves
   there from SY.deploy's binary.

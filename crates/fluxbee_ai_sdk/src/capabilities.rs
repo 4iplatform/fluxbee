@@ -499,6 +499,25 @@ pub fn capability_result_prompt_block(msg: &Message) -> Option<String> {
                 .unwrap_or_default()
         ));
     }
+    // Its files are the turn's, which the reply carries unless a message takes them
+    // (docs/digital-executive-v1-layer-3.md §14, step 4).
+    let files = fluxbee_sdk::payload::TextV1Payload::from_value(&msg.payload)
+        .map(|payload| {
+            payload
+                .attachments
+                .iter()
+                .map(|file| file.filename_original.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !files.is_empty() {
+        lines.push(format!(
+            "Its files: {}. Your reply carries them unless case_write, case_tell or task_add \
+             sends them by name.",
+            files.join(", ")
+        ));
+    }
     Some(lines.join("\n"))
 }
 
@@ -1906,6 +1925,22 @@ mod tests {
         assert!(result_line.contains(r#""state":"paid""#), "{block}");
         assert!(result_line.contains(r#""date":"2026-11-12""#), "{block}");
         assert!(!block.contains("Error:"));
+        assert!(!block.contains("Its files:"), "{block}");
+        // Its files: the reply carries them unless a message takes them (step 4).
+        let mut with_files = result_message(DOOR, done_result());
+        with_files.payload["attachments"] = json!([{
+            "type": "blob_ref",
+            "blob_name": "factura_0123456789abcdef.pdf",
+            "size": 9,
+            "mime": "application/pdf",
+            "filename_original": "factura.pdf",
+            "spool_day": "2026-12-13"
+        }]);
+        let block = capability_result_prompt_block(&with_files).expect("a block");
+        assert!(
+            block.contains("Its files: factura.pdf. Your reply carries them unless case_write"),
+            "{block}"
+        );
 
         let mut failed = done_result();
         failed["status"] = json!("error");

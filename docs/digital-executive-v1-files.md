@@ -48,13 +48,16 @@ on Monday the ED forwards it with `forward`, as the forwards do now.
   `generate_docx_artifact`), by the name it gave;
 - **one of the message it answers,** by the name it came with: it goes alone, with the ED's text, where `forward`
   sends the whole message. Which of the two is the ED's choice (§8);
-- **one the alarm that woke the turn holds** (§3).
+- **one the alarm that woke the turn holds** (§3);
+- **one a capability returned in it** (docs/digital-executive-v1-layer-3.md §14, step 4): in `ask_capability`'s
+  answer, or as the attachments of its later result (`notify`).
 
 **Rules:**
 
 - A file named in a case's message leaves the answer; it may go in more than one message of the turn. The answer
-  carries the files the ED made that no message took. A file of the message it answers or of the alarm never goes
-  in the answer unless the ED makes it again.
+  carries the files the ED made, and those a capability returned, that no message took (step 4: the answer is the
+  only way back to whoever asked). A file of the message it answers or of the alarm never goes in the answer
+  unless the ED makes it again.
 - A name that is no file of the turn, or that names two, is refused (`no_such_file`, `two_files_named`) and nothing
   goes. The card says which files the turn has.
 - At most 8 files a message (`REPLY_FILES_MAX`, as a reply), each within the bounds a made file has today.
