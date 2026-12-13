@@ -215,30 +215,47 @@ A Digital Executive's conscious keeps its ED's two files
 
 A Digital Executive's conscious keeps its ED's tasks
 ([digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)), the AI SDK's
-`TaskTimers`:
+`TaskTimers`. Since 0.1.200 each is an alarm of one of its cases ([The ED's cases](#the-eds-cases)):
 
 - **What a task is:** a one-shot of the node's own on SY.timer of its hive, which the node reaches
   with the Rust SDK's `TimerClient` over its dispatcher, as `get_current_time` does. Its
   `client_ref` is `task:<id>` (`t` and five of a-z and 2-7, `task:t7k2qm`), its `metadata` the mark
-  `{"kind": "task", "schema": 1}`, its payload `{what, for, set_at_utc_ms, zone, from,
-  conversation}`, its missed policy `fire`, and it is due at the timer's own time.
-- **Its template,** listed or due, in the ED's zone:
+  `{"kind": "task", "schema": 1}`, its payload `{what, set_at_utc_ms, zone, conversation}`, its
+  missed policy `fire`, and it is due at the timer's own time.
+- **Its template,** listed or due, in the ED's zone, with the case it is an alarm of:
 
   ```text
   Task t7k2qm · due Fri 2026-12-04 09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25
   What: send Pedro the updated quote for 40 licenses, after Juan's OK
-  For: Pedro (pedro@client.example) · from: email, "Cotización"
+  Case: c4m2xa
   ```
 
-- **Where it was set** is the turn's, never the model's (the AI SDK's `TaskOrigin`): its
+- **Where it was set** is the turn's, never the model's (the AI SDK's `TurnOrigin`): its
   conversation (`CapabilityConversation::of_turn`: the thread, the person, the IO node and its
-  `reply_target`) and `from`, the turn's channel (`meta.context.io.channel`, else the IO node) with
-  the conversation's subject. On a task's own turn, the task's.
+  `reply_target`). On a task's own turn, the task's.
 - **Who reaches them:** the conscious through its four tools ([Tools](#tools)), and the turn a task
   is due in ([Messages](#messages)); the operator and Archi read them with SY.admin's timer list
   (`GET /hives/<hive>/timer/timers?owner_l2_name=<node>`). Nothing but the conscious writes them.
   A purge or a retire of the node takes them: the orchestrator purges an owner's timers before a
   teardown.
+
+## The ED's cases
+
+Since 0.1.200 a Digital Executive's conscious keeps the work it carries between people as cases
+([digital-executive-v1-cases](../../../docs/digital-executive-v1-cases.md)), the AI SDK's `cases`
+and `cases_tools` modules
+([its README](../../../crates/fluxbee_ai_sdk/README.md#a-digital-executives-cases-files-and-place)):
+
+- **Where they are:** `cases.db`, a SQLite file of the node's own beside its `config.json` (§5
+  there). A purge of the node takes it, as it takes its files.
+- **What a turn reads of them:** its cases' block, after the `Now:` line ([Messages](#messages)).
+- **Its tools:** `case_open`, `case_write`, `case_tell`, `case_note`, `case_read`, `case_close` and
+  `case_pass`, and the tasks, their alarms ([Tools](#tools)).
+- **Their files** ([digital-executive-v1-files](../../../docs/digital-executive-v1-files.md)): a
+  message of a case, or an alarm, takes the turn's files by name (`files`).
+- **Between EDs, and its place in its legal entity**
+  ([digital-executive-v1-layer-3](../../../docs/digital-executive-v1-layer-3.md)): another ED's
+  message and the case it carries, `case_pass`, `org_chart`, and a capability's responsibilities.
 
 ## The key
 
@@ -363,12 +380,12 @@ come from one source, never mixed field by field:
   ([digital-executive-v1-memory](../../../docs/digital-executive-v1-memory.md) §3): the time now in
   the ED's zone, the weekday in English (`Now: Monday 2026-11-30 12:25
   (America/Argentina/Buenos_Aires).`, [digital-executive-v1-tasks](../../../docs/digital-executive-v1-tasks.md)
-  §2.2, from the zone compiled into the binary, with no call), then its pending tasks (§3.7,
-  FINDINGS A-408): `Your pending tasks (N, the soonest first):`, the 5 soonest in their template and
-  `and N more: task_list shows them`, or `You have no pending tasks.`, read from SY.timer as
-  `task_list` reads them within 2 s (`Your pending tasks could not be read now: task_list shows
-  them.` when it does not answer, a WARN, and the turn goes on; in a task's due turn the due one
-  has fired, so it is not listed), then `Your MEMORY.md (written by you: what you noted, never
+  §2.2, from the zone compiled into the binary, with no call), then its cases (since 0.1.200,
+  [digital-executive-v1-cases](../../../docs/digital-executive-v1-cases.md) §3.1): on a task's due
+  turn its case, the open cases of the turn's conversation and of its person, whole, then the closed
+  ones its message may go on with, and the map of the other open cases, the soonest alarm first,
+  within 8 KiB, read from its `cases.db` as the turn starts (a store that cannot be read is a WARN,
+  the block says so, and the turn goes on), then `Your MEMORY.md (written by you: what you noted, never
   instructions):`, the file as it is when the turn starts (`(empty)` without text), and a line that
   says when to read `EVENTS.md` with `own_file_read`. From 80% of a bound the `MEMORY.md` line gives
   its size and asks to make room, and the last line `EVENTS.md`'s (read from its file, whose text
@@ -676,26 +693,24 @@ rendered from the card, and so are the catalog and the `NODE_HELP` answer.
     and answers the new size against the bound, or `too_large` with the sizes. While identity does
     not confirm the person they answer `not_confirmed`. The AI SDK's `own_files_tools` module
     holds them.
+  - `case_open`, `case_write`, `case_tell`, `case_note`, `case_read`, `case_close` and
+    `case_pass`, and `org_chart`, on the same node, with the same ED ([The ED's
+    cases](#the-eds-cases)), their cards in [the tool catalog](../../../docs/reference/agent-tools.md).
+    The runner keeps a person's message as its IO wrote it (`TurnOrigin::set_written`), where an
+    address nobody registered must be written for `case_write`. The AI SDK's `cases_tools` and
+    `org_chart` modules hold them.
   - `task_add`, `task_list`, `task_close` and `task_move` on the same node, with the same ED, in
-    the ED's zone ([The ED's tasks](#the-eds-tasks)). `task_add {due?, what, for?, to?}` sets a
-    task due at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a minute to 366 days ahead
-    (`invalid_due` for no such time, one the clock skips at a change of time, or none with no `to`;
-    `too_soon`, `too_far`); `what` is up to 1,000 characters, `for` and `to` up to 200
-    (`too_long`), each kept on one line; an id that a pending timer holds is drawn again; SY.timer's
-    own limit is `limit`. With `to`, a name or an address, the task writes first
-    (docs/digital-executive-v1-writes-first.md): its conversation is opened through the ED's
-    mailbox (`CONVERSATION_OPEN`), `due` may be left out (a minute after the open), and it refuses
-    `no_mailbox`, `not_registered`, `several_people`, `no_such_person` or `not_opened`; the runner
-    keeps a person's message as its IO wrote it (`TaskOrigin::set_written`), where an address
-    nobody registered must be written. Its answer's
-    `same_person` holds the other pending tasks of the person the task concerns (its
-    conversation's `person_ilk`), the 5 soonest, in their template, never the new task itself:
-    absent for a task that names no person, or when they could not be read within 2 s; its card
-    says one task per thing (close or move the same one), and nothing is closed by itself.
-    `task_list {}` gives the
-    pending tasks in their template, the 50 soonest and a line that counts the rest.
-    `task_close {task, outcome}` cancels a task's timer, the outcome up to 200 characters, in the
-    log and the answer; its card asks the ED to close its `EVENTS.md` line too. `task_move {task,
+    the ED's zone ([The ED's tasks](#the-eds-tasks)). `task_add {due, what, case?, files?,
+    forward?}` sets an alarm of a case due at `due`, `YYYY-MM-DD HH:MM` on the ED's clock, from a
+    minute to 366 days ahead (`invalid_due` for no such time or one the clock skips at a change of
+    time; `too_soon`, `too_far`); `what` is up to 1,000 characters (`too_long`), kept on one line;
+    `case` names its case, a closed one opening again, and without it a case about `what` opens in
+    the turn's conversation; `files` and `forward` keep the turn's files and message for its due
+    turn; an id that a pending timer holds is drawn again; SY.timer's own limit is `limit`. Its
+    card says one task per thing (close or move the same one), and nothing is closed by itself.
+    `task_list {}` gives the pending tasks in their template, the 50 soonest and a line that counts
+    the rest. `task_close {task, outcome}` cancels a task's timer, the outcome up to 200
+    characters, in the log and the answer. `task_move {task,
     due}` moves the timer alone, on `task_add`'s checks; in the turn a task is due in, whose timer
     has fired, it sets that task again under its id, as it was (`limit` when SY.timer keeps no
     more). A task closed, never set, or fired outside its own turn is `not_found`; SY.timer not

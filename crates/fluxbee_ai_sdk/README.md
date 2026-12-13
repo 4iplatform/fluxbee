@@ -570,8 +570,8 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
   - from one of them with a conversation that names no thread or no IO node, the message is neither run
     nor answered, since a door never gets an answer from the conscious. Each case is a log line.
   - `capability_result_of` reads the result a handler sees, and `capability_result_prompt_block`
-    renders it for the model, its result's JSON cut at 8 KiB. A node puts `open_events_block` after it
-    (below).
+    renders it for the model, its result's JSON cut at 8 KiB. The case it lands in is in the turn's
+    cases block (`cases_turn_block`, [its cases](#a-digital-executives-cases-files-and-place)).
 
 ## A Digital Executive's own files
 
@@ -624,70 +624,89 @@ The conscious of a Digital Executive keeps two files of its ED's, on its own nod
   names only the file, `MEMORY.md` or `EVENTS.md`; any other name is `unknown_file`, and no answer
   carries a path. Each `too_large`, from a tool or from a node's `CONFIG_SET`, is a WARN that names
   the ED and the file (`warn_own_file_too_large`).
-- **What the ED has open** (`open_events_block(events)`, since 0.1.193, FINDINGS A-458): `EVENTS.md`'s
-  `[open]` lines as the file holds them, the newest within 4 KiB and how many older ones are left out,
-  with the ask to close the one the turn finishes; None with none open. A node shows it in the turns
-  that end something the ED had noted, a capability's result and a due task.
+- **What the ED has open** is its cases since 0.1.200 ([its
+  cases](#a-digital-executives-cases-files-and-place)): `EVENTS.md` keeps what happened that matters,
+  for the short term, and has no `[open]` or `[closed]` lines; their block (`open_events_block`, A-458)
+  is gone.
 
 ## A Digital Executive's tasks
 
 The conscious of a Digital Executive keeps a to-do of its own, each task a SY.timer one-shot of the
 conscious (docs/digital-executive-v1-tasks.md §3; `src/tasks.rs`, `src/tasks_tools.rs`).
 
+Since 0.1.200 a task is an alarm of one of the ED's cases ([its
+cases](#a-digital-executives-cases-files-and-place), docs/digital-executive-v1-cases.md §3.4).
+
 - **A task** (`Task`): its id (`TaskId`, `t` and five of a-z and 2-7, drawn at random), its due time
-  (its timer's `fire_at_utc_ms`) and its payload (`TaskPayload`: `what`, `for`, `set_at_utc_ms`,
-  `zone`, `conversation`, and `to` for a task that writes first). Its timer's `client_ref` is `task:<id>`, its `metadata` the mark
-  `{"kind": "task", "schema": 1}` (`task_mark`, `is_task_mark`), its missed policy `fire`. Bounds:
-  `TASK_WHAT_MAX_CHARS` (1,000), `TASK_FOR_MAX_CHARS`, `TASK_TO_MAX_CHARS` and
-  `TASK_OUTCOME_MAX_CHARS` (200),
-  `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days), `TASK_PENDING_MAX` (10,000, SY.timer's per
-  owner), `TASK_LIST_SHOWN` (50).
-- **Its template** (`Task::render(zone)`), listed or due: `Task t7k2qm · due Fri 2026-12-04 09:00
-  (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, `For: …`, each value on
-  one line, `none` for a `for` there is none of; a task that writes first adds `To: …, a new mail`.
-- **Where it was set** is never the model's (`TaskOrigin::of_turn(msg)`): the turn's conversation
-  (`CapabilityConversation::of_turn`), with the three its IO takes the answer by, `channel`,
-  `entrypoint` and `reply_target`, as the IO wrote them (FINDINGS A-422). A subject links nothing:
-  the task does not write where it was set. On a task's own turn, `TaskOrigin::of_task(task)`,
-  which carries the task too (`due`). A conversation its answer goes into names a thread and an IO
-  node; any other reads as none (`TaskPayload::read`, which passes over a field the payload no
-  longer has, as an older task's `from`). `Task::answer_can_go` says whether the answer can reach a
-  person: such a conversation, with a `reply_target`.
-- **The tools** (`TaskToolsProvider::new(timers, ed, zone, origin)`, their cards in [the tool
-  catalog](../../docs/reference/agent-tools.md)): `task_add {due?, what, for?, to?}`, `task_list {}`,
-  `task_close {task, outcome}` and `task_move {task, due}`. The node keeps one
-  `TaskTimers::new(router, node_name)`, which reaches SY.timer of its hive with fluxbee-sdk's
-  `TimerClient` over the node's dispatcher, and makes the tools per turn as it makes the own-file
-  tools, with the ED its runtime confirms then (None: `not_confirmed`), the store's zone and the
-  turn's origin. They reach only timers marked as tasks. Refusals: `invalid_due`, `too_soon`,
-  `too_far`, `too_long`, `limit`, `not_found` and `timer_unavailable` (SY.timer did not answer;
-  `retryable` when asking again may help); `task_add`'s `to` adds `no_mailbox`, `not_registered`,
-  `several_people`, `no_such_person` and `not_opened`. An id a pending timer holds is drawn again. In the turn a
-  task is due in, its timer has fired: `task_move` of that task (the origin's `due`) sets it again,
-  a new one-shot under its id, its payload as it was.
-- **Writing first** (`src/write_first.rs`, docs/digital-executive-v1-writes-first.md): `task_add`
-  with `to` finds the ED's mailbox (`mailbox_of`, the IO node that owns the ED's mail address) and
-  whom `to` names (`resolve_to`) in identity's entries, which `TaskTimers` reads from its hive's
-  shared memory, and opens the task's conversation through the mailbox (`open_conversation`,
-  `CONVERSATION_OPEN`, waited up to `OPEN_WAIT`, 60 s). A name is one person of the ED's tenant
-  whom the mailbox reaches; an address is its holder's, in SY.identity's order, or, held by nobody,
-  written in the turn's message as its IO wrote it (`TaskOrigin::written`).
-- **What the ED sees of them** (§3.7, FINDINGS A-408): `TaskTimers::pending_for_turn()` reads the
-  pending tasks as `task_list` does (one scan of the conscious's pending timers, the soonest first,
-  counted exactly), within `TASK_READ_WITHIN` (2 s), None with a WARN when SY.timer does not answer
-  or fails; `pending_tasks_block(pending, zone)` renders them for a confirmed ED's MEMORY.md block,
-  right after its `Now:` line: `Your pending tasks (N, the soonest first):`, the `TASK_TURN_SHOWN`
-  (5) soonest in their template, `and N more: task_list shows them`; `You have no pending tasks.`;
-  or, with None, that they could not be read now and that `task_list` shows them. `task_add`
-  answers `same_person`: the other pending tasks whose conversation names the same person
-  (`Task::person`, `person_ilk`), the `TASK_SAME_PERSON_SHOWN` (5) soonest, never the new task
-  itself; absent for a task that names no person or when they could not be read in time.
+  (its timer's `fire_at_utc_ms`) and its payload (`TaskPayload`: `what`, `set_at_utc_ms`, `zone` and
+  `conversation`; `read` passes over the `for` and `to` an older task has). Its timer's `client_ref`
+  is `task:<id>`, its `metadata` the mark `{"kind": "task", "schema": 1}` (`task_mark`,
+  `is_task_mark`), its missed policy `fire`. Bounds: `TASK_WHAT_MAX_CHARS` (1,000),
+  `TASK_OUTCOME_MAX_CHARS` (200), `TASK_DUE_MIN` (a minute) to `TASK_DUE_MAX` (366 days),
+  `TASK_PENDING_MAX` (10,000, SY.timer's per owner), `TASK_LIST_SHOWN` (50).
+- **Its template** (`Task::render(zone, case)`), listed or due: `Task t7k2qm · due Fri 2026-12-04
+  09:00 (America/Argentina/Buenos_Aires) · set Mon 2026-11-30 12:25`, `What: …`, each value on one
+  line, and `Case: …`, the case it is an alarm of.
+- **Where it was set** is never the model's (`TurnOrigin::of_turn(msg)`, `src/turn_origin.rs`,
+  shared by the tasks and the cases): the turn's conversation (`CapabilityConversation::of_turn`),
+  with the three its IO takes the answer by, `channel`, `entrypoint` and `reply_target`, as the IO
+  wrote them (FINDINGS A-422). On a task's own turn, `TurnOrigin::of_task(task)`, which carries the
+  task too (`due`). A conversation its answer goes into names a thread and an IO node; any other
+  reads as none. `Task::answer_can_go` says whether the answer can reach a person: such a
+  conversation, with a `reply_target`.
+- **The tools** (`TaskToolsProvider::new(timers, cases, ed, zone, origin, files)`, their cards in
+  [the tool catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, case?, files?,
+  forward?}`, `task_list {}`, `task_close {task, outcome}` and `task_move {task, due}`. The node
+  keeps one `TaskTimers::new(router, node_name)`, which reaches SY.timer of its hive with
+  fluxbee-sdk's `TimerClient` over the node's dispatcher, and makes the tools per turn as it makes
+  the own-file tools, with the ED its runtime confirms then (None: `not_confirmed`), the store's
+  zone, the turn's origin and its files. They reach only timers marked as tasks. Refusals:
+  `invalid_due`, `too_soon`, `too_far`, `too_long`, `limit`, `not_found` and `timer_unavailable`
+  (SY.timer did not answer; `retryable` when asking again may help); `task_add` adds its case's
+  (`no_such_case`, `too_many_cases`, `cases_unavailable`), `not_forwardable` and those of `files`.
+  An id a pending timer holds is drawn again. In the turn a task is due in, its timer has fired:
+  `task_move` of that task (the origin's `due`) sets it again, a new one-shot under its id, its
+  payload as it was.
+- **Writing first** is `case_write`'s since 0.1.200 ([its
+  cases](#a-digital-executives-cases-files-and-place)). `src/write_first.rs` finds for it the ED's
+  mailbox (`mailbox_of`, the IO node that owns the ED's mail address) and whom `to` names
+  (`resolve_to`) in identity's entries, and opens the conversation through the mailbox
+  (`open_conversation`, `CONVERSATION_OPEN`, waited up to `OPEN_WAIT`, 60 s). An address nobody
+  holds goes only as the turn's message wrote it (`TurnOrigin::written`).
+- **What the ED sees of them:** its cases' block, the map of its open cases with each one's next
+  alarm (`cases_turn_block`). The pending tasks' block (`pending_tasks_block`, FINDINGS A-408) is
+  gone since 0.1.200, and the same person's other work is `case_open`'s `same_person`, their open
+  cases.
 - **When it is due** (§3.4): `task_fire_of(msg, node_name)` reads a `TIMER_FIRED` from SY.timer of
   the node's hive, by the name the router stamps, marked as a task; `task_due_prompt_block(task,
-  zone, now)` is the task's block in its turn (the template, how late past a minute, whether the
-  answer goes to that conversation, by `answer_can_go`), and a node puts `open_events_block` after
-  it; `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
+  case, zone, now)` is the task's block in its turn (the template, how late past a minute, whether
+  the answer goes to that conversation, by `answer_can_go`), its case first and whole in the turn's
+  cases block; `build_task_answer(fire, payload)` is the turn's answer, a `user` message on the
   fire's trace, which the runtime sends into the task's conversation (below).
+
+## A Digital Executive's cases, files and place
+
+What an ED carries between people, the files of its turn, the other EDs and its place in its legal
+entity. Each has its design doc, which the code follows; this is where each lives.
+
+- **Its cases** (since 0.1.200, docs/digital-executive-v1-cases.md): the work it carries between
+  people, each with its people, conversations, log and alarms (its tasks). The registry is
+  `src/cases.rs`, `cases.db` in the node's own directory (`CASES_FILE_NAME`); the tools and the
+  turn's block are `src/cases_tools.rs`: `case_open`, `case_write` (writing first, and now),
+  `case_tell`, `case_note`, `case_read`, `case_close` and `case_pass`, and `cases_turn_block`, what
+  a turn reads of its cases.
+- **The files of a turn** (docs/digital-executive-v1-files.md; `src/turn_files.rs`): `TurnFiles`,
+  those the agent made, those of the message it answers, those its alarm keeps and those a
+  capability returned. `case_write`, `case_tell` and `task_add` name them in `files`. One not in
+  the hive's blob yet is waited for, 20 s at most (`FILES_WAIT`), and refused `file_not_here` if it
+  does not come; one past the 30 days the blob keeps a file is `file_gone` (since 0.1.216, A-500).
+- **Between EDs** (docs/digital-executive-v1-layer-3.md, step 3; `src/between_eds.rs`): another
+  ED's message, its kind and the case reference it carries (`between_eds_prompt_block`), and a
+  case passed to its owner (`case_pass`).
+- **Its place** (docs/digital-executive-v1-layer-3.md §8 and §14; `src/org_chart.rs`): its legal
+  entity's positions and who fills each, read from identity's shared memory (`OrgChart`), shown in
+  each turn (`place_block`), asked with `org_chart`; a capability's responsibilities and who
+  approves beyond their limits (`beyond_capability_limits`, step 4).
 
 ## A message an ED leaves unanswered
 

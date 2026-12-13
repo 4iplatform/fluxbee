@@ -3,7 +3,8 @@
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live
-in 0.1.200 (2026-12-10), its gate passed on 8.x; steps 3 and 4 on the operator's word. A closed case
+in 0.1.200 (2026-12-10), its gate passed on 8.x; step 3 live as the ED's layer 3's (A-492, 0.1.213),
+and step 4, the sweep, done with 0.1.216 (§7). A closed case
 that opens again (A-485) is live in 0.1.203 (2026-12-11), its gate passed on 8.x. A case told only to
 its own people (A-486) is live in 0.1.204 (2026-12-11), its gate passed on 8.x. Read against the code of
 0.1.199.
@@ -663,6 +664,19 @@ docs. Its tests bound the turn's block and the catalog: the packaged compact cat
   - A-114's ED side, A-408, A-458 and A-476 get their notes.
 - Fluxbee Cloud's page and the IO guide.
 - Whatever it finds goes in the next release.
+- **Done (2026-12-13, with 0.1.216),** on the operator's word (*"si, avanzá así con todo, página de
+  Cloud incluida"*):
+  - none of §6's removed names is left in the code (`open_events_block`, `pending_tasks_block`,
+    `pending_for_turn`, `TASK_TURN_SHOWN`, `TaskOrigin`, `FOR_INPUT`, `WRITE_NOW_MARGIN`,
+    `new_mail_subject`, `SUBJECT_LINE_WITHIN`, a task's `for` and `to`); `TO_INPUT`, `READ_WHEN`
+    and `EDIT_EVENTS_LINE_LIMIT` are names the case tools and the own files' cards use again;
+  - FINDINGS: A-475 closed since 0.1.200; A-114's ED side, A-408, A-458 and A-476 noted;
+  - the AI SDK's README and ai.generic's had the tasks' `for`, `to`, `same_person`, the pending
+    tasks' block and the open lines of EVENTS.md: fixed, with a section each on the cases, the
+    files, between EDs and the place, pointing here; the tasks doc's §2.1 says EVENTS.md's lines
+    lost their marks;
+  - the IO guide carries `case_write` since 0.1.200; Fluxbee Cloud's page is refreshed at 0.1.216's
+    close.
 
 ## 8. Out of v1
 
