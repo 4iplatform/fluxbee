@@ -651,7 +651,7 @@ this says how they are built. The four questions it asked were answered as propo
    - **Refused:** to itself, to a non-member, to an agent, to whoever passed it this case (*"never send a problem back
      to whoever passed it"*), and on a case with no contact.
    - **To an ED:** a `pass` message by the internal path, with the case's `what`, its log, the conversation's history
-     (its last 20 turns, as the memory package carries them), the contact (name, person ILK, channel, address), the
+     (its last 20 turns, as the memory package carries them), the contact (name, person ILK, channel, ICH), the
      first message's files, and the references. The new owner opens its own case for the contact, with this one as its
      parent.
    - **To a person:** a mail with the same history, and the conversation's first message forwarded with its files.
@@ -699,8 +699,11 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
   `thread:case:<the case's reference>`; its `dst_ilk` the other ED. Its `meta.context`:
   - `case`: `{ref, root}` of the sender's case;
   - `between_eds`: `{kind}`, `consult`, `pass` or `answer`; a pass adds `pass`: the case's `what`, its log's last
-    lines, the contact (`name`, `ilk`, `channel`, `address`), and the conversation's last turns (the memory package's,
-    and the message answered), each turn `{from, text, at}`;
+    lines, the contact (`name`, `ilk`, `channel`, `ich`), and the conversation's last turns (the memory package's,
+    and the message answered when the pass does not forward it), each turn `{from, text, at}`. The contact's `ich` is
+    `<channel>://<address>` as identity holds it (`email://ana@acme.example`): on the conversation's channel, the
+    address their message came from when the message answered is theirs, else identity's order; with no conversation,
+    their first entry of any channel. People are named by name and ICH, never by ILK (FINDINGS A-497);
   - `writer`: the ED, not the node (`stamp_reply` writes the ED for a message that carries `between_eds`).
 
   Its payload is `text/v1`: the text, and the files named.

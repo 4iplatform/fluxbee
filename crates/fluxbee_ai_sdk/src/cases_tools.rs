@@ -471,15 +471,9 @@ fn tenant_for(entries: &[IdentityIchOption], ed: &str, ilk: &str) -> Option<Stri
     tenant_of(ed).or_else(|| tenant_of(ilk))
 }
 
-/// How a case names the person `ilk` (§2.1): identity's name and their address on `channel`,
-/// `Juan Perez (juan@acme.example)`; the one of them it has; else the ILK.
-pub(crate) fn person_label(
-    entries: &[IdentityIchOption],
-    ed: &str,
-    channel: Option<&str>,
-    ilk: &str,
-) -> String {
-    let name = entries
+/// The person `ilk`'s name, as identity holds it, when it holds one.
+fn person_name(entries: &[IdentityIchOption], ilk: &str) -> Option<String> {
+    entries
         .iter()
         .flat_map(|entry| entry.ilks.iter())
         .filter(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
@@ -489,16 +483,74 @@ pub(crate) fn person_label(
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
                 .map(str::to_string)
-        });
+        })
+}
+
+/// How a case names the person `ilk` (§2.1): identity's name and their address on `channel`,
+/// `Juan Perez (juan@acme.example)`; the one of them it has; else their ICH of any channel
+/// (`person_ich`), and their ILK only when identity holds none (FINDINGS A-497).
+pub(crate) fn person_label(
+    entries: &[IdentityIchOption],
+    ed: &str,
+    channel: Option<&str>,
+    ilk: &str,
+) -> String {
     let address = channel
         .zip(tenant_for(entries, ed, ilk))
         .and_then(|(channel, tenant)| person_address(entries, channel, &tenant, ilk));
-    match (name, address) {
+    match (person_name(entries, ilk), address) {
         (Some(name), Some(address)) => format!("{name} ({address})"),
         (Some(name), None) => name,
         (None, Some(address)) => address,
-        (None, None) => ilk.to_string(),
+        (None, None) => person_ich(entries, ed, None, ilk, None).unwrap_or_else(|| ilk.to_string()),
     }
+}
+
+/// The person `ilk`'s ICH as identity holds it, `<channel>://<address>`, the form of `meta.ich`
+/// (FINDINGS A-497). On `channel`: the address their message came from (`used`) when identity
+/// holds it as theirs there, else the one identity's order gives (`person_address`). With no
+/// channel, or none of theirs on it: their entry of any channel that comes first in identity's
+/// order (the enabled, then the primary, then the lowest `ich_id`). None when identity holds no
+/// entry of theirs.
+pub(crate) fn person_ich(
+    entries: &[IdentityIchOption],
+    ed: &str,
+    channel: Option<&str>,
+    ilk: &str,
+    used: Option<&str>,
+) -> Option<String> {
+    let theirs = |entry: &&IdentityIchOption| {
+        entry
+            .ilks
+            .iter()
+            .any(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
+    };
+    let on_channel = channel.and_then(|channel| {
+        let used = used.map(str::trim).and_then(|used| {
+            entries
+                .iter()
+                .filter(theirs)
+                .find(|entry| {
+                    entry.channel_type.eq_ignore_ascii_case(channel)
+                        && entry.address.eq_ignore_ascii_case(used)
+                })
+                .map(|entry| entry.address.clone())
+        });
+        used.or_else(|| {
+            tenant_for(entries, ed, ilk)
+                .and_then(|tenant| person_address(entries, channel, &tenant, ilk))
+        })
+        .map(|address| format!("{channel}://{address}"))
+    });
+    on_channel.or_else(|| {
+        entries
+            .iter()
+            .filter(theirs)
+            .min_by(|a, b| {
+                (!a.enabled, !a.is_primary, &a.ich_id).cmp(&(!b.enabled, !b.is_primary, &b.ich_id))
+            })
+            .map(|entry| format!("{}://{}", entry.channel_type, entry.address))
+    })
 }
 
 /// Whether `node` is an IO's (`IO.<name>@<hive>`): only an IO's conversation joins a case, as only
@@ -528,11 +580,10 @@ pub(crate) fn turn_case(
         new.asked_within = Some(between.case.clone());
         if let Some(pass) = &between.between.pass {
             let contact = &pass.contact;
-            let label = match (&contact.name, &contact.address) {
-                (Some(name), Some(address)) => format!("{name} ({address})"),
-                (Some(name), None) => name.clone(),
-                (None, Some(address)) => address.clone(),
-                (None, None) => person_label(entries, ed, contact.channel.as_deref(), &contact.ilk),
+            let label = if contact.name.is_some() || contact.ich.is_some() {
+                contact.line()
+            } else {
+                person_label(entries, ed, contact.channel.as_deref(), &contact.ilk)
             };
             new.people.push(CasePerson {
                 ilk: contact.ilk.clone(),
@@ -2211,8 +2262,25 @@ struct WrittenCase {
     reopened: bool,
 }
 
+/// Whether `text` is written as an address: a mail address, or an ICH, `<channel>://<address>`
+/// (FINDINGS A-497).
+fn is_address(text: &str) -> bool {
+    text.contains('@') || text.contains("://")
+}
+
+/// An address as a case compares it, without an ICH's `<channel>://`, its brackets or its letter
+/// case: `juan@acme.example` for `email://juan@acme.example` and for `<Juan@acme.example>`.
+fn bare_address(text: &str) -> String {
+    let text = text.trim().trim_matches(|c: char| c == '<' || c == '>');
+    text.split_once("://")
+        .map_or(text, |(_, address)| address)
+        .trim()
+        .to_ascii_lowercase()
+}
+
 /// The part of a person's label that is their address, `juan@acme.example` in
-/// `Juan Perez (juan@acme.example)`; the label itself when it is one.
+/// `Juan Perez (juan@acme.example)` and in `Juan Perez (email://juan@acme.example)`; the label's,
+/// when it is one.
 fn label_address(label: &str) -> Option<String> {
     let inner = label
         .trim()
@@ -2221,17 +2289,17 @@ fn label_address(label: &str) -> Option<String> {
         .map(|(_, address)| address)
         .unwrap_or(label);
     let inner = inner.trim();
-    inner.contains('@').then(|| inner.to_ascii_lowercase())
+    is_address(inner).then(|| bare_address(inner))
 }
 
 /// The part of a person's label that is their name, `Juan Perez` in
-/// `Juan Perez (juan@acme.example)`; none for a label that is an address or an ILK.
+/// `Juan Perez (juan@acme.example)`; none for a label that is an address, an ICH or an ILK.
 fn label_name(label: &str) -> Option<&str> {
     let name = match label.trim().rsplit_once(" (") {
         Some((name, _)) => name,
         None => label.trim(),
     };
-    (!name.contains('@') && !name.starts_with("ilk:")).then_some(name)
+    (!is_address(name) && !name.starts_with("ilk:")).then_some(name)
 }
 
 /// The people of `people` that `fits` takes.
@@ -2253,10 +2321,8 @@ fn named_people<'a>(people: &'a [CasePerson], whom: &str) -> Vec<&'a CasePerson>
     if !by_label.is_empty() {
         return by_label;
     }
-    if whom.contains('@') {
-        let address = whom
-            .trim_matches(|c: char| c == '<' || c == '>')
-            .to_ascii_lowercase();
+    if is_address(whom) {
+        let address = bare_address(whom);
         return people_where(people, |person| {
             label_address(&person.label).as_deref() == Some(address.as_str())
         });
@@ -3032,25 +3098,53 @@ impl AgentTool for CasePassTool {
         let forwarding = in_its_conversation
             .then(|| access.forward(tool).ok())
             .flatten();
+        // People are named as a case names them, never by ILK (FINDINGS A-497).
+        let channel = contact_conversation
+            .as_ref()
+            .and_then(|conversation| conversation.channel.clone());
+        let label_of = |ilk: &str| person_label(&entries, &ed, channel.as_deref(), ilk);
+        let writer = access
+            .origin
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.person_ilk.as_deref())
+            .filter(|_| in_its_conversation);
+        // The message answered goes once: forwarded when it can be, else as the history's last turn.
         let current = access
             .origin
             .written
             .clone()
-            .filter(|_| in_its_conversation)
-            .map(|text| (contact.label.clone(), text));
+            .filter(|_| in_its_conversation && forwarding.is_none())
+            .map(|text| {
+                (
+                    writer
+                        .map(label_of)
+                        .unwrap_or_else(|| contact.label.clone()),
+                    text,
+                )
+            });
+        // Their ICH: on the conversation's channel, the address their message came from when the
+        // message answered is theirs.
+        let used = access
+            .origin
+            .forwardable
+            .as_ref()
+            .filter(|_| writer.is_some_and(|writer| writer.eq_ignore_ascii_case(&contact.ilk)))
+            .and_then(|forwardable| forwardable.io.get("sender"))
+            .and_then(|sender| sender.get("id"))
+            .and_then(Value::as_str);
         let pass = Pass {
             what: case.what.clone(),
             log: case.log.iter().map(|line| line.text.clone()).collect(),
             contact: PassContact {
                 ilk: contact.ilk.clone(),
-                name: label_name(&contact.label).map(str::to_string),
-                channel: contact_conversation
-                    .as_ref()
-                    .and_then(|conversation| conversation.channel.clone()),
-                address: label_address(&contact.label),
+                name: person_name(&entries, &contact.ilk)
+                    .or_else(|| label_name(&contact.label).map(str::to_string)),
+                channel: channel.clone(),
+                ich: person_ich(&entries, &ed, channel.as_deref(), &contact.ilk, used),
             },
             history: if in_its_conversation {
-                pass_history(&access.origin.recent, current, &ed_label)
+                pass_history(&access.origin.recent, current, &ed_label, label_of)
             } else {
                 Vec::new()
             },
@@ -3315,7 +3409,7 @@ mod tests {
     use crate::tasks::Task;
     use crate::tasks_tools::tests::{
         a_case, call, conversation, entries, mail_origin, timer, zone, SyTimer, ANA, ED, MAILBOX,
-        PEDRO, PROVISIONED,
+        PEDRO, PROVISIONED, TENANT,
     };
     use crate::write_first::MSG_CONVERSATION_OPEN;
 
@@ -4491,9 +4585,23 @@ mod tests {
         let case = store.case(&id, CASE_LOG_SHOWN).unwrap().unwrap();
         assert_eq!(context["between_eds"]["kind"], "pass");
         assert_eq!(context["between_eds"]["pass"]["contact"]["ilk"], PEDRO);
+        // Named by name and ICH, never by ILK (FINDINGS A-497).
+        assert_eq!(
+            context["between_eds"]["pass"]["contact"]["name"],
+            "Pedro Ruiz"
+        );
+        assert_eq!(
+            context["between_eds"]["pass"]["contact"]["ich"],
+            "email://pedro@client.example"
+        );
+        // Not forwarded, the message answered is the history's last turn.
         assert_eq!(
             context["between_eds"]["pass"]["history"][0]["text"],
             "¿Pueden entregar el 15?"
+        );
+        assert_eq!(
+            context["between_eds"]["pass"]["history"][0]["from"],
+            "Pedro Ruiz (pedro@client.example)"
         );
         assert_eq!(context["case"]["ref"], case.reference.as_str());
         assert_eq!(
@@ -4643,6 +4751,162 @@ mod tests {
         .await;
         assert_eq!(none["error_code"], NO_LEGAL_ENTITY, "{none}");
         assert!(sent.try_recv().is_err());
+    }
+
+    /// FINDINGS A-497: a pass made in its contact's conversation forwards the message answered
+    /// once, below the ED's text, and not again as the history's last turn; its contact, and a
+    /// writer the memory package gives no name, are named by name and ICH, the address their
+    /// message came from.
+    #[tokio::test]
+    async fn a_pass_carries_the_message_answered_once() {
+        use crate::org_chart::tests::{papeles_source, TEMPORAL};
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = store
+            .open_case(
+                &NewCase {
+                    what: "the signed delivery note".to_string(),
+                    people: vec![CasePerson {
+                        ilk: ANA.to_string(),
+                        role: CaseRole::For,
+                        label: "ana@papelera.example".to_string(),
+                    }],
+                    conversations: vec![CaseConversation {
+                        conversation: new_conversation(ANA),
+                        joined: CaseJoin::AskedIn,
+                    }],
+                    ..NewCase::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .unwrap();
+        let earlier: fluxbee_sdk::protocol::MemoryTurn = serde_json::from_value(json!({
+            "direction": "in", "writer": {"ilk": ANA}, "text": "¿Recibieron el remito?",
+            "ts": "2026-12-11T13:00:00Z"
+        }))
+        .expect("a memory turn");
+        let mail = anas_mail();
+        let origin = TurnOrigin {
+            written: TextV1Payload::from_value(&mail.payload)
+                .ok()
+                .and_then(|payload| payload.content),
+            forwardable: Some(mail),
+            recent: vec![earlier],
+            ..origin_in(new_conversation(ANA))
+        };
+        let (mut access, mut sent) = tools_of(&sy_timer, Some(TEMPORAL), origin);
+        access.chart = Some(papeles_source());
+        let passed = call(
+            &CasePassTool { access },
+            json!({"case": id.as_str(), "to": "Laura Sur", "why": "Los remitos los ve ventas."}),
+        )
+        .await;
+        assert_eq!(passed["status"], "ok", "{passed}");
+        let message = sent.recv().await.expect("the pass");
+        let text = message.payload["content"].as_str().expect("its text");
+        assert_eq!(text.matches("Va el remito firmado.").count(), 1, "{text}");
+        let context = message.meta.context.clone().expect("its context");
+        let pass = &context["between_eds"]["pass"];
+        assert_eq!(pass["contact"]["name"], "Ana López");
+        assert_eq!(pass["contact"]["ich"], "email://ana@papelera.example");
+        assert_eq!(
+            pass["history"],
+            json!([{"from": "Ana López (ana@papelera.example)", "text": "¿Recibieron el remito?",
+                    "at": "2026-12-11T13:00:00Z"}])
+        );
+    }
+
+    /// FINDINGS A-497: a person is named by identity's name and their ICH, `<channel>://<address>`:
+    /// the address their message came from when it is theirs, else identity's order; of any channel
+    /// when they have none on the conversation's; by ILK only when identity holds nothing of
+    /// theirs. A case finds them by that address, written with its channel or without.
+    #[test]
+    fn a_person_is_named_by_ich_never_by_ilk() {
+        const TOMAS: &str = "ilk:7a1f0c3e-9999-4c2b-9d3e-0123456789ab";
+        let holder = |ilk: &str, name: Option<&str>| {
+            json!({"ilk_id": ilk, "tenant_id": TENANT, "display_name": name,
+                   "handler_node": null, "registration_status": "complete",
+                   "ilk_type": "human", "virtual": false})
+        };
+        let mut all = entries();
+        all.extend(
+            [
+                json!({"ich_id": "ich:pedro2", "channel_type": "email",
+                       "address": "p.ruiz@client.example", "scope": TENANT, "is_primary": false,
+                       "owner_l2_name": null, "enabled": false,
+                       "ilks": [holder(PEDRO, Some("Pedro Ruiz"))]}),
+                json!({"ich_id": "ich:tomas", "channel_type": "whatsapp",
+                       "address": "+5491155550101", "scope": TENANT, "is_primary": true,
+                       "owner_l2_name": null, "enabled": false, "ilks": [holder(TOMAS, None)]}),
+            ]
+            .into_iter()
+            .map(|entry| serde_json::from_value::<IdentityIchOption>(entry).expect("an entry")),
+        );
+        let ich = |channel: Option<&str>, ilk: &str, used: Option<&str>| {
+            person_ich(&all, ED, channel, ilk, used)
+        };
+        assert_eq!(
+            ich(Some("email"), PEDRO, None).as_deref(),
+            Some("email://pedro@client.example")
+        );
+        assert_eq!(
+            ich(Some("email"), PEDRO, Some(" P.Ruiz@client.example ")).as_deref(),
+            Some("email://p.ruiz@client.example"),
+            "the address his message came from"
+        );
+        assert_eq!(
+            ich(Some("email"), PEDRO, Some("ana@papelera.example")).as_deref(),
+            Some("email://pedro@client.example"),
+            "someone else's address is not his"
+        );
+        assert_eq!(
+            ich(Some("email"), TOMAS, None).as_deref(),
+            Some("whatsapp://+5491155550101")
+        );
+        assert_eq!(
+            ich(None, TOMAS, None).as_deref(),
+            Some("whatsapp://+5491155550101")
+        );
+        assert_eq!(ich(None, "ilk:nobody", None), None);
+        assert_eq!(
+            person_label(&all, ED, Some("email"), TOMAS),
+            "whatsapp://+5491155550101"
+        );
+        assert_eq!(
+            person_label(&all, ED, Some("email"), "ilk:nobody"),
+            "ilk:nobody"
+        );
+
+        let people = [
+            CasePerson {
+                ilk: ANA.to_string(),
+                role: CaseRole::For,
+                label: "Ana López (email://ana@papelera.example)".to_string(),
+            },
+            CasePerson {
+                ilk: TOMAS.to_string(),
+                role: CaseRole::Asked,
+                label: "whatsapp://+5491155550101".to_string(),
+            },
+        ];
+        let found = |whom: &str| {
+            named_people(&people, whom)
+                .iter()
+                .map(|person| person.ilk.clone())
+                .collect::<Vec<_>>()
+        };
+        for whom in [
+            "ana@papelera.example",
+            "EMAIL://Ana@Papelera.example",
+            "<ana@papelera.example>",
+            "Ana",
+        ] {
+            assert_eq!(found(whom), [ANA], "{whom}");
+        }
+        assert_eq!(found("whatsapp://+5491155550101"), [TOMAS]);
+        assert!(found("email").is_empty());
+        assert!(found("ana@otra.example").is_empty());
     }
 
     #[tokio::test]

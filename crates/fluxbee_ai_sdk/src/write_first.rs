@@ -150,9 +150,9 @@ impl Recipient {
 }
 
 /// Who `to` is (§2.2), in identity's entries `options`, for the ED `ed`, whose mailbox is
-/// `mailbox`: an address when it has an `@`, else a name. `written` is the message of the turn as
-/// the IO wrote it, where an address nobody holds may be written; None on a task's own turn, and on
-/// a turn no IO wrote.
+/// `mailbox`: an address when it has an `@` (`mailto:` or an ICH's `email://` before it, too), else
+/// a name. `written` is the message of the turn as the IO wrote it, where an address nobody holds
+/// may be written; None on a task's own turn, and on a turn no IO wrote.
 pub fn resolve_to(
     options: &[IdentityIchOption],
     ed: &str,
@@ -187,7 +187,11 @@ fn by_address(
     written: Option<&str>,
 ) -> Result<Recipient, ToRefused> {
     let address = to.trim_start_matches('<').trim_end_matches('>').trim();
-    let address = address.strip_prefix("mailto:").unwrap_or(address);
+    // As a link writes it, `mailto:`, or as an ICH does, `email://` (FINDINGS A-497).
+    let address = ["mailto:", "email://"]
+        .iter()
+        .find_map(|prefix| address.strip_prefix(prefix))
+        .unwrap_or(address);
     if !is_mail_address(address) {
         return Err(refused(
             NO_SUCH_PERSON,
@@ -662,6 +666,10 @@ mod tests {
         );
         let pedro = to("pedro@ed.example", None).expect("an ED of another tenant");
         assert_eq!(pedro.person.as_deref(), Some("ilk:pedro"));
+        // As an ICH writes it, as a pass names its contact (FINDINGS A-497).
+        let by_ich = to("email://ana@papelera.example", None).expect("Ana's ICH");
+        assert_eq!(by_ich.person.as_deref(), Some("ilk:ana"));
+        assert_eq!(by_ich.address, "ana@papelera.example");
 
         let written = "Subject: Presupuesto\nFrom: Juan Pérez <juan@acme.example>\n\nPedile \
                        presupuesto a ventas@papelera.example.";

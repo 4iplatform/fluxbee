@@ -73,22 +73,24 @@ pub struct PassContact {
     pub ilk: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The channel the passing ED talked with them by: `email`.
+    /// The channel of the conversation the passing ED had with them, when it had one: `email`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// Their address there.
+    /// Their ICH as identity holds it, `<channel>://<address>` (`email://juan@acme.example`): on
+    /// `channel` when there is one, else on any channel of theirs (FINDINGS A-497).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
+    pub ich: Option<String>,
 }
 
 impl PassContact {
-    /// `Juan Perez (email: juan@acme.example)`, or what of it there is.
+    /// `Juan Perez (email://juan@acme.example)`, or what of it there is; their ILK only when
+    /// identity holds neither their name nor a channel of theirs.
     pub fn line(&self) -> String {
-        let name = self.name.clone().unwrap_or_else(|| self.ilk.clone());
-        match (&self.channel, &self.address) {
-            (Some(channel), Some(address)) => format!("{name} ({channel}: {address})"),
-            (None, Some(address)) => format!("{name} ({address})"),
-            _ => name,
+        match (&self.name, &self.ich) {
+            (Some(name), Some(ich)) => format!("{name} ({ich})"),
+            (Some(name), None) => name.clone(),
+            (None, Some(ich)) => ich.clone(),
+            (None, None) => self.ilk.clone(),
         }
     }
 }
@@ -275,17 +277,22 @@ pub fn is_internal(conversation: &CapabilityConversation) -> bool {
 }
 
 /// The conversation's last turns as a pass carries them: the memory package's, then the message
-/// answered (`current`, its writer and text) when there is one, the last `PASS_TURNS_MAX`. `ed` is
-/// how the turns the ED sent name it.
+/// answered (`current`, its writer and text) when there is one, the last `PASS_TURNS_MAX`. A pass
+/// that forwards the message answered gives no `current`: it goes once (FINDINGS A-497). `ed` is
+/// how the turns the ED sent name it; `named` names a writer the package gives no name, by their
+/// ILK, as a case names its people (never the ILK in a text, FINDINGS A-497).
 pub fn pass_history(
     recent: &[MemoryTurn],
     current: Option<(String, String)>,
     ed: &str,
+    named: impl Fn(&str) -> String,
 ) -> Vec<PassTurn> {
-    let party = |party: Option<&MemoryTurnParty>| {
-        party
-            .and_then(|party| party.name.clone().or_else(|| party.ilk.clone()))
-            .unwrap_or_else(|| "someone".to_string())
+    let party = |party: Option<&MemoryTurnParty>| match party {
+        Some(MemoryTurnParty {
+            name: Some(name), ..
+        }) if !name.trim().is_empty() => name.trim().to_string(),
+        Some(MemoryTurnParty { ilk: Some(ilk), .. }) => named(ilk),
+        _ => "someone".to_string(),
     };
     let mut turns: Vec<PassTurn> = recent
         .iter()
@@ -524,7 +531,7 @@ mod tests {
                         ilk: "ilk:juan".to_string(),
                         name: Some("Juan Perez".to_string()),
                         channel: Some("email".to_string()),
-                        address: Some("juan@acme.example".to_string()),
+                        ich: Some("email://juan@acme.example".to_string()),
                     },
                     history: pass_history(
                         &[],
@@ -533,6 +540,7 @@ mod tests {
                             "¿precio por 40 resmas?".to_string(),
                         )),
                         "Laura Gate",
+                        |ilk| ilk.to_string(),
                     ),
                 }),
             },
@@ -545,9 +553,10 @@ mod tests {
         let block = between_eds_prompt_block(&turn, None);
         assert!(block.contains("It is a pass"), "{block}");
         assert!(
-            block.contains("Juan Perez (email: juan@acme.example)"),
+            block.contains("The contact: Juan Perez (email://juan@acme.example). They were told"),
             "{block}"
         );
+        assert!(!block.contains("ilk:juan"), "{block}");
         assert!(
             block.contains("Juan Perez: ¿precio por 40 resmas?"),
             "{block}"
@@ -555,5 +564,74 @@ mod tests {
         assert!(block.contains("case_open"), "{block}");
         let id = CaseId::parse("c4m2xa").expect("an id");
         assert!(between_eds_prompt_block(&turn, Some(&id)).contains("Your case for it: c4m2xa."));
+    }
+
+    /// FINDINGS A-497: a pass's history names a writer the memory package gives no name as a case
+    /// names its people, never by ILK; the ED's own turns by the ED; and the message answered last.
+    #[test]
+    fn a_pass_history_names_no_one_by_ilk() {
+        let turn = |direction: &str, writer: Value, text: &str| -> MemoryTurn {
+            serde_json::from_value(json!({
+                "direction": direction, "writer": writer, "text": text,
+                "ts": "2026-12-13T10:31:00Z"
+            }))
+            .expect("a memory turn")
+        };
+        let recent = [
+            turn("in", json!({"ilk": "ilk:ana"}), "¿Firmamos la provisión?"),
+            turn("out", json!({"ilk": "ilk:laura"}), "Lo veo y te digo."),
+            turn(
+                "in",
+                json!({"ilk": "ilk:juan", "name": "Juan Perez"}),
+                "Yo también.",
+            ),
+        ];
+        let history = pass_history(
+            &recent,
+            Some(("email://ana@lab.test".to_string(), "¿Y?".to_string())),
+            "Laura Gate",
+            |ilk| match ilk {
+                "ilk:ana" => "email://ana@lab.test".to_string(),
+                other => other.to_string(),
+            },
+        );
+        let from: Vec<&str> = history.iter().map(|turn| turn.from.as_str()).collect();
+        assert_eq!(
+            from,
+            [
+                "email://ana@lab.test",
+                "Laura Gate",
+                "Juan Perez",
+                "email://ana@lab.test"
+            ]
+        );
+        assert_eq!(history.last().map(|turn| turn.text.as_str()), Some("¿Y?"));
+        assert!(
+            pass_history(&recent, None, "Laura Gate", |ilk| ilk.to_string())
+                .iter()
+                .all(|turn| turn.text != "¿Y?")
+        );
+    }
+
+    /// FINDINGS A-497: a contact is named by their name and ICH, never by ILK while identity holds
+    /// either.
+    #[test]
+    fn a_pass_contact_reads_by_its_ich() {
+        let contact = |name: Option<&str>, ich: Option<&str>| PassContact {
+            ilk: "ilk:ana".to_string(),
+            name: name.map(str::to_string),
+            channel: Some("email".to_string()),
+            ich: ich.map(str::to_string),
+        };
+        assert_eq!(
+            contact(Some("Ana López"), Some("email://ana@lab.test")).line(),
+            "Ana López (email://ana@lab.test)"
+        );
+        assert_eq!(
+            contact(None, Some("email://ana@lab.test")).line(),
+            "email://ana@lab.test"
+        );
+        assert_eq!(contact(Some("Ana López"), None).line(), "Ana López");
+        assert_eq!(contact(None, None).line(), "ilk:ana");
     }
 }
