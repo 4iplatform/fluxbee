@@ -347,3 +347,21 @@ the message; each IO makes its channel's forward.
   its own forwards. The plain one is proven by the skeleton's tests until a channel without its own
   ships.
 
+## 11. Copies (2026-12-13)
+
+**Decided (the operator, 2026-12-13)** in [the ED's layer 3](../digital-executive-v1-layer-3.md),
+step 3's contract, point 8: an ED that passes a case introduces the new owner to the contact, with
+the new owner in copy. The agent asks for the copies; each IO makes them in its channel.
+
+- **What the ED's message carries:** `meta.context.io.cc`, beside the conversation's three (§5): a
+  list of addresses in the channel, normally one.
+- **What the channel is given:** `Outbound.cc`, each address trimmed and once in any case, at most 5
+  (`CC_MAX`). Absent or `null`, none.
+- **One that cannot be read** (not a list of strings, an empty address, more than 5) is refused,
+  `NOT_TAKEN` `invalid_cc`, and nothing goes. Whether an address is one the channel can write to is
+  the channel's to say: io.email.imap leaves out one that is not a mail address, with a WARN.
+- **A channel with copies of its own** writes them, as a mail's `Cc`
+  ([io.email.imap](io-email-imap-v1.md) §9, §11); one without ignores them.
+- **`cc` joins the skeleton's names (§3):** an answer carries back the context of the message it
+  answers, so an arrival's own data under `cc` would be read as copies. An IO that uses it has a bug
+  (`invalid_arrival`).

@@ -249,7 +249,8 @@ impl Mail {
     /// The params of the reply that answers it (§7): `message_id` is its `Message-ID`, or the one
     /// the node made for it. `references` carries the thread's ids before it (`In-Reply-To`'s
     /// when it has no `References`, RFC 5322 §3.6.4), past 20 the first and the last 19; `to` and
-    /// `cc` carry its people but the ED, each once, at most 51.
+    /// `cc` carry its people but the ED, each once, at most 51; `copied` says whether the ED, by its
+    /// address or a `+` form, is in its `Cc` and not in its `To`.
     pub fn reply_params(&self, message_id: &str, ed: &str) -> ReplyParams {
         self.params(&[], message_id, ed)
     }
@@ -287,12 +288,14 @@ impl Mail {
         let mut to = kept(first);
         to.extend(kept(&self.to));
         let cc = kept(&self.cc);
+        let names_ed = |people: &[Addr]| people.iter().any(|person| is_ed(&person.address, ed));
         ReplyParams {
             message_id: bare(message_id).to_string(),
             references,
             to,
             cc,
             subject: self.subject.clone(),
+            copied: names_ed(&self.cc) && !names_ed(&self.to),
         }
     }
 }

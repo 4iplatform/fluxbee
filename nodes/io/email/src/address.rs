@@ -43,6 +43,16 @@ pub fn is_ed(address: &str, ed: &str) -> bool {
     }
 }
 
+/// Whether `address` names one mailbox, as a header carries it: a local part and a domain around one
+/// `@`, no space or control character, at most `ADDRESS_MAX_BYTES`.
+pub(crate) fn is_address(address: &str) -> bool {
+    let address = address.trim();
+    address.len() <= ADDRESS_MAX_BYTES
+        && address.matches('@').count() == 1
+        && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+        && mailbox(address).is_some()
+}
+
 /// The mailbox an address names: its local part without a `+tag`, and its domain, in lowercase.
 fn mailbox(address: &str) -> Option<(String, String)> {
     let address = address.trim().to_lowercase();
@@ -82,6 +92,22 @@ mod tests {
         assert!(!is_ed("laura@other.test", ed));
         assert!(!is_ed("lauram@lab.test", ed));
         assert!(!is_ed("not an address", ed));
+    }
+
+    #[test]
+    fn a_mail_address_is_one_mailbox() {
+        assert!(is_address(" Sur+Ventas@Lab.Test "));
+        for wrong in [
+            "sur",
+            "sur@",
+            "@lab.test",
+            "sur@lab@test",
+            "laura sur@lab.test",
+            "sur@lab.test\r\nBcc: x@y.test",
+        ] {
+            assert!(!is_address(wrong), "{wrong}");
+        }
+        assert!(!is_address(&format!("{}@lab.test", "a".repeat(250))));
     }
 
     #[test]

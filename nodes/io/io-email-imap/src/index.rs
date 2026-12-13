@@ -659,6 +659,7 @@ pub(crate) mod tests {
             to: Vec::new(),
             cc: Vec::new(),
             subject: Some("Recordatorio".to_string()),
+            copied: false,
         };
         Entry {
             last: Some(Last { params, sent }),

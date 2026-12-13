@@ -237,11 +237,13 @@ decided:
   - what the ED's model gets of each is the AI SDK's: a file it cannot take is a line that names it
     (FINDINGS A-451; nodes/ai/ai-generic/README.md, Attachments).
 - **The reply:** kind `mail_reply`, to `Reply-To`'s address, else `From`'s, with the params
-  `{message_id, references, to, cc, subject}`:
+  `{message_id, references, to, cc, subject, copied}`:
   - `references`, the thread's ids before the mail: `In-Reply-To`'s when it has no `References`
     (RFC 5322 §3.6.4), and past 20 the first and the last 19;
   - `to` and `cc`, its people but the ED, each once, at most 51: enough to tell an answer that it
-    is past 50, with no list of 500 kept.
+    is past 50, with no list of 500 kept;
+  - `copied`, only when true: the ED's address, or a `+` form, is in the mail's `Cc` and not in its
+    `To`, so its answer goes as §9 says (A-492).
 - **The IO's own data** in `meta.context.io`: `notice` alone (§8). Stage 4 §3.4's `subject`,
   `people`, `sender.ed` and `entrypoint.mailbox` go: nothing reads them.
 
@@ -308,6 +310,16 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
   - the writer with its name as the mail answered gives it, when the quote found that mail, else as
     the reply's people have it;
   - the skeleton's notice to the writer alone, as an automatic answer goes (RFC 3834).
+- **The answer to a mail the ED was only copied on** (the reply's `copied`, §7; A-492,
+  [the ED's layer 3](../digital-executive-v1-layer-3.md), step 3): `To` the writer alone, and the
+  mail's `To` and `Cc` in `Cc`, never the ED, each once; past 50, the writer alone. A task's later
+  answer to it goes the same way. The AI keeps a copy's answer; step 3 sends it when the copy comes
+  from the person of a case passed to this ED, and the ED that passed the case, which the person wrote
+  to in `To`, gets the answer in copy and stays silent.
+- **The copies the ED asks for** (`meta.context.io.cc`, the skeleton's `Outbound.cc`,
+  [stage 2](io-skeleton-v1-stage-2.md) §11; A-492), as a pass's introduction: in `Cc` after the
+  people above, each once, never the ED nor someone in `To`. One that is not a mail address is left
+  out, with a WARN. The skeleton's notice copies no one.
 - **The subject:** `Re: ` and the original subject without the `Re:` it carried, nor its forms in
   the quoted history's languages: *"AW: Re[2]: Informe"* answers as *"Re: Informe"*. A subject line at
   the text's start, `Subject: …` or its form in those languages (`Asunto:`, `Betreff:`; FINDINGS
@@ -414,6 +426,8 @@ nodes/ai/ai-generic/src/bin/ai_node_runner.rs).
 - **The first mail** has that root as its Message-ID. So any answer to it names the root, and falls in
   the conversation the open made: the open and an arrival compute it with one function,
   `conversation_ids`.
+- **Its copies:** the ones the ED asks for go in its `Cc`, never the ED nor the person it goes to; a
+  later mail takes them as an answer does (§9; A-492).
 - **Each later one,** a reminder or a word before the person answers, goes as an answer to the
   conversation's last mail, with its subject, its people and its quote, so a mail client shows one
   conversation ([io-email-threads-v1](io-email-threads-v1.md) §4.3). Until 0.1.200 each went with a

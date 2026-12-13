@@ -88,6 +88,7 @@ impl SentEntry {
             }),
             person_name: None,
             forward: None,
+            cc: Vec::new(),
         })
     }
 }

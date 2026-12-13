@@ -9,7 +9,7 @@ use mail_builder::MessageBuilder;
 use mail_parser::decoders::html::text_to_html;
 use serde::{Deserialize, Serialize};
 
-use crate::address::{is_ed, Addr};
+use crate::address::{is_address, is_ed, Addr};
 use crate::body::{body, images};
 use crate::ids::{bare, make_id, thread_ids};
 use crate::read::{File, Mail};
@@ -41,6 +41,14 @@ pub struct ReplyParams {
     pub cc: Vec<Addr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Whether the ED is in the mail's `Cc` and not in its `To`, only copied on it: its answer goes
+    /// to its writer alone, with the rest in `Cc` (`reply_all`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copied: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// How a new mail goes into the conversation an open made (§11).
@@ -96,6 +104,10 @@ pub struct Answer<'a> {
     pub notice: bool,
     /// The message it forwards, below the ED's text, in the quote's place.
     pub forwarded: Option<&'a Forwarded>,
+    /// The people the ED asks to copy (docs/digital-executive-v1-layer-3.md, step 3): in `Cc` after
+    /// the reply-all's, each once, never the ED nor someone in `To`. One that is not a mail address
+    /// is left out, with a warning. None on the skeleton's notice.
+    pub cc: &'a [Addr],
 }
 
 /// A new mail in a conversation an open made (§11).
@@ -113,6 +125,10 @@ pub struct NewMail<'a> {
     /// The message it forwards, below the ED's text: its subject, `Fwd: ` and the forwarded one's,
     /// unless the text gives one.
     pub forwarded: Option<&'a Forwarded>,
+    /// The people the ED asks to copy (docs/digital-executive-v1-layer-3.md, step 3): in `Cc`, each
+    /// once, never the ED nor the person it goes to. One that is not a mail address is left out,
+    /// with a warning.
+    pub cc: &'a [Addr],
 }
 
 /// A message forwarded below the ED's text (docs/digital-executive-v1-forwards.md §4): the block
@@ -255,7 +271,8 @@ impl Forwarded {
 /// The line over a forwarded message, as Gmail writes it.
 const FORWARDED_LINE: &str = "---------- Forwarded message ---------";
 
-/// The answer, as Gmail's and Outlook's reply-all make it (§9).
+/// The answer, as Gmail's and Outlook's reply-all make it (§9), with the people the ED asks to copy
+/// in `Cc`.
 pub fn answer(answer: &Answer) -> Built {
     let mut warnings = Vec::new();
     let ed = answer.ed;
@@ -263,7 +280,9 @@ pub fn answer(answer: &Answer) -> Built {
     let (to, cc) = if answer.notice {
         (alone(writer, ed.address), Vec::new())
     } else {
-        reply_all(writer, answer.params, ed.address, &mut warnings)
+        let (to, mut cc) = reply_all(writer, answer.params, ed.address, &mut warnings);
+        copy_in(&mut cc, &to, answer.cc, ed.address, &mut warnings);
+        (to, cc)
     };
     let (_, text) = split_subject(answer.text);
     let subject = reply_subject(answer.params.subject.as_deref());
@@ -296,6 +315,7 @@ pub fn answer(answer: &Answer) -> Built {
         to: to.clone(),
         cc: cc.clone(),
         subject: Some(subject),
+        copied: false,
     };
     let below = match answer.forwarded {
         Some(forwarded) => Below::Forwarded(forwarded),
@@ -308,7 +328,8 @@ pub fn answer(answer: &Answer) -> Built {
 /// leaves its text; without one, its first line with text is the subject, and the text is whole.
 /// A forward's subject is always `Fwd: ` and the forwarded message's subject, and a `Subject:`
 /// line of the ED's is left out; only a message with no subject of its own (one of another
-/// channel) takes the ED's line, or its first line, after the `Fwd: ` (A-488).
+/// channel) takes the ED's line, or its first line, after the `Fwd: ` (A-488). The people the ED
+/// asks to copy go in its `Cc`.
 pub fn new_mail(mail: &NewMail) -> Built {
     let mut warnings = Vec::new();
     let (own, text) = split_subject(mail.text);
@@ -342,13 +363,15 @@ pub fn new_mail(mail: &NewMail) -> Built {
         }
     };
     let to = alone(Addr::new(mail.to, None), mail.ed.address);
+    let mut cc = Vec::new();
+    copy_in(&mut cc, &to, mail.cc, mail.ed.address, &mut warnings);
     let root = bare(&mail.params.root);
     let (message_id, references) = match root {
         "" => (make_id(mail.ed.address), Vec::new()),
         root if mail.first => (root.to_string(), Vec::new()),
         root => (make_id(mail.ed.address), vec![root.to_string()]),
     };
-    let mut builder = headers(mail.ed, &to, &[], &subject, &message_id);
+    let mut builder = headers(mail.ed, &to, &cc, &subject, &message_id);
     if !references.is_empty() {
         builder = builder.references(references.clone());
     }
@@ -356,8 +379,9 @@ pub fn new_mail(mail: &NewMail) -> Built {
         message_id,
         references,
         to: to.clone(),
-        cc: Vec::new(),
+        cc: cc.clone(),
         subject: Some(subject),
+        copied: false,
     };
     let below = mail.forwarded.map_or(Below::Nothing, Below::Forwarded);
     finish(builder, text, mail.files, below, follow, warnings)
@@ -414,8 +438,12 @@ fn alone(person: Addr, ed: &str) -> Vec<Addr> {
     }
 }
 
-/// `To`: the writer and the mail's `To`; `Cc`: its `Cc`. Never the ED nor its `+` forms, each
-/// person once, never a `Bcc`; past 50, the writer alone.
+/// `To`: the writer and the mail's `To`; `Cc`: its `Cc`. A mail the ED was only copied on, the ED's
+/// address or one of its `+` forms in its `Cc` and not in its `To` (`params.copied`), is answered to
+/// its writer alone, with the mail's `To` and `Cc` in `Cc` (docs/digital-executive-v1-layer-3.md,
+/// step 3): a copy's answer goes only when it comes from the person of a case passed to this ED, and
+/// the ED that passed it, written to in `To`, then gets the answer in copy and stays silent. Never
+/// the ED nor its `+` forms, each person once, never a `Bcc`; past 50, the writer alone.
 fn reply_all(
     writer: Addr,
     params: &ReplyParams,
@@ -430,14 +458,18 @@ fn reply_all(
         seen.push(person.address.clone());
         true
     };
+    let (to_rest, cc_rest): (Vec<&Addr>, Vec<&Addr>) = if params.copied {
+        (Vec::new(), params.to.iter().chain(&params.cc).collect())
+    } else {
+        (params.to.iter().collect(), params.cc.iter().collect())
+    };
     let to: Vec<Addr> = std::iter::once(&writer)
-        .chain(&params.to)
+        .chain(to_rest)
         .filter(|person| keep(person))
         .cloned()
         .collect();
-    let cc: Vec<Addr> = params
-        .cc
-        .iter()
+    let cc: Vec<Addr> = cc_rest
+        .into_iter()
         .filter(|person| keep(person))
         .cloned()
         .collect();
@@ -449,6 +481,29 @@ fn reply_all(
         return (alone(writer, ed), Vec::new());
     }
     (to, cc)
+}
+
+/// The people the ED asks to copy (`asked`), added to `cc`: each a mail address, once, never the ED
+/// nor its `+` forms, nor someone already in `to` or `cc`. One that is not a mail address is left
+/// out, with a warning.
+fn copy_in(cc: &mut Vec<Addr>, to: &[Addr], asked: &[Addr], ed: &str, warnings: &mut Vec<String>) {
+    for person in asked {
+        let person = Addr::new(&person.address, person.name.as_deref());
+        if !is_address(&person.address) {
+            warnings.push(format!(
+                "'{:.80}' is not a mail address: it is left out of Cc",
+                person.address
+            ));
+            continue;
+        }
+        let known = to
+            .iter()
+            .chain(cc.iter())
+            .any(|kept| kept.address == person.address);
+        if !known && !is_ed(&person.address, ed) {
+            cc.push(person);
+        }
+    }
 }
 
 fn recipients(to: &[Addr], cc: &[Addr]) -> Vec<String> {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
-use io_email::{Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams};
+use io_email::{Addr, Answer, Built, Ed, Forwarded, Loops, Mail, NewMail, NewParams};
 use io_skeleton::anyhow::{anyhow, bail, Error, Result};
 use io_skeleton::serde_json;
 use io_skeleton::{
@@ -314,6 +314,12 @@ impl Inner {
                 bytes: file.bytes.clone(),
             })
             .collect();
+        // The people the ED asks to copy (docs/digital-executive-v1-layer-3.md, step 3).
+        let cc: Vec<Addr> = out
+            .cc
+            .iter()
+            .map(|address| Addr::new(address, None))
+            .collect();
         let params = out.reply.params.clone();
         // The message it forwards, and the session that looked for it in the mailbox.
         let (forward_side, forwarded) = match &out.forward {
@@ -343,6 +349,7 @@ impl Inner {
                             files: &files,
                             first: thread == Thread::New,
                             forwarded: forwarded.as_ref(),
+                            cc: &cc,
                         });
                         return Ok((built, forward_side));
                     }
@@ -368,6 +375,7 @@ impl Inner {
             quote: quote.as_ref(),
             notice: out.notice.is_some(),
             forwarded: forwarded.as_ref(),
+            cc: &cc,
         });
         Ok((built, side))
     }
@@ -631,6 +639,7 @@ mod tests {
                     bytes: b"%PDF-1.4 pedido".to_vec(),
                 }],
             }),
+            cc: Vec::new(),
         };
         let (built, side) = mailbox.inner.build(&out).await.unwrap();
         assert!(side.is_none(), "nothing was looked up");
@@ -675,6 +684,7 @@ mod tests {
             notice: None,
             person_name: None,
             forward: None,
+            cc: Vec::new(),
         };
         let inner = &mailbox.inner;
         for _ in 0..2 {
@@ -689,6 +699,27 @@ mod tests {
             inner.index.forget(&root, recorded);
         }
         assert!(mailbox.open("juan").await.is_err());
+    }
+
+    /// The people the ED asks to copy reach the mail's `Cc` (docs/digital-executive-v1-layer-3.md,
+    /// step 3: a pass's introduction).
+    #[tokio::test]
+    async fn the_copies_the_ed_asks_for_go_in_cc() {
+        let mailbox = mailbox("cc").await;
+        let opening = mailbox.open("juan@example.com").await.unwrap();
+        let out = Outbound {
+            text: "Subject: Su pedido\n\nJuan, te presento a Laura Sur.".to_string(),
+            files: Vec::new(),
+            reply: opening.reply,
+            thread_id: None,
+            notice: None,
+            person_name: None,
+            forward: None,
+            cc: vec!["Sur@Lab.test".to_string()],
+        };
+        let (built, _) = mailbox.inner.build(&out).await.unwrap();
+        assert_eq!(built.recipients, ["juan@example.com", "sur@lab.test"]);
+        assert!(built.warnings.is_empty(), "{:?}", built.warnings);
     }
 
     #[tokio::test]
@@ -707,6 +738,7 @@ mod tests {
                 notice: None,
                 person_name: None,
                 forward: None,
+                cc: Vec::new(),
             })
             .await;
         assert_eq!(
@@ -734,6 +766,7 @@ mod tests {
                 notice: None,
                 person_name: None,
                 forward: None,
+                cc: Vec::new(),
             })
             .await;
         assert_eq!(

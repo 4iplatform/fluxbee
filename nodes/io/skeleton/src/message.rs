@@ -12,14 +12,20 @@ pub const ADDRESS_MAX_BYTES: usize = 255;
 /// The most an arrival's own data takes, serialized (stage 2 §3).
 pub const DATA_MAX_BYTES: usize = 8 * 1024;
 
-/// The names the skeleton writes in `meta.context.io`, which an arrival's own data never uses.
-pub const SKELETON_IO_NAMES: [&str; 6] = [
+/// The most addresses a message for the channel asks to copy (stage 2 §11).
+pub const CC_MAX: usize = 5;
+
+/// The names the skeleton writes in `meta.context.io`, and `cc`, which it reads on a message for the
+/// channel (stage 2 §11): an arrival's own data never uses them. An answer carries back the context
+/// of the message it answers, so an arrival's `cc` would be read as copies to make.
+pub const SKELETON_IO_NAMES: [&str; 7] = [
     "channel",
     "entrypoint",
     "sender",
     "conversation",
     "message",
     "reply_target",
+    "cc",
 ];
 
 /// Why an arrival is not taken while the node, or its instance, stops.
@@ -257,6 +263,10 @@ pub struct Outbound {
     /// The message it forwards, below its text (stage 2 §10): only for a channel that makes forwards
     /// of its own (`Channel::forwards`). Another gets it folded into `text` and `files`.
     pub forward: Option<Forward>,
+    /// The addresses the agent asks to copy, in the channel's terms (stage 2 §11), as
+    /// `meta.context.io.cc` names them: each once, at most `CC_MAX`. A channel with copies of its own
+    /// writes them, as a mail's `Cc`; another ignores them.
+    pub cc: Vec<String>,
 }
 
 /// A message forwarded with a message for the channel (stage 2 §10;

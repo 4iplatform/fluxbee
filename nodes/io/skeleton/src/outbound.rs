@@ -11,7 +11,7 @@ use fluxbee_sdk::rpc::may_answer_not_taken;
 use serde_json::Value;
 
 use crate::channel::Channel;
-use crate::message::{File, Forward, Outbound, Reply, Sent};
+use crate::message::{File, Forward, Outbound, Reply, Sent, CC_MAX};
 use crate::open::OpenRequest;
 
 /// The longest a channel's `send` may take.
@@ -174,7 +174,8 @@ pub(crate) fn own_reply(msg: &Message, channel: &str, address: &str) -> Result<R
 /// from its blob) and its files. A file that cannot be read is named in a line, and the rest goes
 /// (the operator, 2026-12-01). The message it forwards, when it carries one (stage 2 §10), is read
 /// the same way: given to a channel that `forwards`, else folded into the text and files
-/// (`fold_forward`); one that cannot be read is refused, and nothing goes.
+/// (`fold_forward`); one that cannot be read is refused, and nothing goes. So are the copies it asks
+/// for (stage 2 §11), when they cannot be read.
 pub(crate) async fn outbound_of(
     msg: &Message,
     channel: &str,
@@ -189,6 +190,13 @@ pub(crate) async fn outbound_of(
             Unread::Payload(why) => refusal("unsupported_payload", why),
             Unread::Text(why) => refusal("not_sent", why),
         })?;
+    let cc = cc_of(
+        msg.meta
+            .context
+            .as_ref()
+            .and_then(|context| context.pointer("/io/cc")),
+    )
+    .map_err(|why| refusal(INVALID_CC, why))?;
     let forward = match msg
         .meta
         .context
@@ -211,6 +219,7 @@ pub(crate) async fn outbound_of(
         notice: None,
         person_name: None,
         forward,
+        cc,
     };
     if !forwards {
         fold_forward(&mut out);
@@ -220,6 +229,43 @@ pub(crate) async fn outbound_of(
 
 /// The reason a message whose forward cannot be read is refused with (stage 2 §10).
 pub(crate) const NOT_FORWARDABLE: &str = "not_forwardable";
+
+/// The reason a message whose copies cannot be read is refused with (stage 2 §11).
+pub(crate) const INVALID_CC: &str = "invalid_cc";
+
+/// The copies a message for the channel asks for, `meta.context.io.cc` (stage 2 §11): a list of
+/// addresses in the channel, each trimmed and once in any case, at most `CC_MAX`; none when it is
+/// absent or `null`. Why not, when it cannot be read: not a list of strings, an empty address, or
+/// more than `CC_MAX`.
+fn cc_of(cc: Option<&Value>) -> Result<Vec<String>, String> {
+    let Some(cc) = cc.filter(|cc| !cc.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let list = cc
+        .as_array()
+        .ok_or_else(|| "the copies asked for are not a list of addresses".to_string())?;
+    let mut copies: Vec<String> = Vec::new();
+    for address in list {
+        let address = address
+            .as_str()
+            .map(str::trim)
+            .ok_or_else(|| "a copy asked for is not an address".to_string())?;
+        if address.is_empty() {
+            return Err("a copy asked for is empty".to_string());
+        }
+        let lower = address.to_lowercase();
+        if copies.iter().any(|kept| kept.to_lowercase() == lower) {
+            continue;
+        }
+        if copies.len() == CC_MAX {
+            return Err(format!(
+                "the message asks to copy more than {CC_MAX} addresses"
+            ));
+        }
+        copies.push(address.to_string());
+    }
+    Ok(copies)
+}
 
 /// Why a `text/v1` payload was not read.
 enum Unread {
@@ -466,6 +512,7 @@ mod tests {
             notice: None,
             person_name: None,
             forward: None,
+            cc: Vec::new(),
         }
     }
 
@@ -726,6 +773,61 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(refused.reason, NOT_FORWARDABLE, "{refused:?}");
+        }
+    }
+
+    /// A message for room-1 that asks to copy `cc`.
+    fn copying(cc: Value) -> Message {
+        answer(json!({
+            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+            "reply_target": {"kind": "chat_post", "address": "room-1"},
+            "cc": cc,
+        }))
+    }
+
+    /// The copies the agent asks for (stage 2 §11): trimmed, each once in any case, at most 5 once
+    /// the repeats are out; none when absent or `null`. A list that cannot be read is refused, and
+    /// nothing goes.
+    #[tokio::test]
+    async fn the_copies_asked_for_are_read_once_each_and_a_bad_list_is_refused() {
+        let blobs = BlobToolkit::new(fluxbee_sdk::blob::BlobConfig::default()).expect("blobs");
+        let cc = json!([" Sur@Lab.test ", "sur@lab.test", "carlos@acme.example"]);
+        let out = outbound_of(&copying(cc), "chat", "room-1", true, &blobs)
+            .await
+            .expect("an outbound");
+        assert_eq!(out.cc, ["Sur@Lab.test", "carlos@acme.example"]);
+
+        let mut five: Vec<String> = (1..=CC_MAX).map(|n| format!("p{n}@acme.example")).collect();
+        five.push("P1@acme.example".to_string());
+        let out = outbound_of(&copying(json!(five)), "chat", "room-1", true, &blobs)
+            .await
+            .expect("an outbound");
+        assert_eq!(out.cc.len(), CC_MAX);
+
+        let absent = answer(json!({
+            "channel": "chat", "entrypoint": {"kind": "address", "id": "room-1"},
+            "reply_target": {"kind": "chat_post", "address": "room-1"},
+        }));
+        for msg in [absent, copying(Value::Null)] {
+            let out = outbound_of(&msg, "chat", "room-1", true, &blobs)
+                .await
+                .expect("an outbound");
+            assert!(out.cc.is_empty(), "{:?}", out.cc);
+        }
+
+        let six: Vec<String> = (1..=CC_MAX + 1)
+            .map(|n| format!("p{n}@acme.example"))
+            .collect();
+        for cc in [
+            json!("sur@lab.test"),
+            json!(["sur@lab.test", 7]),
+            json!(["sur@lab.test", "  "]),
+            json!(six),
+        ] {
+            let refused = outbound_of(&copying(cc.clone()), "chat", "room-1", true, &blobs)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.reason, INVALID_CC, "{cc}: {refused:?}");
         }
     }
 

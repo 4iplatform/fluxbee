@@ -3,7 +3,7 @@
 
 use io_email::{
     answer, is_own, make_id, new_mail, read, Addr, Answer, Ed, File, Forwarded, NewMail, NewParams,
-    Notice, Place,
+    Notice, Place, ReplyParams,
 };
 use mail_parser::{HeaderValue, MessageParser, MimeHeaders};
 
@@ -366,6 +366,7 @@ fn an_answer_writes_to_all_but_the_ed_in_its_thread_with_the_quote() {
         quote: Some(&original),
         notice: false,
         forwarded: None,
+        cc: &[],
     });
     assert!(is_own(&built.message_id, ED));
     assert_eq!(
@@ -470,6 +471,7 @@ fn past_50_people_an_answer_goes_to_its_writer_alone_and_a_notice_always_does() 
             quote: Some(&original),
             notice,
             forwarded: None,
+            cc: &[],
         })
     };
     let built = reply(false);
@@ -504,6 +506,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         files: &[],
         first: true,
         forwarded: None,
+        cc: &[],
     });
     assert!(built.warnings.is_empty(), "{:?}", built.warnings);
     assert_eq!(built.recipients, vec!["juan@client.example"]);
@@ -529,6 +532,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         quote: None,
         notice: false,
         forwarded: None,
+        cc: &[],
     });
     let message = MessageParser::default().parse(&next.raw).expect("the mail");
     assert_eq!(message.subject(), Some("Re: Recordatorio"));
@@ -553,6 +557,7 @@ fn a_new_mail_starts_its_conversation_and_the_next_one_answers_it() {
         files: &[],
         first: false,
         forwarded: None,
+        cc: &[],
     });
     assert_ne!(without.message_id, params.root);
     assert_eq!(without.warnings.len(), 1);
@@ -590,6 +595,7 @@ fn a_later_mail_goes_to_the_people_of_the_mail_it_answers() {
         quote: None,
         notice: false,
         forwarded: None,
+        cc: &[],
     });
     assert_eq!(
         built.recipients,
@@ -622,6 +628,7 @@ fn a_new_mails_subject_line_is_its_first_line_only() {
         files: &[],
         first: true,
         forwarded: None,
+        cc: &[],
     });
     assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
     assert!(
@@ -693,6 +700,7 @@ fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
         files: &own,
         first: true,
         forwarded: Some(&forwarded),
+        cc: &[],
     });
     assert!(built.warnings.is_empty(), "{:?}", built.warnings);
     assert_eq!(built.recipients, vec!["carlos@acme.example"]);
@@ -747,6 +755,7 @@ fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
         files: &[],
         first: true,
         forwarded: Some(&forwarded),
+        cc: &[],
     });
     assert_eq!(named.warnings.len(), 1, "{:?}", named.warnings);
     let message = MessageParser::default()
@@ -775,6 +784,7 @@ fn a_forward_to_someone_new_carries_the_mail_whole_with_its_files() {
         files: &[],
         first: true,
         forwarded: Some(&chat),
+        cc: &[],
     });
     assert!(from_chat.warnings.is_empty(), "{:?}", from_chat.warnings);
     let message = MessageParser::default()
@@ -814,6 +824,7 @@ fn a_forward_in_a_conversation_answers_it_with_the_message_below() {
         quote: Some(&original),
         notice: false,
         forwarded: Some(&forwarded),
+        cc: &[],
     });
     let message = MessageParser::default()
         .parse(&built.raw)
@@ -861,4 +872,164 @@ fn a_mails_text_gives_the_forward_its_subject_and_people() {
     );
     assert_eq!(chat.body, "Hola: qué tal\n\nbien");
     assert_eq!(chat.subject, None);
+}
+
+/// The addresses of a mail's people, in order.
+fn addresses(people: &[Addr]) -> Vec<&str> {
+    people
+        .iter()
+        .map(|person| person.address.as_str())
+        .collect()
+}
+
+/// docs/digital-executive-v1-layer-3.md, step 3: the people the ED asks to copy go in `Cc` after the
+/// reply-all's, each once, never the ED nor someone in `To`; one that is not a mail address is left
+/// out, with a warning; the skeleton's notice copies no one.
+#[test]
+fn an_answer_copies_whom_the_ed_asks_for() {
+    let original = read(&juans_answer(&make_id(ED))).expect("a mail");
+    let params = original.reply_params("CAF-juan-1@mail.gmail.com", ED);
+    let asked = [
+        Addr::new("Sur@Lab.Test", Some("Laura Sur")),
+        Addr::new("ana@client.example", None),
+        Addr::new("pedro@client.example", None),
+        Addr::new("laura+ventas@lab.test", None),
+        Addr::new("sur", None),
+    ];
+    let reply = |notice: bool| {
+        answer(&Answer {
+            ed: Ed {
+                address: ED,
+                name: None,
+            },
+            to: &original.reply_address().address,
+            params: &params,
+            text: "Juan, te presento a Laura Sur, que lleva los pedidos.",
+            files: &[],
+            quote: None,
+            notice,
+            forwarded: None,
+            cc: &asked,
+        })
+    };
+    let built = reply(false);
+    assert_eq!(
+        built.recipients,
+        [
+            "juan@client.example",
+            "pedro@client.example",
+            "ana@client.example",
+            "sur@lab.test"
+        ]
+    );
+    assert_eq!(built.warnings.len(), 1, "{:?}", built.warnings);
+    assert!(
+        built.warnings[0].contains("'sur' is not a mail address"),
+        "{:?}",
+        built.warnings
+    );
+    assert_eq!(
+        built.follow.cc.last(),
+        Some(&Addr::new("sur@lab.test", Some("Laura Sur")))
+    );
+    let sent = read(&built.raw).expect("the answer");
+    assert_eq!(
+        addresses(&sent.to),
+        ["juan@client.example", "pedro@client.example"]
+    );
+    assert_eq!(addresses(&sent.cc), ["ana@client.example", "sur@lab.test"]);
+    assert_eq!(reply(true).recipients, ["juan@client.example"]);
+}
+
+/// The same on a new mail: the people the ED asks to copy go in its `Cc`, never the ED nor the
+/// person it goes to.
+#[test]
+fn a_new_mail_copies_whom_the_ed_asks_for() {
+    let params = NewParams::open(ED);
+    let asked = [
+        Addr::new("sur@lab.test", Some("Laura Sur")),
+        Addr::new("Juan@Client.Example", None),
+        Addr::new("LAURA@lab.test", None),
+    ];
+    let built = new_mail(&NewMail {
+        ed: Ed {
+            address: ED,
+            name: Some("Laura"),
+        },
+        to: "juan@client.example",
+        params: &params,
+        text: "Subject: Su pedido\n\nJuan, te presento a Laura Sur.",
+        files: &[],
+        first: true,
+        forwarded: None,
+        cc: &asked,
+    });
+    assert!(built.warnings.is_empty(), "{:?}", built.warnings);
+    assert_eq!(built.recipients, ["juan@client.example", "sur@lab.test"]);
+    assert_eq!(
+        built.follow.cc,
+        [Addr::new("sur@lab.test", Some("Laura Sur"))]
+    );
+    let sent = read(&built.raw).expect("the mail");
+    assert_eq!(addresses(&sent.to), ["juan@client.example"]);
+    assert_eq!(addresses(&sent.cc), ["sur@lab.test"]);
+}
+
+/// docs/digital-executive-v1-layer-3.md, step 3: a mail the ED was only copied on, here by a `+`
+/// form, is answered to its writer alone, with its `To` and `Cc` in `Cc`, never the ED: the ED that
+/// passed it the case, in `To`, gets the answer in copy and stays silent. The mark travels in the
+/// reply's params; a mail that names the ED in `To` carries none.
+#[test]
+fn the_answer_to_a_mail_the_ed_was_copied_on_goes_to_its_writer_with_the_rest_in_cc() {
+    let raw = mail(&[
+        "From: Juan <juan@client.example>",
+        "To: Laura Gate <gate@lab.test>",
+        "Cc: Laura <Laura+Ventas@lab.test>, ana@client.example",
+        "Subject: Re: Presupuesto",
+        "Message-ID: <CAF-juan-2@mail.gmail.com>",
+        "",
+        "Dale, ¿me mandan el presupuesto?",
+    ]);
+    let original = read(&raw).expect("a mail");
+    assert!(matches!(
+        original.notice(ED),
+        Some(Notice::Copy(copied)) if copied.place == Place::Cc
+    ));
+    let params = original.reply_params("CAF-juan-2@mail.gmail.com", ED);
+    assert!(params.copied);
+    let value = serde_json::to_value(&params).expect("the params");
+    assert_eq!(value["copied"], true);
+    assert_eq!(
+        serde_json::from_value::<ReplyParams>(value).expect("read back"),
+        params
+    );
+    let built = answer(&Answer {
+        ed: Ed {
+            address: ED,
+            name: None,
+        },
+        to: &original.reply_address().address,
+        params: &params,
+        text: "Juan, te paso el presupuesto.",
+        files: &[],
+        quote: None,
+        notice: false,
+        forwarded: None,
+        cc: &[],
+    });
+    let sent = read(&built.raw).expect("the answer");
+    assert_eq!(addresses(&sent.to), ["juan@client.example"]);
+    assert_eq!(addresses(&sent.cc), ["gate@lab.test", "ana@client.example"]);
+    assert_eq!(
+        built.recipients,
+        ["juan@client.example", "gate@lab.test", "ana@client.example"]
+    );
+    assert!(!built.follow.copied);
+
+    let written = read(&juans_answer(&make_id(ED)))
+        .expect("a mail")
+        .reply_params("CAF-juan-1@mail.gmail.com", ED);
+    assert!(!written.copied, "the ED is in To");
+    let value = serde_json::to_value(&written).expect("the params");
+    assert_eq!(value.get("copied"), None);
 }
