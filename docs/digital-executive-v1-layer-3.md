@@ -824,10 +824,12 @@ what is proposed).
      capability on another hive takes 11-14 s), and adds those that arrived to the turn's files (`TurnFiles`, a
      fourth list, shared with `ask_capability`).
    - The model gets their names, never their refs: `files: [{name, mime, size}]`, with what it may do with them
-     (*"case_write, case_tell and task_add send them by name"*), and the ones that did not arrive, named.
-   - A later result (`notify`) carries them as its message's attachments: they are its turn's received files,
+     (*"your answer carries them unless case_write, case_tell or task_add sends them by name"*), and the ones that
+     did not arrive, named.
+   - A later result (`notify`) carries them as its message's attachments: they are its turn's returned files,
      waited for as these.
-   - As any received file, it never goes in the ED's answer by itself: the ED decides (files §2).
+   - As a file the ED made, it goes in the ED's answer unless a message of the turn takes it (files §2): the answer
+     is the only way back to whoever asked, whom `case_tell` never writes to.
 6. **wf-generic: `reply` and `notify` take `files`.** A value resolved as `result` is (a `$ref` from `input.`,
    `state.` or `event.`), which at run time must be a list of at most 8 blob refs; anything else fails the action,
    loudly by default. `reply` puts it in its answer as `files`; `notify`, as its message's `attachments`, its text

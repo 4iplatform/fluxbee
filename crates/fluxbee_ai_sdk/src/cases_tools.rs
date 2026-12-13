@@ -20,8 +20,8 @@
 //! - **Each call writes once,** after what it sends: a message that went and was not recorded says
 //!   so (`not_recorded`), with an ERROR, and is never sent again by itself.
 //! - **A message carries files of the turn** (docs/digital-executive-v1-files.md §2), named in
-//!   `files` (`TurnFiles`): one the ED made, which then leaves the turn's answer; one of the message
-//!   it answers; one its alarm kept.
+//!   `files` (`TurnFiles`): one the ED made or a capability returned, which then leaves the turn's
+//!   answer; one of the message it answers; one its alarm kept.
 //! - **Between the EDs of one legal entity** (docs/digital-executive-v1-layer-3.md, step 3):
 //!   `case_write` and `case_tell` to an ED of it go by the internal path, a message between EDs
 //!   (`crate::between_eds`), counted against the fuse; `case_pass` passes a case's problem to its
@@ -257,7 +257,8 @@ const NOT_FORWARDABLE_MEANING: &str = "Your turn has no person's message to forw
 
 const FILES_INPUT: &str = "Files of your turn that go with it, by name: one you made in it \
     (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a \
-    capability returned (ask_capability). A file you made and send so leaves your reply.";
+    capability returned (ask_capability). One you made or a capability returned, sent so, leaves \
+    your reply.";
 
 /// The most bytes of a forwarded message's text that go inline beside the ED's message; past them,
 /// by its blob, as a turn's long text goes (docs/digital-executive-v1-forwards.md §2).
@@ -4317,6 +4318,7 @@ mod tests {
         assert_eq!(
             files
                 .take()
+                .made
                 .iter()
                 .map(|file| file.filename.as_str())
                 .collect::<Vec<_>>(),
@@ -4335,6 +4337,36 @@ mod tests {
                  with pedidos-semana.xlsx."
             )
         );
+        let _ = std::fs::remove_dir_all(&blob.blob_root);
+    }
+
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): a file a capability returned goes in the
+    /// turn's answer unless a message takes it. Named in one to Ana, it goes with it, by its blob,
+    /// and leaves the answer; the one nothing named stays in it.
+    #[tokio::test]
+    async fn a_file_a_capability_returned_leaves_the_answer_when_a_message_takes_it() {
+        let sy_timer = SyTimer::new();
+        let blob = blob_store("returned");
+        let informe = written(&blob, "informe.pdf");
+        let anexo = written(&blob, "anexo.pdf");
+        let origin = TurnOrigin {
+            returned: vec![informe.clone(), anexo.clone()],
+            ..mail_origin()
+        };
+        let files = Arc::new(TurnFiles::of_turn(&origin).in_blob(blob.clone()));
+        let (access, mut sent) = tools_with(&sy_timer, Some(ED), origin, files.clone());
+        let write = CaseWriteTool { access };
+
+        let answer = call(
+            &write,
+            json!({"to": "ana lopez", "text": "Subject: Informe\n\nVa el informe.",
+                   "what": "the report for Ana", "files": ["informe.pdf"]}),
+        )
+        .await;
+        assert_eq!(answer["status"], json!("ok"), "{answer}");
+        let message = sent.try_recv().expect("the message");
+        assert_eq!(message.payload["attachments"], json!([informe]));
+        assert_eq!(files.take().returned, [anexo]);
         let _ = std::fs::remove_dir_all(&blob.blob_root);
     }
 

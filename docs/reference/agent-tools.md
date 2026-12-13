@@ -1820,7 +1820,7 @@ Output:
           "type": "string"
         },
         "files": {
-          "description": "The files it returned, once in this hive's blob (it waits up to 20 s for them): your turn's now, which case_write, case_tell and task_add send by name. None goes in your reply by itself.",
+          "description": "The files it returned, once in this hive's blob (it waits up to 20 s for them): your turn's now. Your answer carries them unless case_write, case_tell or task_add sends them by name.",
           "items": {
             "properties": {
               "mime": {
@@ -2353,7 +2353,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). A file you made and send so leaves your reply.",
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). One you made or a capability returned, sent so, leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"
@@ -2467,7 +2467,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). A file you made and send so leaves your reply.",
+      "description": "Files of your turn that go with it, by name: one you made in it (generate_*_artifact), one of the message you answer, one your alarm keeps, or one a capability returned (ask_capability). One you made or a capability returned, sent so, leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"
@@ -2870,7 +2870,7 @@ Input:
       "type": "string"
     },
     "files": {
-      "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, one of the message you answer, or one a capability returned (ask_capability). When due, its turn lists them, and you send them then (case_write or case_tell). A file you made and keep so leaves your reply.",
+      "description": "Files of your turn the alarm keeps for its turn, by name: one you made in it, one of the message you answer, or one a capability returned (ask_capability). When due, its turn lists them, and you send them then (case_write or case_tell). One you made or a capability returned, kept so, leaves your reply.",
       "items": {
         "minLength": 1,
         "type": "string"

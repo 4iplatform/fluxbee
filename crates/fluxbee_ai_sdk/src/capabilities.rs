@@ -10,8 +10,8 @@
 //!   sequence moves), and sends a door a `CAPABILITY_REQUEST` within the turn, carrying the turn's
 //!   conversation (`CapabilityConversation`), which the model never writes. Its result is the
 //!   door's `CAPABILITY_REQUEST_RESPONSE`, whose files join the turn's once they are in the hive's
-//!   blob, the model reading their names, never their refs (docs/digital-executive-v1-layer-3.md
-//!   §14, step 4).
+//!   blob, and go in its answer unless a message takes them; the model reads their names, never
+//!   their refs (docs/digital-executive-v1-layer-3.md §14, step 4).
 //! - **Each turn of the conscious lists them** (`CapabilityDirectory::prompt_block`, FINDINGS
 //!   A-479): the same list, a block ahead of the message, so the model knows what each covers
 //!   without asking for the list first.
@@ -1096,10 +1096,11 @@ impl AskCapabilityTool {
     /// What the model reads of `files`, those `door`'s answer to `request_id` carries
     /// (docs/digital-executive-v1-layer-3.md §14, step 4): `files`, the name, type and size of each
     /// one that is in the hive's blob within `files_wait`, which joins the turn's files
-    /// (`TurnFiles::join_returned`); `files_missing`, the names of those that are not, or whose ref
-    /// is no blob's, past `MESSAGE_FILES_MAX` as well; and a `note` on what it may do with them.
-    /// Never their refs: the case tools name a file of the turn, and the blob's name is the
-    /// permission to read it (FINDINGS A-106).
+    /// (`TurnFiles::join_returned`) and goes in its answer unless a message takes it;
+    /// `files_missing`, the names of those that are not, or whose ref is no blob's, past
+    /// `MESSAGE_FILES_MAX` as well; and a `note` on what it may do with them, which names those the
+    /// answer has no room for. Never their refs: the case tools name a file of the turn, and the
+    /// blob's name is the permission to read it (FINDINGS A-106).
     async fn returned_files(
         &self,
         door: &str,
@@ -1131,9 +1132,11 @@ impl AskCapabilityTool {
             }
         }
         let refused = missing.len();
-        let (arrived, late) = self.files.join_returned(refs, self.files_wait).await;
+        let joined = self.files.join_returned(refs, self.files_wait).await;
         missing.extend(
-            late.iter()
+            joined
+                .missing
+                .iter()
                 .map(|file| file.filename_original.trim().to_string()),
         );
         // Their number alone: their names are the person's, their blobs' the permission to read
@@ -1143,7 +1146,8 @@ impl AskCapabilityTool {
                 node_name = %self.directory.node_name,
                 capability = %door,
                 request_id = %request_id,
-                files = arrived.len(),
+                files = joined.arrived.len(),
+                left_out = joined.left_out.len(),
                 "ask_capability: the capability's files joined the turn's"
             );
         } else {
@@ -1151,17 +1155,19 @@ impl AskCapabilityTool {
                 node_name = %self.directory.node_name,
                 capability = %door,
                 request_id = %request_id,
-                files = arrived.len(),
+                files = joined.arrived.len(),
+                left_out = joined.left_out.len(),
                 refused,
-                not_arrived = late.len(),
+                not_arrived = joined.missing.len(),
                 wait_ms = self.files_wait.as_millis() as u64,
                 "ask_capability: some of the capability's files are not the turn's"
             );
         }
         let mut view = Map::new();
         let mut note = Vec::new();
-        if !arrived.is_empty() {
-            let listed = arrived
+        if !joined.arrived.is_empty() {
+            let listed = joined
+                .arrived
                 .iter()
                 .map(|file| {
                     json!({
@@ -1173,13 +1179,28 @@ impl AskCapabilityTool {
                 .collect::<Vec<_>>();
             view.insert("files".to_string(), Value::Array(listed));
             note.push(
-                "Its files are your turn's now: case_write, case_tell and task_add send them by \
-                 name. None goes in your reply by itself.",
+                "Its files are your turn's now: your answer carries them unless case_write, \
+                 case_tell or task_add sends them by name."
+                    .to_string(),
             );
+        }
+        if !joined.left_out.is_empty() {
+            let names = joined
+                .left_out
+                .iter()
+                .map(|file| file.filename_original.trim())
+                .collect::<Vec<_>>();
+            note.push(format!(
+                "Your answer carries {MESSAGE_FILES_MAX} files at most, so it leaves out {}: only \
+                 a message that names them sends them.",
+                names.join(", ")
+            ));
         }
         if !missing.is_empty() {
             view.insert("files_missing".to_string(), json!(missing));
-            note.push("`files_missing` did not reach this hive's blob: they cannot be sent.");
+            note.push(
+                "`files_missing` did not reach this hive's blob: they cannot be sent.".to_string(),
+            );
         }
         if !note.is_empty() {
             view.insert("note".to_string(), json!(note.join(" ")));
@@ -1300,9 +1321,9 @@ impl AgentTool for AskCapabilityTool {
                                     }
                                 },
                                 "description": "The files it returned, once in this hive's blob \
-                                    (it waits up to 20 s for them): your turn's now, which \
-                                    case_write, case_tell and task_add send by name. None goes \
-                                    in your reply by itself."
+                                    (it waits up to 20 s for them): your turn's now. Your answer \
+                                    carries them unless case_write, case_tell or task_add sends \
+                                    them by name."
                             },
                             "files_missing": {
                                 "type": "array",
@@ -2202,8 +2223,8 @@ mod tests {
     /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the files of a door's answer join the
     /// turn's once they are in the hive's blob, waited for; the model reads their names, types and
     /// sizes, never their refs, with what it may do with them, and the names of those that did not
-    /// arrive or whose ref is no blob's. A case tool finds them by name; the answer does not carry
-    /// them by itself.
+    /// arrive or whose ref is no blob's. A case tool finds them by name, and the answer carries
+    /// those no message took.
     #[tokio::test]
     async fn the_files_of_an_answer_join_the_turns_once_in_the_blob() {
         let (router, mut harness) =
@@ -2256,8 +2277,9 @@ mod tests {
         assert_eq!(out["files_missing"], json!(["roto.pdf", "anexo.pdf"]));
         let note = out["note"].as_str().expect("a note");
         assert!(
-            note.contains("case_write, case_tell and task_add send them by name")
-                && note.contains("`files_missing`"),
+            note.contains("your answer carries them unless case_write, case_tell or task_add")
+                && note.contains("`files_missing`")
+                && !note.contains("leaves out"),
             "{note}"
         );
         let text = out.to_string();
@@ -2270,12 +2292,13 @@ mod tests {
             .named("case_write", &["informe.pdf".to_string()])
             .expect("arguments")
             .expect("found");
-        assert_eq!(named.blobs, [informe]);
+        assert_eq!(named.blobs, [informe.clone()]);
         assert!(files
             .named("case_tell", &["anexo.pdf".to_string()])
             .expect("arguments")
             .is_err());
-        assert!(files.take().is_empty());
+        // A name alone takes none: until a message takes it, the answer carries it.
+        assert_eq!(files.take().returned, [informe]);
         let _ = std::fs::remove_dir_all(&here);
         let _ = std::fs::remove_dir_all(&other_hive);
     }

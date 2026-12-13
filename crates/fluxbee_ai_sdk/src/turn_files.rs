@@ -2,14 +2,16 @@
 //! of the message it answers, those the alarm that woke it keeps, and those a capability returns
 //! in it (docs/digital-executive-v1-layer-3.md §14, step 4). A Digital Executive names them in a
 //! message of a case (`case_write`, `case_tell`) or keeps them with an alarm (`task_add`); the
-//! turn's answer carries the files it made that nothing took.
+//! turn's answer carries the files it made and those capabilities returned that nothing took
+//! (`AnswerFiles`), as many as one message carries.
 //!
 //! - **A file travels by the blob,** never in a message (docs/blob-annex-spec.md §1): a file the
 //!   agent made is written there once, when something takes it, and the message carries its
 //!   `BlobRef`. The files of the message it answers, those an alarm keeps and those a capability
 //!   returns are blobs already: a capability's are waited for, as they may come from another hive.
 //! - **A file a message or an alarm takes leaves the answer** (§0, point 2): the answer goes to
-//!   whoever wrote, and a case is told only to its own people.
+//!   whoever wrote, and a case is told only to its own people. Those of the message and of the
+//!   alarm never go in it by themselves.
 //! - **A name finds one file,** whatever its case: one it is not, or two it is, are refused, and
 //!   nothing goes.
 
@@ -62,7 +64,8 @@ pub enum KeptFile {
     /// and the new file takes no other place. It goes in the answer unless something takes it
     /// again.
     Replaced,
-    /// It was dropped: the turn made `MESSAGE_FILES_MAX` files already.
+    /// It was dropped: the turn made `MESSAGE_FILES_MAX` files already, or its answer carries as
+    /// many with those capabilities returned.
     Full,
 }
 
@@ -75,18 +78,27 @@ struct MadeFile {
     taken: bool,
 }
 
-/// The files of one turn: those its tools make (`keep`), which the answer carries unless a message
-/// or an alarm takes them (`take`); those of the message it answers, `text/v1`'s attachments; on
-/// the turn a task is due in, those its alarm kept; and those a capability returned in it
-/// (`join_returned`), which, as the message's, never go in the answer by themselves. A file
-/// generator keeps its file here and answers the model only the file's name, type and size, so the
-/// bytes never go back into the model's context (FINDINGS A-98, A-99).
+/// A file a capability returned in the turn, once in the blob.
+struct ReturnedFile {
+    blob: BlobRef,
+    /// Whether it is out of the answer: a message or an alarm took it, the answer did, or the
+    /// answer had no room for it when it came.
+    taken: bool,
+}
+
+/// The files of one turn: those its tools make (`keep`); those of the message it answers,
+/// `text/v1`'s attachments; on the turn a task is due in, those its alarm kept; and those
+/// capabilities returned in it (`join_returned`), or, on a capability's result that comes later,
+/// its attachments (`TurnOrigin::returned`). The answer carries those made and those returned that
+/// no message or alarm took (`take`). A file generator keeps its file here and answers the model
+/// only the file's name, type and size, so the bytes never go back into the model's context
+/// (FINDINGS A-98, A-99).
 pub struct TurnFiles {
     made: Mutex<Vec<MadeFile>>,
     received: Vec<BlobRef>,
     held: Vec<BlobRef>,
-    /// The files capabilities returned in the turn (`ask_capability`), once in the blob.
-    returned: Mutex<Vec<BlobRef>>,
+    /// The files capabilities returned in the turn, once in the blob.
+    returned: Mutex<Vec<ReturnedFile>>,
     /// The blob store a made file is written to when something takes it, and where a returned
     /// one is waited for: the node's own.
     blob: BlobConfig,
@@ -98,8 +110,52 @@ impl Default for TurnFiles {
     }
 }
 
+/// The files of a turn's answer (`TurnFiles::take`): those it made, which the answer writes to the
+/// blob, and those capabilities returned, in the blob already (docs/digital-executive-v1-layer-3.md
+/// §14, step 4). `MESSAGE_FILES_MAX` at most in all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnswerFiles {
+    /// The files the turn made that nothing took, in the order they were made.
+    pub made: Vec<AiUserArtifact>,
+    /// The files capabilities returned that nothing took, in the order they came.
+    pub returned: Vec<BlobRef>,
+}
+
+impl AnswerFiles {
+    /// Whether the answer carries no file.
+    pub fn is_empty(&self) -> bool {
+        self.made.is_empty() && self.returned.is_empty()
+    }
+
+    /// Their names, those made first.
+    pub fn names(&self) -> Vec<&str> {
+        self.made
+            .iter()
+            .map(|file| file.filename.as_str())
+            .chain(
+                self.returned
+                    .iter()
+                    .map(|file| file.filename_original.as_str()),
+            )
+            .collect()
+    }
+}
+
+/// What `TurnFiles::join_returned` did with the files a capability returned.
+#[derive(Debug)]
+pub(crate) struct JoinedFiles {
+    /// Those in the blob, files of the turn from now on, each name once.
+    pub(crate) arrived: Vec<BlobRef>,
+    /// Those that did not arrive: no files of the turn.
+    pub(crate) missing: Vec<BlobRef>,
+    /// Those of `arrived` the answer has no room for (`MESSAGE_FILES_MAX` in all): only a message
+    /// that names them sends them.
+    pub(crate) left_out: Vec<BlobRef>,
+}
+
 /// The files `TurnFiles::named` found: their blobs, in the order named, and which of them the turn
-/// made, which leave the answer once they went (`TurnFiles::took`).
+/// made. Those and the ones capabilities returned leave the answer once they went
+/// (`TurnFiles::took`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct NamedFiles {
     pub(crate) blobs: Vec<BlobRef>,
@@ -180,9 +236,23 @@ impl TurnFiles {
         }
     }
 
-    /// The files of the turn `origin` comes from: its message's, and those its alarm kept.
+    /// The files of the turn `origin` comes from: its message's, those its alarm kept, and, on a
+    /// capability's result that comes later, those it returned (`join`).
     pub fn of_turn(origin: &TurnOrigin) -> Self {
-        Self::new(origin.received.clone(), origin.held.clone())
+        let files = Self::new(origin.received.clone(), origin.held.clone());
+        let (joined, left_out) = files.join(origin.returned.clone());
+        if !left_out.is_empty() {
+            // Their number alone: their names and blobs are the permission to read them
+            // (FINDINGS A-106).
+            tracing::warn!(
+                files = joined.len(),
+                left_out = left_out.len(),
+                max = MESSAGE_FILES_MAX,
+                "a capability's result carries more files than one answer does: those past it go \
+                 only by name"
+            );
+        }
+        files
     }
 
     /// These files, a made one written to `blob` when something takes it: a test's store.
@@ -199,7 +269,7 @@ impl TurnFiles {
     }
 
     /// The files returned so far, whatever a call that panicked holding them left.
-    fn returned(&self) -> MutexGuard<'_, Vec<BlobRef>> {
+    fn returned(&self) -> MutexGuard<'_, Vec<ReturnedFile>> {
         self.returned
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -207,29 +277,64 @@ impl TurnFiles {
 
     /// Joins `files`, which a capability returned in this turn, to the turn's
     /// (docs/digital-executive-v1-layer-3.md §14, step 4): each is waited for in the blob, `wait`
-    /// at most for all of them (`wait_for_files`). Those that arrived are the turn's from now on,
-    /// a file of a name returned before in the earlier one's place, as a file made again under its
-    /// name is (`keep`); they are given back first, each name once, and those that did not arrive
-    /// second.
-    pub(crate) async fn join_returned(
-        &self,
-        files: Vec<BlobRef>,
-        wait: Duration,
-    ) -> (Vec<BlobRef>, Vec<BlobRef>) {
+    /// at most for all of them (`wait_for_files`), and those that arrived are the turn's from now
+    /// on (`join`).
+    pub(crate) async fn join_returned(&self, files: Vec<BlobRef>, wait: Duration) -> JoinedFiles {
         let missing = wait_for_files(&self.blob, &files, wait).await;
-        let mut arrived = Vec::new();
-        for file in files.into_iter().filter(|file| !missing.contains(file)) {
-            put_by_name(&mut arrived, file);
+        let arrived = files
+            .into_iter()
+            .filter(|file| !missing.contains(file))
+            .collect();
+        let (arrived, left_out) = self.join(arrived);
+        JoinedFiles {
+            arrived,
+            missing,
+            left_out,
         }
+    }
+
+    /// Joins `files`, a capability's, in the blob, to the turn's: each name once, a file of a name
+    /// returned before in the earlier one's place, as a file made again under its name is (`keep`).
+    /// The answer carries each unless something takes it, while it has room, `MESSAGE_FILES_MAX`
+    /// in all with those made; the ones past it stay out of the answer, files of the turn a
+    /// message may name. Gives back those joined and, of them, those the answer leaves out.
+    fn join(&self, files: Vec<BlobRef>) -> (Vec<BlobRef>, Vec<BlobRef>) {
+        let mut joined = Vec::new();
+        for file in files {
+            put_by_name(&mut joined, file);
+        }
+        let made = self.made().iter().filter(|made| !made.taken).count();
         let mut returned = self.returned();
-        for file in &arrived {
-            put_by_name(&mut returned, file.clone());
+        returned.retain(|earlier| {
+            !joined
+                .iter()
+                .any(|file| same_name(&file.filename_original, &earlier.blob.filename_original))
+        });
+        let carried = made + returned.iter().filter(|earlier| !earlier.taken).count();
+        let mut room = MESSAGE_FILES_MAX.saturating_sub(carried);
+        let mut left_out = Vec::new();
+        for file in &joined {
+            let taken = room == 0;
+            if taken {
+                left_out.push(file.clone());
+            } else {
+                room -= 1;
+            }
+            returned.push(ReturnedFile {
+                blob: file.clone(),
+                taken,
+            });
         }
-        (arrived, missing)
+        (joined, left_out)
     }
 
     /// Keeps `file`, made in this turn (`KeptFile`).
     pub fn keep(&self, file: AiUserArtifact) -> KeptFile {
+        let returned = self
+            .returned()
+            .iter()
+            .filter(|returned| !returned.taken)
+            .count();
         let mut made = self.made();
         let fresh = |file| MadeFile {
             file,
@@ -243,24 +348,39 @@ impl TurnFiles {
             *earlier = fresh(file);
             return KeptFile::Replaced;
         }
-        if made.len() >= MESSAGE_FILES_MAX {
+        let carried = made.iter().filter(|made| !made.taken).count() + returned;
+        if made.len() >= MESSAGE_FILES_MAX || carried >= MESSAGE_FILES_MAX {
             return KeptFile::Full;
         }
         made.push(fresh(file));
         KeptFile::Added
     }
 
-    /// The files made that nothing took, for the turn's answer, in the order they were made. Each
-    /// is given once: the answer takes it.
-    pub fn take(&self) -> Vec<AiUserArtifact> {
-        self.made()
+    /// The files of the turn's answer (`AnswerFiles`): those made and those capabilities returned
+    /// that nothing took, in the order they were made and came, `MESSAGE_FILES_MAX` at most in all,
+    /// those made first. Each is given once: the answer takes it.
+    pub fn take(&self) -> AnswerFiles {
+        let made = self
+            .made()
             .iter_mut()
             .filter(|made| !made.taken)
             .map(|made| {
                 made.taken = true;
                 made.file.clone()
             })
-            .collect()
+            .collect::<Vec<_>>();
+        let room = MESSAGE_FILES_MAX.saturating_sub(made.len());
+        let returned = self
+            .returned()
+            .iter_mut()
+            .filter(|returned| !returned.taken)
+            .take(room)
+            .map(|returned| {
+                returned.taken = true;
+                returned.blob.clone()
+            })
+            .collect();
+        AnswerFiles { made, returned }
     }
 
     /// The files `names` names, each once, in the order named (`NamedFiles`): a file made in this
@@ -293,7 +413,11 @@ impl TurnFiles {
             Ok(blob) => blob,
             Err(err) => return Ok(Err(not_written(tool, &err.to_string()))),
         };
-        let returned = self.returned().clone();
+        let returned = self
+            .returned()
+            .iter()
+            .map(|returned| returned.blob.clone())
+            .collect::<Vec<_>>();
         let mut made = self.made();
         for name in wanted {
             let ours = made
@@ -366,12 +490,21 @@ impl TurnFiles {
         Ok(Ok(named))
     }
 
-    /// The files of `named` went in a message, or an alarm keeps them: those the turn made leave
-    /// its answer.
+    /// The files of `named` went in a message, or an alarm keeps them: those the turn made and
+    /// those capabilities returned leave its answer.
     pub(crate) fn took(&self, named: &NamedFiles) {
         for made in self.made().iter_mut() {
             if named.made.contains(&made.file.filename) {
                 made.taken = true;
+            }
+        }
+        for returned in self.returned().iter_mut() {
+            if named
+                .blobs
+                .iter()
+                .any(|blob| blob.blob_name == returned.blob.blob_name)
+            {
+                returned.taken = true;
             }
         }
     }
@@ -545,20 +678,23 @@ mod tests {
             .expect("found");
         assert_eq!(again.blobs[0], named.blobs[0]);
 
-        // Until it went, the answer has it; then only the file nothing took.
+        // Until it went, the answer has it; then only the file nothing took. The message's file
+        // and the alarm's never go in it.
         files.took(&named);
+        let answer = files.take();
         assert_eq!(
-            files
-                .take()
+            answer
+                .made
                 .iter()
                 .map(|file| file.filename.as_str())
                 .collect::<Vec<_>>(),
             ["resumen.csv"]
         );
+        assert!(answer.returned.is_empty());
         assert!(files.take().is_empty());
         // Made again, it is a new file: the answer has it, unless something takes it again.
         assert_eq!(files.keep(made("ventas.csv")), KeptFile::Replaced);
-        assert_eq!(files.take().len(), 1);
+        assert_eq!(files.take().made.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -639,7 +775,7 @@ mod tests {
     /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the files a capability returned are the
     /// turn's once in its blob, waited for, one that comes during the wait too; one that does not
     /// come is given back, and is no file of the turn. A name finds them as any file of the turn,
-    /// a name returned again the later file, and none goes in the answer by itself.
+    /// a name returned again the later file. The answer carries those no message took.
     #[tokio::test]
     async fn a_capabilitys_files_are_the_turns_once_they_arrive() {
         let (root, other_hive) = (blob_root("returned"), blob_root("returned-elsewhere"));
@@ -655,15 +791,16 @@ mod tests {
                 arrive(&from, &to, &late);
             })
         };
-        let (arrived, missing) = files
+        let joined = files
             .join_returned(
                 vec![informe.clone(), late.clone(), never.clone()],
                 Duration::from_secs(2),
             )
             .await;
         syncthing.await.expect("Syncthing");
-        assert_eq!(arrived, [informe.clone(), late.clone()]);
-        assert_eq!(missing, [never]);
+        assert_eq!(joined.arrived, [informe.clone(), late.clone()]);
+        assert_eq!(joined.missing, [never]);
+        assert!(joined.left_out.is_empty());
 
         let named = files
             .named(
@@ -672,7 +809,7 @@ mod tests {
             )
             .expect("arguments")
             .expect("found");
-        assert_eq!(named.blobs[..2], [informe, late]);
+        assert_eq!(named.blobs[..2], [informe, late.clone()]);
         let refusal = files
             .named("case_write", &names(&["nunca.pdf"]))
             .expect("arguments")
@@ -687,10 +824,10 @@ mod tests {
         // Returned again under its name, the later file; under the name of the message's, two.
         let again = received(&root, "informe.pdf", b"%PDF-1.7 informe, again");
         let other = received(&root, "pedido.pdf", b"%PDF-1.7 another pedido");
-        let (arrived, missing) = files
-            .join_returned(vec![again.clone(), other], Duration::ZERO)
+        let joined = files
+            .join_returned(vec![again.clone(), other.clone()], Duration::ZERO)
             .await;
-        assert_eq!((arrived.len(), missing.len()), (2, 0));
+        assert_eq!((joined.arrived.len(), joined.missing.len()), (2, 0));
         let named = files
             .named("task_add", &names(&["informe.pdf"]))
             .expect("arguments")
@@ -705,10 +842,60 @@ mod tests {
             ),
             TWO_FILES_NAMED
         );
-        // As the message's, they never go in the answer by themselves.
+        // The answer carries those nothing took, in the order they came, once: a name alone takes
+        // none, the message or the alarm that took it does.
+        files.took(&named);
+        assert_eq!(
+            files.take(),
+            AnswerFiles {
+                made: Vec::new(),
+                returned: vec![late, other],
+            }
+        );
         assert!(files.take().is_empty());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other_hive);
+    }
+
+    /// Step 4: a turn's answer carries `MESSAGE_FILES_MAX` files at most, those made and those
+    /// returned. A returned file past them stays a file of the turn, out of the answer, and is
+    /// given back as such; a file made past them is not made. On a capability's result that comes
+    /// later, its attachments are the turn's returned files, which the answer carries.
+    #[tokio::test]
+    async fn the_answer_carries_eight_files_at_most_of_those_made_and_returned() {
+        let root = blob_root("room");
+        let files = TurnFiles::default().in_blob(store(&root));
+        for at in 0..6 {
+            assert_eq!(files.keep(made(&format!("f{at}.csv"))), KeptFile::Added);
+        }
+        let returned = (0..3)
+            .map(|at| {
+                received(
+                    &root,
+                    &format!("r{at}.pdf"),
+                    format!("%PDF r{at}").as_bytes(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let joined = files.join_returned(returned.clone(), Duration::ZERO).await;
+        assert_eq!(joined.arrived, returned);
+        assert_eq!(joined.left_out, returned[2..]);
+        assert_eq!(files.keep(made("one-more.csv")), KeptFile::Full);
+        let named = files
+            .named("case_write", &names(&["r2.pdf"]))
+            .expect("arguments")
+            .expect("a file of the turn");
+        assert_eq!(named.blobs, returned[2..]);
+        let answer = files.take();
+        assert_eq!(answer.made.len(), 6);
+        assert_eq!(answer.returned, returned[..2]);
+
+        let origin = TurnOrigin {
+            returned: returned.clone(),
+            ..TurnOrigin::default()
+        };
+        assert_eq!(TurnFiles::of_turn(&origin).take().returned, returned);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The answer's files: at most `MESSAGE_FILES_MAX` made, a name made again in the place of the
@@ -721,6 +908,6 @@ mod tests {
         }
         assert_eq!(files.keep(made("one-more.csv")), KeptFile::Full);
         assert_eq!(files.keep(made("f3.csv")), KeptFile::Replaced);
-        assert_eq!(files.take().len(), MESSAGE_FILES_MAX);
+        assert_eq!(files.take().made.len(), MESSAGE_FILES_MAX);
     }
 }

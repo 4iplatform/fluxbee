@@ -37,6 +37,11 @@ pub struct AiFinalOutput {
     pub text: Option<String>,
     #[serde(default)]
     pub artifacts: Vec<AiUserArtifact>,
+    /// Files in the blob already, which the reply carries as they are, after its artifacts: those
+    /// a capability returned in the turn that no message took (docs/digital-executive-v1-layer-3.md
+    /// §14, step 4).
+    #[serde(default)]
+    pub files: Vec<BlobRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,14 +63,21 @@ impl AiBehaviorOutput {
 
 impl AiFinalOutput {
     pub fn new(text: Option<String>, artifacts: Vec<AiUserArtifact>) -> Self {
-        Self { text, artifacts }
+        Self {
+            text,
+            artifacts,
+            files: Vec::new(),
+        }
     }
 
     pub fn with_text(text: impl Into<String>) -> Self {
-        Self {
-            text: Some(text.into()),
-            artifacts: Vec::new(),
-        }
+        Self::new(Some(text.into()), Vec::new())
+    }
+
+    /// This output, carrying `files`, in the blob already, after its artifacts.
+    pub fn with_files(mut self, files: Vec<BlobRef>) -> Self {
+        self.files = files;
+        self
     }
 }
 
@@ -126,7 +138,8 @@ pub fn build_ai_behavior_response_with_options(
             build_text_response_with_options(content, vec![], options)
         }
         AiBehaviorOutput::Final(final_output) => {
-            let attachments = materialize_user_artifacts(&final_output.artifacts, options)?;
+            let mut attachments = materialize_user_artifacts(&final_output.artifacts, options)?;
+            attachments.extend(final_output.files);
             let text = final_output.text.unwrap_or_default();
             build_text_response_with_options(text, attachments, options)
         }
@@ -286,6 +299,44 @@ mod tests {
             path.exists(),
             "artifact should be promoted to active blob storage"
         );
+    }
+
+    /// docs/digital-executive-v1-layer-3.md §14, step 4: the files of a final output, in the blob
+    /// already (a capability's), go as they are, after its artifacts.
+    #[test]
+    fn final_output_carries_its_files_after_its_artifacts() {
+        let root = temp_blob_root();
+        let options = TextResponseOptions {
+            blob_root: Some(root.clone()),
+            ..TextResponseOptions::default()
+        };
+        let informe = BlobRef {
+            ref_type: "blob_ref".to_string(),
+            blob_name: "informe_0123456789abcdef.pdf".to_string(),
+            size: 9,
+            mime: "application/pdf".to_string(),
+            filename_original: "informe.pdf".to_string(),
+            spool_day: "2026-12-13".to_string(),
+        };
+        let output = AiBehaviorOutput::final_output(
+            AiFinalOutput::new(
+                Some("here they are".to_string()),
+                vec![AiUserArtifact::new(
+                    b"col1,col2\n1,2\n".to_vec(),
+                    "text/csv",
+                    "reporte.csv",
+                )],
+            )
+            .with_files(vec![informe.clone()]),
+        );
+
+        let payload = build_ai_behavior_response_with_options(output, &options).expect("payload");
+        let parsed = TextV1Payload::from_value(&payload).expect("text payload should parse");
+        assert_eq!(parsed.content.as_deref(), Some("here they are"));
+        assert_eq!(parsed.attachments.len(), 2);
+        assert_eq!(parsed.attachments[0].filename_original, "reporte.csv");
+        assert_eq!(parsed.attachments[1], informe);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

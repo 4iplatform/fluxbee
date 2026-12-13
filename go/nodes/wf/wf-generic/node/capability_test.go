@@ -616,6 +616,42 @@ func TestFilesThatAreNoBlobRefsFailTheAnswer(t *testing.T) {
 	}
 }
 
+// A $ref with a default gives it when its path holds no files, the agent's answer having no
+// attachments or null ones: the reply or the notify goes with none, and nothing fails
+// (docs/digital-executive-v1-layer-3.md §14, step 4).
+func TestFilesWithADefaultCarryNoneWhenTheAnswerHasNone(t *testing.T) {
+	disp := &mockDispatcher{l2name: testNodeName}
+	actx := makeActx(t, disp, &mockTimerSender{})
+	def, err := LoadDefinitionBytes([]byte(doorWorkflowJSON), "", fixedClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstance(def, "wfi:1", "wfi:1", def.WorkflowType, map[string]any{}, fixedClock)
+	inst.request = &capabilityRequest{RequestID: "r-1", Sender: "AI.ed1@motherbee", SenderUUID: "conscious-uuid", TraceID: "trace-r-1",
+		Conversation: json.RawMessage(personConversation)}
+	files := map[string]any{"$ref": "event.payload.attachments", "default": []any{}}
+	for _, payload := range []string{`{"type":"text","content":"x"}`, `{"type":"text","content":"x","attachments":null}`} {
+		event := msgWithName("ANSWER")
+		event.Payload = json.RawMessage(payload)
+		for _, action := range []ActionDefinition{
+			{Type: "reply", Status: "done", Files: files},
+			{Type: "notify", Status: "done", Files: files},
+		} {
+			inst.request.Replied = ""
+			if action.Type == "notify" {
+				inst.request.Replied = wfcel.AnswerPending
+			}
+			sent := len(disp.sent)
+			if err := executeAction(context.Background(), "a", action, inst, event, actx, nil); err != nil || len(disp.sent) != sent+1 {
+				t.Fatalf("%s with %s: %v, sent %d", action.Type, payload, err, len(disp.sent)-sent)
+			}
+			if got := string(disp.sent[sent].Payload); strings.Contains(got, `"files"`) || strings.Contains(got, `"attachments"`) || strings.Contains(got, "Files:") {
+				t.Fatalf("%s with %s carries no files: %s", action.Type, payload, got)
+			}
+		}
+	}
+}
+
 // WF_HELP is the capability's interface: a door answers it to the consciouses its start_from takes,
 // checked in identity as a request is, with its request actions; any other agent is refused, and so
 // is every other control verb.

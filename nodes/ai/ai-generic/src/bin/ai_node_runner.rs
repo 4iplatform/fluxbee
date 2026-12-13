@@ -984,15 +984,16 @@ impl AiNode for GenericAiNode {
             }
         };
 
-        // A capability's later result carries its files as attachments
+        // A capability's later result carries the files it returned as attachments
         // (docs/digital-executive-v1-layer-3.md §14, step 4): from a door on another hive they come
         // by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6), after the result, so
         // its turn waits for them as `ask_capability` waits for those of an answer, before the
-        // model reads them and a case tool names them.
-        if capability_result.is_some() && !behavior_ctx.origin.received.is_empty() {
+        // model reads them. Those that arrived are the turn's, which its answer carries unless a
+        // message takes them; the others are none.
+        if capability_result.is_some() && !behavior_ctx.origin.returned.is_empty() {
             let missing = fluxbee_ai_sdk::wait_for_files(
                 &fluxbee_sdk::blob::BlobConfig::default(),
-                &behavior_ctx.origin.received,
+                &behavior_ctx.origin.returned,
                 fluxbee_ai_sdk::RETURNED_FILES_WAIT,
             )
             .await;
@@ -1002,10 +1003,14 @@ impl AiNode for GenericAiNode {
                 tracing::warn!(
                     node_name = %self.node_name,
                     trace_id = %msg.routing.trace_id,
-                    files = behavior_ctx.origin.received.len(),
+                    files = behavior_ctx.origin.returned.len(),
                     not_arrived = missing.len(),
                     "a capability's result came without some of its files in this hive's blob"
                 );
+                behavior_ctx
+                    .origin
+                    .returned
+                    .retain(|file| !missing.contains(file));
             }
         }
         let (input, resolved_user_input): (String, Option<ResolvedModelInput>) =
@@ -1697,13 +1702,18 @@ impl GenericAiNode {
     /// never the text. The text can carry the link of a page `publish_html_page` published, and
     /// the link is the key to the page (FINDINGS A-95).
     fn log_final_output(&self, ctx: &BehaviorContext, output: &AiBehaviorOutput) {
-        let (artifact_filenames, text_len) = match output {
-            AiBehaviorOutput::Text(text) => (Vec::new(), text.len()),
+        let (artifact_filenames, returned_filenames, text_len) = match output {
+            AiBehaviorOutput::Text(text) => (Vec::new(), Vec::new(), text.len()),
             AiBehaviorOutput::Final(final_output) => (
                 final_output
                     .artifacts
                     .iter()
                     .map(|artifact| artifact.filename.as_str())
+                    .collect::<Vec<_>>(),
+                final_output
+                    .files
+                    .iter()
+                    .map(|file| file.filename_original.as_str())
                     .collect::<Vec<_>>(),
                 final_output.text.as_deref().map_or(0, str::len),
             ),
@@ -1713,8 +1723,9 @@ impl GenericAiNode {
             thread_id = ?ctx.thread_id,
             src_ilk = ?ctx.src_ilk,
             artifact_filenames = ?artifact_filenames,
+            returned_filenames = ?returned_filenames,
             text_len,
-            "reply carries the files its tools made"
+            "reply carries the files its tools made or capabilities returned"
         );
     }
 
@@ -4296,7 +4307,7 @@ fn tool_loop_system_prompt(
 /// that is not the contract's does.
 fn tool_loop_answer(
     text: Option<String>,
-    files: Vec<AiUserArtifact>,
+    files: fluxbee_ai_sdk::AnswerFiles,
     links: &[String],
     contract: Option<&MessageContract>,
 ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
@@ -4327,13 +4338,14 @@ fn reply_text(output: &AiBehaviorOutput) -> &str {
 }
 
 /// The reply of one message's tool loop (FINDINGS A-98, A-99): the model's `text`
-/// (`tool_loop_text`), with every file its tools made, in the order they were made, and with each
-/// of the `links` its pages were published at that the text does not carry, on a line of its own,
-/// so a published link reaches the person even when the model leaves it out. A loop that made
-/// files and left no text gets a fixed line naming them. `None` with no text, no file and no link.
+/// (`tool_loop_text`), with the turn's `files`, those its tools made in the order they were made,
+/// then those capabilities returned (docs/digital-executive-v1-layer-3.md §14, step 4), and with
+/// each of the `links` its pages were published at that the text does not carry, on a line of its
+/// own, so a published link reaches the person even when the model leaves it out. A loop with
+/// files and no text gets a fixed line naming them. `None` with no text, no file and no link.
 fn tool_loop_output(
     text: Option<String>,
-    files: Vec<AiUserArtifact>,
+    files: fluxbee_ai_sdk::AnswerFiles,
     links: &[String],
 ) -> Option<AiBehaviorOutput> {
     let text = text.filter(|text| !text.trim().is_empty());
@@ -4362,9 +4374,9 @@ fn tool_loop_output(
     if files.is_empty() {
         return text.map(AiBehaviorOutput::text);
     }
-    Some(AiBehaviorOutput::final_output(AiFinalOutput::new(
-        text, files,
-    )))
+    Some(AiBehaviorOutput::final_output(
+        AiFinalOutput::new(text, files.made).with_files(files.returned),
+    ))
 }
 
 /// The text of one tool loop's reply: the model's final text or, when that is blank, the last text
@@ -4448,16 +4460,12 @@ fn published_links(items: &[FunctionLoopItem]) -> Vec<String> {
 }
 
 /// The reply's text when the model wrote none: the generators' fixed line, naming the files.
-fn files_fallback_line(files: &[AiUserArtifact]) -> String {
-    let names = files
-        .iter()
-        .map(|file| file.filename.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    if files.len() == 1 {
-        format!("Here is the requested file: {names}")
+fn files_fallback_line(files: &fluxbee_ai_sdk::AnswerFiles) -> String {
+    let names = files.names();
+    if names.len() == 1 {
+        format!("Here is the requested file: {}", names[0])
     } else {
-        format!("Here are the requested files: {names}")
+        format!("Here are the requested files: {}", names.join(", "))
     }
 }
 
@@ -11696,7 +11704,7 @@ mod tests {
 
     /// The one file a call kept for the reply.
     fn kept_file(files: &TurnFiles) -> AiUserArtifact {
-        let mut kept = files.take();
+        let mut kept = files.take().made;
         assert_eq!(kept.len(), 1, "one call, one file");
         kept.remove(0)
     }
@@ -11759,7 +11767,7 @@ mod tests {
         .await
         .expect("html tool should succeed");
 
-        let kept = files.take();
+        let kept = files.take().made;
         let names = kept
             .iter()
             .map(|file| (file.filename.as_str(), file.mime.as_str()))
@@ -12282,21 +12290,28 @@ mod tests {
         assert_eq!(refused["retryable"], json!(false));
     }
 
-    /// A model that writes no text after its files gets a fixed line naming them; a loop that made
-    /// no file leaves the reply to the model's text, and one with no text either has no reply.
+    /// A model that writes no text after its files gets a fixed line naming them, those made and
+    /// those capabilities returned; a loop with no file leaves the reply to the model's text, and
+    /// one with no text either has no reply.
     #[test]
     fn a_reply_without_the_models_text_names_its_files() {
+        use fluxbee_ai_sdk::AnswerFiles;
         let file = |name: &str| AiUserArtifact::new(b"x".to_vec(), "text/plain", name);
+        let made = |made: Vec<AiUserArtifact>| AnswerFiles {
+            made,
+            ..AnswerFiles::default()
+        };
         assert_eq!(
-            tool_loop_output(Some("hello".to_string()), Vec::new(), &[]),
+            tool_loop_output(Some("hello".to_string()), AnswerFiles::default(), &[]),
             Some(AiBehaviorOutput::text("hello"))
         );
         assert_eq!(
-            tool_loop_output(Some(" ".to_string()), Vec::new(), &[]),
+            tool_loop_output(Some(" ".to_string()), AnswerFiles::default(), &[]),
             None
         );
-        assert_eq!(tool_loop_output(None, Vec::new(), &[]), None);
-        let Some(AiBehaviorOutput::Final(one)) = tool_loop_output(None, vec![file("a.txt")], &[])
+        assert_eq!(tool_loop_output(None, AnswerFiles::default(), &[]), None);
+        let Some(AiBehaviorOutput::Final(one)) =
+            tool_loop_output(None, made(vec![file("a.txt")]), &[])
         else {
             panic!("a reply with its file");
         };
@@ -12306,7 +12321,7 @@ mod tests {
         );
         let Some(AiBehaviorOutput::Final(two)) = tool_loop_output(
             Some("  ".to_string()),
-            vec![file("a.txt"), file("b.txt")],
+            made(vec![file("a.txt"), file("b.txt")]),
             &[],
         ) else {
             panic!("a reply with its files");
@@ -12315,6 +12330,73 @@ mod tests {
             two.text.as_deref(),
             Some("Here are the requested files: a.txt, b.txt")
         );
+        let informe = fluxbee_sdk::blob::BlobRef {
+            ref_type: "blob_ref".to_string(),
+            blob_name: "informe_0123456789abcdef.pdf".to_string(),
+            size: 9,
+            mime: "application/pdf".to_string(),
+            filename_original: "informe.pdf".to_string(),
+            spool_day: "2026-12-13".to_string(),
+        };
+        let both = AnswerFiles {
+            made: vec![file("a.txt")],
+            returned: vec![informe.clone()],
+        };
+        let Some(AiBehaviorOutput::Final(three)) = tool_loop_output(None, both, &[]) else {
+            panic!("a reply with its files");
+        };
+        assert_eq!(
+            three.text.as_deref(),
+            Some("Here are the requested files: a.txt, informe.pdf")
+        );
+        assert_eq!((three.artifacts.len(), three.files), (1, vec![informe]));
+    }
+
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): on a capability's result that comes
+    /// later, the files it returned go in the reply as they are, down to the text/v1 payload an IO
+    /// node receives.
+    #[tokio::test]
+    async fn the_reply_carries_the_files_a_capability_returned() {
+        let informe = fluxbee_sdk::blob::BlobRef {
+            ref_type: "blob_ref".to_string(),
+            blob_name: "informe_0123456789abcdef.pdf".to_string(),
+            size: 9,
+            mime: "application/pdf".to_string(),
+            filename_original: "informe.pdf".to_string(),
+            spool_day: "2026-12-13".to_string(),
+        };
+        let origin = TurnOrigin {
+            returned: vec![informe.clone()],
+            ..TurnOrigin::default()
+        };
+        let files = Arc::new(TurnFiles::of_turn(&origin));
+        let tools = test_node()
+            .build_tool_registry(&BehaviorContext::default(), &files)
+            .expect("registry");
+        let model = ScriptedModel::new(Vec::new(), None).with_call_text("Here is your PDF.");
+        let output = run_tool_loop_with(&model, &tools, &files)
+            .await
+            .expect("a reply");
+        let AiBehaviorOutput::Final(reply) = &output else {
+            panic!("a reply with its file: {output:?}");
+        };
+        assert_eq!(reply.text.as_deref(), Some("Here is your PDF."));
+        assert!(reply.artifacts.is_empty());
+        assert_eq!(reply.files, [informe.clone()]);
+
+        let blob_root =
+            std::env::temp_dir().join(format!("ai-generic-returned-{}", Uuid::new_v4()));
+        let payload = fluxbee_ai_sdk::build_ai_behavior_response_with_options(
+            output.clone(),
+            &fluxbee_ai_sdk::TextResponseOptions {
+                blob_root: Some(blob_root.clone()),
+                ..fluxbee_ai_sdk::TextResponseOptions::default()
+            },
+        )
+        .expect("the reply's payload");
+        let text = fluxbee_sdk::payload::TextV1Payload::from_value(&payload).expect("text/v1");
+        assert_eq!(text.attachments, [informe]);
+        let _ = fs::remove_dir_all(blob_root);
     }
 
     /// The reply is the model's final text, and text it writes alongside a tool call is not sent;
@@ -12574,8 +12656,11 @@ mod tests {
         // With files: after the fixed line, and each link once.
         let file = AiUserArtifact::new(b"x".to_vec(), "text/plain", "a.txt");
         let links = [LINK.to_string()];
-        let Some(AiBehaviorOutput::Final(with_file)) = tool_loop_output(None, vec![file], &links)
-        else {
+        let files = fluxbee_ai_sdk::AnswerFiles {
+            made: vec![file],
+            ..fluxbee_ai_sdk::AnswerFiles::default()
+        };
+        let Some(AiBehaviorOutput::Final(with_file)) = tool_loop_output(None, files, &links) else {
             panic!("a reply with its file");
         };
         assert_eq!(
@@ -13175,21 +13260,23 @@ mod tests {
     fn under_a_menu_the_evaluations_reply_is_the_text_the_person_gets() {
         const LINK: &str = "https://fluxbee.example/public/k3y";
         let contract = sample_menu_contract();
-        let file = || {
-            vec![AiUserArtifact::new(
+        let file = || fluxbee_ai_sdk::AnswerFiles {
+            made: vec![AiUserArtifact::new(
                 b"x".to_vec(),
                 "text/plain",
                 "pedido.csv",
-            )]
+            )],
+            ..fluxbee_ai_sdk::AnswerFiles::default()
         };
+        let none = fluxbee_ai_sdk::AnswerFiles::default;
         let link = [LINK.to_string()];
         let files_line = "Here is the requested file: pedido.csv";
         for (reply, files, links, delivered) in [
             ("", file(), &[][..], files_line.to_string()),
-            ("", Vec::new(), &link[..], LINK.to_string()),
+            ("", none(), &link[..], LINK.to_string()),
             (
                 "Here is the page.",
-                Vec::new(),
+                none(),
                 &link[..],
                 format!("Here is the page.\n{LINK}"),
             ),
@@ -13197,12 +13284,12 @@ mod tests {
             // Left as the model wrote it.
             (
                 "Your page: https://fluxbee.example/public/k3y",
-                Vec::new(),
+                none(),
                 &link[..],
                 format!("Your page: {LINK}"),
             ),
             ("Done.", file(), &[][..], "Done.".to_string()),
-            ("", Vec::new(), &[][..], String::new()),
+            ("", none(), &[][..], String::new()),
         ] {
             let model_text = json!({"reply": reply, "option": "answer"}).to_string();
             let answer = tool_loop_answer(Some(model_text), files, links, Some(&contract))

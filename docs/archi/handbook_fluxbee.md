@@ -1168,8 +1168,8 @@ never talks with people.
 - **Files go with `files`,** on a `reply` or a `notify`: `{"$ref": "event.payload.attachments"}`
   passes on the files of the agent's answer, the ones it made (a PDF, a sheet). The WF never reads
   a file: it passes on the blob refs of the messages it gets, at most 8; anything else fails the
-  action. The conscious gets them as its turn's files: its case tools send them by name, and none
-  goes to the person by itself.
+  action. The conscious gets them as its turn's files: its answer to the person carries them,
+  unless its case tools send them by name.
 - **Never send the conscious a message:** only `reply` and `notify` reach it. A send or a forward
   to it is a `COMPILE_ERROR`, since it would start a turn whose answer comes back (a loop). Nor
   wait for one from it: the WF drops every message of a conscious but its request.

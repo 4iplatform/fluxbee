@@ -42,10 +42,15 @@ pub struct TurnOrigin {
     /// (`hold`, docs/digital-executive-v1-files.md §3). None on any other turn.
     pub forwardable: Option<Forwardable>,
     /// The files of the turn's message, its `text/v1` attachments: files of the turn the case
-    /// tools and `task_add` name (docs/digital-executive-v1-files.md §2).
+    /// tools and `task_add` name (docs/digital-executive-v1-files.md §2). None on a capability's
+    /// result, whose attachments are `returned`.
     pub received: Vec<BlobRef>,
     /// On the turn a task is due in, the files its alarm kept (`hold`); none on any other turn.
     pub held: Vec<BlobRef>,
+    /// On a capability's result that comes later, the files it returned, its `text/v1` attachments
+    /// (docs/digital-executive-v1-layer-3.md §14, step 4): its turn's answer carries them unless a
+    /// message takes them. None on any other turn.
+    pub returned: Vec<BlobRef>,
     /// The message between EDs the turn is (docs/digital-executive-v1-layer-3.md, step 3): what it
     /// is, its case, its sender ED. None on any other turn.
     pub between: Option<BetweenEdsTurn>,
@@ -116,13 +121,20 @@ impl Forwardable {
 impl TurnOrigin {
     /// The origin of the turn `msg`: its conversation (`CapabilityConversation::of_turn`).
     pub fn of_turn(msg: &Message) -> Self {
+        let attachments = TextV1Payload::from_value(&msg.payload)
+            .map(|payload| payload.attachments)
+            .unwrap_or_default();
+        let (received, returned) = if capability_result_of(msg).is_some() {
+            (Vec::new(), attachments)
+        } else {
+            (attachments, Vec::new())
+        };
         Self {
             conversation: CapabilityConversation::of_turn(msg),
             notice: matches!(notice_kind(msg), Ok(Some(_))),
             forwardable: Forwardable::of_turn(msg),
-            received: TextV1Payload::from_value(&msg.payload)
-                .map(|payload| payload.attachments)
-                .unwrap_or_default(),
+            received,
+            returned,
             between: between_eds_of(msg),
             recent: msg
                 .meta
@@ -299,9 +311,58 @@ mod tests {
                 forwardable: None,
                 received: Vec::new(),
                 held: Vec::new(),
+                returned: Vec::new(),
                 between: None,
                 recent: Vec::new(),
             }
+        );
+    }
+
+    /// Step 4 (docs/digital-executive-v1-layer-3.md §14): the attachments of a person's message are
+    /// its turn's received files, which never go in the answer by themselves; those of a
+    /// capability's result are the files it returned, which the answer carries unless a message
+    /// takes them.
+    #[test]
+    fn a_capabilitys_result_brings_the_files_it_returned() {
+        let informe = BlobRef {
+            ref_type: "blob_ref".to_string(),
+            blob_name: "informe_0123456789abcdef.pdf".to_string(),
+            size: 9,
+            mime: "application/pdf".to_string(),
+            filename_original: "informe.pdf".to_string(),
+            spool_day: "2026-12-13".to_string(),
+        };
+        let payload =
+            json!({"type": "text", "content": "Files: informe.pdf", "attachments": [informe]});
+        let mut mail = turn_with(None);
+        mail.payload = payload.clone();
+        let origin = TurnOrigin::of_turn(&mail);
+        assert_eq!(
+            (origin.received.clone(), origin.returned.clone()),
+            (vec![informe.clone()], Vec::new())
+        );
+        assert!(crate::turn_files::TurnFiles::of_turn(&origin)
+            .take()
+            .is_empty());
+
+        let mut result = turn_with(Some(json!({"capability_result": {
+            "request_id": "req-1",
+            "capability": "WF.pdf-maker.ed4qm7k2xa@worker1",
+            "status": "done",
+            "conversation": conversation()
+        }})));
+        result.routing.src_l2_name = Some("WF.pdf-maker.ed4qm7k2xa@worker1".to_string());
+        result.payload = payload;
+        let origin = TurnOrigin::of_turn(&result);
+        assert_eq!(
+            (origin.received.clone(), origin.returned.clone()),
+            (Vec::new(), vec![informe.clone()])
+        );
+        assert_eq!(
+            crate::turn_files::TurnFiles::of_turn(&origin)
+                .take()
+                .returned,
+            [informe]
         );
     }
 

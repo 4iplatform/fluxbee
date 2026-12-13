@@ -2194,7 +2194,8 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
     at most 8 blob refs when it runs; anything else fails the action. The WF reads no blob: its files
     are those of the messages it gets, `{"$ref": "event.payload.attachments"}` of its agent's
     answer. The conscious waits for each in its hive's blob, 20 s at most for all, and those that
-    arrived join its turn's files, which its case tools send by name.
+    arrived join its turn's files: its answer to the person carries them unless its case tools
+    send them by name.
   - The conscious waits 60 s, and a timer fires 60 s ahead at the earliest. A request that may take
     longer replies `pending` at once.
 - **`notify`, a new action,** gives the result after a reply `pending`, from any state, a timer's
@@ -2203,7 +2204,8 @@ go/nodes/wf/wf-generic; the language's reference is docs/spec-systemnode-wf-v1_1
   result?, error_code?, message?, conversation}`, and its text renders the result for the model.
   The conscious answers the person through the conversation's IO node, never the WF.
   - **Its `files`,** as a reply's, go as its `text/v1` payload's `attachments`, which its text
-    names: its turn's received files, which the conscious waits for as a reply's.
+    names: the conscious waits for them as a reply's, and its answer to the person carries them
+    unless its case tools send them by name.
   - **The WF keeps it until it arrives** (since 0.1.192, FINDINGS A-454; schema v9): with the agent
     down, stopping or not confirmed yet by identity, it goes again for an hour, across a restart of
     the WF; past that, the instance's log says it is lost.
