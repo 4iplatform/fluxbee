@@ -360,11 +360,15 @@ pub fn between_eds_prompt_block(turn: &BetweenEdsTurn, own_case: Option<&CaseId>
     }
     if let Some(pass) = &turn.between.pass {
         lines.push(format!("The problem: {}", pass.what));
-        lines.push(format!(
-            "The contact: {}. They were told you handle it; on mail you were in copy of that \
-             introduction, and their answers to it reach you.",
-            pass.contact.line()
-        ));
+        let told = if pass.contact.channel.as_deref() == Some("email") {
+            "They were told you handle it, with you in copy: their answer to that introduction \
+             reaches you through your case, and you answer them there. When they should hear from \
+             you first, write to them (case_write, naming your case)."
+        } else {
+            "They were told you handle it and will write to them: write to them now (case_write, \
+             naming your case)."
+        };
+        lines.push(format!("The contact: {}. {told}", pass.contact.line()));
         if !pass.log.is_empty() {
             lines.push("The case's log, as the ED who passed it kept it:".to_string());
             lines.extend(pass.log.iter().map(|line| format!("- {line}")));
@@ -387,7 +391,9 @@ pub fn between_eds_prompt_block(turn: &BetweenEdsTurn, own_case: Option<&CaseId>
         }
         lines.push(match own_case {
             Some(case) => format!("Your case for it: {case}."),
-            None => "Open your case for it now (case_open): it is for the contact.".to_string(),
+            None => "Open your case for it now (case_open): it is for the contact, and their \
+                     answers reach you through it."
+                .to_string(),
         });
     }
     lines.join("\n")

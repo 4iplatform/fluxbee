@@ -40,6 +40,7 @@ UPDATE_AGENT_TOOLS_CATALOG=1 cargo test -p fluxbee-ai-nodes --bin ai_node_runner
 | [`case_note`](#case_note) | Add a line of your own to a case's log. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
 | [`case_read`](#case_read) | Read a case whole: its people, conversations, alarms and log. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
 | [`case_close`](#case_close) | Close a case with what came of it; its pending tasks are canceled. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
+| [`case_pass`](#case_pass) | Pass a case's problem to its owner in your legal entity, who takes over its contact. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person |
 | [`task_add`](#task_add) | Set yourself a task: something to do at a date and time, an alarm of one of your cases. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 | [`task_list`](#task_list) | List your pending tasks, the soonest first, each in its template. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
 | [`task_close`](#task_close) | Close a pending task of yours: done, or no longer needed, with what came of it. | the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its tasks only while identity confirms that person |
@@ -1883,7 +1884,7 @@ Leave this message unanswered: nothing is sent to anyone.
 - **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious
 - **Limits:**
   - Written to you alone about something that is not yours to deal with: do not call it, say so in one line.
-  - Only for a person's message. A workflow's request, a capability's result and a due task are answered.
+  - Only for a person's message or another ED's. A workflow's request, a capability's result and a due task are answered.
   - After it, no text or file of this turn is sent.
 - **Returns:** `{status: "ok", answered: false}`: nothing will be sent. End your turn.
 - **Errors:**
@@ -2700,6 +2701,98 @@ Output:
     "case",
     "outcome",
     "canceled"
+  ],
+  "type": "object"
+}
+```
+
+## `case_pass`
+
+Pass a case's problem to its owner in your legal entity, who takes over its contact.
+
+- **When to use:** When a case is not yours by the structure (org_chart says whose): its owner takes it and its contact. To ask and keep the case, case_write. A new message of a case you passed goes on with it again.
+- **Present when:** the agent's config names the person it speaks as (`speaks_as`), a Digital Executive's conscious; it reaches its cases only while identity confirms that person
+- **Limits:**
+  - `to`: a member of your legal entity, by name: an ED by the internal path, a person by mail, with the case's log and conversation. Never yourself, nor whoever passed it to you.
+  - The case closes as passed. Then introduce them as the answer says: on mail, what you send the contact in that conversation goes with the owner in copy.
+- **Returns:** `{status: "ok", case, to, sent, introduce}`: whom it went to, and how to introduce them to the contact now.
+- **Errors:**
+  - `not_confirmed`: You speak as no executive that identity confirms now, so your tasks and cases cannot be reached: answer without them.
+  - `no_legal_entity`: Your tenant has no legal entity, or its structure has not reached you: there is nobody to pass it to.
+  - `no_such_case`: No case of yours has that id: your turn shows your open cases.
+  - `case_closed`: That case is closed already: writing to someone of it (case_tell), or a task in it (task_add), opens it again.
+  - `no_contact`: The case is for no one but you: there is no contact to pass.
+  - `not_a_member`: Nobody of your legal entity's structure is `to`: org_chart says who handles what.
+  - `several_people`: Several members are `to`: write the full name.
+  - `to_itself`: `to` is you: the case is yours already.
+  - `passed_by`: `to` passed this case to you: never send it back. Solve it, pass it to its owner, or escalate to your boss.
+  - `fuse`: Too many messages between EDs went on this matter: nothing was sent. Escalate to your boss.
+  - `not_opened`: Your mailbox did not open the conversation, or did not answer: nothing was sent. `retryable` says whether trying again may help.
+  - `not_sent`: It did not go, and nothing was recorded. `retryable` says whether trying again may help.
+  - `not_recorded`: It went, but the case did not record it: never send it again.
+  - `cases_unavailable`: Your cases could not be read or written: nothing was done. `retryable` says whether trying again may help.
+
+Input:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "description": "The case's id, as your turn writes it: `c4m2xa`.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "to": {
+      "description": "Whom to write to, as you know them: a name or an address.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    },
+    "why": {
+      "description": "What the new owner needs to know, in a few lines.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "case",
+    "to",
+    "why"
+  ],
+  "type": "object"
+}
+```
+
+Output:
+
+```json
+{
+  "description": "`{status: \"ok\", case, to, sent, introduce}`: whom it went to, and how to introduce them to the contact now.",
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "introduce": {
+      "type": "string"
+    },
+    "sent": {
+      "type": "string"
+    },
+    "status": {
+      "const": "ok"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "case",
+    "to",
+    "sent",
+    "introduce"
   ],
   "type": "object"
 }

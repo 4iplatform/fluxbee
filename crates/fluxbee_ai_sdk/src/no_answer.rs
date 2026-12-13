@@ -306,6 +306,12 @@ mod tests {
             "AI.ed4vapijnu@worker1",
             json!({"between_eds": {"kind": "answer"}, "case": {"ref": "c1", "root": "c1"}}),
         );
-        assert!(TurnAnswer::of_turn(&from_an_ed).may_be_none());
+        let answer = Arc::new(TurnAnswer::of_turn(&from_an_ed));
+        assert!(!answer.may_be_none());
+        let left = NoAnswerTool::new(answer.clone())
+            .call(json!({"why": "their thank-you"}))
+            .await;
+        assert_eq!(left.unwrap(), json!({"status": "ok", "answered": false}));
+        assert!(answer.may_be_none());
     }
 }

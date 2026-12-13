@@ -2914,6 +2914,9 @@ impl AgentTool for CasePassTool {
                         .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&contact.ilk))
             })
             .cloned();
+        let in_its_conversation = contact_conversation
+            .as_ref()
+            .is_some_and(|conversation| access.here() == Some(conversation.thread_id.as_str()));
         // Whom it goes to: one member of the legal entity, neither this ED nor whoever passed it.
         let Some(chart) = access.chart() else {
             return Ok(refused(tool_error(
@@ -2982,6 +2985,30 @@ impl AgentTool for CasePassTool {
                 false,
             )));
         }
+        // A new message of its contact that copies the new owner reached them already: nothing goes
+        // on, and they answer it (docs/digital-executive-v1-layer-3.md, step 3's decided (1)).
+        let copied = in_its_conversation
+            && access
+                .origin
+                .written
+                .as_deref()
+                .is_some_and(|written| names_in_head(written, &member.emails));
+        if passed_already && copied {
+            tracing::info!(
+                node_name = %access.node_name(),
+                op = tool,
+                case = %case.id,
+                latency_ms = started.elapsed().as_millis() as u64,
+                "a passed case's new message copies its owner: nothing went on"
+            );
+            return Ok(json!({
+                "status": "ok",
+                "case": case.id.as_str(),
+                "to": label,
+                "sent": format!("Nothing went: {label} is in copy of this message, and answers it."),
+                "introduce": "Nothing to introduce: leave this message unanswered (no_answer).",
+            }));
+        }
         // What goes with it: the case, its contact, and, when this turn is in its conversation, the
         // conversation and the message answered, forwarded with its files.
         let files = match access.files(tool, &[])? {
@@ -2989,9 +3016,6 @@ impl AgentTool for CasePassTool {
             Err(error) => return Ok(refused(error)),
         };
         let entries = read_entries(&access.timers);
-        let in_its_conversation = contact_conversation
-            .as_ref()
-            .is_some_and(|conversation| access.here() == Some(conversation.thread_id.as_str()));
         let forwarding = in_its_conversation
             .then(|| access.forward(tool).ok())
             .flatten();
@@ -3194,6 +3218,26 @@ impl AgentTool for CasePassTool {
             "introduce": introduce,
         }))
     }
+}
+
+/// Whether the turn's message as its IO wrote it (`written`) names one of `addresses` in its `To`
+/// or `Cc` lines, the head before its first blank line (`io.email`'s arrival text).
+fn names_in_head(written: &str, addresses: &[String]) -> bool {
+    written
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            line.strip_prefix("To:")
+                .or_else(|| line.strip_prefix("Cc:"))
+        })
+        .flat_map(|people| {
+            people.split(|c: char| c == ',' || c == '<' || c == '>' || c.is_whitespace())
+        })
+        .any(|word| {
+            addresses
+                .iter()
+                .any(|address| word.eq_ignore_ascii_case(address.trim()))
+        })
 }
 
 /// A pass's mail to a person: a subject of the case, the ED's text, then the case, its contact, its
@@ -3456,9 +3500,11 @@ mod tests {
                 CASES_UNAVAILABLE
             ]
         );
-        // A closed case refuses a note and a second close, and nothing that works in it (§2.3).
+        // A closed case refuses a note, a second close and a pass (one passed already goes on), and
+        // nothing that works in it (§2.3).
         for card in all_cards() {
-            let refuses = [CASE_NOTE_TOOL, CASE_CLOSE_TOOL].contains(&card.name.as_str());
+            let refuses =
+                [CASE_NOTE_TOOL, CASE_CLOSE_TOOL, CASE_PASS_TOOL].contains(&card.name.as_str());
             let name = card.name.clone();
             assert_eq!(
                 codes(card).contains(&CASE_CLOSED.to_string()),
@@ -4461,6 +4507,24 @@ mod tests {
         assert_eq!(again["status"], "ok", "{again}");
         let message = sent.recv().await.expect("the next message, on");
         assert_eq!(message.meta.context.unwrap()["between_eds"]["kind"], "pass");
+        // Unless it copies the new owner, who got it and answers it.
+        let mut copied = access.clone();
+        copied.origin.written = Some(
+            "Subject: Re: entregas\nFrom: Pedro Ruiz <pedro@client.example>\nTo: Temporal \
+             <temporal@lab.test>\nCc: Laura Sur <Laura@ed.example>\n\nGracias, quedo atento."
+                .to_string(),
+        );
+        let held = call(
+            &CasePassTool { access: copied },
+            json!({"case": id.as_str(), "to": "Laura Sur", "why": "Pedro respondió."}),
+        )
+        .await;
+        assert_eq!(held["status"], "ok", "{held}");
+        assert!(
+            held["sent"].as_str().unwrap().starts_with("Nothing went"),
+            "{held}"
+        );
+        assert!(sent.try_recv().is_err());
 
         // A consult goes by the same path, and opens nothing at the other ED's.
         let other = a_case(&store, "stock de resmas");
