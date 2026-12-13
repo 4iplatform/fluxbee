@@ -2261,7 +2261,7 @@ mod tests {
         // The first turn asks both doors; the tenant's one does not answer in time.
         let block = {
             let directory = directory.clone();
-            tokio::spawn(async move { directory.prompt_block(ED).await })
+            tokio::spawn(async move { directory.prompt_block(ED, None).await })
         };
         for _ in 0..2 {
             let ask = harness.next_outgoing().await.expect("a help request");
@@ -2287,7 +2287,7 @@ mod tests {
         // The next turn asks only the door that did not answer.
         let block = {
             let directory = directory.clone();
-            tokio::spawn(async move { directory.prompt_block(ED).await })
+            tokio::spawn(async move { directory.prompt_block(ED, None).await })
         };
         let ask = harness.next_outgoing().await.expect("the one that failed");
         assert_eq!(ask.routing.dst_name().as_deref(), Some(DOOR_FOR_ALL));
@@ -2303,7 +2303,7 @@ mod tests {
         assert!(!block.contains("help_error"), "{block}");
 
         // Both kept: a turn asks nothing.
-        assert!(directory.prompt_block(ED).await.is_some());
+        assert!(directory.prompt_block(ED, None).await.is_some());
         assert!(harness
             .next_outgoing_within(Duration::from_millis(50))
             .await
