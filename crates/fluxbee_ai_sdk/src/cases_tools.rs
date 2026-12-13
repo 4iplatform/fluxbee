@@ -168,8 +168,8 @@ const WHY_INPUT: &str = "What the new owner needs to know, in a few lines.";
 const PASS_RETURNS: &str =
     "`{status: \"ok\", case, to, sent, introduce}`: whom it went to, and how \
     to introduce them to the contact now.";
-const NO_LEGAL_ENTITY_MEANING: &str = "Your tenant has no legal entity, or its structure has not \
-    reached you: there is nobody to pass it to.";
+const NO_LEGAL_ENTITY_MEANING: &str = "Your tenant has no legal entity, its structure has not \
+    reached you, or you hold no position in it: there is nobody to pass it to.";
 const NOT_A_MEMBER_MEANING: &str = "Nobody of your legal entity's structure is `to`: org_chart \
     says who handles what.";
 const TO_ITSELF_MEANING: &str = "`to` is you: the case is yours already.";
@@ -1269,9 +1269,14 @@ impl CaseAccess {
     }
 
     /// The ED of the legal entity `to` names, other than `ed`, with how the tools name them: one
-    /// member, an ED. None for anyone else.
+    /// member, an ED. None for anyone else, and for an `ed` that holds no position in it: the other
+    /// ED takes a message between EDs only from a member (docs/digital-executive-v1-layer-3.md,
+    /// step 3), so it writes as anyone would.
     fn member_ed(&self, to: &str, ed: &str) -> Option<(Person, String)> {
         let chart = self.chart()?;
+        if !chart.member(ed).is_some_and(|me| me.is_ed) {
+            return None;
+        }
         match chart.members_named(to).as_slice() {
             [member] if member.is_ed && !member.ilk.eq_ignore_ascii_case(ed) => {
                 Some(((*member).clone(), chart.member_line(member)))
@@ -2927,6 +2932,19 @@ impl AgentTool for CasePassTool {
                 false,
             )));
         };
+        // How the history names this ED's own turns: a case passes only between members.
+        let Some(ed_label) = chart.member(&ed).map(|me| chart.member_line(me)) else {
+            return Ok(refused(tool_error(
+                tool,
+                NO_LEGAL_ENTITY,
+                &format!(
+                    "you hold no position in {}'s structure: a case passes only between its \
+                     members. Nothing was done.",
+                    chart.name
+                ),
+                false,
+            )));
+        };
         let member = match chart.members_named(&to).as_slice() {
             [] => {
                 return Ok(refused(tool_error(
@@ -2956,11 +2974,6 @@ impl AgentTool for CasePassTool {
             }
         };
         let label = chart.member_line(&member);
-        // How the history names this ED's own turns, for whoever reads it.
-        let ed_label = chart
-            .member(&ed)
-            .map(|me| chart.member_line(me))
-            .unwrap_or_else(|| "the ED that passed it".to_string());
         drop(chart);
         if member.ilk.eq_ignore_ascii_case(&ed) {
             return Ok(refused(tool_error(
@@ -4600,6 +4613,26 @@ mod tests {
         )
         .await;
         assert_eq!(fused["error_code"], FUSE, "{fused}");
+
+        // Nor by an ED that holds no position in it: the other ED would not take it. Its case_write
+        // to Laura Sur is no message between EDs either.
+        let (mut unplaced, _) = tools_of(&sy_timer, Some(ED), mail_origin());
+        unplaced.chart = Some(papeles_source());
+        assert!(unplaced.member_ed("Laura Sur", ED).is_none());
+        assert!(access.member_ed("Laura Sur", TEMPORAL).is_some());
+        let outside = call(
+            &CasePassTool { access: unplaced },
+            json!({"case": open.as_str(), "to": "Laura Sur", "why": "x"}),
+        )
+        .await;
+        assert_eq!(outside["error_code"], NO_LEGAL_ENTITY, "{outside}");
+        assert!(
+            outside["message"]
+                .as_str()
+                .unwrap()
+                .contains("you hold no position in Papeles del Sur S.A.'s structure"),
+            "{outside}"
+        );
 
         // With no legal entity, nobody to pass it to.
         let (bare, _) = tools_of(&sy_timer, Some(TEMPORAL), mail_origin());

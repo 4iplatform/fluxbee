@@ -309,7 +309,7 @@ mod tests {
         let answer = Arc::new(TurnAnswer::of_turn(&from_an_ed));
         assert!(!answer.may_be_none());
         let left = NoAnswerTool::new(answer.clone())
-            .call(json!({"why": "their thank-you"}))
+            .call(json!({"why": "their thank-you closes the matter"}))
             .await;
         assert_eq!(left.unwrap(), json!({"status": "ok", "answered": false}));
         assert!(answer.may_be_none());
