@@ -22,6 +22,10 @@
 //! - **A message carries files of the turn** (docs/digital-executive-v1-files.md §2), named in
 //!   `files` (`TurnFiles`): one the ED made, which then leaves the turn's answer; one of the message
 //!   it answers; one its alarm kept.
+//! - **Between the EDs of one legal entity** (docs/digital-executive-v1-layer-3.md, step 3):
+//!   `case_write` and `case_tell` to an ED of it go by the internal path, a message between EDs
+//!   (`crate::between_eds`), counted against the fuse; `case_pass` passes a case's problem to its
+//!   owner in the structure, an ED or a person, with its history.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -33,17 +37,23 @@ use fluxbee_sdk::payload::TextV1Payload;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::between_eds::{
+    case_thread, conscious_of, internal_conversation, is_internal, pass_history, BetweenEds,
+    BetweenEdsKind, Pass, PassContact, TurnCopies, BETWEEN_EDS_FUSE, PASS_LOG_LINES,
+};
 use crate::capabilities::CapabilityConversation;
 use crate::cases::{
-    Case, CaseAuthor, CaseCloser, CaseConversation, CaseId, CaseJoin, CaseJoining, CasePerson,
-    CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, ExpiredCase, NewCase,
-    CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_IDLE_DAYS, CASE_LINE_MAX_CHARS,
-    CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+    Case, CaseAuthor, CaseCloser, CaseConversation, CaseId, CaseJoin, CaseJoining, CaseParty,
+    CasePerson, CaseRef, CaseReference, CaseRefusal, CaseRole, CaseStore, CaseStoreError,
+    CaseSummary, Cases, ExpiredCase, NewCase, CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX,
+    CASE_IDLE_DAYS, CASE_LINE_MAX_CHARS, CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_WHAT_MAX_CHARS,
+    OPEN_CASES_MAX,
 };
 use crate::ed_time::EdZone;
 use crate::function_calling::{
     AgentTool, FunctionToolProvider, FunctionToolRegistry, ToolCard, ToolErrorCode,
 };
+use crate::org_chart::{OrgChart, OrgChartRead, OrgChartSource, Person};
 use crate::runtime::Outbox;
 use crate::tasks::{one_line, TaskId};
 use crate::tasks_tools::{
@@ -53,8 +63,9 @@ use crate::text_payload::{build_text_response_with_options, TextResponseOptions}
 use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
-    mailbox_of, name_matches, open_conversation, resolve_to, words_of, ToRefused, NOT_OPENED,
-    NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON, SEVERAL_PEOPLE, TO_PEOPLE_NAMED,
+    mailbox_of, name_matches, open_conversation, resolve_to, words_of, Mailbox, Recipient,
+    ToRefused, NOT_OPENED, NOT_REGISTERED, NO_MAILBOX, NO_SUCH_PERSON, SEVERAL_PEOPLE,
+    TO_PEOPLE_NAMED,
 };
 use crate::{AiSdkError, Result};
 
@@ -65,6 +76,7 @@ pub const CASE_TELL_TOOL: &str = "case_tell";
 pub const CASE_NOTE_TOOL: &str = "case_note";
 pub const CASE_READ_TOOL: &str = "case_read";
 pub const CASE_CLOSE_TOOL: &str = "case_close";
+pub const CASE_PASS_TOOL: &str = "case_pass";
 
 /// The cases a turn shows whole (§3.1): those of its conversation first, then the person's in
 /// other conversations; a due task's case besides.
@@ -134,6 +146,37 @@ const TOO_MANY_CASES: &str = "too_many_cases";
 const CASE_FULL: &str = "case_full";
 const NO_SUCH_CASE: &str = "no_such_case";
 const CASE_CLOSED: &str = "case_closed";
+const NO_LEGAL_ENTITY: &str = "no_legal_entity";
+const NOT_A_MEMBER: &str = "not_a_member";
+const TO_ITSELF: &str = "to_itself";
+const PASSED_BY: &str = "passed_by";
+const NO_CONTACT: &str = "no_contact";
+const FUSE: &str = "fuse";
+
+const PASS_SUMMARY: &str = "Pass a case's problem to its owner in your legal entity, who takes \
+    over its contact.";
+const PASS_WHEN: &str = "When a case is not yours by the structure (org_chart says whose it is): \
+    its owner takes it, and the contact talks with them from then on. To ask for help and keep the \
+    case, case_write. A contact's message on a case you passed goes on with it again.";
+const PASS_TO_LIMIT: &str = "`to`: a member of your legal entity, by name. An ED gets it by the \
+    internal path, a person by mail, each with the case's log and conversation. Never yourself, \
+    nor whoever passed it to you.";
+const PASS_CLOSES_LIMIT: &str = "The case closes as passed. Then introduce them as the answer \
+    says: on mail, what you send the contact in that conversation goes with the owner in copy.";
+const WHY_INPUT: &str = "What the new owner needs to know, in a few lines.";
+const PASS_RETURNS: &str =
+    "`{status: \"ok\", case, to, sent, introduce}`: whom it went to, and how \
+    to introduce them to the contact now.";
+const NO_LEGAL_ENTITY_MEANING: &str = "Your tenant has no legal entity, or its structure has not \
+    reached you: there is nobody to pass it to.";
+const NOT_A_MEMBER_MEANING: &str = "Nobody of your legal entity's structure is `to`: org_chart \
+    says who handles what.";
+const TO_ITSELF_MEANING: &str = "`to` is you: the case is yours already.";
+const PASSED_BY_MEANING: &str = "`to` passed this case to you: never send it back. Solve it, pass \
+    it to its owner, or escalate to your boss.";
+const NO_CONTACT_MEANING: &str = "The case is for no one but you: there is no contact to pass.";
+const FUSE_MEANING: &str = "Too many messages between EDs went on this matter: nothing was sent. \
+    Escalate to your boss.";
 
 /// When a message gets the tools: as the tasks.
 const CASES_PRESENT_WHEN: &str = "the agent's config names the person it speaks as \
@@ -477,10 +520,35 @@ pub(crate) fn turn_case(
         what: what.to_string(),
         ..NewCase::default()
     };
+    // A message between EDs brings its case, the parent of any case its turn opens (§4.3); a pass's
+    // case is for its contact, passed by the ED that sent it (docs/digital-executive-v1-layer-3.md,
+    // step 3).
+    if let Some(between) = &origin.between {
+        new.asked_within = Some(between.case.clone());
+        if let Some(pass) = &between.between.pass {
+            let contact = &pass.contact;
+            let label = match (&contact.name, &contact.address) {
+                (Some(name), Some(address)) => format!("{name} ({address})"),
+                (Some(name), None) => name.clone(),
+                (None, Some(address)) => address.clone(),
+                (None, None) => person_label(entries, ed, contact.channel.as_deref(), &contact.ilk),
+            };
+            new.people.push(CasePerson {
+                ilk: contact.ilk.clone(),
+                role: CaseRole::For,
+                label: label.clone(),
+            });
+            new.passed_by = Some(CaseParty {
+                ilk: between.from_ed.clone(),
+                label: person_label(entries, ed, None, &between.from_ed),
+            });
+            return (new, Some(label));
+        }
+    }
     let Some(conversation) = origin
         .conversation
         .as_ref()
-        .filter(|conversation| is_io_node(&conversation.io_node))
+        .filter(|conversation| is_io_node(&conversation.io_node) || is_internal(conversation))
     else {
         return (new, None);
     };
@@ -598,6 +666,18 @@ pub fn render_case(case: &Case, zone: EdZone, here: Option<&str>) -> String {
         ),
     });
     lines.push(format!("What: {}", case.what));
+    if let Some(by) = &case.passed_by {
+        lines.push(format!(
+            "Passed to you by: {}. Never send it back to them.",
+            by.label
+        ));
+    }
+    if let Some(to) = &case.passed_to {
+        lines.push(format!(
+            "Passed by you to: {}. A new message of its contact goes on to them (case_pass).",
+            to.label
+        ));
+    }
     let mut for_anyone = false;
     for person in &case.people {
         let role = match person.role {
@@ -751,6 +831,9 @@ fn closed_line(case: &Case, zone: EdZone) -> String {
             ),
             CaseCloser::Cap => format!(" · closed by the software {when}"),
         });
+    }
+    if case.passed_to.is_some() {
+        line.push_str(" (a new message of its contact goes on with case_pass)");
     }
     line
 }
@@ -1048,6 +1131,10 @@ struct CaseAccess {
     zone: EdZone,
     origin: TurnOrigin,
     files: Arc<TurnFiles>,
+    /// The legal entity's structure, where the node reads one (docs/digital-executive-v1-layer-3.md).
+    chart: Option<Arc<OrgChartSource>>,
+    /// What the turn's messages to a contact are copied to after a pass.
+    copies: Arc<TurnCopies>,
 }
 
 impl CaseAccess {
@@ -1115,6 +1202,7 @@ impl CaseAccess {
         Ok(Forwarding {
             forward: Value::Object(forward),
             writer: forwardable.writer.clone(),
+            payload: forwardable.payload.clone(),
         })
     }
 
@@ -1138,6 +1226,7 @@ impl CaseAccess {
         forwarding: Option<&Forwarding>,
         files: &NamedFiles,
     ) -> std::result::Result<String, Value> {
+        let cc = self.copies.of_thread(&conversation.thread_id);
         let not_sent = |err: &AiSdkError, retryable: bool| {
             tool_error(
                 tool,
@@ -1155,10 +1244,170 @@ impl CaseAccess {
         let forward = forwarding.map(|forwarding| forwarding.forward.clone());
         let sent = self
             .outbox
-            .send_forwarding(conversation, payload, forward)
+            .send_forwarding(conversation, payload, forward, &cc)
             .await
             .map_err(|err| not_sent(&err, true))?;
         self.files.took(files);
+        Ok(sent)
+    }
+
+    /// The legal entity's structure now, when the node reads one.
+    fn chart(&self) -> Option<Box<OrgChart>> {
+        match self.chart.as_ref()?.read() {
+            Ok(OrgChartRead::Read(chart)) => Some(chart),
+            Ok(_) => None,
+            Err(reason) => {
+                tracing::warn!(
+                    node_name = %self.node_name(),
+                    reason = %reason,
+                    "the legal entity's structure could not be read for a case tool"
+                );
+                None
+            }
+        }
+    }
+
+    /// The ED of the legal entity `to` names, other than `ed`, with how the tools name them: one
+    /// member, an ED. None for anyone else.
+    fn member_ed(&self, to: &str, ed: &str) -> Option<(Person, String)> {
+        let chart = self.chart()?;
+        match chart.members_named(to).as_slice() {
+            [member] if member.is_ed && !member.ilk.eq_ignore_ascii_case(ed) => {
+                Some(((*member).clone(), chart.member_line(member)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The conversation with the ED `member` about the case `reference`, by the internal path: its
+    /// conscious's node as identity's SHM has it; or `tool`'s `not_opened`.
+    fn ed_conversation(
+        &self,
+        tool: &str,
+        member: &str,
+        reference: &CaseRef,
+    ) -> std::result::Result<CapabilityConversation, Value> {
+        let not_opened = |why: String| {
+            tool_error(
+                tool,
+                NOT_OPENED,
+                &format!("{why}. Nothing was sent; try again later."),
+                true,
+            )
+        };
+        let source = self
+            .chart
+            .as_ref()
+            .ok_or_else(|| not_opened("this node reads no legal entity".to_string()))?;
+        let ilks = source
+            .ilks()
+            .map_err(|err| not_opened(format!("identity's shared memory was not read: {err}")))?;
+        let node = conscious_of(&ilks, member).ok_or_else(|| {
+            not_opened("that ED has no conscious running that identity knows of".to_string())
+        })?;
+        Ok(internal_conversation(
+            &case_thread(reference),
+            member,
+            &node,
+        ))
+    }
+
+    /// Whether one more message between EDs of `root` may go (§7's fuse), or `tool`'s `fuse`, with a
+    /// WARN that names the root.
+    fn fuse_allows(
+        &self,
+        tool: &str,
+        store: &CaseStore,
+        root: &CaseRef,
+    ) -> std::result::Result<(), Value> {
+        let count = store
+            .fuse_count(root)
+            .map_err(|err| store_error(tool, &err))?;
+        if count < BETWEEN_EDS_FUSE {
+            return Ok(());
+        }
+        tracing::warn!(
+            node_name = %self.node_name(),
+            op = tool,
+            case_root = %root,
+            count,
+            fuse = BETWEEN_EDS_FUSE,
+            "the fuse: a message between EDs refused, past the bound of its root"
+        );
+        Err(tool_error(
+            tool,
+            FUSE,
+            &format!(
+                "{count} messages between EDs went on this matter already, the most that go: \
+                 nothing was sent. Escalate to your boss: tell them what is stuck."
+            ),
+            false,
+        ))
+    }
+
+    /// Sends `text` now to another ED of the legal entity, in `conversation` (an internal one), as
+    /// a message between EDs: what it is (`between`), the case it is for (`case`), with the message
+    /// it forwards folded into its text and files, and its files; then counts it against the fuse.
+    /// Or the tool's `not_sent`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_to_ed(
+        &self,
+        tool: &str,
+        store: &CaseStore,
+        conversation: &CapabilityConversation,
+        text: &str,
+        forwarding: Option<&Forwarding>,
+        files: &NamedFiles,
+        between: &BetweenEds,
+        case: &CaseReference,
+    ) -> std::result::Result<String, Value> {
+        let not_sent = |err: &AiSdkError, retryable: bool| {
+            tool_error(
+                tool,
+                NOT_SENT,
+                &format!("the message did not go: {err}. Nothing was sent or recorded."),
+                retryable,
+            )
+        };
+        let mut text = text.to_string();
+        let mut blobs = files.blobs.clone();
+        if let Some(forwarding) = forwarding {
+            if let Ok(forwarded) = TextV1Payload::from_value(&forwarding.payload) {
+                text.push_str(&format!(
+                    "\n\n---------- Forwarded message ----------\nFrom: {}\n{}",
+                    forwarding.writer,
+                    forwarded.content.unwrap_or_default()
+                ));
+                blobs.extend(forwarded.attachments);
+            }
+        }
+        let payload =
+            build_text_response_with_options(&text, blobs, &TextResponseOptions::default())
+                .map_err(|err| not_sent(&err, false))?;
+        let sent = self
+            .outbox
+            .send_between_eds(conversation, payload, between, case)
+            .await
+            .map_err(|err| not_sent(&err, true))?;
+        self.files.took(files);
+        if let Err(err) = store.fuse_add(&case.root, Utc::now().timestamp_millis()) {
+            tracing::warn!(
+                node_name = %self.node_name(),
+                op = tool,
+                case_root = %case.root,
+                error = %err,
+                "a message between EDs went, and the fuse did not count it"
+            );
+        }
+        tracing::info!(
+            node_name = %self.node_name(),
+            op = tool,
+            kind = between.kind.as_str(),
+            to_node = %conversation.io_node,
+            thread_id = %conversation.thread_id,
+            case_root = %case.root,
+            "a message between EDs went, by the internal path"
+        );
         Ok(sent)
     }
 
@@ -1200,6 +1449,8 @@ pub(crate) fn not_forwardable_error() -> ToolErrorCode {
 struct Forwarding {
     forward: Value,
     writer: String,
+    /// The forwarded message's own payload, `text/v1`, as the turn got it.
+    payload: Value,
 }
 
 /// A forwarded message's `text/v1` payload as it goes: a text past `FORWARD_INLINE_MAX_BYTES` by its
@@ -1224,12 +1475,12 @@ fn forward_payload(payload: &Value) -> Result<Value> {
 
 /// A refusal of the person `case_write` writes to, as it answers it.
 fn to_error(refusal: ToRefused) -> Value {
-    tool_error(
-        CASE_WRITE_TOOL,
-        refusal.code,
-        &refusal.message,
-        refusal.retryable,
-    )
+    refused_by(CASE_WRITE_TOOL, refusal)
+}
+
+/// A refusal of the person `tool` writes to, as it answers it.
+fn refused_by(tool: &str, refusal: ToRefused) -> Value {
+    tool_error(tool, refusal.code, &refusal.message, refusal.retryable)
 }
 
 /// `case_open`: opens a case.
@@ -1268,7 +1519,13 @@ pub struct CaseCloseTool {
     access: CaseAccess,
 }
 
-/// The six tools over the node's cases, for one turn: `cases` the node's, `timers` its tasks (a
+/// `case_pass`: passes a case's problem to its owner in the legal entity.
+#[derive(Clone)]
+pub struct CasePassTool {
+    access: CaseAccess,
+}
+
+/// The seven tools over the node's cases, for one turn: `cases` the node's, `timers` its tasks (a
 /// case's alarms, identity's entries and its mailbox), `outbox` where its messages go, `ed` the ED
 /// the agent speaks as when the turn starts (None while identity does not confirm it), `zone` the
 /// ED's, `origin` the turn's and `files` its files.
@@ -1298,8 +1555,23 @@ impl CaseToolsProvider {
                 zone,
                 origin,
                 files,
+                chart: None,
+                copies: Arc::default(),
             },
         }
+    }
+
+    /// The tools read the legal entity's structure from `chart`: `case_write` and `case_tell` reach
+    /// its EDs by the internal path, and `case_pass` passes to its members.
+    pub fn with_org_chart(mut self, chart: Arc<OrgChartSource>) -> Self {
+        self.access.chart = Some(chart);
+        self
+    }
+
+    /// The turn's copies, which the node reads as it sends the turn's answer.
+    pub fn with_copies(mut self, copies: Arc<TurnCopies>) -> Self {
+        self.access.copies = copies;
+        self
     }
 }
 
@@ -1312,6 +1584,7 @@ impl FunctionToolProvider for CaseToolsProvider {
         registry.register(Arc::new(CaseNoteTool { access: access() }))?;
         registry.register(Arc::new(CaseReadTool { access: access() }))?;
         registry.register(Arc::new(CaseCloseTool { access: access() }))?;
+        registry.register(Arc::new(CasePassTool { access: access() }))?;
         Ok(())
     }
 }
@@ -1367,6 +1640,16 @@ struct CaseReadArgs {
 struct CaseCloseArgs {
     case: String,
     outcome: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CasePassArgs {
+    case: String,
+    to: String,
+    why: String,
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 /// An argument error: `field` is empty.
@@ -1684,22 +1967,37 @@ impl AgentTool for CaseWriteTool {
                 )))
             }
         };
-        let found = mailbox_of(&entries, &ed).and_then(|mailbox| {
-            resolve_to(
-                &entries,
-                &ed,
-                &mailbox,
-                &to,
-                access.origin.written.as_deref(),
-            )
-            .map(|recipient| (mailbox, recipient))
-        });
-        let (mailbox, recipient) = match found {
-            Ok(found) => found,
-            Err(refusal) => return Ok(refused(to_error(refusal))),
+        // An ED of the legal entity goes by the internal path, in the case's thread; anyone else by
+        // the ED's own connection (docs/digital-executive-v1-layer-3.md, step 3).
+        let target = match access.member_ed(&to, &ed) {
+            Some((member, label)) => WriteTarget::Ed { member, label },
+            None => {
+                let found = mailbox_of(&entries, &ed).and_then(|mailbox| {
+                    resolve_to(
+                        &entries,
+                        &ed,
+                        &mailbox,
+                        &to,
+                        access.origin.written.as_deref(),
+                    )
+                    .map(|recipient| (mailbox, recipient))
+                });
+                match found {
+                    Ok((mailbox, recipient)) => WriteTarget::Mail { mailbox, recipient },
+                    Err(refusal) => return Ok(refused(to_error(refusal))),
+                }
+            }
+        };
+        let (person, label, by_address) = match &target {
+            WriteTarget::Ed { member, label } => (Some(member.ilk.clone()), label.clone(), false),
+            WriteTarget::Mail { recipient, .. } => (
+                recipient.person.clone(),
+                recipient.line(),
+                recipient.by_address,
+            ),
         };
         if let Some(case) = &case {
-            let held = recipient.person.as_deref().is_some_and(|person| {
+            let held = person.as_deref().is_some_and(|person| {
                 case.people
                     .iter()
                     .any(|held| held.ilk.eq_ignore_ascii_case(person))
@@ -1712,23 +2010,83 @@ impl AgentTool for CaseWriteTool {
                 return Ok(refused(refusal_error(tool, &refusal)));
             }
         }
-        let conversation =
-            match open_conversation(access.timers.router(), &mailbox, &recipient).await {
-                Ok(conversation) => conversation,
-                Err(refusal) => return Ok(refused(to_error(refusal))),
-            };
+        // The case's reference, the named case's or the one it opens with, for a message between
+        // EDs; its root is the parent's when the turn brought one.
+        let drawn = matches!(target, WriteTarget::Ed { .. }).then(|| match &case {
+            Some(case) => CaseReference {
+                reference: case.reference.clone(),
+                root: case.root.clone(),
+            },
+            None => {
+                let reference = CaseRef::draw();
+                let root = access
+                    .origin
+                    .between
+                    .as_ref()
+                    .map_or_else(|| reference.clone(), |between| between.case.root.clone());
+                CaseReference { reference, root }
+            }
+        });
+        let conversation = match (&target, &drawn) {
+            (WriteTarget::Ed { member, .. }, Some(drawn)) => {
+                let conversation = match access.ed_conversation(tool, &member.ilk, &drawn.reference)
+                {
+                    Ok(conversation) => conversation,
+                    Err(error) => return Ok(refused(error)),
+                };
+                if let Err(error) = access.fuse_allows(tool, &store, &drawn.root) {
+                    return Ok(refused(error));
+                }
+                conversation
+            }
+            (WriteTarget::Mail { mailbox, recipient }, _) => {
+                match open_conversation(access.timers.router(), mailbox, recipient).await {
+                    Ok(conversation) => conversation,
+                    Err(refusal) => return Ok(refused(to_error(refusal))),
+                }
+            }
+            (WriteTarget::Ed { .. }, None) => {
+                return Ok(refused(tool_error(
+                    tool,
+                    NOT_OPENED,
+                    "the case's reference was not made: nothing was sent.",
+                    false,
+                )))
+            }
+        };
         // It goes now.
-        if let Err(error) = access
-            .send(tool, &conversation, &text, forwarding.as_ref(), &files)
-            .await
-        {
+        let went = match &drawn {
+            Some(drawn) => {
+                access
+                    .send_to_ed(
+                        tool,
+                        &store,
+                        &conversation,
+                        &text,
+                        forwarding.as_ref(),
+                        &files,
+                        &BetweenEds::of(BetweenEdsKind::Consult),
+                        drawn,
+                    )
+                    .await
+            }
+            None => {
+                access
+                    .send(tool, &conversation, &text, forwarding.as_ref(), &files)
+                    .await
+            }
+        };
+        if let Err(error) = went {
             return Ok(refused(error));
         }
         // The case records it, in one write: the case named, or the one it opens with it.
-        let label = recipient.line();
         let channel = channel_of(&conversation).to_string();
         let with = sent_part(forwarding.as_ref(), &files);
-        let line = format!("You wrote to {label}, in a new conversation ({channel}){with}.");
+        let line = if drawn.is_some() {
+            format!("You wrote to {label}, an ED of your legal entity, by the internal path{with}.")
+        } else {
+            format!("You wrote to {label}, in a new conversation ({channel}){with}.")
+        };
         let asked = conversation.person_ilk.clone().map(|ilk| CasePerson {
             ilk,
             role: CaseRole::Asked,
@@ -1763,6 +2121,7 @@ impl AgentTool for CaseWriteTool {
                 new.people.extend(asked);
                 new.conversations.push(joined);
                 new.lines.push(line);
+                new.reference = drawn.as_ref().map(|drawn| drawn.reference.clone());
                 store.open_case(&new, now_ms).map(|opened| {
                     opened.map(|id| WrittenCase {
                         opened: Some(opened_sentence(&id, for_label.as_deref())),
@@ -1793,8 +2152,9 @@ impl AgentTool for CaseWriteTool {
             reopened = written.reopened,
             io_node = %conversation.io_node,
             channel = %channel,
-            by_address = recipient.by_address,
-            registered = recipient.person.is_some(),
+            by_address,
+            registered = person.is_some(),
+            between_eds = drawn.is_some(),
             forwarded = forwarding.is_some(),
             files = files.blobs.len(),
             latency_ms = started.elapsed().as_millis() as u64,
@@ -1823,6 +2183,19 @@ fn sent_part(forwarding: Option<&Forwarding>, files: &NamedFiles) -> String {
         format!(", forwarding the message of {}", forwarding.writer)
     });
     format!("{forwarded}{}", files.with_part())
+}
+
+/// Whom a `case_write` writes to: an ED of the legal entity, by the internal path, or anyone else
+/// by the ED's own connection.
+enum WriteTarget {
+    Ed {
+        member: Person,
+        label: String,
+    },
+    Mail {
+        mailbox: Mailbox,
+        recipient: Recipient,
+    },
 }
 
 /// The case a `case_write` recorded its message in.
@@ -2042,17 +2415,24 @@ impl AgentTool for CaseTellTool {
                     .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&person.ilk))
             })
             .collect::<Vec<_>>();
+        // The turn's answer goes to its conversation's person, an IO's or another ED's.
         let answered = access
             .origin
             .answered()
+            .or_else(|| {
+                access
+                    .origin
+                    .between
+                    .as_ref()
+                    .and(access.origin.conversation.as_ref())
+            })
             .map(|conversation| conversation.thread_id.as_str());
         let is_answered =
             |entry: &CaseConversation| Some(entry.conversation.thread_id.as_str()) == answered;
-        let Some(target) = theirs
-            .iter()
-            .rev()
-            .find(|entry| !is_answered(entry) && entry.conversation.reply_target.is_some())
-        else {
+        let Some(target) = theirs.iter().rev().find(|entry| {
+            !is_answered(entry)
+                && (entry.conversation.reply_target.is_some() || is_internal(&entry.conversation))
+        }) else {
             let error = if theirs.iter().any(|entry| is_answered(entry)) {
                 tool_error(
                     tool,
@@ -2084,10 +2464,40 @@ impl AgentTool for CaseTellTool {
             return Ok(refused(error));
         };
         let conversation = &target.conversation;
-        if let Err(error) = access
-            .send(tool, conversation, &text, forwarding.as_ref(), &files)
-            .await
-        {
+        // Another ED of the case goes by the internal path: an answer to whom the case is for, else
+        // a consult (docs/digital-executive-v1-layer-3.md, step 3).
+        let went = if is_internal(conversation) {
+            let reference = CaseReference {
+                reference: case.reference.clone(),
+                root: case.root.clone(),
+            };
+            let kind = match person.role {
+                CaseRole::For => BetweenEdsKind::Answer,
+                CaseRole::Asked => BetweenEdsKind::Consult,
+            };
+            match access.fuse_allows(tool, &store, &reference.root) {
+                Ok(()) => {
+                    access
+                        .send_to_ed(
+                            tool,
+                            &store,
+                            conversation,
+                            &text,
+                            forwarding.as_ref(),
+                            &files,
+                            &BetweenEds::of(kind),
+                            &reference,
+                        )
+                        .await
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            access
+                .send(tool, conversation, &text, forwarding.as_ref(), &files)
+                .await
+        };
+        if let Err(error) = went {
             return Ok(refused(error));
         }
         let channel = channel_of(conversation);
@@ -2382,6 +2792,447 @@ impl AgentTool for CaseCloseTool {
     }
 }
 
+#[async_trait]
+impl AgentTool for CasePassTool {
+    fn card() -> ToolCard {
+        ToolCard {
+            name: CASE_PASS_TOOL.to_string(),
+            summary: PASS_SUMMARY.to_string(),
+            when_to_use: PASS_WHEN.to_string(),
+            limits: vec![PASS_TO_LIMIT.to_string(), PASS_CLOSES_LIMIT.to_string()],
+            present_when: CASES_PRESENT_WHEN.to_string(),
+            input: json!({
+                "type": "object",
+                "properties": {
+                    "case": case_input(),
+                    "to": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_TO_MAX_CHARS,
+                        "description": TO_INPUT
+                    },
+                    "why": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": CASE_TEXT_MAX_CHARS,
+                        "description": WHY_INPUT
+                    },
+                    "files": files_input(FILES_INPUT)
+                },
+                "required": ["case", "to", "why"],
+                "additionalProperties": false
+            }),
+            output: output(
+                PASS_RETURNS,
+                &["case", "to", "sent", "introduce"],
+                &["case", "to", "sent", "introduce"],
+            ),
+            errors: vec![
+                not_confirmed_error(),
+                ToolErrorCode::new(NO_LEGAL_ENTITY, NO_LEGAL_ENTITY_MEANING),
+                no_such_case_error(),
+                case_closed_error(),
+                ToolErrorCode::new(NO_CONTACT, NO_CONTACT_MEANING),
+                ToolErrorCode::new(NOT_A_MEMBER, NOT_A_MEMBER_MEANING),
+                ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
+                ToolErrorCode::new(TO_ITSELF, TO_ITSELF_MEANING),
+                ToolErrorCode::new(PASSED_BY, PASSED_BY_MEANING),
+                ToolErrorCode::new(FUSE, FUSE_MEANING),
+                ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
+                ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
+                cases_too_long_error(),
+            ]
+            .into_iter()
+            .chain(files_errors())
+            .chain([
+                ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
+                ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
+                cases_unavailable_error(),
+            ])
+            .collect(),
+        }
+    }
+
+    async fn call(&self, arguments_value: Value) -> Result<Value> {
+        let started = Instant::now();
+        let tool = CASE_PASS_TOOL;
+        let args: CasePassArgs = arguments(tool, "{case, to, why, files?}", arguments_value)?;
+        let access = &self.access;
+        let ed = match access.confirmed(tool) {
+            Ok(ed) => ed.to_string(),
+            Err(error) => return Ok(error),
+        };
+        let to = one_line(&args.to);
+        let why = args.why.trim().to_string();
+        if to.is_empty() {
+            return Err(empty(tool, "to"));
+        }
+        if why.is_empty() {
+            return Err(empty(tool, "why"));
+        }
+        let named = args.case.trim();
+        let refused = |error: Value| access.refused(tool, Some(named), error, started);
+        let store = match within(tool, "to", &to, CASE_TO_MAX_CHARS)
+            .and_then(|()| within(tool, "why", &why, CASE_TEXT_MAX_CHARS))
+            .and_then(|()| access.store(tool))
+        {
+            Ok(store) => store,
+            Err(error) => return Ok(refused(error)),
+        };
+        // The case: open, or passed already, whose contact's new message goes on.
+        let case = match CaseId::parse(named).map(|id| store.case(&id, PASS_LOG_LINES)) {
+            Some(Ok(Some(case))) => case,
+            Some(Err(err)) => return Ok(refused(store_error(tool, &err))),
+            _ => {
+                let mut error = refusal_error(tool, &CaseRefusal::NoSuchCase);
+                error["case"] = json!(named);
+                return Ok(refused(error));
+            }
+        };
+        let passed_already = case.passed_to.is_some();
+        if case.closed.is_some() && !passed_already {
+            return Ok(refused(refusal_error(tool, &CaseRefusal::CaseClosed)));
+        }
+        // Its contact: whom it is for, and their conversation of a channel when it has one.
+        let Some(contact) = case
+            .people
+            .iter()
+            .find(|person| person.role == CaseRole::For)
+            .cloned()
+        else {
+            return Ok(refused(tool_error(
+                tool,
+                NO_CONTACT,
+                &format!(
+                    "case {} is for no one but you: there is no contact to pass. Nothing was done.",
+                    case.id
+                ),
+                false,
+            )));
+        };
+        let contact_conversation = case
+            .conversations
+            .iter()
+            .rev()
+            .map(|entry| &entry.conversation)
+            .find(|conversation| {
+                !is_internal(conversation)
+                    && conversation
+                        .person_ilk
+                        .as_deref()
+                        .is_some_and(|ilk| ilk.eq_ignore_ascii_case(&contact.ilk))
+            })
+            .cloned();
+        // Whom it goes to: one member of the legal entity, neither this ED nor whoever passed it.
+        let Some(chart) = access.chart() else {
+            return Ok(refused(tool_error(
+                tool,
+                NO_LEGAL_ENTITY,
+                "your tenant has no legal entity, or its structure has not reached you yet: there \
+                 is nobody to pass it to. Nothing was done.",
+                false,
+            )));
+        };
+        let member = match chart.members_named(&to).as_slice() {
+            [] => {
+                return Ok(refused(tool_error(
+                    tool,
+                    NOT_A_MEMBER,
+                    &format!(
+                        "nobody of {}'s structure is {to:?}: org_chart says who handles what. \
+                         Nothing was done.",
+                        chart.name
+                    ),
+                    false,
+                )))
+            }
+            [member] => (*member).clone(),
+            several => {
+                let named = several
+                    .iter()
+                    .map(|member| chart.member_line(member))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Ok(refused(tool_error(
+                    tool,
+                    SEVERAL_PEOPLE,
+                    &format!("several members are {to:?}: {named}. Write the full name."),
+                    false,
+                )));
+            }
+        };
+        let label = chart.member_line(&member);
+        // How the history names this ED's own turns, for whoever reads it.
+        let ed_label = chart
+            .member(&ed)
+            .map(|me| chart.member_line(me))
+            .unwrap_or_else(|| "the ED that passed it".to_string());
+        drop(chart);
+        if member.ilk.eq_ignore_ascii_case(&ed) {
+            return Ok(refused(tool_error(
+                tool,
+                TO_ITSELF,
+                "that is you: the case is yours already. Nothing was done.",
+                false,
+            )));
+        }
+        if case
+            .passed_by
+            .as_ref()
+            .is_some_and(|by| by.ilk.eq_ignore_ascii_case(&member.ilk))
+        {
+            return Ok(refused(tool_error(
+                tool,
+                PASSED_BY,
+                &format!(
+                    "{label} passed this case to you: never send a problem back to whoever passed \
+                     it. Solve it, pass it to its owner, or escalate to your boss. Nothing was done."
+                ),
+                false,
+            )));
+        }
+        let files = match access.files(tool, &args.files)? {
+            Ok(files) => files,
+            Err(error) => return Ok(refused(error)),
+        };
+        // What goes with it: the case, its contact, and the conversation when this turn is in it.
+        let entries = read_entries(&access.timers);
+        let in_its_conversation = contact_conversation
+            .as_ref()
+            .is_some_and(|conversation| access.here() == Some(conversation.thread_id.as_str()));
+        let current = access
+            .origin
+            .written
+            .clone()
+            .filter(|_| in_its_conversation)
+            .map(|text| (contact.label.clone(), text));
+        let pass = Pass {
+            what: case.what.clone(),
+            log: case.log.iter().map(|line| line.text.clone()).collect(),
+            contact: PassContact {
+                ilk: contact.ilk.clone(),
+                name: label_name(&contact.label).map(str::to_string),
+                channel: contact_conversation
+                    .as_ref()
+                    .and_then(|conversation| conversation.channel.clone()),
+                address: label_address(&contact.label),
+            },
+            history: if in_its_conversation {
+                pass_history(&access.origin.recent, current, &ed_label)
+            } else {
+                Vec::new()
+            },
+        };
+        let reference = CaseReference {
+            reference: case.reference.clone(),
+            root: case.root.clone(),
+        };
+        let with = files.with_part();
+        // It goes now: to an ED by the internal path, to a person by mail.
+        let (conversation, sent) = if member.is_ed {
+            let conversation = match access.ed_conversation(tool, &member.ilk, &case.reference) {
+                Ok(conversation) => conversation,
+                Err(error) => return Ok(refused(error)),
+            };
+            if let Err(error) = access.fuse_allows(tool, &store, &case.root) {
+                return Ok(refused(error));
+            }
+            let between = BetweenEds {
+                kind: BetweenEdsKind::Pass,
+                pass: Some(pass),
+            };
+            if let Err(error) = access
+                .send_to_ed(
+                    tool,
+                    &store,
+                    &conversation,
+                    &why,
+                    None,
+                    &files,
+                    &between,
+                    &reference,
+                )
+                .await
+            {
+                return Ok(refused(error));
+            }
+            let sent = format!(
+                "The case went to {label}, by the internal path, with its log and its \
+                 conversation{with}."
+            );
+            (conversation, sent)
+        } else {
+            let Some(address) = member.emails.first().cloned() else {
+                return Ok(refused(tool_error(
+                    tool,
+                    NOT_OPENED,
+                    &format!("{label} has no mail identity knows of: nothing was sent."),
+                    false,
+                )));
+            };
+            let opened = mailbox_of(&entries, &ed).and_then(|mailbox| {
+                resolve_to(&entries, &ed, &mailbox, &address, None)
+                    .map(|recipient| (mailbox, recipient))
+            });
+            let (mailbox, recipient) = match opened {
+                Ok(found) => found,
+                Err(refusal) => return Ok(refused(refused_by(tool, refusal))),
+            };
+            let conversation =
+                match open_conversation(access.timers.router(), &mailbox, &recipient).await {
+                    Ok(conversation) => conversation,
+                    Err(refusal) => return Ok(refused(refused_by(tool, refusal))),
+                };
+            let forwarding = in_its_conversation
+                .then(|| access.forward(tool).ok())
+                .flatten();
+            let text = pass_mail_text(&why, &pass);
+            if let Err(error) = access
+                .send(tool, &conversation, &text, forwarding.as_ref(), &files)
+                .await
+            {
+                return Ok(refused(error));
+            }
+            let sent = format!(
+                "The case went to {label} by mail, with its log and its conversation{with}."
+            );
+            (conversation, sent)
+        };
+        // The case records it: the conversation with the new owner joins it, and it closes as
+        // passed; a case passed already takes only its line.
+        let now_ms = Utc::now().timestamp_millis();
+        if !passed_already {
+            let joining = CaseJoining {
+                person: Some(CasePerson {
+                    ilk: member.ilk.clone(),
+                    role: CaseRole::Asked,
+                    label: label.clone(),
+                }),
+                conversation: Some(CaseConversation {
+                    conversation: conversation.clone(),
+                    joined: CaseJoin::Opened,
+                }),
+                line: None,
+            };
+            if let Err(why) = store
+                .join(&case.id, &joining, now_ms)
+                .map_err(|err| err.to_string())
+                .and_then(|joined| joined.map_err(|refusal| refusal.message()))
+            {
+                tracing::warn!(
+                    node_name = %access.node_name(),
+                    op = tool,
+                    case = %case.id,
+                    reason = %why,
+                    "a passed case did not take the conversation with its new owner"
+                );
+            }
+        }
+        let line = if passed_already {
+            format!(
+                "You sent {}'s new message on to {label}{with}.",
+                contact.label
+            )
+        } else if member.is_ed {
+            format!("You passed it to {label}, by the internal path{with}.")
+        } else {
+            format!("You passed it to {label}, by mail{with}.")
+        };
+        let party = CaseParty {
+            ilk: member.ilk.clone(),
+            label: label.clone(),
+        };
+        let alarms = match store.pass(&case.id, &party, &line, now_ms) {
+            Ok(Ok(alarms)) => alarms,
+            Ok(Err(refusal)) => {
+                return Ok(access.not_recorded(tool, Some(&case.id), &sent, &refusal.message()))
+            }
+            Err(err) => {
+                return Ok(access.not_recorded(tool, Some(&case.id), &sent, &err.to_string()))
+            }
+        };
+        let (canceled, not_canceled) = cancel_alarms(&access.timers, &alarms).await;
+        // The introduction: on mail, what goes to the contact in their conversation in this turn
+        // goes with the new owner in copy.
+        let on_mail = contact_conversation
+            .as_ref()
+            .filter(|conversation| conversation.channel.as_deref() == Some("email"));
+        let introduce = match (on_mail, member.emails.first()) {
+            (Some(conversation), Some(address)) => {
+                access.copies.add(&conversation.thread_id, address);
+                if in_its_conversation && access.origin.answered().is_some() {
+                    format!(
+                        "Your answer to {} in this conversation introduces them: say that {label} \
+                         handles it and will answer. It goes with {label} in copy.",
+                        contact.label
+                    )
+                } else {
+                    format!(
+                        "Introduce them now with case_tell to {}: say that {label} handles it and \
+                         will answer. It goes with {label} in copy.",
+                        contact.label
+                    )
+                }
+            }
+            _ => format!(
+                "Introduce them now, in your answer or with case_tell: tell {} that {label} \
+                 handles it and will write to them. {label} has their channel.",
+                contact.label
+            ),
+        };
+        tracing::info!(
+            node_name = %access.node_name(),
+            op = tool,
+            case = %case.id,
+            case_root = %case.root,
+            to_ed = member.is_ed,
+            passed_already,
+            history_turns = in_its_conversation,
+            files = files.blobs.len(),
+            canceled = canceled.len(),
+            not_canceled = not_canceled.len(),
+            latency_ms = started.elapsed().as_millis() as u64,
+            "a case was passed"
+        );
+        Ok(json!({
+            "status": "ok",
+            "case": case.id.as_str(),
+            "to": label,
+            "sent": sent,
+            "introduce": introduce,
+        }))
+    }
+}
+
+/// A pass's mail to a person: a subject of the case, the ED's text, then the case, its contact, its
+/// log and the conversation so far.
+fn pass_mail_text(why: &str, pass: &Pass) -> String {
+    let mut lines = vec![
+        format!(
+            "Subject: {}",
+            shortened(&one_line(&pass.what), MAP_WHAT_CHARS)
+        ),
+        String::new(),
+        why.to_string(),
+        String::new(),
+        format!("The case: {}", pass.what),
+        format!("Its contact: {}", pass.contact.line()),
+    ];
+    if !pass.log.is_empty() {
+        lines.push("Its log:".to_string());
+        lines.extend(pass.log.iter().map(|line| format!("- {line}")));
+    }
+    if !pass.history.is_empty() {
+        lines.push("The conversation so far, oldest first:".to_string());
+        lines.extend(
+            pass.history
+                .iter()
+                .map(|turn| format!("- {}: {}", turn.from, turn.text)),
+        );
+    }
+    lines.join("\n")
+}
+
 /// Cancels `alarms` on SY.timer, the tasks of a case that closed: the ids it canceled or that were
 /// no longer pending, and those it could not cancel now, each with a WARN.
 pub async fn cancel_alarms(timers: &TaskTimers, alarms: &[TaskId]) -> (Vec<String>, Vec<String>) {
@@ -2529,6 +3380,7 @@ mod tests {
             CaseNoteTool::card(),
             CaseReadTool::card(),
             CaseCloseTool::card(),
+            CasePassTool::card(),
         ]
     }
 
@@ -3544,6 +4396,164 @@ mod tests {
     /// §3.2: `case_note` adds the ED's line, `case_read` gives the case whole, and `case_close`
     /// closes it with its outcome and cancels its pending tasks on SY.timer; a closed case takes
     /// no note and is read still.
+    /// Step 3 (docs/digital-executive-v1-layer-3.md): `case_pass` hands a case to its owner, an ED
+    /// of the legal entity, by the internal path, with its contact, its log and the message
+    /// answered; the case closes as passed, and what goes to its contact in the turn goes with the
+    /// new owner in copy. Its contact's next message goes on the same way. `case_write` consults an
+    /// ED by the same path. Never back to whoever passed it, to itself, to someone outside the
+    /// legal entity, or past the fuse.
+    #[tokio::test]
+    async fn case_pass_hands_a_case_to_its_owner_by_the_internal_path() {
+        use crate::org_chart::tests::{papeles_source, LAURA, LAURA_NODE, TEMPORAL};
+        let sy_timer = SyTimer::new();
+        let store = sy_timer.store();
+        let id = pedros_case(&store);
+        let mut origin = mail_origin();
+        origin.written = Some("¿Pueden entregar el 15?".to_string());
+        let (mut access, mut sent) = tools_of(&sy_timer, Some(TEMPORAL), origin);
+        access.chart = Some(papeles_source());
+        let pass = CasePassTool {
+            access: access.clone(),
+        };
+
+        let passed = call(
+            &pass,
+            json!({"case": id.as_str(), "to": "Laura Sur", "why": "Las entregas las ve ventas."}),
+        )
+        .await;
+        assert_eq!(passed["status"], "ok", "{passed}");
+        assert_eq!(passed["to"], "Laura Sur (Asistente de ventas)");
+        let introduce = passed["introduce"].as_str().unwrap();
+        assert!(
+            introduce.contains("Your answer to Pedro Ruiz"),
+            "{introduce}"
+        );
+        assert!(introduce.contains("in copy"), "{introduce}");
+        let message = sent.recv().await.expect("the pass");
+        assert_eq!(
+            message.routing.dst,
+            Destination::Unicast(LAURA_NODE.to_string())
+        );
+        assert_eq!(message.meta.dst_ilk.as_deref(), Some(LAURA));
+        let context = message.meta.context.clone().expect("its context");
+        let case = store.case(&id, CASE_LOG_SHOWN).unwrap().unwrap();
+        assert_eq!(context["between_eds"]["kind"], "pass");
+        assert_eq!(context["between_eds"]["pass"]["contact"]["ilk"], PEDRO);
+        assert_eq!(
+            context["between_eds"]["pass"]["history"][0]["text"],
+            "¿Pueden entregar el 15?"
+        );
+        assert_eq!(context["case"]["ref"], case.reference.as_str());
+        assert_eq!(
+            message.meta.thread_id.as_deref(),
+            Some(case_thread(&case.reference).as_str())
+        );
+        assert!(case.closed.is_some());
+        assert_eq!(
+            case.passed_to.as_ref().map(|to| to.ilk.as_str()),
+            Some(LAURA)
+        );
+        assert_eq!(
+            access.copies.of_thread(&conversation().thread_id),
+            vec!["laura@ed.example".to_string()]
+        );
+        assert_eq!(store.fuse_count(&case.root).unwrap(), 1);
+
+        // Its contact's next message goes on to the new owner.
+        let again = call(
+            &pass,
+            json!({"case": id.as_str(), "to": "Laura Sur", "why": "Pedro escribió de nuevo."}),
+        )
+        .await;
+        assert_eq!(again["status"], "ok", "{again}");
+        let message = sent.recv().await.expect("the next message, on");
+        assert_eq!(message.meta.context.unwrap()["between_eds"]["kind"], "pass");
+
+        // A consult goes by the same path, and opens nothing at the other ED's.
+        let other = a_case(&store, "stock de resmas");
+        let consult = call(
+            &CaseWriteTool {
+                access: access.clone(),
+            },
+            json!({"case": other.as_str(), "to": "Laura Sur", "text": "¿Hay stock de resmas?"}),
+        )
+        .await;
+        assert_eq!(consult["status"], "ok", "{consult}");
+        let message = sent.recv().await.expect("the consult");
+        assert_eq!(
+            message.routing.dst,
+            Destination::Unicast(LAURA_NODE.to_string())
+        );
+        assert_eq!(
+            message.meta.context.unwrap()["between_eds"]["kind"],
+            "consult"
+        );
+
+        // Never to itself, nor to someone outside the legal entity.
+        let open = pedros_case(&store);
+        let itself = call(
+            &pass,
+            json!({"case": open.as_str(), "to": "Temporal", "why": "x"}),
+        )
+        .await;
+        assert_eq!(itself["error_code"], TO_ITSELF, "{itself}");
+        let outside = call(
+            &pass,
+            json!({"case": open.as_str(), "to": "Juana Nadie", "why": "x"}),
+        )
+        .await;
+        assert_eq!(outside["error_code"], NOT_A_MEMBER, "{outside}");
+
+        // Never back to whoever passed it.
+        let came = store
+            .open_case(
+                &NewCase {
+                    what: "un reclamo".to_string(),
+                    people: vec![CasePerson {
+                        ilk: PEDRO.to_string(),
+                        role: CaseRole::For,
+                        label: "Pedro Ruiz".to_string(),
+                    }],
+                    passed_by: Some(CaseParty {
+                        ilk: LAURA.to_string(),
+                        label: "Laura Sur".to_string(),
+                    }),
+                    ..NewCase::default()
+                },
+                T0,
+            )
+            .unwrap()
+            .unwrap();
+        let back = call(
+            &pass,
+            json!({"case": came.as_str(), "to": "Laura Sur", "why": "x"}),
+        )
+        .await;
+        assert_eq!(back["error_code"], PASSED_BY, "{back}");
+
+        // Nor past the fuse of its matter.
+        let root = store.case(&open, 1).unwrap().unwrap().root;
+        for _ in 0..BETWEEN_EDS_FUSE {
+            store.fuse_add(&root, T0).unwrap();
+        }
+        let fused = call(
+            &pass,
+            json!({"case": open.as_str(), "to": "Laura Sur", "why": "x"}),
+        )
+        .await;
+        assert_eq!(fused["error_code"], FUSE, "{fused}");
+
+        // With no legal entity, nobody to pass it to.
+        let (bare, _) = tools_of(&sy_timer, Some(TEMPORAL), mail_origin());
+        let none = call(
+            &CasePassTool { access: bare },
+            json!({"case": open.as_str(), "to": "Laura Sur", "why": "x"}),
+        )
+        .await;
+        assert_eq!(none["error_code"], NO_LEGAL_ENTITY, "{none}");
+        assert!(sent.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn case_note_read_and_close() {
         let sy_timer = SyTimer::new();

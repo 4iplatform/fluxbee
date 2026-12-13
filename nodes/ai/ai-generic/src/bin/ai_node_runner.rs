@@ -9,29 +9,31 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fluxbee_ai_sdk::errors::{ProviderError, ProviderErrorKind, PROVIDER_FAILURE_TEXT};
 use fluxbee_ai_sdk::{
-    ai_settings_at, alarm_kept_prompt_block, build_ai_behavior_response,
-    build_model_user_content_parts, build_output_schema_fallback_instruction,
-    build_reply_message_runtime_src, build_task_answer, build_text_response, busy_reply,
-    cancel_alarms, capability_result_of, capability_result_prompt_block, case_arrival,
-    cases_turn_block, control_request, create_function_calling_model, extract_text,
-    installation_file_path, is_infrastructure_message, is_vault_secret_changed,
-    note_infrastructure_message, resolve_message_contract,
-    resolve_model_input_from_payload_with_options, set_reply_evaluation, task_due_prompt_block,
-    task_fire_of, AgentTool, AiAccount, AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider,
-    AiSdkError, AiSettings, AiSettingsSource, AiUserArtifact, AlarmKept, AskCapabilityTool,
-    CapabilityConversation, CapabilityDirectory, CaseCloseTool, CaseId, CaseNoteTool, CaseOpenTool,
-    CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, Cases, ControlRequest,
-    ExpiredCase, FunctionCallingConfig, FunctionCallingModel, FunctionCallingRunner,
-    FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput, FunctionToolProvider,
-    FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore, MenuContract, Message,
-    MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool, NodeRuntime, OrgChart,
-    OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool, OwnFileReadTool,
-    OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider, ResolvedModelInput,
-    RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task, TaskAddTool,
-    TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider, TenantSource,
-    ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
+    ai_settings_at, alarm_kept_prompt_block, between_eds_of, between_eds_prompt_block,
+    build_ai_behavior_response, build_model_user_content_parts,
+    build_output_schema_fallback_instruction, build_reply_message_runtime_src, build_task_answer,
+    build_text_response, busy_reply, cancel_alarms, capability_result_of,
+    capability_result_prompt_block, case_arrival, cases_turn_block, control_request,
+    create_function_calling_model, ed_of_conscious, extract_text, installation_file_path,
+    is_infrastructure_message, is_vault_secret_changed, note_infrastructure_message,
+    resolve_message_contract, resolve_model_input_from_payload_with_options, says_between_eds,
+    set_reply_evaluation, task_due_prompt_block, task_fire_of, AgentTool, AiAccount,
+    AiBehaviorOutput, AiFinalOutput, AiNode, AiProvider, AiSdkError, AiSettings, AiSettingsSource,
+    AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
+    CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
+    CaseNoteTool, CaseOpenTool, CasePassTool, CaseReadTool, CaseTellTool, CaseToolsProvider,
+    CaseWriteTool, Cases, ControlRequest, ExpiredCase, FunctionCallingConfig, FunctionCallingModel,
+    FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput,
+    FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore,
+    MenuContract, Message, MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool,
+    NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool,
+    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
+    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
+    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
+    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
     ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
-    TurnFiles, TurnOrigin, UsageRecorder, MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX,
+    MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -477,6 +479,9 @@ struct BehaviorContext {
     /// Where the turn's answer goes, and whether the agent left the message unanswered (`no_answer`,
     /// FINDINGS A-457).
     answer: Arc<TurnAnswer>,
+    /// The addresses the turn's messages to a contact go to in copy after a pass: its answer, and
+    /// `case_tell`'s (docs/digital-executive-v1-layer-3.md, step 3's build).
+    copies: Arc<TurnCopies>,
 }
 
 impl BehaviorContext {
@@ -496,6 +501,7 @@ impl BehaviorContext {
             origin,
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_turn(msg)),
+            copies: Arc::default(),
         }
     }
 
@@ -518,6 +524,7 @@ impl BehaviorContext {
             origin,
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_task(task)),
+            copies: Arc::default(),
         }
     }
 }
@@ -1000,9 +1007,10 @@ impl AiNode for GenericAiNode {
         if let Some(resolved) = resolved_user_input.as_ref() {
             behavior_ctx.origin.set_written(&msg, &resolved.main_text);
         }
-        // A person's message renews the cases that hold their conversation, before the turn reads
-        // them (docs/digital-executive-v1-cases.md §2.1).
-        if TurnOrigin::by_a_person(&msg) {
+        // A person's message, or another ED's, renews the cases that hold its conversation, before
+        // the turn reads them (docs/digital-executive-v1-cases.md §2.1,
+        // docs/digital-executive-v1-layer-3.md, step 3).
+        if TurnOrigin::renews_cases(&msg) {
             if let Some(conversation) = &behavior_ctx.origin.conversation {
                 self.note_arrival(conversation);
             }
@@ -1041,6 +1049,13 @@ impl AiNode for GenericAiNode {
         // (docs/digital-executive-v1-layer-3.md §8).
         let org_chart = self.org_chart_for_turn();
         let place_block = org_chart.as_ref().map(|(ed, chart)| chart.place_block(ed));
+        // Another ED's message: what it is, and the case it opened here for it, if any
+        // (docs/digital-executive-v1-layer-3.md, step 3).
+        let between_block = behavior_ctx
+            .origin
+            .between
+            .as_ref()
+            .map(|turn| between_eds_prompt_block(turn, self.own_case_of(turn).as_ref()));
         // What the model reads before the message: a confirmed ED's MEMORY.md with its cases, a
         // notice's block, the ED's place, its capabilities, the memory block, the message's trace,
         // the WF's block, a capability's result, then who sent the message, named as the recent
@@ -1049,6 +1064,7 @@ impl AiNode for GenericAiNode {
             own_memory_block.as_deref(),
             notice_block.as_deref(),
             place_block.as_deref(),
+            between_block.as_deref(),
             capabilities_block.as_deref(),
             cognition_block.as_deref(),
             trace_block.as_deref(),
@@ -1083,6 +1099,7 @@ impl AiNode for GenericAiNode {
                 own_memory = own_memory_block.is_some(),
                 notice = notice_block.is_some(),
                 place = place_block.is_some(),
+                between_eds = between_block.is_some(),
                 capabilities = capabilities_block.is_some(),
                 wf_block = wf_block.is_some(),
                 capability_result = capability_result.is_some(),
@@ -1177,15 +1194,254 @@ impl AiNode for GenericAiNode {
                 (ai_final_output_error_payload(&err), None)
             }
         };
+        // An answer to another ED counts against its matter's fuse, and past it is not sent
+        // (docs/digital-executive-v1-layer-3.md §7).
+        if let Some(turn) = &behavior_ctx.origin.between {
+            if !self.fuse_takes(turn, "an answer to another ED") {
+                return Ok(None);
+            }
+        }
         let mut reply = build_reply_message_runtime_src(&msg, payload);
         if let Some(evaluation) = evaluation {
             set_reply_evaluation(&mut reply, evaluation);
         }
+        // After a pass, the answer to its contact goes with the new owner in copy (step 3's build).
+        if let Some(conversation) = behavior_ctx.origin.answered() {
+            set_reply_cc(
+                &mut reply,
+                &behavior_ctx.copies.of_thread(&conversation.thread_id),
+            );
+        }
         Ok(Some(reply))
+    }
+
+    /// A message between EDs is taken only from the conscious of another ED of this ED's legal
+    /// entity, sent as that ED, within the fuse of its matter; a copy from the contact of a case
+    /// passed to this ED is its message (docs/digital-executive-v1-layer-3.md, step 3's build).
+    async fn screen(&self, msg: Message) -> Option<Message> {
+        if says_between_eds(&msg) {
+            return self.screen_between_eds(msg);
+        }
+        Some(self.copy_of_a_passed_case(msg))
+    }
+}
+
+/// Puts `cc` in `reply`'s `meta.context.io.cc`, where the IO writes them as the mail's Cc
+/// (docs/digital-executive-v1-layer-3.md, step 3's build). None, and nothing changes, when empty.
+fn set_reply_cc(reply: &mut Message, cc: &[String]) {
+    if cc.is_empty() {
+        return;
+    }
+    let context = reply
+        .meta
+        .context
+        .get_or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(context) = context.as_object_mut() else {
+        return;
+    };
+    let io = context
+        .entry("io")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if let Some(io) = io.as_object_mut() {
+        io.insert("cc".to_string(), json!(cc));
     }
 }
 
 impl GenericAiNode {
+    /// `AiNode::screen` of a message between EDs: taken, its writer the sender ED with its name, or
+    /// dropped with a WARN that says why.
+    fn screen_between_eds(&self, mut msg: Message) -> Option<Message> {
+        let from_node = msg.routing.src_l2_name.clone().unwrap_or_default();
+        let dropped = |why: &str| {
+            tracing::warn!(
+                node_name = %self.node_name,
+                trace_id = %msg.routing.trace_id,
+                from_node = %from_node,
+                src_ilk = ?msg.meta.src_ilk,
+                reason = %why,
+                "a message between EDs was dropped"
+            );
+            None
+        };
+        let Some(ed) = self.runtime_load.speaks_as_person() else {
+            return dropped("this agent speaks as no ED identity confirms now");
+        };
+        let Some(turn) = between_eds_of(&msg) else {
+            return dropped("it does not read as a message between EDs: no kind, case or sender");
+        };
+        let Some(source) = self.org_chart.as_ref() else {
+            return dropped("this node reads no legal entity");
+        };
+        let sender = match source.ilks() {
+            Ok(ilks) => ed_of_conscious(&ilks, &from_node),
+            Err(err) => return dropped(&format!("identity's shared memory was not read: {err}")),
+        };
+        if sender
+            .as_deref()
+            .map(|sender| sender.eq_ignore_ascii_case(&turn.from_ed))
+            != Some(true)
+        {
+            return dropped("its node is not the conscious of the ED it comes as");
+        }
+        let chart = match source.read() {
+            Ok(OrgChartRead::Read(chart)) => chart,
+            Ok(_) => return dropped("this ED's legal entity's structure is not here"),
+            Err(err) => {
+                return dropped(&format!("the legal entity's structure was not read: {err}"))
+            }
+        };
+        let Some(name) = chart
+            .member(&turn.from_ed)
+            .filter(|member| member.is_ed && !member.ilk.eq_ignore_ascii_case(&ed))
+            .map(|member| member.label())
+        else {
+            return dropped("its ED holds no position in this ED's legal entity");
+        };
+        if !self.fuse_takes(&turn, "a message from another ED") {
+            return None;
+        }
+        message_writer::set_writer(
+            &mut msg.meta,
+            Writer::new(Some(turn.from_ed.as_str()), Some(name.as_str())),
+        );
+        Some(msg)
+    }
+
+    /// Whether one more message between EDs of `turn`'s matter goes, sent or taken, which then
+    /// counts (docs/digital-executive-v1-layer-3.md §7): past the fuse it is a WARN that names the
+    /// root, and it does not go. A node with no cases, or a store that cannot be read, takes it.
+    fn fuse_takes(&self, turn: &BetweenEdsTurn, what: &str) -> bool {
+        let Some(store) = self.cases.as_ref().and_then(|cases| cases.store().ok()) else {
+            return true;
+        };
+        let root = &turn.case.root;
+        match store.fuse_count(root) {
+            Ok(count) if count >= BETWEEN_EDS_FUSE => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    case_root = %root,
+                    count,
+                    fuse = BETWEEN_EDS_FUSE,
+                    what,
+                    "the fuse: a message between EDs does not go, past the bound of its matter"
+                );
+                false
+            }
+            Ok(_) => {
+                if let Err(err) = store.fuse_add(root, chrono::Utc::now().timestamp_millis()) {
+                    tracing::warn!(
+                        node_name = %self.node_name,
+                        case_root = %root,
+                        error = %err,
+                        "a message between EDs goes, and the fuse did not count it"
+                    );
+                }
+                true
+            }
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    case_root = %root,
+                    error = %err,
+                    "the fuse could not be read: the message between EDs goes"
+                );
+                true
+            }
+        }
+    }
+
+    /// `AiNode::screen` of any other message: a copy (Cc) from the contact of an open case passed
+    /// to this ED is their message to it, which it answers, reply-all, in their conversation: the
+    /// notice leaves it, and its conversation joins the case (decided (1) of step 3). Anything else
+    /// goes as it came.
+    fn copy_of_a_passed_case(&self, mut msg: Message) -> Message {
+        let context = msg.meta.context.as_ref();
+        let copied = context
+            .and_then(|context| context.pointer("/io/notice"))
+            .is_some_and(|notice| {
+                notice.get("kind").and_then(Value::as_str) == Some("copy")
+                    && notice.pointer("/detail/place").and_then(Value::as_str) == Some("cc")
+            });
+        if !copied || self.runtime_load.speaks_as_person().is_none() {
+            return msg;
+        }
+        let (Some(cases), Some(person)) = (&self.cases, extract_src_ilk(&msg)) else {
+            return msg;
+        };
+        let Some(conversation) = CapabilityConversation::of_turn(&msg) else {
+            return msg;
+        };
+        let Ok(store) = cases.store() else {
+            return msg;
+        };
+        let case = match store.passed_cases_of(&person) {
+            Ok(passed) => match passed.into_iter().next() {
+                Some(case) => case,
+                None => return msg,
+            },
+            Err(err) => {
+                tracing::warn!(
+                    node_name = %self.node_name,
+                    error = %err,
+                    "the cases passed to this ED could not be read: a copy stays a notice"
+                );
+                return msg;
+            }
+        };
+        let joining = CaseJoining {
+            person: None,
+            conversation: Some(CaseConversation {
+                conversation: conversation.clone(),
+                joined: CaseJoin::AskedIn,
+            }),
+            line: Some(
+                "Its contact wrote to you, copied, in their conversation: you answer it there."
+                    .to_string(),
+            ),
+        };
+        if let Err(why) = store
+            .join(&case, &joining, chrono::Utc::now().timestamp_millis())
+            .map_err(|err| err.to_string())
+            .and_then(|joined| joined.map_err(|refusal| refusal.message()))
+        {
+            tracing::warn!(
+                node_name = %self.node_name,
+                case = %case,
+                reason = %why,
+                "a copy from a passed case's contact did not join its case: it stays a notice"
+            );
+            return msg;
+        }
+        if let Some(io) = msg
+            .meta
+            .context
+            .as_mut()
+            .and_then(|context| context.get_mut("io"))
+            .and_then(Value::as_object_mut)
+        {
+            io.remove("notice");
+        }
+        tracing::info!(
+            node_name = %self.node_name,
+            trace_id = %msg.routing.trace_id,
+            case = %case,
+            thread_id = %conversation.thread_id,
+            "a copy from the contact of a case passed to this ED: it answers it, in their conversation"
+        );
+        msg
+    }
+
+    /// The case this ED keeps for another ED's matter `turn` names: the one its case opened here
+    /// with, if any.
+    fn own_case_of(&self, turn: &BetweenEdsTurn) -> Option<CaseId> {
+        let store = self.cases.as_ref()?.store().ok()?;
+        store
+            .of_parent(&turn.case.reference)
+            .ok()?
+            .into_iter()
+            .next()
+    }
+
     /// The refusal of a person's message to an ED whose definition has not come, as one just born
     /// before its ILK's assets reach its hive (FINDINGS A-472): `ai_runtime_busy`, retryable, so
     /// its IO brings the message again once the agent is the ED, and the model is not called. The
@@ -1750,7 +2006,14 @@ impl GenericAiNode {
             }
         };
         match build_ai_behavior_response(answer.output) {
-            Ok(payload) => Ok(Some(build_task_answer(&fire, payload))),
+            Ok(payload) => {
+                let mut answer = build_task_answer(&fire, payload);
+                // After a pass, what goes to its contact goes with the new owner in copy.
+                if let Some(conversation) = ctx.origin.answered() {
+                    set_reply_cc(&mut answer, &ctx.copies.of_thread(&conversation.thread_id));
+                }
+                Ok(Some(answer))
+            }
             Err(err) => {
                 not_done(format!("its answer could not be built: {err}"));
                 Ok(None)
@@ -1860,7 +2123,7 @@ impl GenericAiNode {
             (&self.tasks, &self.cases, &self.own_files)
         {
             let ed = self.runtime_load.speaks_as_person();
-            CaseToolsProvider::new(
+            let mut provider = CaseToolsProvider::new(
                 cases.clone(),
                 timers.clone(),
                 self.runtime_load.outbox(),
@@ -1869,7 +2132,13 @@ impl GenericAiNode {
                 ctx.origin.clone(),
                 files(),
             )
-            .register_tools(registry)?;
+            .with_copies(ctx.copies.clone());
+            // The other EDs of its legal entity, whom its case tools write to by the internal path
+            // and pass cases to (docs/digital-executive-v1-layer-3.md, step 3).
+            if let Some(source) = &self.org_chart {
+                provider = provider.with_org_chart(source.clone());
+            }
+            provider.register_tools(registry)?;
             TaskToolsProvider::new(
                 timers.clone(),
                 cases.clone(),
@@ -4944,6 +5213,7 @@ fn base_tool_cards() -> Vec<ToolCard> {
         CaseNoteTool::card(),
         CaseReadTool::card(),
         CaseCloseTool::card(),
+        CasePassTool::card(),
         TaskAddTool::card(),
         TaskListTool::card(),
         TaskCloseTool::card(),

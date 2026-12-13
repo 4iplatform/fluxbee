@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod between_eds;
 pub mod capabilities;
 pub mod cases;
 pub mod cases_tools;
@@ -32,6 +33,12 @@ pub mod usage;
 pub mod write_first;
 
 pub use agent::Agent;
+pub use between_eds::{
+    between_eds_of, between_eds_prompt_block, case_thread, conscious_of, ed_of_conscious,
+    internal_conversation, is_internal, pass_history, says_between_eds, BetweenEds, BetweenEdsKind,
+    BetweenEdsTurn, Pass, PassContact, PassTurn, TurnCopies, BETWEEN_EDS_FUSE, BETWEEN_EDS_KEY,
+    CASE_KEY, INTERNAL_CHANNEL,
+};
 pub use capabilities::{
     capabilities_of, capabilities_prompt_block, capability_result_of,
     capability_result_prompt_block, AskCapabilityTool, CapabilityConversation, CapabilityDirectory,
@@ -41,19 +48,20 @@ pub use capabilities::{
 };
 pub use cases::{
     AlarmKept, Case, CaseAlarm, CaseAuthor, CaseCloser, CaseClosure, CaseConversation, CaseId,
-    CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CasePerson, CaseRef, CaseReference,
-    CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases, CasesSwept, ExpiredCase,
-    NewCase, CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX, CASE_CLOSED_KEPT_DAYS,
-    CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS, CASE_LABEL_MAX_CHARS,
-    CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN, CASE_PEOPLE_MAX, CASE_REF_LEN,
-    CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
+    CaseJoin, CaseJoined, CaseJoining, CaseLine, CaseMap, CaseParty, CasePerson, CaseRef,
+    CaseReference, CaseRefusal, CaseRole, CaseStore, CaseStoreError, CaseSummary, Cases,
+    CasesSwept, ExpiredCase, NewCase, CASES_FILE_NAME, CASES_SHAPE, CASE_CHILDREN_MAX,
+    CASE_CLOSED_KEPT_DAYS, CASE_CONVERSATIONS_MAX, CASE_EXPIRED_OUTCOME, CASE_IDLE_DAYS,
+    CASE_LABEL_MAX_CHARS, CASE_LINE_MAX_CHARS, CASE_LOG_KEPT, CASE_LOG_SHOWN, CASE_PEOPLE_MAX,
+    CASE_REF_LEN, CASE_WHAT_MAX_CHARS, OPEN_CASES_MAX,
 };
 pub use cases_tools::{
     cancel_alarms, case_arrival, cases_turn_block, render_case, CaseCloseTool, CaseNoteTool,
-    CaseOpenTool, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool, TurnCases,
-    CASES_BLOCK_MAX_BYTES, CASES_MAP_SHOWN, CASES_TURN_WHOLE, CASE_CLOSE_TOOL, CASE_NOTE_TOOL,
-    CASE_OPEN_TOOL, CASE_READ_LINES, CASE_READ_TOOL, CASE_SAME_PERSON_SHOWN, CASE_TELL_TOOL,
-    CASE_TEXT_MAX_CHARS, CASE_TO_MAX_CHARS, CASE_WRITE_TOOL,
+    CaseOpenTool, CasePassTool, CaseReadTool, CaseTellTool, CaseToolsProvider, CaseWriteTool,
+    TurnCases, CASES_BLOCK_MAX_BYTES, CASES_MAP_SHOWN, CASES_TURN_WHOLE, CASE_CLOSE_TOOL,
+    CASE_NOTE_TOOL, CASE_OPEN_TOOL, CASE_PASS_TOOL, CASE_READ_LINES, CASE_READ_TOOL,
+    CASE_SAME_PERSON_SHOWN, CASE_TELL_TOOL, CASE_TEXT_MAX_CHARS, CASE_TO_MAX_CHARS,
+    CASE_WRITE_TOOL,
 };
 pub use control_plane::{
     control_caller_authorized, control_request, is_infrastructure_message, is_vault_secret_changed,

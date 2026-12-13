@@ -2,9 +2,9 @@
 //!
 //! What a turn writes goes to the person, so an ED with nothing to say wrote that it had nothing to
 //! say, and it was sent. With `no_answer` its turn ends with nothing sent, and the node logs why. Only
-//! a person's message that came through an IO can go unanswered: a workflow waits for its agent's
-//! answer, and a capability's result or a due task is something the ED told a person it would tell
-//! them.
+//! a person's message that came through an IO, or another ED's (docs/digital-executive-v1-layer-3.md,
+//! step 3), can go unanswered: a workflow waits for its agent's answer, and a capability's result or
+//! a due task is something the ED told a person it would tell them.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::between_eds::says_between_eds;
 use crate::capabilities::capability_result_of;
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
 use crate::message::Message;
@@ -66,6 +67,9 @@ impl TurnAnswer {
             .context
             .as_ref()
             .is_some_and(|context| context.get("response_envelope").is_some());
+        // Another ED's message may go unanswered as a person's may: a thank-you, a part already
+        // done (docs/digital-executive-v1-layer-3.md, step 3).
+        let from_an_ed = says_between_eds(msg);
         Self::that_goes(if capability_result_of(msg).is_some() {
             Goes::ToWhoWaits(
                 "this is the result of something you asked for, and the person of this \
@@ -73,6 +77,8 @@ impl TurnAnswer {
             )
         } else if running_notice_kind(msg).is_some() {
             Goes::Nowhere
+        } else if from_an_ed {
+            Goes::ToThePerson
         } else if !from_an_io || names_its_form {
             Goes::ToWhoWaits("whoever sent this message waits for your answer: write it")
         } else {
@@ -146,8 +152,8 @@ impl AgentTool for NoAnswerTool {
             limits: [
                 "Written to you alone about something that is not yours to deal with: do not call \
                  it, say so in one line.",
-                "Only for a person's message. A workflow's request, a capability's result and a \
-                 due task are answered.",
+                "Only for a person's message or another ED's. A workflow's request, a \
+                 capability's result and a due task are answered.",
                 "After it, no text or file of this turn is sent.",
             ]
             .map(String::from)
@@ -293,5 +299,13 @@ mod tests {
 
         let copy = message(IO, json!({"io": {"notice": {"kind": "copy"}}}));
         assert!(TurnAnswer::of_turn(&copy).may_be_none());
+
+        // Another ED's message, as a person's: a thank-you needs no answer
+        // (docs/digital-executive-v1-layer-3.md, step 3).
+        let from_an_ed = message(
+            "AI.ed4vapijnu@worker1",
+            json!({"between_eds": {"kind": "answer"}, "case": {"ref": "c1", "root": "c1"}}),
+        );
+        assert!(TurnAnswer::of_turn(&from_an_ed).may_be_none());
     }
 }

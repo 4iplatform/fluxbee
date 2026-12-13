@@ -121,7 +121,8 @@ pub struct Person {
 }
 
 impl Person {
-    fn label(&self) -> String {
+    /// Their name, else their ILK.
+    pub fn label(&self) -> String {
         self.name.clone().unwrap_or_else(|| self.ilk.clone())
     }
 }
@@ -331,6 +332,76 @@ impl OrgChart {
         match self.holder(index) {
             Some(holder) => format!("{} ({})", holder.label(), self.positions[index].name),
             None => format!("nobody ({})", self.positions[index].name),
+        }
+    }
+
+    /// The member `ilk` is (docs/digital-executive-v1-layer-3.md, step 3): someone who fills a
+    /// position now, an ED or a person. None for anyone else.
+    pub fn member(&self, ilk: &str) -> Option<&Person> {
+        self.people
+            .get(&key(ilk))
+            .filter(|person| !self.held_by(&person.ilk).is_empty())
+    }
+
+    /// The members `whom` names: by their ILK, by an email of theirs, or by name, each of whose
+    /// words starts a word of their name; in the structure's order, each once.
+    pub fn members_named(&self, whom: &str) -> Vec<&Person> {
+        let whom = whom.trim();
+        if let Some(person) = self.member(whom) {
+            return vec![person];
+        }
+        let mut members: Vec<&Person> = Vec::new();
+        for index in 0..self.positions.len() {
+            if let Some(holder) = self.holder(index) {
+                if !members.iter().any(|known| known.ilk == holder.ilk) {
+                    members.push(holder);
+                }
+            }
+        }
+        if whom.contains('@') {
+            let address = whom
+                .trim_matches(|c: char| c == '<' || c == '>')
+                .to_ascii_lowercase();
+            members.retain(|person| {
+                person
+                    .emails
+                    .iter()
+                    .any(|email| email.eq_ignore_ascii_case(&address))
+            });
+            return members;
+        }
+        let words = words_of(whom);
+        if words.is_empty() {
+            return Vec::new();
+        }
+        members.retain(|person| {
+            person.name.as_deref().is_some_and(|name| {
+                let name_words = words_of(name);
+                words.iter().all(|word| {
+                    name_words
+                        .iter()
+                        .any(|name_word| name_word.starts_with(word.as_str()))
+                })
+            })
+        });
+        members
+    }
+
+    /// The names of the positions `ilk` fills, in the structure's order: `Asistente de ventas`.
+    pub fn positions_of(&self, ilk: &str) -> Vec<String> {
+        self.held_by(ilk)
+            .into_iter()
+            .map(|index| self.positions[index].name.clone())
+            .collect()
+    }
+
+    /// `Laura Sur (Asistente de ventas)`: a member as the tools name them.
+    pub fn member_line(&self, person: &Person) -> String {
+        let positions = self.positions_of(&person.ilk);
+        if positions.is_empty() {
+            person.label()
+        } else {
+            format!("{} ({})", person.label(), positions.join(", "))
         }
     }
 
@@ -726,6 +797,11 @@ impl OrgChartSource {
         }
     }
 
+    /// The active ILKs of the node's hive, as identity's SHM has them now.
+    pub fn ilks(&self) -> std::result::Result<Vec<IdentityIlkOption>, String> {
+        (self.ilks)().map(|snapshot| snapshot.ilks)
+    }
+
     /// The structure as identity names it now, with its people. A file not on this hive yet, or
     /// whose bytes are not the ones its name says, leaves the last one read in force.
     pub fn read(&self) -> std::result::Result<OrgChartRead, String> {
@@ -949,16 +1025,18 @@ impl AgentTool for OrgChartTool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const TENANT: &str = "tnt:77f601f7-c045-44dc-bb97-5aab22b067a4";
     const ROOT: &str = fluxbee_sdk::DEFAULT_ROOT_TENANT_ID;
     const MARTA: &str = "ilk:00000000-0000-4000-8000-000000000001";
     const DIEGO: &str = "ilk:00000000-0000-4000-8000-000000000002";
-    const CARLOS: &str = "ilk:00000000-0000-4000-8000-000000000003";
-    const LAURA: &str = "ilk:00000000-0000-4000-8000-000000000004";
-    const TEMPORAL: &str = "ilk:00000000-0000-4000-8000-000000000005";
+    pub(crate) const CARLOS: &str = "ilk:00000000-0000-4000-8000-000000000003";
+    pub(crate) const LAURA: &str = "ilk:00000000-0000-4000-8000-000000000004";
+    pub(crate) const TEMPORAL: &str = "ilk:00000000-0000-4000-8000-000000000005";
+    /// Laura Sur's conscious, as identity's SHM has its agent ILK.
+    pub(crate) const LAURA_NODE: &str = "AI.laurasur@worker1";
     const PEDRO: &str = "ilk:00000000-0000-4000-8000-000000000006";
     const GONE: &str = "ilk:00000000-0000-4000-8000-000000000007";
     const CLIENT: &str = "ilk:00000000-0000-4000-8000-000000000008";
@@ -1008,7 +1086,11 @@ mod tests {
     }
 
     fn document() -> LegalEntityDocument {
-        serde_json::from_value(json!({
+        serde_json::from_value(document_json()).unwrap()
+    }
+
+    fn document_json() -> Value {
+        json!({
             "schema": 1,
             "name": "Papeles del Sur S.A.",
             "positions": [
@@ -1034,8 +1116,40 @@ mod tests {
                  "holder": {"ilk": DIEGO, "contact_channels": ["email"]},
                  "responsibilities": [{"id": "precios", "text": "Precios y descuentos", "limits": "Hasta 15%", "approver": null}]}
             ]
+        })
+    }
+
+    /// The structure of Papeles del Sur S.A. as a node of its tenant reads it, its file in a folder
+    /// of its own, with Laura Sur's conscious on `LAURA_NODE` (docs/digital-executive-v1-layer-3.md,
+    /// step 3).
+    pub(crate) fn papeles_source() -> Arc<OrgChartSource> {
+        let dir = std::env::temp_dir().join(format!("org-chart-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash = write_document(&dir, &document_json());
+        let (mut ilks, ichs) = people();
+        let mut entity: IdentityIlkOption = serde_json::from_value(json!({
+            "ilk_id": legal_entity_ilk_id(TENANT), "tenant_id": TENANT, "display_name": "Papeles del Sur S.A.",
+            "handler_node": null, "registration_status": "complete", "ilk_type": "legal_entity",
         }))
-        .unwrap()
+        .unwrap();
+        entity.document_hash = Some(hash);
+        ilks.push(entity);
+        ilks.push(
+            serde_json::from_value(json!({
+                "ilk_id": "ilk:00000000-0000-4000-8000-0000000000a4", "tenant_id": TENANT,
+                "display_name": "Laura Sur", "handler_node": LAURA_NODE,
+                "registration_status": "complete", "ilk_type": "agent",
+                "work_role": "conscious", "works_for": LAURA,
+            }))
+            .unwrap(),
+        );
+        let snapshot = IdentityIlkSnapshot { seq: 1, ilks };
+        Arc::new(OrgChartSource::new(
+            dir,
+            Some(TENANT.to_string()),
+            Arc::new(move || Ok(snapshot.clone())),
+            Arc::new(move || Ok(ichs.clone())),
+        ))
     }
 
     fn chart() -> OrgChart {

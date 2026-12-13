@@ -33,8 +33,10 @@ pub const CASES_FILE_NAME: &str = "cases.db";
 /// The file's shape, its `PRAGMA user_version` (§5). It is raised only by additions an older reader
 /// can ignore: a file of a newer shape is read as it is, with a WARN, and its shape is never
 /// lowered. 2: the files and the message an alarm keeps (`case_alarm_files`,
-/// docs/digital-executive-v1-files.md §3).
-pub const CASES_SHAPE: i64 = 2;
+/// docs/digital-executive-v1-files.md §3). 3: who passed a case and whom it was passed to
+/// (`passed_by`, `passed_to`), and the fuse's counts (`case_fuse`), docs/digital-executive-v1-layer-3.md,
+/// step 3.
+pub const CASES_SHAPE: i64 = 3;
 
 /// The open cases an ED keeps (§2.5): past them no case opens (`too_many_cases`).
 pub const OPEN_CASES_MAX: usize = 200;
@@ -148,10 +150,19 @@ CREATE TABLE IF NOT EXISTS case_children (
     at_ms     INTEGER NOT NULL,
     PRIMARY KEY (case_id, child_ref)
 );
+CREATE TABLE IF NOT EXISTS case_fuse (
+    root        TEXT PRIMARY KEY,
+    count       INTEGER NOT NULL,
+    moved_at_ms INTEGER NOT NULL
+);
 "#;
 
-const CASE_COLUMNS: &str =
-    "id, case_ref, parent, root, what, opened_at_ms, moved_at_ms, closed_at_ms, closed_by, outcome";
+/// The columns shape 3 adds to `cases`, each a party as JSON (`CaseParty`): added to a file of an
+/// older shape as it opens.
+const CASES_ADDED_COLUMNS: [&str; 2] = ["passed_by", "passed_to"];
+
+const CASE_COLUMNS: &str = "id, case_ref, parent, root, what, opened_at_ms, moved_at_ms, \
+     closed_at_ms, closed_by, outcome, passed_by, passed_to";
 
 /// Each case with whom it is for and its next alarm, in the order the map gives them: the soonest
 /// alarm first, then the cases with none, the last moved first.
@@ -402,6 +413,14 @@ pub struct CasePerson {
     pub label: String,
 }
 
+/// An ED or a person a case was passed by or to (docs/digital-executive-v1-layer-3.md, step 3): their
+/// ILK, and how the case names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseParty {
+    pub ilk: String,
+    pub label: String,
+}
+
 /// A conversation of a case, as its IO gave it, and how it joined (§2.1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaseConversation {
@@ -473,6 +492,10 @@ pub struct Case {
     pub log_kept: usize,
     /// Its alarms, the soonest first.
     pub alarms: Vec<CaseAlarm>,
+    /// The ED that passed it to this one, when it came by a pass.
+    pub passed_by: Option<CaseParty>,
+    /// Whom this ED passed it to: it closed then.
+    pub passed_to: Option<CaseParty>,
 }
 
 /// A case to open, in one write (§2.3, §5): what it holds from its start.
@@ -490,6 +513,11 @@ pub struct NewCase {
     pub alarm: Option<CaseAlarm>,
     /// The software's first lines in its log.
     pub lines: Vec<String>,
+    /// Its reference, when the caller drew it to send a message with it before the case opens; a
+    /// new one when None.
+    pub reference: Option<CaseRef>,
+    /// The ED that passed it to this one, when a pass opens it.
+    pub passed_by: Option<CaseParty>,
 }
 
 /// What joins a case in one write (§5): a person, a conversation, the software's line.
@@ -662,6 +690,7 @@ impl CaseStore {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         let shape: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         conn.execute_batch(SCHEMA_SQL)?;
+        add_missing_columns(&conn)?;
         if shape < CASES_SHAPE {
             conn.pragma_update(None, "user_version", CASES_SHAPE)?;
         } else if shape > CASES_SHAPE {
@@ -718,21 +747,22 @@ impl CaseStore {
                 return Ok(Err(CaseRefusal::TooManyCases));
             }
             let id = free_id(tx)?;
-            let reference = CaseRef::draw();
+            let reference = new.reference.clone().unwrap_or_else(CaseRef::draw);
             let (parent, root) = match &new.asked_within {
                 Some(asked) => (Some(asked.reference.clone()), asked.root.clone()),
                 None => (None, reference.clone()),
             };
             tx.execute(
-                "INSERT INTO cases (id, case_ref, parent, root, what, opened_at_ms, moved_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                "INSERT INTO cases (id, case_ref, parent, root, what, opened_at_ms, moved_at_ms, \
+                 passed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
                 params![
                     id.as_str(),
                     reference.as_str(),
                     parent.as_ref().map(CaseRef::as_str),
                     root.as_str(),
                     what,
-                    now_ms
+                    now_ms,
+                    party_json(new.passed_by.as_ref())?
                 ],
             )?;
             let case = CaseRow {
@@ -965,6 +995,102 @@ impl CaseStore {
         })
     }
 
+    /// The case was passed to `to` (`case_pass`, docs/digital-executive-v1-layer-3.md, step 3): it
+    /// closes as passed, with `line` in its log, and its alarms leave it as on `close`. A case passed
+    /// already takes only the line, and stays closed: its message was sent on.
+    pub fn pass(
+        &self,
+        id: &CaseId,
+        to: &CaseParty,
+        line: &str,
+        now_ms: i64,
+    ) -> Refusable<Vec<TaskId>> {
+        let Some(line) = software_line(line) else {
+            return Ok(Err(CaseRefusal::EmptyText { field: "line" }));
+        };
+        let outcome = cut(format!("passed to {}", to.label), CASE_LINE_MAX_CHARS);
+        let to_json = party_json(Some(to))?;
+        self.write(|tx| {
+            let Some(raw) = raw_case(tx, id)? else {
+                return Ok(Err(CaseRefusal::NoSuchCase));
+            };
+            let passed_already = raw.passed_to.is_some();
+            let case = raw.row()?;
+            add_line(tx, &case, CaseAuthor::Software, &line, now_ms)?;
+            if passed_already {
+                return Ok(Ok(Vec::new()));
+            }
+            let alarms = take_alarms(tx, &case.id)?;
+            tx.execute(
+                "UPDATE cases SET closed_at_ms = COALESCE(closed_at_ms, ?2), \
+                 closed_by = COALESCE(closed_by, ?3), outcome = ?4, passed_to = ?5, cap_seen = 1 \
+                 WHERE id = ?1",
+                params![
+                    case.id.as_str(),
+                    now_ms,
+                    CaseCloser::Ed.as_str(),
+                    outcome,
+                    to_json
+                ],
+            )?;
+            Ok(Ok(alarms))
+        })
+    }
+
+    /// How many messages between EDs of the root `root` this ED sent and took (§7's fuse).
+    pub fn fuse_count(&self, root: &CaseRef) -> Result<u32, CaseStoreError> {
+        let conn = self.connection();
+        let count: Option<u32> = conn
+            .query_row(
+                "SELECT count FROM case_fuse WHERE root = ?1",
+                params![root.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(count.unwrap_or(0))
+    }
+
+    /// One more message between EDs of the root `root`, sent or taken: the count it makes.
+    pub fn fuse_add(&self, root: &CaseRef, now_ms: i64) -> Result<u32, CaseStoreError> {
+        self.write_all(|tx| {
+            tx.execute(
+                "INSERT INTO case_fuse (root, count, moved_at_ms) VALUES (?1, 1, ?2) \
+                 ON CONFLICT (root) DO UPDATE SET count = count + 1, moved_at_ms = ?2",
+                params![root.as_str(), now_ms],
+            )?;
+            Ok(tx.query_row(
+                "SELECT count FROM case_fuse WHERE root = ?1",
+                params![root.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
+    /// The open cases another ED passed to this one whose contact is the person `ilk` (the person
+    /// they are `for`), the last moved first.
+    pub fn passed_cases_of(&self, ilk: &str) -> Result<Vec<CaseId>, CaseStoreError> {
+        let conn = self.connection();
+        case_ids(
+            &conn,
+            "SELECT c.id FROM cases c JOIN case_people p ON p.case_id = c.id \
+             WHERE p.ilk = ?1 AND p.role = 'for' AND c.passed_by IS NOT NULL \
+             AND c.closed_at_ms IS NULL ORDER BY c.moved_at_ms DESC, c.id",
+            params![ilk.trim()],
+        )
+    }
+
+    /// The cases whose parent is `parent`, the open ones first, then the last moved: the case this
+    /// ED opened for another ED's case (§4.3), found by its own data.
+    pub fn of_parent(&self, parent: &CaseRef) -> Result<Vec<CaseId>, CaseStoreError> {
+        let conn = self.connection();
+        case_ids(
+            &conn,
+            "SELECT id FROM cases WHERE parent = ?1 \
+             ORDER BY closed_at_ms IS NOT NULL, moved_at_ms DESC, id",
+            params![parent.as_str()],
+        )
+    }
+
     /// The open cases a conversation is in, by its thread, the last moved first (§3.1).
     pub fn of_conversation(&self, thread_id: &str) -> Result<Vec<CaseId>, CaseStoreError> {
         let conn = self.connection();
@@ -1179,6 +1305,10 @@ impl CaseStore {
                 "DELETE FROM cases WHERE closed_at_ms IS NOT NULL AND closed_at_ms <= ?1",
                 params![closed_since],
             )?;
+            tx.execute(
+                "DELETE FROM case_fuse WHERE moved_at_ms <= ?1",
+                params![closed_since],
+            )?;
             if deleted > 0 {
                 tracing::info!(
                     deleted,
@@ -1338,6 +1468,8 @@ struct RawCase {
     closed_at_ms: Option<i64>,
     closed_by: Option<String>,
     outcome: Option<String>,
+    passed_by: Option<String>,
+    passed_to: Option<String>,
 }
 
 impl RawCase {
@@ -1353,6 +1485,8 @@ impl RawCase {
             closed_at_ms: row.get(7)?,
             closed_by: row.get(8)?,
             outcome: row.get(9)?,
+            passed_by: row.get(10)?,
+            passed_to: row.get(11)?,
         })
     }
 
@@ -1583,6 +1717,8 @@ fn whole_case(conn: &Connection, raw: RawCase, log_lines: usize) -> Result<Case,
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let passed_by = party_of(raw.passed_by.as_deref(), id)?;
+    let passed_to = party_of(raw.passed_to.as_deref(), id)?;
     Ok(Case {
         id: row.id,
         reference: row.reference,
@@ -1597,7 +1733,39 @@ fn whole_case(conn: &Connection, raw: RawCase, log_lines: usize) -> Result<Case,
         log,
         log_kept,
         alarms,
+        passed_by,
+        passed_to,
     })
+}
+
+/// A party as the file holds it, JSON; None for none.
+fn party_json(party: Option<&CaseParty>) -> Result<Option<String>, CaseStoreError> {
+    party
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(CaseStoreError::from)
+}
+
+/// The party a column holds, for the case `case`.
+fn party_of(text: Option<&str>, case: &str) -> Result<Option<CaseParty>, CaseStoreError> {
+    text.map(|text| {
+        serde_json::from_str(text).map_err(|err| corrupt(format!("case {case}: a party: {err}")))
+    })
+    .transpose()
+}
+
+/// Adds to `cases` the columns a file of an older shape lacks (`CASES_ADDED_COLUMNS`).
+fn add_missing_columns(conn: &Connection) -> Result<(), CaseStoreError> {
+    let mut statement = conn.prepare("SELECT name FROM pragma_table_info('cases')")?;
+    let present = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for column in CASES_ADDED_COLUMNS {
+        if !present.iter().any(|name| name == column) {
+            conn.execute_batch(&format!("ALTER TABLE cases ADD COLUMN {column} TEXT;"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The cases `filter` keeps, in one line each, in the map's order.
@@ -3328,6 +3496,101 @@ mod tests {
         texts.sort_unstable();
         texts.dedup();
         assert_eq!(texts.len(), 160);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// docs/digital-executive-v1-layer-3.md, step 3: a file of shape 2 takes the new columns as it
+    /// opens; a pass closes a case as passed, and one passed already takes only its line; the fuse
+    /// counts by root; a passed case is found by its contact and by its parent.
+    #[test]
+    fn a_case_passed_closes_and_the_fuse_counts_by_root() {
+        let dir = temp_dir("passed");
+        {
+            fs::create_dir_all(&dir).expect("its directory");
+            let conn = Connection::open(dir.join(CASES_FILE_NAME)).expect("a file of shape 2");
+            conn.execute_batch(
+                "CREATE TABLE cases (id TEXT PRIMARY KEY, case_ref TEXT NOT NULL UNIQUE, \
+                 parent TEXT, root TEXT NOT NULL, what TEXT NOT NULL, opened_at_ms INTEGER NOT \
+                 NULL, moved_at_ms INTEGER NOT NULL, closed_at_ms INTEGER, closed_by TEXT, \
+                 outcome TEXT, cap_seen INTEGER NOT NULL DEFAULT 1);",
+            )
+            .expect("shape 2's cases");
+            conn.pragma_update(None, "user_version", 2)
+                .expect("shape 2");
+        }
+        let store = CaseStore::open(&dir).expect("a file of shape 2 opens");
+        assert_eq!(shape(&store), CASES_SHAPE);
+        let laura_gate = CaseParty {
+            ilk: "ilk:laura-gate".to_string(),
+            label: "Laura Gate".to_string(),
+        };
+        let juan = "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab";
+        let parent = CaseRef::draw();
+        let reference = CaseRef::draw();
+        let passed_in = store
+            .open_case(
+                &NewCase {
+                    what: "a quote for 40 reams".to_string(),
+                    people: vec![person(juan, CaseRole::For, "Juan Perez")],
+                    asked_within: Some(CaseReference {
+                        reference: parent.clone(),
+                        root: parent.clone(),
+                    }),
+                    reference: Some(reference.clone()),
+                    passed_by: Some(laura_gate.clone()),
+                    ..NewCase::default()
+                },
+                1_000,
+            )
+            .expect("store")
+            .expect("opened");
+        let case = whole(&store, &passed_in);
+        assert_eq!(case.reference, reference);
+        assert_eq!(case.passed_by, Some(laura_gate.clone()));
+        assert_eq!(
+            store.passed_cases_of(juan).expect("store"),
+            vec![passed_in.clone()]
+        );
+        assert_eq!(
+            store.of_parent(&parent).expect("store"),
+            vec![passed_in.clone()]
+        );
+        // This ED passes it on: it closes as passed.
+        let laura_sur = CaseParty {
+            ilk: "ilk:laura-sur".to_string(),
+            label: "Laura Sur".to_string(),
+        };
+        store
+            .pass(&passed_in, &laura_sur, "You passed it to Laura Sur.", 2_000)
+            .expect("store")
+            .expect("passed");
+        let case = whole(&store, &passed_in);
+        assert_eq!(case.passed_to, Some(laura_sur.clone()));
+        let closure = case.closed.clone().expect("closed");
+        assert_eq!(closure.outcome, "passed to Laura Sur");
+        assert!(store.passed_cases_of(juan).expect("store").is_empty());
+        // Passed again: only its line, and it stays closed as it was.
+        store
+            .pass(
+                &passed_in,
+                &laura_sur,
+                "You sent Juan's new message on.",
+                3_000,
+            )
+            .expect("store")
+            .expect("its line");
+        let again = whole(&store, &passed_in);
+        assert_eq!(again.closed, Some(closure));
+        assert_eq!(
+            again.log.last().map(|line| line.text.as_str()),
+            Some("You sent Juan's new message on.")
+        );
+        // The fuse, by root.
+        assert_eq!(store.fuse_count(&parent).expect("store"), 0);
+        assert_eq!(store.fuse_add(&parent, 1_000).expect("store"), 1);
+        assert_eq!(store.fuse_add(&parent, 1_000).expect("store"), 2);
+        assert_eq!(store.fuse_count(&parent).expect("store"), 2);
+        assert_eq!(store.fuse_count(&reference).expect("store"), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

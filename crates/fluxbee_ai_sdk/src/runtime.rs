@@ -24,10 +24,12 @@ use tokio::time::sleep;
 use tokio::time::timeout;
 use tokio::time::Instant;
 
+use crate::between_eds::{says_between_eds, BetweenEds, BETWEEN_EDS_KEY, CASE_KEY};
 use crate::capabilities::{
     address_to_conversation, identity_of_node, result_conversation, screen_capability_result,
     CapabilityConversation, IdentityRead, ResultScreen,
 };
+use crate::cases::CaseReference;
 use crate::errors::AiSdkError;
 use crate::errors::Result;
 use crate::function_calling::DEFAULT_MAX_TURNS;
@@ -298,17 +300,19 @@ impl Outbox {
         conversation: &CapabilityConversation,
         payload: Value,
     ) -> Result<String> {
-        self.send_forwarding(conversation, payload, None).await
+        self.send_forwarding(conversation, payload, None, &[]).await
     }
 
     /// `send_into`, with the message it forwards (docs/digital-executive-v1-forwards.md §2): its
-    /// `meta.context.io.forward`, which the IO makes its channel's forward of. An error, with
-    /// nothing sent, when the conversation takes no answer.
+    /// `meta.context.io.forward`, which the IO makes its channel's forward of; and the addresses
+    /// its IO copies it to (`meta.context.io.cc`, docs/digital-executive-v1-layer-3.md, step 3). An
+    /// error, with nothing sent, when the conversation takes no answer and either is given.
     pub async fn send_forwarding(
         &self,
         conversation: &CapabilityConversation,
         payload: Value,
         forward: Option<Value>,
+        cc: &[String],
     ) -> Result<String> {
         let send = self.metrics.tool_send.get().ok_or_else(|| {
             AiSdkError::Protocol("the AI runtime does not run: nothing was sent".to_string())
@@ -343,7 +347,72 @@ impl Outbox {
                 })?;
             io.insert("forward".to_string(), forward);
         }
+        if !cc.is_empty() {
+            let io = message
+                .meta
+                .context
+                .as_mut()
+                .and_then(|context| context.get_mut("io"))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    AiSdkError::Protocol(
+                        "the conversation takes no answer: nothing was sent".to_string(),
+                    )
+                })?;
+            io.insert("cc".to_string(), json!(cc));
+        }
         let to = conversation.io_node.clone();
+        self.send_now(send, to, message, trace_id).await
+    }
+
+    /// Sends `payload` now to the conscious of another ED of the legal entity, as a message between
+    /// EDs (docs/digital-executive-v1-layer-3.md, step 3): a `user` message to the node of
+    /// `conversation` (an internal one, `crate::between_eds::internal_conversation`), for its ED,
+    /// in its thread, with what it is (`between`) and the case it is for (`case`), on a trace of
+    /// its own, stamped with the ED as its writer. Its trace's id once the router took it; an error
+    /// as `send_into` gives one.
+    pub async fn send_between_eds(
+        &self,
+        conversation: &CapabilityConversation,
+        payload: Value,
+        between: &BetweenEds,
+        case: &CaseReference,
+    ) -> Result<String> {
+        let send = self.metrics.tool_send.get().ok_or_else(|| {
+            AiSdkError::Protocol("the AI runtime does not run: nothing was sent".to_string())
+        })?;
+        let trace_id = uuid::Uuid::new_v4().to_string();
+        let message = Message {
+            routing: Routing {
+                src: String::new(),
+                src_l2_name: None,
+                dst: Destination::Unicast(conversation.io_node.clone()),
+                ttl: 16,
+                trace_id: trace_id.clone(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                thread_id: Some(conversation.thread_id.clone()),
+                dst_ilk: conversation.person_ilk.clone(),
+                context: Some(json!({
+                    BETWEEN_EDS_KEY: between.to_value(),
+                    CASE_KEY: case,
+                })),
+                ..Meta::default()
+            },
+            payload,
+        };
+        let to = conversation.io_node.clone();
+        self.send_now(send, to, message, trace_id).await
+    }
+
+    async fn send_now(
+        &self,
+        send: Arc<dyn ToolSend>,
+        to: String,
+        message: Message,
+        trace_id: String,
+    ) -> Result<String> {
         match timeout(OUTBOX_WAIT, send.send(to, message, self.metrics.clone())).await {
             Ok(sent) => sent.map(|()| trace_id),
             Err(_) => Err(AiSdkError::Timeout(format!(
@@ -1990,6 +2059,14 @@ async fn process_one<N: AiNode, W: ReplyWriter>(
         metrics.processed_messages.fetch_add(1, Ordering::Relaxed);
         return Ok(());
     }
+    // The node's screen comes first (`AiNode::screen`): it may drop the message, or change what it
+    // is, as a copy it answers (docs/digital-executive-v1-layer-3.md, step 3).
+    let trace_id = msg.routing.trace_id.clone();
+    let Some(msg) = node.screen(msg).await else {
+        tracing::debug!(trace_id = %trace_id, "the node's screen dropped a message: not run");
+        metrics.processed_messages.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    };
     // The reply goes to the requester's UUID: its entry in the cycle's trace names the requester by
     // the name the router stamped on the request. A capability's result is answered to the
     // person's IO node, which the entry names.
@@ -2429,7 +2506,9 @@ fn reply_too_large_stand_in(reply: &Message, size: usize, max: usize) -> Option<
 ///   request's `src_ilk` in `dst_ilk`, and none of the request's ILKs reaches this function;
 /// - itself as the writer of a solution answer, its own ILK and its node name
 ///   (docs/cognition-hands-v1.md §5), in place of the request's writer, which the reply's context
-///   brought along. The writer stays the node when it speaks as a person.
+///   brought along. The writer stays the node when it speaks as a person, but on a message between
+///   EDs (`meta.context.between_eds`, docs/digital-executive-v1-layer-3.md, step 3), whose writer is
+///   the ED it speaks as, its name filled from identity as the message goes.
 fn stamp_reply(
     response: &mut Message,
     node_uuid: &str,
@@ -2448,7 +2527,11 @@ fn stamp_reply(
         response.meta.src_ilk = speaker.map(ToString::to_string);
     }
     if solution {
-        message_writer::set_writer(&mut response.meta, Writer::new(self_ilk, Some(node_name)));
+        let writer = match speaks_as.filter(|_| says_between_eds(response)) {
+            Some(ed) => Writer::new(Some(ed), None),
+            None => Writer::new(self_ilk, Some(node_name)),
+        };
+        message_writer::set_writer(&mut response.meta, writer);
     }
 }
 
@@ -2980,6 +3063,23 @@ mod tests {
             None,
         );
         assert_eq!(control.meta.context, None);
+
+        // A message between EDs is the ED's, which the receiver names
+        // (docs/digital-executive-v1-layer-3.md, step 3's build).
+        let mut between = message("user");
+        between.meta.context = Some(json!({"between_eds": {"kind": "consult"}}));
+        stamp_reply(
+            &mut between,
+            "uuid-sales",
+            "AI.sales@worker1",
+            Some("ilk:sales"),
+            Some("ilk:laura"),
+        );
+        assert_eq!(between.meta.src_ilk.as_deref(), Some("ilk:laura"));
+        assert_eq!(
+            message_writer::writer_of(between.meta.context.as_ref()),
+            Some(Writer::new(Some("ilk:laura"), None))
+        );
     }
 
     /// The contract, changed on purpose (docs/digital-executive-v1-stage-2.md §6.1): a reply

@@ -32,6 +32,7 @@ use serde_json::{json, Map, Value};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::between_eds::{says_between_eds, INTERNAL_CHANNEL};
 use crate::function_calling::{AgentTool, ToolCard, ToolErrorCode};
 use crate::{AiSdkError, Result};
 
@@ -196,8 +197,10 @@ impl CapabilityConversation {
     /// runtime let through, `screen_capability_result`), the conversation it carries; on any other
     /// message, the message's own: its thread (`meta.thread_id`), its sender (`meta.src_ilk`), the
     /// node it came through (`routing.src_l2_name`, as the router stamped it) and, from
-    /// `meta.context.io`, its `channel`, `entrypoint` and `reply_target`, as the IO wrote them.
-    /// None without a thread or a node.
+    /// `meta.context.io`, its `channel`, `entrypoint` and `reply_target`, as the IO wrote them. A
+    /// message between EDs (docs/digital-executive-v1-layer-3.md, step 3) is in a conversation of
+    /// the channel `internal`, with the other ED's conscious as its node. None without a thread or
+    /// a node.
     pub fn of_turn(msg: &Message) -> Option<Self> {
         if let Some(result) = capability_result_of(msg) {
             return Some(result.conversation);
@@ -220,7 +223,8 @@ impl CapabilityConversation {
                 .and_then(|io| io.get("channel"))
                 .and_then(Value::as_str)
                 .filter(|channel| !channel.trim().is_empty())
-                .map(str::to_string),
+                .map(str::to_string)
+                .or_else(|| says_between_eds(msg).then(|| INTERNAL_CHANNEL.to_string())),
             entrypoint: field("entrypoint"),
             reply_target: field("reply_target"),
         })
@@ -392,6 +396,13 @@ pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &Capabi
         _ => Map::new(),
     };
     context.remove(CAPABILITY_RESULT_KEY);
+    // The copies the node asked for (`io.cc`, docs/digital-executive-v1-layer-3.md, step 3's
+    // build) go with it.
+    let cc = context
+        .get("io")
+        .and_then(|io| io.get("cc"))
+        .filter(|cc| !cc.is_null())
+        .cloned();
     match &conversation.reply_target {
         Some(target) => {
             let mut io = Map::new();
@@ -402,6 +413,9 @@ pub(crate) fn address_to_conversation(reply: &mut Message, conversation: &Capabi
                 io.insert("entrypoint".to_string(), entrypoint.clone());
             }
             io.insert("reply_target".to_string(), target.clone());
+            if let Some(cc) = cc {
+                io.insert("cc".to_string(), cc);
+            }
             context.insert("io".to_string(), Value::Object(io));
         }
         None => {

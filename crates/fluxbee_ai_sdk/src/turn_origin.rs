@@ -4,9 +4,11 @@
 
 use fluxbee_sdk::blob::BlobRef;
 use fluxbee_sdk::payload::TextV1Payload;
+use fluxbee_sdk::protocol::MemoryTurn;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::between_eds::{between_eds_of, BetweenEdsTurn};
 use crate::capabilities::{capability_result_of, CapabilityConversation};
 use crate::cases::{AlarmKept, CaseId};
 use crate::message::Message;
@@ -44,6 +46,12 @@ pub struct TurnOrigin {
     pub received: Vec<BlobRef>,
     /// On the turn a task is due in, the files its alarm kept (`hold`); none on any other turn.
     pub held: Vec<BlobRef>,
+    /// The message between EDs the turn is (docs/digital-executive-v1-layer-3.md, step 3): what it
+    /// is, its case, its sender ED. None on any other turn.
+    pub between: Option<BetweenEdsTurn>,
+    /// The conversation's last turns as its memory package brought them, oldest first: what a pass
+    /// carries. None on a turn with no package.
+    pub recent: Vec<MemoryTurn>,
 }
 
 /// A message that may be forwarded: what its IO wrote of it in `meta.context.io` (its conversation's
@@ -115,8 +123,21 @@ impl TurnOrigin {
             received: TextV1Payload::from_value(&msg.payload)
                 .map(|payload| payload.attachments)
                 .unwrap_or_default(),
+            between: between_eds_of(msg),
+            recent: msg
+                .meta
+                .memory_package
+                .as_ref()
+                .map(|package| package.turns.clone())
+                .unwrap_or_default(),
             ..Self::default()
         }
+    }
+
+    /// Whether `msg` renews the cases that hold its conversation (docs/digital-executive-v1-cases.md
+    /// §2.1): a person's message an IO wrote (`by_a_person`), or another ED's.
+    pub fn renews_cases(msg: &Message) -> bool {
+        Self::by_a_person(msg) || between_eds_of(msg).is_some()
     }
 
     /// On the turn a task is due in, what its alarm kept (`AlarmKept`): its files, and the message
@@ -278,6 +299,8 @@ mod tests {
                 forwardable: None,
                 received: Vec::new(),
                 held: Vec::new(),
+                between: None,
+                recent: Vec::new(),
             }
         );
     }

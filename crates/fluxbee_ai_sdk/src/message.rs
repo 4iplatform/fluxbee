@@ -2,6 +2,7 @@ use std::fmt::Display;
 
 use serde_json::{json, Map, Value};
 
+use crate::between_eds::{BetweenEds, BetweenEdsKind, BETWEEN_EDS_KEY};
 use crate::errors::{AiSdkError, Result};
 use crate::llm::{
     extract_json_value, parse_structured_output, warn_unstructured_answer, OutputSchemaSpec,
@@ -120,6 +121,14 @@ fn sanitize_reply_context(context: Option<Value>, options: ReplyContextOptions) 
     obj.remove(REPLY_ACT_KEY);
     if !options.preserve_final_response_contract {
         obj.remove("final_response_contract");
+    }
+    // A reply to another ED's message is its answer, whatever the message was, and carries no pass
+    // (docs/digital-executive-v1-layer-3.md, step 3's build).
+    if obj.contains_key(BETWEEN_EDS_KEY) {
+        obj.insert(
+            BETWEEN_EDS_KEY.to_string(),
+            BetweenEds::of(BetweenEdsKind::Answer).to_value(),
+        );
     }
     Some(Value::Object(obj))
 }
@@ -1131,6 +1140,48 @@ mod tests {
         assert!(sanitized.get("response_envelope").is_none());
         assert!(sanitized.get("final_response_contract").is_some());
         assert!(sanitized.get("reply_target").is_some());
+    }
+
+    /// A reply to another ED's message is its answer, with the same case, and never carries the
+    /// pass it answers (docs/digital-executive-v1-layer-3.md, step 3's build).
+    #[test]
+    fn a_reply_to_an_eds_message_is_its_answer() {
+        let pass = json!({
+            "kind": "pass",
+            "pass": {"what": "a quote", "log": [], "contact": {"ilk": "ilk:juan"}, "history": []}
+        });
+        let request = Message {
+            routing: Routing {
+                src: "uuid-gate".to_string(),
+                src_l2_name: Some("AI.ed4pxghfvw@worker1".to_string()),
+                dst: Destination::Unicast("AI.ed4vapijnu@worker1".to_string()),
+                ttl: 16,
+                trace_id: "trace-pass".to_string(),
+            },
+            meta: Meta {
+                msg_type: "user".to_string(),
+                context: Some(json!({"between_eds": pass, "case": {"ref": "c1", "root": "c0"}})),
+                ..Meta::default()
+            },
+            payload: json!({}),
+        };
+        let reply = build_reply_message_runtime_src(&request, json!({"type": "text"}));
+        let context = reply.meta.context.expect("reply context");
+        assert_eq!(context["between_eds"], json!({"kind": "answer"}));
+        assert_eq!(context["case"], json!({"ref": "c1", "root": "c0"}));
+        // Any other reply carries none.
+        let plain = Message {
+            meta: Meta {
+                context: Some(json!({"io": {"channel": "email"}})),
+                ..request.meta.clone()
+            },
+            ..request.clone()
+        };
+        let context = build_reply_message_runtime_src(&plain, json!({}))
+            .meta
+            .context
+            .expect("reply context");
+        assert!(context.get("between_eds").is_none());
     }
 
     #[test]
