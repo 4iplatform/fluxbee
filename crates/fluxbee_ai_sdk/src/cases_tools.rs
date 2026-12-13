@@ -155,12 +155,13 @@ const FUSE: &str = "fuse";
 
 const PASS_SUMMARY: &str = "Pass a case's problem to its owner in your legal entity, who takes \
     over its contact.";
-const PASS_WHEN: &str = "When a case is not yours by the structure (org_chart says whose it is): \
-    its owner takes it, and the contact talks with them from then on. To ask for help and keep the \
-    case, case_write. A contact's message on a case you passed goes on with it again.";
-const PASS_TO_LIMIT: &str = "`to`: a member of your legal entity, by name. An ED gets it by the \
-    internal path, a person by mail, each with the case's log and conversation. Never yourself, \
-    nor whoever passed it to you.";
+const PASS_WHEN: &str = "When a case is not yours by the structure (org_chart says whose): its \
+    owner takes it and its contact. To ask and keep the case, case_write. A new message of a case \
+    you passed goes on with it again.";
+const PASS_TO_LIMIT: &str = "`to`: a member of your legal entity, by name: an ED by the internal \
+    path, a person by mail, with the case's log and conversation. Never yourself, nor whoever \
+    passed it to you.";
+const PASS_SEVERAL_MEANING: &str = "Several members are `to`: write the full name.";
 const PASS_CLOSES_LIMIT: &str = "The case closes as passed. Then introduce them as the answer \
     says: on mail, what you send the contact in that conversation goes with the owner in copy.";
 const WHY_INPUT: &str = "What the new owner needs to know, in a few lines.";
@@ -1648,8 +1649,6 @@ struct CasePassArgs {
     case: String,
     to: String,
     why: String,
-    #[serde(default)]
-    files: Vec<String>,
 }
 
 /// An argument error: `field` is empty.
@@ -2816,8 +2815,7 @@ impl AgentTool for CasePassTool {
                         "minLength": 1,
                         "maxLength": CASE_TEXT_MAX_CHARS,
                         "description": WHY_INPUT
-                    },
-                    "files": files_input(FILES_INPUT)
+                    }
                 },
                 "required": ["case", "to", "why"],
                 "additionalProperties": false
@@ -2834,29 +2832,22 @@ impl AgentTool for CasePassTool {
                 case_closed_error(),
                 ToolErrorCode::new(NO_CONTACT, NO_CONTACT_MEANING),
                 ToolErrorCode::new(NOT_A_MEMBER, NOT_A_MEMBER_MEANING),
-                ToolErrorCode::new(SEVERAL_PEOPLE, write_several_meaning()),
+                ToolErrorCode::new(SEVERAL_PEOPLE, PASS_SEVERAL_MEANING),
                 ToolErrorCode::new(TO_ITSELF, TO_ITSELF_MEANING),
                 ToolErrorCode::new(PASSED_BY, PASSED_BY_MEANING),
                 ToolErrorCode::new(FUSE, FUSE_MEANING),
-                ToolErrorCode::new(NO_MAILBOX, NO_MAILBOX_MEANING),
                 ToolErrorCode::new(NOT_OPENED, NOT_OPENED_MEANING),
-                cases_too_long_error(),
-            ]
-            .into_iter()
-            .chain(files_errors())
-            .chain([
                 ToolErrorCode::new(NOT_SENT, NOT_SENT_MEANING),
                 ToolErrorCode::new(NOT_RECORDED, NOT_RECORDED_MEANING),
                 cases_unavailable_error(),
-            ])
-            .collect(),
+            ],
         }
     }
 
     async fn call(&self, arguments_value: Value) -> Result<Value> {
         let started = Instant::now();
         let tool = CASE_PASS_TOOL;
-        let args: CasePassArgs = arguments(tool, "{case, to, why, files?}", arguments_value)?;
+        let args: CasePassArgs = arguments(tool, "{case, to, why}", arguments_value)?;
         let access = &self.access;
         let ed = match access.confirmed(tool) {
             Ok(ed) => ed.to_string(),
@@ -2991,15 +2982,19 @@ impl AgentTool for CasePassTool {
                 false,
             )));
         }
-        let files = match access.files(tool, &args.files)? {
+        // What goes with it: the case, its contact, and, when this turn is in its conversation, the
+        // conversation and the message answered, forwarded with its files.
+        let files = match access.files(tool, &[])? {
             Ok(files) => files,
             Err(error) => return Ok(refused(error)),
         };
-        // What goes with it: the case, its contact, and the conversation when this turn is in it.
         let entries = read_entries(&access.timers);
         let in_its_conversation = contact_conversation
             .as_ref()
             .is_some_and(|conversation| access.here() == Some(conversation.thread_id.as_str()));
+        let forwarding = in_its_conversation
+            .then(|| access.forward(tool).ok())
+            .flatten();
         let current = access
             .origin
             .written
@@ -3027,7 +3022,7 @@ impl AgentTool for CasePassTool {
             reference: case.reference.clone(),
             root: case.root.clone(),
         };
-        let with = files.with_part();
+        let with = sent_part(forwarding.as_ref(), &files);
         // It goes now: to an ED by the internal path, to a person by mail.
         let (conversation, sent) = if member.is_ed {
             let conversation = match access.ed_conversation(tool, &member.ilk, &case.reference) {
@@ -3047,7 +3042,7 @@ impl AgentTool for CasePassTool {
                     &store,
                     &conversation,
                     &why,
-                    None,
+                    forwarding.as_ref(),
                     &files,
                     &between,
                     &reference,
@@ -3083,9 +3078,6 @@ impl AgentTool for CasePassTool {
                     Ok(conversation) => conversation,
                     Err(refusal) => return Ok(refused(refused_by(tool, refusal))),
                 };
-            let forwarding = in_its_conversation
-                .then(|| access.forward(tool).ok())
-                .flatten();
             let text = pass_mail_text(&why, &pass);
             if let Err(error) = access
                 .send(tool, &conversation, &text, forwarding.as_ref(), &files)
@@ -3188,7 +3180,7 @@ impl AgentTool for CasePassTool {
             to_ed = member.is_ed,
             passed_already,
             history_turns = in_its_conversation,
-            files = files.blobs.len(),
+            forwarded = forwarding.is_some(),
             canceled = canceled.len(),
             not_canceled = not_canceled.len(),
             latency_ms = started.elapsed().as_millis() as u64,
