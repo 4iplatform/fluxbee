@@ -2327,7 +2327,7 @@ mod tests {
             .named("case_write", &["informe.pdf".to_string()])
             .expect("arguments")
             .expect("found");
-        assert_eq!(named.blobs, [informe.clone()]);
+        assert_eq!(named.blobs, std::slice::from_ref(&informe));
         assert!(files
             .named("case_tell", &["anexo.pdf".to_string()])
             .expect("arguments")

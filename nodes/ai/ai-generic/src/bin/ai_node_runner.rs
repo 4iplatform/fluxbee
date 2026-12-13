@@ -12382,7 +12382,7 @@ mod tests {
         };
         assert_eq!(reply.text.as_deref(), Some("Here is your PDF."));
         assert!(reply.artifacts.is_empty());
-        assert_eq!(reply.files, [informe.clone()]);
+        assert_eq!(reply.files, std::slice::from_ref(&informe));
 
         let blob_root =
             std::env::temp_dir().join(format!("ai-generic-returned-{}", Uuid::new_v4()));
