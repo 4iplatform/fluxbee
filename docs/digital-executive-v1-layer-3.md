@@ -473,6 +473,11 @@ hash in the SHM. Reading an ILK never carries the document inline.
   its limits to whoever approves, with the case tools it has; tells a contact who owns what is not its own; an ED
   with no place cannot act as a member.
 - **It leaves:** EDs that know the structure and escalate to people.
+- **Live in 0.1.212** (2026-12-13), its gate passed in the test tenant, but for one answer (lab/DEPLOYMENTS.md
+  0.1.212). Measured: Laura Sur answered each contact in 13-18 s; the approver had her mail 3 s after the contact had
+  her answer; a person's phones are written in 0.6-0.8 s through Cloud's door and held by worker1's identity 1.5 s
+  later. The answer that failed: a registration with a phone another person holds is refused, but Cloud reads
+  `register_failed`, a final code with no reason, where this contract says `ADDRESS_TAKEN` (FINDINGS A-495).
 
 ### Step 2's contract
 

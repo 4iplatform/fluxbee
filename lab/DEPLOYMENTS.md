@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.212** | 2026-12-13 | `7962e7f7` | motherbee + spokes (core): the ED's layer 3, step 2 (A-491): each turn of an ED's conscious carries its place in the tenant's legal entity, the message says what its writer is to the ED, and `org_chart` reads who handles what; a person's phones are channels in identity's SHM (`update_person`'s `phones`, a registration's phone) | ✅ live; its gate in tenant `pruebas`, 30 PASS and 1 FAIL (A-495: a registration's taken phone reaches Cloud as `register_failed`): Laura Sur names owners and their allowed channels without limits, takes a discount to its approver, knows her boss and Marta above her; Pedro, unplaced, says so; phones written, refused, held by worker1 | snapshot `pre-place-0-1-212` |
 | **0.1.211** | 2026-12-12 | `45bebba4` | motherbee + spokes (core): the ED's layer 3, step 1 (A-490): the tenant's legal entity (a new ILK type, `legal_entity`, SHM code 3) with its positions, written by Fluxbee Cloud one position at a time and checked whole by identity; read by the operator and Archi; `update_person` (a registered person's name and phone) | ✅ live; its gate in tenant `pruebas`, 77 PASS: the legal entity named and renamed, six positions with two EDs, every rule refused with each failure named and nothing changed, a holder who is gone reads as vacant (people marked, an ED removed), the 1 MiB bound, the pages, the files on both hives, the operator's and Archi's reads | snapshot `pre-legal-0-1-211` |
 | **0.1.210** | 2026-12-12 | `b1ee576c` | motherbee + spokes (core): the form is the ED's (A-489): 0.1.209's card words reverted to 0.1.208's, which say what `files` and `forward` do with no preference between them | ✅ live; its gate, 20 PASS: asked to send Juan's PDF, now and in 3 minutes, the ED forwarded his mail, Carlos got the PDF and nobody else did; a case's answer with a PDF reached Juan forwarded again (the forwards' §1.2); asked to forward, it forwarded | snapshot `pre-outcome-0-1-210` |
 | **0.1.209** | 2026-12-11 | `421904bd` | motherbee + spokes (core): the cards' words for `files` and `forward` (A-489): a file of the message the ED answers goes alone in `files`, `forward` when its writer asks that the message itself go | ✅ live, then 0.1.210; its gate, 19 PASS and 4 FAIL: A-489 not fixed (asked to send Juan's PDF, the ED still forwarded his mail, now and by the alarm), and a case's answer with a PDF now reaches Juan as the PDF alone, not forwarded (the forwards' §1.2) | snapshot `pre-cards-0-1-209`, dropped |
@@ -220,6 +221,66 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.212 — The ED's layer 3, step 2: the ED reads its place (A-491)
+
+- **Date:** 2026-12-13 (03:52Z; 00:52 ART) · **Previous version:** 0.1.211 · **Commit:** `7962e7f7`.
+- **Scope:** motherbee and the three spokes (core): the AI SDK and ai.generic, SY.identity, SY.cloud, SY.admin; on
+  `coa/a491-ed-place`, CI green on its third round (the tool catalog regenerated, a runner test that did not give the
+  ED its org chart, an unplaced ED named "this ED" instead of its name, a SY.cloud test with step 1's `phone`).
+- **Why:** the ED's layer 3 (docs/digital-executive-v1-layer-3.md), step 2: the EDs read the structure step 1 wrote.
+  The contract decided by the operator (§14, "Step 2's contract"), with their two changes: a person's phone is a
+  channel in identity's SHM, written by every writer, and a person may have several.
+- **What changed:** each turn of an ED's conscious carries its place: its positions with their responsibilities and
+  limits (and who approves beyond them, or who decides while that position is vacant), its boss, the chain above,
+  whom it is the boss of; an ED with no position is told so; a tenant with no legal entity, nothing. The current
+  message's line says what its writer is to the ED (its boss, above it, someone it is the boss of, a member, a
+  contact). `org_chart {query?, cursor?}` searches the structure in pages of ~6 KB, with each holder's channels as
+  `contact_channels` allows, never another position's limits or approvers. A person's phones are channels `phone`
+  in the tenant's scope, unique in it: `update_person` takes `phones` (the whole list, at most 5) in place of
+  `phone`; a registration's phone is added as a channel; `identification.phone` goes.
+- **Build:** on fb-build, 24.3 min (03:26:24-03:50:39Z). Published in 13 s.
+- **The deploy:** `ops deploy 0.1.212 --snapshot pre-place-0-1-212 --drop pre-legal-0-1-211`, from 03:51:56Z, in
+  265 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 32.0 s |
+  | the motherbee's apt | 112.8 s |
+  | its admin on the version | 40.4 s |
+  | the spokes answering | 10.5 s |
+  | the installation update call | 31.5 s |
+  | the hives on the target | 19.7 s (worker1 last, 44.9 s after the call) |
+  | health | 8.2 s |
+
+  The timeline (03:51:50-03:57Z) has 63 WARN, the deploy's usual ones, and no ERROR: SY.edge's boot ERROR of
+  0.1.211 (A-494) did not come back.
+- **The standing ED:** the mail sent during the deploy (03:52:02Z) was answered once, at 03:52:05Z, before its nodes
+  restarted; after it, both nodes on 0.1.212 with the mailbox connected; a new mail answered in 4.1 s.
+- **Checked** (03:58-04:01Z; `place_gate.py`, 30 PASS, 1 FAIL), in tenant `pruebas`, where what it made stays:
+  - **`smoke`:** a throwaway node RUNNING in 10.1 s on 0.1.212, then stopped; the stopped `AI.gate0233` reads STOPPED.
+  - **`mailboxes`:** marta.ruiz@ and diego.paz@lab.test made on the lab's mail server (they stay).
+  - **`phones`:** Carlos one phone, Diego two, each written in 0.6-0.8 s and read back as channels, with no
+    `identification.phone` left; Diego's held by worker1's identity 1.5 s later. Refused, with Diego's phones
+    unchanged: Carlos's number (`ADDRESS_TAKEN`, naming it another person's), no number, six, the same twice, and
+    step 1's `phone` (`INVALID_REQUEST`, each naming why).
+  - **`register`:** Eva Fono registered with a phone, which is her channel (she stays). A registration with Carlos's
+    number refused, and one with "a la tarde": but Cloud reads `register_failed` and `invalid_request` with no reason,
+    and the identity created stays temporary (**FAIL**, FINDINGS A-495).
+  - **`open`:** Compras gives Carlos's email and phone (`contact_channels`).
+  - **`who`:** a contact asked Laura Sur who handles suppliers and how to call: Carlos Medina, Jefe de Compras, his
+    email and phone, and no limit of his; 16 s.
+  - **`discount`:** a client asked her for 10%: she said she cannot give discounts and asked Diego Paz, who approves;
+    13 s; Diego had her mail 3.1 s later, with the client, the order and the question.
+  - **`boss`:** asked her boss and his phone: Diego Paz, of Ventas, his email, and *"su teléfono no lo tengo"*
+    (Ventas gives email only); 18 s.
+  - **`marta`:** Marta wrote to her: *"sos Marta Ruiz, de Dirección General, y estás por encima de mí en la cadena"*;
+    13 s.
+  - **`pedro`:** asked his boss and who sells: *"no tengo jefe ni un puesto en Papeles del Sur"*, and Diego Paz and
+    Laura Sur with their emails; 17 s.
+  - **`logs`:** Laura Sur's 4 turns and Pedro's 2, each logged with `place=true`; no WARN or ERROR of either on
+    worker1. (A first count failed on the gate tool's own parsing, two `node_name` fields a line; fixed and run
+    again.)
 
 ## 0.1.211 — The ED's layer 3, step 1: the tenant's legal entity (A-490)
 

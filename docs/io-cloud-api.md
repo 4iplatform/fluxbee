@@ -404,9 +404,11 @@ handed out (§5.3, §5.4). The pages its nodes published stay up until they expi
 A required field missing or empty, or a field of another type, is refused with `INVALID_REQUEST`
 before anything is created; `error_detail` names the field (0.1.137 for `display_name` and the
 types of `phone`, `company_name` and `attributes`, which went on to the frontdesk before). From
-0.1.212 a `phone` that is no phone refuses the registration with `INVALID_IDENTIFICATION`, and one
-another person of your tenant has with `ADDRESS_TAKEN`; a registration adds the phone to the
-person's and never removes one (`update_person` writes the whole list).
+0.1.212 a registration adds its phone to the person's and never removes one (`update_person`
+writes the whole list). A `phone` that is no phone, or one another person of your tenant has,
+refuses the registration at the frontdesk: `success:false` with `invalid_request` for the first
+and `register_failed` for the second, no reason given, and the identity SY.cloud created stays
+temporary (below). Naming the reason, before anything is created, is pending (lab FINDINGS A-495).
 
 **One email is one account, in the whole hive.** The person is charged to the tenant at the root;
 their email (the account's `cloud` channel) belongs to no tenant.
@@ -2436,8 +2438,10 @@ post '{"op":"list_cloud_actions"}'
 - **`update_person` takes `phones`, a list,** the person's whole list (at most 5, `[]` removes them
   all), in place of `phone`, which it refuses now (§5.11). A person may have several phones.
 - **A phone is a channel of the person:** `update_person`'s and `register_human`'s, kept as its
-  digits. One that is no phone is refused (`INVALID_REQUEST`, or `INVALID_IDENTIFICATION` in a
-  registration), and so is one another person of your tenant has (`ADDRESS_TAKEN`).
+  digits. `update_person` refuses one that is no phone (`INVALID_REQUEST`) and one another person
+  of your tenant has (`ADDRESS_TAKEN`). `register_human` refuses them too, but through the
+  frontdesk, whose codes carry no reason: `invalid_request` and `register_failed` (§5.2); naming
+  the reason there is pending (lab FINDINGS A-495).
 - **Each ED reads its place in your legal entity:** its positions, its boss, and who handles what,
   and gives a contact the channels a position allows (`contact_channels`). Nothing else changes in
   your calls.
