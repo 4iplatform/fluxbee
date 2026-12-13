@@ -15,10 +15,11 @@ pub const DATA_MAX_BYTES: usize = 8 * 1024;
 /// The most addresses a message for the channel asks to copy (stage 2 §11).
 pub const CC_MAX: usize = 5;
 
-/// The names the skeleton writes in `meta.context.io`, and `cc`, which it reads on a message for the
-/// channel (stage 2 §11): an arrival's own data never uses them. An answer carries back the context
-/// of the message it answers, so an arrival's `cc` would be read as copies to make.
-pub const SKELETON_IO_NAMES: [&str; 7] = [
+/// The names the skeleton writes in `meta.context.io`, and `cc` and `forward`, which it reads on a
+/// message for the channel (stage 2 §10, §11): an arrival's own data never uses them. An answer
+/// carries back the context of the message it answers, so an arrival's `cc` would be read as copies
+/// to make, and its `forward` as a message to forward.
+pub const SKELETON_IO_NAMES: [&str; 8] = [
     "channel",
     "entrypoint",
     "sender",
@@ -26,6 +27,7 @@ pub const SKELETON_IO_NAMES: [&str; 7] = [
     "message",
     "reply_target",
     "cc",
+    "forward",
 ];
 
 /// Why an arrival is not taken while the node, or its instance, stops.
@@ -402,6 +404,10 @@ mod tests {
         assert!(notice().problem().is_none());
         let reserved = notice().data("sender", json!("someone"));
         assert!(reserved.problem().unwrap().contains("'sender'"));
+        for read in ["cc", "forward"] {
+            let read_back = notice().data(read, json!({}));
+            assert!(read_back.problem().unwrap().contains(&format!("'{read}'")));
+        }
         let large = notice().data("body", json!("x".repeat(DATA_MAX_BYTES)));
         assert!(large.problem().unwrap().contains("past"));
     }
