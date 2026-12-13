@@ -752,8 +752,8 @@ How the contract is built, settled while reading the code (2026-12-13). Each poi
 
 ### Step 4's contract
 
-**Proposed** (2026-12-13), for the operator's call before any code; **decided** the same day but for its point 2, which
-is talked in detail first. §2 and §10 decided where a capability's particular
+**Proposed** (2026-12-13), for the operator's call before any code; **decided** the same day, its point 2 after a
+talk with both blocks shown. §2 and §10 decided where a capability's particular
 responsibilities live (the package; deployed, the document of the capability's ILK; read by its ED only), and §8 and
 §11 that `ask_capability`'s result may bring files; this says how. Five questions close it (**To decide**, each with
 what is proposed).
@@ -840,8 +840,9 @@ what is proposed).
 1. **Beyond a particular responsibility's limits, who approves?** Proposed: **the ED's boss**, as for a general
    responsibility with no approver; a capability's package knows no tenant's positions. **Decided:** *"SI, el jefe"*.
 2. **Where does the turn show them?** Proposed: **in each capability's line** of the capabilities block, since they
-   say what the capability covers and what the ED may do with it, rather than in its place's block. **Open:** the
-   operator, *"no entendi esto, hablemos mas en detalle"*; talked with an example of both blocks.
+   say what the capability covers and what the ED may do with it, rather than in its place's block. **Decided**
+   after a talk with both blocks shown, the head naming the boss: *"Si, ahora veo, vayamos por A, esto es más prueba
+   error cuando empiece a trabajar, puede que tengamos que cambiar pero avancemos así ahora"*.
 3. **The limits:** proposed **a whole text or a whole user's blank**, what blanks are today, not a blank inside a
    text, which the package format does not have. **Decided:** *"si, texto no queda otra, definido en el organigrama
    de la empresa o en las capacidades, segun sea"*: a position's limits in the structure, a capability's in its
@@ -857,6 +858,71 @@ what is proposed).
 **Also found:** docs/digital-executive-v1-stage-3.md disagrees with the code in three places: its "two classes of
 blanks" are `$blank` and `$ref`; its `source.rs` is `src/solution_package.rs`; and its §3 compiles manifests into a
 package, where Archi's model writes the package. They are fixed with this step's docs.
+
+### Step 4's build
+
+One release, 0.1.215, with A-498's fix: three branches from the same base, integrated before the build, and one
+gate. The two parts proposed became three branches, so that the document's path and what the ED reads can be built
+at once.
+
+1. **`coa/a493-cap-document`: the responsibilities' path, package to identity** (built by an agent).
+   - **The package** (src/solution_package.rs): `responsibilities`, a capability's section only (refused on any other
+     kind). At most 16 `{id, text, limits}`, `deny_unknown_fields`:
+     - `id`: the structure's form (1 to 64 of `[a-z0-9-]`), unique in the package;
+     - `text`: 1 to 2048 bytes, trimmed, line breaks and tabs allowed, no other control character;
+     - `limits`: such text or `""`, or exactly `{"$blank": "<name>"}` of a declared blank of type `value` that is not
+       optional.
+   - **SY.deploy** (src/bin/sy_deploy/):
+     - The desired state holds the door's capability document, `{"schema": 1, "capability": <the package's id>,
+       "version": <its version>, "responsibilities": [{id, text, limits}]}`, with the limits' blanks filled. A filled
+       value that is not such text fails the run, naming the responsibility.
+     - Every capability's door has one: `[]` for a package with none.
+     - A new step, `SetCapabilityDocument {role}`, sends `set_capability_document` to the motherbee right after the
+       door's `set_ilk_works_for`, in `push_nodes`' WF branch, where the door's ILK is known. It is skipped when the
+       ILK's SHM `document_hash` (16 hex) is the first 16 hex of the SHA-256 of the desired document's
+       `canonical_bytes`.
+     - An upgrade and a going back write it when it changed.
+   - **SY.admin** (src/bin/sy_admin.rs): `set_capability_document {ilk_id, document}`, target the motherbee, for
+     SY.deploy alone.
+     - It is in `DEPLOY_STEP_ACTIONS`, with an `InternalActionSpec`, routed to identity's `ILK_SET_DOCUMENT` as
+       `{ilk_id, capability: <document>}`.
+     - It is never in Archi's actions nor in Cloud's exposed ones.
+     - Its help is in the admin catalog, as the others'.
+   - **SY.identity** (src/bin/sy_identity.rs): `ILK_SET_DOCUMENT` takes a third mode, `{ilk_id, capability}`.
+     - The ILK is an active `agent` whose `work_role` is `capability`; anything else is `INVALID_ILK_TYPE`.
+     - The document's keys are exactly `schema` (1), `capability` and `version` (1 to 64 of `[a-z0-9._-]`), and
+       `responsibilities`, as the package's with the limits filled (text or `""`), ids unique.
+     - At most 64 KiB canonical. Its file is `capability-<uuid>_<hash16>.json` in the people folder, kept as a
+       person's are; the record and the SHM take its hash as for any ILK.
+     - A person's two modes refuse an agent, as today, and it is still only from SY.admin@motherbee.
+   - **Archi:** docs/archi/handbook_fluxbee.md §4.4.7 and `release_package`'s text (src/bin/sy_architect.rs) say what
+     `responsibilities` is, that only the capability's ED reads it, and that beyond its limits the ED's boss approves.
+2. **`coa/a493-cap-files`: a capability's files, points 5 and 6** (built by an agent).
+   - It covers go/nodes/wf/wf-generic and the AI SDK's `ask_capability`, with its card.
+   - CI's catalog check goes to 90% (`the_packaged_tool_catalog_fits_get_runtime_with_room`, 88,473 bytes).
+3. **`coa/a493-ed-reads`: what the ED reads, and A-498** (mine).
+   - The conscious reads each door's document by its SHM hash (`capability-<uuid>_<hash16>.json`), its bytes checked
+     against its name and kept by hash, as the legal entity's. One not on this hive yet leaves its line without
+     them.
+   - Each line of the capabilities block carries `responsibilities`, with each `id` as `<capability>/<id>`; past 8 KiB
+     the short line keeps them.
+   - When any line carries them, the block's head says that within a capability's limits the ED decides alone, and
+     that beyond them its boss approves. The boss is named from its place; with no position, nobody above approves
+     and the ED says it cannot decide it.
+   - **A-498:** `case_pass` takes the turn's conversation as its contact's whenever its person is the contact, in any
+     conversation. The message goes forwarded, with the conversation so far, and the copy and the introduction go on
+     the answer. The conversation joins the case in the pass's own write (`CaseStore::pass`), so a passed case stays
+     closed.
+
+**The gate** (`caps_gate.py`, in tenant `pruebas`):
+- **Responsibilities:** `oeeasy-support` 3 carries two responsibilities, one with its limits as a blank, and is
+  upgraded on Laura Gate.
+  - Her turn carries them; Laura Sur's does not, and `org_chart` never shows them.
+  - Asked for something beyond a limit, she says her boss, Carlos Medina, decides it.
+- **Files:** a test capability, `pdf-maker` 1, whose agent makes a PDF (`generate_pdf_artifact`) and whose door replies
+  with it. Laura Gate asks it and sends the PDF to juan.
+- **A-498:** Ana writes again in a new thread about her case passed to Carlos. Carlos gets her message forwarded, and
+  Ana gets one answer, with Carlos in copy.
 
 ### The test data
 
