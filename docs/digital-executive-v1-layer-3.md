@@ -440,8 +440,9 @@ call renames it and never makes a second one. Answers `{"legal_entity": "ilk:…
 next page. A holder that no longer exists reads `"holder": null, "holder_gone": "ilk:…"`.
 
 **`update_person`:** `{"ilk_id": "ilk:…", "display_name": …, "phone": …}`, either or both. A registered human of the
-tenant; never an ED, whose name, surname and email are born once (layer 2); never the email. From step 2 the phone is
-a channel of the person in identity's SHM (step 2's contract, point 1).
+tenant; never an ED, whose name, surname and email are born once (layer 2); never the email. From step 2 it takes
+`phones`, a list, in place of `phone`, and each phone is a channel of the person in identity's SHM (step 2's
+contract, point 1).
 
 **The refusals** (each with what failed):
 
@@ -505,19 +506,30 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
 
 **The decisions:**
 
-1. **A person's phone is a channel, in identity's SHM, beside their email.** The SHM's channel entries already carry a
-   type and an address (`IchEntry`, `src/shm/mod.rs`), so its layout does not change. Any node reads a person's email
-   and phone where it reads everything else of identity, and the legal entity's file stays the structure as Cloud
-   wrote it: a phone changed does not rewrite a 1 MiB file and send it to every hive. `update_person`'s phone:
-   - is the person's channel `phone`, in their tenant's scope, one per person for now;
-   - is written as `+` and its digits, 8 to 15 of them (spaces, dots, hyphens and brackets dropped), so one number is
-     one key;
-   - is refused when another person holds it (`ADDRESS_TAKEN`), because one number names one person, as a WhatsApp IO
-     will need;
-   - `null` removes it.
-
-   `identification.phone` goes; no copy stays (pre-beta: no legacy). `org_chart` gives a holder's email (their
-   `cloud` login) and phone from the SHM, each only when `contact_channels` allows it.
+1. **A person's phones are channels, in identity's SHM, beside their email.** The SHM's channel entries already carry
+   a type and an address (`IchEntry`, `src/shm/mod.rs`), so its layout does not change. Any node reads a person's
+   emails and phones where it reads everything else of identity, and the legal entity's file stays the structure as
+   Cloud wrote it: a phone changed does not rewrite a 1 MiB file and send it to every hive. A person may have more
+   than one of each (the operator, 2026-12-12: *"considera que puede haber mas de 1 email y mas de 1 telefono"*), and
+   channels hold that as they are: several of one type.
+   - **A phone** is a channel `phone` of the person, in their tenant's scope. It is written as its digits, with the
+     `+` when it starts with one, 6 to 15 digits; spaces, dots, hyphens and brackets are dropped, and anything else is
+     refused. So one number is one key, and identity's channels are unique by type, address and scope: a number
+     another person of the tenant holds is refused (`ADDRESS_TAKEN`), because one number names one person, as a
+     WhatsApp IO will need.
+   - **Who writes them,** the operator's choice (2026-12-12): every writer of a phone, so it lives in one place.
+     - `update_person` takes `phones`, the person's whole list, at most 5; `[]` removes them all. It replaces step 1's
+       `phone`.
+     - The registration (`register_human`'s `phone`, the frontdesk's): its phone becomes a channel of the person when
+       they do not hold it yet; a registration never removes one. A phone that is not a number, or another person's,
+       refuses the registration with its reason.
+   - **`identification.phone` goes:** no copy stays (pre-beta: no legacy). On 8.x only the gate's Carlos Medina has
+     one; the gate writes it again.
+   - **More emails:** the login (`cloud`) stays the key of the account and never changes. Another email will be a
+     channel `email` of the tenant's scope, the kind an IO's arrival makes. It is not written in this step, because it
+     meets the merge with contacts who wrote first.
+   - **`org_chart`** gives a holder's emails (the login) and phones from the SHM, as lists, each kind only when
+     `contact_channels` allows it.
 2. **The turn shows the ED's place, not the whole structure.** The place is:
    - the legal entity's name;
    - its positions, with their responsibilities, their limits, and who approves beyond them (a position, and who fills
@@ -559,8 +571,9 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
     the contact.
   - Asked who her boss is, she names Diego. Marta's mail reaches her as from above her in her chain.
 - Pedro, the standing ED, holds no position, and says so.
-- A person's phone: written by `update_person`, read in the SHM of worker1 as their channel, and given to a contact
-  only where `contact_channels` allows it. A number another person holds is refused.
+- A person's phones: two written by `update_person`, read in the SHM of worker1 as their channels, and given to a
+  contact only where `contact_channels` allows it. A number another person holds is refused, and so is one that is no
+  number. A registration with a phone leaves it as a channel.
 - What the gate needs: the people's mailboxes on the lab's mail server, which stay.
 
 ### Step 3: the movements (A-492)
