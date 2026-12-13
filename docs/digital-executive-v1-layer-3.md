@@ -440,7 +440,8 @@ call renames it and never makes a second one. Answers `{"legal_entity": "ilk:…
 next page. A holder that no longer exists reads `"holder": null, "holder_gone": "ilk:…"`.
 
 **`update_person`:** `{"ilk_id": "ilk:…", "display_name": …, "phone": …}`, either or both. A registered human of the
-tenant; never an ED, whose name, surname and email are born once (layer 2); never the email.
+tenant; never an ED, whose name, surname and email are born once (layer 2); never the email. From step 2 the phone is
+a channel of the person in identity's SHM (step 2's contract, point 1).
 
 **The refusals** (each with what failed):
 
@@ -474,7 +475,9 @@ hash in the SHM. Reading an ILK never carries the document inline.
 
 ### Step 2's contract
 
-**Proposed** (2026-12-12), for the operator's OK. Nothing is built.
+**Decided** (the operator, 2026-12-12: *"si a todo"*). Point 1 was changed to their idea, *"los canales de
+comunicacion no seran necesarios en la SHM de identity? … van a ser bastante consultados"*: the phone becomes a channel
+in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 below).
 
 **Read in the code first**, the facts it stands on:
 
@@ -500,13 +503,21 @@ hash in the SHM. Reading an ILK never carries the document inline.
 - **The tool catalog has about 5 KB left:** 73,465 bytes of the 78,643 that CI allows (80 % of 96 KiB, A-404).
   `org_chart` takes about 2 KB of it. Step 3's tools will need the bound reviewed (§8).
 
-**The decisions**, each proposed:
+**The decisions:**
 
-1. **The holders' contact data, in the legal entity's file.** For each holder, identity writes the channels that
-   `contact_channels` allows beside the structure: their email (the login) and their phone. It writes them again when
-   `update_person` changes a holder's name or phone. So the ED reads everything from one file on its hive, and Cloud
-   reads the same data in `get_legal_entity`. The other way: only the email in this step, from the SHM, and the phone
-   once a channel carries it. This one touches identity again, a binary of its own in the same release.
+1. **A person's phone is a channel, in identity's SHM, beside their email.** The SHM's channel entries already carry a
+   type and an address (`IchEntry`, `src/shm/mod.rs`), so its layout does not change. Any node reads a person's email
+   and phone where it reads everything else of identity, and the legal entity's file stays the structure as Cloud
+   wrote it: a phone changed does not rewrite a 1 MiB file and send it to every hive. `update_person`'s phone:
+   - is the person's channel `phone`, in their tenant's scope, one per person for now;
+   - is written as `+` and its digits, 8 to 15 of them (spaces, dots, hyphens and brackets dropped), so one number is
+     one key;
+   - is refused when another person holds it (`ADDRESS_TAKEN`), because one number names one person, as a WhatsApp IO
+     will need;
+   - `null` removes it.
+
+   `identification.phone` goes; no copy stays (pre-beta: no legacy). `org_chart` gives a holder's email (their
+   `cloud` login) and phone from the SHM, each only when `contact_channels` allows it.
 2. **The turn shows the ED's place, not the whole structure.** The place is:
    - the legal entity's name;
    - its positions, with their responsibilities, their limits, and who approves beyond them (a position, and who fills
@@ -548,6 +559,8 @@ hash in the SHM. Reading an ILK never carries the document inline.
     the contact.
   - Asked who her boss is, she names Diego. Marta's mail reaches her as from above her in her chain.
 - Pedro, the standing ED, holds no position, and says so.
+- A person's phone: written by `update_person`, read in the SHM of worker1 as their channel, and given to a contact
+  only where `contact_channels` allows it. A number another person holds is refused.
 - What the gate needs: the people's mailboxes on the lab's mail server, which stay.
 
 ### Step 3: the movements (A-492)
