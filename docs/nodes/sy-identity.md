@@ -112,7 +112,11 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
   memory and overwrite an existing row.
 - **Aliases:** when a registration merges a temporary ILK into an existing one, an alias points
   from the old id to the kept one for `merge_alias_ttl_secs` (default 3600 s). When it expires,
-  the GC marks the temporary ILK deleted (`gc_expired_aliases`).
+  the GC marks the temporary ILK deleted (`gc_expired_aliases`). Meanwhile the merged ILK is no
+  identity of its own: `ILK_GET` of its id answers the kept one, and `ILK_LIST` leaves it out, the
+  marked ones asked for too, as a tenant's people and its legal entity's members leave it out
+  (FINDINGS A-507). The SHM carries the alias region, which the SDK reads
+  (`list_ilk_aliases_from_hive_id`), so SY.cloud's `list_ilks` leaves it out as well.
 
 ### Provision, then register
 

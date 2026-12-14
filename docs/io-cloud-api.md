@@ -555,6 +555,11 @@ an account (identity refuses it both ways) answers the ED alone.
 A Digital Executive (§5.9) is among them as a `human` with `virtual: true` (from 0.1.172), and its
 nodes' identities too; `cd_tree` says which parts are each ED's.
 
+A contact merged into a person (a registration's merge, `update_person`'s `emails`) leaves the list
+as it merges (from 0.1.218, FINDINGS A-507). For an hour its old id still answers `get_ilk` as the
+temporary it was, and `get_ilk_details` as the person it merged into (`alias_resolved: true`); then
+`get_ilk` answers `exists: false`.
+
 #### `get_ilk_details` (relay)
 
 `params.ilk_id` **or** `params.email` (the account). No tenant needed; by email, an envelope
@@ -2451,6 +2456,12 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.218
+
+- **A contact merged into a person leaves `list_ilks` at once** (FINDINGS A-507). Before, after
+  `update_person`'s `emails` or a registration merged it, it stayed listed for an hour as a
+  temporary with no name. Nothing else changed in your calls.
 
 ### 0.1.217
 

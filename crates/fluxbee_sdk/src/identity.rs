@@ -167,6 +167,20 @@ pub struct IdentityIlkSnapshot {
     pub ilks: Vec<IdentityIlkOption>,
 }
 
+/// An ILK merged into another (a registration's merge, `update_person`'s): while the alias lasts its
+/// id answers the ILK it merged into, and its own record, a nameless `temporary`, stays among the
+/// region's ILKs; when the alias ends SY.identity marks it deleted. Not one of its tenant's people
+/// meanwhile, so a listing of them leaves it out (FINDINGS A-507).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct IdentityIlkAlias {
+    /// The merged ILK, `ilk:<uuid>`.
+    pub old_ilk_id: String,
+    /// The ILK it merged into, `ilk:<uuid>`.
+    pub canonical_ilk_id: String,
+    /// When the alias ends, in Unix milliseconds.
+    pub expires_at_ms: u64,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IdentityIchOption {
     pub ich_id: String,
@@ -305,6 +319,7 @@ struct IdentityRegionLayout {
     ilk_offset: usize,
     ich_offset: usize,
     ich_mapping_offset: usize,
+    ilk_alias_offset: usize,
     total_len: usize,
     limits: IdentityRegionLimits,
 }
@@ -420,6 +435,7 @@ struct IchMappingEntry {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct IlkAliasEntry {
     old_ilk_id: [u8; 16],
     canonical_ilk_id: [u8; 16],
@@ -899,6 +915,25 @@ pub fn list_ilks_from_hive_config(
     list_ilks_from_hive_id(&hive_id)
 }
 
+/// The ILKs merged into another while their aliases last, from identity SHM (FINDINGS A-507): a
+/// listing of a tenant's people leaves them out, as SY.identity's own listings do. Every active
+/// entry, its end included: SY.identity drops an alias, and marks its ILK deleted, at its next
+/// sweep after the end.
+pub fn list_ilk_aliases_from_shm_name(
+    identity_shm_name: &str,
+) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+    let reader = open_identity_shm_reader(identity_shm_name)?;
+    reader.list_ilk_aliases()
+}
+
+/// The ILKs merged into another, from identity SHM for one hive (`list_ilk_aliases_from_shm_name`).
+pub fn list_ilk_aliases_from_hive_id(
+    hive_id: &str,
+) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+    let shm_name = identity_shm_name_for_hive(hive_id)?;
+    list_ilk_aliases_from_shm_name(&shm_name)
+}
+
 /// Resolve one active ILK by its handler node name.
 pub fn find_ilk_by_handler_node_from_shm_name(
     identity_shm_name: &str,
@@ -1105,6 +1140,12 @@ impl IdentityShmReader {
         let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
             .ok_or(IdentityShmError::InvalidShmHeader)?;
         read_ilk_options_from_region(header, self.mmap.as_ref(), &self.layout)
+    }
+
+    fn list_ilk_aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+        let header = header_ref::<IdentityHeader>(self.mmap.as_ref(), self.layout.header_offset)
+            .ok_or(IdentityShmError::InvalidShmHeader)?;
+        read_ilk_aliases_from_region(header, self.mmap.as_ref(), &self.layout)
     }
 
     fn resolve_ich_mapping(
@@ -1363,6 +1404,48 @@ fn read_ilk_options_from_region(
                 seq: s1,
                 ilks: snapshot,
             });
+        }
+    }
+}
+
+fn read_ilk_aliases_from_region(
+    header: &IdentityHeader,
+    mmap: &[u8],
+    layout: &IdentityRegionLayout,
+) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+    let start = StdInstant::now();
+    loop {
+        if start.elapsed() > StdDuration::from_millis(SEQLOCK_READ_TIMEOUT_MS) {
+            return Err(IdentityShmError::SeqLockTimeout);
+        }
+        let s1 = header.seq.load(Ordering::Acquire);
+        if s1 & 1 != 0 {
+            std::hint::spin_loop();
+            continue;
+        }
+        atomic::fence(Ordering::Acquire);
+
+        let max_aliases = layout.limits.max_ilk_aliases as usize;
+        let used = usize::min(header.ilk_alias_count as usize, max_aliases);
+        let entries = read_slice::<IlkAliasEntry>(mmap, layout.ilk_alias_offset, max_aliases)
+            .ok_or(IdentityShmError::InvalidShmHeader)?;
+        let snapshot = entries[..used]
+            .iter()
+            .filter(|entry| entry.flags & FLAG_ACTIVE != 0)
+            .copied()
+            .collect::<Vec<_>>();
+
+        atomic::fence(Ordering::Acquire);
+        let s2 = header.seq.load(Ordering::Acquire);
+        if s1 == s2 {
+            return Ok(snapshot
+                .iter()
+                .map(|entry| IdentityIlkAlias {
+                    old_ilk_id: prefixed_uuid_from_bytes("ilk", entry.old_ilk_id),
+                    canonical_ilk_id: prefixed_uuid_from_bytes("ilk", entry.canonical_ilk_id),
+                    expires_at_ms: entry.expires_at,
+                })
+                .collect());
         }
     }
 }
@@ -1861,6 +1944,7 @@ fn layout_identity(limits: IdentityRegionLimits) -> IdentityRegionLayout {
         ilk_offset,
         ich_offset,
         ich_mapping_offset,
+        ilk_alias_offset,
         total_len,
         limits,
     }
@@ -2589,6 +2673,81 @@ mod tests {
 
         let exists = read_ilk_exists_from_region(&header, &mmap, &layout, ilk.ilk_id).unwrap();
         assert!(exists);
+    }
+
+    /// The alias region read as SY.identity writes it: each active entry, its two ids as the ILKs'
+    /// are given, an inactive slot passed over, nothing past the header's count (FINDINGS A-507).
+    #[test]
+    fn read_ilk_aliases_lists_the_active_entries() {
+        let header = IdentityHeader {
+            magic: IDENTITY_MAGIC,
+            version: IDENTITY_VERSION,
+            seq: AtomicU64::new(0),
+            tenant_count: 0,
+            ilk_count: 0,
+            ich_count: 0,
+            ich_mapping_count: 0,
+            vocabulary_count: 0,
+            ilk_alias_count: 2,
+            max_ilks: 1,
+            max_tenants: 1,
+            max_ichs: 4,
+            max_ich_mappings: 8,
+            max_vocabulary: 0,
+            max_ilk_aliases: 3,
+            updated_at: 0,
+            heartbeat: 0,
+            owner_uuid: [0; 16],
+            owner_pid: 0,
+            is_primary: 1,
+            _pad0: [0; 3],
+            hive_id: [0; 64],
+            hive_id_len: 0,
+            _reserved: [0; 6],
+        };
+        let uuid = |value: &str| Uuid::parse_str(value).unwrap().into_bytes();
+        let merged = IlkAliasEntry {
+            old_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440031"),
+            canonical_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440030"),
+            expires_at: 1_765_700_000_000,
+            flags: FLAG_ACTIVE,
+            _reserved: [0; 22],
+        };
+        let inactive = IlkAliasEntry {
+            old_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440032"),
+            flags: 0,
+            ..merged
+        };
+        let past_the_count = IlkAliasEntry {
+            old_ilk_id: uuid("550e8400-e29b-41d4-a716-446655440033"),
+            ..merged
+        };
+        let layout = layout_identity(IdentityRegionLimits {
+            max_ilks: 1,
+            max_tenants: 1,
+            max_vocabulary: 0,
+            max_ilk_aliases: 3,
+        });
+        let entry = size_of::<IlkAliasEntry>();
+        let mut mmap = vec![0u8; layout.total_len];
+        write_struct(&mut mmap, layout.header_offset, &header);
+        write_struct(&mut mmap, layout.ilk_alias_offset, &merged);
+        write_struct(&mut mmap, layout.ilk_alias_offset + entry, &inactive);
+        write_struct(
+            &mut mmap,
+            layout.ilk_alias_offset + 2 * entry,
+            &past_the_count,
+        );
+
+        let aliases = read_ilk_aliases_from_region(&header, &mmap, &layout).unwrap();
+        assert_eq!(
+            aliases,
+            vec![IdentityIlkAlias {
+                old_ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440031".to_string(),
+                canonical_ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440030".to_string(),
+                expires_at_ms: 1_765_700_000_000,
+            }]
+        );
     }
 
     fn encode_fixed<const N: usize>(value: &str) -> [u8; N] {

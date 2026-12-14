@@ -1298,6 +1298,12 @@ impl IdentityStore {
                 if ilk.deleted_at_ms.is_some() && !include_deleted {
                     return None;
                 }
+                // A temporary merged into another ILK is an alias of it, not an identity of its
+                // own, until the alias ends and the sweep marks it deleted (FINDINGS A-507); an ILK
+                // read of it answers the ILK it merged into.
+                if self.aliases.contains_key(ilk_id.as_str()) {
+                    return None;
+                }
                 let pending_signup = ilk.deleted_at_ms.is_none() && is_pending_signup(ilk);
                 if pending_only && !pending_signup {
                     return None;
@@ -25001,6 +25007,40 @@ mod tests {
         // Dropped from the list, the address is nobody's again.
         up_emails(store, &juan, json!(["y@gmail.com"])).unwrap();
         assert_eq!(store.ich_lookup.get(&key), None);
+    }
+
+    /// FINDINGS A-507: a contact merged into a person leaves ILK_LIST at once, the marked ones
+    /// included, while its record waits for its alias to end; then it is marked, and listed only
+    /// with them.
+    #[test]
+    fn a_merged_contact_leaves_the_ilk_list_at_once() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let juan = company.juan.clone();
+        let mailer = rg_provision(store, LC_TENANT, EMAIL_CHANNEL, "x@gmail.com");
+        fn listed(store: &IdentityStore, include_deleted: bool) -> Vec<String> {
+            store.list_ilks_payload(include_deleted, false, &PageAsk::default())["ilks"]
+                .as_array()
+                .expect("ilks")
+                .iter()
+                .map(|row| row["ilk_id"].as_str().expect("ilk_id").to_string())
+                .collect()
+        }
+        assert!(listed(store, false).contains(&mailer));
+
+        up_emails(store, &juan, json!(["x@gmail.com"])).expect("merged");
+        for include_deleted in [false, true] {
+            let ids = listed(store, include_deleted);
+            assert!(!ids.contains(&mailer), "{include_deleted}");
+            assert!(ids.contains(&juan), "{include_deleted}");
+        }
+        assert!(store.ilks[&mailer].deleted_at_ms.is_none());
+
+        // The alias ends: the sweep marks the contact, listed with the marked ones alone.
+        let ends = store.aliases[&mailer].expires_at_ms;
+        assert_eq!(store.gc_expired_aliases(ends + 1), 1);
+        assert!(!listed(store, false).contains(&mailer));
+        assert!(listed(store, true).contains(&mailer));
     }
 
     #[test]

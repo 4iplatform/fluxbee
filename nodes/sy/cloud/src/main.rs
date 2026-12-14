@@ -48,7 +48,8 @@ use fluxbee_sdk::cloud::{
     admin_action_for_cloud_op, cloud_action_catalog, cloud_deploy_op_params, is_cloud_local_op,
 };
 use fluxbee_sdk::identity::{
-    IdentityIchOption, IdentityIlkOption, IdentityShmError, ResolvedIdentityOption,
+    IdentityIchOption, IdentityIlkAlias, IdentityIlkOption, IdentityShmError,
+    ResolvedIdentityOption,
 };
 use fluxbee_sdk::node_config::build_node_config_response_message;
 use fluxbee_sdk::protocol::{
@@ -819,6 +820,8 @@ trait IdentityShm {
     fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError>;
     /// Every active ILK.
     fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError>;
+    /// The ILKs merged into another while their aliases last (FINDINGS A-507).
+    fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError>;
 }
 
 /// The identity SHM region of SY.cloud's hive, the motherbee's, which SY.identity's primary
@@ -847,6 +850,10 @@ impl IdentityShm for HiveIdentityShm<'_> {
 
     fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError> {
         fluxbee_sdk::identity::list_ilks_from_hive_id(self.0).map(|snapshot| snapshot.ilks)
+    }
+
+    fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+        fluxbee_sdk::identity::list_ilk_aliases_from_hive_id(self.0)
     }
 }
 
@@ -1966,7 +1973,23 @@ fn shm_read_answer(
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            match identity.ilks() {
+            // A contact merged into a person (a registration's merge, `update_person`'s) is no
+            // longer one of the tenant's people: its record, a nameless temporary, stays in the
+            // region until its alias ends, and SY.identity's listings leave it out meanwhile
+            // (FINDINGS A-507). The aliases are read after the ILKs, so a merge between the two
+            // reads still leaves it out.
+            let ilks = identity.ilks().and_then(|ilks| {
+                let merged: std::collections::HashSet<String> = identity
+                    .aliases()?
+                    .into_iter()
+                    .map(|alias| alias.old_ilk_id)
+                    .collect();
+                Ok(ilks
+                    .into_iter()
+                    .filter(|ilk| !merged.contains(&ilk.ilk_id))
+                    .collect::<Vec<_>>())
+            });
+            match ilks {
                 Ok(ilks) => {
                     let ilks: Vec<Value> = ilks
                         .iter()
@@ -4593,6 +4616,43 @@ mod tests {
             }
             Ok(ilks)
         }
+
+        fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// `FakeIdentityShm` with ILKs merged into others while their aliases last: the ILKs it lists
+    /// are the fake's and the merged ones' (`.1`), which the region keeps until each alias ends.
+    struct MergedIdentityShm(
+        FakeIdentityShm,
+        Vec<IdentityIlkOption>,
+        Vec<IdentityIlkAlias>,
+    );
+
+    impl IdentityShm for MergedIdentityShm {
+        fn resolve(
+            &self,
+            channel_type: &str,
+            address: &str,
+            scope: &str,
+        ) -> Result<Option<ResolvedIdentityOption>, IdentityShmError> {
+            self.0.resolve(channel_type, address, scope)
+        }
+
+        fn channels(&self) -> Result<Vec<IdentityIchOption>, IdentityShmError> {
+            self.0.channels()
+        }
+
+        fn ilks(&self) -> Result<Vec<IdentityIlkOption>, IdentityShmError> {
+            let mut ilks = self.0.ilks()?;
+            ilks.extend(self.1.iter().cloned());
+            Ok(ilks)
+        }
+
+        fn aliases(&self) -> Result<Vec<IdentityIlkAlias>, IdentityShmError> {
+            Ok(self.2.clone())
+        }
     }
 
     /// Cloud's `get_ilk` by `email`, with `tenant` at the envelope root or none, answered from
@@ -4698,6 +4758,58 @@ mod tests {
         assert_eq!(list(ED_TENANT)[0]["virtual"], true);
         assert_eq!(list(TEST_TENANT)[0]["ilk_id"], ACCOUNT_ILK);
         assert_eq!(list(TEST_TENANT)[0]["virtual"], false);
+    }
+
+    /// FINDINGS A-507: a contact merged into a person leaves the tenant's list at once, while its
+    /// record, a nameless temporary, stays in the region until its alias ends; the person stays.
+    /// By id it is still answered, its own record, as the region holds it.
+    #[test]
+    fn list_ilks_leaves_out_a_contact_merged_into_a_person() {
+        const CONTACT_ILK: &str = "ilk:77777777-7777-4777-8777-777777777777";
+        const OTHER_CONTACT_ILK: &str = "ilk:88888888-8888-4888-8888-888888888888";
+        let contact = shm_person(CONTACT_ILK, TEST_TENANT, "temporary");
+        let other_contact = shm_person(OTHER_CONTACT_ILK, TEST_TENANT, "temporary");
+        let merged = IdentityIlkAlias {
+            old_ilk_id: CONTACT_ILK.to_string(),
+            canonical_ilk_id: ACCOUNT_ILK.to_string(),
+            expires_at_ms: 1_765_700_000_000,
+        };
+        let listed = |shm: &MergedIdentityShm| {
+            let answer = shm_read_answer(shm, &json!({}), Some(&json!(TEST_TENANT)), "list_ilks");
+            assert_eq!(answer["status"], "ok");
+            let ids: Vec<String> = answer["result"]["ilks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ilk| ilk["ilk_id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(answer["result"]["count"], json!(ids.len()));
+            ids
+        };
+
+        // Before the merge: the person and both contacts.
+        let before = MergedIdentityShm(
+            an_ed_and_an_account(),
+            vec![contact.clone(), other_contact.clone()],
+            Vec::new(),
+        );
+        assert_eq!(
+            listed(&before),
+            vec![ACCOUNT_ILK, CONTACT_ILK, OTHER_CONTACT_ILK]
+        );
+
+        // Merged: the person and the contact nobody merged.
+        let after = MergedIdentityShm(
+            an_ed_and_an_account(),
+            vec![contact, other_contact],
+            vec![merged],
+        );
+        assert_eq!(listed(&after), vec![ACCOUNT_ILK, OTHER_CONTACT_ILK]);
+
+        // By id, the merged contact's own record while its alias lasts.
+        let by_id = shm_read_answer(&after, &json!({ "ilk_id": CONTACT_ILK }), None, "get_ilk");
+        assert_eq!(by_id["result"]["exists"], true);
+        assert_eq!(by_id["result"]["ilk"]["registration_status"], "temporary");
     }
 
     /// FINDINGS A-394: get_ilk by email finds an ED's email, whatever tenant the ED is charged to

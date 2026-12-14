@@ -320,6 +320,9 @@ Only an email the channel vouches for joins two ILKs, and only within one tenant
   ILKs.
 - An alias resolves in reads (`get_ilk_payload` answers `alias_resolved`) and in the router,
   which rewrites a message's `src_ilk` to the canonical ILK (`apply_identity_pre_resolve`).
+- A source is no identity of its own while its alias lasts: `ILK_LIST` leaves it out, the marked
+  ones asked for too, and so does SY.cloud's `list_ilks`, which reads the SHM's alias region
+  (`list_ilk_aliases_from_hive_id`; FINDINGS A-507).
 
 ### 2.8 Delete, restore, purge
 
