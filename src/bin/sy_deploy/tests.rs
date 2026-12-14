@@ -207,6 +207,12 @@ fn assert_writes(fake: &Fake, expected: &[&str]) {
     }
 }
 
+/// The personality hash an ILK's definition names, as identity holds it.
+fn conscious_personality(fake: &Fake, ilk_id: &str) -> Option<String> {
+    let state = fake.state.lock().expect("fake");
+    state.ilks.get(ilk_id)?.personality_hash.clone()
+}
+
 /// The document a capability's door's ILK holds (docs/digital-executive-v1-layer-3.md §14, step
 /// 4): the one the identity SHM's hash names.
 fn door_document(fake: &Fake, ilk_id: &str) -> Option<Value> {
@@ -5009,9 +5015,10 @@ async fn the_way_out_of_a_failed_upgrade_is_an_upgrade_to_the_version_it_runs() 
     let _ = std::fs::remove_dir_all(store.root());
 }
 
-/// An executive's upgrade (§3.2, D4): its conscious takes its new behavior live, its personality's
-/// new narrative goes into its definition, and its person and its document are never written; a
-/// blank that goes into its person is refused, since identity holds it.
+/// An executive's upgrade (§3.2, D4): its conscious takes its new behavior live, its definition
+/// keeps the personality it was born with, and its person and its document are never written; a
+/// blank that goes into its person is refused, since identity holds it, and so is one its
+/// personality reads, since its birth set it (FINDINGS A-431).
 #[tokio::test]
 async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks() {
     let fake = Arc::new(Fake::installation());
@@ -5020,28 +5027,31 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
     let ed = born(&deployer, &mut rx, "cloud-ed-x").await;
     let id = ed["deployment_id"].as_str().expect("id").to_string();
     let person = ed["grouping"]["id"].clone();
+    let conscious = deployer.record(&id).expect("born").nodes[0].ilk_id.clone();
+    let born_with = conscious_personality(&fake, &conscious);
+    assert!(born_with.is_some(), "its birth defines its personality");
     let mut seven = plain_ed_value();
     seven["version"] = json!("7");
     seven["nodes"][0]["config"]["behavior"]["model"] = json!("claude-opus-5-5");
     ship(&store, seven);
-    let mut personality = ed_blanks(LAURA)["personality"].clone();
-    personality["narrative"] = json!({"voice": "calm"});
 
     fake.clear_calls();
     let taken = deployer
         .handle(
             "command",
             "cd_upgrade",
-            upgrade("up-ed", &id, "7", json!({"personality": personality})),
+            upgrade("up-ed", &id, "7", json!({})),
         )
         .await;
     assert_eq!(taken["accepted"], json!(true), "{taken}");
     drain(&deployer, &mut rx).await;
-    assert_writes(
-        &fake,
-        &["node_control_config_set AI.", "set_ilk_definition"],
-    );
+    assert_writes(&fake, &["node_control_config_set AI."]);
+    assert_eq!(conscious_personality(&fake, &conscious), born_with);
     let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        record.assets["conscious"].personality.as_ref(),
+        born_with.as_ref()
+    );
     assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
     assert_eq!(
         (record.current, record.source.version.as_str()),
@@ -5104,6 +5114,78 @@ async fn an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks()
             .is_some_and(|message| message.contains("personality.timezone")),
         "{refused}"
     );
+    for (field, value) in [
+        ("description", json!("Calm and exact.")),
+        ("biographical", json!({"since": 2020})),
+        ("narrative", json!({"voice": "calm"})),
+    ] {
+        let mut personality = ed_blanks(LAURA)["personality"].clone();
+        personality[field] = value;
+        let refused = deployer
+            .handle(
+                "command",
+                "cd_upgrade",
+                upgrade(
+                    &format!("up-{field}"),
+                    &id,
+                    "7",
+                    json!({"personality": personality}),
+                ),
+            )
+            .await;
+        assert_eq!(code(&refused), "BLANK_INVALID", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(&format!("personality.{field}"))
+                    && message.contains("personality, which its birth set")),
+            "{refused}"
+        );
+    }
+    assert_eq!(conscious_personality(&fake, &conscious), born_with);
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// An executive's version that builds another personality from the same blanks (FINDINGS A-431):
+/// version 8's template gives its conscious a description of its own, so the upgrade is refused
+/// before anything moves, and the ED keeps its version and the personality it was born with.
+#[tokio::test]
+async fn an_executive_s_version_that_builds_another_personality_is_refused() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let ed = born(&deployer, &mut rx, "cloud-ed-y").await;
+    let id = ed["deployment_id"].as_str().expect("id").to_string();
+    let conscious = deployer.record(&id).expect("born").nodes[0].ilk_id.clone();
+    let born_with = conscious_personality(&fake, &conscious);
+    let mut eight = plain_ed_value();
+    eight["version"] = json!("8");
+    eight["nodes"][0]["definition"]["personality"]["description"] = json!("Answers in few words.");
+    ship(&store, eight);
+
+    fake.clear_calls();
+    let refused = deployer
+        .handle(
+            "command",
+            "cd_upgrade",
+            upgrade("up-eight", &id, "8", json!({})),
+        )
+        .await;
+    assert_eq!(code(&refused), "INVALID_REQUEST", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message
+                .contains("version 8 builds the personality of the ED's 'conscious'")),
+        "{refused}"
+    );
+    assert_writes(&fake, &[]);
+    let record = deployer.record(&id).expect("record");
+    assert_eq!(
+        (record.state, record.source.version.as_str(), record.current),
+        (DeploymentState::Active, "6", Some(1))
+    );
+    assert_eq!(conscious_personality(&fake, &conscious), born_with);
     let _ = std::fs::remove_dir_all(store.root());
 }
 

@@ -745,6 +745,12 @@ it runs with other blanks. Through Cloud's door for a deployment of its tenant, 
   - An executive's version changes no blank that goes into its person (its names, its email, its
     document's settings: `BLANK_INVALID`): identity holds the ED's information since its birth,
     and it is edited there (docs/digital-executive-v1-cloud-asks.md §1).
+  - An executive's version never changes its personality (FINDINGS A-431), its first and second
+    layers, written at its birth: a blank the personality reads (its `description`, `biographical`
+    or `narrative`) is `BLANK_INVALID`, and a version whose template builds another personality
+    from the same blanks is `INVALID_REQUEST` for that deployment, so the person's document keeps
+    naming the personality its conscious loads. What a version changes is its texts and its
+    functions; its capabilities (the third layer) change with their own versions.
 - **Its checks, before anything moves,** in this order: the deployment (`NOT_FOUND`, another
   tenant's too); the request key; the deployment `active`, or `failed` by an upgrade or a going
   back (`INVALID_REQUEST`: a failed birth resumes with its own order, a failed removal is removed

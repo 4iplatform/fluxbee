@@ -1861,7 +1861,9 @@ conscious, that answers as the ED, and its IOs, its channels (its mailbox).
     version of its package offered to it, or to the version it runs with other blanks (on its own
     copy, even withdrawn). Send only the blanks that change: one not sent keeps its value, and a
     blank the version adds must be sent. No blank that goes into an ED's person changes (its names,
-    email, zone, country, region and language: identity holds them, `BLANK_INVALID` otherwise).
+    email, zone, country, region and language: identity holds them, `BLANK_INVALID` otherwise), nor
+    one of its personality (its description, biographical and narrative: its birth set them,
+    `BLANK_INVALID`); a version that would build an ED's personality otherwise is `INVALID_REQUEST`.
     The same deployment, nodes and ILKs: each node takes its new config (live, or restarted when its
     runtime reads it only at its start), a role the version adds is launched, one it drops retired
     (its ILK marked). A version keeps each role's node, its name and runtime (`INVALID_REQUEST`).

@@ -66,8 +66,8 @@ no change required
 
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
-- A-431 🔵 Decided (2026-12-14, option (a)): a version never changes an ED's personality; to build
-  in the next release (low).
+- A-431 🔵 Fixed in code (2026-12-14, option (a)): a version never changes an ED's personality;
+  rides the next release (low).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -1577,6 +1577,20 @@ document stays right. SY.deploy's test that asserts the opposite
 (`an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks`) changes with it, and the
 contract's §5.9 and the Cloud page say it. Not taken: (b), Cloud editing those three with an op of
 its own that writes the conscious's asset and the document together. To build in the next release.
+
+**Fixed in code (2026-12-14, `coa/a431-personality-kept`), not deployed:** SY.deploy's in-place
+order (`start_in_place`, an upgrade or a going back) checks two things for an executive's (founding)
+package, before anything moves. `personality_kept`: no blank its personality templates read
+(`template_blanks`) changes, `BLANK_INVALID` naming it. `personality_built_alike`: the target's
+personality asset hashes as the record's current one, else `INVALID_REQUEST` naming the version and
+the role; a template that adds an optional field whose blank is absent builds the same asset and
+passes. Keeping the birth's asset while running a version that builds another was dropped in the
+build: SY.deploy keeps only the assets' hashes, and a version silently running part of an older one
+would be the kind of hidden move the project avoids; a refusal that says why is explicit. Tests:
+the executive's upgrade test now upgrades with no blank changed, writes only the config, keeps the
+birth's personality hash, and refuses `description`, `biographical` and `narrative`; a new test
+refuses a version whose template gives the conscious a description of its own. Docs: SY.deploy's
+page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
 
 ### A-430 🔵 A key a version no longer gives stays assigned.
 

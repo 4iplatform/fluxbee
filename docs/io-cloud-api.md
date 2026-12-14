@@ -1393,7 +1393,7 @@ are still being written again.
 | `display_name` | `name`, at most 128 bytes | no | the ED's name, as the people who write to it see it |
 | `company_name` | `name`, at most 128 bytes | no | the ED's company |
 | `email` | `email` | no | the ED's email, unique in the installation; Cloud proves the user holds it before the order. An email connection added later carries it |
-| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `deals_with`, `description`, `biographical`, `narrative`. The first five are the ED's settings, kept in its document: `set_ed_settings` changes them later |
+| `personality` | `personality` | no | `timezone`, `country_code`, `primary_language`, and optionally `region_code`, `deals_with`, `description`, `biographical`, `narrative`. The first five are the ED's settings, kept in its document: `set_ed_settings` changes them later; the last three are its personality, set at its birth, which no version changes |
 
 **A blank** is `{name, type, description, optional, max_bytes?, resource_type?, options?}`:
 
@@ -1828,7 +1828,9 @@ identities, never a new deployment.
 
 - **An ED's own blanks do not change this way:** a blank that goes into the ED's person (its
   names, its email, its zone, country, region and language) answers `BLANK_INVALID`; its settings
-  change with `set_ed_settings`.
+  change with `set_ed_settings`. Nor does its personality (from 0.1.219): a changed
+  `description`, `biographical` or `narrative` answers `BLANK_INVALID`, and a version that would
+  build the ED's personality otherwise answers `INVALID_REQUEST`.
 - **A version keeps each node:** a version that would change a node's name or runtime answers
   `INVALID_REQUEST`. Each node takes its new config live, or with a restart where its runtime reads
   the change only at its start; a node the version adds is launched, one it drops retired (its
@@ -2456,6 +2458,15 @@ post '{"op":"list_cloud_actions"}'
 ---
 
 ## 9. What changed for Cloud
+
+### 0.1.219
+
+- **A version never changes an ED's personality** (FINDINGS A-431): `cd_upgrade` and `cd_rollback`
+  answer `BLANK_INVALID` for a changed `personality.description`, `biographical` or `narrative`,
+  as for the blanks that go into the ED's person, and `INVALID_REQUEST` for a version that would
+  build the ED's personality otherwise. Before, an upgrade gave the ED's conscious a new narrative
+  while its document kept naming the one it was born with. Its settings still change with
+  `set_ed_settings`.
 
 ### 0.1.218
 

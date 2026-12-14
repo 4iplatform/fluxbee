@@ -59,16 +59,17 @@ use json_router::package_store::PackageStores;
 use json_router::solution_package::{
     agent_providers, blank_value, catalog_blanks, catalog_connection, catalog_parts, check_blanks,
     compare_versions, connection_address, key_requirements, parse_package, person_blanks,
-    person_email, without_nulls, Offer, Package, PackageKind, ParsedPackage, FAMILY_EMAIL,
-    GROUPING_ED, GROUPING_TENANT, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
+    person_email, template_blanks, without_nulls, Offer, Package, PackageKind, ParsedPackage,
+    FAMILY_EMAIL, GROUPING_ED, GROUPING_TENANT, RUNTIME_VERSION_CURRENT, WORK_ROLE_CONSCIOUS,
 };
 
 use crate::desired::{desired_state, record_parts, DesiredState};
 use crate::ids;
 use crate::steps::MOTHERBEE;
 use crate::store::{
-    DeploymentRecord, DeploymentState, DeploymentVersion, GroupingRef, RecordConnection,
-    RecordNode, Removal, RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_ROLLBACK, HOW_UPGRADE,
+    DeploymentRecord, DeploymentState, DeploymentVersion, GroupingRef, RecordAssets,
+    RecordConnection, RecordNode, Removal, RunTarget, SourceRef, Store, HOW_DEPLOY, HOW_ROLLBACK,
+    HOW_UPGRADE,
 };
 use crate::tree::assemble_tree;
 use crate::world::{
@@ -450,6 +451,68 @@ fn person_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> 
             BLANK_INVALID,
             format!(
                 "the blank '{path}' goes into the ED's person, which identity holds since its birth: it is edited there (the person's names, its settings), never by a version"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// An executive's personality as its birth made it (FINDINGS A-431): its first and second layers,
+/// written from Cloud's blanks, which a version never changes; what a version changes is its texts
+/// and its functions, and its capabilities' (their own personalities included) are its third. No
+/// blank its personality reads (its description, its biography, its narrative; its name is its
+/// person's) changes in a version, and `personality_built_alike` checks the version builds it the
+/// same.
+fn personality_kept(
+    record: &DeploymentRecord,
+    package: &Package,
+    blanks: &Value,
+) -> Result<(), Value> {
+    if package.founds.is_none() {
+        return Ok(());
+    }
+    match package
+        .nodes
+        .iter()
+        .filter_map(|node| node.assets.as_ref()?.personality.as_ref())
+        .flat_map(template_blanks)
+        .find(|path| blank_value(blanks, path) != blank_value(&record.blanks, path))
+    {
+        Some(path) => Err(error_answer(
+            BLANK_INVALID,
+            format!(
+                "the blank '{path}' goes into the ED's personality, which its birth set: a version never changes it"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// An executive's version builds the personality its ED was born with (FINDINGS A-431): with its
+/// blanks kept (`personality_kept`), a version whose template makes another asset of them would
+/// change it, so the version is refused for that deployment, and the person's document keeps
+/// naming the personality its conscious loads.
+fn personality_built_alike(
+    record: &DeploymentRecord,
+    package: &Package,
+    assets: &BTreeMap<String, RecordAssets>,
+) -> Result<(), Value> {
+    if package.founds.is_none() {
+        return Ok(());
+    }
+    let changed = assets.iter().find(|(role, target)| {
+        record
+            .assets
+            .get(role.as_str())
+            .and_then(|now| now.personality.as_ref())
+            .is_some_and(|now| target.personality.as_ref() != Some(now))
+    });
+    match changed {
+        Some((role, _)) => Err(error_answer(
+            INVALID_REQUEST,
+            format!(
+                "version {} builds the personality of the ED's '{role}' otherwise than its birth did: a version never changes an ED's personality",
+                package.version
             ),
         )),
         None => Ok(()),
@@ -2441,6 +2504,7 @@ impl Deployer {
         check_blanks(package, &part.blanks)
             .map_err(|err| error_answer(BLANK_INVALID, err.to_string()))?;
         person_kept(&record, package, &part.blanks)?;
+        personality_kept(&record, package, &part.blanks)?;
         address_kept(&record, package, &part.blanks)?;
         if record.state == DeploymentState::Active
             && part.parsed.hash == record.source.hash
@@ -2484,6 +2548,7 @@ impl Deployer {
         let desired =
             desired_state(&part.parsed, &next).map_err(|err| error_answer(BLANK_INVALID, err))?;
         let (assets, vault) = record_parts(&desired);
+        personality_built_alike(&record, package, &assets)?;
         if let Some(target) = next.target.as_mut() {
             target.assets = assets;
             target.vault = vault;

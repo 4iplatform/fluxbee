@@ -506,6 +506,11 @@ What the design left to the build, and how it went:
   (`INVALID_REQUEST` otherwise). It keeps each role's node, its name and its runtime: a version
   that would rename a role's node or change its runtime is refused; that is a role dropped and
   another added. A role it adds never takes a name another role of the deployment runs or ran.
+- **An executive's personality is its birth's** (FINDINGS A-431, 0.1.219, the operator's word of
+  2026-12-11 and 2026-12-14): its first and second layers never change by a version. A blank its
+  personality reads is kept as the person's are (`BLANK_INVALID`), and a version whose template
+  builds another personality from them is refused for that deployment (`INVALID_REQUEST`), so the
+  person's document, written at the birth only, keeps naming what its conscious loads.
 - **A blank the version no longer declares goes;** one it adds is sent, unless it is optional.
   There are no blank defaults in a package, so D4's "takes its default" is an optional blank left
   out.
