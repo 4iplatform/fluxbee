@@ -89,6 +89,20 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - a free workspace holds "up to 10 third-party or custom apps" and shows the last 90 days of messages;
   - a basic developer sandbox is free, "intended to be used for development and application testing purposes", with
     at most eight full members, archived after a month unused.
+- **Checked live on io-slack-test** (2026-12-14; a test app, "Fluxbee agent test", by Socket Mode; `team.billing.info`
+  answered the plan as `''`, which Slack does not document, so the plan is still to confirm):
+  - the app shows the AGENT label; "Agents & tools" is in the rail; the DM has only Messages and About (the Tasks tab
+    is off); "Agent sessions" appears in the sidebar once a status is set;
+  - events: `app_home_opened` (tab `messages`) when the DM is opened, `message.im`, and `app_mention` once the app is
+    invited and mentioned; nothing from a channel the app is not in;
+  - accepted in a DM and in a channel's thread: `agents.sessions.setStatus` (`processing`, `active`),
+    `assistant.threads.setStatus`, `chat.postMessage` in the thread and at the top level, and
+    `chat.startStream`, `chat.appendStream`, `chat.stopStream`;
+  - `users.info` gives the writer's name and email (`users:read.email`), whether they are a guest, and their team;
+    the title came empty;
+  - the app gets its own posts back as `message.im` with a `bot_id`, and a `message_changed` for each streamed edit;
+  - one of its own posts came twice, likely Slack sending again events whose ack waited behind the test's answers
+    (it answered in line, some 9 s each): the ack goes at once, the work after.
 - **Making and removing an app by script:** `apps.manifest.create` makes one from a manifest (a configuration token,
   a person's for one workspace, lasting 12 h; about one call a minute); an install needs a person's OAuth consent, or
   Add to Slack's `apps.managedInstall`; `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all
