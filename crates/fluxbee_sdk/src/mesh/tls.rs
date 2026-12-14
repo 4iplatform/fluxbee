@@ -81,6 +81,23 @@ pub fn install_crypto_provider() {
     let _ = crypto_provider().install_default();
 }
 
+/// A server config builder on [`crypto_provider`], with rustls' safe default protocol versions
+/// (TLS 1.3 and 1.2): what `ServerConfig::builder()` gave, which rustls 0.23.49 deprecates for
+/// taking the process default instead of a named provider. Every TLS server of the system starts
+/// here.
+pub fn server_config_builder() -> rustls::ConfigBuilder<ServerConfig, rustls::WantsVerifier> {
+    ServerConfig::builder_with_provider(Arc::new(crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring's provider supports rustls' default protocol versions")
+}
+
+/// A client config builder on [`crypto_provider`], as [`server_config_builder`] for a server.
+pub fn client_config_builder() -> rustls::ConfigBuilder<ClientConfig, rustls::WantsVerifier> {
+    ClientConfig::builder_with_provider(Arc::new(crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring's provider supports rustls' default protocol versions")
+}
+
 /// PEM bundle of a leaf certificate + its private key.
 pub struct LeafBundle {
     pub cert_pem: String,
@@ -197,10 +214,13 @@ impl MeshTlsMaterial {
     /// caller still binds the verified client identity to the HELLO hive_id via
     /// `peer_hive_from_cert`.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, MeshTlsError> {
-        let verifier = rustls::server::WebPkiClientVerifier::builder(self.ca_roots.clone())
-            .build()
-            .map_err(|e| MeshTlsError::Verifier(e.to_string()))?;
-        let cfg = ServerConfig::builder()
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            self.ca_roots.clone(),
+            Arc::new(crypto_provider()),
+        )
+        .build()
+        .map_err(|e| MeshTlsError::Verifier(e.to_string()))?;
+        let cfg = server_config_builder()
             .with_client_cert_verifier(verifier)
             .with_single_cert(self.leaf_chain.clone(), self.leaf_key.clone_key())?;
         Ok(Arc::new(cfg))
@@ -222,15 +242,18 @@ impl MeshTlsMaterial {
         registry: HiveRegistry,
         roles: &[HiveRole],
     ) -> Result<Arc<ServerConfig>, MeshTlsError> {
-        let ca = rustls::server::WebPkiClientVerifier::builder(self.ca_roots.clone())
-            .build()
-            .map_err(|e| MeshTlsError::Verifier(e.to_string()))?;
+        let ca = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            self.ca_roots.clone(),
+            Arc::new(crypto_provider()),
+        )
+        .build()
+        .map_err(|e| MeshTlsError::Verifier(e.to_string()))?;
         let verifier = Arc::new(RoleClientVerifier {
             ca,
             registry,
             roles: roles.to_vec(),
         });
-        let mut cfg = ServerConfig::builder()
+        let mut cfg = server_config_builder()
             .with_client_cert_verifier(verifier)
             .with_single_cert(self.leaf_chain.clone(), self.leaf_key.clone_key())?;
         cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
@@ -249,7 +272,7 @@ impl MeshTlsMaterial {
             roots: self.ca_roots.clone(),
             supported: provider.signature_verification_algorithms,
         });
-        let cfg = ClientConfig::builder()
+        let cfg = client_config_builder()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_client_auth_cert(self.leaf_chain.clone(), self.leaf_key.clone_key())?;
@@ -263,7 +286,7 @@ impl MeshTlsMaterial {
     /// leaf fails the handshake. It never resumes a session: the service checks its client's role
     /// only on a full handshake (`server_config_for_roles`).
     pub fn client_config_by_name(&self) -> Result<Arc<ClientConfig>, MeshTlsError> {
-        let mut cfg = ClientConfig::builder()
+        let mut cfg = client_config_builder()
             .with_root_certificates(self.ca_roots.clone())
             .with_client_auth_cert(self.leaf_chain.clone(), self.leaf_key.clone_key())?;
         cfg.resumption = rustls::client::Resumption::disabled();
@@ -838,7 +861,7 @@ mod tests {
         let ingress1 = material(&ca, "ingress1");
         // A client that offers to resume, as rustls' default does.
         let resuming = Arc::new(
-            ClientConfig::builder()
+            client_config_builder()
                 .with_root_certificates(ingress1.ca_roots.clone())
                 .with_client_auth_cert(ingress1.leaf_chain.clone(), ingress1.leaf_key.clone_key())
                 .unwrap(),
@@ -888,7 +911,7 @@ mod tests {
             );
         }
         let resuming = Arc::new(
-            ClientConfig::builder()
+            client_config_builder()
                 .with_root_certificates(ingress1.ca_roots.clone())
                 .with_client_auth_cert(ingress1.leaf_chain.clone(), ingress1.leaf_key.clone_key())
                 .unwrap(),

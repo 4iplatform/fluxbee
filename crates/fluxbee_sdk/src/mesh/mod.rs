@@ -13,8 +13,8 @@ mod tls;
 
 pub use registry::{is_valid_hive_id, HiveEntry, HiveRegistry, HiveRole, HIVE_REGISTRY_DIR};
 pub use tls::{
-    crypto_provider, install_crypto_provider, peer_hive_from_cert, LeafBundle, MeshCa,
-    MeshTlsError, MeshTlsMaterial, MESH_TLS_DIR,
+    client_config_builder, crypto_provider, install_crypto_provider, peer_hive_from_cert,
+    server_config_builder, LeafBundle, MeshCa, MeshTlsError, MeshTlsMaterial, MESH_TLS_DIR,
 };
 
 /// io.web's port on the motherbee, for the edge on the ingress only, over mesh mTLS. Never 8443,

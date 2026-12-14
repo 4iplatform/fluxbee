@@ -992,7 +992,7 @@ mod tests {
         roots
             .add(CertificateDer::from_pem_slice(ca.ca_cert_pem().as_bytes()).unwrap())
             .unwrap();
-        let anonymous = ClientConfig::builder()
+        let anonymous = fluxbee_sdk::mesh::client_config_builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let err = refused(listen, Arc::new(anonymous)).await;

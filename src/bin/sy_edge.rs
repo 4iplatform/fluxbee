@@ -2802,7 +2802,7 @@ fn served_tls(
 /// as before (rustls then ignores what the client offers).
 fn main_server_config(certified_key: rustls::sign::CertifiedKey) -> rustls::ServerConfig {
     fluxbee_sdk::mesh::install_crypto_provider();
-    rustls::ServerConfig::builder()
+    fluxbee_sdk::mesh::server_config_builder()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
             certified_key,
@@ -2922,7 +2922,7 @@ fn acme_challenge_server_config(
         .key_provider
         .load_private_key(key)
         .map_err(|err| format!("challenge key: {err}"))?;
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = fluxbee_sdk::mesh::server_config_builder()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
             rustls::sign::CertifiedKey::new(vec![cert], signing_key),
@@ -7434,7 +7434,7 @@ mod tests {
 
     fn client_config(alpn: &[&[u8]], sni: bool) -> Arc<rustls::ClientConfig> {
         fluxbee_sdk::mesh::install_crypto_provider();
-        let mut config = rustls::ClientConfig::builder()
+        let mut config = fluxbee_sdk::mesh::client_config_builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AcceptAnything))
             .with_no_client_auth();
