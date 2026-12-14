@@ -66,10 +66,19 @@ impl From<std::io::Error> for MeshTlsError {
     }
 }
 
-/// Install the `ring` crypto provider as the process default (idempotent). Call
+/// The crypto provider of every Fluxbee TLS: `ring`'s, which keeps aws-lc-rs and its C build out
+/// (docs/history/onworking-coa/wan-mtls-peer-auth.md). rustls 0.23.48 deprecates it for its lack
+/// of post-quantum algorithms; the system keeps it while rustls 0.23 lasts, so the deprecation is
+/// allowed here, its one call (FINDINGS A-446). Every TLS of the system takes its provider here.
+#[allow(deprecated)]
+pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Install [`crypto_provider`] as the process default (idempotent). Call
 /// once at startup before building any rustls config.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crypto_provider().install_default();
 }
 
 /// PEM bundle of a leaf certificate + its private key.
@@ -235,7 +244,7 @@ impl MeshTlsMaterial {
     /// application layer: after the handshake, the caller compares the server's
     /// cert hive_id (`peer_hive_from_cert`) to the hive_id it claims in the HELLO.
     pub fn client_config(&self) -> Result<Arc<ClientConfig>, MeshTlsError> {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = crypto_provider();
         let verifier = Arc::new(CaOnlyServerVerifier {
             roots: self.ca_roots.clone(),
             supported: provider.signature_verification_algorithms,

@@ -22,6 +22,15 @@ use x509_parser::prelude::FromDer;
 
 use crate::settings::Server;
 
+/// The crypto provider of the node's TLS: `ring`'s, as the root workspace's
+/// (`fluxbee_sdk::mesh::crypto_provider`). rustls 0.23.48 deprecates it for its lack of
+/// post-quantum algorithms; the system keeps it while rustls 0.23 lasts, so the deprecation is
+/// allowed here, its one call (FINDINGS A-446).
+#[allow(deprecated)]
+fn crypto_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// A certificate the node does not trust, as `untrusted_certificate` reports it (§12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Untrusted {
@@ -64,7 +73,7 @@ impl Trust {
     }
 
     fn with_roots(roots: RootCertStore, pin: Option<String>, added: usize) -> Result<Self> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crypto_provider());
         let public = if added == 0 {
             tracing::warn!(
                 "the system has no root certificates (is ca-certificates installed?): only a \

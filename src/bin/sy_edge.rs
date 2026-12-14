@@ -2801,7 +2801,7 @@ fn served_tls(
 /// The main configuration: the checked chain and key for every client, and an empty ALPN list,
 /// as before (rustls then ignores what the client offers).
 fn main_server_config(certified_key: rustls::sign::CertifiedKey) -> rustls::ServerConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    fluxbee_sdk::mesh::install_crypto_provider();
     rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
@@ -2917,8 +2917,8 @@ fn acme_challenge_server_config(
     digest: &[u8; 32],
 ) -> Result<Arc<rustls::ServerConfig>, String> {
     let (cert, key) = acme_challenge_certificate(name, digest)?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let signing_key = rustls::crypto::ring::default_provider()
+    fluxbee_sdk::mesh::install_crypto_provider();
+    let signing_key = fluxbee_sdk::mesh::crypto_provider()
         .key_provider
         .load_private_key(key)
         .map_err(|err| format!("challenge key: {err}"))?;
@@ -7426,14 +7426,14 @@ mod tests {
         }
 
         fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-            rustls::crypto::ring::default_provider()
+            fluxbee_sdk::mesh::crypto_provider()
                 .signature_verification_algorithms
                 .supported_schemes()
         }
     }
 
     fn client_config(alpn: &[&[u8]], sni: bool) -> Arc<rustls::ClientConfig> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        fluxbee_sdk::mesh::install_crypto_provider();
         let mut config = rustls::ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AcceptAnything))

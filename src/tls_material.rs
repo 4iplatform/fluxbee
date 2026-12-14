@@ -219,9 +219,9 @@ pub fn inspect(
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_reader)
         .map_err(|err| MaterialError::BadKey(err.to_string()))?
         .ok_or(MaterialError::NoKey)?;
-    // rustls 0.23 needs a process crypto provider (mirrors fluxbee_sdk::mesh). Idempotent.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let provider = rustls::crypto::ring::default_provider();
+    // rustls 0.23 needs a process crypto provider, the system's (fluxbee_sdk::mesh). Idempotent.
+    fluxbee_sdk::mesh::install_crypto_provider();
+    let provider = fluxbee_sdk::mesh::crypto_provider();
     let signing_key = provider
         .key_provider
         .load_private_key(key)

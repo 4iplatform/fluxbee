@@ -1979,8 +1979,8 @@ fn verify_chain(
     if added == 0 {
         return Err("no usable root certificate".to_string());
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    fluxbee_sdk::mesh::install_crypto_provider();
+    let provider = Arc::new(fluxbee_sdk::mesh::crypto_provider());
     let verifier =
         rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider)
             .build()
@@ -5065,11 +5065,11 @@ impl InstantAcmeCa {
                 .map_err(|err| format!("the HTTP client could not be built: {err}"))
         });
         let tls = roots.and_then(|roots| {
-            install_ring_provider();
+            fluxbee_sdk::mesh::install_crypto_provider();
             let mut store = rustls::RootCertStore::empty();
             store.add_parsable_certificates(roots);
             rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                fluxbee_sdk::mesh::crypto_provider(),
             ))
             .with_safe_default_protocol_versions()
             .map(|builder| builder.with_root_certificates(store).with_no_client_auth())
@@ -5129,10 +5129,6 @@ fn ca_roots(
         return Err("no usable root certificate for the CA's TLS".to_string());
     }
     Ok(usable)
-}
-
-fn install_ring_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 /// An instant-acme error, sorted.
@@ -5282,7 +5278,7 @@ impl AcmeCa for InstantAcmeCa {
         directory_url: &str,
         contact: Option<&str>,
     ) -> Result<(Box<dyn CaAccount>, Value), CaError> {
-        install_ring_provider();
+        fluxbee_sdk::mesh::install_crypto_provider();
         let contacts: Vec<&str> = contact.into_iter().collect();
         let new_account = instant_acme::NewAccount {
             contact: &contacts,
@@ -5300,7 +5296,7 @@ impl AcmeCa for InstantAcmeCa {
     }
 
     async fn load_account(&self, credentials: &Value) -> Result<Box<dyn CaAccount>, CaError> {
-        install_ring_provider();
+        fluxbee_sdk::mesh::install_crypto_provider();
         let credentials: instant_acme::AccountCredentials =
             serde_json::from_value(credentials.clone()).map_err(|err| {
                 CaError::Problem(format!(
