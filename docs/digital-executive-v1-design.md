@@ -903,6 +903,8 @@ built.
 
 ## 12. Its identity on the internet
 
+**Out of the main line since 2026-12-14:** tentative, for later (§15).
+
 **The operator's starting point** (2026-11-20): *"tiene identidad reconocida en internet [tal vez
 resolverlo así… (did:web / did:webvh + agent-card.json) + (did:key + Credenciales Verificables)]"*.
 
@@ -1139,6 +1141,8 @@ the open-source install's question (FINDINGS A-363).
 3. **The email IO:** to see whether it is needed now, or goes with the IO topics (§7.3).
 4. **The profile:** its field, its folder, its command and the people tool.
 5. **Its identity on the internet, stage 1:** the DID document and the company's credential.
+
+**Out of the main line since 2026-12-14** (the operator): stage 5, its identity on the internet, is tentative, for later (*"el tema de la identidad en internet del ED sacalo del pipeline principal, queda para tentativo despues"*).
 
 Each stage gets a build design of its own before any code:
 

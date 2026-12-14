@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.217** | 2026-12-14 | `56fbb940` | motherbee + spokes (core): A-504 (a mail's Word and Excel files reach the model as text; an old binary Office file is not read, with its reason), A-503 (a person's other emails; a contact who wrote first from one merges into the person), A-505 (a removed channel leaves no row, so it stays removed across SY.identity's restart), A-502 (a turn waits for its files until one deadline) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): Laura Gate read a contract's tracked change, a workbook's formulas and dates, and asked for an old .xls again as .xlsx or PDF; a contact who wrote first from `rumbo77@lab.test` merged into Marta, and her next mail was answered as hers; nine refusals; a removed email and phone stayed removed across SY.identity's restart (on 0.1.216 the phone came back); a file that never comes answered in 22.69 s (42.72 s before); A-506 and A-507 found | snapshot `pre-office-0-1-217` |
 | **0.1.216** | 2026-12-13 | `4cb3f36f` | motherbee + spokes (core): A-499 (one blob root for SDK nodes, the hive's; ai.generic refuses a set `blob_root`), A-500 with A-338's ED part (every wait for a file looks every 500 ms; a named file not here yet is waited for up to 20 s, then `file_not_here`, retryable, `file_gone` only past its 30 days; the model input waits for the message's blobs within the turn's one deadline), A-501 (a run's desired state that fails says why, `DESIRED_STATE_INVALID`; `SOURCE_NOT_FOUND` only for a package with no copy); the cases plan's step 4 (docs) | ✅ live; its gate in tenant `pruebas`: a file written on the motherbee and sent at once to `AI.pruebas@worker1` waited for and read, one model call, the code in 11.63 s (on 0.1.215 refused at once, read only through the model's `read_blob`, two calls, 15.45 s); a file that never comes waited for about 20 s; the door's 46 ops and catalog, plain-ed 5 refused; a capability's PDF in juan's answer; A-502 found | snapshot `pre-blobwait-0-1-216` |
 | **0.1.215** | 2026-12-13 | `3d4969d9` | motherbee + spokes (core): the ED's layer 3, step 4 (A-493): a capability's particular responsibilities (a package's `responsibilities`; the door's capability document, written by SY.deploy with `set_capability_document` into identity; the ED reads them on each capability's line, and beyond their limits its boss approves) and its files (wf-generic's `reply` and `notify` carry `files`; what a capability returns goes in the ED's answer); A-498 (a case passed again from its contact's new thread forwards the message and takes the thread) | ✅ live; its gate in tenant `pruebas`, 28 PASS (2 FAIL of the tool's own): oeeasy-support 3 and pdf-maker 1 released through Archi; an upgrade that writes the document alone, in 4.6 s; beyond the limits Laura Gate asked Carlos, her boss, and told juan so, within them she decided alone; a capability's PDF in juan's answer; A-498 validated; A-499, A-500 and A-501 found | snapshot `pre-caps-0-1-215` |
 | **0.1.214** | 2026-12-13 | `ca92795d` | motherbee + spokes (core): A-497, the ED's case tools (the AI SDK): a pass names its contact by its ICH (`<channel>://<address>`, identity's order) and never by ILK, in the case, in the mail to a person and in what the receiving ED reads; it carries the message answered once (forwarded, not in the history too); a person in a case with no name and no address is labeled by their ICH | ✅ live; its gate in tenant `pruebas`: Carlos's pass mails read *"Its contact: email://ana@lab.test"*, no ILK, Ana's message once and forwarded; Laura Gate's pass to Laura Sur with the history and the message forwarded; A-497 validated; the tool's FAIL explained (content repeated from 0.1.213's gate, a check that read the copy, a label check too strict); A-498 found | snapshot `pre-ich-0-1-214` |
@@ -225,6 +226,90 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.217 — Word and Excel as text (A-504), a person's other emails (A-503), a removed channel stays removed (A-505), one deadline for a turn's files (A-502)
+
+- **Date:** 2026-12-14 (06:35Z; 03:35 ART) · **Previous version:** 0.1.216 · **Commit:** `56fbb940`.
+- **Scope:** motherbee and the three spokes (core): the AI SDK and ai.generic (A-502, A-504), SY.identity, SY.admin,
+  SY.cloud, the SDK's Cloud catalog and the AI SDK's `org_chart` (A-503, A-505). Each item on a branch of its own, CI
+  green on each (A-504's after one clippy round); the joined head is the commit CI passed last (rust-tests 6.2 min, the
+  three guards).
+- **Why:** FINDINGS A-502, found by 0.1.216's gate, and two of the pending items the operator was shown after it: more
+  emails per person (A-503) and Word and Excel files as text (A-504). The operator chose the three (*"si, arrancá esa
+  release con los tres"*) and OK'd both contracts as proposed (*"si, avanzá así con las dos propuestas"*). A-505 was
+  found building A-503 and fixed with it.
+- **What changed:**
+  - A-504: a `.docx` goes to the model as its paragraphs and tables (tracked insertions in, deletions out), a `.xlsx`
+    or `.xlsm` as its sheets in CSV (a formula's saved value, dates as YYYY-MM-DD); known by their bytes, to agents
+    with multimodal off too, cut at the attachment limit, at most 50 MB unpacked. An old binary Office file or one
+    with a password is not read, and the model is told to ask for a .docx, a .xlsx or a PDF. New dependency:
+    quick-xml 0.42 (MIT).
+  - A-503: `update_person` takes `emails`, the person's other emails (at most 5; never the account's email). Each is
+    a channel `email` of the tenant, so a mail from it reaches the tenant's EDs as the person. A contact who wrote
+    first from it merges into the person (`merged_from`). `org_chart` gives the login first, then the others.
+  - A-505: a write drops the rows of the channels its ILKs no longer hold, so a removed phone or email does not come
+    back when SY.identity starts again.
+  - A-502: a turn has one deadline for the files it starts with: the model input, a capability's later result, a
+    named file and `read_blob` all wait until it, and past it a file is looked for once.
+- **Build:** on fb-build, 28.5 min (06:05:31-06:34:03Z); the build VM started with 8,192 MB, above its 7,168 floor.
+  Published in 13 s (0.1.207 pruned).
+- **The deploy:** `ops deploy 0.1.217 --snapshot pre-office-0-1-217 --drop pre-blobwait-0-1-216`, from 06:34:58Z, in
+  283 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 31.6 s |
+  | the motherbee's apt | 128.9 s |
+  | its admin on the version | 39.6 s |
+  | the spokes answering | 8.9 s |
+  | the installation update call | 40.5 s |
+  | the hives on the target | 14.8 s (worker1 last, 54.0 s after the call) |
+  | health | 8.4 s |
+
+  After the update call: the motherbee on the target at 18.0 s, egress1 at 40.3 s, ingress1 at 44.7 s, worker1 at
+  54.0 s (by its own records its restarts ran from +37.8 to +40.7 s, and it settled at +51.1 s). **The call took twice
+  0.1.216's 20.0 s:** it reads every hive's `/versions` before it opens the update, and worker1 answered 11.8 s after
+  the ask, when its orchestrator ended relaunching its 20 nodes onto the new runtimes; ingress1 and egress1 answered in
+  about half a second. This time Syncthing brought the runtimes before the call; in 0.1.216 after worker1's restart
+  (FINDINGS A-506). The timeline (06:34:58-06:40:30Z, 422 lines) has 75 WARN, the deploy's usual kinds: 26 RPC links
+  lost or refused while their peers restarted, 16 node disconnects (worker1's 15 nodes as its router restarted, since
+  they were relaunched before it this time, and the smoke's), 7 hive.yaml notices, 6 WAN connection errors, 6
+  `EGRESS_MOTHERBEE_BYPASS`, 4 rt-gateway SIGTERMs, 4 of identity's links reconnecting, 4 vault reads with no verdict
+  yet, and 2 of SY.storage's readiness while it waited. No ERROR. One snapshot per VM, `pre-office-0-1-217`.
+- **The standing ED:** before the deploy both nodes on 0.1.216, healthy, the mailbox connected. The mail sent during
+  the deploy (06:35:04Z) was answered once, at 06:35:06Z, before its nodes were relaunched (06:38:32Z and 06:38:39Z).
+  After it, both nodes on 0.1.217 with the mailbox connected; a new mail answered in 5.0 s.
+- **Checked** (06:07Z on 0.1.216, then 06:39-06:53Z; `r217_gate.py`, `blobwait_gate.py`), in tenant `pruebas`:
+  - **`smoke`:** a throwaway node RUNNING in 4.6 s on 0.1.217, then stopped; the stopped `AI.gate0233` reads STOPPED;
+    the catalog lists email-imap 2 in 0.67 s.
+  - **A-505's control, on 0.1.216** (06:07Z): Carlos's phones two, then one; SY.identity restarted on the motherbee;
+    20 s later the removed phone was back on both hives.
+  - **`office`** (A-504): juan sent Laura Gate a contract (.docx) whose price was changed with Word's tracked changes,
+    a workbook (.xlsx) of two sheets whose totals are formulas, and an old .xls. In 7 s she gave the price as inserted
+    (USD 2.375; the deleted USD 1.990 never named), the 1,8 % penalty, February's 5.893 against January's 4.120
+    (1.773 more), the largest sale on 17/02/2026, and said the .xls is Office 97-2003's old form and asked for it as
+    .xlsx or PDF; the agent's log gave that reason for it.
+  - **`first`, `merge`, `second`** (A-503): a mail from `rumbo77@lab.test`, an address nobody held, reached Laura Sur
+    from a temporary contact; she said she had no record of it. `update_person` gave Marta Ruiz that other email in
+    0.72 s, `merged_from` naming the contact, and worker1's identity held it 1.6 s later; the same email again changed
+    nothing. Her next mail, in a new conversation, was answered *"Hola Marta"* with her position, Dirección General,
+    in 6 s.
+  - **`refuse`** (A-503): nine refusals in about 0.6 s each, with their reasons, nothing changed: her login (in
+    capitals too), six, one twice and one that is no address `INVALID_REQUEST`; the two EDs' addresses, Carlos's login
+    and Marta's email for Diego `ADDRESS_TAKEN`.
+  - **`stays`** (A-505): Marta's other email removed and Carlos's phones two, then one; SY.identity restarted on the
+    motherbee (people read again 3.0 s later): 20 s later neither had come back, on either hive. Both put back.
+  - **`blobwait`** (A-502): a message naming a file that never comes, answered *"No me llegó."* in 22.69 s and in
+    22.44 s (42.72 s on 0.1.216): one wait of about 19.5 s, one model call. The model did not ask `read_blob` either
+    time, so its look past the deadline was not seen live; its tests cover it. A file that comes late is still read:
+    the code in 11.2 s, the file on worker1 at 10.64 s.
+  - **The two FAIL were the tool's:** `first` refused any naming of Marta, and Laura Sur named her only as the one to
+    ask about an internal position; `merge` counted the merged contact as a holder, whose ILK read answers Marta's
+    record while its alias lasts. That listing is FINDINGS A-507.
+  - **Logs:** since the mark (06:39:53Z) no WARN or ERROR in sy-identity, sy-admin or sy-cloud on the motherbee, nor in
+    the two EDs' four nodes. On worker1: sy-identity's three reconnects after the motherbee's restart, the smoke's
+    node disconnect, and AI.pruebas's two WARN of the files that never came.
+- **Rollback:** snapshot `pre-office-0-1-217`, or `apt install fluxbee=0.1.216`.
 
 ## 0.1.216 — One blob root (A-499), a file not here yet waited for (A-500), a desired state that says why (A-501)
 
