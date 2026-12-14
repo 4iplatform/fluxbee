@@ -1020,9 +1020,10 @@ A-457; `src/no_answer.rs`).
     `type_mismatch:<p>:<type>`.
 - **Input and output helpers:**
   - `resolve_model_input_from_payload_with_options` reads a `text/v1` payload, its `content_ref` and
-    its attachments, each made an `AttachmentContent`: text, an image, a document, or the reason the
-    model does not get it. Only the payload and its `content_ref` can fail, never an attachment
-    (FINDINGS A-451);
+    its attachments, each made an `AttachmentContent`: text, an image, a document, the text of a
+    Word document or an Excel workbook (`Converted`, FINDINGS A-504), or the reason the model does
+    not get it. Only the payload and its `content_ref` can fail, never an attachment (FINDINGS
+    A-451);
   - `build_model_user_content_parts` turns them into text, image and document parts, with a line of
     text for a file the model does not get. Each provider's client does the same with a document of
     a type it does not take;

@@ -30,6 +30,10 @@ uuid = { version = "1", features = ["v4"] }
 # An ED's cases, one SQLite file in its conscious's directory (docs/digital-executive-v1-cases.md
 # §5). The version the workspace already locks for SY.cognition and SY.vault, SQLite built in.
 rusqlite = { version = "0.31", features = ["bundled"] }
+# A Word document or an Excel workbook as the model reads it, its text (office_text, FINDINGS A-504):
+# the zip they are, in the version the workspace already locks, and their XML, read as it unpacks.
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
 
 [dev-dependencies]
 serde_yaml = "0.9"

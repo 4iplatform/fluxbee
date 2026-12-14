@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::errors::{AiSdkError, ProviderError, Result};
+use crate::office_text::{cut_text, office_text, OfficeRead};
 
 pub fn extract_text(payload: &Value) -> Option<String> {
     let parsed = TextV1Payload::from_value(payload).ok()?;
@@ -86,6 +87,13 @@ pub struct ResolvedModelAttachment {
 pub enum AttachmentContent {
     /// Its text; an attached mail's, its headers and its body (`mail_text`).
     Text(String),
+    /// The text of an Office file, which no provider takes as it is: a Word document or an Excel
+    /// workbook (`office_text`, FINDINGS A-504), `kind` naming which. Whole, or cut with a last line
+    /// that says so.
+    Converted {
+        kind: &'static str,
+        text: String,
+    },
     Image {
         media_type: String,
         data: Vec<u8>,
@@ -167,6 +175,12 @@ pub fn build_model_user_content_parts_with_options(
                 text: format!(
                     "Attachment ({label}):\n{}",
                     attachment_text(text, options.max_text_chars, blob_ref)
+                ),
+            },
+            AttachmentContent::Converted { kind, text } => ModelContentPart::Text {
+                text: format!(
+                    "Attachment ({label}; the text of this {kind}):\n{}",
+                    cut_text(text, options.max_text_chars, kind)
                 ),
             },
             AttachmentContent::Image { media_type, data } => ModelContentPart::Image {
@@ -401,6 +415,10 @@ pub async fn resolve_model_input_from_payload_with_options(
             AttachmentContent::Text(text) => {
                 attachment_text(text, options.max_attachment_text_chars, attachment)
             }
+            AttachmentContent::Converted { kind, text } => format!(
+                "[the text of this {kind}]\n{}",
+                cut_text(text, options.max_attachment_text_chars, kind)
+            ),
             AttachmentContent::NotGiven(reason) => format!("[not given to you: {reason}]"),
             AttachmentContent::Image { .. } | AttachmentContent::Document { .. } => String::new(),
         };
@@ -464,7 +482,12 @@ async fn read_attachment(
         ));
     }
     match read_blob_bytes(blob, attachment, "attachments[]").await {
-        Ok(data) => attachment_content(&attachment.mime, data, options.multimodal),
+        Ok(data) => attachment_content(
+            &attachment.mime,
+            data,
+            options.multimodal,
+            options.max_attachment_text_chars,
+        ),
         Err(err) => {
             // The code alone: the error names the blob, which is the permission to read it (A-106).
             tracing::warn!(code = err.code(), mime = %attachment.mime, size = attachment.size,
@@ -476,12 +499,26 @@ async fn read_attachment(
 
 /// What the model gets of a file of type `mime` that holds `data`. Its bytes say what it is before
 /// its type does: mail programs send a PDF or a CSV as `application/octet-stream`, a CSV as Excel's
-/// type and a photo as `image/jpg`.
-fn attachment_content(mime: &str, data: Vec<u8>, multimodal: bool) -> AttachmentContent {
+/// type and a photo as `image/jpg`. A Word document or an Excel workbook goes as its text, cut at
+/// `max_chars`, to any agent; an old binary Office file, or one with a password, as the reason it is
+/// not read (`office_text`, FINDINGS A-504).
+fn attachment_content(
+    mime: &str,
+    data: Vec<u8>,
+    multimodal: bool,
+    max_chars: usize,
+) -> AttachmentContent {
     if mime == MAIL_MIME {
         if let Some(text) = mail_text(&data) {
             return AttachmentContent::Text(text);
         }
+    }
+    match office_text(&data, max_chars) {
+        Some(OfficeRead::Text { kind, text }) => {
+            return AttachmentContent::Converted { kind, text }
+        }
+        Some(OfficeRead::NotRead(reason)) => return AttachmentContent::NotGiven(reason),
+        None => {}
     }
     let known = known_media_type(&data);
     if known.is_none() && (is_textual_mime(mime) || reads_as_text(&data)) {
@@ -814,7 +851,8 @@ mod tests {
     /// photo under other types.
     #[test]
     fn a_file_is_what_its_bytes_say() {
-        let content = |mime: &str, data: &[u8]| attachment_content(mime, data.to_vec(), true);
+        let content =
+            |mime: &str, data: &[u8]| attachment_content(mime, data.to_vec(), true, 1_000);
         let octets = "application/octet-stream";
         assert!(matches!(
             content(octets, b"%PDF-1.7 x"),
@@ -841,7 +879,7 @@ mod tests {
         let mut photo = b"\xff\xd8\xff".to_vec();
         photo.resize(MAX_IMAGE_BYTES + 1, 0);
         assert!(matches!(
-            attachment_content("image/jpeg", photo, true),
+            attachment_content("image/jpeg", photo, true, 1_000),
             AttachmentContent::NotGiven(reason) if reason.contains("7.5 MB")
         ));
     }
@@ -861,7 +899,7 @@ mod tests {
             "Content-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b--\r\n",
         );
         let AttachmentContent::Text(text) =
-            attachment_content(MAIL_MIME, raw.as_bytes().to_vec(), false)
+            attachment_content(MAIL_MIME, raw.as_bytes().to_vec(), false, 1_000)
         else {
             panic!("a text");
         };
@@ -970,18 +1008,18 @@ mod tests {
     }
 
     /// Each attachment makes one part, of its kind: text, an image, a document with its own type and
-    /// name (a provider that does not take it says so, llm.rs).
+    /// name (a provider that does not take it says so, llm.rs). A Word document or an Excel workbook
+    /// is text (`an_office_file_goes_as_its_text_to_any_agent`).
     #[tokio::test]
     async fn each_attachment_is_one_part_of_its_kind() {
-        const DOCX: &str =
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        const ODT: &str = "application/vnd.oasis.opendocument.text";
         let root = temp_blob_root();
         let payload = with_files(
             &root,
             &[
                 ("notes.txt", "text/plain", b"linea uno"),
                 ("image.png", "image/png", b"\x89PNG\r\n\x1a\n\0"),
-                ("report.docx", DOCX, b"PK\x03\x04\0"),
+                ("plan.odt", ODT, b"PK\x03\x04\0"),
             ],
         );
         let resolved = resolve_model_input_from_payload_with_options(
@@ -1017,8 +1055,106 @@ mod tests {
         assert!(matches!(
             &parts[3],
             ModelContentPart::Document { media_type, filename, data_base64 }
-                if media_type == DOCX && filename == "report.docx" && !data_base64.is_empty()
+                if media_type == ODT && filename == "plan.odt" && !data_base64.is_empty()
         ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// FINDINGS A-504: a Word document or an Excel workbook goes as its text, to an agent that reads
+    /// only text too, under whatever type the mail program gives it; the prompt and the model's parts
+    /// say what it was. Its cut line gives no offset to read on from: its blob is the file. An old
+    /// .xls goes as the reason it is not read.
+    #[tokio::test]
+    async fn an_office_file_goes_as_its_text_to_any_agent() {
+        let root = temp_blob_root();
+        let docx = crate::office_text::test_files::docx(
+            "<w:p><w:r><w:t>Precio: USD 1.200</w:t></w:r></w:p>",
+        );
+        let xls = crate::office_text::test_files::old_xls();
+        let payload = with_files(
+            &root,
+            &[
+                ("contrato.docx", "application/octet-stream", docx.as_slice()),
+                ("ventas.xls", "application/vnd.ms-excel", xls.as_slice()),
+            ],
+        );
+        let docx_blob = payload["attachments"][0]["blob_name"]
+            .as_str()
+            .expect("the docx's blob")
+            .to_string();
+        let word = |text: &str| AttachmentContent::Converted {
+            kind: "Word document",
+            text: text.to_string(),
+        };
+        for multimodal in [false, true] {
+            let resolved = resolve_model_input_from_payload_with_options(
+                &payload,
+                &ModelInputOptions {
+                    multimodal,
+                    blob_root: Some(root.clone()),
+                    ..ModelInputOptions::default()
+                },
+            )
+            .await
+            .expect("resolved");
+            assert_eq!(resolved.attachments[0].content, word("Precio: USD 1.200"));
+            assert!(
+                matches!(&resolved.attachments[1].content,
+                    AttachmentContent::NotGiven(reason) if reason.contains("old binary form")),
+                "{:?}",
+                resolved.attachments[1].content
+            );
+            assert!(
+                resolved.prompt_text.contains(&format!(
+                    "| blob {docx_blob}]\n[the text of this Word document]\nPrecio: USD 1.200\n\
+                     [attachment_end]"
+                )),
+                "{}",
+                resolved.prompt_text
+            );
+            let parts = build_model_user_content_parts(&resolved);
+            let texts = texts(&parts);
+            assert_eq!(texts.len(), 3, "{texts:?}");
+            assert_eq!(
+                texts[1],
+                format!(
+                    "Attachment (contrato.docx, application/octet-stream, blob {docx_blob}; the \
+                     text of this Word document):\nPrecio: USD 1.200"
+                )
+            );
+            assert!(
+                texts[2].ends_with("which is not read: ask for it as .docx or .xlsx, or as a PDF."),
+                "{}",
+                texts[2]
+            );
+        }
+        let cut = "Precio\n[cut at 6 characters of the Word document's text]";
+        let resolved = resolve_model_input_from_payload_with_options(
+            &payload,
+            &ModelInputOptions {
+                max_attachment_text_chars: 6,
+                blob_root: Some(root.clone()),
+                ..ModelInputOptions::default()
+            },
+        )
+        .await
+        .expect("resolved");
+        assert_eq!(resolved.attachments[0].content, word(cut));
+        assert!(
+            resolved.prompt_text.contains(&format!(
+                "[the text of this Word document]\n{cut}\n[attachment_end]"
+            )),
+            "{}",
+            resolved.prompt_text
+        );
+        let parts = build_model_user_content_parts_with_options(
+            &resolved,
+            &ModelUserContentOptions {
+                max_text_chars: 6,
+                ..ModelUserContentOptions::default()
+            },
+        );
+        assert!(texts(&parts)[1].ends_with(&format!("):\n{cut}")));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -544,14 +544,23 @@ come from one source, never mixed field by field:
     attachments the same way and has no `read_blob`;
   - every attachment shows its blob name, `<name>_<hash16>.<ext>`, which `read_blob` reads;
   - an attached mail (`message/rfc822`) goes as its headers, its text and the names of its files;
+  - a Word document (`.docx`) or an Excel workbook (`.xlsx`, `.xlsm`) goes as its text, with
+    `multimodal` off too, under a line that says what it was (since 0.1.217, FINDINGS A-504): the
+    document's paragraphs and its tables, a row a line with its cells between ` | `, tracked
+    insertions in and deletions out, no headers, footers, comments or images; the workbook's sheets
+    in its order, each a `Sheet: <name>` line and its rows in CSV, a formula's saved value, dates
+    as `YYYY-MM-DD`. Cut at 100,000 characters with a line that says so and gives no offset: the
+    blob is the file, which `read_blob` does not read. An old binary Office file (`.doc`, `.xls`,
+    `.ppt`), one with a password, or one over 50 MB unpacked is not read, and the model is told to
+    ask for a `.docx`, a `.xlsx` or a PDF;
   - images (`png`, `jpeg`, `webp`, `gif`) go as image parts, with `multimodal` on, up to 7.5 MB;
-  - other files go as documents, with `multimodal` on. Anthropic takes only PDF; OpenAI, PDF and
-    the Office types;
+  - other files go as documents, with `multimodal` on. Anthropic takes only PDF; OpenAI, PDF,
+    PowerPoint (`.pptx`) and OpenDocument text;
   - **a file the model cannot take never fails the turn** (the operator, 2026-12-07, FINDINGS
-    A-451). The model reads a line in its place, *"Attachment (ventas.xlsx, …), not given to you:
+    A-451). The model reads a line in its place, *"Attachment (fotos.zip, …), not given to you:
     …"*, with the reason, and answers the rest. The reasons: a type its provider does not take, a
     file over 10 MB, one past the first 8, an image over 7.5 MB, a file that is not text with
-    `multimodal` off, or a blob that cannot be read;
+    `multimodal` off, an Office file it does not read (above), or a blob that cannot be read;
   - nor does one the provider refuses for what it holds: a PDF with a password, a broken image, one
     over 8000 pixels. Its answer names the file, which goes as that line, with the provider's words,
     and the AI SDK asks again. When it names none (a request longer than the model's context), every

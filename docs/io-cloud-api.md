@@ -2462,6 +2462,10 @@ post '{"op":"list_cloud_actions"}'
   or login or an ED's address; `INVALID_REQUEST` for the person's own login.
 - **A phone `update_person` removed stays removed.** Before, it came back to the person when the
   hive restarted. Nothing else changed in your calls.
+- **An ED reads a mail's Word and Excel files** (FINDINGS A-504): a `.docx` as its paragraphs and
+  tables, a `.xlsx` or `.xlsm` as its sheets in CSV, up to 100,000 characters. An old `.doc` or
+  `.xls`, or a file with a password, it does not read, and it can ask for the file as `.docx`,
+  `.xlsx` or a PDF.
 
 ### 0.1.216
 

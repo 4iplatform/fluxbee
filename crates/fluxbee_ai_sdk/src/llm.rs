@@ -649,7 +649,9 @@ fn model_part_to_openai(part: &ModelContentPart) -> Value {
 }
 
 /// The documents OpenAI's `input_file` takes, by type (its file inputs guide): a request with any
-/// other fails whole. A file that is text never comes here as a document (text_payload).
+/// other fails whole. A file that is text never comes here as a document (text_payload), nor a Word
+/// document or an Excel workbook, which go as their text, nor an old binary Office file, which goes
+/// as the reason it is not read (office_text, FINDINGS A-504).
 fn openai_takes_document(media_type: &str) -> bool {
     matches!(
         media_type,
