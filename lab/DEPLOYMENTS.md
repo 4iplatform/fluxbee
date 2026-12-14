@@ -21,6 +21,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.218** | 2026-12-14 | `1201fdaa` | motherbee + spokes (core): A-507 (a contact merged into a person leaves `list_ilks` at once, Cloud's and Archi's; the SDK reads the identity SHM's aliases), A-446 (every TLS on rustls 0.23.49, ring's provider and config builders from one SDK function), A-508 (the .deb's removal stops every unit it installs; the build refuses a unit its prerm does not name) | ✅ live; its gate in tenant `pruebas`, 33 PASS: on 0.1.217 a contact merged into Diego was still listed by both listings, on 0.1.218 the same contact, its alias still on, by neither, and a new merge left the door's list the moment it answered; every binary with rustls on 0.23.49 across the four hives and the IMAP IO, the WAN's mTLS, the door and the mailboxes serving; the installed prerm names the package's 18 units | snapshot `pre-ringtls-0-1-218` |
 | **0.1.217** | 2026-12-14 | `56fbb940` | motherbee + spokes (core): A-504 (a mail's Word and Excel files reach the model as text; an old binary Office file is not read, with its reason), A-503 (a person's other emails; a contact who wrote first from one merges into the person), A-505 (a removed channel leaves no row, so it stays removed across SY.identity's restart), A-502 (a turn waits for its files until one deadline) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): Laura Gate read a contract's tracked change, a workbook's formulas and dates, and asked for an old .xls again as .xlsx or PDF; a contact who wrote first from `rumbo77@lab.test` merged into Marta, and her next mail was answered as hers; nine refusals; a removed email and phone stayed removed across SY.identity's restart (on 0.1.216 the phone came back); a file that never comes answered in 22.69 s (42.72 s before); A-506 and A-507 found | snapshot `pre-office-0-1-217` |
 | **0.1.216** | 2026-12-13 | `4cb3f36f` | motherbee + spokes (core): A-499 (one blob root for SDK nodes, the hive's; ai.generic refuses a set `blob_root`), A-500 with A-338's ED part (every wait for a file looks every 500 ms; a named file not here yet is waited for up to 20 s, then `file_not_here`, retryable, `file_gone` only past its 30 days; the model input waits for the message's blobs within the turn's one deadline), A-501 (a run's desired state that fails says why, `DESIRED_STATE_INVALID`; `SOURCE_NOT_FOUND` only for a package with no copy); the cases plan's step 4 (docs) | ✅ live; its gate in tenant `pruebas`: a file written on the motherbee and sent at once to `AI.pruebas@worker1` waited for and read, one model call, the code in 11.63 s (on 0.1.215 refused at once, read only through the model's `read_blob`, two calls, 15.45 s); a file that never comes waited for about 20 s; the door's 46 ops and catalog, plain-ed 5 refused; a capability's PDF in juan's answer; A-502 found | snapshot `pre-blobwait-0-1-216` |
 | **0.1.215** | 2026-12-13 | `3d4969d9` | motherbee + spokes (core): the ED's layer 3, step 4 (A-493): a capability's particular responsibilities (a package's `responsibilities`; the door's capability document, written by SY.deploy with `set_capability_document` into identity; the ED reads them on each capability's line, and beyond their limits its boss approves) and its files (wf-generic's `reply` and `notify` carry `files`; what a capability returns goes in the ED's answer); A-498 (a case passed again from its contact's new thread forwards the message and takes the thread) | ✅ live; its gate in tenant `pruebas`, 28 PASS (2 FAIL of the tool's own): oeeasy-support 3 and pdf-maker 1 released through Archi; an upgrade that writes the document alone, in 4.6 s; beyond the limits Laura Gate asked Carlos, her boss, and told juan so, within them she decided alone; a capability's PDF in juan's answer; A-498 validated; A-499, A-500 and A-501 found | snapshot `pre-caps-0-1-215` |
@@ -224,6 +225,80 @@
 > This ledger starts at **0.1.20** (the first version formally recorded). The earlier
 > versions (0.1.0–0.1.19) were deployed without a ledger; the apt repo on fb-build keeps them
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
+
+---
+
+## 0.1.218 — A merged contact leaves the lists (A-507), rustls 0.23.49 on ring (A-446), the .deb's removal names its units (A-508)
+
+- **Date:** 2026-12-14 (17:00Z; 14:00 ART) · **Previous version:** 0.1.217 · **Commit:** `1201fdaa`.
+- **Scope:** motherbee and the three spokes (core): the SDK, SY.cloud and SY.identity (A-507); the SDK's mesh TLS,
+  rt-gateway, SY.edge, SY.admin's ACME, SY.web's tests and io.email.imap, with both lockfiles (A-446); the package's
+  prerm and build script (A-508). Each item on a branch of its own, CI green on each (A-446's after one clippy
+  round); the joined head is the commit CI passed last (rust-tests 9.1 min, the guards). Two of the three touch the
+  SDK, which METHOD §9 sends alone: together on the operator's word, each with its own gate.
+- **Why:** after the board was cleaned the operator chose A-507's first option and this release (*"si, A-507 con la
+  opción a y armar 0.1.218 con A-446, A-507 y A-508"*).
+- **What changed:**
+  - A-507: the SDK reads the identity SHM's alias region (`list_ilk_aliases_from_hive_id`); SY.cloud's `list_ilks`
+    leaves out an ILK that is an alias, and so does SY.identity's `ILK_LIST` (Archi's `list_ilks`), the marked ones
+    asked for too. `get_ilk` of the merged id still answers its own record until the alias ends (an hour). The Cloud
+    contract says it (§9 0.1.218).
+  - A-446: every TLS takes ring's provider, and the config builders rustls 0.23.49 deprecates, from
+    `fluxbee_sdk::mesh` (`crypto_provider`, `server_config_builder`, `client_config_builder`); io.email.imap has its
+    own one allowed call. Both lockfiles on rustls 0.23.49 and rustls-webpki 0.103.17. The system keeps ring.
+  - A-508: the prerm's removal stops `ALL_UNITS`, every unit the package installs (sy-cloud, sy-web and sy-blob were
+    missing), and disables only sy-orchestrator; `build-deb.sh` refuses a unit `ALL_UNITS` does not name.
+- **Build:** on fb-build, 41.5 min (16:15:50-16:57:21Z), its root workspace 26m11s against 0.1.217's 12m52s: the
+  rustls bump compiled 28 crates there (4 in 0.1.217), lancedb's family among them, through reqwest; paid once. The
+  build VM had its whole 8 GB from the start (not B-20). Published in 15 s (0.1.208 pruned).
+- **The deploy:** `ops deploy 0.1.218 --snapshot pre-ringtls-0-1-218 --drop pre-office-0-1-217`, from 17:00:01Z, in
+  262 s, clean:
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 31.3 s |
+  | the motherbee's apt | 124.6 s |
+  | its admin on the version | 39.7 s |
+  | the spokes answering | 8.9 s |
+  | the installation update call | 31.4 s (answered in 21.5 s) |
+  | the hives on the target | 7.5 s (worker1 last, 37.7 s after the call) |
+  | health | 8.0 s |
+
+  After the update call: the motherbee on the target at 9.7 s, egress1 and ingress1 at 33.0 s, worker1 at 37.7 s (by
+  its own records its restarts ran from +24.1 to +26.0 s, and it settled at +34.1 s). **The call answered in 21.5 s,
+  against 40.5 s:** worker1's `/versions` read left the motherbee at 17:03:26.95Z, inside its reconcile pass (20
+  nodes moved onto the new runtimes from 17:03:18.5 to 17:03:28.7Z), and was answered 3.0 s later, 1.2 s after the
+  pass's last move; ingress1 and egress1 answered in 0.47 s (FINDINGS A-506, measured again). The timeline
+  (17:00:00-17:05:30Z, 415 lines) has 64 WARN, the deploy's usual kinds: about 25 RPC links lost or refused while
+  their peers restarted, 10 node disconnects, 6 `EGRESS_MOTHERBEE_BYPASS`, 6 hive.yaml notices, 5 WAN connection
+  errors, 4 rt-gateway SIGTERMs, 4 of identity's links reconnecting. No ERROR. One snapshot per VM,
+  `pre-ringtls-0-1-218`.
+- **The standing ED:** before the deploy both nodes on 0.1.217, healthy, the mailbox connected. The mail sent during
+  the deploy (17:00:38Z) was answered once, at 17:00:39Z, before its nodes were relaunched (17:03:22Z and 17:03:26Z).
+  After it, both nodes on 0.1.218 with the mailbox connected; a new mail answered in 16.3 s.
+- **Checked** (16:57Z on 0.1.217, then 17:04-17:09Z; `r218_gate.py`), in tenant `pruebas`, 33 PASS:
+  - **`smoke`:** a throwaway node RUNNING in 7.6 s on 0.1.218, then stopped; the stopped `AI.gate0233` reads STOPPED;
+    the catalog lists email-imap 2.
+  - **`control`, on 0.1.217** (A-507): `rumbo78@lab.test`, a new lab mailbox, wrote to Laura Sur and a temporary
+    contact held it; `update_person` gave Diego Paz that email and the contact merged in, 1.19 s; the door's
+    `list_ilks` (31 ILKs) and SY.admin's (66) both still listed it.
+  - **`after`** (A-507), the same contact with 54 minutes of its alias left: in neither listing (30 and 65, and
+    SY.admin's with the marked ones, 72); `get_ilk` of its id its temporary record; `get_ilk_details` Diego,
+    `alias_resolved`.
+  - **`fresh`** (A-507): `rumbo79@lab.test` wrote to Laura Sur; `update_person` merged the new contact into Diego in
+    0.94 s, and the door's `list_ilks`, read the moment the answer came, left it out, as did SY.admin's; worker1 had
+    Diego's two emails 1.5 s later.
+  - **`tls`** (A-446): every binary that holds rustls holds 0.23.49 and no other, read from the files (never run): 7
+    on the motherbee, 2 on worker1, 2 on ingress1, 1 on egress1, and Laura Sur's IMAP IO on its 0.1.218 runtime;
+    every hive alive through the door. The WAN's mTLS, SY.edge's door and the IMAP IOs (20 and 21 s answers, the
+    standing ED's 16.3 s) served throughout; ACME on with no condition.
+  - **`a508`:** the motherbee's installed prerm names all 18 units the package installs and disables sy-orchestrator
+    alone; the build passed its new check.
+  - **Logs:** since the mark (16:57:41Z), the WARN of the update's restarts (RPC links lost, the router's), SY.admin's
+    retired-`web` notice, and Laura Sur's IMAP IO's warning that her 0.1.217 mail to Diego gave no `Subject:` line
+    (its first line taken, as designed). An internet scanner's `NoKxGroupsInCommon` on SY.edge came at 17:02:43Z,
+    before ingress1 moved to 0.1.218.
+- **Rollback:** snapshot `pre-ringtls-0-1-218`, or `apt install fluxbee=0.1.217`.
 
 ---
 

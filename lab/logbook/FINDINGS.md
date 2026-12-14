@@ -80,8 +80,6 @@ no change required
 
 ### Identity, vault and SY.admin
 
-- A-507 🔵 To talk: a contact merged into a person stays an hour in `list_ilks` as a temporary with no
-  name (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
 - A-379 🔵 A channel a person already holds, added under a new id, answers `DUPLICATE_ICH`; the same
   for a node's `add_channels` (low).
@@ -107,10 +105,8 @@ no change required
 
 ### The hive (router, orchestrator, update, join, TLS, packaging)
 
-- A-446 🔵 Built, CI green, for the next release: rustls 0.23.48 and 0.23.49 deprecate ring's
-  provider and the config builders that take the process default (`coa/a446-ring-provider`).
-- A-506 🔵 To measure: the update's read of a spoke's versions waited for its 20 relaunches (40 s,
-  not 20); a lead, blocking commands on the orchestrator's async workers (low).
+- A-506 🔵 To measure: the update's read of a spoke's versions waits for its reconcile pass (11.8 s in
+  0.1.217, 3.0 s in 0.1.218); a lead, blocking commands on the orchestrator's async workers (low).
 - A-368 🔵 A spoke moves its nodes to an update's runtimes before its own core is updated; seen again
   in 0.1.217 (low).
 - A-471 🔵 A booting motherbee checks its core's files before it starts what serves, about 35 of its
@@ -118,8 +114,6 @@ no change required
 - A-461 🔵 A message sent again while its node is down is stored once per try, and Archi shows it
   repeated (low; the router, SY.storage).
 - A-494 🔵 To talk: SY.edge logs an ERROR at boot for a certificate it loads 3 s later (low).
-- A-508 🔵 The .deb's removal stops units gone since 0.1.182 and leaves sy-cloud, sy-web and sy-blob
-  running (low; packaging).
 - A-510 🔵 Names and comments that drifted: SY.edge's logs call SY.web "io.web", and comments name
   the old IO nodes and old bounds (low; texts).
 - A-210 🟡 One-time conversions still run, past their dates: SY.edge's, SY.storage's, SY.identity's
@@ -153,7 +147,8 @@ no change required
 ### Infrastructure and the lab (section B)
 
 - B-19 🟡 The EDs' mail: the reverse name is set (2026-12-14) and every record checks; the address
-  is still in Spamhaus's PBL, whose removal form remains (the operator's step).
+  is still in Spamhaus's PBL: its removal is asked from the address's own lookup at check.spamhaus.org,
+  not an account (the operator's step).
 - B-14 🟡 The PROD VMs boot slowly (lab only).
 
 ---
@@ -1234,19 +1229,25 @@ SY.edge's logs for an operator still call SY.web "io.web" ("web hosts go to io.w
 
 SY.vault and SY.cognition answer `NODE_STATUS_GET` with the SDK's default handler, which reports `HEALTHY` from an environment default (`crates/fluxbee_sdk/src/status.rs`), whatever their real state: the shape A-149 recorded for the old IO nodes, still in use outside the IO family. To check whether the orchestrator, SY.admin or Archi reads these services' health this way (low; found 2026-12-14 in the board's review, read in the code).
 
-### A-508 🔵 [packaging] — The .deb's removal stops units that are gone and leaves three running
+### A-508 ✅ LIVE 0.1.218 (2026-12-14) [packaging] — The .deb's removal stops units that are gone and leaves three running
 
 `packaging/deb-prerm`'s removal branch stops `io-cloud` and `io-blob` and disables `io-cloud.service` and `io-blob.service`, unit names gone since 0.1.182; the units `packaging/build-deb.sh` installs today are `sy-cloud`, `sy-web` and `sy-blob`, which the loop does not name, so `apt remove` leaves those three running. The upgrade branch is right (it stops only the manifest's writers) (low; found 2026-12-14 in the board's review, read in the code).
 
-### A-507 🔵 to talk (2026-12-14) [identity] A contact merged into a person (a registration's merge, and `update_person`'s since A-503) stays in `list_ilks` as a `temporary` human with no …
+**Fixed** (2026-12-14, in 0.1.218 on the operator's word, *"armar 0.1.218 con A-446, A-507 y A-508"*): the removal stops `ALL_UNITS`, every unit the package installs, sy-orchestrator first so its watchdog restarts none of the rest, and disables only sy-orchestrator, the one unit the postinst enables (the orchestrator starts the others and enables none); the lines naming `io-cloud` and `io-blob` are gone. `packaging/build-deb.sh` refuses to build a package that installs a unit `ALL_UNITS` does not name, so the two lists cannot drift apart again; docs/packaging-and-build.md says it (1201fdaa). **Live in 0.1.218, checked on 8.x** (2026-12-14, `r218_gate.py a508`): its build passed the check, and the motherbee's installed prerm names all 18 units the package installs and disables sy-orchestrator alone. A removal is never run on PROD.
 
-🔵 to talk (2026-12-14) [identity] A contact merged into a person (a registration's merge, and `update_person`'s since A-503) stays in `list_ilks` as a `temporary` human with no name for an hour: its record keeps its place while its alias lasts (`DEFAULT_MERGE_ALIAS_TTL_SECS`, 3600), and `gc_expired_aliases` marks it deleted when the alias ends. `list_ilks_payload` lists every record, while the tenant's people (`is_structure_member` and the tenant's humans) leave an alias out, and an ILK read of it answers the person it merged into (src/bin/sy_identity.rs; seen 2026-12-14 in 0.1.217's gate, checked in the code). docs/io-cloud-api.md does not say it, so a Cloud screen of the tenant's people can show a nameless contact who is already someone. To talk: leave a merged ILK out of `list_ilks`, or say it in the doc (low).
+### A-507 ✅ LIVE 0.1.218 (2026-12-14) [identity] A contact merged into a person (a registration's merge, and `update_person`'s since A-503) stays in `list_ilks` as a `temporary` human with no …
+
+✅ LIVE 0.1.218 (2026-12-14) [identity] A contact merged into a person (a registration's merge, and `update_person`'s since A-503) stays in `list_ilks` as a `temporary` human with no name for an hour: its record keeps its place while its alias lasts (`DEFAULT_MERGE_ALIAS_TTL_SECS`, 3600), and `gc_expired_aliases` marks it deleted when the alias ends. `list_ilks_payload` lists every record, while the tenant's people (`is_structure_member` and the tenant's humans) leave an alias out, and an ILK read of it answers the person it merged into (src/bin/sy_identity.rs; seen 2026-12-14 in 0.1.217's gate, checked in the code). docs/io-cloud-api.md does not say it, so a Cloud screen of the tenant's people can show a nameless contact who is already someone. To talk: leave a merged ILK out of `list_ilks`, or say it in the doc (low).
+
+**Chosen (the operator, 2026-12-14):** out of both listings, Cloud's and Archi's, as the tenant's people already leave it out (*"si, A-507 con la opción a"*); the other option was to say it in the doc alone. **Fixed:** the SDK reads the identity SHM's alias region (`list_ilk_aliases_from_hive_id`, `IdentityIlkAlias`); SY.cloud's `list_ilks` leaves out an ILK that is an alias, reading the aliases after the ILKs, so a merge between the two reads still leaves it out; SY.identity's `ILK_LIST` (Archi's `list_ilks`) leaves it out, the marked ones asked for too. `get_ilk` of its id is unchanged, its own record until the alias ends, and `get_ilk_details` answers the person it merged into (`alias_resolved`). docs/io-cloud-api.md (`list_ilks`, §9 0.1.218), docs/nodes/sy-identity.md and docs/reference/identity.md say it (0ccbee95, with tests; CI green). **Live in 0.1.218, validated on 8.x** (2026-12-14, `r218_gate.py`, tenant `pruebas`): on 0.1.217, before the deploy, a contact who wrote first from `rumbo78@lab.test` merged into Diego Paz (1.19 s) and both listings still showed it (the door's 31 ILKs, SY.admin's 66). After the deploy, its alias 54 minutes from its end, neither did (30 and 65, and SY.admin's with the marked ones); `get_ilk` of its id gave its temporary record, `get_ilk_details` Diego. A second contact, from `rumbo79@lab.test`, merged on 0.1.218 in 0.94 s, and the door's `list_ilks`, read the moment the answer came, left it out: SY.identity writes its SHM before it answers. The lab's mailboxes `rumbo78@` and `rumbo79@lab.test` and Diego's two other emails stay in `pruebas`.
 
 ### A-506 🔵 to evaluate (2026-12-14) [SY.orchestrator] A spoke's orchestrator answers SY.admin's `/versions` read only when its reconcile pass ends moving its nodes onto a new release's runtimes.
 
 🔵 to evaluate (2026-12-14) [SY.orchestrator] A spoke's orchestrator answers SY.admin's `/versions` read only when its reconcile pass ends moving its nodes onto a new release's runtimes. Seen in 0.1.217's deploy (2026-12-14, `ops timeline`). The installation update call reads every hive's `/versions` before it opens the update (`run_explicit`, src/bin/sy_admin/installation_update.rs). worker1's read left the motherbee at 06:38:29.9Z, while worker1's orchestrator relaunched its 20 nodes onto the new runtimes (06:38:29.6-06:38:40.8Z); its answer came at 06:38:41.7Z, 11.8 s later. ingress1 and egress1, with no nodes to move, answered in about half a second. The update opened 14.5 s into the call, which took 40.5 s, against 20.0 s in 0.1.216, whose pass ended before the call (worker1 answered in 27 ms). Nothing failed: every hive settled, worker1 last at +54.0 s. Not explained yet: the reads run on the blocking pool, 16 at once (`WorkerLanes`), and the pass in a task of its own; the pass runs systemd's commands with the blocking `std::process::Command`, on a hive of 2 CPUs (2 runtime threads). To evaluate: where the read waits. At about half a second a node, a hive with ten times the nodes would answer near the call's 120 s answer bound (`Bounds::answer`), and any read of that orchestrator during the pass would wait as long (low; a deploy's timing; found 2026-12-14 by the deploy's timeline).
 
 **The board's review, 2026-12-14, a lead read in the code, to measure:** the orchestrator's reconcile pass runs blocking `std::process::Command` calls on Tokio's worker threads with no `block_in_place` (a node's move goes through `execute_on_hive`), and so does the watchdog's loop over the core services. A 2-CPU spoke has 2 workers (`#[tokio::main]`), and an 11 s move of 20 nodes can hold both, which would stall the router client's receive and the read's answer.
+
+**Measured again in 0.1.218's deploy** (2026-12-14, `ops timeline --all`): worker1's pass relaunched its 20 nodes onto the new runtimes from 17:03:18.5 to 17:03:28.7Z (10.2 s). The update's read of its `/versions` left the motherbee at 17:03:26.95Z, inside the pass, and its answer came 3.0 s later, 1.2 s after the pass's last relaunch; ingress1's and egress1's came in 0.47 s. The update opened then, and the call answered in 21.5 s, against 40.5 s in 0.1.217, whose read came 11.8 s before its pass's end. Both deploys agree with the read waiting for the pass; how long it waits is where in the pass the read falls.
 
 ### A-505 ✅ LIVE 0.1.217 (2026-12-14) [identity] A channel an ILK no longer holds leaves its row in `identity_ichs`: a phone `update_person` removed comes back at SY.identity's next start, …
 
@@ -1496,11 +1497,13 @@ SY.vault and SY.cognition answer `NODE_STATUS_GET` with the SDK's default handle
 
 ✅ [IO/skeleton] The IO skeleton never sends an answer. Its outbound lane (`outbound_loop`, nodes/io/skeleton/src/runtime.rs) dropped each message that the SDK's `is_infrastructure_message` takes for a notice, and that rule, made for the control plane, takes any message without `meta.msg` for one. The message an arrival makes has none, and ai.generic's answer copies its meta, so every answer of an ED was dropped with a DEBUG line, which the log does not show: the writer got nothing, and the IO's `extensions.sends` read 0 sent and 0 failed (high: no channel IO could answer; the IO skeleton since its stage 1, 0.1.178; found 2026-12-06 in gate0289 on 0.1.189, step `thread`: the mail taken, the ED's answer written 6 s later, nothing sent; checked in the code). No unit test covered the lane, and no channel IO had run live before. **Fixed (the operator, 2026-12-06):** the lane takes what `may_answer_not_taken` says a node sent that is neither a notice nor a reply (`is_for_the_channel`, nodes/io/skeleton/src/outbound.rs), as the spec already said (docs/io/io-skeleton-v1.md §4, row 8), with a unit test of both sides. **Validated on 8.x (0.1.190, gate0289, 2026-12-07):** the ED's first answer reached the writer 14.1 s after the mail, and every later one its thread, on the lab's server and on Gmail.
 
-### A-446 🔵 [General/TLS] rustls 0.23.48 deprecates ring's crypto provider (`rustls::crypto::ring::default_provider`, "no support for post-quantum algorithms"), which the root workspace …
+### A-446 ✅ LIVE 0.1.218 (2026-12-14) [General/TLS] rustls 0.23.48 deprecates ring's crypto provider (`rustls::crypto::ring::default_provider`, "no support for post-quantum algorithms"), which the root workspace …
 
-🔵 [General/TLS] rustls 0.23.48 deprecates ring's crypto provider (`rustls::crypto::ring::default_provider`, "no support for post-quantum algorithms"), which the root workspace calls 13 times (crates/fluxbee_sdk/src/mesh/tls.rs, src/bin/sy_admin/acme.rs, src/bin/sy_edge.rs, src/tls_material.rs) and lettre once, so a `cargo update` that takes rustls past 0.23.47 fails CI's clippy with `-D warnings`. Both locks hold rustls 0.23.37: the root's as it was, and the IO workspace's pinned to it on 2026-12-06 when io.email.imap brought rustls in (the doc's "the root workspace's TLS"). Either the system moves to aws-lc-rs (post-quantum key exchange; cmake and a C toolchain at build), or the calls keep ring with `#[allow(deprecated)]` while rustls 0.23 lasts (low; the TLS of every binary; found 2026-12-06 building io.email.imap, checked in the code).
+✅ LIVE 0.1.218 (2026-12-14) [General/TLS] rustls 0.23.48 deprecates ring's crypto provider (`rustls::crypto::ring::default_provider`, "no support for post-quantum algorithms"), which the root workspace calls 13 times (crates/fluxbee_sdk/src/mesh/tls.rs, src/bin/sy_admin/acme.rs, src/bin/sy_edge.rs, src/tls_material.rs) and lettre once, so a `cargo update` that takes rustls past 0.23.47 fails CI's clippy with `-D warnings`. Both locks hold rustls 0.23.37: the root's as it was, and the IO workspace's pinned to it on 2026-12-06 when io.email.imap brought rustls in (the doc's "the root workspace's TLS"). Either the system moves to aws-lc-rs (post-quantum key exchange; cmake and a C toolchain at build), or the calls keep ring with `#[allow(deprecated)]` while rustls 0.23 lasts (low; the TLS of every binary; found 2026-12-06 building io.email.imap, checked in the code).
 
 **2026-12-14, being built (`coa/a446-ring-provider`):** the system keeps ring. `fluxbee_sdk::mesh::crypto_provider` is the one allowed call of the deprecated provider, with `server_config_builder` and `client_config_builder` beside it: rustls 0.23.49 also deprecates the builders that take the process default (`ClientConfig::builder()`, `ServerConfig::builder()`, the WebPki verifiers' `builder()`). io.email.imap, in its own workspace, has its own one allowed call. Both locks move to rustls 0.23.49, so CI's clippy proves the build under the deprecations: green on 7d8ac3e3 (both workspaces: fmt, clippy with `-D warnings`, tests; the first commit, 9ccc9cb9, had failed on the builders). Not deployed: it goes with the next release.
+
+**Live in 0.1.218, validated on 8.x** (2026-12-14, `r218_gate.py tls`; e62b3623, 5f5e4109): every binary that holds rustls holds 0.23.49 and no other, read from the files, never run: 7 on the motherbee, 2 on worker1, 2 on ingress1, 1 on egress1, and Laura Sur's IMAP IO on its 0.1.218 runtime. Each TLS path served: the WAN's mTLS (the spokes took the update through it, every hive alive through the door), SY.edge's public door (every call of the gate), the IMAP IO (two contacts' mails to Laura Sur answered in 20 and 21 s, the standing ED's in 16.3 s) and the edge's certificate with ACME on (`edge-cert acme=on conditions=none`). ACME's own TLS runs only at an issuance or a renewal, to verify the chain: its tests cover it. The bump's cost, paid once: the root workspace's build took 26m11s, against 12m52s, as it compiled 28 crates (4 in 0.1.217), lancedb's family among them, which reaches rustls through reqwest.
 
 ### A-445 🔵 [IO/io.email.imap] async-imap writes every IMAP command to its TRACE log, the login's password included.
 
@@ -13587,6 +13590,7 @@ router reviews.
   - The address has no history, so the first weeks it should send little.
 
 - **2026-12-14:** the operator had the line's provider set the reverse name: it answers `mail.ed.fluxbee.ai`, whose address answers back. Checked from the server (`fb-mail-facts.sh`, `fb-mail-pbl.sh`): the HELO is that name, and SPF (`v=spf1 mx -all`), DKIM (`mail._domainkey`, the key rspamd signs with), DMARC (`p=quarantine`) and MX are in place; Barracuda, SpamCop and PSBL do not list the address. **Spamhaus's PBL still does** (`127.0.0.10` from Spamhaus's own name servers): step 2 is what remains, the removal form at check.spamhaus.org with `postmaster@ed.fluxbee.ai` (the operator's, in a browser; its code arrives in that mailbox), then a test mail to the lab's Google mailbox.
+- **2026-12-14, later:** the operator checked `postmaster@ed.fluxbee.ai` at check.spamhaus.org: no issues. That lookup is the domain's and its email's; the PBL lists the server's address, which the checker takes as an IP lookup (`check.spamhaus.org/query/ip/<address>`), where a PBL listing shows its removal. Spamhaus's ISP Portal, which asks for an account, an organisation and a domain named in the range's network records, is for the range's owner (the line's provider) and not ours: no account is made. A removal asked from the IP lookup needs an email of the server's own domain, never a free one (`postmaster@ed.fluxbee.ai`, whose code I read in its mailbox on VM 104); if the checker says the address is not eligible, the provider has locked its range, and the removal is the provider's to ask.
 
 ### B-20 ✅ FIXED IN THE LAB'S TOOL, CHECKED AT 0.1.204'S BUILD (found 2026-12-09; its cause and fix on 2026-12-11) — 0.1.198's build took twice as long as 0.1.197's, in its root workspace
 
