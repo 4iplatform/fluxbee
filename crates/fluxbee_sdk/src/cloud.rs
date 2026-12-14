@@ -754,8 +754,11 @@ mod tests {
                 &[
                     "params.ilk_id",
                     "params.display_name",
-                    "params.phone",
-                    "Never the email",
+                    "params.phones",
+                    "params.emails",
+                    "Never the account's email",
+                    "merged_from",
+                    "ADDRESS_TAKEN",
                     "PERSON_IS_AN_ED",
                     "ILK_TENANT_MISMATCH",
                 ],
