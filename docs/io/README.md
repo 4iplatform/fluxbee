@@ -14,6 +14,8 @@ R8).
 - [io-family-v1.md](io-family-v1.md): the IO talk: what an IO is, and what Fluxbee asks of every IO.
 - [io-email-imap-v1.md](io-email-imap-v1.md): the first channel IO, an ED's mailbox over IMAP and
   SMTP, live: how it works, what was checked and what is left for later.
+- [io-slack-v1.md](io-slack-v1.md): the Slack IO's talk, opened 2026-12-14: one IO per ED, each ED
+  with its own Slack agent app; Slack's facts, Fluxbee's side and what is left to talk.
 
 The motherbee's web node, Fluxbee Cloud's door and the public blobs' curator are SY services, not
 IO nodes ([io-to-sy-v1](../io-to-sy-v1.md)): [SY.web](../nodes/sy-web.md),
