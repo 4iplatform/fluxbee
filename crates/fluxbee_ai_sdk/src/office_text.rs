@@ -1055,9 +1055,8 @@ fn column_of(reference: &str) -> Option<usize> {
 /// A CSV field: in quotes when it holds a comma, a quote or a line break, or starts or ends with a
 /// space, each quote in it doubled.
 fn csv_field(field: &str) -> Cow<'_, str> {
-    let quoted = field.contains(|ch: char| matches!(ch, ',' | '"' | '\n' | '\r'))
-        || field.starts_with(' ')
-        || field.ends_with(' ');
+    let quoted =
+        field.contains([',', '"', '\n', '\r']) || field.starts_with(' ') || field.ends_with(' ');
     if quoted {
         Cow::Owned(format!("\"{}\"", field.replace('"', "\"\"")))
     } else {
