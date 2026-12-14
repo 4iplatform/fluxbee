@@ -32,6 +32,28 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    - Slack's MCP server acts as a signed-in person and pushes nothing.
    - Slackbot's MCP client hides the ED behind Slackbot.
    - Slack's MCP server stays noted as a possible ED tool, later.
+4. **The ED's face in Slack, topic 1 closed** (2026-12-14: *"por lo demas ok"*).
+   - The app is made with the ED's name in identity, which does not change after its birth.
+   - Its photo and its agent description are set by hand for now.
+   - v1 uses the DM (with the split view it brings), the @mentions in the channels where the ED is invited, answers
+     in threads, and the "processing" status while the ED works.
+   - Out of v1: streamed text, suggested prompts, feedback buttons and `app_context_changed`.
+   - The Tasks tab, on by default, is turned off in the manifest.
+5. **No paid Slack plan** (2026-12-14: *"si esta forma requiere plan pago no es posible hacerla... no plan pago"*).
+   v1 rests only on what works on Slack's free plan; to be checked live on a free workspace before it is built.
+
+**Directions the operator gave for later topics** (2026-12-14), settled in their turn:
+
+- **Who writes (topic 3):** *"esto seria solo si pertenecen a la empresa ... quedaria como registro temporal, camino
+  frontdesk entonces.. para que se pueda registrar naturalmente si lo requiere, no el puesto pero si emial nombre"*.
+  A Slack member of the company joins their person; anyone else stays a temporary person, and the frontdesk registers
+  them with their email and name (never their job title) when needed. It touches R7 (an IO has no frontdesk of its
+  own) and the contact circuit ([digital-executive-v1-design](../digital-executive-v1-design.md) §9).
+- **Two EDs in one channel (topic 4):** *"lo unico que me preocupa ... es que se pueda tomar el workspace completo con
+  dos EDs a la vez ... que la charla fluya igual que en el emial, veremos como pararla, tema para despues"*. The ED–ED
+  talk's stop is still open ([digital-executive-v1-design](../digital-executive-v1-design.md) §8, 2026-11-25).
+- **The app's life (topic 5):** *"ese problema es inevitable, instalar y desintalar, no se si se puede hacer remoto o
+  con un script.. pero inevitable"*.
 
 ## 3. Slack's facts that shape it
 
@@ -57,6 +79,20 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   minute and 15 messages. Commercial distribution, custom apps and templates included, needs the Marketplace or a
   partner agreement: HTTP only, at least 10 active workspaces, "don't store Slack data". Every app: no LLM training on
   Slack data, everything deleted within 14 business days of an uninstall.
+- **Slack's plans:**
+  - the developer docs: "Developing and using some AI features require a paid plan, despite being visible in the app
+    settings on any plan", naming none;
+  - the help centre: AI agents are "Available on all plans", and guests can't use them;
+  - the Marketplace's guidelines (read from a summary of the page): disclose that a paid plan is needed "to access the
+    AI agent in the app container", and make the app work on free plans;
+  - the App Home's Messages tab (a DM with the app, `message.im`) names no plan;
+  - a free workspace holds "up to 10 third-party or custom apps" and shows the last 90 days of messages;
+  - a basic developer sandbox is free, "intended to be used for development and application testing purposes", with
+    at most eight full members, archived after a month unused.
+- **Making and removing an app by script:** `apps.manifest.create` makes one from a manifest (a configuration token,
+  a person's for one workspace, lasting 12 h; about one call a minute); an install needs a person's OAuth consent, or
+  Add to Slack's `apps.managedInstall`; `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all
+  tokens associated with a single installation".
 - **Add to Slack** (2026-12-11): a manager app creates, installs and manages one Slack app per agent; on its own
   workspace without setup, for distributed apps by invitation.
 
@@ -88,7 +124,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 
 ## 6. To talk, from the outside in, one at a time
 
-1. The ED's face in Slack: its name and photo, and which of the agent's surfaces v1 uses.
+1. ~~The ED's face in Slack~~: closed (§2, item 4).
 2. The conversations: a DM, a thread and a channel's mention as the ED's threads (A-136).
 3. Who writes: a Slack member as a person in identity (their Slack id, their email, a stranger, another company's
    people).
