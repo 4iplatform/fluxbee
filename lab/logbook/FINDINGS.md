@@ -66,8 +66,8 @@ no change required
 
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
-- A-431 🔵 To talk: an upgrade gives the ED's conscious a new personality while its document keeps
-  the birth's; a test asserts what the operator's word of 2026-12-11 refused (low).
+- A-431 🔵 Decided (2026-12-14, option (a)): a version never changes an ED's personality; to build
+  in the next release (low).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -1568,6 +1568,15 @@ SY.vault and SY.cognition answer `NODE_STATUS_GET` with the SDK's default handle
 🔵 An ED's document keeps its birth's personality reference after an upgrade that changes the personality asset. The document is written at the birth only (src/bin/sy_deploy/desired.rs, `person` document with `personality.asset` = `sha256:<hash>` of the conscious's asset, :292-295), and a run in place never writes it again (docs/deployment-versions-v1.md §3.2); a new version of an executive whose personality asset builds differently gives the conscious its new hash (`set_ilk_definition`), which ai.generic loads (`personality_hash`, nodes/ai/ai-generic/src/bin/ai_node_runner.rs:2937), while the document, and `cd_tree`'s view of it, still names the old one. Nothing loads the personality from the document; it only reads stale. The ED's blanks that go into the person cannot change by a version (`person_kept`) (low; SY.deploy; found 2026-12-04 building 0.1.186's part 2, checked in the code). **The operator's word (2026-12-11):** *"la personalidad no se reescribe, es mas descripcion y funciones, no tengo claro pero cloud parace poder escribirlo, es mas texto descriptivo o cuestiones de 3ra capa de capacidades, no personalidad de 1ra, 2da capa de ED"*: a version does not rewrite an ED's personality (its first and second layers, written at its birth from Cloud's blanks); what a version changes is descriptive text and functions, the third layer, its capabilities. Left: the run in place still gives the conscious a new personality asset when the package's builds differently, so the rule is not kept by the code; to settle with the operator.
 
 **The board's review, 2026-12-14:** unchanged and unsettled; a test of SY.deploy (`tests.rs`) asserts that an upgrade's new narrative reaches the definition, which the operator's word of 2026-12-11 refused. To talk.
+
+**The operator's pick (2026-12-14), option (a)** (*"concuerdo con vos"*): a version never changes an
+ED's personality. `cd_upgrade` refuses a changed `personality.description`, `biographical` or
+`narrative` with `BLANK_INVALID`, as it refuses the person's blanks (`person_kept`), and a run in
+place keeps the birth's personality asset when a new version builds it differently, so the person's
+document stays right. SY.deploy's test that asserts the opposite
+(`an_executive_s_upgrade_never_writes_its_person_and_refuses_its_blanks`) changes with it, and the
+contract's §5.9 and the Cloud page say it. Not taken: (b), Cloud editing those three with an op of
+its own that writes the conscious's asset and the document together. To build in the next release.
 
 ### A-430 🔵 A key a version no longer gives stays assigned.
 
