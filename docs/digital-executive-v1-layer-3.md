@@ -306,7 +306,7 @@ SY.admin, as `set_ed_settings` goes today:
 | `set_position` | One position, whole: created or replaced. Identity applies it to the whole and refuses it, with each failed rule, when §5 fails. |
 | `remove_position` | One position. |
 | `get_legal_entity` | The one in force: its name and its positions, in pages. |
-| `update_person` | Changes a registered person's informative data: name and phone. Never the email: it is the key of the person's account (the operator: *"nunca podes cambiar el email principal… todo es info editable menos el key email"*). A second email and several phones are for later. Today `register_human` stores a person once and nothing changes it after. |
+| `update_person` | Changes a registered person's informative data: name and phone. Never the email: it is the key of the person's account (the operator: *"nunca podes cambiar el email principal… todo es info editable menos el key email"*). A second email and several phones are for later. Today `register_human` stores a person once and nothing changes it after. Several phones came in step 2 (`phones`), other emails in 0.1.217 (`emails`, FINDINGS A-503). |
 
 **The order of a company's set-up:** register its people (`register_human`); name the legal entity; write its
 positions, from the top down; deploy an ED (`cd_deploy`); write its position again with the ED in it. The operator
@@ -533,6 +533,15 @@ in identity's SHM, and the legal entity's file stays as Cloud wrote it (point 1 
    - **More emails:** the login (`cloud`) stays the key of the account and never changes. Another email will be a
      channel `email` of the tenant's scope, the kind an IO's arrival makes. It is not written in this step, because it
      meets the merge with contacts who wrote first.
+     - **Written in 0.1.217** (FINDINGS A-503, the operator's OK of 2026-12-14): `update_person` takes `emails`, the
+       person's other emails, the whole list, at most 5; `[]` removes them all. Each is a channel `email` in the
+       tenant's scope, where identity's provision finds it (stage 4's §1.3, its third step), so a mail from it reaches
+       the ED as the person. Never the account's email, the login or the vouched one (`INVALID_REQUEST`); never
+       another person's login, a signup still pending included, another person's email of the tenant or an ED's
+       address (`ADDRESS_TAKEN`). A contact who wrote first from it, a temporary person, merges into the person as a
+       registration merges one, and the answer names it (`merged_from`). `org_chart` gives the other emails after
+       the login when the position allows `email`; the ED still writes to a person by name at their login, and to
+       another of their emails only when it names the address.
    - **`org_chart`** gives a holder's emails (the login) and phones from the SHM, as lists, each kind only when
      `contact_channels` allows it.
 2. **The turn shows the ED's place, not the whole structure.** The place is:

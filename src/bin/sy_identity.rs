@@ -267,6 +267,8 @@ const CONTACT_CHANNELS: [&str; 2] = ["email", "phone"];
 /// (`phone_key`); ILK_UPDATE_PERSON takes the whole list, at most `PERSON_PHONES_MAX`.
 const PHONE_CHANNEL: &str = "phone";
 const PERSON_PHONES_MAX: usize = 5;
+/// A person's other emails, past the account's (FINDINGS A-503): at most this many.
+const PERSON_EMAILS_MAX: usize = 5;
 /// The refusals of the legal entity's writes and of ILK_UPDATE_PERSON (layer 3's §14, step 1's
 /// contract), each with what failed.
 const LEGAL_ENTITY_NOT_FOUND: &str = "LEGAL_ENTITY_NOT_FOUND";
@@ -755,9 +757,9 @@ struct LegalEntityGetRequest {
     cursor: Option<Value>,
 }
 
-/// ILK_UPDATE_PERSON: a registered person's informative data, either or both: the name, and the
-/// phone (`null` removes it). Never the email, the key of the person's account, and never an ED's
-/// data, born once (docs/digital-executive-v1-layer-3.md §9).
+/// ILK_UPDATE_PERSON: a registered person's informative data, any of them: the name, the phones
+/// and the other emails. Never the account's email, the key of the person's account, and never an
+/// ED's data, born once (docs/digital-executive-v1-layer-3.md §9).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IlkUpdatePersonRequest {
@@ -769,6 +771,19 @@ struct IlkUpdatePersonRequest {
     /// point 1); `[]` removes them all.
     #[serde(default)]
     phones: Option<Vec<String>>,
+    /// The person's other emails, the whole list (FINDINGS A-503): each a channel `email` of
+    /// theirs in the tenant's scope, never the account's email; `[]` removes them all.
+    #[serde(default)]
+    emails: Option<Vec<String>>,
+}
+
+/// What ILK_UPDATE_PERSON did: its answer, whether the person's record changed, and the contacts
+/// it merged into them (each a temporary ILK, now an alias of the person; FINDINGS A-503).
+#[derive(Debug)]
+struct PersonUpdate {
+    answer: Value,
+    changed: bool,
+    merged: Vec<String>,
 }
 
 /// A legal entity's document (docs/digital-executive-v1-layer-3.md §4): its name and its
@@ -3399,19 +3414,26 @@ impl IdentityStore {
     }
 
     /// ILK_UPDATE_PERSON (docs/digital-executive-v1-layer-3.md §9): a person's informative data,
-    /// the name and the phone, either or both; a `null` phone removes it. The person is an active
-    /// human of the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`),
-    /// registered, never a contact who only wrote (`INVALID_REQUEST`), and never an ED, whose
-    /// name, surname and email are born once (`PERSON_IS_AN_ED`). The email is
-    /// never changed: it is the key of the person's account. Answers the person's name and phone as
-    /// they stand, and whether the record changed.
-    fn update_person(&mut self, req: &IlkUpdatePersonRequest) -> Result<(Value, bool), String> {
+    /// any of the name, the phones and the other emails (FINDINGS A-503), each list whole. The
+    /// person is an active human of the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`,
+    /// `ILK_TENANT_MISMATCH`), registered, never a contact who only wrote (`INVALID_REQUEST`), and
+    /// never an ED, whose name, surname and email are born once (`PERSON_IS_AN_ED`). The account's
+    /// email (the Fluxbee Cloud login, the vouched email) is never changed, nor listed among the
+    /// others: it is the key of the person's account. A contact of the tenant who wrote first from
+    /// one of the other emails (a temporary person) merges into the person, as a registration
+    /// merges one. Validates everything before it changes anything. Answers the person's name,
+    /// phones and other emails as they stand, whether the record changed, and the contacts merged.
+    fn update_person(
+        &mut self,
+        req: &IlkUpdatePersonRequest,
+        merge_alias_ttl_secs: u64,
+    ) -> Result<PersonUpdate, String> {
         let _ = parse_prefixed_uuid(&req.tenant_id, "tnt")?;
         let _ = parse_prefixed_uuid(&req.ilk_id, "ilk")?;
-        if req.display_name.is_none() && req.phones.is_none() {
+        if req.display_name.is_none() && req.phones.is_none() && req.emails.is_none() {
             return Err(lifecycle_error(
                 "INVALID_REQUEST",
-                "ILK_UPDATE_PERSON changes display_name, phones or both: name at least one",
+                "ILK_UPDATE_PERSON changes display_name, phones, emails or more: name at least one",
             ));
         }
         let display_name = req
@@ -3424,6 +3446,12 @@ impl IdentityStore {
             .phones
             .as_deref()
             .map(person_phone_keys)
+            .transpose()
+            .map_err(|why| lifecycle_error("INVALID_REQUEST", &why))?;
+        let emails = req
+            .emails
+            .as_deref()
+            .map(person_email_keys)
             .transpose()
             .map_err(|why| lifecycle_error("INVALID_REQUEST", &why))?;
         let person = match self.ilks.get(&req.ilk_id) {
@@ -3451,12 +3479,38 @@ impl IdentityStore {
                 "only a registered person's data change: a contact who wrote is not registered",
             ));
         }
-        if let Some(phones) = &phones {
-            for phone in phones {
-                self.check_phone_free(&req.tenant_id, phone, &[req.ilk_id.as_str()])?;
+        let mut merged: Vec<String> = Vec::new();
+        if let Some(emails) = &emails {
+            let account = account_emails(person);
+            for email in emails {
+                if account.contains(email) {
+                    return Err(lifecycle_error(
+                        "INVALID_REQUEST",
+                        "emails are the person's other emails: the account's email is never one \
+                         of them",
+                    ));
+                }
+                if let Some(contact) =
+                    self.check_person_email_free(&req.tenant_id, email, &req.ilk_id)?
+                {
+                    if !merged.contains(&contact) {
+                        merged.push(contact);
+                    }
+                }
             }
         }
-        let mut changed = false;
+        if let Some(phones) = &phones {
+            let allowed: Vec<&str> = std::iter::once(req.ilk_id.as_str())
+                .chain(merged.iter().map(String::as_str))
+                .collect();
+            for phone in phones {
+                self.check_phone_free(&req.tenant_id, phone, &allowed)?;
+            }
+        }
+        for contact in &merged {
+            self.merge_temporary_ilk(contact, &req.ilk_id, merge_alias_ttl_secs)?;
+        }
+        let mut changed = !merged.is_empty();
         if let Some(name) = &display_name {
             if let Some(person) = self.ilks.get_mut(&req.ilk_id) {
                 if !person.identification.is_object() {
@@ -3473,14 +3527,157 @@ impl IdentityStore {
         if let Some(phones) = &phones {
             changed |= self.put_person_phones(&req.ilk_id, phones, false)?;
         }
+        if let Some(emails) = &emails {
+            changed |= self.put_person_emails(&req.ilk_id, emails)?;
+        }
         let person = &self.ilks[&req.ilk_id];
-        let answer = json!({
+        let mut answer = json!({
             "status": "ok",
             "ilk_id": req.ilk_id,
             "display_name": identification_str(&person.identification, "display_name"),
             "phones": person_phones(person),
+            "emails": person_emails(person),
         });
-        Ok((answer, changed))
+        if !merged.is_empty() {
+            answer["merged_from"] = json!(merged);
+        }
+        Ok(PersonUpdate {
+            answer,
+            changed,
+            merged,
+        })
+    }
+
+    /// Whether `email` (an `identifying_email`) may be one of the person `ilk_id`'s other emails,
+    /// in the scope of `tenant_id` (FINDINGS A-503), where ILK_PROVISION's third step finds it
+    /// (docs/digital-executive-v1-stage-4.md §1.3). Never what an earlier step finds first: an
+    /// ED's address (`check_email_not_an_eds`) or another person's Fluxbee Cloud login; nor
+    /// another person's vouched email of the tenant, nor the key another person of the tenant
+    /// holds (`ADDRESS_TAKEN`); nor what a marked ILK keeps reserved (`ILK_DELETED`). A contact of
+    /// the tenant who wrote from it first, a temporary person who holds its key, is no refusal:
+    /// answers them, to merge into the person.
+    fn check_person_email_free(
+        &self,
+        tenant_id: &str,
+        email: &str,
+        ilk_id: &str,
+    ) -> Result<Option<String>, String> {
+        self.check_email_not_an_eds(email)?;
+        let login = canonical_ich_key(CLOUD_ACCOUNT_CHANNEL, email, INSTALLATION_SCOPE);
+        match self.check_channel_free(&login, &[ilk_id]) {
+            Err(code) if code == "ICH_CONFLICT" => {
+                return Err(lifecycle_error(
+                    ADDRESS_TAKEN,
+                    "the address is another person's Fluxbee Cloud login",
+                ));
+            }
+            other => other?,
+        }
+        let vouched_by = |ilk: &IlkRecord| {
+            ilk.tenant_id == tenant_id
+                && ilk.ilk_id != ilk_id
+                && identification_str(&ilk.identification, "email")
+                    .is_some_and(|vouched| vouched.trim().eq_ignore_ascii_case(email))
+        };
+        if self
+            .ilks
+            .values()
+            .any(|ilk| ilk.deleted_at_ms.is_some() && vouched_by(ilk))
+        {
+            return Err(lifecycle_error(
+                "ILK_DELETED",
+                "a marked ILK keeps the address reserved until it is purged",
+            ));
+        }
+        if self
+            .ilks
+            .values()
+            .any(|ilk| ilk.deleted_at_ms.is_none() && vouched_by(ilk))
+        {
+            return Err(lifecycle_error(
+                ADDRESS_TAKEN,
+                "the address is another person's vouched email of the tenant",
+            ));
+        }
+        let key = canonical_ich_key(EMAIL_CHANNEL, email, tenant_id);
+        match self.check_channel_free(&key, &[ilk_id]) {
+            Ok(()) => Ok(None),
+            Err(code) if code == "ICH_CONFLICT" => {
+                let holder = self.ich_lookup.get(&key).cloned().unwrap_or_default();
+                // A contact who only wrote: a temporary person, never a pending Fluxbee Cloud
+                // signup, whose account's key would come along.
+                let contact = self.ilks.get(&holder).is_some_and(|ilk| {
+                    ilk.ilk_type.trim() == "human" && !holds_installation_account(ilk)
+                });
+                if contact && self.check_merge_source(&holder, ilk_id).is_ok() {
+                    Ok(Some(holder))
+                } else {
+                    Err(lifecycle_error(
+                        ADDRESS_TAKEN,
+                        "the address is another person's email of the tenant",
+                    ))
+                }
+            }
+            Err(code) => Err(code),
+        }
+    }
+
+    /// Makes `emails` (each an `identifying_email`, checked with `check_person_email_free`) the
+    /// other emails of the person `ilk_id` (FINDINGS A-503): their channels `email` in their
+    /// tenant's scope, in place of the other ones they hold. A channel they hold already keeps
+    /// its record (its id, its IO, whether it is enabled); the account's email is never touched.
+    /// Whether anything changed: the same emails in another order change nothing.
+    fn put_person_emails(&mut self, ilk_id: &str, emails: &[String]) -> Result<bool, String> {
+        let Some(person) = self.ilks.get_mut(ilk_id) else {
+            return Err("ILK_NOT_FOUND".to_string());
+        };
+        let scope = person.tenant_id.clone();
+        let account = account_emails(person);
+        let (held, others): (Vec<ChannelRecord>, Vec<ChannelRecord>) = person
+            .channels
+            .iter()
+            .cloned()
+            .partition(|channel| is_other_email(channel, &scope, &account));
+        let held_keys: HashSet<(String, String, String)> = held.iter().map(channel_key).collect();
+        let wanted_keys: HashSet<(String, String, String)> = emails
+            .iter()
+            .map(|email| canonical_ich_key(EMAIL_CHANNEL, email, &scope))
+            .collect();
+        if held_keys == wanted_keys {
+            return Ok(false);
+        }
+        let mut wanted = Vec::new();
+        for email in emails {
+            let key = canonical_ich_key(EMAIL_CHANNEL, email, &scope);
+            if let Some(channel) = held.iter().find(|channel| channel_key(channel) == key) {
+                wanted.push(channel.clone());
+                continue;
+            }
+            let ich_id = fluxbee_sdk::stable_ich_id(EMAIL_CHANNEL, email, &scope)
+                .map_err(|err| lifecycle_error("INVALID_REQUEST", &err.to_string()))?;
+            wanted.push(ChannelRecord {
+                ich_id,
+                channel_type: EMAIL_CHANNEL.to_string(),
+                address: email.clone(),
+                owner_l2_name: None,
+                enabled: false,
+                scope: scope.clone(),
+            });
+        }
+        let mut channels = others;
+        channels.extend(wanted.iter().cloned());
+        person.channels = channels;
+        for channel in &held {
+            let key = channel_key(channel);
+            if self.ich_lookup.get(&key).map(String::as_str) == Some(ilk_id) {
+                self.ich_lookup.remove(&key);
+            }
+        }
+        for channel in &wanted {
+            self.ich_lookup
+                .insert(channel_key(channel), ilk_id.to_string());
+        }
+        Ok(true)
     }
 
     /// Whether `phone` (a `phone_key`) may be a channel of one of `allowed`, in the scope of
@@ -5327,6 +5524,68 @@ fn person_phones(person: &IlkRecord) -> Vec<String> {
         .collect()
 }
 
+/// ILK_UPDATE_PERSON's `emails`, each as its channel's address (`identifying_email`): at most
+/// `PERSON_EMAILS_MAX`, none twice. Why not, naming the first that fails, never its value
+/// (FINDINGS A-232).
+fn person_email_keys(emails: &[String]) -> Result<Vec<String>, String> {
+    if emails.len() > PERSON_EMAILS_MAX {
+        return Err(format!(
+            "emails holds {} addresses, past its {PERSON_EMAILS_MAX}",
+            emails.len()
+        ));
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for (index, email) in emails.iter().enumerate() {
+        let Ok(key) = identifying_email(email) else {
+            return Err(format!(
+                "emails[{index}] is no email: a local part, one @ and a domain with a dot, with \
+                 no spaces, at most {ICH_ADDRESS_MAX_LEN} bytes"
+            ));
+        };
+        if keys.contains(&key) {
+            return Err(format!("emails[{index}] repeats an earlier address"));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+/// The emails of a person's account, lowercased: their Fluxbee Cloud login (the address of a
+/// `cloud` channel) and their vouched email (`identification.email`). Never one of their other
+/// emails (FINDINGS A-503).
+fn account_emails(person: &IlkRecord) -> Vec<String> {
+    person
+        .channels
+        .iter()
+        .filter(|channel| is_cloud_account_channel(&channel.channel_type))
+        .map(|channel| channel.address.trim().to_ascii_lowercase())
+        .chain(
+            identification_str(&person.identification, "email")
+                .map(|email| email.trim().to_ascii_lowercase()),
+        )
+        .collect()
+}
+
+/// Whether `channel` is one of a person's other emails (FINDINGS A-503): a channel `email` in the
+/// scope of their tenant, `tenant_id`, whose address is none of their `account` emails
+/// (`account_emails`).
+fn is_other_email(channel: &ChannelRecord, tenant_id: &str, account: &[String]) -> bool {
+    is_email_channel(&channel.channel_type)
+        && channel_scope(channel).eq_ignore_ascii_case(tenant_id.trim())
+        && !account.contains(&channel.address.trim().to_ascii_lowercase())
+}
+
+/// A person's other emails (FINDINGS A-503), in the order they hold them.
+fn person_emails(person: &IlkRecord) -> Vec<String> {
+    let account = account_emails(person);
+    person
+        .channels
+        .iter()
+        .filter(|channel| is_other_email(channel, &person.tenant_id, &account))
+        .map(|channel| channel.address.trim().to_ascii_lowercase())
+        .collect()
+}
+
 /// Whether `value` is an id of the structure: a position's or a responsibility's, Cloud's own, 1
 /// to 64 lower case letters, digits and hyphens.
 fn is_structure_id(value: &str) -> bool {
@@ -5853,18 +6112,27 @@ impl IdentityRuntime {
         context: &str,
         ok: Value,
     ) -> Value {
-        self.commit_ilk_changes_with_history(deltas, snapshot, ilk_ids, alias, None, context, ok)
-            .await
+        self.commit_ilk_changes_with_history(
+            deltas,
+            snapshot,
+            ilk_ids,
+            alias.into_iter().collect(),
+            None,
+            context,
+            ok,
+        )
+        .await
     }
 
-    /// Persist changed ilks (plus a merge's alias and a tenant change's history row) in one
-    /// transaction, then queue their deltas; on a DB error the store goes back to `snapshot`.
+    /// Persist changed ilks (plus the aliases their merges left and a tenant change's history row)
+    /// in one transaction, then queue their deltas; on a DB error the store goes back to
+    /// `snapshot`.
     async fn commit_ilk_changes_with_history(
         &mut self,
         deltas: &mut Vec<IdentityDeltaEnvelope>,
         snapshot: Option<IdentityStore>,
         ilk_ids: &[String],
-        alias: Option<AliasSnapshotRecord>,
+        aliases: Vec<AliasSnapshotRecord>,
         history: Option<&TenantChange>,
         context: &str,
         ok: Value,
@@ -5879,7 +6147,7 @@ impl IdentityRuntime {
         if self.is_primary {
             if let Some(database_config) = self.db_config.as_ref() {
                 if let Err(err) =
-                    persist_ilks_state_in_db(database_config, &ilks, alias.as_ref(), history).await
+                    persist_ilks_state_in_db(database_config, &ilks, &aliases, history).await
                 {
                     if let Some(snapshot) = snapshot {
                         self.store = snapshot;
@@ -5891,7 +6159,7 @@ impl IdentityRuntime {
         for ilk in ilks {
             deltas.push(delta_envelope(IdentityDelta::IlkUpsert { ilk }));
         }
-        if let Some(alias) = alias {
+        for alias in aliases {
             deltas.push(delta_envelope(IdentityDelta::AliasUpsert { alias }));
         }
         ok
@@ -6268,7 +6536,7 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    None,
+                                    Vec::new(),
                                     change.as_ref(),
                                     "failed to persist provisioned ilk",
                                     ok,
@@ -6306,7 +6574,7 @@ impl IdentityRuntime {
                                     &mut deltas,
                                     snapshot,
                                     &changed,
-                                    None,
+                                    Vec::new(),
                                     change.as_ref(),
                                     "failed to persist the tenant change",
                                     ok,
@@ -6933,8 +7201,8 @@ impl IdentityRuntime {
                         } else {
                             None
                         };
-                        match self.store.update_person(&req) {
-                            Ok((ok, changed)) => {
+                        match self.store.update_person(&req, self.merge_alias_ttl_secs) {
+                            Ok(update) => {
                                 tracing::info!(
                                     action,
                                     trace_id = %trace_id,
@@ -6942,18 +7210,31 @@ impl IdentityRuntime {
                                     ilk_id = %req.ilk_id,
                                     name = req.display_name.is_some(),
                                     phones = req.phones.as_ref().map(Vec::len),
-                                    changed,
+                                    emails = req.emails.as_ref().map(Vec::len),
+                                    merged = update.merged.len(),
+                                    changed = update.changed,
                                     "identity updated a person's data"
                                 );
-                                let changed: Vec<String> =
-                                    changed.then(|| req.ilk_id.clone()).into_iter().collect();
-                                self.commit_ilk_changes(
+                                // A merge also changed each contact it absorbed, and left an alias.
+                                let changed: Vec<String> = update
+                                    .changed
+                                    .then(|| req.ilk_id.clone())
+                                    .into_iter()
+                                    .chain(update.merged.iter().cloned())
+                                    .collect();
+                                let aliases: Vec<AliasSnapshotRecord> = update
+                                    .merged
+                                    .iter()
+                                    .filter_map(|contact| self.store.alias_snapshot(contact))
+                                    .collect();
+                                self.commit_ilk_changes_with_history(
                                     &mut deltas,
                                     snapshot,
                                     &changed,
+                                    aliases,
                                     None,
                                     "failed to persist the person's data",
-                                    ok,
+                                    update.answer,
                                 )
                                 .await
                             }
@@ -6963,7 +7244,7 @@ impl IdentityRuntime {
                     // A fixed text: the request's values are not repeated (FINDINGS A-232).
                     Err(_) => error_payload(
                         "INVALID_REQUEST",
-                        "ILK_UPDATE_PERSON takes {tenant_id, ilk_id, display_name?, phones?}, and nothing else",
+                        "ILK_UPDATE_PERSON takes {tenant_id, ilk_id, display_name?, phones?, emails?}, and nothing else",
                     ),
                 }
             }
@@ -7760,7 +8041,7 @@ async fn main() -> Result<(), IdentityError> {
                     );
                     let persisted = match runtime.db_config.as_ref() {
                         Some(cfg) if !taken.is_empty() => {
-                            persist_ilks_state_in_db(cfg, &taken, None, None).await
+                            persist_ilks_state_in_db(cfg, &taken, &[], None).await
                         }
                         _ => Ok(()),
                     };
@@ -11603,15 +11884,22 @@ async fn persist_ilk_state_in_db(
     ilk: &IlkRecord,
     alias: Option<&AliasSnapshotRecord>,
 ) -> Result<(), IdentityError> {
-    persist_ilks_state_in_db(database_config, std::slice::from_ref(ilk), alias, None).await
+    let ilks = std::slice::from_ref(ilk);
+    match alias {
+        Some(alias) => {
+            persist_ilks_state_in_db(database_config, ilks, std::slice::from_ref(alias), None).await
+        }
+        None => persist_ilks_state_in_db(database_config, ilks, &[], None).await,
+    }
 }
 
-/// Upsert ilks (their row and ICH rows) and the alias a merge left, in ONE transaction: a merge
-/// moves ICH rows from the temporary ilk to the canonical one, so it lands whole or not at all.
+/// Upsert ilks (their row and ICH rows) and the aliases their merges left, in ONE transaction: a
+/// merge moves ICH rows from the temporary ilk to the canonical one, so it lands whole or not at
+/// all.
 async fn persist_ilks_state_in_db(
     database_config: &PgConfig,
     ilks: &[IlkRecord],
-    alias: Option<&AliasSnapshotRecord>,
+    aliases: &[AliasSnapshotRecord],
     history: Option<&TenantChange>,
 ) -> Result<(), IdentityError> {
     let (mut client, connection) = database_config.connect(NoTls).await?;
@@ -11622,6 +11910,7 @@ async fn persist_ilks_state_in_db(
     });
 
     let tx = client.transaction().await?;
+    drop_released_ich_rows(&tx, ilks).await?;
     for ilk in ilks {
         upsert_ilk_rows(&tx, ilk).await?;
     }
@@ -11639,7 +11928,7 @@ async fn persist_ilks_state_in_db(
         .await?;
     }
 
-    if let Some(alias_record) = alias {
+    for alias_record in aliases {
         let old_uuid = parse_prefixed_uuid(&alias_record.old_ilk_id, "ilk")?.to_string();
         let canonical_uuid =
             parse_prefixed_uuid(&alias_record.canonical_ilk_id, "ilk")?.to_string();
@@ -11664,6 +11953,35 @@ SET
     }
 
     tx.commit().await?;
+    Ok(())
+}
+
+/// The ICH rows of the live `ilks` whose channel none of them holds go, before their rows are
+/// written (FINDINGS A-505): a phone or an email that a person's update removed. Left behind, the
+/// row came back to them at the next start (`load_identity_store_from_db`), and its key, unique in
+/// the table, refused the address under another channel id. A row whose channel another ILK of
+/// the same write holds now (a merge's) stays: that ILK's upsert moves it.
+async fn drop_released_ich_rows(
+    tx: &tokio_postgres::Transaction<'_>,
+    ilks: &[IlkRecord],
+) -> Result<(), IdentityError> {
+    let live: Vec<&IlkRecord> = ilks
+        .iter()
+        .filter(|ilk| ilk.deleted_at_ms.is_none())
+        .collect();
+    let mut held: Vec<String> = Vec::new();
+    for channel in live.iter().flat_map(|ilk| &ilk.channels) {
+        held.push(parse_prefixed_uuid(&channel.ich_id, "ich")?.to_string());
+    }
+    for ilk in live {
+        let ilk_uuid = parse_prefixed_uuid(&ilk.ilk_id, "ilk")?.to_string();
+        tx.execute(
+            "DELETE FROM identity_ichs WHERE ilk_id = $1::text::uuid \
+             AND NOT (ich_id::text = ANY($2::text[]))",
+            &[&ilk_uuid, &held],
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -24449,7 +24767,9 @@ mod tests {
                 req[key] = value.clone();
             }
             let req: IlkUpdatePersonRequest = serde_json::from_value(req).expect("request");
-            store.update_person(&req)
+            store
+                .update_person(&req, 60)
+                .map(|update| (update.answer, update.changed))
         };
         let juan = company.juan.clone();
         // An old phone in the identification goes with the first write of phones.
@@ -24569,6 +24889,173 @@ mod tests {
             le_code(update(store, &contact, LC_TENANT, json!({"display_name": "C"})).unwrap_err()),
             "INVALID_REQUEST"
         );
+    }
+
+    /// ILK_UPDATE_PERSON's `emails` (FINDINGS A-503), applied as its commit does.
+    fn up_emails(
+        store: &mut IdentityStore,
+        ilk: &str,
+        emails: Value,
+    ) -> Result<PersonUpdate, String> {
+        let req: IlkUpdatePersonRequest = serde_json::from_value(
+            json!({"tenant_id": LC_TENANT, "ilk_id": ilk, "emails": emails}),
+        )
+        .expect("request");
+        store.update_person(&req, 60)
+    }
+
+    #[test]
+    fn a_persons_other_emails_are_channels_of_the_tenant_and_the_account_stays() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let juan = company.juan.clone();
+        let update = up_emails(
+            store,
+            &juan,
+            json!([" Juan.Perez@Gmail.com ", "jp@home.example"]),
+        )
+        .expect("written");
+        assert!(update.changed);
+        assert!(update.merged.is_empty());
+        assert_eq!(
+            update.answer["emails"],
+            json!(["juan.perez@gmail.com", "jp@home.example"])
+        );
+        assert!(update.answer.get("merged_from").is_none());
+        // Each a channel `email` in the tenant's scope, where ILK_PROVISION's third step finds it;
+        // the account's email is still the login and the vouched one.
+        let key = canonical_ich_key(EMAIL_CHANNEL, "juan.perez@gmail.com", LC_TENANT);
+        assert_eq!(store.ich_lookup.get(&key), Some(&juan));
+        let person = &store.ilks[&juan];
+        let channel = person
+            .channels
+            .iter()
+            .find(|channel| channel.address == "juan.perez@gmail.com")
+            .expect("a channel");
+        assert_eq!(channel.scope, LC_TENANT);
+        assert!(!channel.enabled);
+        assert_eq!(
+            channel.ich_id,
+            fluxbee_sdk::stable_ich_id(EMAIL_CHANNEL, "juan.perez@gmail.com", LC_TENANT).unwrap()
+        );
+        assert_eq!(person.identification["email"], "juan@acme.com");
+        // The same emails, in another order, change nothing.
+        let again = up_emails(
+            store,
+            &juan,
+            json!(["jp@home.example", "juan.perez@gmail.com"]),
+        )
+        .unwrap();
+        assert!(!again.changed);
+        // The list is whole: one left, then none, and the login stays.
+        let one = up_emails(store, &juan, json!(["jp@home.example"])).unwrap();
+        assert!(one.changed);
+        assert_eq!(one.answer["emails"], json!(["jp@home.example"]));
+        assert_eq!(store.ich_lookup.get(&key), None);
+        let none = up_emails(store, &juan, json!([])).unwrap();
+        assert_eq!(none.answer["emails"], json!([]));
+        assert!(store.ilks[&juan]
+            .channels
+            .iter()
+            .all(|channel| !is_email_channel(&channel.channel_type)));
+        assert!(store.ilks[&juan]
+            .channels
+            .iter()
+            .any(|channel| is_cloud_account_channel(&channel.channel_type)));
+    }
+
+    #[test]
+    fn a_contact_who_wrote_from_an_other_email_merges_into_the_person() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let juan = company.juan.clone();
+        // x@gmail.com wrote to the tenant first, and is a contact; y@gmail.com wrote to another
+        // tenant, where it stays.
+        let mailer = rg_provision(store, LC_TENANT, EMAIL_CHANNEL, "x@gmail.com");
+        let elsewhere = rg_provision(store, OTHER_TENANT, EMAIL_CHANNEL, "y@gmail.com");
+        let mailer_channel = store.ilks[&mailer].channels[0].clone();
+        let update =
+            up_emails(store, &juan, json!(["X@gmail.com", "y@gmail.com"])).expect("merged");
+        assert!(update.changed);
+        assert_eq!(update.merged, vec![mailer.clone()]);
+        assert_eq!(update.answer["merged_from"], json!([mailer]));
+        assert_eq!(
+            update.answer["emails"],
+            json!(["x@gmail.com", "y@gmail.com"])
+        );
+        // The contact's channel moved to Juan whole, its id included; the contact is an alias.
+        let key = canonical_ich_key(EMAIL_CHANNEL, "x@gmail.com", LC_TENANT);
+        assert_eq!(store.ich_lookup.get(&key), Some(&juan));
+        assert!(store.ilks[&juan].channels.contains(&mailer_channel));
+        assert!(store.ilks[&mailer].channels.is_empty());
+        assert_eq!(store.aliases[&mailer].canonical_ilk_id, juan);
+        assert!(store.alias_snapshot(&mailer).is_some());
+        assert_eq!(
+            store.ich_lookup.get(&canonical_ich_key(
+                EMAIL_CHANNEL,
+                "y@gmail.com",
+                OTHER_TENANT
+            )),
+            Some(&elsewhere)
+        );
+        // Dropped from the list, the address is nobody's again.
+        up_emails(store, &juan, json!(["y@gmail.com"])).unwrap();
+        assert_eq!(store.ich_lookup.get(&key), None);
+    }
+
+    #[test]
+    fn an_other_email_is_never_an_account_an_ed_or_another_persons() {
+        let mut company = le_company();
+        let store = &mut company.store;
+        let (juan, carlos) = (company.juan.clone(), company.carlos.clone());
+        ed4_create(store, LC_TENANT, "Eva", None, Some("eva@acme.example")).expect("Eva is born");
+        // Pedro registered with an email and no Fluxbee Cloud login.
+        let pedro = rg_provision(store, LC_TENANT, "slack", "U-pedro");
+        rg_register(
+            store,
+            &pedro,
+            LC_TENANT,
+            json!({"display_name": "Pedro", "email": "pedro@acme.com"}),
+        )
+        .expect("registered");
+        up_emails(store, &carlos, json!(["c.medina@gmail.com"])).expect("Carlos's");
+        // Ana's Fluxbee Cloud login, charged to another tenant; a signup still pending.
+        sc_account(store, OTHER_TENANT, "ana@other.example");
+        sc_account_provision(store, LC_TENANT, "pending@acme.com").expect("a signup");
+        let before = store.ilks.clone();
+        for (emails, code) in [
+            // Juan's own account, Marta's email, Ana's login, a pending signup's, Pedro's vouched
+            // email, Carlos's other email, Eva's address.
+            (json!(["juan@acme.com"]), "INVALID_REQUEST"),
+            (json!(["new@x.example", "Marta@acme.com"]), ADDRESS_TAKEN),
+            (json!(["ana@other.example"]), ADDRESS_TAKEN),
+            (json!(["pending@acme.com"]), ADDRESS_TAKEN),
+            (json!(["pedro@acme.com"]), ADDRESS_TAKEN),
+            (json!(["c.medina@gmail.com"]), ADDRESS_TAKEN),
+            (json!(["eva@acme.example"]), ADDRESS_TAKEN),
+            // No email, twice, too many.
+            (json!(["juan at home"]), "INVALID_REQUEST"),
+            (json!(["a@b.example", " A@B.example"]), "INVALID_REQUEST"),
+            (
+                json!([
+                    "1@a.example",
+                    "2@a.example",
+                    "3@a.example",
+                    "4@a.example",
+                    "5@a.example",
+                    "6@a.example"
+                ]),
+                "INVALID_REQUEST",
+            ),
+        ] {
+            let err = up_emails(store, &juan, emails.clone()).unwrap_err();
+            assert_eq!(le_code(err), code, "{emails}");
+        }
+        // None of it changed anything.
+        assert_eq!(store.ilks, before);
+        // A refusal never repeats the address (FINDINGS A-232).
+        let (_, detail) = ed_refusal(up_emails(store, &juan, json!(["juan at home"])).unwrap_err());
+        assert!(!detail.contains("juan at home"), "{detail}");
     }
 
     #[test]

@@ -12171,7 +12171,7 @@ fn enforce_cloud_relay_content(
             cloud_claimed_tenant(params.get("tenant_id"), action)?;
             only_fields(
                 Some(params),
-                &["tenant_id", "ilk_id", "display_name", "phones"],
+                &["tenant_id", "ilk_id", "display_name", "phones", "emails"],
             )?;
         }
         "update_tenant" => {
@@ -18012,7 +18012,7 @@ fn admin_action_summary(action: &str) -> &'static str {
             "Fluxbee Cloud's alone (through its door, SY.cloud): remove one position of the claimed tenant's legal entity by its id; refused while another position reports to it or a responsibility names it as approver (POSITION_HAS_REPORTS)."
         }
         "update_person" => {
-            "Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phones or both (phones the whole list, each a channel of the person in identity's SHM; [] removes them all); never the email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED)."
+            "Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phones, other emails or more (phones and emails each the whole list, each a channel of the person in identity's SHM; [] removes them all; a contact who wrote first from one of the emails merges into the person); never the account's email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED)."
         }
         "delete_tenant" => {
             "Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable."
@@ -19240,8 +19240,8 @@ fn admin_action_body_required_fields(action: &str) -> Vec<serde_json::Value> {
 
 fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
     match action {
-        // Either or both (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract"); never
-        // the email.
+        // Any of them (docs/digital-executive-v1-layer-3.md §14 "Step 1's contract", FINDINGS
+        // A-503); never the account's email.
         "update_person" => vec![
             admin_action_body_field(
                 "display_name",
@@ -19252,6 +19252,11 @@ fn admin_action_body_optional_fields(action: &str) -> Vec<serde_json::Value> {
                 "phones",
                 "array<string>",
                 "The person's phones, the whole list, at most 5: each 6 to 15 digits, with a + first if it has one, and only spaces, dots, hyphens or brackets between, kept as its digits; [] removes them all.",
+            ),
+            admin_action_body_field(
+                "emails",
+                "array<string>",
+                "The person's other emails, the whole list, at most 5, never the account's email: each one address, trimmed and lowercased; [] removes them all.",
             ),
         ],
         // SY.identity always pages a legal entity: its whole may pass a frame.
@@ -21266,10 +21271,11 @@ fn admin_action_request_notes(action: &str) -> Vec<&'static str> {
         ],
         "update_person" => vec![
             CLOUD_IDENTITY_WRITE_NOTE,
-            "Sent to the primary's SY.identity as ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?}: a registered person's informative data, either or both (INVALID_REQUEST, 400, with neither). display_name is text of at most 128 bytes, not blank nor with a control character. phones is the person's whole list, at most 5, none twice; [] removes them all.",
+            "Sent to the primary's SY.identity as ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?, emails?}: a registered person's informative data, any of them (INVALID_REQUEST, 400, with none). display_name is text of at most 128 bytes, not blank nor with a control character. phones and emails are each the person's whole list, at most 5, none twice; [] removes them all. SY.identity checks everything before it changes anything.",
             "Each phone is a channel `phone` of the person in their tenant's scope, which every node reads in the identity SHM (docs/digital-executive-v1-layer-3.md §14, step 2's contract): kept as its digits, with the + when it starts with one, 6 to 15 of them; spaces, dots, hyphens and brackets dropped, anything else INVALID_REQUEST. A number another person of the tenant holds answers ADDRESS_TAKEN (409), one a marked ILK keeps ILK_DELETED (409).",
-            "Never the email, the key of the person's account: the request has no field for it, and SY.identity refuses any field it does not take (INVALID_REQUEST).",
-            "The answer is {status, ilk_id, display_name, phones}, as they stand after the change.",
+            "Each other email (FINDINGS A-503) is a channel `email` of the person in their tenant's scope, where identity's provision finds it, so a mail from it reaches the tenant's nodes as the person: one address, trimmed and lowercased, anything else INVALID_REQUEST. Never the account's email, the Fluxbee Cloud login or the vouched email (INVALID_REQUEST). ADDRESS_TAKEN (409) for an ED's address, another person's Fluxbee Cloud login (a pending signup's included), another person's vouched email of the tenant or another person's email of the tenant; ILK_DELETED (409) while a marked ILK keeps it. A contact of the tenant who wrote first from it (a temporary person) merges into the person, as a registration merges one: their channels move to the person, and the contact's ILK stays an alias of theirs.",
+            "Never the account's email, the key of the person's account: the request has no field for it, and SY.identity refuses any field it does not take (INVALID_REQUEST).",
+            "The answer is {status, ilk_id, display_name, phones, emails}, as they stand after the change, and merged_from, the contacts merged, when there were any.",
             "404 ILK_NOT_FOUND (no active ILK with that id), 400 INVALID_ILK_TYPE (not a person), 409 ILK_TENANT_MISMATCH (a person of another tenant), 403 PERSON_IS_AN_ED (an ED, whose name, surname and email are born once).",
             "503 DB_NOT_READY changed nothing and carries payload.retryable true: ask again.",
         ],
@@ -31320,6 +31326,10 @@ mod tests {
                     "display_name": "Ana",
                     "phones": ["+54 11 5555 0100"],
                 }),
+            ),
+            (
+                "update_person",
+                json!({ "tenant_id": t, "ilk_id": TEST_ILK, "emails": ["ana.home@example.com"] }),
             ),
         ] {
             assert!(

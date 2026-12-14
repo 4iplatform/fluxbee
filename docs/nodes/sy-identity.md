@@ -495,8 +495,10 @@ SY.admin, which stamps the tenant Cloud claims; the operator and Archi read it.
   nobody (`holder_gone`).
 - The structure is the ILK's document, at most 1 MiB, written as `legal-<uuid>_<hash16>.json` in
   the people folder like a person's; `ILK_GET` leaves it out and names its hash.
-- `ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phone?}` changes a registered person's name
-  and phone; never the email, the key of the person's account, and never an ED's data.
+- `ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?, emails?}` changes a registered
+  person's name, phones and other emails, each list whole; a contact who wrote first from one of the
+  emails merges into the person (FINDINGS A-503). Never the account's email, the key of the
+  person's account, and never an ED's data.
 
 ## Delete marks, purge removes
 

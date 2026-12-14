@@ -630,11 +630,23 @@ outside its structure.
   `total`; a position whose holder is gone reads `"holder": null, "holder_gone": "ilk:…"`.
   `document_hash` names the version a page is of. `ILK_GET` of the legal entity names its
   `document_hash` and leaves its document out, which may pass a frame.
-- **`ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phone?}`** (`update_person`): a person's
-  informative data, either or both, a `null` phone removing it. The person is an active human of
-  the claimed tenant (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`), never an ED,
-  whose name, surname and email are born once (`PERSON_IS_AN_ED`). The email is never changed: it
-  is the key of the person's account. Answers `{ilk_id, display_name, phone}`.
+- **`ILK_UPDATE_PERSON {tenant_id, ilk_id, display_name?, phones?, emails?}`** (`update_person`):
+  a person's informative data, any of them, each list whole (at most 5, `[]` removes them all),
+  all checked before anything changes. The person is an active human of the claimed tenant
+  (`ILK_NOT_FOUND`, `INVALID_ILK_TYPE`, `ILK_TENANT_MISMATCH`), registered, never an ED, whose
+  name, surname and email are born once (`PERSON_IS_AN_ED`). A phone is a channel `phone` of the
+  tenant's scope; another person's of the tenant answers `ADDRESS_TAKEN`.
+  - **The other emails** (FINDINGS A-503) are channels `email` of the tenant's scope, where the
+    provision's third step finds them, so a mail from one reaches the tenant's nodes as the person.
+    Never the account's email, the `cloud` login or the vouched one (`INVALID_REQUEST`): it is the
+    key of the person's account and never changes. `ADDRESS_TAKEN` for what an earlier step of the
+    provision finds first (an ED's address, another person's login, a pending signup's included),
+    another person's vouched email of the tenant, or the key another person holds; `ILK_DELETED`
+    while a marked ILK keeps it. A temporary person of the tenant who holds the key (a contact who
+    wrote first) merges into the person, as a registration merges one, and stays an alias.
+  - Answers `{ilk_id, display_name, phones, emails}`, and `merged_from` when a contact merged.
+  - A channel the person no longer holds leaves no row in the database (FINDINGS A-505): before
+    0.1.217 a removed phone came back at SY.identity's next start.
 
 ---
 

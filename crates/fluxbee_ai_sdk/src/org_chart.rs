@@ -114,7 +114,9 @@ pub struct Person {
     pub name: Option<String>,
     /// A Digital Executive: a virtual person.
     pub is_ed: bool,
-    /// Their email, as an IO writes to them (`person_address`): an ED's own, or a person's login.
+    /// Their emails: first the one an IO writes to them (`person_address`), an ED's own or a
+    /// person's login; then a person's other emails, their channels `email` of the tenant's scope
+    /// (FINDINGS A-503), each once.
     pub emails: Vec<String>,
     /// Their phones: their channels `phone` of the tenant's scope.
     pub phones: Vec<String>,
@@ -153,6 +155,31 @@ fn key(ilk: &str) -> String {
     ilk.trim().to_ascii_lowercase()
 }
 
+/// The addresses of `channel` that the person `ilk` holds in the scope of `tenant`, sorted, each
+/// once.
+fn held_in_tenant(
+    ichs: &[IdentityIchOption],
+    channel: &str,
+    tenant: &str,
+    ilk: &str,
+) -> Vec<String> {
+    let mut addresses: Vec<String> = ichs
+        .iter()
+        .filter(|option| {
+            option.channel_type.eq_ignore_ascii_case(channel)
+                && option.scope.eq_ignore_ascii_case(tenant)
+                && option
+                    .ilks
+                    .iter()
+                    .any(|held| held.ilk_id.eq_ignore_ascii_case(ilk))
+        })
+        .map(|option| option.address.clone())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
 impl OrgChart {
     /// The structure `document`, with the people of `ilks` (the active ILKs of the identity SHM)
     /// and their channels in `ichs`, of `tenant`.
@@ -177,20 +204,18 @@ impl OrgChart {
             .iter()
             .filter(|ilk| ilk.ilk_type.trim() == "human" && holders.contains(&key(&ilk.ilk_id)))
             .map(|ilk| {
-                let mut phones: Vec<String> = ichs
-                    .iter()
-                    .filter(|option| {
-                        option.channel_type.eq_ignore_ascii_case(PHONE_CHANNEL)
-                            && option.scope.eq_ignore_ascii_case(tenant)
-                            && option
-                                .ilks
-                                .iter()
-                                .any(|held| held.ilk_id.eq_ignore_ascii_case(&ilk.ilk_id))
-                    })
-                    .map(|option| option.address.clone())
-                    .collect();
-                phones.sort();
-                phones.dedup();
+                let mut emails: Vec<String> =
+                    person_address(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id)
+                        .into_iter()
+                        .collect();
+                for other in held_in_tenant(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id) {
+                    if !emails
+                        .iter()
+                        .any(|email| email.eq_ignore_ascii_case(&other))
+                    {
+                        emails.push(other);
+                    }
+                }
                 let person = Person {
                     ilk: ilk.ilk_id.clone(),
                     name: ilk
@@ -200,10 +225,8 @@ impl OrgChart {
                         .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(&ilk.ilk_id))
                         .map(ToString::to_string),
                     is_ed: ilk.is_virtual,
-                    emails: person_address(ichs, EMAIL_CHANNEL, tenant, &ilk.ilk_id)
-                        .into_iter()
-                        .collect(),
-                    phones,
+                    emails,
+                    phones: held_in_tenant(ichs, PHONE_CHANNEL, tenant, &ilk.ilk_id),
                 };
                 (key(&ilk.ilk_id), person)
             })
@@ -1348,6 +1371,41 @@ pub(crate) mod tests {
         // Short words match nothing alone, and nothing that matches is no error.
         assert_eq!(chart.search(Some("de la"), None)["matched"], 6);
         assert_eq!(chart.search(Some("aeronaves"), None)["matched"], 0);
+    }
+
+    #[test]
+    fn a_persons_other_emails_follow_their_login_each_once() {
+        let (ilks, mut ichs) = people();
+        // Carlos's other emails (FINDINGS A-503), and his login written as a channel of the tenant
+        // too, as a merged contact leaves it.
+        for address in [
+            "c.medina@gmail.com",
+            "carlos@lab.test",
+            "a.carlos@home.example",
+        ] {
+            ichs.push(ich("email", address, TENANT, ilks[2].clone()));
+        }
+        // An email of another tenant's scope is not his here.
+        ichs.push(ich(
+            "email",
+            "carlos@other.example",
+            "tnt:00000000-0000-4000-8000-0000000000ff",
+            ilks[2].clone(),
+        ));
+        let chart = OrgChart::new(document(), &ilks, &ichs, TENANT);
+        let found = chart.search(Some("entregas"), None);
+        assert_eq!(
+            found["positions"][0]["holder"]["email"],
+            json!([
+                "carlos@lab.test",
+                "a.carlos@home.example",
+                "c.medina@gmail.com"
+            ])
+        );
+        // Any of them names him.
+        let named = chart.members_named("<C.Medina@gmail.com>");
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].ilk, CARLOS);
     }
 
     #[test]

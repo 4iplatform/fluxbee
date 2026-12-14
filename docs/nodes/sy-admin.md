@@ -460,7 +460,7 @@ it:
 - The legal entity's actions and `update_person` name the tenant Cloud claims and carry only the
   fields SY.identity takes, besides `tenant_id`: `set_legal_entity` `name`; `set_position`
   `position`; `remove_position` `id`; `get_legal_entity` `limit` and `cursor`; `update_person`
-  `ilk_id`, `display_name` and `phone`. The tenant stays: SY.identity checks the positions, the
+  `ilk_id`, `display_name`, `phones` and `emails`. The tenant stays: SY.identity checks the positions, the
   holders and the person against it.
 - Most actions accept only a fixed set of fields (`only_fields`). The exposure actions carry
   their own and never a `tenant_id`: `publish_exposure` `label` and `upstream`;
@@ -725,7 +725,7 @@ registration, is Cloud's the same way.
 | `set_legal_entity` `{tenant_id, name}` | `LEGAL_ENTITY_SET` | SY.cloud@motherbee alone |
 | `set_position` `{tenant_id, position}` | `LEGAL_ENTITY_SET_POSITION` | SY.cloud@motherbee alone |
 | `remove_position` `{tenant_id, id}` | `LEGAL_ENTITY_REMOVE_POSITION` | SY.cloud@motherbee alone |
-| `update_person` `{tenant_id, ilk_id, display_name?, phone?}` | `ILK_UPDATE_PERSON` | SY.cloud@motherbee alone |
+| `update_person` `{tenant_id, ilk_id, display_name?, phones?, emails?}` | `ILK_UPDATE_PERSON` | SY.cloud@motherbee alone |
 | `get_legal_entity` `{tenant_id, limit?, cursor?}` | `LEGAL_ENTITY_GET` | the operator (`GET /hives/{hive}/identity/tenants/{tenant_id}/legal-entity?limit=&cursor=`), the executor, Archi, SY.cloud@motherbee |
 
 - **Sent to the primary,** `SY.identity@motherbee`, whatever hive the path names
@@ -2600,7 +2600,7 @@ sentence; `GET /admin/actions/{action}` has the full text, the fields and an exa
 | `set_legal_entity` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): name the claimed tenant's legal entity. The first call creates its ILK, of type legal_entity, its id fixed by the tenant; a later one renames it (created false). |
 | `set_position` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): write one position of the claimed tenant's legal entity, whole, created or replaced: its id, name, reports_to, holder and responsibilities. SY.identity checks the whole structure and refuses the change with each rule it breaks. |
 | `remove_position` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): remove one position of the claimed tenant's legal entity by its id; refused while another position reports to it or a responsibility names it as approver (POSITION_HAS_REPORTS). |
-| `update_person` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phone or both (a null phone removes it); never the email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED). |
+| `update_person` | — (no HTTP route) | Fluxbee Cloud's alone (through its door, SY.cloud): change a registered person's display_name, phones, other emails or more (phones and emails each the whole list, each a channel of the person in identity's SHM; [] removes them all; a contact who wrote first from one of the emails merges into the person); never the account's email, the key of the person's account, and never an ED's data (PERSON_IS_AN_ED). |
 | `delete_tenant` | `DELETE /hives/{hive}/identity/tenants/{tenant_id}` | Mark one identity tenant deleted, i.e. disable it (reversible; name/domain stay reserved). No ILK is marked: its people stay usable. |
 | `restore_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/restore` | Undo the deleted mark of one tenant: it comes back as it was. |
 | `purge_tenant` | `POST /hives/{hive}/identity/tenants/{tenant_id}/purge` | Physically and finally remove one tenant ALREADY marked deleted and the ILKs marked in it. |
