@@ -60,7 +60,7 @@ use crate::tasks_tools::{
     arguments, not_confirmed_error, tool_error, within, TaskTimers, NOT_CONFIRMED, TOO_LONG,
 };
 use crate::text_payload::{build_text_response_with_options, TextResponseOptions};
-use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles, FILES_WAIT};
+use crate::turn_files::{files_errors, files_input, NamedFiles, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::write_first::{
     mailbox_of, name_matches, open_conversation, resolve_to, words_of, Mailbox, Recipient,
@@ -1269,14 +1269,14 @@ impl CaseAccess {
         })
     }
 
-    /// The files `names` names, of the turn, once those that may still come are here
-    /// (`TurnFiles::named_when_here`), or the tool's refusal.
+    /// The files `names` names, of the turn, once those that may still come are here, until the
+    /// turn's deadline (`TurnFiles::named_when_here`), or the tool's refusal.
     async fn files(
         &self,
         tool: &str,
         names: &[String],
     ) -> Result<std::result::Result<NamedFiles, Value>> {
-        self.files.named_when_here(tool, names, FILES_WAIT).await
+        self.files.named_when_here(tool, names).await
     }
 
     /// Sends `text` now into `conversation`, as a turn's answer goes (§3.3), with the message it

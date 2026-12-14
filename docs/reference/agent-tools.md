@@ -1423,12 +1423,12 @@ Read a text file from this hive's blob store, by its blob name.
   - A text file (csv, json, md, html, txt, logs…), judged by its content, whatever its name: a piece with a NUL byte, as binary files have, is `not_text`. Bytes that are not UTF-8 become U+FFFD, as in an attachment.
   - Files up to 10 MiB. Each call returns up to 64 KiB of text from `offset`, in bytes of the text, cut where a character starts; read on from `next_offset`.
   - Up to 192 KiB of text in all for one message, over all its calls.
-  - It waits up to 20 s for a blob still on its way from another hive.
+  - It waits for a blob on its way from another hive until 20 s after the message came.
 - **Returns:** `{status: "ok", blob_name, size_bytes, offset, text, next_offset}`: the text from `offset`, the whole text's size in bytes, and where the next piece starts (null at the end).
 - **Errors:**
   - `invalid_blob_name`: `blob_name` is not a blob's name, `<name>_<hash16>.<ext>`: use the name an attachment shows, whole.
   - `not_text`: The piece read has a NUL byte: the file is binary, not text. It cannot be read.
-  - `not_found`: No blob of this hive has that name, after waiting 20 s for one on its way, or what is there is not that blob.
+  - `not_found`: No blob of this hive has that name, waited for until 20 s after the message came, or what is there is not that blob.
   - `too_large`: The file is over 10 MiB, the most it reads.
   - `read_budget_exhausted`: This message has read 192 KiB of blob text, the most one message reads. Not retryable within this message: answer with what you have read; a later message can read on.
 

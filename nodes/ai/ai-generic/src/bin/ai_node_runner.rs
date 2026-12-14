@@ -22,18 +22,18 @@ use fluxbee_ai_sdk::{
     AiUserArtifact, AlarmKept, AskCapabilityTool, BetweenEdsTurn, CapabilityConversation,
     CapabilityDirectory, CaseCloseTool, CaseConversation, CaseId, CaseJoin, CaseJoining,
     CaseNoteTool, CaseOpenTool, CasePassTool, CaseReadTool, CaseTellTool, CaseToolsProvider,
-    CaseWriteTool, Cases, ControlRequest, ExpiredCase, FunctionCallingConfig, FunctionCallingModel,
-    FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult, FunctionRunInput,
-    FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile, LanceDbThreadStateStore,
-    MenuContract, Message, MessageContract, ModelInputOptions, ModelSettings, NoAnswerTool,
-    NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool, OwnFile, OwnFileEditTool,
-    OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles, OwnFilesToolsProvider,
-    ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot, SpeaksAsStatus, Task,
-    TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers, TaskToolsProvider,
-    TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateStore,
-    ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch, TurnAnswer,
-    TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE, MESSAGE_FILES_MAX,
-    MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
+    CaseWriteTool, Cases, ControlRequest, ExpiredCase, FilesDeadline, FunctionCallingConfig,
+    FunctionCallingModel, FunctionCallingRunner, FunctionLoopItem, FunctionLoopRunResult,
+    FunctionRunInput, FunctionToolProvider, FunctionToolRegistry, HiveAiConfig, KeptFile,
+    LanceDbThreadStateStore, MenuContract, Message, MessageContract, ModelInputOptions,
+    ModelSettings, NoAnswerTool, NodeRuntime, OrgChart, OrgChartRead, OrgChartSource, OrgChartTool,
+    OwnFile, OwnFileEditTool, OwnFileReadTool, OwnFileRefusal, OwnFileState, OwnFiles,
+    OwnFilesToolsProvider, ResolvedModelInput, RuntimeConfig, RuntimeLoad, RuntimeLoadSnapshot,
+    SpeaksAsStatus, Task, TaskAddTool, TaskCloseTool, TaskListTool, TaskMoveTool, TaskTimers,
+    TaskToolsProvider, TenantSource, ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool,
+    ThreadStateStore, ThreadStateToolsProvider, ToolCard, ToolCatalog, ToolErrorCode, ToolRunWatch,
+    TurnAnswer, TurnCopies, TurnFiles, TurnOrigin, UsageRecorder, BETWEEN_EDS_FUSE,
+    MESSAGE_FILES_MAX, MSG_PING, MSG_STATUS, NO_ANSWER_TOOL,
 };
 use fluxbee_sdk::identity::{list_ilks_from_hive_config, IdentityIlkOption};
 use fluxbee_sdk::managed_control_plane::{
@@ -81,9 +81,6 @@ const READ_BLOB_PIECE_BYTES: usize = 64 * 1024;
 /// The most text `read_blob` returns to one message, in bytes, over all its calls: the tool loop
 /// sends every piece back to the model on each of its turns, up to `DEFAULT_MAX_TURNS`.
 const READ_BLOB_BUDGET_BYTES: usize = 192 * 1024;
-/// How long `read_blob` waits for a blob still on its way from another hive: as long as a turn
-/// waits for its files (`FILES_WAIT`), looking every half second.
-const READ_BLOB_WAIT: Duration = fluxbee_ai_sdk::FILES_WAIT;
 /// The files one reply carries at most: its channel's IO sends them in one message. A file holds
 /// what the model wrote in one call.
 const REPLY_FILES_MAX: usize = MESSAGE_FILES_MAX;
@@ -436,18 +433,20 @@ struct ReadBlobTool {
     /// The store: the node's own (`BlobConfig::default()`), which the motherbee and the workers
     /// share through Syncthing.
     blob: fluxbee_sdk::blob::BlobConfig,
-    /// How long it waits for a blob still on its way from another hive (`READ_BLOB_WAIT`).
-    wait: Duration,
+    /// When it stops waiting for a blob still on its way from another hive: the turn's deadline
+    /// for its files (`FilesDeadline`), so a file the turn already waited for is looked for once
+    /// (FINDINGS A-502).
+    due: FilesDeadline,
     /// The text, in bytes, it may still return to this message (`READ_BLOB_BUDGET_BYTES`).
     budget: std::sync::Mutex<usize>,
 }
 
 impl ReadBlobTool {
-    /// `read_blob` for one message, with the whole budget.
-    fn new(blob: fluxbee_sdk::blob::BlobConfig, wait: Duration) -> Self {
+    /// `read_blob` for one message, with the whole budget, waiting for a blob until `due`.
+    fn new(blob: fluxbee_sdk::blob::BlobConfig, due: FilesDeadline) -> Self {
         Self {
             blob,
-            wait,
+            due,
             budget: std::sync::Mutex::new(READ_BLOB_BUDGET_BYTES),
         }
     }
@@ -476,6 +475,11 @@ struct BehaviorContext {
     /// message as its IO wrote it; and, on the turn a task is due in, that task, which `task_move`
     /// sets again, and its case.
     origin: TurnOrigin,
+    /// When the turn stops waiting for the files it starts with (`FilesDeadline`): `FILES_WAIT`
+    /// from its message, or its task's fire. Its message's blobs, a capability's later result's,
+    /// the files its tools name and `read_blob`'s all wait until then, so a file that never comes
+    /// is waited for once (FINDINGS A-502).
+    files_due: FilesDeadline,
     /// Whether a tool has run in this message's tool loop (`ToolRunWatch`): a failure after that
     /// is never answered as retryable, since sending the message again would run the tool again.
     tool_ran: AtomicBool,
@@ -502,6 +506,7 @@ impl BehaviorContext {
             trace_id: Some(msg.routing.trace_id.clone()),
             conversation: origin.conversation.clone(),
             origin,
+            files_due: FilesDeadline::default(),
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_turn(msg)),
             copies: Arc::default(),
@@ -525,6 +530,7 @@ impl BehaviorContext {
             trace_id: Some(fire.routing.trace_id.clone()),
             conversation,
             origin,
+            files_due: FilesDeadline::default(),
             tool_ran: AtomicBool::new(false),
             answer: Arc::new(TurnAnswer::of_task(task)),
             copies: Arc::default(),
@@ -987,9 +993,10 @@ impl AiNode for GenericAiNode {
         };
 
         // The message's files from another hive come by Syncthing in 11 to 14 s, after it
-        // (docs/digital-executive-v1-files.md §6): its turn waits for them, `FILES_WAIT` at most in
-        // all from here, before the model reads them (FINDINGS A-338).
-        let files_until = std::time::Instant::now() + fluxbee_ai_sdk::FILES_WAIT;
+        // (docs/digital-executive-v1-files.md §6): its turn waits for them until its deadline,
+        // `FILES_WAIT` from the message (`FilesDeadline`), before the model reads them (FINDINGS
+        // A-338); its tools wait for none past it (A-502).
+        let files_until = behavior_ctx.files_due;
         // A capability's later result carries the files it returned as attachments
         // (docs/digital-executive-v1-layer-3.md §14, step 4), waited for as `ask_capability` waits
         // for those of an answer. Those that arrived are the turn's, which its answer carries unless
@@ -998,7 +1005,7 @@ impl AiNode for GenericAiNode {
             let missing = fluxbee_ai_sdk::wait_for_files(
                 &fluxbee_sdk::blob::BlobConfig::default(),
                 &behavior_ctx.origin.returned,
-                files_until.saturating_duration_since(std::time::Instant::now()),
+                files_until.left(),
             )
             .await;
             if !missing.is_empty() {
@@ -1021,9 +1028,7 @@ impl AiNode for GenericAiNode {
             if msg.meta.msg_type.eq_ignore_ascii_case("user") {
                 let options = ModelInputOptions {
                     multimodal: matches!(&behavior, NodeBehavior::AiChat(ai) if ai.multimodal),
-                    blob_wait: Some(
-                        files_until.saturating_duration_since(std::time::Instant::now()),
-                    ),
+                    blob_wait: Some(files_until.left()),
                     ..ModelInputOptions::default()
                 };
                 match resolve_model_input_from_payload_with_options(&msg.payload, &options).await {
@@ -1570,7 +1575,7 @@ impl GenericAiNode {
     ) -> fluxbee_ai_sdk::Result<Option<AiChatAnswer>> {
         let credential = self.resolve_ai_credential(engine.provider).await?;
         let output_schema = contract.and_then(MessageContract::output_schema);
-        let files = Arc::new(TurnFiles::of_turn(&ctx.origin));
+        let files = Arc::new(TurnFiles::of_turn(&ctx.origin).due_by(ctx.files_due));
         let tool_registry = self.build_tool_registry(ctx, &files)?;
         let tool_count = tool_registry.definitions().len();
         let output_contract_mode = match contract {
@@ -2128,7 +2133,7 @@ impl GenericAiNode {
         }
         registry.register(Arc::new(ReadBlobTool::new(
             fluxbee_sdk::blob::BlobConfig::default(),
-            READ_BLOB_WAIT,
+            files().due(),
         )))?;
         // Publishing ACTION: expose it only when the node has a resolved identity (vault).
         // Publishing is tenant-scoped by the producer's router-stamped identity (resolved
@@ -6663,8 +6668,9 @@ impl AgentTool for ReadBlobTool {
                     readable_size(READ_BLOB_BUDGET_BYTES as u64)
                 ),
                 format!(
-                    "It waits up to {} s for a blob still on its way from another hive.",
-                    READ_BLOB_WAIT.as_secs()
+                    "It waits for a blob on its way from another hive until {} s after the \
+                     message came.",
+                    fluxbee_ai_sdk::FILES_WAIT.as_secs()
                 ),
             ],
             present_when: "always: every hive with agents has a blob store".to_string(),
@@ -6741,9 +6747,9 @@ impl AgentTool for ReadBlobTool {
                 ToolErrorCode::new(
                     "not_found",
                     format!(
-                        "No blob of this hive has that name, after waiting {} s for one on its \
-                         way, or what is there is not that blob.",
-                        READ_BLOB_WAIT.as_secs()
+                        "No blob of this hive has that name, waited for until {} s after the \
+                         message came, or what is there is not that blob.",
+                        fluxbee_ai_sdk::FILES_WAIT.as_secs()
                     ),
                 ),
                 ToolErrorCode::new(
@@ -6793,7 +6799,7 @@ impl AgentTool for ReadBlobTool {
         }
         let read = async {
             let blob = fluxbee_sdk::blob::BlobToolkit::new(self.blob.clone())?;
-            let wait = fluxbee_sdk::blob::ResolveRetryConfig::steady(self.wait);
+            let wait = fluxbee_sdk::blob::ResolveRetryConfig::steady(self.due.left());
             blob.read_blob_by_name_with_retry(blob_name, READ_BLOB_MAX_BYTES, wait)
                 .await
         };
@@ -15112,15 +15118,15 @@ mod tests {
 
     // --- agent-tools-v1 §6.2.1: read_blob ---
 
-    /// `read_blob` for one message, over a blob store of its own, waiting `wait` for a missing
-    /// blob.
+    /// `read_blob` for one message, over a blob store of its own, waiting for a missing blob until
+    /// `wait` from now, its turn's deadline.
     fn read_blob_tool(blob_root: &Path, wait: Duration) -> ReadBlobTool {
         ReadBlobTool::new(
             fluxbee_sdk::blob::BlobConfig {
                 blob_root: blob_root.to_path_buf(),
                 ..fluxbee_sdk::blob::BlobConfig::default()
             },
-            wait,
+            FilesDeadline::after(wait),
         )
     }
 
@@ -15262,6 +15268,44 @@ mod tests {
             assert_eq!(answer["retryable"], json!(false));
         }
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// A-502: `read_blob` waits for a blob on its way until the turn's deadline for its files
+    /// (`FilesDeadline`), and past it looks once: the turn waited for its attachments before the
+    /// model read them, so a file that never comes is waited for once in a turn.
+    #[tokio::test]
+    async fn read_blob_waits_until_the_turns_deadline_only() {
+        let (store, root) = temp_blob_store();
+        let (elsewhere, other_hive) = temp_blob_store();
+        let late = stored(&elsewhere, b"MANZANA-2657", "codigo.txt", "text/plain");
+        let (from, to) = (elsewhere.resolve(&late), store.resolve(&late));
+        let tool = read_blob_tool(&root, Duration::from_millis(1500));
+        let syncthing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // Whole at once, as Syncthing renames a file it brings into place.
+            let part = to.with_extension("part");
+            fs::create_dir_all(to.parent().expect("prefix")).expect("prefix dir");
+            fs::copy(from, &part).expect("Syncthing brings it");
+            fs::rename(part, to).expect("into place");
+        });
+        let answer = read_blob_at(&tool, &late.blob_name, 0).await;
+        syncthing.await.expect("Syncthing");
+        assert_eq!(
+            answer["text"],
+            json!("MANZANA-2657"),
+            "waited for: {answer}"
+        );
+
+        tokio::time::sleep(tool.due.left()).await;
+        let started = std::time::Instant::now();
+        let answer = read_blob_at(&tool, "nunca_0123456789abcdef.txt", 0).await;
+        assert_eq!(answer["error_code"], json!("not_found"), "{answer}");
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "past the deadline it is looked for once"
+        );
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(other_hive);
     }
 
     /// The line of a cut attachment names its blob and the byte offset where the text stopped, and

@@ -293,7 +293,9 @@ Two of the checked facts still stand:
 - **What it reads:**
   - its hive's store, which the motherbee and the workers share through Syncthing (on in PROD);
   - across tenants (A-106);
-  - it waits up to 20 s for a blob still on its way from another hive.
+  - it waits for a blob still on its way from another hive until 20 s after the message came: the turn's one
+    deadline for its files, which its attachments were waited for until already, so past it a blob is looked for
+    once (FINDINGS A-502).
 - **Limits:**
   - files up to 10 MiB, the attachment cap;
   - each call returns at most 64 KiB of text from `offset`, cut on a character boundary;

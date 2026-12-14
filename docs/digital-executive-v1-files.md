@@ -60,10 +60,13 @@ on Monday the ED forwards it with `forward`, as the forwards do now.
   unless the ED makes it again.
 - A name that is no file of the turn, or that names two, is refused (`no_such_file`, `two_files_named`) and nothing
   goes. The card says which files the turn has.
-- A file a name finds that is not in the blob yet, a message's or an alarm's from another hive, is waited for, 20 s
-  at most, looked for every half second (§6); one that does not come is refused, `file_not_here`, which may be tried
-  again, and one past the 30 days the blob keeps a file is gone, `file_gone` (§3). Since 0.1.216 (FINDINGS A-500):
-  before, a file not here was refused as gone.
+- A file a name finds that is not in the blob yet, a message's or an alarm's from another hive, is waited for until
+  the turn's deadline, 20 s after its message came or its alarm fired, looked for every half second (§6); one that does
+  not come is refused, `file_not_here`, which may be tried again, and one past the 30 days the blob keeps a file is
+  gone, `file_gone` (§3). Since 0.1.216 (FINDINGS A-500): before, a file not here was refused as gone. The deadline
+  is the turn's one (`FilesDeadline`, FINDINGS A-502): the message's files were waited for before the model read
+  them, so a tool's wait and `read_blob`'s end with it, and past it a file is looked for once. A capability asked in
+  the turn returns files of its own, waited for 20 s from its answer.
 - At most 8 files a message (`REPLY_FILES_MAX`, as a reply), each within the bounds a made file has today.
 - `files` and `forward` go together: the forward's files and the named ones, the ED's after the forward's.
 - What the ED's answer and the case's line say: *"…, with pedidos-semana.xlsx"*.
@@ -93,7 +96,8 @@ on Monday the ED forwards it with `forward`, as the forwards do now.
 - **From another hive** the file comes by Syncthing (`fluxbee-blob`), whose watcher scans a change 10 s after it
   (`fsWatcherDelayS`): 11 to 14 s measured on 8.x (§6), where the IO waits 5 s (FINDINGS A-338). Not this design's: an ED's files
   never cross hives. Since 0.1.216 an ED's node waits for the files of the message it answers, 20 s at most in all,
-  and for a file a tool names (§2), looking every half second (A-338's ED part, A-500).
+  and for a file a tool names (§2), looking every half second (A-338's ED part, A-500); all within the turn's one
+  deadline, so a file that never comes is waited for once (A-502).
 
 ## 5. What it changes
 

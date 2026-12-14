@@ -14,7 +14,8 @@
 //!   alarm never go in it by themselves.
 //! - **A name finds one file,** whatever its case: one it is not, or two it is, are refused, and
 //!   nothing goes. A file it finds that is not in the blob yet is waited for while the blob may
-//!   still get it (`TurnFiles::named_when_here`); one past the days the blob keeps a file is gone.
+//!   still get it, until the turn's one deadline (`TurnFiles::named_when_here`, `FilesDeadline`);
+//!   one past the days the blob keeps a file is gone.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -35,12 +36,40 @@ use crate::turn_origin::TurnOrigin;
 /// sends them in one message.
 pub const MESSAGE_FILES_MAX: usize = 8;
 
-/// How long a turn waits for files not yet in its hive's blob, for all it waits for at once: those
-/// a capability returns (docs/digital-executive-v1-layer-3.md §14, step 4), those a tool names
-/// (`TurnFiles::named_when_here`) and those of the message it answers
-/// (`ModelInputOptions::blob_wait`), and ai.generic's `read_blob` for a blob: past the 11 to 14 s
-/// Syncthing takes between two hives (docs/digital-executive-v1-files.md §6).
+/// How long a turn waits for files not yet in its hive's blob, past the 11 to 14 s Syncthing takes
+/// between two hives (docs/digital-executive-v1-files.md §6): from its start for the files it
+/// starts with (`FilesDeadline`), and from a capability's answer for the files that answer returns
+/// (docs/digital-executive-v1-layer-3.md §14, step 4).
 pub const FILES_WAIT: Duration = Duration::from_secs(20);
+
+/// When a turn stops waiting for the files it starts with that are not in its hive's blob yet:
+/// `FILES_WAIT` after it starts. One deadline for all its waits, so a file that never comes is
+/// waited for once in a turn (FINDINGS A-502): those of the message it answers
+/// (`ModelInputOptions::blob_wait`), those of a capability's later result, those a tool names
+/// (`TurnFiles::named_when_here`) and the blobs ai.generic's `read_blob` reads. Past it, a file is
+/// looked for once. A capability asked in the turn returns files of its own, waited for
+/// `FILES_WAIT` from its answer (`TurnFiles::join_returned`).
+#[derive(Debug, Clone, Copy)]
+pub struct FilesDeadline(Instant);
+
+impl FilesDeadline {
+    /// The deadline `wait` from now.
+    pub fn after(wait: Duration) -> Self {
+        Self(Instant::now() + wait)
+    }
+
+    /// The time left until it: none once it passed.
+    pub fn left(&self) -> Duration {
+        self.0.saturating_duration_since(Instant::now())
+    }
+}
+
+impl Default for FilesDeadline {
+    /// The deadline of a turn that starts now: `FILES_WAIT` from now.
+    fn default() -> Self {
+        Self::after(FILES_WAIT)
+    }
+}
 
 /// What the tools that take `files` name their refusals with (their cards' `errors`).
 const NO_SUCH_FILE: &str = "no_such_file";
@@ -112,6 +141,9 @@ pub struct TurnFiles {
     /// The blob store a made file is written to when something takes it, and where a returned
     /// one is waited for: the node's own.
     blob: BlobConfig,
+    /// When the turn stops waiting for its files not in the blob yet (`FilesDeadline`): those of
+    /// its message, of its alarm and of a capability's later result, that a tool names.
+    due: FilesDeadline,
 }
 
 impl Default for TurnFiles {
@@ -263,6 +295,7 @@ impl TurnFiles {
             held,
             returned: Mutex::default(),
             blob: BlobConfig::default(),
+            due: FilesDeadline::default(),
         }
     }
 
@@ -289,6 +322,19 @@ impl TurnFiles {
     pub fn in_blob(mut self, blob: BlobConfig) -> Self {
         self.blob = blob;
         self
+    }
+
+    /// These files, waited for until `due`: the deadline of the turn, which started with its
+    /// message or its task's fire, before these files were gathered (`FilesDeadline`).
+    pub fn due_by(mut self, due: FilesDeadline) -> Self {
+        self.due = due;
+        self
+    }
+
+    /// When the turn stops waiting for its files (`FilesDeadline`): ai.generic's `read_blob` waits
+    /// for a blob until then too.
+    pub fn due(&self) -> FilesDeadline {
+        self.due
     }
 
     /// The files made, whatever a call that panicked holding them left.
@@ -413,20 +459,22 @@ impl TurnFiles {
         AnswerFiles { made, returned }
     }
 
-    /// `named`, once the files `names` names that may still come are in the blob, `wait` at most
-    /// for all of them (`wait_for_files`): a file of a message from another hive comes by Syncthing
-    /// in 11 to 14 s (docs/digital-executive-v1-files.md §6). Those are the files of the message, of
-    /// the alarm and of capabilities that a name alone finds, within the days the blob keeps a file
-    /// (`on_their_way`); one that does not come is refused, `file_not_here`, and nothing goes.
+    /// `named`, once the files `names` names that may still come are in the blob, until the turn's
+    /// deadline at most for all of them (`FilesDeadline`, `wait_for_files`): a file of a message
+    /// from another hive comes by Syncthing in 11 to 14 s (docs/digital-executive-v1-files.md §6).
+    /// Those are the files of the message, of the alarm and of capabilities that a name alone
+    /// finds, within the days the blob keeps a file (`on_their_way`); one that does not come is
+    /// refused, `file_not_here`, and nothing goes. The turn waited for its message's files before
+    /// the model read them, so past the deadline one that did not come is looked for once
+    /// (FINDINGS A-502).
     pub(crate) async fn named_when_here(
         &self,
         tool: &str,
         names: &[String],
-        wait: Duration,
     ) -> Result<std::result::Result<NamedFiles, Value>> {
         let awaited = self.on_their_way(names);
         if !awaited.is_empty() {
-            wait_for_files(&self.blob, &awaited, wait).await;
+            wait_for_files(&self.blob, &awaited, self.due.left()).await;
         }
         self.named(tool, names)
     }
@@ -891,7 +939,8 @@ mod tests {
 
     /// A-500: a file of the message not in the blob yet is waited for, and named once it comes; one
     /// that does not come is not here yet, which trying again may mend; one past the days the blob
-    /// keeps a file is gone, and not waited for.
+    /// keeps a file is gone, and not waited for. A-502: all until the turn's one deadline, past
+    /// which a file is looked for once, however often it is named.
     #[tokio::test]
     async fn a_named_file_on_its_way_is_waited_for() {
         let (root, other_hive) = (blob_root("on-its-way"), blob_root("on-its-way-elsewhere"));
@@ -901,8 +950,9 @@ mod tests {
             spool_day: days_ago(BLOB_ACTIVE_RETAIN_DAYS + 1),
             ..received(&other_hive, "factura.pdf", b"%PDF-1.7 factura")
         };
-        let files =
-            TurnFiles::new(vec![late.clone(), never, old], Vec::new()).in_blob(store(&root));
+        let files = TurnFiles::new(vec![late.clone(), never, old], Vec::new())
+            .in_blob(store(&root))
+            .due_by(FilesDeadline::after(Duration::from_millis(1500)));
         let syncthing = {
             let (from, to, late) = (other_hive.clone(), root.clone(), late.clone());
             tokio::spawn(async move {
@@ -911,37 +961,48 @@ mod tests {
             })
         };
         let named = files
-            .named_when_here(
-                "case_write",
-                &names(&["pedido.pdf"]),
-                Duration::from_secs(5),
-            )
+            .named_when_here("case_write", &names(&["pedido.pdf"]))
             .await
             .expect("arguments")
             .expect("it came");
         syncthing.await.expect("Syncthing");
         assert_eq!(named.blobs, [late]);
 
+        let started = Instant::now();
         let refusal = files
-            .named_when_here(
-                "case_tell",
-                &names(&["remito.pdf"]),
-                Duration::from_millis(600),
-            )
+            .named_when_here("task_add", &names(&["factura.pdf"]))
+            .await
+            .expect("arguments")
+            .expect_err("gone");
+        assert_eq!(code(&refusal), FILE_GONE);
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "not waited for"
+        );
+
+        let refusal = files
+            .named_when_here("case_tell", &names(&["remito.pdf"]))
             .await
             .expect("arguments")
             .expect_err("it did not come");
         assert_eq!(code(&refusal), FILE_NOT_HERE);
         assert_eq!(refusal["retryable"], json!(true));
+        assert!(
+            files.due().left() < Duration::from_millis(100),
+            "it waited until the deadline"
+        );
 
         let started = Instant::now();
         let refusal = files
-            .named_when_here("task_add", &names(&["factura.pdf"]), Duration::from_secs(5))
+            .named_when_here("case_write", &names(&["remito.pdf"]))
             .await
             .expect("arguments")
-            .expect_err("gone");
-        assert_eq!(code(&refusal), FILE_GONE);
-        assert!(started.elapsed() < Duration::from_secs(4), "not waited for");
+            .expect_err("it did not come");
+        assert_eq!(code(&refusal), FILE_NOT_HERE);
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "past the deadline it is looked for once"
+        );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other_hive);
     }

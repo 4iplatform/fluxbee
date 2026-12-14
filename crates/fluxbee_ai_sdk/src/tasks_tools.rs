@@ -51,7 +51,7 @@ use crate::tasks::{
     one_line, task_mark, PendingTasks, Task, TaskId, TaskPayload, TASK_DUE_MAX, TASK_DUE_MIN,
     TASK_LIST_SHOWN, TASK_OUTCOME_MAX_CHARS, TASK_PENDING_MAX, TASK_WHAT_MAX_CHARS,
 };
-use crate::turn_files::{files_errors, files_input, TurnFiles, FILES_WAIT};
+use crate::turn_files::{files_errors, files_input, TurnFiles};
 use crate::turn_origin::TurnOrigin;
 use crate::{AiSdkError, Result};
 
@@ -1044,7 +1044,7 @@ impl AgentTool for TaskAddTool {
         };
         let files = match access
             .files
-            .named_when_here(TASK_ADD_TOOL, &args.files, FILES_WAIT)
+            .named_when_here(TASK_ADD_TOOL, &args.files)
             .await?
         {
             Ok(files) => files,

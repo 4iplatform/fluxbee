@@ -158,8 +158,8 @@ pub use thread_state_tools::{
     ThreadStateDeleteTool, ThreadStateGetTool, ThreadStatePutTool, ThreadStateToolsProvider,
 };
 pub use turn_files::{
-    alarm_kept_prompt_block, wait_for_files, AnswerFiles, KeptFile, TurnFiles, FILES_WAIT,
-    MESSAGE_FILES_MAX,
+    alarm_kept_prompt_block, wait_for_files, AnswerFiles, FilesDeadline, KeptFile, TurnFiles,
+    FILES_WAIT, MESSAGE_FILES_MAX,
 };
 pub use turn_origin::{Forwardable, TurnOrigin};
 pub use usage::{AiAccount, UsageRecorder, UsageRecorderStats, USAGE_RECORDER_QUEUE};
