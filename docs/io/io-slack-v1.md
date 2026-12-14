@@ -40,7 +40,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    - Out of v1: streamed text, suggested prompts, feedback buttons and `app_context_changed`.
    - The Tasks tab, on by default, is turned off in the manifest.
 5. **No paid Slack plan** (2026-12-14: *"si esta forma requiere plan pago no es posible hacerla... no plan pago"*).
-   v1 rests only on what works on Slack's free plan; to be checked live on a free workspace before it is built.
+   v1 rests only on what works on Slack's free plan. Checked live on io-slack-test, a Free workspace, the same day
+   (§3): the DM, a mention, replies in a thread and at the top level, both status methods and streamed text all work.
 
 **Directions the operator gave for later topics** (2026-12-14), settled in their turn:
 
@@ -90,7 +91,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - a basic developer sandbox is free, "intended to be used for development and application testing purposes", with
     at most eight full members, archived after a month unused.
 - **Checked live on io-slack-test** (2026-12-14; a test app, "Fluxbee agent test", by Socket Mode; `team.billing.info`
-  answered the plan as `''`, which Slack does not document, so the plan is still to confirm):
+  answered the plan as `''`, which Slack does not document; the operator confirmed in Slack that the workspace is
+  on the Free plan, *"es Free"*):
   - the app shows the AGENT label; "Agents & tools" is in the rail; the DM has only Messages and About (the Tasks tab
     is off); "Agent sessions" appears in the sidebar once a status is set;
   - events: `app_home_opened` (tab `messages`) when the DM is opened, `message.im`, and `app_mention` once the app is
