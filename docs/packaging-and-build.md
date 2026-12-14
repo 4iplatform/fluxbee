@@ -295,7 +295,10 @@ the problem of whoever connects a Cloud, not of the backend.
   (whose steps go through SY.admin, so it resumes a deployment under way instead of failing a step
   meanwhile); the rest of the core keeps serving with the old binaries until the boot of the new
   orchestrator restarts it in order (A-45). Details in [07-operaciones.md](history/07-operaciones.md)
-  §6.1. The `postinst` creates each core service's state directory, `state/sy-deploy` among them.
+  §6.1. On a removal the `prerm` stops every unit the package installs, named in its `ALL_UNITS`
+  (`sy-orchestrator` first), and disables `sy-orchestrator`, the only one the `postinst` enables;
+  `build-deb.sh` refuses to build a package that installs a unit `ALL_UNITS` does not name (A-508).
+  The `postinst` creates each core service's state directory, `state/sy-deploy` among them.
 - [`scripts/make-deb.sh`](../scripts/make-deb.sh) — build entrypoint for devs.
 - [07-operaciones.md](history/07-operaciones.md) — deploy and lifecycle (add_hive, update, roles).
 - [14-runtime-rollout-motherbee.md](history/14-runtime-rollout-motherbee.md) — runtimes update channel.

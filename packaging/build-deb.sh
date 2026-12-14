@@ -298,6 +298,17 @@ echo "/etc/fluxbee/hive.yaml.example" > "$DEST/DEBIAN/conffiles"
 install -m0755 packaging/deb-preinst "$DEST/DEBIAN/preinst"
 install -m0755 packaging/deb-postinst "$DEST/DEBIAN/postinst"
 install -m0755 packaging/deb-prerm "$DEST/DEBIAN/prerm"
+# The prerm's removal stops the units it names in ALL_UNITS; a unit installed above and missing
+# there would keep running after `apt remove` (FINDINGS A-508).
+PRERM_UNITS="$(sed -n 's/^ALL_UNITS="\(.*\)"$/\1/p' packaging/deb-prerm)"
+for unit_file in "$DEST"/lib/systemd/system/*.service; do
+  unit="$(basename "$unit_file" .service)"
+  case " $PRERM_UNITS " in
+    *" $unit "*) ;;
+    *) echo "build-deb: packaging/deb-prerm's ALL_UNITS does not name $unit, which this package installs" >&2
+       exit 1 ;;
+  esac
+done
 
 echo "== [5/5] dpkg-deb =="
 install -d "$ROOT_DIR/dist"

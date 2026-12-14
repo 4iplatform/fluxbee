@@ -10,7 +10,12 @@
 # runs a replaced binary, in its start order. Stopping the whole core here left the motherbee
 # 70-86 s without router, identity or admin on every upgrade.
 #
-# Removal: stop every service and disable the ones the package enabled.
+# Removal: stop every unit the package installs, sy-orchestrator first so its watchdog restarts
+# none of the rest, and disable sy-orchestrator, the only one the postinst enables (the
+# orchestrator starts the others and enables none). packaging/build-deb.sh refuses to build a
+# package that installs a unit this list does not name (FINDINGS A-508: SY.cloud, SY.web and
+# SY.blob, renamed in 0.1.182, were left running by `apt remove`).
+ALL_UNITS="sy-orchestrator sy-cloud sy-web sy-blob sy-edge sy-frontdesk-gov sy-deploy sy-wf-rules sy-timer sy-cognition sy-identity sy-storage sy-vault sy-architect sy-admin sy-opa-rules sy-config-routes rt-gateway"
 set -e
 if [ -d /run/systemd/system ]; then
     case "$1" in
@@ -20,14 +25,10 @@ if [ -d /run/systemd/system ]; then
             done
             ;;
         *)
-            for s in sy-orchestrator io-cloud io-blob sy-edge sy-frontdesk-gov sy-deploy sy-wf-rules sy-timer \
-                     sy-cognition sy-identity sy-storage sy-vault sy-architect sy-admin \
-                     sy-opa-rules sy-config-routes rt-gateway; do
+            for s in $ALL_UNITS; do
                 systemctl stop "$s.service" >/dev/null 2>&1 || true
             done
             systemctl disable sy-orchestrator.service >/dev/null 2>&1 || true
-            systemctl disable io-cloud.service >/dev/null 2>&1 || true
-            systemctl disable io-blob.service >/dev/null 2>&1 || true
             ;;
     esac
 fi
