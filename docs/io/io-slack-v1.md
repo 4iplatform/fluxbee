@@ -24,6 +24,9 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 ## 2. What was decided
 
 1. **Slack's agent app, not a classic bot** (2026-12-14, the ask above). The ED's Slack app is declared an agent.
+   **Reopened the same day:** the operator asks whether the ED can be in Slack as a member, as a person is (§3, "Other
+   ways in"). My first reading, that every new app must be an agent, was wrong: the rule binds only an app that turns
+   the Agents feature on.
 2. **One IO per ED, each ED with its own Slack app** (2026-12-14: *"si, vamos con la idea 2, un IO por ED"*).
    - The ED's app in a workspace is the ED's address in Slack, as its mailbox is in mail.
    - Its node covers the whole workspace.
@@ -59,13 +62,46 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 ## 3. Slack's facts that shape it
 
 - **The agent app** is a Slack app with the agent feature on (`features.agent_view`, `agent_description`, the scope
-  `assistant:write`); Slack gives the interface and the app brings its own model. "New apps can only use the Agent
-  messaging experience" (2026-06-30).
+  `assistant:write`); Slack gives the interface and the app brings its own model. An app that turns the Agents
+  feature on gets one of two messaging experiences, and "Newly created apps can only use the Agent messaging
+  experience" (the App Home page); the older Assistant one ends with `assistant_view` in February 2027. An app without
+  the feature is still a classic bot: a bot user with the Messages tab (`chat:write`, `im:history`, `message.im`).
   - Its surfaces: the top bar's entry with the agent label, the Messages tab (a DM, suggested prompts, its threads in
     a timeline), the split view, a status with a stop button, streamed text, feedback buttons, what the person is
     looking at (`app_context_changed`), and a Tasks tab that is on by default.
   - In channels it is a member like any bot: invited, mentioned, answering in threads.
   - Guests can't use agents; some AI features need a paid plan; Slack offers a free developer sandbox.
+- **Other ways in** (docs.slack.dev and Slack's and Salesforce's policies, read 2026-12-14 for the reopened topic 1):
+  - **A member account driven by its user token.** "User tokens represent workspace members"; "Write actions with
+    user tokens are performed as if by the user themselves". An app installed by that member gets the user scopes it
+    asks for, and the events of what that member can "see". Slack prefers bot tokens: "Unlike user tokens, they're not
+    tied to a user's identity"; "using bot tokens is usually for the best". Not stated: user-token events over Socket
+    Mode. The agent features are set up as the bot's (`assistant:write` is a bot scope).
+  - **Its costs:** Slack sets no limit of members; the app still counts among a free workspace's 10 (whether an app
+    installed with a user token counts is not stated). On a paid plan every active member is billed; bots are free
+    (the Fair Billing Policy).
+  - **The Marketplace:** user token scopes "should only be used when your app is acting as your authenticating user";
+    submissions that use them unnecessarily are returned; "DON'T impersonate a user on a workspace when sending
+    messages".
+  - **Not a way in for a conversational member:** incoming webhooks only post; the RTM API is closed to apps with
+    granular permissions, and classic apps can no longer be made; Slack's MCP server acts as a person and pushes
+    nothing.
+- **The rules that bind any way in:**
+  - Salesforce's Artificial Intelligence Acceptable Use Policy (updated 2025-12-11), part of the acceptable use policy
+    that Slack's own points to, covers "third party products, applications or functionality that interoperate with
+    services offered by Salesforce, that incorporate artificial intelligence". Its §6: "Customers must disclose to end
+    users when they are interacting directly with automated systems ... unless there is a human in the loop", and
+    "Customers may not deceive end users or consumers by misrepresenting content generated through automated means as
+    human generated". A breach is "a material breach of the Main Services Agreement". The customer is the company
+    whose workspace it is.
+  - The acceptable use policy: no "Impersonate another person, entity, or Salesforce ... or otherwise misrepresent
+    themselves or the source of any communication". Slack's developer policy: no "impersonation of Users or otherwise
+    allowing for false representations within the Application"; no training an LLM on Slack's data "under any
+    circumstances".
+  - Not stated anywhere read: that a member account must belong to one person. The user terms speak of invited people
+    "over the legal age".
+  - So an ED in Slack has to say it is an AI. An agent app's label says it; a member account has to say it in its name
+    or profile.
 - **One app, one bot user, one identity.** `chat:write.customize` changes one message's name and icon only.
 - **One door per app:** its one HTTPS Request URL (a 2xx within 3 s), or Socket Mode (up to 10 sockets, each event to
   any one of them; not allowed on the Marketplace). No subscription by channel: the app gets the conversations it is
@@ -105,6 +141,23 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - the app gets its own posts back as `message.im` with a `bot_id`, and a `message_changed` for each streamed edit;
   - one of its own posts came twice, likely Slack sending again events whose ack waited behind the test's answers
     (it answered in line, some 9 s each): the ack goes at once, the work after.
+- **Threads and sessions** (docs.slack.dev, read 2026-12-14 for topic 2):
+  - In the agent's DM, Slack groups the app's conversations into threads, shown in a timeline above the composer. The
+    app may answer at the top level or in the thread (`thread_ts`).
+  - An agent session is "thread-based and scoped to a single thread in a conversation, like a channel or DM"; the
+    status methods take that thread.
+  - Slack's design guidance: "Agent responses should be made in threads"; "DMs can be more conversational, but
+    responses in channels should be minimal and added as threads"; private information goes only through DMs,
+    private channels or ephemeral messages; in channels, "act on `app_mention` events rather than on every message".
+  - A thread's reply carries `thread_ts`, its root's ts (seen live too). A top-level message carries none, so nothing
+    in it points to an earlier thread. A reply also sent to the channel comes as the subtype `thread_broadcast`.
+  - Messages without a mention come only with `message.channels` (`channels:history`) or `message.groups`
+    (`groups:history`). No page says whether an agent gets the replies in its thread without a mention.
+  - `conversations.replies` reads a thread (the `*:history` scopes). An internal app keeps Tier 3 and up to 1,000
+    messages a call; an unlisted app's installs since 2025-05-29 get 1 call a minute and 15.
+  - Group DMs come as `message.mpim` (`mpim:history`); whether an agent can join one is not stated.
+  - `assistant_thread_started` is for assistant apps; for an agent app it no longer means the DM was opened, which
+    `app_home_opened` with the tab `messages` tells.
 - **Making and removing an app by script:** `apps.manifest.create` makes one from a manifest (a configuration token,
   a person's for one workspace, lasting 12 h; about one call a minute); an install needs a person's OAuth consent, or
   Add to Slack's `apps.managedInstall`; `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all
@@ -121,6 +174,19 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     `display_name`, read from identity at each check, goes in every `Outbound`, never in the node's config; the
     node's address is registered on the ED (`ILK_ADD_CHANNEL`);
   - row 11's endpoint of the node's own is "built with the first node that needs it".
+- **A message's conversation** (nodes/io/skeleton/src/inbound.rs, `conversation_ids`): the IO names one of three kinds,
+  and the skeleton makes the thread id from it, so the IO keeps nothing:
+  - `thread`: a conversation and a thread inside it (`NativeThread`);
+  - `channel`: one conversation that everyone who writes there shares (`PersistentChannel`);
+  - `pair`: the IO's address and the other party (`DirectPair`). A conversation the ED opens to write first gets the
+    same id, so the person's answers fall in it.
+- **What hangs on the thread:** the ED's memory is per thread and agent (the last 20 turns travel with each message),
+  and a case keeps its conversations by thread: a message from the case's person in one of them renews its reply
+  route, so the ED answers the last message ([digital-executive-v1-cases](../digital-executive-v1-cases.md)).
+- **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
+  split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
+  always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
+  cannot place, is to ask cognition, which reads the content.
 - **SY.edge has two kinds of row:**
   - A fan-out row, built for io.wapp. It acks 200 at once and broadcasts the raw body with Meta's signature to an
     IO family, whose nodes each keep their own. It answers Meta's GET challenge and holds no secret.
