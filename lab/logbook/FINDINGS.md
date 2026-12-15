@@ -80,8 +80,8 @@ no change required
 
 ### Identity, vault and SY.admin
 
-- A-511 🔵 To talk: a contact who becomes a registered person leaves their open cases behind, so the ED
-  does not speak to them of their own matter (low; the Slack IO's topic 3 rests on it).
+- A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
+  registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
 - A-379 🔵 A channel a person already holds, added under a new id, answers `DUPLICATE_ICH`; the same
   for a node's `add_channels` (low).
@@ -1223,9 +1223,11 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-511 🔵 [identity, AI SDK] to talk — A contact who becomes a registered person leaves their cases behind
+### A-511 🔵 [identity, AI SDK] with the Slack IO — A contact who becomes a registered person leaves their cases behind
 
 An ED keeps a case's people by their ILK (`case_people`, and `case_conversations.person_ilk`), and compares it as it is (`of_person`, `arrived`, crates/fluxbee_ai_sdk/src/cases.rs). Nothing on the AI side follows an ILK that became another. A contact who wrote first becomes a registered person in two ways. (1) A registration with their email (`register_human`): the person's ILK is another one, which a mail finds first since A-455; the contact's temporary ILK is not merged, since `register_ilk` looks for the email in `identification.email` (`ilk_holding_email`, src/bin/sy_identity.rs) and a contact holds it as a channel `email` of the tenant, so it also stays in `list_ilks`. (2) `update_person`'s `emails` (A-503), which merges the contact and leaves its ILK an alias for an hour. Either way, in a new thread the turn does not mark the case as the writer's, and by A-486's rule the ED does not bring it up: someone who asks for their own quote is asked what they write about. In the thread the case holds, the case is shown, but their message does not renew its reply route. To talk: a registration absorbs the contact that holds its email in the tenant, as `update_person` does, and the ED's cases follow a merge (the SDK reads the alias region since A-507). The Slack IO's topic 3 rests on it, for a Slack member registered after they wrote (docs/io/io-slack-v1.md) (low; found 2026-12-15 preparing that topic, read in the code, not seen live).
+
+**The root, and the way** (2026-12-15, the Slack IO's topic 3; the operator: *"es un ICH mas que se crea relacionado al ID de slack.. lo demas ya existe"*): a registration looks for its email in `identification.email` alone (`ilk_holding_email`), never among the ICHs, where a contact holds it, so one person ends up with two ILKs. It must find the ILK that has that email as an ICH of the tenant and complete that one: the person's ILK does not change, and their cases stay theirs. What is left is `update_person`'s merge, of two ILKs that already exist: the ED's cases must follow its alias. It goes with the Slack IO's build, which brings people who write before they are registered.
 
 ### A-510 🔵 [texts] — Names and comments that drifted
 

@@ -85,14 +85,27 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
      those that are neither a mention nor in one of the ED's threads.
    - **A message outside a thread that goes back to an older talk of the channel** opens a new conversation. Placing it
      in the older one is cognition's, later (A-136), and what counts as old is settled there.
+8. **Who writes, topic 3 closed** (2026-12-15: *"como lo describis esta bien, es un ICH mas que se crea relacionado al
+   ID de slack.. lo demas ya existe. el ID SLACK<->ICH lo guarda el nodo IO. asi cerraria"*).
+   - **A writer is their ILK, read in identity's shared memory.** A person's Slack id in that workspace is one more ICH
+     of their ILK, beside their login, their emails and their phones.
+   - **A registered person's first message from Slack** finds no Slack ICH yet. Slack also gives their email, already an
+     ICH of their ILK: the IO finds the ILK by it, and the Slack ICH is added to that same ILK. From the next message on
+     the Slack ICH finds them by itself, with their position and their cases.
+   - **Someone with no ILK** gets a temporary one from identity, as on any IO, with both ICHs and the name Slack gives,
+     never their job title (2026-12-14: *"esto quedaria como registro temporal, camino frontdesk entonces.. para que se
+     pueda registrar naturalmente si lo requiere, no el puesto pero si emial nombre"*). The IO hands nobody to the
+     frontdesk (R7). A registration, the frontdesk's or Fluxbee Cloud's, completes that same ILK.
+   - **Another ED** has its Slack ICH in the shared memory already, registered by its own IO (row 10). **Someone of
+     another company** gets a temporary ILK with their Slack ICH, and their email only if Slack gives it.
+   - **The IO's node keeps which ICH each Slack id is,** in its own store, where the index of its threads is (item 7).
+   - **Used as it is:** the lookup by ICH, the temporary ILK, an ICH added to an ILK (`ILK_ADD_CHANNEL`).
+   - **New:** in the skeleton, a writer with two ICHs (today a writer brings one address); in identity, a temporary ILK
+     with a name (`ILK_PROVISION` takes none), and a registration that completes the ILK of someone who wrote first,
+     where today it makes a second one (FINDINGS A-511).
 
 **Directions the operator gave for later topics** (2026-12-14), settled in their turn:
 
-- **Who writes (topic 3):** *"esto seria solo si pertenecen a la empresa ... quedaria como registro temporal, camino
-  frontdesk entonces.. para que se pueda registrar naturalmente si lo requiere, no el puesto pero si emial nombre"*.
-  A Slack member of the company joins their person; anyone else stays a temporary person, and the frontdesk registers
-  them with their email and name (never their job title) when needed. It touches R7 (an IO has no frontdesk of its
-  own) and the contact circuit ([digital-executive-v1-design](../digital-executive-v1-design.md) §9).
 - **Two EDs in one channel (topic 4):** *"lo unico que me preocupa ... es que se pueda tomar el workspace completo con
   dos EDs a la vez ... que la charla fluya igual que en el emial, veremos como pararla, tema para despues"*. The ED–ED
   talk's stop is still open ([digital-executive-v1-design](../digital-executive-v1-design.md) §8, 2026-11-25).
@@ -232,6 +245,16 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     not stated.
   - `users.lookupByEmail` finds a member by their email (`users:read.email`, 50 or more a minute), for writing first
     later. `user_change` tells when a profile changes.
+- **Channels** (docs.slack.dev, read 2026-12-15 for topic 4):
+  - `users.conversations` with the bot's token lists the channels the app is in. `member_joined_channel` names who
+    invited a member (`inviter`); whether an app gets it for its own invitation is not stated, nor what tells it that it
+    was taken out.
+  - `conversations.info` gives a channel's name, whether it is private, its `is_shared` and `is_ext_shared` flags and,
+    when asked, how many members it has; `conversations.members`, who they are.
+  - A bot's message carries `bot_id` and `bot_profile`. Whether `message.channels` brings other apps' messages, and
+    whether a bot's mention fires `app_mention`, is not stated: for the next live test, with two apps.
+  - `chat.postEphemeral` shows one member of a channel a message nobody else sees, but its delivery "is not guaranteed"
+    and it does "not persist across reloads": no way to answer someone in private.
 - **Making and removing an app by script** (read again 2026-12-15):
   - `apps.manifest.create` makes one from a manifest. It answers the `app_id`, the credentials (`client_id`,
     `client_secret`, `verification_token`, `signing_secret`) and an `oauth_authorize_url`; with `generate_app_token`
@@ -265,15 +288,33 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **What hangs on the thread:** the ED's memory is per thread and agent (the last 20 turns travel with each message),
   and a case keeps its conversations by thread: a message from the case's person in one of them renews its reply
   route, so the ED answers the last message ([digital-executive-v1-cases](../digital-executive-v1-cases.md)).
-- **Who a writer is** (read 2026-12-15 for topic 3):
-  - The skeleton looks the writer's address up in identity's shared memory: an ED's; for a mail address, a Fluxbee
-    Cloud login; then the address in the tenant. Otherwise identity makes a temporary person. A Slack address skips the
-    mail's step, so a registered person who writes from Slack would reach the ED as a stranger: not their place in the
-    legal entity (`writer_relation`, crates/fluxbee_ai_sdk/src/org_chart.rs), nor their cases.
-  - An IO may add a channel to a person (`ILK_ADD_CHANNEL`), merging into them the temporary one made before
+- **Who a writer is** (read 2026-12-15 for topic 3; [identity](../reference/identity.md) §2.5, §2.6):
+  - A person is their ILK, and each ICH (a type and an address) is a channel they are reached on. The skeleton looks the
+    writer's address up in identity's shared memory: an ED's; for a mail address, a Fluxbee Cloud login; then the
+    address in the tenant. Otherwise identity makes a temporary ILK.
+  - A Slack address skips the mail's step, so a registered person who never wrote from Slack would reach the ED as a
+    stranger, without their place in the legal entity (`writer_relation`, crates/fluxbee_ai_sdk/src/org_chart.rs) or
+    their cases. §2's item 8 settles it.
+  - An IO may add an ICH to a person (`ILK_ADD_CHANNEL`), merging into them the temporary ILK made before
     (`merge_from_ilk_id`, the same tenant). Nothing checks the caller's own tenant: the ED design's §9 decided it, and
     it is not built.
   - A contact who is registered later leaves their open cases behind, in mail too: FINDINGS A-511.
+- **What a channel finds built, made for mail** (read 2026-12-15 for topic 4):
+  - Who reads a mail is in its text: io.email.imap puts `From`, `To` and `Cc` at its head
+    ([io-email-imap-v1](io-email-imap-v1.md) §7), since what the ED must see goes in the text (stage 2 §3). In a channel
+    "in pieces" the skeleton joins the texts of a window, so a head would repeat in each piece.
+  - The ED may leave a message unanswered (`no_answer`, crates/fluxbee_ai_sdk/src/no_answer.rs), one "that others got
+    too and is theirs to deal with" among them. Stage 2 §1 left groups to their IO: "the ED reads and decides whether
+    to answer".
+  - A `copy`: the ED's turn runs and notes what matters, and nothing it writes is sent. Another ED's answer to someone
+    else comes as one (`ed_answer`, nodes/io/email/src/notice.rs). A machine's mail is noted the same way (`machine`).
+  - The bound: after 5 answers to one address in one thread within 10 minutes, its next mails are kept and no model runs
+    (`loop_bound`). It is counted in io-email and not in the skeleton, since that pace is normal in a chat.
+  - The EDs of one legal entity talk inside Fluxbee, never through a channel, with a fuse of 20 messages per root
+    ([the ED's layer 3](../digital-executive-v1-layer-3.md), step 3). On channels of messages a problem passed goes one
+    to one, "never a group" (its §6).
+  - A chat's message waits in the skeleton's window before the ED gets it: `io.consolidate_seconds`, 60 to 180 s, 60 by
+    default, per writer and conversation (stage 2 §2, which names Slack).
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
@@ -294,14 +335,16 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   all of them.
 - **One node for the whole workspace with every ED's app inside:** it breaks row 10, where an IO works for one ED.
 - **MCP as the ED's channel** (§2, item 3).
+- **The email as who a Slack writer is** (topic 3's first proposal): outside the identity scheme. The operator,
+  2026-12-15: *"fluxbee reconoce a alguien por su ilk... y para eso esta la SHM donde leer quien es"*. The email is one
+  of the ICHs that lead to an ILK.
 
 ## 6. To talk, from the outside in, one at a time
 
 1. ~~The ED's way into Slack and its face~~: closed (§2, items 1 and 4): an agent app per ED.
 2. ~~The conversations~~: closed (§2, item 7): a DM is one per person, a channel's thread is one, and the ED follows
    its threads.
-3. Who writes: a Slack member as a person in identity (their Slack id, their email, a stranger, another company's
-   people).
+3. ~~Who writes~~: closed (§2, item 8): a writer is their ILK, and their Slack id is one more ICH of it.
 4. The channels: the DM always open; a channel registered on the ED's node; when the ED answers there; which cases it
    speaks of in front of everyone; two EDs in one channel.
 5. The app's life: made from a manifest, by hand or by API, by Add to Slack later; installed by an admin's click; its
