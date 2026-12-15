@@ -356,8 +356,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     and offer paid plans before it's approved, including while you work toward the minimum installation requirement".
   - **To get in:** the app installed on "10 or more active workspaces" (used in the last 28 days, no sandboxes); public
     pages for the product, its support and its privacy policy; a first review of up to 10 business days, then one of
-    up to 10 weeks. Once in, the app is "locked": a change of its configuration, features or scopes is reviewed again,
-    up to 6 weeks. "Slack does not charge for Marketplace inclusion".
+    up to 10 weeks. Once in, the listed app is "locked": a change of its configuration, features or scopes is reviewed
+    again, up to 6 weeks. "Slack does not charge for Marketplace inclusion".
   - **What is listed is one app, with one bot.** One app per ED needs Add to Slack: the listed app is the manager, and
     it makes each ED's in the customer's workspace. For customers that is the pilot, by invitation, asked for with a
     form. The manager needs token rotation and a written plan for a leak of its tokens. An app made by hand is another
@@ -368,10 +368,11 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - **What may be kept.** In the Marketplace, for an app with the agent feature on: "DON'T store any Slack data you
     obtain. Store metadata instead and pull in data in real time if needed, i.e. zero-copy". Out of it, the terms let
     an app store what it gets, with "explicit authorization from the organization installing your Application" and kept
-    "to the minimum necessary".
+    "to the minimum necessary". Whether the first one reaches the apps that a manager makes is not stated.
   - **Permissions:** in the Marketplace only those in use ("DON'T include scopes in your submitted app intended for
-    future functionality"), against topic 5's care of asking for the later ones from the start; there a manager
-    installs an app again with nobody's click. The `*:history` ones go through "an enhanced review".
+    future functionality"), against topic 5's care of asking for the later ones from the start. An ED's app would not
+    need that care there: its manager adds a permission at any time (`apps.manifest.update`) and installs it again with
+    nobody's click, and no page speaks of a review for it. The `*:history` ones go through "an enhanced review".
   - **Reading what was said before:** by Slack's table, an app that lives only where it was made is "internal", with
     full limits. The note of 2025-05-29 lowers them to 1 call a minute and 15 messages for apps "commercially
     distributed outside of the Marketplace", and no page says how Slack tells one from the other. The events that
