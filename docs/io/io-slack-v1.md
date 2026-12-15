@@ -278,7 +278,26 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     `apps.managedInstall`. `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all tokens associated
     with a single installation".
 - **Add to Slack** (2026-12-11): a manager app creates, installs and manages one Slack app per agent; on its own
-  workspace without setup, for distributed apps by invitation.
+  workspace without setup, for distributed apps by invitation. Read again 2026-12-15 for topic 5:
+  - `apps.managedInstall` installs with nobody's click, the first time with a person's token of the manager app
+    (`managed_apps:install`). It answers the app's bot token and, with Socket Mode on, its app-level token.
+  - It "doesn't bypass admin approved apps". `apps.manifest.delete` deletes an app it manages.
+  - No page names a plan. Past the workspace's limit of apps it answers `service_limits_exceeded`.
+- **The app's life** (docs.slack.dev and Slack's help, read 2026-12-15 for topic 5):
+  - A link opens Slack's creation screen with the manifest filled in:
+    `https://api.slack.com/apps?new_app=1&manifest_json=<the manifest, URL encoded>` (or `manifest_yaml`).
+  - The manifest's lengths: the app's name 35 characters, the bot's 80, the agent's description 300. The icon is not in
+    it: it is set by hand, or by `apps.icon.set`.
+  - Who may install with app approval off is not stated; a plain member made and installed one in the live check of
+    2026-12-15. With it on, an owner or an app manager approves it, and only they can remove an app.
+  - The bot token shows in "OAuth & Permissions" once the app is installed. The app-level token is generated in "Basic
+    Information". Neither expires while token rotation is off, and rotation "may not be turned off once it's turned on".
+  - A permission added to the manifest later takes effect only once the workspace installs the app again.
+  - Uninstalling revokes all its tokens. `app_uninstalled` and `tokens_revoked` go to an app subscribed to them.
+  - Slack uninstalls a bot's app by itself "when the last creator or collaborator leaves the workspace or becomes a
+    guest user".
+  - Not stated: whether an app installed again keeps its bot's id and its token, whether those two events come by
+    Socket Mode, and what becomes of its DMs. For the next live test.
 
 ## 4. Fluxbee's side, read in the code
 
@@ -326,6 +345,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     to one, "never a group" (its §6).
   - A chat's message waits in the skeleton's window before the ED gets it: `io.consolidate_seconds`, 60 to 180 s, 60 by
     default, per writer and conversation (stage 2 §2, which names Slack).
+- **A connection's life, as mail has it** (read 2026-12-15 for topic 5; [sy-deploy](../nodes/sy-deploy.md),
+  [io-cloud-api](../io-cloud-api.md)):
+  - It is a package of kind `connection`, with a sheet (what Cloud asks for) and a credential with its fields, ordered
+    into the ED's grouping. An ED runs one deployment of each package at a time, so one Slack.
+  - The order may go before its credential: SY.vault reserves the key, the node waits (`waiting_credential`), and it
+    connects once Cloud's `put_token` gives the key its value. The vault takes the type `slack` as it is.
+  - A refused credential is `auth_failed`: the node waits until the key is saved again or a new value comes.
+  - `cd_remove` retires the node. The key stays, for Cloud to delete, and what is on the other side (the mailbox) is not
+    touched.
+  - Decided on 2026-11-28 ([the ED's notes](../digital-executive-v1.md) §47 to §51): Cloud builds each kind of
+    credential once (a password, a pasted token, OAuth with a provider), what needs the user's browser is Cloud's, and
+    Fluxbee logs nobody in.
+  - **A gap for Slack: the address.** An order must fill it, SY.deploy compares it with its family's others, and the
+    skeleton asks the channel for it before it logs in (`run_instance`, nodes/io/skeleton/src/control.rs). In Slack the
+    ED's address, its bot's id in the workspace, is known only once its token answers `auth.test`.
+  - **Another:** the sheet has no place for the link with the app's manifest.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
