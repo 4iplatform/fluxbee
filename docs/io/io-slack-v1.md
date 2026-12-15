@@ -127,11 +127,38 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
      already, its card says not to); in ai.generic, the notices' words, which say "mail"; in the IO, telling an ED (by
      its Slack ICH) and a bot (by `bot_id`) from a person.
    - **To check live, with two apps:** whether an app gets what another one writes in a channel (§3).
-
-**A direction the operator gave for a later topic** (2026-12-14), settled in its turn:
-
-- **The app's life (topic 5):** *"ese problema es inevitable, instalar y desintalar, no se si se puede hacer remoto o
-  con un script.. pero inevitable"*.
+10. **The app's life, topic 5 closed** (2026-12-15: *"sí, cerramos el tema 5, a mano con el link en v1 y ese link lo
+    armar cloud completo"*; on its flow, *"que el script se lo pase el nodo por las dudas quiera cambiar algo, y que
+    luego se lo pase a cloud para que cloud se lo de al humano o use la api"*).
+    - **Made by hand in v1,** through a link that opens Slack with the app filled in: someone of the company creates it,
+      installs it and copies its two keys. The operator, 2026-12-14: *"ese problema es inevitable, instalar y
+      desintalar"*.
+    - **The node gives the app's definition,** with the ED's name and the instructions for a person, since it knows what
+      it needs from Slack: a version of the node that needs something else changes it there.
+    - **The first connection and its keys are Cloud's** (*"la conexion inicial y secrets los maneja cloud"*). From the
+      definition it makes the link, guides the person and writes the keys to the vault; later it may give the same
+      definition to Slack's API (Add to Slack, §3), with no link and no clicks.
+    - **The flow:**
+      1. Cloud orders the connection, with no keys.
+      2. The node starts, finds no keys, and says in its status what a person has to do: the app's definition and the
+         instructions.
+      3. Cloud reads it in `cd_get`, makes the link and guides: create, install, paste the two keys.
+      4. Cloud's `put_token` gives the node's key its value.
+      5. The node connects by itself, and says which workspace it is in and the ED's address there.
+    - **To repair it,** the same way: for an app uninstalled in Slack or a key refused, the node says again what to do,
+      and Cloud guides with the same screen. Whoever leaves the guide half done finds the node still waiting.
+    - **Its end:** `cd_remove` retires the node, and the app stays in Slack, answering nobody, until a person deletes
+      it.
+    - **Two cares.** The definition asks from the start for the permissions of what comes later (files, writing first),
+      since a new one needs the app installed again. And the app is made by an account of the company, or has two
+      collaborators, since Slack uninstalls it when the last one leaves. Token rotation stays off.
+    - **The demo** goes in the platform's workspace (item 6), with the apps made by slack-admin.
+    - **Used as it is:** the order before its key, the key reserved in the vault, the wait for it and the connection
+      that follows by itself; and the node's status, which `cd_get` carries whole to Cloud, so SY.cloud does not change.
+    - **New:** in the skeleton, for every IO, what a person has to do for its channel to connect, said while it waits
+      for its credential, and an address that the channel tells once it is connected; in the package and in SY.deploy,
+      a connection whose order names no address; in Cloud, the screen that guides.
+    - **To check live:** whether an app installed again keeps the ED's address (§3).
 
 ## 3. Slack's facts that shape it
 
@@ -360,7 +387,15 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - **A gap for Slack: the address.** An order must fill it, SY.deploy compares it with its family's others, and the
     skeleton asks the channel for it before it logs in (`run_instance`, nodes/io/skeleton/src/control.rs). In Slack the
     ED's address, its bot's id in the workspace, is known only once its token answers `auth.test`.
-  - **Another:** the sheet has no place for the link with the app's manifest.
+- **What Cloud reads of an IO** (read 2026-12-15, the operator: *"revisa skeleton y sy.cloud para ver como armar el
+  flujo"*):
+  - **Before the order,** the sheet of its package (`cd_catalog`): which fields to ask the user for, with their help.
+  - **After it,** the node's status, whole, in `cd_get` (`status_view`, src/bin/sy_deploy/service.rs). An untrusted
+    certificate goes this way today: the node says its fingerprint, and Cloud shows it to the user.
+  - **Not the node's contract** (`CONFIG_GET`: its fields, its credentials, how events reach it): Archi reads it through
+    SY.admin, and SY.cloud has no operation for it.
+  - While a node waits for its credential no code of its channel runs, so its status says only that the key has no value
+    (`start_instance`, nodes/io/skeleton/src/control.rs).
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
@@ -384,6 +419,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **The email as who a Slack writer is** (topic 3's first proposal): outside the identity scheme. The operator,
   2026-12-15: *"fluxbee reconoce a alguien por su ilk... y para eso esta la SHM donde leer quien es"*. The email is one
   of the ICHs that lead to an ILK.
+- **The link in the connection's package** (topic 5's first proposal): a fixed text, the same for every ED and good for
+  the first time only. The operator, 2026-12-15: *"esto no es como describis lo mejor"*.
 
 ## 6. To talk, from the outside in, one at a time
 
@@ -393,8 +430,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 3. ~~Who writes~~: closed (§2, item 8): a writer is their ILK, and their Slack id is one more ICH of it.
 4. ~~The channels~~: closed (§2, item 9): an invitation is enough, the ED decides when to answer in its threads, speaks
    there only of that conversation's cases, and reads another ED without answering it.
-5. The app's life: made from a manifest, by hand or by API, by Add to Slack later; installed by an admin's click; its
-   secrets in SY.vault; uninstalled. The workspace for the demo.
+5. ~~The app's life~~: closed (§2, item 10): made by hand from the node's definition, with Cloud guiding the person and
+   keeping the keys.
 6. The connection: HTTP through the edge (the node's own endpoint, the skeleton first) or Socket Mode.
 7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
 8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come

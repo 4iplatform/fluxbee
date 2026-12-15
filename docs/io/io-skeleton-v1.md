@@ -685,8 +685,9 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 - **Identity:** `ILK_PROVISION` and `ILK_ADD_CHANNEL`, as SY.identity defines them.
 - **Vault:** `VAULT_GET` and `VAULT_SECRET_CHANGED`. No new resource type.
 - **SY.deploy:** reads `extensions.connection` and `extensions.person_ilk`, with the fields of row 4.
-- **Cloud and Archi:** read `CONFIG_GET`'s contract and the status. The ED's connection packages
-  are redone with each new channel IO, each shipped beside it in `packaging/solutions/`.
+- **Archi** reads `CONFIG_GET`'s contract and the status. **Cloud** reads the status alone, in
+  `cd_get`: SY.cloud has no operation for a node's contract. The ED's connection packages are redone
+  with each new channel IO, each shipped beside it in `packaging/solutions/`.
 - **Observability:** the SDK's log, the status's extensions, and trace entries that say what arrived.
 - **Posture:** managed nodes still run as root (FINDINGS A-60, parked). Nothing new listens.
 - **`fluxbee-sdk`, by addition:**
