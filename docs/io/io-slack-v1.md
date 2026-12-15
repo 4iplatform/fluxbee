@@ -103,22 +103,33 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    - **New:** in the skeleton, a writer with two ICHs (today a writer brings one address); in identity, a temporary ILK
      with a name (`ILK_PROVISION` takes none), and a registration that completes the ILK of someone who wrote first,
      where today it makes a second one (FINDINGS A-511).
+9. **The channels, topic 4 closed** (2026-12-15: *"sí, cerramos el tema 4 con esos cuatro puntos"*).
+   - **Where the ED is.** Its DM is always open. In a channel an invitation is enough: the node registers the channel by
+     itself, and its status shows it.
+   - **When it answers.** A mention, always. In its threads it reads each message and decides (stage 2 §1 left groups to
+     this talk), with `no_answer` to leave one alone. Each message of its threads costs a model turn, answered or not.
+   - **What it says in front of everyone,** those who join later too. The IO writes at the head of the text who reads
+     it, as io.email.imap does with `From`, `To` and `Cc`: the channel, how many people are in it, and who writes. One
+     new rule: in a channel the ED speaks only of that conversation's cases. Asked there about another case of the
+     writer's, it says it goes on in private, and answers in the conversation where they asked for it: their mail, if it
+     was by mail.
+   - **Two EDs in one channel** (2026-12-14: *"lo unico que me preocupa ... es que se pueda tomar el workspace completo
+     con dos EDs a la vez"*). Each reads what the other writes and notes it, and does not answer, like a copy in mail.
+     A bot's messages, the same.
+     - There is no talk to stop there: the EDs of one legal entity talk inside Fluxbee, with a fuse of 20 messages per
+       root (§4).
+     - What it costs: two EDs never converse in Slack, the platform's workspace (item 6) included.
+     - Both may answer a question that names neither, in a thread where both are, as they may today with a mail to both.
+   - **Used as it is:** `no_answer`; the notices `copy` and `machine`; a case kept for whoever asked, whose reply route
+     only its own person's messages renew.
+   - **New:** in the skeleton, a place for a message's head where a window joins texts; in the AI SDK, the cases' rule
+     for a conversation that others read, and `case_tell` for the writer's own other conversation (the code reaches it
+     already, its card says not to); in ai.generic, the notices' words, which say "mail"; in the IO, telling an ED (by
+     its Slack ICH) and a bot (by `bot_id`) from a person.
+   - **To check live, with two apps:** whether an app gets what another one writes in a channel (§3).
 
-**Directions the operator gave for later topics** (2026-12-14), settled in their turn:
+**A direction the operator gave for a later topic** (2026-12-14), settled in its turn:
 
-- **Two EDs in one channel (topic 4):** *"lo unico que me preocupa ... es que se pueda tomar el workspace completo con
-  dos EDs a la vez ... que la charla fluya igual que en el emial, veremos como pararla, tema para despues"*. The ED–ED
-  talk's stop is still open ([digital-executive-v1-design](../digital-executive-v1-design.md) §8, 2026-11-25).
-- **Cases in a channel (topic 4)** (2026-12-15, the operator's question in topic 2: *"el tema de casos aca no surje
-  tambien?"*). It does:
-  - Several writers in one thread are already covered: a case is for whoever asked, and only a message of its person
-    renews its reply route ([digital-executive-v1-cases](../digital-executive-v1-cases.md)).
-  - The audience is new. Since A-486 a case is told only to its own people, and in a channel the ED answers in front
-    of everyone, those who join later too.
-  - Proposed, to settle there: in a channel the ED speaks only of the cases opened in that same thread, since whoever
-    asked there chose to ask in front of everyone. Any other case goes by DM to its person.
-  - Missing for it: nothing tells the ED that a conversation is shared (looked for in the skeleton, the SDK and the AI
-    nodes). The message has to say it.
 - **The app's life (topic 5):** *"ese problema es inevitable, instalar y desintalar, no se si se puede hacer remoto o
   con un script.. pero inevitable"*.
 
@@ -345,12 +356,14 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 2. ~~The conversations~~: closed (§2, item 7): a DM is one per person, a channel's thread is one, and the ED follows
    its threads.
 3. ~~Who writes~~: closed (§2, item 8): a writer is their ILK, and their Slack id is one more ICH of it.
-4. The channels: the DM always open; a channel registered on the ED's node; when the ED answers there; which cases it
-   speaks of in front of everyone; two EDs in one channel.
+4. ~~The channels~~: closed (§2, item 9): an invitation is enough, the ED decides when to answer in its threads, speaks
+   there only of that conversation's cases, and reads another ED without answering it.
 5. The app's life: made from a manifest, by hand or by API, by Add to Slack later; installed by an admin's click; its
    secrets in SY.vault; uninstalled. The workspace for the demo.
 6. The connection: HTTP through the edge (the node's own endpoint, the skeleton first) or Socket Mode.
 7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
+8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
+   after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet.
 
 **Later:** writing first (A-114), files, the Tasks tab, deleting Slack's data at an uninstall, customers' workspaces
 (the Marketplace, Add to Slack's pilot).
