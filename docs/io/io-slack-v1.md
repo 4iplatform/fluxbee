@@ -69,6 +69,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    - Every ED can be in it, and we test there. It does not replace a customer's own workspace.
    - Slack started it on a Pro trial, which needs no card and turns back to Free by itself when it ends. What depends
      on the plan is judged against Free.
+7. **The conversations, topic 2 closed** (2026-12-15: *"sí, cerramos el tema 2 y casos al tema 4"*).
+   - **A DM is one conversation per person** (`pair`): the same thread and the same ICH, whichever Slack thread the
+     person writes in. The ED answers in the DM's main flow, under the person's message, not inside each message's
+     replies. The next live test looks at how the "processing" status shows when the answer is not in a thread, since
+     Slack ties that status to a thread (§3).
+   - **In a channel, a Slack thread is one conversation** (`thread`). A mention outside a thread opens one, rooted at
+     that message, and the ED answers inside it. Everyone who writes in the thread shares the conversation.
+   - **People added to the channel do not change the conversation:** it is still the same thread. What changes is who
+     takes part in it, which is cognition's matter. They can read the whole thread, from before they came too.
+   - **The ED follows its threads without a mention.** The IO keeps which threads of which channel the ED takes part
+     in (*"la relacion canal -hilo tiene que estar en el IO guardad como pasa con los emials"*), in its own node, as
+     io.email.imap keeps its `threads.db` ([io-email-threads-v1](io-email-threads-v1.md) §2). So the app asks for
+     `channels:history` (`groups:history` for private channels) and gets every message of its channels; the IO drops
+     those that are neither a mention nor in one of the ED's threads.
+   - **A message outside a thread that goes back to an older talk of the channel** opens a new conversation. Placing it
+     in the older one is cognition's, later (A-136), and what counts as old is settled there.
 
 **Directions the operator gave for later topics** (2026-12-14), settled in their turn:
 
@@ -80,6 +96,16 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **Two EDs in one channel (topic 4):** *"lo unico que me preocupa ... es que se pueda tomar el workspace completo con
   dos EDs a la vez ... que la charla fluya igual que en el emial, veremos como pararla, tema para despues"*. The ED–ED
   talk's stop is still open ([digital-executive-v1-design](../digital-executive-v1-design.md) §8, 2026-11-25).
+- **Cases in a channel (topic 4)** (2026-12-15, the operator's question in topic 2: *"el tema de casos aca no surje
+  tambien?"*). It does:
+  - Several writers in one thread are already covered: a case is for whoever asked, and only a message of its person
+    renews its reply route ([digital-executive-v1-cases](../digital-executive-v1-cases.md)).
+  - The audience is new. Since A-486 a case is told only to its own people, and in a channel the ED answers in front
+    of everyone, those who join later too.
+  - Proposed, to settle there: in a channel the ED speaks only of the cases opened in that same thread, since whoever
+    asked there chose to ask in front of everyone. Any other case goes by DM to its person.
+  - Missing for it: nothing tells the ED that a conversation is shared (looked for in the skeleton, the SDK and the AI
+    nodes). The message has to say it.
 - **The app's life (topic 5):** *"ese problema es inevitable, instalar y desintalar, no se si se puede hacer remoto o
   con un script.. pero inevitable"*.
 
@@ -220,7 +246,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     node's address is registered on the ED (`ILK_ADD_CHANNEL`);
   - row 11's endpoint of the node's own is "built with the first node that needs it".
 - **A message's conversation** (nodes/io/skeleton/src/inbound.rs, `conversation_ids`): the IO names one of three kinds,
-  and the skeleton makes the thread id from it, so the IO keeps nothing:
+  and the skeleton makes the thread id from it, so the IO keeps nothing for the id (which threads are the ED's, it
+  keeps: §2, item 7):
   - `thread`: a conversation and a thread inside it (`NativeThread`);
   - `channel`: one conversation that everyone who writes there shares (`PersistentChannel`);
   - `pair`: the IO's address and the other party (`DirectPair`). A conversation the ED opens to write first gets the
@@ -252,11 +279,12 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 ## 6. To talk, from the outside in, one at a time
 
 1. ~~The ED's way into Slack and its face~~: closed (§2, items 1 and 4): an agent app per ED.
-2. The conversations: a DM, a thread and a channel's mention as the ED's threads (A-136).
+2. ~~The conversations~~: closed (§2, item 7): a DM is one per person, a channel's thread is one, and the ED follows
+   its threads.
 3. Who writes: a Slack member as a person in identity (their Slack id, their email, a stranger, another company's
    people).
-4. The channels: the DM always open; a channel registered on the ED's node; when the ED answers there; two EDs in one
-   channel.
+4. The channels: the DM always open; a channel registered on the ED's node; when the ED answers there; which cases it
+   speaks of in front of everyone; two EDs in one channel.
 5. The app's life: made from a manifest, by hand or by API, by Add to Slack later; installed by an admin's click; its
    secrets in SY.vault; uninstalled. The workspace for the demo.
 6. The connection: HTTP through the edge (the node's own endpoint, the skeleton first) or Socket Mode.
