@@ -26,7 +26,24 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 1. **Slack's agent app, not a classic bot** (2026-12-14, the ask above). The ED's Slack app is declared an agent.
    **Reopened the same day:** the operator asks whether the ED can be in Slack as a member, as a person is (§3, "Other
    ways in"). My first reading, that every new app must be an agent, was wrong: the rule binds only an app that turns
-   the Agents feature on. Both ways were checked live (§3); the choice is open.
+   the Agents feature on. Both ways were checked live (§3).
+   **Closed again 2026-12-15, the agent app** (*"sí, cerramos el tema 1 con la app de agente"*), on cost and benefit:
+   - Inside Fluxbee both ways are almost the same: the node, the ED's address in identity, the thread ids and the ED.
+     What changes stays in the IO's Slack layer: telling its own posts, finding its mentions, the working signal (the
+     skeleton has none yet) and the agent's extras.
+   - A member account gets past the agent's limit only if every ED shares one app. An app is one door, so a shared app
+     needs something that hands each event to its ED's IO, and a way for each ED to authorize the app.
+   - An agent app is one per ED, each with its own door: nothing new inside Fluxbee. Making, changing and deleting it
+     go by API with a configuration token; installing it takes one click of a workspace admin, or Add to Slack's
+     `apps.managedInstall` (§3).
+   - Its cost is Slack's free plan: up to 10 apps per workspace, the company's other apps included. An 11th ED moves
+     the company to a paid plan, which bills every active member; there bots stay free and apps are unlimited.
+   - The operator, on the way: Slack's AI label is no reason (*"es obvio que una empresa que trabaje con EDs va a saber
+     de antemano quien es IA y quien no"*), and on the free plan members cost nothing.
+   - **Noted as the way past 10 EDs:** member accounts sharing one app per workspace, behind the edge's fan-out row
+     adapted to Slack (its `url_verification` is a POST answered with the challenge; its signature rides in
+     `X-Slack-Signature` and `X-Slack-Request-Timestamp`; each IO keeps its ED's DMs and its registered channels;
+     HTTP only), plus the OAuth step that gives each ED its token.
 2. **One IO per ED, each ED with its own Slack app** (2026-12-14: *"si, vamos con la idea 2, un IO por ED"*).
    - The ED's app in a workspace is the ED's address in Slack, as its mailbox is in mail.
    - Its node covers the whole workspace.
@@ -179,10 +196,17 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - Group DMs come as `message.mpim` (`mpim:history`); whether an agent can join one is not stated.
   - `assistant_thread_started` is for assistant apps; for an agent app it no longer means the DM was opened, which
     `app_home_opened` with the tab `messages` tells.
-- **Making and removing an app by script:** `apps.manifest.create` makes one from a manifest (a configuration token,
-  a person's for one workspace, lasting 12 h; about one call a minute); an install needs a person's OAuth consent, or
-  Add to Slack's `apps.managedInstall`; `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all
-  tokens associated with a single installation".
+- **Making and removing an app by script** (read again 2026-12-15):
+  - `apps.manifest.create` makes one from a manifest. It answers the `app_id`, the credentials (`client_id`,
+    `client_secret`, `verification_token`, `signing_secret`) and an `oauth_authorize_url`; with `generate_app_token`
+    (Socket Mode on) it also answers the app-level token Socket Mode needs. `apps.manifest.update` and
+    `apps.manifest.delete` change and delete it.
+  - They take an app configuration token: a person's for one workspace, made in the apps page ("Your App
+    Configuration Tokens"), lasting 12 h, renewed by `tooling.tokens.rotate` (each renewal gives a new refresh token).
+    With it, about one call a minute.
+  - Making an app does not install it: an install needs a person's OAuth consent, or Add to Slack's
+    `apps.managedInstall`. `apps.uninstall` (the app's `client_id` and `client_secret`) "revokes all tokens associated
+    with a single installation".
 - **Add to Slack** (2026-12-11): a manager app creates, installs and manages one Slack app per agent; on its own
   workspace without setup, for distributed apps by invitation.
 
@@ -227,14 +251,14 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 
 ## 6. To talk, from the outside in, one at a time
 
-1. ~~The ED's face in Slack~~: closed (§2, item 4).
+1. ~~The ED's way into Slack and its face~~: closed (§2, items 1 and 4): an agent app per ED.
 2. The conversations: a DM, a thread and a channel's mention as the ED's threads (A-136).
 3. Who writes: a Slack member as a person in identity (their Slack id, their email, a stranger, another company's
    people).
 4. The channels: the DM always open; a channel registered on the ED's node; when the ED answers there; two EDs in one
    channel.
-5. The app's life: made by hand from a manifest for the demo, by Add to Slack later; installed; its secrets in
-   SY.vault; uninstalled. The workspace for the demo.
+5. The app's life: made from a manifest, by hand or by API, by Add to Slack later; installed by an admin's click; its
+   secrets in SY.vault; uninstalled. The workspace for the demo.
 6. The connection: HTTP through the edge (the node's own endpoint, the skeleton first) or Socket Mode.
 7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
 
