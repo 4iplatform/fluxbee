@@ -325,6 +325,23 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     guest user".
   - Not stated: whether an app installed again keeps its bot's id and its token, whether those two events come by
     Socket Mode, and what becomes of its DMs. For the next live test.
+- **How events are delivered** (docs.slack.dev, read 2026-12-15 for topic 6):
+  - **By HTTP,** Slack calls the app's Request URL and waits 3 s for a 2xx. It tries again three times (at once, after
+    1 and after 5 minutes) and, with Delayed Events on, every hour for 24 h. Setting the URL takes answering its
+    challenge, and Slack checks its certificate.
+  - **By Socket Mode,** the app asks for a WebSocket (`apps.connections.open`, with its app-level token) and acknowledges
+    each envelope by its `envelope_id`. Slack renews a connection "once every few hours", with a `disconnect` (a
+    `warning` comes some 10 s before), and suggests opening another one before the first closes.
+  - Not stated for Socket Mode: how long an app has to acknowledge, how an event not acknowledged is sent again, and
+    what becomes of the events while no connection is open.
+  - Slack's advice: "we recommend using HTTP for production applications", since short connections "are inherently more
+    reliable than long-lived connections"; behind a firewall, "Socket Mode is there for you". The Marketplace takes HTTP
+    alone. An app changes from one to the other "at any time in the app settings".
+  - **To read what was missed:** `conversations.history` gives what came after a time (`oldest`) in any conversation the
+    bot is in, 999 messages a call and 50 calls a minute or more for an internal app; `conversations.replies` does it
+    for a thread, and `users.conversations` with `types=im` lists the bot's DMs (`im:read`).
+  - A message's `ts` is unique in its conversation, and an event's `event_id` everywhere. At most 30,000 events an hour
+    for an app in a workspace.
 
 ## 4. Fluxbee's side, read in the code
 
@@ -396,6 +413,18 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     SY.admin, and SY.cloud has no operation for it.
   - While a node waits for its credential no code of its channel runs, so its status says only that the key has no value
     (`start_instance`, nodes/io/skeleton/src/control.rs).
+- **The two ways to connect, here** (read 2026-12-15 for topic 6):
+  - **Socket Mode** is a channel that dials out, as mail is: the skeleton has it already (`dials_out`, the connection's
+    states, its start again with a wait).
+  - **HTTP** takes what does not exist. SY.edge's row for one node passes the body read as JSON and five headers
+    (`ALLOWED_REQUEST_HEADERS`, src/bin/sy_edge.rs), while Slack signs the raw body and sends its signature in two
+    headers of its own. The skeleton's endpoint (row 11) is not built. And each ED would have a public URL that anyone
+    may call, on an edge with a public name.
+  - **After an outage,** mail's server still holds what arrived, and the node takes it once it is back
+    ([io-email-imap-v1](io-email-imap-v1.md) §6). The old io.slack lost it: it acknowledged each event before handing it
+    over, and held one connection (FINDINGS A-148).
+  - The skeleton drops a message whose id it took in the last 10 minutes, so one that comes by two connections goes
+    once.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
