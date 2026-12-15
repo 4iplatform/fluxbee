@@ -177,7 +177,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     user tokens are performed as if by the user themselves". An app installed by that member gets the user scopes it
     asks for, and the events of what that member can "see". Slack prefers bot tokens: "Unlike user tokens, they're not
     tied to a user's identity"; "using bot tokens is usually for the best". Not stated: user-token events over Socket
-    Mode (they come: checked live, below). The agent features are set up as the bot's (`assistant:write` is a bot scope).
+    Mode (they come: checked live, below). The agent features are set up as the bot's (`assistant:write` is a bot
+    scope).
   - **Its costs:** Slack sets no limit of members; the app still counts among a free workspace's 10 (whether an app
     installed with a user token counts is not stated). On a paid plan every active member is billed; bots are free
     (the Fair Billing Policy).
@@ -213,10 +214,9 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **Slack Connect:** an app installed on our side only still gets the other company's messages in a shared channel,
   and each event names the writer's team. Its commands and actions serve the installing company only. Whether the
   other company's people can use the agent's surfaces is not documented.
-- **Distribution and data:** an internal app has everything. An unlisted app's new installs read history at 1 call a
-  minute and 15 messages. Commercial distribution, custom apps and templates included, needs the Marketplace or a
-  partner agreement: HTTP only, at least 10 active workspaces, "don't store Slack data". Every app: no LLM training on
-  Slack data, everything deleted within 14 business days of an uninstall.
+- **Distribution and data:** what changes in Slack's Marketplace and out of it was read again on 2026-12-15, at the end
+  of this section. Every app: no LLM training on Slack data, everything deleted within 14 business days of an
+  uninstall.
 - **Slack's plans:**
   - the developer docs: "Developing and using some AI features require a paid plan, despite being visible in the app
     settings on any plan", naming none;
@@ -329,9 +329,9 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - **By HTTP,** Slack calls the app's Request URL and waits 3 s for a 2xx. It tries again three times (at once, after
     1 and after 5 minutes) and, with Delayed Events on, every hour for 24 h. Setting the URL takes answering its
     challenge, and Slack checks its certificate.
-  - **By Socket Mode,** the app asks for a WebSocket (`apps.connections.open`, with its app-level token) and acknowledges
-    each envelope by its `envelope_id`. Slack renews a connection "once every few hours", with a `disconnect` (a
-    `warning` comes some 10 s before), and suggests opening another one before the first closes.
+  - **By Socket Mode,** the app asks for a WebSocket (`apps.connections.open`, with its app-level token) and
+    acknowledges each envelope by its `envelope_id`. Slack renews a connection "once every few hours", with a
+    `disconnect` (a `warning` comes some 10 s before), and suggests opening another one before the first closes.
   - Not stated for Socket Mode: how long an app has to acknowledge, how an event not acknowledged is sent again, and
     what becomes of the events while no connection is open.
   - Slack's advice: "we recommend using HTTP for production applications", since short connections "are inherently more
@@ -342,6 +342,44 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     for a thread, and `users.conversations` with `types=im` lists the bot's DMs (`im:read`).
   - A message's `ts` is unique in its conversation, and an event's `event_id` everywhere. At most 30,000 events an hour
     for an app in a workspace.
+- **In Slack's Marketplace and out of it** (Slack's API terms and docs.slack.dev, read 2026-12-15 for topic 6; the
+  operator: *"desarrolla que no estemso en un marketplace o si, que cambia..."*):
+  - **What needs it.** The terms forbid to "Commercially Distribute" an app without the Marketplace or a partner
+    agreement. That is "any situation where your Application integrates with Slack APIs and users could pay fees for
+    your product, service, or features", a free app "that connects to a paid product or service" among them, and also
+    when "you provide customers with a custom Application or Application template". The one exception is when the app
+    and what it connects to "were created for use only by a single third party". Slack's note on that change
+    (2025-05-29) names topic 5's way: to "provide a customer instructions for a templated custom app that connects to
+    your product".
+  - **What does not:** the demo. An app in our own workspace (§2, item 6) is not distributed.
+  - **On the way in, one may charge:** "If you intend to list your app in the Slack Marketplace, you may charge for it
+    and offer paid plans before it's approved, including while you work toward the minimum installation requirement".
+  - **To get in:** the app installed on "10 or more active workspaces" (used in the last 28 days, no sandboxes); public
+    pages for the product, its support and its privacy policy; a first review of up to 10 business days, then one of
+    up to 10 weeks. Once in, the app is "locked": a change of its configuration, features or scopes is reviewed again,
+    up to 6 weeks. "Slack does not charge for Marketplace inclusion".
+  - **What is listed is one app, with one bot.** One app per ED needs Add to Slack: the listed app is the manager, and
+    it makes each ED's in the customer's workspace. For customers that is the pilot, by invitation, asked for with a
+    form. The manager needs token rotation and a written plan for a leak of its tokens. An app made by hand is another
+    app, so it would not count among the 10 workspaces (my reading; no page says it).
+  - **HTTP** binds the app one submits ("if you intend to submit your app ... using HTTP is a requirement"). An app made
+    by a manager may have Socket Mode on (`apps.managedInstall` then answers its app-level token); whether the review
+    takes it is not stated. Out of the Marketplace, "Socket mode is fully supported for distributed apps".
+  - **What may be kept.** In the Marketplace, for an app with the agent feature on: "DON'T store any Slack data you
+    obtain. Store metadata instead and pull in data in real time if needed, i.e. zero-copy". Out of it, the terms let
+    an app store what it gets, with "explicit authorization from the organization installing your Application" and kept
+    "to the minimum necessary".
+  - **Permissions:** in the Marketplace only those in use ("DON'T include scopes in your submitted app intended for
+    future functionality"), against topic 5's care of asking for the later ones from the start; there a manager
+    installs an app again with nobody's click. The `*:history` ones go through "an enhanced review".
+  - **Reading what was said before:** by Slack's table, an app that lives only where it was made is "internal", with
+    full limits. The note of 2025-05-29 lowers them to 1 call a minute and 15 messages for apps "commercially
+    distributed outside of the Marketplace", and no page says how Slack tells one from the other. The events that
+    arrive live are not touched.
+  - **What Slack may do about it:** "token revocation, developer suspension", and "we may or may not provide notice
+    before taking action" (the Developer Policy).
+  - Its privacy model, to keep in mind with §2's item 9: an app must not show a private channel's name or messages to
+    someone who is not in it.
 
 ## 4. Fluxbee's side, read in the code
 
@@ -425,6 +463,13 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     over, and held one connection (FINDINGS A-148).
   - The skeleton drops a message whose id it took in the last 10 minutes, so one that comes by two connections goes
     once.
+- **What the Marketplace would touch here** (read 2026-12-15):
+  - **What is kept of a message.** SY.storage's `turns` table keeps each one whole (src/bin/sy_storage.rs);
+    SY.cognition, the last 20 of each conversation; the ED, its cases and its MEMORY.md and EVENTS.md, in its own
+    words. Zero-copy would keep a message's ids and read its text from Slack at each turn: a change in the storage and
+    in cognition, not in the IO.
+  - **The manager app would be Cloud's,** with its HTTP address and its tokens. The node's part stays: it gives the
+    app's definition (§2, item 10), so another way of receiving would travel with a version of the node.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
