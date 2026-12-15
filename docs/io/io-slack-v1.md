@@ -26,7 +26,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 1. **Slack's agent app, not a classic bot** (2026-12-14, the ask above). The ED's Slack app is declared an agent.
    **Reopened the same day:** the operator asks whether the ED can be in Slack as a member, as a person is (§3, "Other
    ways in"). My first reading, that every new app must be an agent, was wrong: the rule binds only an app that turns
-   the Agents feature on.
+   the Agents feature on. Both ways were checked live (§3); the choice is open.
 2. **One IO per ED, each ED with its own Slack app** (2026-12-14: *"si, vamos con la idea 2, un IO por ED"*).
    - The ED's app in a workspace is the ED's address in Slack, as its mailbox is in mail.
    - Its node covers the whole workspace.
@@ -45,6 +45,13 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 5. **No paid Slack plan** (2026-12-14: *"si esta forma requiere plan pago no es posible hacerla... no plan pago"*).
    v1 rests only on what works on Slack's free plan. Checked live on io-slack-test, a Free workspace, the same day
    (§3): the DM, a mention, replies in a thread and at the top level, both status methods and streamed text all work.
+6. **A Slack workspace of the platform's own** (2026-12-15: *"abro una cuenta nueva para todo ed.fluxbee.ai y queda
+   para uso de la plataforma.. no? me parece lo mejor y todos los EDs ahi van a poder hablar entre ellos gratis y
+   probar nosotros tambien"*).
+   - Fluxbee (fluxbee.slack.com), owned by slack-admin@ed.fluxbee.ai, a platform mailbox.
+   - Every ED can be in it, and we test there. It does not replace a customer's own workspace.
+   - Slack started it on a Pro trial, which needs no card and turns back to Free by itself when it ends. What depends
+     on the plan is judged against Free.
 
 **Directions the operator gave for later topics** (2026-12-14), settled in their turn:
 
@@ -76,7 +83,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     user tokens are performed as if by the user themselves". An app installed by that member gets the user scopes it
     asks for, and the events of what that member can "see". Slack prefers bot tokens: "Unlike user tokens, they're not
     tied to a user's identity"; "using bot tokens is usually for the best". Not stated: user-token events over Socket
-    Mode. The agent features are set up as the bot's (`assistant:write` is a bot scope).
+    Mode (they come: checked live, below). The agent features are set up as the bot's (`assistant:write` is a bot scope).
   - **Its costs:** Slack sets no limit of members; the app still counts among a free workspace's 10 (whether an app
     installed with a user token counts is not stated). On a paid plan every active member is billed; bots are free
     (the Fair Billing Policy).
@@ -141,6 +148,20 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - the app gets its own posts back as `message.im` with a `bot_id`, and a `message_changed` for each streamed edit;
   - one of its own posts came twice, likely Slack sending again events whose ack waited behind the test's answers
     (it answered in line, some 9 s each): the ack goes at once, the work after.
+- **Checked live as a member** (2026-12-15, in the platform workspace: the member slack-test@ed.fluxbee.ai, and an
+  app with user scopes only, "Fluxbee member test", made and installed by that member, by Socket Mode):
+  - the member's events come over Socket Mode within a second: its DMs (`message.im`), every message of a channel it
+    is in, mentioned or not (`message.channels`), and joins, someone else's too. Its own posts come back as its own
+    events, with no `bot_id`;
+  - accepted with its user token: `users.info` (name, email, guest or not, team), `reactions.add` and
+    `reactions.remove`, and `chat.postMessage` in the thread and at the top level. Its posts show as the member's,
+    with no APP or AGENT label;
+  - refused: `agents.sessions.setStatus`, `not_allowed_token_type`. The "processing" status is a bot's; a reaction
+    (eyes) stands in;
+  - the setup took a mailbox, Slack's invitation, joining with a code Slack mailed, then making and installing the app
+    while signed in as that member. An app made by someone else gives that person's token: the first try's was
+    slack-admin's;
+  - not tried: streamed text, and group DMs (they need a third person).
 - **Threads and sessions** (docs.slack.dev, read 2026-12-14 for topic 2):
   - In the agent's DM, Slack groups the app's conversations into threads, shown in a timeline above the composer. The
     app may answer at the top level or in the thread (`thread_ts`).
