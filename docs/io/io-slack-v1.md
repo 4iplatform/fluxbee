@@ -222,6 +222,16 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - Group DMs come as `message.mpim` (`mpim:history`); whether an agent can join one is not stated.
   - `assistant_thread_started` is for assistant apps; for an agent app it no longer means the DM was opened, which
     `app_home_opened` with the tab `messages` tells.
+- **Who a member is** (docs.slack.dev and Slack's help, read 2026-12-15 for topic 3):
+  - A user id "is unique to the workspace containing the user. Use this field together with `team_id` as a unique key".
+  - `users.info` gives the name, `profile.email` (with the scope `users:read.email` beside `users:read`),
+    `is_email_confirmed`, whether they are a guest (`is_restricted`, `is_ultra_restricted`), a bot or deactivated, and
+    their `team_id`.
+  - A member who changes their email confirms it from the new inbox. On paid plans the workspace's admins can change it.
+  - Slack Connect: someone of another company comes with their own company's `team_id`. Whether their email is given is
+    not stated.
+  - `users.lookupByEmail` finds a member by their email (`users:read.email`, 50 or more a minute), for writing first
+    later. `user_change` tells when a profile changes.
 - **Making and removing an app by script** (read again 2026-12-15):
   - `apps.manifest.create` makes one from a manifest. It answers the `app_id`, the credentials (`client_id`,
     `client_secret`, `verification_token`, `signing_secret`) and an `oauth_authorize_url`; with `generate_app_token`
@@ -255,6 +265,15 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **What hangs on the thread:** the ED's memory is per thread and agent (the last 20 turns travel with each message),
   and a case keeps its conversations by thread: a message from the case's person in one of them renews its reply
   route, so the ED answers the last message ([digital-executive-v1-cases](../digital-executive-v1-cases.md)).
+- **Who a writer is** (read 2026-12-15 for topic 3):
+  - The skeleton looks the writer's address up in identity's shared memory: an ED's; for a mail address, a Fluxbee
+    Cloud login; then the address in the tenant. Otherwise identity makes a temporary person. A Slack address skips the
+    mail's step, so a registered person who writes from Slack would reach the ED as a stranger: not their place in the
+    legal entity (`writer_relation`, crates/fluxbee_ai_sdk/src/org_chart.rs), nor their cases.
+  - An IO may add a channel to a person (`ILK_ADD_CHANNEL`), merging into them the temporary one made before
+    (`merge_from_ilk_id`, the same tenant). Nothing checks the caller's own tenant: the ED design's §9 decided it, and
+    it is not built.
+  - A contact who is registered later leaves their open cases behind, in mail too: FINDINGS A-511.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
