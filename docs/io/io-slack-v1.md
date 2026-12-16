@@ -1,7 +1,7 @@
 # The Slack IO v1: the talk's notes
 
 **Status:** the record of the Slack IO's talk, from 2026-12-14 to 2026-12-16. Each decision is the operator's, dated.
-Its eight topics are closed (§2). What has to be built is in §7, and what is left to confirm in §6.
+Its eight topics are closed (§2). What has to be built is in §7, and what to check live in §8.
 Slack's facts were read on Slack's official pages on 2026-12-14; their quotes and links are in
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
 Fluxbee's facts were read in the code the same day. Nothing is built from it yet.
@@ -84,6 +84,11 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
      io.email.imap keeps its `threads.db` ([io-email-threads-v1](io-email-threads-v1.md) §2). So the app asks for
      `channels:history` (`groups:history` for private channels) and gets every message of its channels; the IO drops
      those that are neither a mention nor in one of the ED's threads.
+   - **A mention in a thread that began without the ED** (2026-12-16: *"sí, que el nodo le pase lo anterior del hilo"*).
+     The node dropped what was written there before, so with that first mention it reads the thread from Slack
+     (`conversations.replies`) and gives the ED what came before, saying who wrote each thing. The mail does the same:
+     its quoted history goes whole to an ED that was not in the thread ([io-email-imap-v1](io-email-imap-v1.md) §7). A
+     very long thread gets a limit, set when it is built.
    - **A message outside a thread that goes back to an older talk of the channel** opens a new conversation. Placing it
      in the older one is cognition's, later (A-136), and what counts as old is settled there.
 8. **Who writes, topic 3 closed** (2026-12-15: *"como lo describis esta bien, es un ICH mas que se crea relacionado al
@@ -608,13 +613,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 8. ~~How soon it answers~~: closed (§2, item 13): a message waits until its writer stops for 10 s, 60 s at most, and a
    signal goes at once.
 
-**To confirm,** found on 2026-12-16 while making §7's list: **a mention in a thread that began without the ED.**
-
-- The node dropped what was written there before, since it was neither a mention nor in one of the ED's threads (§2,
-  item 7). So the ED would read the mention alone ("@Laura, what do you think?"), with nothing of what they talk about.
-- In mail it has what came before: the quoted history goes whole when the ED was not in the thread, "the only history
-  the ED has of the thread" ([io-email-imap-v1](io-email-imap-v1.md) §7).
-- Slack gives it: `conversations.replies` reads a whole thread, with permissions the app asks for already (§3).
+Found on 2026-12-16 while making §7's list, and closed the same day (§2, item 7): a mention in a thread that began
+without the ED.
 
 **Later:** writing first (A-114), files, the Tasks tab, deleting Slack's data at an uninstall, customers' workspaces
 (the Marketplace, Add to Slack's pilot).
@@ -647,7 +647,8 @@ Taken from §2: nothing new is decided here. The order, and each part's details,
     conversation (items 11 and 13). What Slack can give again, it builds again when the node is made anew
     ([io-skeleton-v1](io-skeleton-v1.md) §4, row 3);
   - who wrote: a person, another ED, a bot, or the ED itself (items 8 and 9);
-  - the head of a channel's message: the channel, how many are in it, and who writes (item 9);
+  - the head of a channel's message: the channel, how many are in it, and who writes (item 9); and, at the first mention
+    in a thread that began without the ED, what came before in it (item 7);
   - the answer, in the DM's main flow or in the channel's thread (item 7), and the signal before it (item 13);
   - its status: the app's definition and the instructions, then the workspace, the address and the channels (items 10
     and 12).
