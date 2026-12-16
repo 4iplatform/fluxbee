@@ -393,6 +393,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     files.
   - A node that stops closes its windows at once, and they go (row 12).
   - The window's length shows in `CONFIG_GET` and in the status (`extensions.consolidate_seconds`).
+  - **It changes with the first chat IO** (the operator, 2026-12-16; not built yet): a window closes
+    after 10 s without another message from its writer, 60 s at most from the first. And the channel
+    is told which of its messages reached their node, so it can read again what was waiting when a
+    node crashed ([io-slack-v1](io-slack-v1.md) §2, item 13).
 - **Whole messages** ([stage 2](io-skeleton-v1-stage-2.md) §2): a channel whose contract says
   `whole_messages()` has no window.
   - Each arrival goes alone and at once, as a window of one part would.

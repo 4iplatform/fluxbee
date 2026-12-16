@@ -1,6 +1,7 @@
 # The Slack IO v1: the talk's notes
 
-**Status:** the record of the Slack IO's talk, opened on 2026-12-14. Each decision is the operator's, dated.
+**Status:** the record of the Slack IO's talk, from 2026-12-14 to 2026-12-16. Each decision is the operator's, dated.
+Its eight topics are closed (§2). What has to be built is in §7, and what is left to confirm in §6.
 Slack's facts were read on Slack's official pages on 2026-12-14; their quotes and links are in
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
 Fluxbee's facts were read in the code the same day. Nothing is built from it yet.
@@ -56,7 +57,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    - The app is made with the ED's name in identity, which does not change after its birth.
    - Its photo and its agent description are set by hand for now.
    - v1 uses the DM (with the split view it brings), the @mentions in the channels where the ED is invited, answers
-     in threads, and the "processing" status while the ED works.
+     in a channel's threads, and a signal while the ED works: the "processing" status in those threads, and a reaction
+     in the DM (item 13 changed it on 2026-12-16; until then it was "processing" in both).
    - Out of v1: streamed text, suggested prompts, feedback buttons and `app_context_changed`.
    - The Tasks tab, on by default, is turned off in the manifest.
 5. **No paid Slack plan** (2026-12-14: *"si esta forma requiere plan pago no es posible hacerla... no plan pago"*).
@@ -72,8 +74,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 7. **The conversations, topic 2 closed** (2026-12-15: *"sí, cerramos el tema 2 y casos al tema 4"*).
    - **A DM is one conversation per person** (`pair`): the same thread and the same ICH, whichever Slack thread the
      person writes in. The ED answers in the DM's main flow, under the person's message, not inside each message's
-     replies. The next live test looks at how the "processing" status shows when the answer is not in a thread, since
-     Slack ties that status to a thread (§3).
+     replies. Slack's "processing" would open that message's thread, so a reaction takes its place there (item 13).
    - **In a channel, a Slack thread is one conversation** (`thread`). A mention outside a thread opens one, rooted at
      that message, and the ED answers inside it. Everyone who writes in the thread shares the conversation.
    - **People added to the channel do not change the conversation:** it is still the same thread. What changes is who
@@ -191,6 +192,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     - **Used as it is:** identity, which takes any type; the vault; the package's credential with several fields.
     - **New:** in the skeleton, an address that identity refuses is said in the status, and nothing is taken from the
       channel (FINDINGS A-512); in CI's guard, a channel may be its provider's word.
+13. **How soon it answers, topic 8 closed** (2026-12-16: *"sí, cerramos el tema 8 con los 10 segundos de silencio"*).
+    - **A message waits until its writer stops writing:** 10 s without another message of theirs in that conversation,
+      and 60 s at most from the first. What they wrote goes as one message. It takes the place of the fixed window of
+      2026-12-01 (§4). The 10 s can be changed in the node's config, and its status shows them.
+    - **What it costs:** someone who stops for longer and then goes on gets two answers. The second one takes the first
+      into account if it was already out.
+    - **A signal as soon as a message arrives:**
+      - in the DM, a reaction on the message (`eyes`), which opens nothing;
+      - in a channel, when the ED is mentioned, "processing" in the thread, which the node turns off when it answers;
+      - in its threads, without a mention, nothing: there the ED may leave a message alone.
+    - **What was waiting when the node crashed is read again from Slack:** item 11's mark moves only once a message
+      reached its ED.
+    - **Used as it is:** the window that joins texts and files, and the word that a message did not reach its node,
+      which whole messages have (FINDINGS A-454).
+    - **New,** in the skeleton, for any chat: when the window ends, and telling the channel which of its messages
+      reached their node. Reading the others again is each channel's, where its service allows it.
 
 ## 3. Slack's facts that shape it
 
@@ -588,9 +605,73 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 6. ~~The connection~~: closed (§2, item 11): the node calls Slack, and reads at each connection what was written while
    it was away.
 7. ~~The node's name and contract~~: closed (§2, item 12): `io.chat.slack`, with addresses of type `slack`.
-8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
-   after a minute of silence, in the DM too. With it, what the person sees meanwhile, and what becomes of the messages
-   that wait when the node crashes.
+8. ~~How soon it answers~~: closed (§2, item 13): a message waits until its writer stops for 10 s, 60 s at most, and a
+   signal goes at once.
+
+**To confirm,** found on 2026-12-16 while making §7's list: **a mention in a thread that began without the ED.**
+
+- The node dropped what was written there before, since it was neither a mention nor in one of the ED's threads (§2,
+  item 7). So the ED would read the mention alone ("@Laura, what do you think?"), with nothing of what they talk about.
+- In mail it has what came before: the quoted history goes whole when the ED was not in the thread, "the only history
+  the ED has of the thread" ([io-email-imap-v1](io-email-imap-v1.md) §7).
+- Slack gives it: `conversations.replies` reads a whole thread, with permissions the app asks for already (§3).
 
 **Later:** writing first (A-114), files, the Tasks tab, deleting Slack's data at an uninstall, customers' workspaces
 (the Marketplace, Add to Slack's pilot).
+
+## 7. What has to be built, piece by piece
+
+Taken from §2: nothing new is decided here. The order, and each part's details, are agreed before its code.
+
+- **The skeleton,** for every IO:
+  - a chat's window that ends when its writer stops (item 13);
+  - the word, to the channel, that a message which waited reached its node (item 13);
+  - a place for a message's head, where a window joins texts (item 9);
+  - a writer with two ICHs (item 8);
+  - what a person has to do for the channel to connect, said in the status while its credential is missing or refused
+    (item 10);
+  - an address that the channel tells once it is connected (item 10). One that identity refuses is said in the status,
+    and nothing is taken from the channel (item 12, FINDINGS A-512).
+- **SY.identity:**
+  - a temporary ILK with a name (item 8);
+  - a registration that completes the ILK of someone who wrote first (item 8, FINDINGS A-511).
+- **The AI SDK:**
+  - in a conversation that others read, only that conversation's cases (item 9);
+  - `case_tell` for the writer's own other conversation (item 9);
+  - the ED's cases follow two ILKs that became one (FINDINGS A-511).
+- **ai.generic:** the notices' words, which say "mail" (item 9).
+- **The package format and SY.deploy:** a connection whose order names no address (item 10).
+- **The node `io.chat.slack`** (item 12), with its package `chat-slack` and its place in `packaging/base-nodes.json`:
+  - the connection by Socket Mode, its renewal, and reading what was missed (items 11 and 13);
+  - what it keeps: the threads the ED is in (item 7), which ICH each Slack id is (item 8), and how far it took each
+    conversation (items 11 and 13). What Slack can give again, it builds again when the node is made anew
+    ([io-skeleton-v1](io-skeleton-v1.md) §4, row 3);
+  - who wrote: a person, another ED, a bot, or the ED itself (items 8 and 9);
+  - the head of a channel's message: the channel, how many are in it, and who writes (item 9);
+  - the answer, in the DM's main flow or in the channel's thread (item 7), and the signal before it (item 13);
+  - its status: the app's definition and the instructions, then the workspace, the address and the channels (items 10
+    and 12).
+- **Fluxbee Cloud:** the screen that makes the link, guides the person and keeps the keys (item 10).
+- **CI's guard** (scripts/check_io_skeleton.py): a contract's channel may be its provider's word (item 12).
+- **The docs:** the skeleton's spec and nodes/io's README, with what changes in the skeleton; the node's own README.
+
+**Small things, for each part's talk:**
+
+- whether the reaction is taken off once the ED answers, and whether the app takes Slack's stop button;
+- Slack's codes for people, channels and links inside a text, its format, and its length for a message;
+- a message edited or deleted after it was sent, and a message with a file while files are for later;
+- from when a channel is read, the first time the ED is in it.
+
+## 8. To check live
+
+In a workspace of ours, and judged on Slack's free plan (§2, items 5 and 6):
+
+- **Two EDs in a channel,** with two apps: whether one gets what the other writes, and whether a bot's mention fires
+  `app_mention` (item 9).
+- **A channel's invitation:** whether the app is told of its own, and what tells it that it was taken out (item 9).
+- **An app installed again:** whether it keeps its bot's id and its token, what becomes of its DMs, and whether
+  `app_uninstalled` and `tokens_revoked` come by Socket Mode (item 10).
+- **Socket Mode:** how long an app has to acknowledge an event, and what becomes of those it did not (item 11).
+- **The signals:** the reaction with an app's token, in the DM, and how "processing" shows in a channel's thread and
+  goes off (item 13).
+- **How long an answer takes,** from the person's last message to the ED's (item 13).
