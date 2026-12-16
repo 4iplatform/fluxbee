@@ -374,6 +374,16 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     for a thread, and `users.conversations` with `types=im` lists the bot's DMs (`im:read`).
   - A message's `ts` is unique in its conversation, and an event's `event_id` everywhere. At most 30,000 events an hour
     for an app in a workspace.
+- **What a person sees while the ED works** (docs.slack.dev, read 2026-12-15 for §6's item 8):
+  - An app does not know that someone is typing: `user_typing` comes by the RTM API alone, which our app cannot use.
+  - `agents.sessions.setStatus` takes a thread (`thread_ts`), in a channel and in a DM. In a DM, `processing` on a
+    message "opens the thread to keep the conversation going. Only do this if you intend to reply in thread". So it
+    does not go with an answer in the DM's main flow (§2, item 7).
+  - It "does not disappear automatically when your app posts a message": the app sets `active`, "or the session stays in
+    processing until it times out after one hour". The older `assistant.threads.setStatus` ends at the answer, or after
+    two minutes.
+  - A reaction (`reactions.add`, the scope `reactions:write`) goes on any message and opens nothing. Checked live with a
+    member's token, not with an app's yet.
 - **In Slack's Marketplace and out of it** (Slack's API terms and docs.slack.dev, read 2026-12-15 for topic 6; the
   operator: *"desarrolla que no estemso en un marketplace o si, que cambia..."*):
   - **What needs it.** The terms forbid to "Commercially Distribute" an app without the Marketplace or a partner
@@ -523,6 +533,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - **A gap: one app's keys given to two EDs** (FINDINGS A-512). Both nodes connect, and Slack splits the messages
     between them (A-129). Identity refuses the second one's address (`ADDRESS_TAKEN`), but the skeleton only logs it and
     goes on listening. In mail SY.deploy compares the address when it is ordered; Slack's is not known yet then.
+- **The wait before the ED gets a chat's message** (read 2026-12-15 for §6's item 8):
+  - Why it exists, the operator's, 2026-12-01: *"no podemos tirar los mensajes como llegan porque los humanos (mas en
+    wapp), te tiran la comunicacion en pedazos y intermitente, el agente entra en loop"*. Its form, the same day: *"1-3
+    min no mas.. por ahora. la ventana es fija desde el primer mensaje hasta que paso el tiempo, es unica"*, and *"puede
+    que lo cambiemos cuando funcione esto"*. No channel has used it yet, since a mail arrives whole.
+  - An ED answers a mail in 1 to 7 s (the gate of 0.1.194, 2026-12-07), so in Slack the wait would be nearly all window.
+  - An ED runs up to four turns at once (`worker_pool_size`, crates/fluxbee_ai_sdk/src/runtime.rs). Two pieces sent
+    apart within seconds run together, and neither sees the other's answer. A turn that starts after another ended does
+    see it.
+  - In a thread where two people write, a fixed window for each writer changes the order: what Ana wrote before and
+    after Juan goes in one message, ahead of his.
+  - When the ED leaves a message unanswered nothing goes back to the IO (crates/fluxbee_ai_sdk/src/no_answer.rs), so it
+    cannot tell a turn that ended from one that goes on.
+  - What waits in the window is lost if the node crashes ([io-skeleton-v1](io-skeleton-v1.md) §5; the operator, on it:
+    *"por ahora dejalo asi ... despues vemos como mejorar esto"*). Slack still has those messages, but item 11's mark
+    would count them as taken.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
@@ -563,8 +589,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    it was away.
 7. ~~The node's name and contract~~: closed (§2, item 12): `io.chat.slack`, with addresses of type `slack`.
 8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
-   after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet. What waits in that window is lost if
-   the node crashes ([io-skeleton-v1](io-skeleton-v1.md) §5), and item 11's mark would count it as taken.
+   after a minute of silence, in the DM too. With it, what the person sees meanwhile, and what becomes of the messages
+   that wait when the node crashes.
 
 **Later:** writing first (A-114), files, the Tasks tab, deleting Slack's data at an uninstall, customers' workspaces
 (the Marketplace, Add to Slack's pilot).
