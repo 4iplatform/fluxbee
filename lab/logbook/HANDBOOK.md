@@ -97,6 +97,9 @@ With `SNAT: yes`, the host routes and masquerades: **the internal VMs reach the 
 the host's IP** without touching anything else. That is what makes it possible to build the
 template and compile before the egress exists.
 
+⚠️ **Not on 8.x since 2026-12-16:** its host has no internet, by the operator's decision (FINDINGS
+B-24). There a machine's gateway is the egress, `10.10.10.40`, never `10.10.10.1`.
+
 ⚠️ **A "Simple" zone is local to the node.** It does not span the hosts of a Proxmox cluster.
 Multi-host needs VXLAN or EVPN.
 

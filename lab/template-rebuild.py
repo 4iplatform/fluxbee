@@ -233,7 +233,7 @@ def main():
     p.add_argument("--build", default="9001", help="the VM it is built in, a free id (default 9001)")
     p.add_argument("--check", default="105", help="the verify clone, a free id (default 105)")
     p.add_argument("--addr", default="10.10.10.60/24", help="a free address for BUILD and the check clone")
-    p.add_argument("--gw", default="10.10.10.1", help="their gateway")
+    p.add_argument("--gw", default="10.10.10.40", help="their gateway: the egress, since the host has no internet")
     p.add_argument("step", choices=[s for s, _ in STEPS] + ["all"])
     A = p.parse_args()
     load_env(A.env, A.pve_host)

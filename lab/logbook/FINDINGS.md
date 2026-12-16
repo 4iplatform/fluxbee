@@ -157,8 +157,8 @@ no change required
   with the host off (the operator's step).
 - B-23 🟡 The new host's own disks are slow at small writes, so the machines' disks are on the NAS;
   there they take no snapshot, which the deploy needs. To solve before 0.1.219's deploy.
-- B-24 🟡 The new host has no internet of its own: its clock is 8 minutes late, and three machines
-  leave through the egress until their next restart (the router: the operator's step).
+- B-24 🟡 The new host has no internet, on purpose; the machines leave by the egress. Left: its clock
+  (one rule in the router), the egress on the second card, the exit of Cloud's build box.
 - B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
   the office's network.
 - B-14 🟡 The PROD VMs boot slowly (lab only).
@@ -13719,20 +13719,26 @@ router reviews.
   power cut then loses what they had not written, unless there is a UPS). Either move is done with the machine
   running.
 
-### B-24 🟡 OPEN (found 2026-12-16) — The new host has no internet of its own
+### B-24 🟡 OPEN (found 2026-12-16) — The new host has no internet, on purpose: what that leaves to do
 
-- **Seen:** from 192.168.8.11 nothing outside the office answers (web, names, time), where 192.168.8.207 and the
-  egress's 192.168.8.240 get out: the router lets out some addresses.
-- **A false sign:** the host's daily package update says OK all the same; `GET
+- **The operator's decision** (2026-07-29, said again 2026-12-16): of the office's network only the egress machine,
+  192.168.8.240, leaves to the internet; the host is for its administrator, from the office's network. The agent
+  had asked that the router let 192.168.8.11 out: that went against it, and is withdrawn.
+- **The machines' exit, done (2026-12-16).** The host of before gave it with its own address. Now the motherbee, the
+  mail server and the build box have the egress (10.10.10.40) as their gateway, written in netplan, and cloud-init no
+  longer writes their network. Proven by a restart of the build box. Proxmox's Cloud-Init tab still shows 10.10.10.1
+  for the three: it is not the one in use.
+- **The clock.** The host is 481 s late, and a machine starts with the host's hour until its own time service
+  corrects it. One rule in the router is enough: from 192.168.8.11, outgoing, UDP 123. Nothing comes in by it. The
+  router gives the time as well, but its own clock is 524 s ahead.
+- **A false sign:** the host's daily package update says OK with no internet all the same; `GET
   /nodes/<node>/query-url-metadata?url=…` tells the truth.
-- **What it does:** the host's clock is 481 s late (it asks time.google.com since that day, as the operator
-  wanted), and what leaves by the host's address has no internet: the motherbee, the mail server, the build box,
-  and Cloud's two if they use that way.
-- **For now:** the first three leave through the egress machine (`ip route replace default via 10.10.10.40`), as
-  worker1 already did by the product's own design. It lasts until each one's restart. Each machine was started
-  with the right hour (`startdate`, removed after).
-- **Pending:** the router lets 192.168.8.11 out, and the second server's address. Then the time service is
-  restarted and the three default routes go back.
+- **Pending:**
+  - the clock's rule, then `POST /nodes/fb-pve0011/services/chrony/restart`;
+  - the egress on the host's second card with a fixed address of its own, as the operator wants it, once the router
+    has its rule for what comes in; then the host leaves the hive's internal network, where nothing uses it any more;
+  - the exit of Cloud's build box, which left by the host of before, with Cloud's team;
+  - Proxmox's own updates: the exit opened for a while when one is due.
 
 ### B-25 🟡 OPEN (found 2026-12-16) — Everything is on one NAS, open to the office's network
 
