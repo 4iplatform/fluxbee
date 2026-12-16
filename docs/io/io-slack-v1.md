@@ -487,6 +487,26 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     in cognition, not in the IO.
   - **The manager app would be Cloud's,** with its HTTP address and its tokens. The node's part stays: it gives the
     app's definition (§2, item 10), so another way of receiving would travel with a version of the node.
+- **Its name, its address and its contract** (read 2026-12-15 for topic 7; [io-skeleton-v1](io-skeleton-v1.md) §1, R8):
+  - R8 names an IO by what it does, then by its provider. It also makes the function's word the contract's channel,
+    which is the address's type in identity: "One function, one channel: a person's address is one, whichever node
+    brought it". It was written for the mail, where any mailbox reaches any address.
+  - A chat's address reaches nobody outside its network. Where Fluxbee needs a person's address in a channel, it takes
+    the first one of that type (`person_address`, crates/fluxbee_sdk/src/identity.rs, which the skeleton's
+    `open_request` and the ED's cases read). With one type for every chat, a Slack node could get a WhatsApp number.
+  - Identity has a type by network already: `phone`, a person's number, "as a WhatsApp IO will need"
+    ([layer 3](../digital-executive-v1-layer-3.md) §14, step 2). It takes any type of up to 31 characters, so `slack`
+    changes nothing there.
+  - The type is also what the ED reads of a message (`meta.context.io.channel`) and of its cases' conversations.
+  - An ED's address lives in the installation's scope, where the ids of every workspace meet, and a Slack user id is
+    unique in its workspace only (§3). So the address needs both: `slack://T0123ABCD/U0456EFGH` as a message's ICH. An
+    `@` between them would read as a mail address (`resolve_to`, crates/fluxbee_ai_sdk/src/write_first.rs).
+  - A connection's credential may hold several fields under one vault key (`CredentialSpec`, src/solution_package.rs),
+    so Slack's two keys are one secret.
+  - The guard, scripts/check_io_skeleton.py, refuses a contract whose channel is not its function.
+  - **A gap: one app's keys given to two EDs** (FINDINGS A-512). Both nodes connect, and Slack splits the messages
+    between them (A-129). Identity refuses the second one's address (`ADDRESS_TAKEN`), but the skeleton only logs it and
+    goes on listening. In mail SY.deploy compares the address when it is ordered; Slack's is not known yet then.
 - **A-136, io.slack's lesson:** it took the thread from where the message was written, so one person's conversation
   split: a reply written in the channel and not in the thread was lost. The operator (2026-10-31): a conversation
   always has a thread; placing each message in its conversation is the IO's job; a future idea, for a message the IO
@@ -527,7 +547,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    it was away.
 7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
 8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
-   after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet.
+   after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet. What waits in that window is lost if
+   the node crashes ([io-skeleton-v1](io-skeleton-v1.md) §5), and item 11's mark would count it as taken.
 
 **Later:** writing first (A-114), files, the Tasks tab, deleting Slack's data at an uninstall, customers' workspaces
 (the Marketplace, Add to Slack's pilot).

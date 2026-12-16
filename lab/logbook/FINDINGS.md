@@ -28,6 +28,8 @@ no change required
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
+- A-512 🔵 With the Slack IO: an IO whose address identity refuses goes on listening, and only its log
+  says so; in Slack, one app's keys given to two EDs would split its messages between them (low).
 - A-445 🔵 async-imap writes the IMAP login's password to its TRACE log; nothing sets TRACE today
   (low, latent).
 - A-443 🟡 parked (nothing in v1): a mail's `From` is not checked, and the answer goes to its
@@ -1222,6 +1224,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-512 🔵 [IO/skeleton] with the Slack IO — An IO whose address identity refuses goes on listening
+
+Once its person is confirmed, an IO registers its address on it (`register_address`, nodes/io/skeleton/src/inbound.rs). When identity refuses it (`ADDRESS_TAKEN`: another ED holds it), `watch_person` logs a WARN and does not try again until the config changes. The channel goes on listening and the node reads `HEALTHY`: `extensions.person_ilk` says `{ilk, confirmed, reason}`, with nothing of the address. Today only an IO made by hand gets there, since SY.deploy refuses an order whose address another deployment holds (`check_address`, src/bin/sy_deploy/service.rs). In Slack it would be ordinary: the address is not known when the connection is ordered, so one app's keys given to two EDs give two connected nodes, and Slack splits the app's messages between them (A-129) (low; found 2026-12-15 reading for the Slack IO's topic 7, read in the code).
+
+**The way,** with the Slack IO's build, where the skeleton gets an address that its channel tells once it is logged in: a refused address is said in the node's status, and nothing is taken from the channel.
 
 ### A-511 🔵 [identity, AI SDK] with the Slack IO — A contact who becomes a registered person leaves their cases behind
 
