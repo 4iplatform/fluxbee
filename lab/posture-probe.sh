@@ -5,7 +5,7 @@
 #   refused  RST: nothing listens there (or a reject rule)
 #   timeout  no answer within 3 s: a drop rule, or no route
 # Run it through ops.py, e.g. from worker1 against the motherbee:
-#   python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.207 \
+#   python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.11 \
 #       run 101 lab/posture-probe.sh 10.10.10.10 3000 8080 9000
 # Stage 1 expects 3000 and 8080 "refused" on the motherbee's LAN address (they listen on loopback
 # only and no firewall drops yet) and 9000 "open". Stages 4 and 5 extend the expectations.

@@ -153,6 +153,14 @@ no change required
 - B-19 🟡 The EDs' mail: the reverse name is set (2026-12-14) and every record checks; the address
   is still in Spamhaus's PBL: its removal is asked from the address's own lookup at check.spamhaus.org,
   not an account (the operator's step).
+- B-22 🟡 The new host (8.11): one memory module gives corrected errors, more each day. To be changed
+  with the host off (the operator's step).
+- B-23 🟡 The new host's own disks are slow at small writes, so the machines' disks are on the NAS;
+  there they take no snapshot, which the deploy needs. To solve before 0.1.219's deploy.
+- B-24 🟡 The new host has no internet of its own: its clock is 8 minutes late, and three machines
+  leave through the egress until their next restart (the router: the operator's step).
+- B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
+  the office's network.
 - B-14 🟡 The PROD VMs boot slowly (lab only).
 
 ---
@@ -13681,6 +13689,59 @@ router reviews.
 **On the board until 2026-12-14** (moved here verbatim when the board was cleaned):
 
 ✅ closed without a change (2026-12-11) For about 4 min `ops admin` got no answer, and the gate's clean took it as nothing to remove (lab only; the tool fixed). **Closed** (the operator, 2026-12-11): not seen again in the eight gates after it (0.1.199 to 0.1.206); the tool's clean stops at a listing that is not ok. Opened again if `ops admin` goes silent again.
+
+### B-22 🟡 OPEN (found 2026-12-16) — A memory module of the new host gives corrected errors
+
+- **Seen** in the kernel's log of `fb-pve0011` (a Dell PowerEdge T620, 10 of 24 slots used, 47 GiB): 1103
+  corrected ECC errors from 12 to 16 December, 35 the first day and 388 the fourth, all on one module
+  (`CPU_SrcID#0_Ha#0_Chan#1_DIMM#1`: processor 1, second channel, second slot; by Dell's numbering it should be A6;
+  the iDRAC's log says it by name, not read yet). None uncorrected.
+- **What it means:** nothing is damaged while they are corrected; one that is not stops the host, or the machine
+  whose page it was.
+- **Pending:** the module changed or taken out with the host off. The machines ask for 31 GiB.
+
+### B-23 🟡 OPEN (found 2026-12-16) — The new host's own disks are slow at small writes; on the NAS a machine takes no snapshot
+
+- **Measured** from a throwaway machine (`scratchpad/migration/bench.py`):
+
+  | | in a row | 4 KiB, each one synced | the template's restore |
+  |---|---|---|---|
+  | the new host's RAID (`local-lvm`) | 107 MB/s | 126 per second | 398 s |
+  | the NAS (`fluxbee-blob`) | 87 MB/s | 1023 per second | 31 s |
+  | the host of before | 20 MB/s | 404 per second | – |
+
+- **Why:** its controller (PERC H310) has no cache of its own, and the disks' write cache is off (the kernel's
+  log: "Write cache: disabled, read cache: disabled"), so each small write waits for the platter.
+- **So the machines' disks are on the NAS.** The restore leaves them as raw files, and Proxmox takes no snapshot
+  of a raw file: `ops.py deploy` takes one of each machine first.
+- **Pending, before 0.1.219's deploy:** where the disks stay. On the NAS as qcow2 (snapshots, and a machine can
+  pass from one server of the cluster to the other), or on the host's own disks with their write cache on (a
+  power cut then loses what they had not written, unless there is a UPS). Either move is done with the machine
+  running.
+
+### B-24 🟡 OPEN (found 2026-12-16) — The new host has no internet of its own
+
+- **Seen:** from 192.168.8.11 nothing outside the office answers (web, names, time), where 192.168.8.207 and the
+  egress's 192.168.8.240 get out: the router lets out some addresses.
+- **A false sign:** the host's daily package update says OK all the same; `GET
+  /nodes/<node>/query-url-metadata?url=…` tells the truth.
+- **What it does:** the host's clock is 481 s late (it asks time.google.com since that day, as the operator
+  wanted), and what leaves by the host's address has no internet: the motherbee, the mail server, the build box,
+  and Cloud's two if they use that way.
+- **For now:** the first three leave through the egress machine (`ip route replace default via 10.10.10.40`), as
+  worker1 already did by the product's own design. It lasts until each one's restart. Each machine was started
+  with the right hour (`startdate`, removed after).
+- **Pending:** the router lets 192.168.8.11 out, and the second server's address. Then the time service is
+  restarted and the three default routes go back.
+
+### B-25 🟡 OPEN (found 2026-12-16) — Everything is on one NAS, open to the office's network
+
+- The NAS holds the disks of the eight machines and their backups, the vault's master key among them: if it
+  stops, all of them stop. Its export is offered to any address (`0.0.0.0/0.0.0.0`).
+- The operator knows, and moved first on purpose (*"si tengo que cerrar el NAS pero ahora me preocupa mas migrar
+  todo por el tiempo"*).
+- **Pending:** the export limited to the Proxmox servers (the operator's step), and where the backups of what
+  matters go.
 
 ## How this document is used
 

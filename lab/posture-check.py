@@ -3,7 +3,7 @@
 host's Syncthing peers, listen addresses and sync completion, and judges them against the stage-2
 target (§3.5). Run it on every hive through ops.py, e.g.
 
-    python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.207 run 100 lab/posture-check.py
+    python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.11 run 100 lab/posture-check.py
 
 Stage 2 target
   motherbee  every remote device is a registered hive, with address `dynamic` (accept-only);

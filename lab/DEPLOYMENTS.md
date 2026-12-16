@@ -1,8 +1,9 @@
 # DEPLOYMENTS — record of the versions deployed to PROD (audit)
 
-> **Append-only** ledger of every version that TOUCHES production (`pve` @ `192.168.8.207`). It is the
-> audit record: **which** version, **when**, **which commit**, **what changed**, **how it was
-> verified** and **how it is rolled back**. One row in the table + one detailed entry per version.
+> **Append-only** ledger of every version that TOUCHES production (`fb-pve0011` @ `192.168.8.11`
+> since 2026-12-16; before, `pve` @ `192.168.8.207`). It is the audit record: **which** version,
+> **when**, **which commit**, **what changed**, **how it was verified** and **how it is rolled
+> back**. One row in the table + one detailed entry per version.
 >
 > **Rule (HANDBOOK §12): no `apt install` in prod — and no core-update to a spoke — without an
 > entry here.** Without an entry, the deploy is not done.

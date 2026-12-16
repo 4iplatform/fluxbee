@@ -22,7 +22,7 @@
 
 | | **LAB** | **PROD** |
 |---|---|---|
-| Proxmox | `192.168.4.165` (PC-004-165), `192.168.4.157` (PC-004-157) | **`192.168.8.207`** (node `pve`) |
+| Proxmox | `192.168.4.165` (PC-004-165), `192.168.4.157` (PC-004-157) | **`192.168.8.11`** (node `fb-pve0011`, bare metal since 2026-12-16; before, `192.168.8.207`, node `pve`) |
 | Use | experiment, break, validate | real service |
 | Build box | fb-build VM210 @165 · apt repo `192.168.4.200:8900` | fb-build VM110 (outside the cluster) · `10.10.10.50` (fbint) + `192.168.8.180` (vmbr0, DHCP) · apt repo `:8900` — devs: `http://192.168.8.180:8900` |
 | Hives | 240–243 @157 | VMs 100 `motherbee` · 101 `worker1` · 102 `ingress1` · 103 `egress1` |
@@ -36,7 +36,8 @@ to take a `.deb` or a binary from lab→prod, it is downloaded from the build bo
 
 ## 2. Agent capabilities (verified empirically, not assumed)
 
-Prod token `ai-agent@pve!vscode` → ACL `/ = Administrator, propagate=1`, `privsep=0`.
+Prod token `ai-claude@pve!vscode` (`ai-agent@pve!vscode` on the host before 2026-12-16) → ACL
+`/ = Administrator, propagate=1`, `privsep=0`.
 **It is full admin of the datacenter.** Concretely:
 
 ### Level 1 — Datacenter via the REST API: **YES, everything**
@@ -62,8 +63,8 @@ ad-hoc script). If that need comes up, **it is raised and decided together** —
 mechanism is not improvised.
 
 ### Who decides on each infrastructure (the operator, 2026-10-29)
-- **8.x, the PROD host `192.168.8.207`: the agent administers it.** It decides and acts on its own
-  judgment (VMs, storage, snapshots, network, users), the irreversible included, and records each
+- **8.x, the PROD host (`192.168.8.207` then, `192.168.8.11` since 2026-12-16): the agent
+  administers it.** It decides and acts on its own judgment (VMs, storage, snapshots, network, users), the irreversible included, and records each
   change in the day's logbook (§5) with its reason. The rules of §3 still hold. When the host is
   shared with the dev team, how it is split gets decided then.
 - **4.x, the DEV cluster: outside the agent's scope for now.** It is where the dev team works
@@ -158,7 +159,7 @@ One file per day: `lab/logbook/YYYY-MM-DD.md`. Each change, one entry:
 
 ```markdown
 ## HH:MM — <short title of the change>
-- **Environment:** prod (192.168.8.207) | lab (…)
+- **Environment:** prod (192.168.8.11) | lab (…)
 - **Type:** read | reversible | irreversible | destructive
 - **Goal:** why it is done (one line)
 - **Executed:** the EXACT command/endpoint (reproducible)

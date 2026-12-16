@@ -3,9 +3,9 @@
 
 Everything runs through the Proxmox guest agent (as root on the VMs), so it needs the same env as
 pve.py (PVE_HOST, PVE_TOKEN, PVE_NODE). Load it from a file with --env, and override the host with
---pve-host when the file points at a tunnel you do not need (e.g. --pve-host 192.168.8.207).
+--pve-host when the file points at a tunnel you do not need (e.g. --pve-host 192.168.8.11).
 
-    python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.207 <command> ...
+    python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.11 <command> ...
 
 Commands
   admin METHOD PATH [JSON|@file]   call SY.admin on the motherbee (curl inside its VM; no shell,

@@ -815,7 +815,7 @@ inventory (motherbee=100, worker1=101, ingress1=102, egress1=103, build 110; cha
 `FLUXBEE_HIVES` and `FLUXBEE_BUILD_VM`):
 
 ```bash
-ops() { python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.207 "$@"; }
+ops() { python3 lab/ops.py --env scratchpad/pve.env --pve-host 192.168.8.11 "$@"; }
 ops build 0.1.N --wait          # git pull + build-deb.sh on the build box (log /root/build-0.1.N.log)
                                 # it gives the build box its whole 8 GB first, and lowers its floor at the end (B-20)
 ops publish 0.1.N               # apt-repo-publish.sh --keep 10; dist/ drops the older .debs (log /root/publish-0.1.N.log)

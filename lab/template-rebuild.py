@@ -6,7 +6,7 @@ upgrade (about 11 minutes on 2026-11-12, against about 1 minute on a current tem
 it runs that upgrade once. A valid template exists at every moment: the new one is built in a VM
 BUILD and made a template, then cloned onto TEMPLATE once the old one is gone; BUILD goes last.
 
-    python3 lab/template-rebuild.py --env scratchpad/pve.env --pve-host 192.168.8.207 all
+    python3 lab/template-rebuild.py --env scratchpad/pve.env --pve-host 192.168.8.11 all
 
 Steps (each can run alone, in this order):
   build     clone TEMPLATE -> BUILD, a static address, start; wait for cloud-init (the upgrade)
