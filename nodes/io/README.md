@@ -18,7 +18,9 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 function over several providers is several nodes, never one node with modes.
 
 - the runtime: `io.<function>.<provider or technology>`, as `io.email.imap` and `io.email.gmail`;
-- the contract's channel: the function, `email`, the same in every node of it;
+- the contract's channel, which is the address's type in identity: the function when every node of it
+  reaches every address, as `email`; the provider when an address is good there alone, as `slack` for
+  io.chat.slack;
 - its connection package: `<function>-<provider or technology>`, as `email-imap`;
 - a node's name, as its package makes it: `IO.<provider or technology>.<short id>@<hive>`;
 - each part one word of lowercase letters and digits.

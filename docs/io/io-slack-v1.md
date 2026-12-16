@@ -175,6 +175,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     - **Used as it is:** a channel that dials out, its connection's states, its start again with a wait, and a repeated
       id dropped for 10 minutes.
     - **New,** in the IO alone: the mark of the last message it took in each conversation, kept in its node.
+12. **Its name, its address and its contract, topic 7 closed** (2026-12-15: *"sí, cerramos el tema 7 con io.chat.slack y
+    tipo slack"*).
+    - **The node is `io.chat.slack`,** by R8: what it does, then its provider. An ED's is `IO.slack.<short id>@<hive>`.
+      Its directory and crate are `io-chat-slack`, and its connection's package is `chat-slack`, of the family `chat`.
+    - **Its address's type in identity is `slack`, not the function's word.** A chat's address reaches nobody outside
+      its network, so each network has a type of its own, as `phone` is (§4). R8's line on it changed with this
+      ([io-skeleton-v1](io-skeleton-v1.md) §1).
+    - **An address is the workspace and the user,** a person's and the ED's own alike. As a message's ICH it reads
+      `slack://T0123ABCD/U0456EFGH`.
+    - **Its contract:** no field to fill in, and one credential of type `slack` with the app's two keys, the bot's token
+      and the app's. It dials out (item 11), and its messages arrive in pieces.
+    - **Its status says** what a person has to do to connect it (item 10) and, once it is connected, its workspace, its
+      address and the channels it is in (item 9).
+    - **Used as it is:** identity, which takes any type; the vault; the package's credential with several fields.
+    - **New:** in the skeleton, an address that identity refuses is said in the status, and nothing is taken from the
+      channel (FINDINGS A-512); in CI's guard, a channel may be its provider's word.
 
 ## 3. Slack's facts that shape it
 
@@ -545,7 +561,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    keeping the keys.
 6. ~~The connection~~: closed (§2, item 11): the node calls Slack, and reads at each connection what was written while
    it was away.
-7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
+7. ~~The node's name and contract~~: closed (§2, item 12): `io.chat.slack`, with addresses of type `slack`.
 8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
    after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet. What waits in that window is lost if
    the node crashes ([io-skeleton-v1](io-skeleton-v1.md) §5), and item 11's mark would count it as taken.

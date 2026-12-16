@@ -51,7 +51,7 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
   | Name | Its form | The mail on IMAP |
   | --- | --- | --- |
   | the runtime | `io.<function>.<provider or technology>` | `io.email.imap` |
-  | the contract's channel | `<function>`, the same in every node of the function | `email` |
+  | the contract's channel | `<function>`, or `<provider or technology>` when an address is good there alone | `email` |
   | a node's name, as its package makes it | `IO.<provider or technology>.<short id>@<hive>` | `IO.imap.ed4qm7k2xa@worker1` |
   | its connection package | `<function>-<provider or technology>` | `email-imap` |
   | its directory and crate | `nodes/io/io-<function>-<provider or technology>` | `nodes/io/io-email-imap`, `io-email-imap` |
@@ -60,8 +60,11 @@ IO nodes is used or cited: they are set aside in `TOMIGRATE/` and are no referen
 
   - Each part is one word of lowercase letters and digits.
   - The contract's channel is the address's type in identity, the message family
-    (`io.<channel>.inbound.v1`) and `meta.context.io.channel`. One function, one channel: a person's
-    address is one, whichever node brought it.
+    (`io.<channel>.inbound.v1`) and `meta.context.io.channel`. It is the function's word when every
+    node of the function reaches every address, as any mailbox reaches any mail address: a person's
+    address is one, whichever node brought it. An address that is good in one network alone takes that
+    network's word, so `io.chat.slack`'s is `slack` (the operator, 2026-12-15,
+    [io-slack-v1](io-slack-v1.md) §2, item 12); the guard takes it once that node is built.
   - A node's name keeps one middle word, since a package's middle name part has no dot: the provider
     or technology. An ED with two connections of one function, an IMAP and a Gmail one, gets two
     names.
