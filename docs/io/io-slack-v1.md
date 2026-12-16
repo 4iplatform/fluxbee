@@ -159,6 +159,22 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
       for its credential, and an address that the channel tells once it is connected; in the package and in SY.deploy,
       a connection whose order names no address; in Cloud, the screen that guides.
     - **To check live:** whether an app installed again keeps the ED's address (§3).
+11. **The connection, topic 6 closed** (2026-12-15: *"sí, cerramos el tema 6 con el nodo llamando a slack"*).
+    - **The node calls Slack** (Socket Mode), as io.email.imap calls its mail server. Nothing is published, and no ED
+      has a public URL.
+    - **Each time it connects it reads what was written while it was away,** from the last message it took: its DMs, its
+      channels and the threads it follows (`conversations.history`, `conversations.replies`). So a restart, an update
+      or an outage loses nothing that Slack still shows.
+    - **Slack renews a connection every few hours:** the node opens the next one before the last one closes, and the
+      skeleton drops a message that comes by both.
+    - **v1 stays out of Slack's Marketplace.** The demo needs nothing from it; an ED in a customer's workspace does (§3,
+      "In Slack's Marketplace and out of it"). What receives from Slack is a part of the node apart from the rest. If
+      Slack ever asks for HTTP there, that part changes, with what SY.edge and the skeleton lack for it (§4).
+    - **Recommended, the operator's to decide:** to ask Slack for Add to Slack's pilot once the demo can be shown,
+      before the first customer.
+    - **Used as it is:** a channel that dials out, its connection's states, its start again with a wait, and a repeated
+      id dropped for 10 minutes.
+    - **New,** in the IO alone: the mark of the last message it took in each conversation, kept in its node.
 
 ## 3. Slack's facts that shape it
 
@@ -507,7 +523,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
    there only of that conversation's cases, and reads another ED without answering it.
 5. ~~The app's life~~: closed (§2, item 10): made by hand from the node's definition, with Cloud guiding the person and
    keeping the keys.
-6. The connection: HTTP through the edge (the node's own endpoint, the skeleton first) or Socket Mode.
+6. ~~The connection~~: closed (§2, item 11): the node calls Slack, and reads at each connection what was written while
+   it was away.
 7. The node's name and contract (R8): `io.<function>.slack`, and the address's type in identity.
 8. How soon it answers: a chat's message waits 60 s in the skeleton's window (§4), so every answer in Slack would come
    after a minute of silence, in the DM too. Raised on 2026-12-15, not talked yet.
