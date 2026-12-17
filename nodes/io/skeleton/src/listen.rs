@@ -124,6 +124,8 @@ pub struct Listen {
     arrivals: mpsc::Sender<Handoff>,
     requests: Arc<Mutex<mpsc::Receiver<Request>>>,
     connection: Arc<watch::Sender<Connection>>,
+    /// The node's own address in its channel, once the channel knows it.
+    address: Arc<watch::Sender<Option<String>>>,
     /// What `arrived` answered, for the status (FINDINGS A-442).
     tally: Arc<std::sync::Mutex<Tally>>,
 }
@@ -133,6 +135,7 @@ pub(crate) struct ListenEnds {
     pub arrivals: mpsc::Receiver<Handoff>,
     pub requests: mpsc::Sender<Request>,
     pub connection: watch::Receiver<Connection>,
+    pub address: watch::Receiver<Option<String>>,
 }
 
 /// A `Listen` and the skeleton's ends, each queue holding `capacity` items; what `arrived` answers
@@ -144,17 +147,20 @@ pub(crate) fn listen_pair(
     let (arrivals_tx, arrivals_rx) = mpsc::channel(capacity);
     let (requests_tx, requests_rx) = mpsc::channel(capacity);
     let (connection_tx, connection_rx) = watch::channel(Connection::Connecting);
+    let (address_tx, address_rx) = watch::channel(None);
     (
         Listen {
             arrivals: arrivals_tx,
             requests: Arc::new(Mutex::new(requests_rx)),
             connection: Arc::new(connection_tx),
+            address: Arc::new(address_tx),
             tally,
         },
         ListenEnds {
             arrivals: arrivals_rx,
             requests: requests_tx,
             connection: connection_rx,
+            address: address_rx,
         },
     )
 }
@@ -243,6 +249,19 @@ impl Listen {
     /// Reports the connection of a channel that dials out. The last report is the status's.
     pub fn connection(&self, state: Connection) {
         self.connection.send_replace(state);
+    }
+
+    /// Tells the node's own address in its channel, once the channel knows it (a channel whose
+    /// `address` is `None`). Until then nothing is taken from the channel and nothing is sent: an
+    /// arrival is not taken (`no_address`), for the moment. Blank, it is not taken. The address stays
+    /// in the node (row 10).
+    pub fn address(&self, address: &str) {
+        let address = address.trim();
+        if address.is_empty() {
+            tracing::error!("the channel told a blank address: not taken");
+            return;
+        }
+        self.address.send_replace(Some(address.to_string()));
     }
 }
 

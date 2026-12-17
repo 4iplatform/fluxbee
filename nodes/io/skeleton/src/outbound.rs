@@ -477,8 +477,8 @@ mod tests {
                 tries: AtomicU32::new(0),
             })
         }
-        fn address(&self) -> String {
-            "room-1".to_string()
+        fn address(&self) -> Option<String> {
+            Some("room-1".to_string())
         }
         async fn listen(&self, _io: Listen) -> anyhow::Result<()> {
             Ok(())

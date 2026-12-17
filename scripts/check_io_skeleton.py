@@ -9,7 +9,8 @@ family, provider or technology crate):
 - a channel IO node depends on io-skeleton, and on neither fluxbee-sdk nor sy-common (the SY
   services' library, nodes/sy/common), and its src/main.rs calls io_skeleton::run;
 - its directory is io-<function>-<provider or technology>, its crate is named the same, and its
-  contract's channel, the literal in Contract::new("<channel>", ...) in its src, is its function;
+  contract's channel, the literal in Contract::new("<channel>", ...) in its src, is its function, or
+  its provider or technology when an address is good there alone (the ICH's type: `slack`);
 - io-skeleton and every library depend on no sy-common; a library's directory is one word, and its
   crate io-<directory>;
 - the workspace's members are the directories that hold a Cargo.toml;
@@ -24,8 +25,8 @@ A word is lowercase letters and digits, a letter first.
 The system services that were IO nodes (IO.cloud, IO.web, IO.blob) are SY services in nodes/sy
 since the SY move (docs/io-to-sy-v1.md): nothing here is an exception.
 
-`--self-test` runs the guard on a small tree, sound and then broken one rule at a time, and fails
-unless the sound tree passes and every broken one fails.
+`--self-test` runs the guard on a small tree, sound, then in each other sound form, then broken one
+rule at a time, and fails unless the sound trees pass and every broken one fails.
 """
 import json
 import re
@@ -98,17 +99,17 @@ def check_node(io_dir: Path, name: str, manifest: dict, problems: list[str]) -> 
     if package != name:
         problems.append(f"nodes/io/{name}: its crate is named as its directory, not '{package}' ({R8})")
     if named:
-        function = named.group(1)
+        function, provider = named.group(1), named.group(2)
         channels = contract_channels(io_dir / name)
         if not channels:
             problems.append(
                 f'nodes/io/{name}: no Contract::new("<channel>", ...) in its src: its contract names '
                 f'its function, "{function}", as a literal ({R8})'
             )
-        for channel in sorted(channels - {function}):
+        for channel in sorted(channels - {function, provider}):
             problems.append(
-                f'nodes/io/{name}: its contract\'s channel is "{channel}", not its function '
-                f'"{function}" ({R8})'
+                f'nodes/io/{name}: its contract\'s channel is "{channel}", neither its function '
+                f'"{function}" nor its provider or technology "{provider}" ({R8})'
             )
 
 
@@ -313,7 +314,7 @@ BROKEN = {
     "a node named by one word": lambda r: another_crate(r, "io-chat", node_manifest("io-chat"), node_main()),
     "a node whose crate is not named as its directory": lambda r: write(
         r / NODE / "Cargo.toml", node_manifest("io-acme")),
-    "a node whose contract's channel is not its function": lambda r: write(
+    "a node whose contract's channel is neither its function nor its provider": lambda r: write(
         r / NODE / "src/main.rs", node_main(channel='"talk"')),
     "a node whose contract names its channel by no literal": lambda r: write(
         r / NODE / "src/main.rs", node_main(channel="CHANNEL")),
@@ -340,6 +341,13 @@ BROKEN = {
 }
 
 
+# The tree's other sound forms: the guard passes each.
+SOUND = {
+    "a node whose contract's channel is its provider": lambda r: write(
+        r / NODE / "src/main.rs", node_main(channel='"acme"')),
+}
+
+
 def check_tree(root: Path) -> list[str]:
     return check(root / "io", root / "base-nodes.json", root / "solutions")
 
@@ -351,6 +359,12 @@ def self_test() -> int:
         sound_tree(base)
         if check_tree(base):
             failures.append(f"the sound tree fails: {check_tree(base)}")
+        for label, changes in SOUND.items():
+            sound = Path(tmp) / re.sub(r"[^a-z0-9]+", "-", label)
+            shutil.copytree(base, sound)
+            changes(sound)
+            if check_tree(sound):
+                failures.append(f"{label} fails: {check_tree(sound)}")
         for label, breaks in BROKEN.items():
             broken = Path(tmp) / re.sub(r"[^a-z0-9]+", "-", label)
             shutil.copytree(base, broken)
@@ -361,7 +375,10 @@ def self_test() -> int:
         print(f"io-skeleton guard self-test: {failure}")
     if failures:
         return 1
-    print(f"io-skeleton guard self-test: OK ({len(BROKEN)} broken trees caught)")
+    print(
+        f"io-skeleton guard self-test: OK ({len(SOUND)} other sound trees pass, "
+        f"{len(BROKEN)} broken trees caught)"
+    )
     return 0
 
 

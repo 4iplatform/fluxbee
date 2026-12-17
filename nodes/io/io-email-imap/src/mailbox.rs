@@ -111,8 +111,8 @@ impl Channel for Mailbox {
         })
     }
 
-    fn address(&self) -> String {
-        self.inner.settings.address.clone()
+    fn address(&self) -> Option<String> {
+        Some(self.inner.settings.address.clone())
     }
 
     async fn listen(&self, io: Listen) -> Result<()> {
@@ -667,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn open_makes_a_thread_and_sends_nothing() {
         let mailbox = mailbox("open").await;
-        assert_eq!(mailbox.address(), "laura@lab.test");
+        assert_eq!(mailbox.address().as_deref(), Some("laura@lab.test"));
         let opening = mailbox.open(" Juan@Example.com ").await.unwrap();
         assert_eq!(opening.reply.kind, MAIL_NEW);
         assert_eq!(opening.reply.address, "juan@example.com");

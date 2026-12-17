@@ -26,6 +26,7 @@ use crate::config::{Config, Secret};
 use crate::contract::{Arrives, Contract, Reach};
 use crate::inbound::{consolidate_seconds, ArrivalSink, Origin};
 use crate::listen::{listen_pair, Connection, Handoff, Request};
+use crate::message::NotTaken;
 use crate::outbound::{may_make_it_send, Refusal};
 use crate::settings::Settings;
 use crate::tally::{Tally, ARRIVALS, IN_A_ROW, SENDS};
@@ -154,6 +155,8 @@ pub(crate) struct Running<C> {
     pub instance: Arc<C>,
     pub requests: tokio::sync::mpsc::Sender<Request>,
     pub connection: tokio::sync::watch::Receiver<Connection>,
+    /// The node's own address in its channel, once the channel knows it.
+    pub address: tokio::sync::watch::Receiver<Option<String>>,
     pub health: Arc<Mutex<ListenHealth>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -441,9 +444,13 @@ impl<C: Channel> Control<C> {
         // A new instance is how a fix comes (a new credential or config): the marks clear.
         lock(&self.sends).new_instance();
         lock(&self.arrivals).new_instance();
-        let origin = Origin::of(instance.address(), config, self.contract.arrives());
-        let instance = Arc::new(instance);
         let (listen, mut ends) = listen_pair(LISTEN_QUEUE, Arc::clone(&self.arrivals));
+        // An address from the config is known now; another one, once the channel tells it.
+        if let Some(address) = instance.address() {
+            listen.address(&address);
+        }
+        let origin = Origin::of(String::new(), config, self.contract.arrives());
+        let instance = Arc::new(instance);
         let health = Arc::new(Mutex::new(ListenHealth::default()));
         let node = self.settings.node_name.clone();
         let supervisor = {
@@ -483,11 +490,18 @@ impl<C: Channel> Control<C> {
                 }
             })
         };
-        let person = self.sink.start_person(&origin);
+        let person = self.sink.start_person(&origin, ends.address.clone());
         let sink = Arc::clone(&self.sink);
+        let address = ends.address.clone();
         let arrivals = tokio::spawn(async move {
+            let mut origin = origin;
             while let Some(Handoff { arrival, answer }) = ends.arrivals.recv().await {
-                let taken = sink.take(arrival, &origin).await;
+                origin.address = address.borrow().clone().unwrap_or_default();
+                let taken = if origin.address.is_empty() {
+                    Err(NotTaken::new("no_address"))
+                } else {
+                    sink.take(arrival, &origin).await
+                };
                 let _ = answer.send(taken);
             }
         });
@@ -495,6 +509,7 @@ impl<C: Channel> Control<C> {
             instance,
             requests: ends.requests,
             connection: ends.connection,
+            address: ends.address,
             health,
             tasks: [Some(supervisor), Some(arrivals), person]
                 .into_iter()
@@ -645,12 +660,16 @@ impl<C: Channel> Control<C> {
         may_make_it_send(msg, &self.settings.node_name, dst_node).err()
     }
 
-    /// The running instance and its address, when the channel runs.
+    /// The running instance and its address, when the channel runs, has told its address, and
+    /// identity did not refuse it (row 10, FINDINGS A-512).
     pub fn current_instance(&self) -> Option<(Arc<C>, String)> {
+        if self.sink.address_refused().is_some() {
+            return None;
+        }
         let slot = lock(&self.slot);
-        slot.running
-            .as_ref()
-            .map(|running| (Arc::clone(&running.instance), running.instance.address()))
+        let running = slot.running.as_ref()?;
+        let address = running.address.borrow().clone()?;
+        Some((Arc::clone(&running.instance), address))
     }
 
     /// Whether the running instance waits after the server refused its login (A-441).
@@ -716,6 +735,21 @@ impl<C: Channel> Control<C> {
                 return Some(problem(connection.state(), detail));
             }
         }
+        if running.address.borrow().is_none() {
+            return Some(problem(
+                "no_address",
+                "the channel has not told its address yet: nothing is taken from it and nothing is sent",
+            ));
+        }
+        if let Some(code) = self.sink.address_refused() {
+            // Another person holds it, as another ED with the same keys (FINDINGS A-512).
+            return Some(problem(
+                "address_refused",
+                format!("identity refused the node's address on the person it works for ({code}): \
+                         nothing is taken from the channel and nothing is sent until a new credential \
+                         or config comes"),
+            ));
+        }
         None
     }
 
@@ -771,16 +805,35 @@ impl<C: Channel> Control<C> {
             payload["extensions"]["channel"] = Value::Object(own.data);
         }
         if self.contract.reports_connection() {
-            let slot = lock(&self.slot);
-            if let Some(running) = slot.running.as_ref() {
-                payload["extensions"]["connection"] = running.connection.borrow().to_status();
-            } else if state.current_state == ManagedNodeLifecycleState::Configured
-                && slot.stopped.code == "missing_secret"
-            {
-                // Waiting for a credential SY.vault does not hold: at boot, after a CONFIG_SET, or
-                // after it was deleted (stage 2 §6).
-                payload["extensions"]["connection"] =
-                    json!({"state": "waiting_credential", "detail": slot.stopped.message});
+            let connection = {
+                let slot = lock(&self.slot);
+                if let Some(running) = slot.running.as_ref() {
+                    Some(running.connection.borrow().to_status())
+                } else if state.current_state == ManagedNodeLifecycleState::Configured
+                    && slot.stopped.code == "missing_secret"
+                {
+                    // Waiting for a credential SY.vault does not hold: at boot, after a CONFIG_SET,
+                    // or after it was deleted (stage 2 §6).
+                    Some(json!({"state": "waiting_credential", "detail": slot.stopped.message}))
+                } else {
+                    None
+                }
+            };
+            if let Some(mut connection) = connection {
+                let waits = matches!(
+                    connection["state"].as_str(),
+                    Some("waiting_credential" | "auth_failed")
+                );
+                if waits {
+                    if let Some(setup) = state
+                        .effective_config
+                        .as_ref()
+                        .and_then(|config| self.setup(config))
+                    {
+                        connection["setup"] = Value::Object(setup);
+                    }
+                }
+                payload["extensions"]["connection"] = connection;
             }
         }
         if self.contract.arrives() == Arrives::InPieces {
@@ -792,6 +845,17 @@ impl<C: Channel> Control<C> {
             payload["extensions"]["person_ilk"] = person;
         }
         payload
+    }
+
+    /// What a person has to do for the channel to connect (row 5): the channel's `setup` for
+    /// `config`'s fields, with the name of the person the IO works for when identity confirms it.
+    fn setup(&self, config: &Value) -> Option<Map<String, Value>> {
+        let person = config
+            .pointer("/io/person_ilk")
+            .and_then(Value::as_str)
+            .and_then(|person| self.sink.person_name_of(person));
+        let fields = Config::new(channel_part(&self.contract, config), BTreeMap::new());
+        C::setup(&fields, person.as_deref())
     }
 
     /// The name of the person the IO works for, once confirmed, for every `Outbound` (FINDINGS
@@ -968,7 +1032,7 @@ mod tests {
     use crate::listen::Listen;
     use crate::message::{
         Arrival, ChannelProblem, ChannelStatus, Conversation, NotTaken, Opening, Outbound, Reply,
-        Sent, ADDRESS_MAX_BYTES,
+        Sent, Writer, ADDRESS_MAX_BYTES,
     };
     use crate::open::open_through;
     use crate::outbound::own_reply;
@@ -983,7 +1047,11 @@ mod tests {
         async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
             Err(NotTaken::new("no_inbound_in_this_test"))
         }
-        fn start_person(&self, _origin: &Origin) -> Option<tokio::task::JoinHandle<()>> {
+        fn start_person(
+            &self,
+            _origin: &Origin,
+            _address: tokio::sync::watch::Receiver<Option<String>>,
+        ) -> Option<tokio::task::JoinHandle<()>> {
             None
         }
         fn person_status(&self) -> Option<Value> {
@@ -992,12 +1060,49 @@ mod tests {
         fn person_name(&self) -> Option<String> {
             None
         }
+        fn address_refused(&self) -> Option<String> {
+            None
+        }
+        fn person_name_of(&self, _person: &str) -> Option<String> {
+            None
+        }
+    }
+
+    /// A sink whose identity refused the node's address: another ED holds it (FINDINGS A-512).
+    struct AddressTaken;
+
+    #[async_trait]
+    impl ArrivalSink for AddressTaken {
+        async fn take(&self, _arrival: Arrival, _origin: &Origin) -> Result<(), NotTaken> {
+            Err(NotTaken::new("address_refused"))
+        }
+        fn start_person(
+            &self,
+            _origin: &Origin,
+            _address: tokio::sync::watch::Receiver<Option<String>>,
+        ) -> Option<tokio::task::JoinHandle<()>> {
+            None
+        }
+        fn person_status(&self) -> Option<Value> {
+            Some(json!({"ilk": "ilk:ana", "confirmed": true, "address_refused": "ADDRESS_TAKEN"}))
+        }
+        fn person_name(&self) -> Option<String> {
+            None
+        }
+        fn address_refused(&self) -> Option<String> {
+            Some("ADDRESS_TAKEN".to_string())
+        }
+        fn person_name_of(&self, _person: &str) -> Option<String> {
+            None
+        }
     }
     use fluxbee_sdk::protocol::{Destination, Meta, Routing, SYSTEM_KIND};
 
     /// A channel whose `start` fails for a room named "broken" or a token "bad", whose server
     /// refuses the login for a token "refused", and whose notebook cannot be written in a room
-    /// named "unwritten".
+    /// named "unwritten". Its address is its room's, known from the config, but for a room named
+    /// "late": that one learns it once connected, and tells it when `LATE_TELL` says so, after it
+    /// handed one arrival (its answer in `LATE_TAKEN`).
     struct Fake {
         room: String,
         token: String,
@@ -1006,6 +1111,12 @@ mod tests {
 
     /// How many times `listen` started, by room.
     static LISTENS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+    /// When the room "late" tells its address.
+    static LATE_TELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// What the room "late" was answered for its arrival before it told its address.
+    static LATE_TAKEN: Mutex<Option<String>> = Mutex::new(None);
 
     fn listens(room: &str) -> usize {
         lock(&LISTENS).get(room).copied().unwrap_or(0)
@@ -1040,8 +1151,15 @@ mod tests {
                 dir: dir.to_path_buf(),
             })
         }
-        fn address(&self) -> String {
-            self.room.clone()
+        fn address(&self) -> Option<String> {
+            (self.room != "late").then(|| self.room.clone())
+        }
+        fn setup(config: &Config, person: Option<&str>) -> Option<Map<String, Value>> {
+            let room = config.text("room").ok()?;
+            let mut setup = Map::new();
+            setup.insert("room".to_string(), json!(room));
+            setup.insert("app_name".to_string(), json!(person.unwrap_or("ED")));
+            Some(setup)
         }
         async fn listen(&self, io: Listen) -> anyhow::Result<()> {
             *lock(&LISTENS).entry(self.room.clone()).or_default() += 1;
@@ -1057,6 +1175,20 @@ mod tests {
             }
             io.connection(Connection::Connected);
             anyhow::ensure!(self.token != "dropped", "the server closed the connection");
+            if self.room == "late" {
+                let arrival = Arrival::new(
+                    Writer::person("ana@acme.example"),
+                    Conversation::Pair,
+                    "late-1",
+                    "Hola",
+                );
+                let taken = io.arrived(arrival).await.err().map(|not| not.reason);
+                *lock(&LATE_TAKEN) = Some(taken.unwrap_or_else(|| "taken".to_string()));
+                while !LATE_TELL.load(std::sync::atomic::Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                io.address("late-told-address");
+            }
             std::future::pending::<()>().await;
             Ok(())
         }
@@ -1123,6 +1255,14 @@ mod tests {
     }
 
     fn control_with(label: &str, contract: Contract) -> (Control<Fake>, Arc<Vault>) {
+        control_with_sink(label, contract, Arc::new(NoInbound))
+    }
+
+    fn control_with_sink(
+        label: &str,
+        contract: Contract,
+        sink: Arc<dyn ArrivalSink>,
+    ) -> (Control<Fake>, Arc<Vault>) {
         let root = std::env::temp_dir().join(format!("io-skeleton-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -1139,7 +1279,7 @@ mod tests {
         let mut secrets = BTreeMap::new();
         secrets.insert("fake-token".to_string(), json!({"token": "t-1"}));
         let vault = Arc::new(Vault(Mutex::new(secrets)));
-        let control = Control::boot(settings, contract, vault.clone(), Arc::new(NoInbound));
+        let control = Control::boot(settings, contract, vault.clone(), sink);
         (control, vault)
     }
 
@@ -1274,6 +1414,117 @@ mod tests {
             "channel_start_failed"
         );
         assert!(lock(&control.slot).retry.is_some());
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn what_a_person_has_to_do_shows_while_the_credential_waits_or_is_refused() {
+        let (control, vault) = control_and_vault("setup");
+        let control = Arc::new(control);
+        let applied = control
+            .config_set(&config_set(2, "setup-room", "later-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        let connection = control.status_payload()["extensions"]["connection"].clone();
+        assert_eq!(connection["state"], "waiting_credential", "{connection}");
+        assert_eq!(connection["setup"]["room"], "setup-room", "{connection}");
+        assert_eq!(
+            connection["setup"]["app_name"], "ED",
+            "no person: {connection}"
+        );
+
+        vault.set("refused", Some(json!({"token": "refused"})));
+        let applied = control
+            .config_set(&config_set(3, "setup-room", "refused"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until(
+            "the login is refused, and the status says what to do",
+            || {
+                let connection = control.status_payload()["extensions"]["connection"].clone();
+                connection["state"] == "auth_failed" && connection["setup"]["room"] == "setup-room"
+            },
+        )
+        .await;
+
+        let applied = control
+            .config_set(&config_set(4, "setup-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("connected, with nothing to do", || {
+            let connection = control.status_payload()["extensions"]["connection"].clone();
+            connection["state"] == "connected" && connection.get("setup").is_none()
+        })
+        .await;
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_has_not_told_its_address_takes_and_sends_nothing() {
+        let control = Arc::new(control("late-address"));
+        let applied = control
+            .config_set(&config_set(2, "late", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("its arrival was answered", || lock(&LATE_TAKEN).is_some()).await;
+        assert_eq!(lock(&LATE_TAKEN).as_deref(), Some("no_address"));
+        let problem = control.channel_problem().expect("it does not run yet");
+        assert_eq!(problem.code, "no_address");
+        assert!(control.current_instance().is_none(), "nothing is sent");
+        let why = not_running(&control).expect("it does not run yet");
+        assert_eq!((why.reason, why.retryable), ("channel_not_running", true));
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(status["last_error"]["code"], "no_address");
+        assert_eq!(status["extensions"]["connection"]["state"], "connected");
+
+        LATE_TELL.store(true, std::sync::atomic::Ordering::SeqCst);
+        until("the channel told its address", || {
+            control.current_instance().is_some()
+        })
+        .await;
+        assert_eq!(control.current_instance().unwrap().1, "late-told-address");
+        assert!(control.channel_problem().is_none());
+        assert!(
+            !control
+                .status_payload()
+                .to_string()
+                .contains("late-told-address"),
+            "the address stays in the node"
+        );
+        control.stop();
+    }
+
+    #[tokio::test]
+    async fn an_address_identity_refuses_stops_the_channel_until_a_new_config() {
+        let (control, _vault) =
+            control_with_sink("address-taken", Fake::contract(), Arc::new(AddressTaken));
+        let control = Arc::new(control);
+        let applied = control
+            .config_set(&config_set(2, "taken-room", "fake-token"))
+            .await;
+        assert_eq!(applied["ok"], true, "{applied}");
+        until("connected", || {
+            control.status_payload()["extensions"]["connection"]["state"] == "connected"
+        })
+        .await;
+        let problem = control.channel_problem().expect("it does not run");
+        assert_eq!(problem.code, "address_refused");
+        assert!(
+            problem.message.contains("ADDRESS_TAKEN"),
+            "{}",
+            problem.message
+        );
+        assert!(control.current_instance().is_none(), "nothing is sent");
+        let why = not_running(&control).expect("it does not run");
+        assert_eq!((why.reason, why.retryable), ("channel_not_running", true));
+        let status = control.status_payload();
+        assert_eq!(status["health_state"], "DEGRADED");
+        assert_eq!(status["last_error"]["code"], "address_refused");
+        assert_eq!(
+            status["extensions"]["person_ilk"]["address_refused"],
+            "ADDRESS_TAKEN"
+        );
         control.stop();
     }
 

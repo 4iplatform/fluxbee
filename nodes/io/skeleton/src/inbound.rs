@@ -30,7 +30,7 @@ use fluxbee_sdk::{
     NodeError, RouterDispatcher, SystemRpcRequest, ThreadIdInput, DEFAULT_ROOT_TENANT_ID,
 };
 use serde_json::{json, Map, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::contract::{Arrives, CONSOLIDATE_DEFAULT_S};
@@ -137,15 +137,29 @@ pub(crate) trait ArrivalSink: Send + Sync {
     /// channel whose messages arrive whole, once its message went.
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken>;
 
-    /// Starts checking the person an instance's config names, if any (row 10). The task runs until
-    /// the instance is replaced.
-    fn start_person(&self, origin: &Origin) -> Option<JoinHandle<()>>;
+    /// Starts checking the person an instance's config names, if any (row 10), and registers the
+    /// node's address on it once the channel told it (`address`). The task runs until the instance
+    /// is replaced.
+    fn start_person(
+        &self,
+        origin: &Origin,
+        address: watch::Receiver<Option<String>>,
+    ) -> Option<JoinHandle<()>>;
 
-    /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason}`, for an IO with a person.
+    /// `extensions.person_ilk` of the status: `{ilk, confirmed, reason, ich, address_refused}`, for
+    /// an IO with a person.
     fn person_status(&self) -> Option<Value>;
 
     /// The person's name as identity has it, once confirmed, for every `Outbound` (FINDINGS A-444).
     fn person_name(&self) -> Option<String>;
+
+    /// Identity's code when it refused the node's address on its person, as when another person
+    /// already holds it (FINDINGS A-512): nothing is taken or sent until a new config or credential.
+    fn address_refused(&self) -> Option<String>;
+
+    /// The name identity has for `person` when it confirms it as the IO's person, read once in its
+    /// shared memory: for what a person has to do while no instance runs (row 5).
+    fn person_name_of(&self, person: &str) -> Option<String>;
 }
 
 /// The person an IO works for, as identity confirms it or not.
@@ -156,6 +170,10 @@ pub(crate) struct PersonView {
     pub reason: Option<String>,
     /// Its name as identity has it, once confirmed (FINDINGS A-444).
     pub name: Option<String>,
+    /// The node's ICH on the person, once registered: what the status says of the address.
+    pub ich: Option<String>,
+    /// Identity's code when it refused the node's address on the person (FINDINGS A-512).
+    pub refused: Option<String>,
 }
 
 /// Whether identity confirms `person_ilk` as the IO's person: the IO's own ILK (`own`) works for it
@@ -186,9 +204,26 @@ pub(crate) fn person_rule(
         .map(str::to_string))
 }
 
+/// `extensions.person_ilk` of the status for `view`: the ICH stands for the node's address, which
+/// stays in the node.
+pub(crate) fn person_view_status(view: &PersonView) -> Value {
+    let mut status = json!({"ilk": view.ilk, "confirmed": view.confirmed});
+    if let Some(reason) = view.reason.as_deref() {
+        status["reason"] = json!(reason);
+    }
+    if let Some(ich) = view.ich.as_deref() {
+        status["ich"] = json!(ich);
+    }
+    if let Some(code) = view.refused.as_deref() {
+        status["address_refused"] = json!(code);
+    }
+    status
+}
+
 /// How the person's address registration went.
 enum Registration {
-    Done,
+    /// Registered, with its ICH.
+    Done(String),
     /// Identity refused it: not tried again until the config changes.
     Refused(String),
     /// No answer: tried again at the next check.
@@ -711,10 +746,10 @@ impl Inbound {
                 .to_string();
             return Registration::Refused(code);
         }
-        if answer.get("enabled").and_then(Value::as_bool) == Some(true) {
-            return Registration::Done;
-        }
         let ich_id = answer["ich_id"].as_str().unwrap_or(&ich_id).to_string();
+        if answer.get("enabled").and_then(Value::as_bool) == Some(true) {
+            return Registration::Done(ich_id);
+        }
         let enabled = self
             .dispatcher
             .send_system_rpc(SystemRpcRequest {
@@ -727,7 +762,7 @@ impl Inbound {
             .await;
         match enabled {
             Ok(answer) if answer.payload.get("status").and_then(Value::as_str) == Some("ok") => {
-                Registration::Done
+                Registration::Done(ich_id)
             }
             Ok(answer) => Registration::Refused(
                 answer.payload["error_code"]
@@ -740,15 +775,24 @@ impl Inbound {
     }
 
     /// Checks the person against identity's shared memory, every second until it is confirmed and
-    /// every 10 s from then on, and once it is confirmed, registers the node's address on it, once. A
-    /// memory that was not read, as while SY.identity writes it, says nothing: a confirmed person
-    /// stays, and is checked again in a second (FINDINGS A-467).
-    async fn watch_person(self: Arc<Self>, person: String, address: String) {
+    /// every 10 s from then on, and once it is confirmed and the channel told the node's address,
+    /// registers it on the person, once: at once when the address comes. A memory that was not read,
+    /// as while SY.identity writes it, says nothing: a confirmed person stays, and is checked again
+    /// in a second (FINDINGS A-467). A refusal stays until the instance is replaced (FINDINGS A-512).
+    async fn watch_person(
+        self: Arc<Self>,
+        person: String,
+        mut address: watch::Receiver<Option<String>>,
+    ) {
         let mut registered = false;
-        let mut refused = false;
+        // Until the instance's `Listen` is gone, which ends this task too.
+        let mut address_open = true;
         let mut wait = Duration::ZERO;
         loop {
-            tokio::time::sleep(wait).await;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                changed = address.changed(), if address_open => address_open = changed.is_ok(),
+            }
             let own = find_ilk_by_id_from_hive_id(&self.hive, &self.own_ilk);
             let held = find_ilk_by_id_from_hive_id(&self.hive, &person);
             let verdict = match (own, held) {
@@ -775,30 +819,48 @@ impl Inbound {
             {
                 let mut view = lock(&self.person);
                 let changed = view.as_ref().map(|view| view.confirmed) != Some(confirmed);
+                let (ich, refused) = view
+                    .as_ref()
+                    .map(|view| (view.ich.clone(), view.refused.clone()))
+                    .unwrap_or_default();
                 *view = Some(PersonView {
                     ilk: person.clone(),
                     confirmed,
                     reason: verdict.as_ref().err().cloned(),
                     name: verdict.as_ref().ok().cloned().flatten(),
+                    ich,
+                    refused,
                 });
                 if changed {
                     tracing::info!(node_name = %self.node, person = %person, confirmed,
                         reason = ?verdict.as_ref().err(), "the person the IO works for");
                 }
             }
+            let refused = lock(&self.person)
+                .as_ref()
+                .is_some_and(|view| view.refused.is_some());
             if !confirmed || registered || refused {
                 continue;
             }
-            match self.register_address(&person, &address).await {
-                Registration::Done => {
+            // The channel tells it once connected; until then there is nothing to register.
+            let Some(told_address) = address.borrow_and_update().clone() else {
+                continue;
+            };
+            match self.register_address(&person, &told_address).await {
+                Registration::Done(ich) => {
                     registered = true;
-                    tracing::info!(node_name = %self.node, person = %person, address = %address,
+                    tracing::info!(node_name = %self.node, person = %person, ich = %ich,
                         "the IO's address is registered on its person");
+                    if let Some(view) = lock(&self.person).as_mut() {
+                        view.ich = Some(ich);
+                    }
                 }
                 Registration::Refused(code) => {
-                    refused = true;
                     tracing::warn!(node_name = %self.node, person = %person, code = %code,
-                        "identity refused the IO's address on its person; not tried again until the config changes");
+                        "identity refused the IO's address on its person; nothing is taken or sent until a new config or credential");
+                    if let Some(view) = lock(&self.person).as_mut() {
+                        view.refused = Some(code);
+                    }
                 }
                 Registration::Unanswered(error) => {
                     tracing::warn!(node_name = %self.node, error = %error,
@@ -948,7 +1010,11 @@ impl Inbound {
 
 #[async_trait]
 impl ArrivalSink for InboundHandle {
-    fn start_person(&self, origin: &Origin) -> Option<JoinHandle<()>> {
+    fn start_person(
+        &self,
+        origin: &Origin,
+        address: watch::Receiver<Option<String>>,
+    ) -> Option<JoinHandle<()>> {
         let Some(person) = origin.person.clone() else {
             *lock(&self.0.person) = None;
             return None;
@@ -958,21 +1024,15 @@ impl ArrivalSink for InboundHandle {
             confirmed: false,
             reason: Some("not checked against identity yet".to_string()),
             name: None,
+            ich: None,
+            refused: None,
         });
         let inbound = Arc::clone(&self.0);
-        Some(tokio::spawn(
-            inbound.watch_person(person, origin.address.clone()),
-        ))
+        Some(tokio::spawn(inbound.watch_person(person, address)))
     }
 
     fn person_status(&self) -> Option<Value> {
-        lock(&self.0.person).as_ref().map(|view| {
-            let mut status = json!({"ilk": view.ilk, "confirmed": view.confirmed});
-            if let Some(reason) = view.reason.as_deref() {
-                status["reason"] = json!(reason);
-            }
-            status
-        })
+        lock(&self.0.person).as_ref().map(person_view_status)
     }
 
     fn person_name(&self) -> Option<String> {
@@ -980,6 +1040,27 @@ impl ArrivalSink for InboundHandle {
             .as_ref()
             .filter(|view| view.confirmed)
             .and_then(|view| view.name.clone())
+    }
+
+    fn address_refused(&self) -> Option<String> {
+        lock(&self.0.person)
+            .as_ref()
+            .and_then(|view| view.refused.clone())
+    }
+
+    fn person_name_of(&self, person: &str) -> Option<String> {
+        let inbound = &self.0;
+        if let Some(view) = lock(&inbound.person)
+            .as_ref()
+            .filter(|view| view.ilk == person && view.confirmed)
+        {
+            return view.name.clone();
+        }
+        let own = find_ilk_by_id_from_hive_id(&inbound.hive, &inbound.own_ilk).ok()?;
+        let held = find_ilk_by_id_from_hive_id(&inbound.hive, person).ok()?;
+        person_rule(own.as_ref(), held.as_ref(), person, &inbound.tenant)
+            .ok()
+            .flatten()
     }
 
     async fn take(&self, arrival: Arrival, origin: &Origin) -> Result<(), NotTaken> {
@@ -1043,6 +1124,10 @@ impl InboundHandle {
                 .is_some_and(|view| view.confirmed);
             if !confirmed {
                 return Err(NotTaken::new("person_unconfirmed"));
+            }
+            // Another person holds the address (FINDINGS A-512): nothing is taken in its name.
+            if self.address_refused().is_some() {
+                return Err(NotTaken::new("address_refused"));
             }
         }
         let seen = seen_key(&arrival);

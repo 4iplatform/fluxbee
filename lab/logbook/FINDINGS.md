@@ -28,8 +28,8 @@ no change required
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
-- A-512 🔵 With the Slack IO: an IO whose address identity refuses goes on listening, and only its log
-  says so; in Slack, one app's keys given to two EDs would split its messages between them (low).
+- A-512 🔵 Fixed in code (2026-12-17, the Slack IO's stage 1): an address identity refuses makes the
+  IO `DEGRADED` `address_refused`, and it takes and sends nothing; rides 0.1.219 (low).
 - A-513 🟡 The IO skeleton carries a channel's raw addresses into Fluxbee: `meta.ich` is
   `<channel>://<the node's address>`, the writer's address rides in `meta.context.io`, and the ids of
   a conversation are made from addresses. The operator: an outside interface is its node's problem,
@@ -1250,6 +1250,8 @@ Read on 2026-12-17 while designing the Slack IO's stage 1, part 1 (the operator 
 Once its person is confirmed, an IO registers its address on it (`register_address`, nodes/io/skeleton/src/inbound.rs). When identity refuses it (`ADDRESS_TAKEN`: another ED holds it), `watch_person` logs a WARN and does not try again until the config changes. The channel goes on listening and the node reads `HEALTHY`: `extensions.person_ilk` says `{ilk, confirmed, reason}`, with nothing of the address. Today only an IO made by hand gets there, since SY.deploy refuses an order whose address another deployment holds (`check_address`, src/bin/sy_deploy/service.rs). In Slack it would be ordinary: the address is not known when the connection is ordered, so one app's keys given to two EDs give two connected nodes, and Slack splits the app's messages between them (A-129) (low; found 2026-12-15 reading for the Slack IO's topic 7, read in the code).
 
 **The way,** with the Slack IO's build, where the skeleton gets an address that its channel tells once it is logged in: a refused address is said in the node's status, and nothing is taken from the channel.
+
+**Fixed in code (2026-12-17, `coa/slack1-skeleton`, the Slack IO's stage 1 part 1), not deployed:** a refusal is kept in the person's view until the instance is replaced (a new credential or config); while it stands an arrival is not taken (`address_refused`), nothing is sent (the channel counts as not running, `channel_not_running`, retryable), the node reads `DEGRADED` with `address_refused` and identity's code in `last_error`, and `extensions.person_ilk` says `address_refused`. The skeleton's tests cover it (`an_address_identity_refuses_stops_the_channel_until_a_new_config`); the live proof is the Slack IO's, with two EDs given one app's keys.
 
 ### A-511 🔵 [identity, AI SDK] with the Slack IO — A contact who becomes a registered person leaves their cases behind
 

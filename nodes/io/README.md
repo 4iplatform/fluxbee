@@ -63,7 +63,7 @@ struct Chat { client: ChatClient, room: String }
 #[async_trait]
 impl Channel for Chat {
     fn contract() -> Contract {
-        Contract::new("chat", "chat")                   // the channel, its function; its config's key
+        Contract::new("chat", "chat")                   // the channel (its function, or provider); its config's key
             .field("room", Kind::Text)                  // chat.room, required
             .secret("auth", "chat")                     // chat.auth: a vault_ref of resource type "chat"
             .dials_out()                                // or .called_in() for calls through SY.edge
@@ -73,7 +73,7 @@ impl Channel for Chat {
         let token = config.secret("auth")?.text("token")?;
         Ok(Chat { client: ChatClient::new(token), room: config.text("room")?.to_owned() })
     }
-    fn address(&self) -> String { self.room.clone() }
+    fn address(&self) -> Option<String> { Some(self.room.clone()) }   // None: told once connected
     async fn listen(&self, io: Listen) -> anyhow::Result<()> {
         io.connection(Connection::Connecting);
         let mut feed = self.client.subscribe(&self.room).await?;
@@ -163,7 +163,8 @@ running on the whole system, on 8.x.
 - a channel IO node does not depend on `io-skeleton`, depends on `sy-common` or `fluxbee-sdk`, or
   does not run `io_skeleton::run`;
 - a node's directory is not `io-<function>-<provider or technology>`, its crate is named otherwise,
-  or its contract's channel (`Contract::new("<channel>", …)`, a literal) is not its function;
+  or its contract's channel (`Contract::new("<channel>", …)`, a literal) is neither its function nor
+  its provider or technology;
 - `io-skeleton` or a library depends on `sy-common`, a library's directory is not one word, or its
   crate is not `io-<directory>`;
 - a channel IO runtime in `packaging/base-nodes.json` is not `io.<function>.<provider or

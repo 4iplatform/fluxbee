@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use serde_json::{Map, Value};
 
 use crate::config::Config;
 use crate::contract::Contract;
@@ -29,8 +30,21 @@ pub trait Channel: Sized + Send + Sync + 'static {
     /// restart: it goes with the node, and only this node writes in it.
     async fn start(config: &Config, dir: &Path) -> anyhow::Result<Self>;
 
-    /// The node's own address in its channel: a room, a number, a mailbox.
-    fn address(&self) -> String;
+    /// The node's own address in its channel (a room, a number, a mailbox) when the channel knows it
+    /// from its config. `None` when it learns it once connected, as a Slack app's bot learns its own
+    /// user: it tells it then with `Listen::address`. The address stays in the node; outside it, the
+    /// person the IO works for holds it as one more ICH (row 10).
+    fn address(&self) -> Option<String>;
+
+    /// What a person has to do for the channel to connect, asked while its credential is missing or
+    /// refused (row 5), when no instance runs: the status carries it whole, in
+    /// `extensions.connection.setup`, for Fluxbee Cloud to guide the person. `config` has the
+    /// channel's fields and no credential; `person` is the name of the person the IO works for, as
+    /// identity has it, once confirmed. No I/O. A channel with nothing to ask keeps this answer.
+    fn setup(config: &Config, person: Option<&str>) -> Option<Map<String, Value>> {
+        let _ = (config, person);
+        None
+    }
 
     /// Runs while the node is CONFIGURED. Hands each arrival to the skeleton; a channel that is
     /// called in takes its requests here. Returning ends it, and the skeleton starts it again.
