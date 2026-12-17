@@ -157,8 +157,6 @@ no change required
   with the host off (the operator's step).
 - B-23 🟡 The new host's own disks are slow at small writes, so the machines' disks are on the NAS;
   there they take no snapshot, which the deploy needs. To solve before 0.1.219's deploy.
-- B-24 🟡 The new host has no internet, on purpose; the machines leave by the egress, the build box by its
-  own address. Left: the exit of Cloud's build box (Cloud's dev).
 - B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
@@ -13721,7 +13719,7 @@ router reviews.
   power cut then loses what they had not written, unless there is a UPS). Either move is done with the machine
   running.
 
-### B-24 🟡 OPEN (found 2026-12-16) — The new host has no internet, on purpose: what that leaves to do
+### B-24 ✅ CLOSED 2026-12-17 (found 2026-12-16) — The new host has no internet, on purpose: what that left to do
 
 - **The operator's decision** (2026-07-29, said again 2026-12-16): of the office's network only the egress machine,
   192.168.8.240, leaves to the internet; the host is for its administrator, from the office's network. The agent
@@ -13741,8 +13739,10 @@ router reviews.
     and Cloud's page's, and no router in front of them: each machine's own firewall guards them);
   - done 2026-12-17: the router fixes by MAC the office addresses of the egress (.240, by DHCP), Cloud's two (.245,
     .246) and the build box (.241), which leaves by it on its own, no longer through the egress;
-  - Cloud's build box, whose exit pointed to the host of before: its team's (Cloud's dev);
+  - done 2026-12-17: Cloud's build box leaves by its own office address (.245), on the operator's word;
   - Proxmox's own updates: the exit opened for a while when one is due.
+- **Closed:** every machine has its exit, proven by a restart of each one that changed; the hosts keep only the
+  time. What is left of it: Proxmox's updates open TCP 80 for a while (the operator's step).
 
 ### B-25 🟡 OPEN (found 2026-12-16) — Everything is on one NAS, open to the office's network
 
