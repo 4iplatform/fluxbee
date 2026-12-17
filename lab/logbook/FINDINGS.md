@@ -157,8 +157,8 @@ no change required
   with the host off (the operator's step).
 - B-23 🟡 The new host's own disks are slow at small writes, so the machines' disks are on the NAS;
   there they take no snapshot, which the deploy needs. To solve before 0.1.219's deploy.
-- B-24 🟡 The new host has no internet, on purpose; the machines leave by the egress. Left: its clock
-  (one rule in the router), the egress on the second card, the exit of Cloud's build box.
+- B-24 🟡 The new host has no internet, on purpose; the machines leave by the egress. Left: the router's
+  addresses by MAC and the exit of Cloud's build box.
 - B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
@@ -13737,9 +13737,10 @@ router reviews.
   /nodes/<node>/query-url-metadata?url=…` tells the truth.
 - **Pending:**
   - the clock's rule, then `POST /nodes/fb-pve0011/services/chrony/restart`;
-  - the egress on the host's second card with a fixed address of its own, as the operator wants it, once the router
-    has its rule for what comes in; then the host leaves the hive's internal network, where nothing uses it any more;
-  - the exit of Cloud's build box, which left by the host of before, with Cloud's team;
+  - the egress stays on the office's network (2026-12-17: the line has only two public addresses, the ingress's
+    and Cloud's page's, and no router in front of them: each machine's own firewall guards them);
+  - the router fixes by MAC the office addresses of the egress, both build boxes and Cloud's page, and lets out
+    Cloud's build box, whose own exit then points to the router (it left by the host of before);
   - Proxmox's own updates: the exit opened for a while when one is due.
 
 ### B-25 🟡 OPEN (found 2026-12-16) — Everything is on one NAS, open to the office's network
