@@ -22,7 +22,7 @@ Operating guide for the VM lab. It complements (does not duplicate):
 | 243 | PC-004-157 | fbi-egress | Egress. |
 | 250/9000 | — | templates | Do not touch (clone, do not start). |
 | 271 | PC-004-156 | fbdev-edge | Clean Linux box (template 250) for the dev EDGE: `ingress1` via `add_hive`, `192.168.4.85`. **Join pending** (see logbook 2026-09-25). |
-| 270 | PC-004-156 | fbdev-mb | Motherbee **installed with `apt install`** from the PROD repo (`192.168.8.180:8900`), `192.168.4.84`. Snapshot `pre-apt-install-20260925` = clean base to repeat the test. |
+| 270 | PC-004-156 | fbdev-mb | Motherbee **installed with `apt install`** from the PROD repo (`192.168.8.180:8900`, `192.168.8.241:8900` since 2026-12-17), `192.168.4.84`. Snapshot `pre-apt-install-20260925` = clean base to repeat the test. |
 
 The 3 hosts (`PC-004-165/156/157`) form a cluster: any `PVE_HOST` answers for all of them,
 but **`PVE_NODE` is mandatory** to operate VMs (it says which host the VM lives on).

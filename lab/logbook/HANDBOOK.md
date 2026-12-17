@@ -53,7 +53,7 @@ They are not optional: half of them cannot be changed comfortably later.
 | `fb-worker1` | 4G / 2 / 30G | `10.10.10.20` | — |
 | `fb-ingress` | 2G / 2 / 20G | `10.10.10.30` | public `x.x.x.80/24` |
 | `fb-egress` | 2G / 2 / 20G | `10.10.10.40` | admin `192.168.8.240/24` |
-| `fb-build` | 8G / 4 / 80G | `10.10.10.50` | admin `192.168.8.180/24` (DHCP, the repo for the devs) *(outside the cluster)* |
+| `fb-build` | 8G / 4 / 80G | `10.10.10.50` | admin `192.168.8.241/24` (fixed by MAC in the router; its own exit, and the repo for the devs) *(outside the cluster)* |
 
 > **The build VM goes OUTSIDE the cluster, on purpose.** The plan for an integration failure is
 > *delete the cluster and start over*. If the `.deb` and the apt repo live inside it, every wipe
@@ -65,7 +65,7 @@ They are not optional: half of them cannot be changed comfortably later.
 > compiles.~~
 >
 > **Policy since 2026-09-25 (operator's decision): fb-build stays ALWAYS ON** — it serves the apt
-> repo to the devs (`192.168.8.180:8900`). Headroom measured that day: host 15.9/29.4 GB used.
+> repo to the devs (`192.168.8.241:8900` since 2026-12-17; `.180` before). Headroom measured that day: host 15.9/29.4 GB used.
 >
 > **Its 8.x IP is DHCP, tied to the MAC** (`net1 = BC:24:11:EF:96:80`): the router keeps the lease
 > as long as the MAC does not change (operator's decision; it is neither reserved nor pinned).
@@ -439,7 +439,7 @@ fluxbee-firstboot
 different IP:
 
 ```bash
-echo "deb [trusted=yes] http://192.168.8.180:8900 ./" | sudo tee /etc/apt/sources.list.d/fluxbee.list
+echo "deb [trusted=yes] http://192.168.8.241:8900 ./" | sudo tee /etc/apt/sources.list.d/fluxbee.list
 sudo apt-get update && sudo apt-get install -y fluxbee    # or fluxbee=<version>
 ```
 
