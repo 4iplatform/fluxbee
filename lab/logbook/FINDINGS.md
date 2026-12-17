@@ -30,6 +30,10 @@ no change required
   does not wait at all (the ED's part fixed in 0.1.216) (low).
 - A-512 🔵 With the Slack IO: an IO whose address identity refuses goes on listening, and only its log
   says so; in Slack, one app's keys given to two EDs would split its messages between them (low).
+- A-513 🟡 The IO skeleton carries a channel's raw addresses into Fluxbee: `meta.ich` is
+  `<channel>://<the node's address>`, the writer's address rides in `meta.context.io`, and the ids of
+  a conversation are made from addresses. The operator: an outside interface is its node's problem,
+  and inside Fluxbee there is ICH ↔ ILK. To review to the bottom before the Slack IO's stage 2 (medium).
 - A-445 🔵 async-imap writes the IMAP login's password to its TRACE log; nothing sets TRACE today
   (low, latent).
 - A-443 🟡 parked (nothing in v1): a mail's `From` is not checked, and the answer goes to its
@@ -1232,6 +1236,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-513 🟡 [IO/skeleton] before the Slack IO's stage 2 — The skeleton carries a channel's raw addresses into Fluxbee
+
+Read on 2026-12-17 while designing the Slack IO's stage 1, part 1 (the operator asked to read it). The skeleton builds each message from addresses (`Inbound::message`, `io_context`, `conversation_ids`, nodes/io/skeleton/src/inbound.rs): `meta.ich` is `<channel>://<the node's own address>` (docs/reference/protocol.md §9.2, where the identity layer's ICH is `ich:<uuid>`, another thing under the same name); the writer's address goes in `meta.context.io.sender.id`; the reply route (`reply_target`) carries the channel's addresses; and the thread id is made from the node's and the writer's addresses. So the mailbox of io.email.imap, and with the Slack IO a Slack id, reach storage (`turns.ich`), cognition and the ED. docs/io/io-slack-v1.md §2 item 12 fixed `slack://T…/U…` as a message's ICH on the same footing.
+
+**The operator, 2026-12-17:** *"este tema se paso del trabajo que deberiamos haber hecho con el io.email... el skeleton se hizo para resolver esto y se hizo mal por lo que veo. todo un tema que hay que ver a fondo para que se entienda que el problema de las interfaces hacia afuera es problema del nodo.. si el ICH no alcanza para resolver hacia adentro es para charlarlo."* Inside Fluxbee: ICH ↔ ILK; a channel's addresses stay in its node.
+
+**Pending,** before the Slack IO's stage 2 (stage 1 sends no message): every reader of `meta.ich`, of `meta.context.io`'s addresses and of the thread ids built from them, listed and read in the code; then the talk, one point at a time, of what crosses the node's edge. Stage 1 already keeps it: the address a channel tells stays in its node, and outside only the ED's ICH shows (medium; found 2026-12-17, read in the code).
 
 ### A-512 🔵 [IO/skeleton] with the Slack IO — An IO whose address identity refuses goes on listening
 
