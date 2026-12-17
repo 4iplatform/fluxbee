@@ -2365,6 +2365,10 @@ pub mod tests {
     /// generic connection's checks read it.
     pub const EMAIL_IMAP: &str = include_str!("../packaging/solutions/email-imap/2.json");
 
+    /// An ED's own Slack app, as the .deb ships it (docs/io/io-slack-v1.md): a connection whose
+    /// channel learns its address once connected.
+    pub const CHAT_SLACK: &str = include_str!("../packaging/solutions/chat-slack/1.json");
+
     pub fn plain_ed() -> ParsedPackage {
         shipped(PLAIN_ED)
     }
@@ -2547,7 +2551,7 @@ pub mod tests {
     fn a_vault_entry_gives_one_node_one_blank_s_key_of_its_type_never_an_ai_provider_s() {
         // FINDINGS A-400..A-402. A vault_key blank's, whole.
         assert!(parse_package_value(&billing()).is_ok());
-        for raw in [PLAIN_ED, EMAIL_IMAP] {
+        for raw in [PLAIN_ED, EMAIL_IMAP, CHAT_SLACK] {
             shipped(raw);
         }
         let change = |edit: &dyn Fn(&mut Value)| {
@@ -3227,7 +3231,7 @@ pub mod tests {
             assert!(err.contains(expected), "{expected:?} not in {err:?}");
         }
         // Only a capability brings particular responsibilities, not even an empty list.
-        for raw in [PLAIN_ED, EMAIL_IMAP] {
+        for raw in [PLAIN_ED, EMAIL_IMAP, CHAT_SLACK] {
             let mut value = json_of(raw);
             value["responsibilities"] = json!([]);
             assert!(
@@ -3631,20 +3635,10 @@ pub mod tests {
         assert_eq!(connection_address(&plain_ed().package, &json!({})), None);
     }
 
-    /// A chat connection whose channel learns its address once connected, as a Slack app's bot:
-    /// email-imap made into one, with no address.
-    fn learned_address_value() -> Value {
-        let mut value = json_of(EMAIL_IMAP);
-        value["family"] = json!("chat");
-        value.as_object_mut().expect("o").remove("address");
-        value
-    }
-
     #[test]
     fn a_connection_whose_channel_learns_its_address_names_none_and_an_email_always_does() {
-        let chat = parse_package_value(&learned_address_value())
-            .expect("a connection with no address parses")
-            .package;
+        // A Slack app's bot, learned once connected.
+        let chat = shipped(CHAT_SLACK).package;
         let connection = chat.connection.as_ref().expect("a connection");
         assert_eq!(connection.address, None);
         assert_eq!(

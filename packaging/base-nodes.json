@@ -43,6 +43,13 @@
       "crate": "io-email-imap",
       "bin": "io-email-imap",
       "workspace": "nodes/io"
+    },
+    {
+      "_note": "io.chat.slack is an ED's own Slack app, by Socket Mode, on the IO skeleton (docs/io/io-slack-v1.md). No instance boots with the base install: the package chat-slack launches one per connection (IO.slack.<short>@<hive>), its config under slack and the app's two tokens in SY.vault (resource_type slack).",
+      "runtime": "io.chat.slack",
+      "crate": "io-chat-slack",
+      "bin": "io-chat-slack",
+      "workspace": "nodes/io"
     }
   ]
 }

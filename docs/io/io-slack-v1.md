@@ -151,7 +151,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
          instructions.
       3. Cloud reads it in `cd_get`, makes the link and guides: create, install, paste the two keys.
       4. Cloud's `put_token` gives the node's key its value.
-      5. The node connects by itself, and says which workspace it is in and the ED's address there.
+      5. The node connects by itself, and says which workspace it is in. The ED's address there stays in the node:
+         identity holds it as one more ICH of the ED, and the status names that ICH.
     - **To repair it,** the same way: for an app uninstalled in Slack or a key refused, the node says again what to do,
       and Cloud guides with the same screen. Whoever leaves the guide half done finds the node still waiting.
     - **Its end:** `cd_remove` retires the node, and the app stays in Slack, answering nobody, until a person deletes
@@ -165,7 +166,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     - **New:** in the skeleton, for every IO, what a person has to do for its channel to connect, said while it waits
       for its credential, and an address that the channel tells once it is connected; in the package and in SY.deploy,
       a connection whose order names no address; in Cloud, the screen that guides.
-    - **To check live:** whether an app installed again keeps the ED's address (§3).
+    - **Checked live in stage 0:** an app installed again keeps the ED's address, its bot user (§3).
 11. **The connection, topic 6 closed** (2026-12-15: *"sí, cerramos el tema 6 con el nodo llamando a slack"*).
     - **The node calls Slack** (Socket Mode), as io.email.imap calls its mail server. Nothing is published, and no ED
       has a public URL.
@@ -193,8 +194,9 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
       `slack://T0123ABCD/U0456EFGH`.
     - **Its contract:** no field to fill in, and one credential of type `slack` with the app's two keys, the bot's token
       and the app's. It dials out (item 11), and its messages arrive in pieces.
-    - **Its status says** what a person has to do to connect it (item 10) and, once it is connected, its workspace, its
-      address and the channels it is in (item 9).
+    - **Its status says** what a person has to do to connect it (item 10) and, once it is connected, its workspace, the
+      ICH its address is on the ED, and the channels it is in (item 9). Slack's ids stay in the node (the operator,
+      2026-12-17: *"hacia afuera queda el ICH contra ILK"*).
     - **Used as it is:** identity, which takes any type; the vault; the package's credential with several fields.
     - **New:** in the skeleton, an address that identity refuses is said in the status, and nothing is taken from the
       channel (FINDINGS A-512); in CI's guard, a channel may be its provider's word.
@@ -673,7 +675,11 @@ Taken from §2: nothing new is decided here. Each part's details are agreed befo
      the node, the status naming its ICH (the operator: *"hacia afuera queda el ICH contra ILK"*), what a person has to
      do in `extensions.connection.setup`, the guard that lets a contract's channel be its provider; part 2 (2026-12-17):
      a connection with no address in its package and in SY.deploy, and a refused address that stops `listen`
-     (A-512); part 3, the node; part 4, the release with a gate on 8.x.
+     (A-512), `dd930eae`; part 3 (2026-12-17), the node: its definition and steps, the tokens checked by `auth.test`,
+     Socket Mode with every envelope acknowledged at once and set aside, the next connection opened at Slack's
+     warning, an uninstall that stops `listen` until a new credential, `auth.test` again every 15 minutes for an app
+     deleted (the operator: *"si oka cada 15 min"*), its status, its package `chat-slack` and its place in
+     base-nodes.json ([its README](../../nodes/io/io-chat-slack/README.md)); part 4, the release with a gate on 8.x.
 2. A conversation by DM: the skeleton's window that ends at 10 s of silence, the word to the channel of what reached
    its node, a writer with two ICHs; identity's temporary ILK with a name; in the node, Slack id ↔ ICH, the email
    lookup, the reaction, the answer in the DM's main flow, and each conversation's mark with the reading of what was
@@ -710,7 +716,7 @@ Taken from §2: nothing new is decided here. Each part's details are agreed befo
   - the head of a channel's message: the channel, how many are in it, and who writes (item 9); and, at the first mention
     in a thread that began without the ED, what came before in it (item 7);
   - the answer, in the DM's main flow or in the channel's thread (item 7), and the signal before it (item 13);
-  - its status: the app's definition and the instructions, then the workspace, the address and the channels (items 10
+  - its status: the app's definition and the instructions, then the workspace, the ICH and the channels (items 10
     and 12).
 - **Fluxbee Cloud:** the screen that makes the link, guides the person and keeps the keys (item 10).
 - **CI's guard** (scripts/check_io_skeleton.py): a contract's channel may be its provider's word (item 12).

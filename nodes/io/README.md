@@ -11,6 +11,7 @@ skeleton does the rest. The spec is [docs/io/io-skeleton-v1.md](../../docs/io/io
 | `skeleton` | `io-skeleton` | the main every channel IO node runs |
 | `email` | `io-email` | the mail itself, with nothing of Fluxbee: a mail read, its notices, an answer or a new mail built ([io-email-imap-v1](../../docs/io/io-email-imap-v1.md) §2); io.email.imap's, and io.email.gmail's later |
 | `io-email-imap` | `io-email-imap` | io.email.imap, the first channel IO node: an ED's mailbox over IMAP and SMTP ([io-email-imap-v1](../../docs/io/io-email-imap-v1.md)) |
+| `io-chat-slack` | `io-chat-slack` | io.chat.slack: an ED's own Slack app, by Socket Mode ([io-slack-v1](../../docs/io/io-slack-v1.md), [its README](io-chat-slack/README.md)) |
 | `io-<function>-<provider>` | `io-<function>-<provider>` | a channel IO node, as `io-email-imap` |
 | `<function>`, `<provider>` or `<technology>` | `io-<directory>` | a family, provider or technology crate, once two nodes share it |
 

@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "chat-slack",
+  "version": "1",
+  "kind": "connection",
+  "origin": "system",
+  "offered_to": {"tenants": "all"},
+  "title": "Slack, with the ED's own app",
+  "description": "A Digital Executive in a Slack workspace, by its own Slack app (docs/io/io-slack-v1.md): io.chat.slack connects to Slack by Socket Mode with the app's two tokens from the tenant's vault, and learns the app's bot user once connected, which identity keeps as one more ICH of the ED. It may be ordered before its tokens: its IO waits for them (waiting_credential), saying in its status the app's definition and what a person does with it, and connects once they are put.",
+  "family": "chat",
+  "credential": {
+    "kind": "token",
+    "resource_type": "slack",
+    "fields": [
+      {"name": "bot_token", "description": "The app's Bot User OAuth Token (xoxb-...), from its OAuth & Permissions page."},
+      {"name": "app_token", "description": "The app's app-level token (xapp-...) with the scope connections:write, from its Basic Information page."}
+    ]
+  },
+  "reports_connection": true,
+  "blanks": [
+    {
+      "name": "credential_key",
+      "type": "vault_key",
+      "resource_type": "slack",
+      "description": "The name of the tenant's vault key that holds the app's tokens, {bot_token, app_token}, of resource_type slack."
+    }
+  ],
+  "nodes": [
+    {
+      "role": "app",
+      "kind": "IO",
+      "middle": "slack",
+      "runtime": "io.chat.slack",
+      "work_role": "channel",
+      "config": {
+        "io": {
+          "dst_node": {"$ref": "grouping.conscious"},
+          "person_ilk": {"$ref": "grouping.ilk_id"}
+        },
+        "slack": {
+          "auth": {
+            "type": "vault_ref",
+            "resource_type": "slack",
+            "key": {"$blank": "credential_key"}
+          }
+        }
+      }
+    }
+  ],
+  "vault": [
+    {
+      "key": {"$blank": "credential_key"},
+      "resource_type": "slack",
+      "to": "app"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "email",
+  "io-chat-slack",
   "io-email-imap",
   "skeleton",
 ]

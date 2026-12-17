@@ -1,0 +1,21 @@
+[package]
+name = "io-chat-slack"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "io.chat.slack: an ED's own Slack app, by Socket Mode, on the IO skeleton (docs/io/io-slack-v1.md)"
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-util = "0.3"
+io-skeleton = { path = "../skeleton" }
+# Slack's Web API; rustls on ring, as the rest of the system (FINDINGS A-446).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+tokio.workspace = true
+# Socket Mode's WebSocket, with the node's own rustls config.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+tracing.workspace = true

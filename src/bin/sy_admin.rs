@@ -17670,7 +17670,7 @@ fn build_admin_action_doc(spec: &InternalActionSpec) -> serde_json::Value {
 /// the types the product's own nodes read, each with what reads it and the value it expects.
 static VAULT_RESOURCE_TYPES_NOTE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), and imap (one of the SDK's types, value {{password}}: the mailbox's password for IMAP and SMTP, an ED's email connection's credential, which Fluxbee Cloud writes under the key the connection's order names). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
+        "Model D' for vault_put / vault_rotate: metadata.resource_type is MANDATORY (canonical lowercase snake_case). A consumer that resolves its secret by type (an AI node's provider key) finds it only under that exact type. The SDK's resource types: {}. The product's own nodes also use: tls (the edge's certificate, value {{cert, key}}: SY.admin's ACME writes it in the root tenant with the edge as its owner, and SY.edge reads it by its tls_vault_key), and imap (one of the SDK's types, value {{password}}: the mailbox's password for IMAP and SMTP, an ED's email connection's credential, which Fluxbee Cloud writes under the key the connection's order names), and slack (one of the SDK's types, value {{bot_token, app_token}}: an ED's Slack app's two tokens, the credential of its Slack connection, which Fluxbee Cloud writes under the key the connection's order names). Any other type must be the one its consumer reads, and must already normalize cleanly. metadata.tenant_id defaults to the hive's root tenant when omitted (infrastructure-wide secret, readable by every SY system caller). To scope a secret to a specific node, use metadata.owner_node (a friendly L2 like 'SY.architect' — admin resolves the ILK); omit it entirely to publish to the tenant pool. metadata.owner_ilk is REJECTED (legacy Model J) — do not generate it.",
         fluxbee_sdk::ResourceType::known_wire_values().join(", ")
     )
 });
@@ -42440,7 +42440,11 @@ mod tests {
         for known in fluxbee_sdk::ResourceType::known_wire_values() {
             assert!(notes.contains(known), "{known}");
         }
-        for (product, value) in [("tls", "{cert, key}"), ("imap", "{password}")] {
+        for (product, value) in [
+            ("tls", "{cert, key}"),
+            ("imap", "{password}"),
+            ("slack", "{bot_token, app_token}"),
+        ] {
             assert!(notes.contains(product), "{product}");
             assert!(notes.contains(value), "{value}");
         }
