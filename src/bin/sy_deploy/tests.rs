@@ -770,7 +770,7 @@ async fn an_email_address_is_one_ed_s_and_identity_s_holders_refuse_it_at_once()
     other.request_key = "other-mail".to_string();
     other.connection = Some(crate::store::RecordConnection {
         family: "email".to_string(),
-        address: "pedro@lab.test".to_string(),
+        address: Some("pedro@lab.test".to_string()),
     });
     other.nodes.clear();
     deployer
@@ -1614,6 +1614,47 @@ async fn a_mailbox_ordered_before_its_password_reserves_its_key_and_goes_active_
         )
         .await;
     assert_eq!(code(&billing), "CREDENTIAL_MISSING", "{billing}");
+    let _ = std::fs::remove_dir_all(store.root());
+}
+
+/// A chat connection whose channel learns its address once connected, as a Slack app's bot:
+/// email-imap made into one (`chat-learned`), with no address.
+fn learned_value() -> Value {
+    let mut value = email_imap_value();
+    value["id"] = json!("chat-learned");
+    value["family"] = json!("chat");
+    value.as_object_mut().expect("an object").remove("address");
+    value
+}
+
+#[tokio::test]
+async fn a_connection_whose_channel_learns_its_address_holds_none_and_identity_keeps_it_one_eds() {
+    let fake = Arc::new(Fake::installation());
+    let store = temp_store();
+    ship(&store, learned_value());
+    let (deployer, mut rx) = open(&fake, &store).await;
+    let laura = born(&deployer, &mut rx, "cloud-ed-chat").await;
+    let chat =
+        json!({"source": {"id": "chat-learned", "version": "2"}, "blanks": mailbox_blanks(LAURA)});
+    let record = connection_saying(&fake, &deployer, &mut rx, &laura, &chat, Vec::new()).await;
+    assert_eq!(record.state, DeploymentState::Active, "{record:#?}");
+    assert_eq!(
+        record.connection,
+        Some(crate::store::RecordConnection {
+            family: "chat".to_string(),
+            address: None,
+        })
+    );
+
+    // Another ED's order with the same channel is not SY.deploy's to refuse: it knows no address,
+    // and identity refuses the second registration, which stops that IO (FINDINGS A-512).
+    let ana = born_as(&deployer, &mut rx, "cloud-ed-chat-ana", "ana@lab.test").await;
+    add_secret(&fake, ANA_KEY, "imap");
+    let mut ana_chat = chat.clone();
+    ana_chat["blanks"]["credential_key"] = json!(ANA_KEY);
+    let ana_record =
+        connection_saying(&fake, &deployer, &mut rx, &ana, &ana_chat, Vec::new()).await;
+    assert_eq!(ana_record.state, DeploymentState::Active, "{ana_record:#?}");
     let _ = std::fs::remove_dir_all(store.root());
 }
 

@@ -522,21 +522,28 @@ fn personality_built_alike(
 /// A connection's address as its channel holds it since its birth (docs/io/io-email-imap-v1.md
 /// §4): no version changes it, since the IO registers it on the ED once and identity removes no
 /// channel; a new address is a new connection, this one removed and another added. Letter case is
-/// not a change, as identity compares an address.
+/// not a change, as identity compares an address. A connection whose channel learns its address
+/// once connected holds none here, and a version names none either.
 fn address_kept(record: &DeploymentRecord, package: &Package, blanks: &Value) -> Result<(), Value> {
     let (Some(held), Some(connection)) = (&record.connection, &package.connection) else {
         return Ok(());
     };
-    if connection_address(package, blanks)
-        .is_some_and(|address| address.eq_ignore_ascii_case(&held.address))
-    {
+    let kept = match (connection_address(package, blanks), held.address.as_deref()) {
+        (None, None) => connection.address.is_none(),
+        (Some(given), Some(held)) => given.eq_ignore_ascii_case(held),
+        _ => false,
+    };
+    if kept {
         return Ok(());
     }
+    let what = match connection.address.as_deref() {
+        Some(path) => format!("the blank '{path}' holds the connection's address"),
+        None => "the version names no blank for the connection's address".to_string(),
+    };
     Err(error_answer(
         BLANK_INVALID,
         format!(
-            "the blank '{}' holds the connection's address, which its channel holds since its birth: a version keeps it, and a new address is a new connection (this one removed, another added)",
-            connection.address
+            "{what}, which its channel holds since its birth: a version keeps it, and a new address is a new connection (this one removed, another added)"
         ),
     ))
 }
@@ -1309,7 +1316,8 @@ impl Deployer {
         let founding = package.founds.is_some();
         let (email, connection) = match (founding, &package.connection, address) {
             (true, _, Some(email)) => (Some(email.to_ascii_lowercase()), None),
-            (false, Some(spec), Some(address)) => (
+            // A channel that learns its address once connected holds none (`None`).
+            (false, Some(spec), address) => (
                 None,
                 Some(RecordConnection {
                     family: spec.family.clone(),
@@ -1497,7 +1505,8 @@ impl Deployer {
     /// by no other ILK in identity's SHM, as any channel's of type email in any scope (an ED's
     /// address, a person's) or as a Fluxbee Cloud login (`ADDRESS_TAKEN`). `ed` is the ED a
     /// connection is for, whose own holding is no other's; none at a birth. The address, for the
-    /// record; `None` for a package that holds none.
+    /// record; `None` for a package that holds none, as a connection whose channel learns it once
+    /// connected: identity keeps that one unique when the IO registers it (FINDINGS A-512).
     fn check_address(
         &self,
         part: &Part,
@@ -1514,6 +1523,9 @@ impl Deployer {
             })?;
             (FAMILY_EMAIL, email)
         } else if let Some(connection) = &package.connection {
+            if connection.address.is_none() {
+                return Ok(None);
+            }
             let address = connection_address(package, &part.blanks).ok_or_else(|| {
                 error_answer(
                     BLANK_INVALID,
@@ -1541,7 +1553,11 @@ impl Deployer {
                 .filter(|record| record.holds())
                 .any(|record| {
                     let as_connection = record.connection.as_ref().is_some_and(|held| {
-                        held.family == family && held.address.eq_ignore_ascii_case(&address)
+                        held.family == family
+                            && held
+                                .address
+                                .as_deref()
+                                .is_some_and(|held| held.eq_ignore_ascii_case(&address))
                     });
                     let as_an_eds_email = email
                         && Some(record.grouping.id.as_str()) != ed

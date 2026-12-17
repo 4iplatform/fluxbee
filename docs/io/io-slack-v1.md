@@ -669,6 +669,11 @@ Taken from §2: nothing new is decided here. Each part's details are agreed befo
    address; in the skeleton, what a person has to do while the credential is missing or refused, and the address the
    channel tells once connected (with A-512); the node with its definition, Socket Mode, its renewal, its address
    registered on the ED, its status, and its package. It fixes the status Cloud's screen reads.
+   - **Its parts, as built:** part 1, the skeleton (2026-12-17, `4bb1b039`): the address told once connected, kept in
+     the node, the status naming its ICH (the operator: *"hacia afuera queda el ICH contra ILK"*), what a person has to
+     do in `extensions.connection.setup`, the guard that lets a contract's channel be its provider; part 2 (2026-12-17):
+     a connection with no address in its package and in SY.deploy, and a refused address that stops `listen`
+     (A-512); part 3, the node; part 4, the release with a gate on 8.x.
 2. A conversation by DM: the skeleton's window that ends at 10 s of silence, the word to the channel of what reached
    its node, a writer with two ICHs; identity's temporary ILK with a name; in the node, Slack id ↔ ICH, the email
    lookup, the reaction, the answer in the DM's main flow, and each conversation's mark with the reading of what was

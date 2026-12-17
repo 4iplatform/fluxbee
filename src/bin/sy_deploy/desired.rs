@@ -64,7 +64,8 @@ pub struct DesiredPerson {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesiredConnection {
     pub family: String,
-    pub address: String,
+    /// None for a channel that learns its address once connected.
+    pub address: Option<String>,
     pub reports_connection: bool,
     /// The role of its IO.
     pub role: String,
@@ -338,8 +339,13 @@ pub fn desired_state(
     let connection = match (&package.connection, package.connection_node()) {
         (Some(spec), Some(node)) => Some(DesiredConnection {
             family: spec.family.clone(),
-            address: connection_address(package, blanks)
-                .ok_or("the connection's address blank has no value")?,
+            address: match &spec.address {
+                Some(_) => Some(
+                    connection_address(package, blanks)
+                        .ok_or("the connection's address blank has no value")?,
+                ),
+                None => None,
+            },
             reports_connection: spec.reports_connection,
             role: node.role.clone(),
             checked: record.connection_check.is_some(),
@@ -811,7 +817,7 @@ pub mod tests {
         record.email = None;
         record.connection = Some(crate::store::RecordConnection {
             family: "email".to_string(),
-            address: "laura@lab.test".to_string(),
+            address: Some("laura@lab.test".to_string()),
         });
         record.blanks = crate::fixtures::mailbox_blanks("laura@lab.test");
         record.created_at_ms = 1_795_874_531_001;
@@ -858,7 +864,7 @@ pub mod tests {
             desired.connection,
             Some(DesiredConnection {
                 family: "email".to_string(),
-                address: "laura@lab.test".to_string(),
+                address: Some("laura@lab.test".to_string()),
                 reports_connection: true,
                 role: "mailbox".to_string(),
                 checked: false,

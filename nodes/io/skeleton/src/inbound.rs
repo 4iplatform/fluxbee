@@ -139,7 +139,8 @@ pub(crate) trait ArrivalSink: Send + Sync {
 
     /// Starts checking the person an instance's config names, if any (row 10), and registers the
     /// node's address on it once the channel told it (`address`). The task runs until the instance
-    /// is replaced.
+    /// is replaced, or ends when identity refuses the address (`address_refused`), which cuts the
+    /// instance.
     fn start_person(
         &self,
         origin: &Origin,
@@ -778,7 +779,8 @@ impl Inbound {
     /// every 10 s from then on, and once it is confirmed and the channel told the node's address,
     /// registers it on the person, once: at once when the address comes. A memory that was not read,
     /// as while SY.identity writes it, says nothing: a confirmed person stays, and is checked again
-    /// in a second (FINDINGS A-467). A refusal stays until the instance is replaced (FINDINGS A-512).
+    /// in a second (FINDINGS A-467). A refusal ends it (FINDINGS A-512): the skeleton then cuts the
+    /// instance, and the refusal stays until a new one.
     async fn watch_person(
         self: Arc<Self>,
         person: String,
@@ -836,10 +838,7 @@ impl Inbound {
                         reason = ?verdict.as_ref().err(), "the person the IO works for");
                 }
             }
-            let refused = lock(&self.person)
-                .as_ref()
-                .is_some_and(|view| view.refused.is_some());
-            if !confirmed || registered || refused {
+            if !confirmed || registered {
                 continue;
             }
             // The channel tells it once connected; until then there is nothing to register.
@@ -861,6 +860,7 @@ impl Inbound {
                     if let Some(view) = lock(&self.person).as_mut() {
                         view.refused = Some(code);
                     }
+                    return;
                 }
                 Registration::Unanswered(error) => {
                     tracing::warn!(node_name = %self.node, error = %error,

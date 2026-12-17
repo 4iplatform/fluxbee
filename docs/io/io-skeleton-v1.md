@@ -302,9 +302,10 @@ The rows of [io-family-v1](io-family-v1.md) §7.
     `fingerprint`, `subject` and `issuer`. These are the fields SY.deploy reads. While the channel
     waits for a credential SY.vault does not hold (at boot, after a `CONFIG_SET`, or after it was
     deleted), `state` is `waiting_credential` and `detail` says why
-    ([stage 2](io-skeleton-v1-stage-2.md) §6). While it is `waiting_credential` or `auth_failed`,
-    `setup` carries what the channel asks of a person for it to connect (`Channel::setup`, row 5),
-    when it asks something.
+    ([stage 2](io-skeleton-v1-stage-2.md) §6). Once identity refused the node's address, `listen`
+    is stopped and `state` is `address_refused` (row 10). While it is `waiting_credential`,
+    `auth_failed` or `address_refused`, `setup` carries what the channel asks of a person for it to
+    connect (`Channel::setup`, row 5), when it asks something.
   - `extensions.person_ilk`, for an IO with a person: `{ilk, confirmed, reason}`, which SY.deploy
     waits on, and once the node's address is registered on the person, its `ich`: the status names
     the address by its ICH, never as the channel writes it (row 10). `address_refused` carries
@@ -353,7 +354,8 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - **No address yet:** a channel that learns its address once connected reads `DEGRADED` with
     `no_address` until it tells it (row 10).
   - **An address identity refused** (FINDINGS A-512): `DEGRADED` with `address_refused`, its message
-    carrying identity's code, until a new credential or config (row 10).
+    carrying identity's code, until a new credential, the same one saved again, or a new config
+    (row 10).
   - **Something of the channel's own:** when `Channel::status` names a `problem`, the node reads
     `DEGRADED` with its `code` and `detail` in `last_error`, after any of the reasons above. The
     channel goes on: one that cannot go on returns from `listen`.
@@ -399,7 +401,7 @@ The rows of [io-family-v1](io-family-v1.md) §7.
   - `unreachable` and `untrusted_certificate` are tried again as before, from 5 to 60 s: they lock
     out no one, and an outage or a renewed certificate heals them alone.
 - **What a person has to do** (the Slack IO's topic 5, docs/io/io-slack-v1.md): while a credential
-  is missing or refused, the status carries the channel's `setup` in `extensions.connection.setup`
+  is missing or refused, or its address refused (row 10), the status carries the channel's `setup` in `extensions.connection.setup`
   (row 4), for Fluxbee Cloud to guide the person: for Slack, the app's definition and its steps. The
   node owns what it says; Cloud makes the link and keeps the keys. It is built from the config's
   fields and the name of the person the IO works for, read in identity's shared memory: never from a
@@ -633,10 +635,14 @@ With `io.person_ilk` (the operator, 2026-12-01):
     it as one more ICH, and the status names that ICH, never the address. What the skeleton still
     carries of a channel's addresses in its messages is FINDINGS A-513.
   - Tried again at each check while identity does not answer.
-  - **A refusal** (another person holds the address, as another ED given the same keys) is kept
-    until a new credential or config (FINDINGS A-512): nothing is taken (`address_refused`) and
-    nothing is sent, and the node reads `DEGRADED` with `address_refused`, its message carrying
-    identity's code.
+  - **A refusal** (another person holds the address, as another ED given the same keys) stops the
+    channel, as a refused login does (row 5, FINDINGS A-512): the person's check ends, `listen` is
+    stopped (for Slack, its connection closes, so the app's events go to the ED that holds the
+    address), nothing is taken (`address_refused`) and nothing is sent. The node reads `DEGRADED`
+    with `address_refused`, its message carrying identity's code, and `extensions.connection`
+    says `address_refused` with the channel's `setup`. `listen` is not started again until a new
+    instance: a new credential, the same one saved again (SY.vault's notice), or a new config. The
+    15-minute check and a router reconnect start none.
   - If the ED already holds that address (the email it was born with), identity makes this IO its
     owner, with no second record (docs/digital-executive-v1-stage-4.md §1.2). An ED born with its
     email and no connector takes its IO later this way.

@@ -146,7 +146,13 @@ purged, which is Fluxbee Cloud's to do.
 deployment of its own (later, into the tenant's, for an infrastructure). Its package adds:
 
 - **`family`:** `email` or `whatsapp`, and more with more IOs.
-- **`address`:** the blank that holds the connection's address.
+- **`address`:** the blank that holds the connection's address. A connection whose channel learns
+  its address once connected leaves it out (since the Slack IO's stage 1, 2026-12-17): a Slack
+  app's bot knows its own user only after its login, so the order holds no address, SY.deploy
+  checks none (`ADDRESS_TAKEN` does not apply) and records the connection with `address: null`, and
+  the catalog's sheet says `address: null`, so Cloud asks for none. Identity keeps it one ED's when
+  the IO registers it (§1.2): a second ED's IO given the same channel is refused there, and its
+  channel stops (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512). An `email` always names it.
 - **`credential`:** what Cloud asks for and where it goes: `{kind: password | token | oauth,
   resource_type}`, plus the value's `fields` (password and token) or the `provider` and its `scopes`
   (oauth).

@@ -218,11 +218,14 @@ impl Failure {
     }
 }
 
-/// A connection's deployment's channel: its family and its address, as its blanks gave it.
+/// A connection's deployment's channel: its family and its address, as its blanks gave it; none
+/// for a channel that learns it once connected, as a Slack app's bot (identity keeps that one
+/// unique when the IO registers it).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordConnection {
     pub family: String,
-    pub address: String,
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 /// A removal under way: whether it ends the whole grouping (and marks its person).

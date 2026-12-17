@@ -19,9 +19,10 @@
 //! - `responsibilities` (a capability only): its particular responsibilities, each `{id, text,
 //!   limits}`, which SY.deploy writes as the document of its door's ILK, the limits filled
 //!   (`capability_document`; docs/digital-executive-v1-layer-3.md §14, step 4);
-//! - a connection's `family` (`email`, ...), its `address` (the blank that holds it),
-//!   its `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its
-//!   IO's status says its connection's state, which SY.deploy waits for);
+//! - a connection's `family` (`email`, ...), its `address` (the blank that holds it, or none when
+//!   its channel learns it once connected, as a Slack app's bot; an email's always), its
+//!   `credential` (what Cloud asks for and where it goes) and `reports_connection` (whether its IO's
+//!   status says its connection's state, which SY.deploy waits for);
 //! - `nodes`: each with its role, its kind (`AI`, `IO` or `WF`), its middle name part, its
 //!   `work_role`, and, for an `AI` or an `IO`, its runtime and its config with the blanks in place
 //!   (an agent's with its definition's assets), or, for a `WF`, its definition alone (no runtime,
@@ -450,8 +451,11 @@ pub struct CredentialSpec {
 pub struct ConnectionSpec {
     pub family: String,
     /// The `$blank` path of the address: a blank's name, or a field of it
-    /// (`mailbox.address`).
-    pub address: String,
+    /// (`mailbox.address`). `None` when the channel learns it once connected, as a Slack app's bot
+    /// learns its own user: the order then holds no address, and identity keeps it one ED's when
+    /// the IO registers it (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512). An email's is always
+    /// named.
+    pub address: Option<String>,
     pub credential: CredentialSpec,
     pub reports_connection: bool,
 }
@@ -831,9 +835,9 @@ fn read_package(raw: RawPackage) -> Result<Package, String> {
     })
 }
 
-/// A connection's own sections (stage 4 §2.1), all four required for a connection and refused on
-/// any other kind: `family`, a token; `address`, exactly `{"$blank": "<path>"}`; `credential`;
-/// `reports_connection`, true or false.
+/// A connection's own sections (stage 4 §2.1), refused on any other kind: `family`, a token;
+/// `address`, exactly `{"$blank": "<path>"}`, or left out by a connection whose channel learns its
+/// address once connected; `credential`; `reports_connection`, true or false.
 fn read_connection(
     kind: PackageKind,
     family: Option<String>,
@@ -857,17 +861,22 @@ fn read_connection(
     let family = family
         .filter(|family| is_token(family))
         .ok_or("a connection names its family: 1 to 64 of [a-z0-9._-], as email")?;
-    let address = match address.as_ref().and_then(Value::as_object) {
-        Some(object) if object.len() == 1 => object
-            .get("$blank")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .filter(|path| !path.trim().is_empty()),
-        _ => None,
-    }
-    .ok_or(
-        "a connection's address names the blank that holds it, exactly {\"$blank\": \"<blank>[.<field>]\"}",
-    )?;
+    let address = match address {
+        None => None,
+        Some(address) => Some(
+            match address.as_object() {
+                Some(object) if object.len() == 1 => object
+                    .get("$blank")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|path| !path.trim().is_empty()),
+                _ => None,
+            }
+            .ok_or(
+                "a connection's address names the blank that holds it, exactly {\"$blank\": \"<blank>[.<field>]\"}",
+            )?,
+        ),
+    };
     let credential: CredentialSpec = serde_json::from_value(
         credential.ok_or("a connection names its credential: {kind, resource_type, ...}")?,
     )
@@ -1298,31 +1307,41 @@ pub fn capability_document(package: &Package, blanks: &Value) -> Result<Value, S
 }
 
 /// A connection's checks (stage 4 §2.1): one IO node, its `channel`; its address in a blank that
-/// is filled, for an email a blank of type email; its credential, by its kind, and a vault entry
-/// that gives its IO the credential blank's key, of the credential's resource type.
+/// is filled, for an email a blank of type email, or no address for a channel that learns it once
+/// connected (never an email); its credential, by its kind, and a vault entry that gives its IO the
+/// credential blank's key, of the credential's resource type.
 fn check_connection(package: &Package, connection: &ConnectionSpec) -> Result<(), String> {
     let [node] = &package.nodes[..] else {
         return Err("a connection deploys exactly one node, its IO".to_string());
     };
-    let address = package.blank(&connection.address).ok_or_else(|| {
-        format!(
-            "a connection's address names the blank '{}', which the package does not declare",
-            connection.address
-        )
-    })?;
-    if address.optional {
-        return Err(format!(
-            "a connection's address is always filled: the blank '{}' is not optional",
-            address.name
-        ));
-    }
-    if connection.family == FAMILY_EMAIL
-        && (address.blank_type != BlankType::Email || connection.address != address.name)
-    {
-        return Err(format!(
-            "an email connection's address is a blank of type email, whole: not '{}'",
-            connection.address
-        ));
+    match connection.address.as_deref() {
+        None if connection.family == FAMILY_EMAIL => {
+            return Err(
+                "an email connection's address names the blank that holds it: the ED's email"
+                    .to_string(),
+            );
+        }
+        None => {}
+        Some(path) => {
+            let address = package.blank(path).ok_or_else(|| {
+                format!(
+                    "a connection's address names the blank '{path}', which the package does not declare"
+                )
+            })?;
+            if address.optional {
+                return Err(format!(
+                    "a connection's address is always filled: the blank '{}' is not optional",
+                    address.name
+                ));
+            }
+            if connection.family == FAMILY_EMAIL
+                && (address.blank_type != BlankType::Email || path != address.name)
+            {
+                return Err(format!(
+                    "an email connection's address is a blank of type email, whole: not '{path}'"
+                ));
+            }
+        }
     }
     let credential = &connection.credential;
     if !is_token(&credential.resource_type) {
@@ -2226,11 +2245,12 @@ pub fn person_email(package: &Package, blanks: &Value) -> Option<String> {
 }
 
 /// A connection's address as its blanks hold it (the value at its `address` path), trimmed; `None`
-/// for a package that is no connection, or blanks that do not hold it. Letter case is the
-/// caller's to ignore: an address is compared as identity compares one, lowercased.
+/// for a package that is no connection, one whose channel learns its address once connected, or
+/// blanks that do not hold it. Letter case is the caller's to ignore: an address is compared as
+/// identity compares one, lowercased.
 pub fn connection_address(package: &Package, blanks: &Value) -> Option<String> {
-    let connection = package.connection.as_ref()?;
-    let text = match blank_value(blanks, &connection.address)? {
+    let path = package.connection.as_ref()?.address.as_deref()?;
+    let text = match blank_value(blanks, path)? {
         Value::String(text) => text.trim().to_string(),
         Value::Number(number) => number.to_string(),
         _ => return None,
@@ -2300,9 +2320,9 @@ pub fn catalog_blanks(package: &Package) -> Value {
 }
 
 /// A connection's sheet beside its blanks, as the catalog shows it (stage 4 §5): its `family`,
-/// its `address` (the blank, or the blank's field, that holds it), its `credential` (what Cloud
-/// asks for, by its kind, and the resource type it writes it under) and `reports_connection`;
-/// `None` for any other kind.
+/// its `address` (the blank, or the blank's field, that holds it; `null` when its channel learns it
+/// once connected, so Cloud asks for none), its `credential` (what Cloud asks for, by its kind, and
+/// the resource type it writes it under) and `reports_connection`; `None` for any other kind.
 pub fn catalog_connection(package: &Package) -> Option<Value> {
     package.connection.as_ref().map(|connection| {
         json!({
@@ -3543,8 +3563,8 @@ pub mod tests {
         assert_eq!(email.deploys_into(), GROUPING_ED);
         let connection = email.connection.as_ref().expect("a connection");
         assert_eq!(
-            (connection.family.as_str(), connection.address.as_str()),
-            ("email", "address")
+            (connection.family.as_str(), connection.address.as_deref()),
+            ("email", Some("address"))
         );
         assert!(connection.reports_connection);
         assert_eq!(
@@ -3609,6 +3629,43 @@ pub mod tests {
             Some("Laura@Acme.example".to_string())
         );
         assert_eq!(connection_address(&plain_ed().package, &json!({})), None);
+    }
+
+    /// A chat connection whose channel learns its address once connected, as a Slack app's bot:
+    /// email-imap made into one, with no address.
+    fn learned_address_value() -> Value {
+        let mut value = json_of(EMAIL_IMAP);
+        value["family"] = json!("chat");
+        value.as_object_mut().expect("o").remove("address");
+        value
+    }
+
+    #[test]
+    fn a_connection_whose_channel_learns_its_address_names_none_and_an_email_always_does() {
+        let chat = parse_package_value(&learned_address_value())
+            .expect("a connection with no address parses")
+            .package;
+        let connection = chat.connection.as_ref().expect("a connection");
+        assert_eq!(connection.address, None);
+        assert_eq!(
+            connection_address(&chat, &json!({"address": "laura@acme.example"})),
+            None,
+            "it holds no address, whatever its blanks say"
+        );
+        assert_eq!(
+            catalog_connection(&chat).expect("a sheet")["address"],
+            Value::Null,
+            "Cloud asks for none"
+        );
+
+        // An email's is always named.
+        let mut email = json_of(EMAIL_IMAP);
+        email.as_object_mut().expect("o").remove("address");
+        let refused = parse_package_value(&email).expect_err("an email with no address");
+        assert!(
+            refused.contains("names the blank that holds it"),
+            "{refused}"
+        );
     }
 
     #[test]

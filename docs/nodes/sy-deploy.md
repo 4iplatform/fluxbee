@@ -122,7 +122,9 @@ through. Its sections:
 - a connection's own sections (a connection only, and every connection, stage 4 §2.1):
   - `family`: a token, `email` (more with more IOs);
   - `address`: exactly `{"$blank": "<blank>[.<field>]"}`, the blank that holds the connection's
-    address, a blank that is not optional; for the family email a blank of type `email`, whole;
+    address, a blank that is not optional; for the family email a blank of type `email`, whole.
+    Left out by a connection whose channel learns its address once connected, as a Slack app's bot
+    (never an email): its catalog sheet says `address: null`, so Cloud asks for none;
   - `credential`: `{kind: password | token | oauth, resource_type, fields?, provider?, scopes?}`,
     what Cloud asks for and the vault key's `resource_type` it writes it under: a password and a
     token name their value's `fields` (`[{name, description}]`, each name once), an oauth its
@@ -385,6 +387,10 @@ family `email`: one `io.email.imap` per mailbox, IMAP in and SMTP out.
      naming the form). The ED a connection is for is no other: an ED's own email channel is its
      own. What the shared memory does not show (a marked ILK, a person's vouched email) identity
      refuses at the ED's creation (below);
+   - a connection whose channel learns its address once connected holds none: nothing is checked,
+     and its record's `connection` is `{family, address: null}`. Identity keeps the address one
+     ED's when the IO registers it, and refuses a second ED's IO, whose channel then stops
+     (docs/io/io-skeleton-v1.md row 10, FINDINGS A-512);
 9. the ids: a new grouping's short id (and an ED's ILK), the deployment's id, one ILK id for each
     `AI` and `IO`, none held by an SHM entry or a record, nor the node names; in a grouping that
     is there already the names are fixed: one that is taken refuses the order
