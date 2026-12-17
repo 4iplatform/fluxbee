@@ -4,7 +4,8 @@
 Its eight topics are closed (§2). What has to be built is in §7, and what to check live in §8.
 Slack's facts were read on Slack's official pages on 2026-12-14; their quotes and links are in
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
-Fluxbee's facts were read in the code the same day. Nothing is built from it yet.
+Fluxbee's facts were read in the code the same day. Nothing is built from it yet. The build's order was agreed on
+2026-12-17 (§7), and its stage 0, the live checks, was done the same day (§3, "Checked live in stage 0").
 
 ---
 
@@ -310,6 +311,43 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     while signed in as that member. An app made by someone else gives that person's token: the first try's was
     slack-admin's;
   - not tried: streamed text, and group DMs (they need a third person).
+- **Checked live in stage 0** (2026-12-17, in the platform workspace: an agent app made from v1's manifest, "Fluxbee ED
+  test", by Socket Mode; slack-test wrote through its own app's user token; the tool is outside the repo):
+  - **Making it:** the link with the manifest (`new_app=1&manifest_json=`) took every scope and event of v1, files
+    included, and creating and installing went as steps of one flow. The app-level token (`connections:write`) is made
+    by hand in "Basic Information".
+  - **Acknowledging:** Slack waits 3 s. An envelope not acknowledged comes again three times, about 3 s, 1 min and 6
+    min after the message (`retry_attempt` 1 to 3, `retry_reason` `timeout`), then never: HTTP's schedule.
+  - **With no connection:** a message written while none was open came 6 min later, as the third try, to the
+    connection opened after 1 min. After an outage longer than about 6 min Slack never brings it, so the reading of what
+    was missed (item 11) is what saves it; after a short one the same message comes twice, by the reading and by the
+    try.
+  - **Two connections:** each event went to one of them only (3 by one, 5 by the other), never to both.
+  - **Renewal:** a connection lasts about 5 h (`hello`'s `approximate_connection_time`, 18,060 s). Forced with
+    `debug_reconnects` on the socket's URL (360 s): a `disconnect` with `warning` comes 60 s before, then one with
+    `refresh_requested`, and the socket closes 10 s after. The old connection delivers until it closes; with the next
+    one opened at the warning, 47 messages over two renewals came once each.
+  - **Channels:** an invitation brings `member_joined_channel`, with the bot as the member and the `inviter`; being
+    taken out brings `channel_left`, and Slackbot writes the bot a DM about it. A mention brings two events with the
+    same `ts`, `message` and `app_mention`. Any message of a channel the bot is in brings `message`, with `thread_ts`
+    inside a thread. The bot's own posts come back as `message` with its user.
+  - **Uninstalling:** `tokens_revoked` and `app_uninstalled` come by Socket Mode at once. Installed again: the same bot
+    user and `bot_id`, so the ED's address stays; a new bot token; the app-level token still good (the connection
+    opened before the uninstall delivered after the new install); the same DM. The app is out of every channel, and
+    installing it again does not put it back. Whether the DM keeps its history was not seen: it was empty.
+  - **Deleting the app** (by mistake, which showed it): no event. The bot token answers `account_inactive`, the
+    app-level token `invalid_auth`, and the open connection stayed open and silent for the 8 minutes it was watched.
+  - **The signals:** `reactions.add` and `reactions.remove` of `eyes` in the DM; in a channel's thread
+    `assistant.threads.setStatus` and `agents.sessions.setStatus` were accepted. The status is a hidden message whose
+    edits come as `message_changed`; one of those came twice with one event id, with no try marked.
+  - **A person writing through an app** (slack-test, by its user token) carries a `bot_id`, so a `bot_id` does not
+    tell a bot: the user's `is_bot` (`users.info`) or the subtype `bot_message` does.
+  - **What it brings to the node,** each point agreed in its part's talk: it acknowledges each envelope at once; a
+    message's id is its conversation and its `ts`, never the event's, so a mention's two events, a try after the
+    reading and a repeat are one; it drops its own posts, Slackbot's and `message_changed`; it builds its channels again
+    from `users.conversations` at each connection; a refused token, an uninstall and a deleted app all end in the
+    status saying what a person has to do, and a deleted app is found only by a refused call; it opens the next
+    connection at the warning.
 - **Threads and sessions** (docs.slack.dev, read 2026-12-14 for topic 2):
   - In the agent's DM, Slack groups the app's conversations into threads, shown in a timeline above the composer. The
     app may answer at the top level or in the thread (`thread_ts`).
@@ -340,7 +378,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 - **Channels** (docs.slack.dev, read 2026-12-15 for topic 4):
   - `users.conversations` with the bot's token lists the channels the app is in. `member_joined_channel` names who
     invited a member (`inviter`); whether an app gets it for its own invitation is not stated, nor what tells it that it
-    was taken out.
+    was taken out. Checked live on 2026-12-17: it does, and `channel_left` tells it ("Checked live in stage 0").
   - `conversations.info` gives a channel's name, whether it is private, its `is_shared` and `is_ext_shared` flags and,
     when asked, how many members it has; `conversations.members`, who they are.
   - A bot's message carries `bot_id` and `bot_profile`. Whether `message.channels` brings other apps' messages, and
@@ -378,7 +416,7 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
   - Slack uninstalls a bot's app by itself "when the last creator or collaborator leaves the workspace or becomes a
     guest user".
   - Not stated: whether an app installed again keeps its bot's id and its token, whether those two events come by
-    Socket Mode, and what becomes of its DMs. For the next live test.
+    Socket Mode, and what becomes of its DMs. Checked live on 2026-12-17 ("Checked live in stage 0", above).
 - **How events are delivered** (docs.slack.dev, read 2026-12-15 for topic 6):
   - **By HTTP,** Slack calls the app's Request URL and waits 3 s for a 2xx. It tries again three times (at once, after
     1 and after 5 minutes) and, with Delayed Events on, every hour for 24 h. Setting the URL takes answering its
@@ -387,7 +425,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
     acknowledges each envelope by its `envelope_id`. Slack renews a connection "once every few hours", with a
     `disconnect` (a `warning` comes some 10 s before), and suggests opening another one before the first closes.
   - Not stated for Socket Mode: how long an app has to acknowledge, how an event not acknowledged is sent again, and
-    what becomes of the events while no connection is open.
+    what becomes of the events while no connection is open. Checked live on 2026-12-17 ("Checked live in stage 0",
+    above): as by HTTP; and the `warning` came 60 s before, not 10.
   - Slack's advice: "we recommend using HTTP for production applications", since short connections "are inherently more
     reliable than long-lived connections"; behind a firewall, "Socket Mode is there for you". The Marketplace takes HTTP
     alone. An app changes from one to the other "at any time in the app settings".
@@ -621,7 +660,23 @@ without the ED.
 
 ## 7. What has to be built, piece by piece
 
-Taken from §2: nothing new is decided here. The order, and each part's details, are agreed before its code.
+Taken from §2: nothing new is decided here. Each part's details are agreed before its code.
+
+**The order** (the operator, 2026-12-17: *"sí, arrancá con la etapa 0"*), a release and a gate on 8.x for each stage:
+
+0. The live checks that shape stage 1, with no code in the repo: done the same day (§3, §8).
+1. The ED's app connects and says so in its status, with no messages yet: CI's guard; a connection ordered with no
+   address; in the skeleton, what a person has to do while the credential is missing or refused, and the address the
+   channel tells once connected (with A-512); the node with its definition, Socket Mode, its renewal, its address
+   registered on the ED, its status, and its package. It fixes the status Cloud's screen reads.
+2. A conversation by DM: the skeleton's window that ends at 10 s of silence, the word to the channel of what reached
+   its node, a writer with two ICHs; identity's temporary ILK with a name; in the node, Slack id ↔ ICH, the email
+   lookup, the reaction, the answer in the DM's main flow, and each conversation's mark with the reading of what was
+   missed.
+3. Channels and threads: the head's place in the skeleton; in the node, the invitation, the thread a mention opens and
+   the ED follows, what came before at a first mention, "processing", who wrote; the AI SDK's cases in a shared
+   conversation and `case_tell`; ai.generic's notices.
+4. A registration that completes the ILK of someone who wrote first (A-511), and the ED's cases that follow a merge.
 
 - **The skeleton,** for every IO:
   - a chat's window that ends when its writer stops (item 13);
@@ -665,14 +720,16 @@ Taken from §2: nothing new is decided here. The order, and each part's details,
 
 ## 8. To check live
 
-In a workspace of ours, and judged on Slack's free plan (§2, items 5 and 6):
+In a workspace of ours, and judged on Slack's free plan (§2, items 5 and 6).
+
+**Checked in stage 0** (2026-12-17, §3, "Checked live in stage 0"): a channel's invitation and being taken out; an app
+installed again, and one deleted; Socket Mode's acknowledgement, its tries, an outage and its renewal; the signals'
+calls.
+
+**Left, each for its stage:**
 
 - **Two EDs in a channel,** with two apps: whether one gets what the other writes, and whether a bot's mention fires
-  `app_mention` (item 9).
-- **A channel's invitation:** whether the app is told of its own, and what tells it that it was taken out (item 9).
-- **An app installed again:** whether it keeps its bot's id and its token, what becomes of its DMs, and whether
-  `app_uninstalled` and `tokens_revoked` come by Socket Mode (item 10).
-- **Socket Mode:** how long an app has to acknowledge an event, and what becomes of those it did not (item 11).
-- **The signals:** the reaction with an app's token, in the DM, and how "processing" shows in a channel's thread and
-  goes off (item 13).
-- **How long an answer takes,** from the person's last message to the ED's (item 13).
+  `app_mention` (item 9). Stage 3.
+- **How "processing" shows** in a channel's thread and goes off once the ED answers (item 13). Stage 3.
+- **How long an answer takes,** from the person's last message to the ED's (item 13). Stage 2.
+- **Whether a DM keeps its history** when the app is installed again (item 10). Stage 1's proof.
