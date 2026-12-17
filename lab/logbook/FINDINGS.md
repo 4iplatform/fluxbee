@@ -161,6 +161,8 @@ no change required
   (one rule in the router), the egress on the second card, the exit of Cloud's build box.
 - B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
   the office's network.
+- B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
+  and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
 - B-14 🟡 The PROD VMs boot slowly (lab only).
 
 ---
@@ -13748,6 +13750,15 @@ router reviews.
   todo por el tiempo"*).
 - **Pending:** the export limited to the Proxmox servers (the operator's step), and where the backups of what
   matters go.
+
+### B-26 🟡 OPEN (found 2026-12-17) — The mail server's spam checks get no answer from Spamhaus
+
+- **Seen** from the mail server (VM 104): Spamhaus's test name `2.0.0.127.zen.spamhaus.org`, which always answers
+  127.0.0.2, gets nothing through the router's resolver nor through 8.8.8.8, and 127.255.255.254 through 1.1.1.1
+  (Spamhaus refuses public resolvers). So mail coming in is not checked against those lists; it was so before the
+  move too, with the router's resolver.
+- **Pending:** a resolver of its own on the mail server (for example unbound), which asks the name servers
+  directly; then the same test answers 127.0.0.2.
 
 ## How this document is used
 
