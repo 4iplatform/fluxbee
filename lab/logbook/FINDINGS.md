@@ -13758,8 +13758,8 @@ router reviews.
   snapshots only `scsi0`: the raw cloud-init drive and the kept raw file do not stop it), deleted in 3 s.
 - **Done (2026-12-18, 02:11-03:13Z, `scratchpad/migration/qcow2_move.py`):** each machine's `scsi0` moved to qcow2 on
   `fluxbee-blob`, running, one at a time: 104 239 s, 101 357 s, 103 263 s, 102 258 s, 100 677 s, 110 1323 s, 300
-  341 s, 301 249 s (62.5 min for 280 GB). No agent ping missed on any. The old raw file of each stays in its config as
-  `unused0`, unread; deleting them is the operator's word. The cloud-init drives stay raw (regenerating them would
+  341 s, 301 249 s (62.5 min for 280 GB). No agent ping missed on any. The old raw file of each stayed in its config as
+  `unused0`, unread, until the operator's word: deleted 2026-12-18 04:51Z, all eight (logbook 2026-12-18). The cloud-init drives stay raw (regenerating them would
   run cloud-init again). The template 9000 stays on `local-lvm`.
 - **First use:** 0.1.219's deploy took its snapshots of 100-103 (`pre-slack-0-1-219`).
 
