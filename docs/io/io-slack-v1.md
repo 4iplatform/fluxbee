@@ -679,7 +679,11 @@ Taken from §2: nothing new is decided here. Each part's details are agreed befo
      Socket Mode with every envelope acknowledged at once and set aside, the next connection opened at Slack's
      warning, an uninstall that stops `listen` until a new credential, `auth.test` again every 15 minutes for an app
      deleted (the operator: *"si oka cada 15 min"*), its status, its package `chat-slack` and its place in
-     base-nodes.json ([its README](../../nodes/io/io-chat-slack/README.md)); part 4, the release with a gate on 8.x.
+     base-nodes.json ([its README](../../nodes/io/io-chat-slack/README.md)); part 4, the release: live in 0.1.219
+     (2026-12-18), its gate on 8.x with the test app on the gate ED: the connection born waiting for its keys with the
+     app's definition in its status, the two keys swapped refused in words and left alone, the right ones connected in
+     2.6 s, one slack ICH on the ED, a DM set aside, the same ICH after a restart (lab/DEPLOYMENTS.md, 0.1.219). Left
+     for the live checks of later stages: a natural renewal, an uninstall, and two EDs given one app's keys.
 2. A conversation by DM: the skeleton's window that ends at 10 s of silence, the word to the channel of what reached
    its node, a writer with two ICHs; identity's temporary ILK with a name; in the node, Slack id ↔ ICH, the email
    lookup, the reaction, the answer in the DM's main flow, and each conversation's mark with the reading of what was

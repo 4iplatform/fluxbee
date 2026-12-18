@@ -28,8 +28,8 @@ no change required
 - A-338 🔵 The IO skeleton waits 5 s for a file that comes from another hive: a late file goes
   without it, and a late long text is refused for good, so that answer is lost; SY.frontdesk.gov
   does not wait at all (the ED's part fixed in 0.1.216) (low).
-- A-512 🔵 Fixed in code (2026-12-17, the Slack IO's stage 1): an address identity refuses stops the
-  IO's `listen`, `DEGRADED` `address_refused`, and it takes and sends nothing; rides 0.1.219 (low).
+- A-514 🔵 An IO born with its credential still empty logs, 40 ms after "the channel did not start",
+  "a credential is gone: the channel is cut", for one that was never there (low, a log's words).
 - A-513 🟡 The IO skeleton carries a channel's raw addresses into Fluxbee: `meta.ich` is
   `<channel>://<the node's address>`, the writer's address rides in `meta.context.io`, and the ids of
   a conversation are made from addresses. The operator: an outside interface is its node's problem,
@@ -72,8 +72,6 @@ no change required
 
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
-- A-431 🔵 Fixed in code (2026-12-14, option (a)): a version never changes an ED's personality;
-  rides the next release (low).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -159,12 +157,13 @@ no change required
   not an account (the operator's step).
 - B-22 🟡 The new host (8.11): one memory module gives corrected errors, more each day. To be changed
   with the host off (the operator's step).
-- B-23 🟡 The new host's own disks are slow at small writes, so the machines' disks are on the NAS;
-  there they take no snapshot, which the deploy needs. To solve before 0.1.219's deploy.
 - B-25 🟡 The NAS now holds every machine's disk and every backup, and offers them to any address of
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
+- B-27 🟡 The egress's internet probe asks https://fluxbee.ai, an address of the office's own public
+  block that the egress cannot reach: it reads "internet unreachable — DEGRADED" every 65 s since
+  2026-10-22 while the internet works.
 - B-14 🟡 The PROD VMs boot slowly (lab only).
 
 ---
@@ -1237,6 +1236,10 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
+
+Seen in 0.1.219's gate (2026-12-18): io.chat.slack born with its key reserved and no value logged `the channel did not start` (`missing_secret`) at 03:29:46.98Z and, 40 ms later, `a credential is gone: the channel is cut` with the same error. The first is `start_with_retries`, which gives up on `missing_secret` and waits for SY.vault's notice; the second is `refresh_credentials` (nodes/io/skeleton/src/control.rs), run by the notice of the key's reservation (version 0, no value), whose reading fails with `missing_secret` and takes the branch written for a credential that went away. The node's status says the right thing (`waiting_credential`); only the log's second WARN misnames it. A refresh that finds the credential still empty, with no channel running, could say so in words of its own, or say nothing (low; found 2026-12-18, read in the code).
+
 ### A-513 🟡 [IO/skeleton] before the Slack IO's stage 2 — The skeleton carries a channel's raw addresses into Fluxbee
 
 Read on 2026-12-17 while designing the Slack IO's stage 1, part 1 (the operator asked to read it). The skeleton builds each message from addresses (`Inbound::message`, `io_context`, `conversation_ids`, nodes/io/skeleton/src/inbound.rs): `meta.ich` is `<channel>://<the node's own address>` (docs/reference/protocol.md §9.2, where the identity layer's ICH is `ich:<uuid>`, another thing under the same name); the writer's address goes in `meta.context.io.sender.id`; the reply route (`reply_target`) carries the channel's addresses; and the thread id is made from the node's and the writer's addresses. So the mailbox of io.email.imap, and with the Slack IO a Slack id, reach storage (`turns.ich`), cognition and the ED. docs/io/io-slack-v1.md §2 item 12 fixed `slack://T…/U…` as a message's ICH on the same footing.
@@ -1245,7 +1248,11 @@ Read on 2026-12-17 while designing the Slack IO's stage 1, part 1 (the operator 
 
 **Pending,** before the Slack IO's stage 2 (stage 1 sends no message): every reader of `meta.ich`, of `meta.context.io`'s addresses and of the thread ids built from them, listed and read in the code; then the talk, one point at a time, of what crosses the node's edge. Stage 1 already keeps it: the address a channel tells stays in its node, and outside only the ED's ICH shows (medium; found 2026-12-17, read in the code).
 
-### A-512 🔵 [IO/skeleton] with the Slack IO — An IO whose address identity refuses goes on listening
+**Seen live on 0.1.219 (2026-12-18, `r219_gate.py tokens`):** io.chat.slack's status names only the ED's ICH, no Slack id. Identity, though, keeps each ICH's record with its address: the gate ED's channels in SY.identity (read through SY.admin) are `{channel_type: slack, address: <team>/<bot user>}` and `{channel_type: email, address: laura@lab.test}`, both with the root tenant as `scope`. Where an ICH's address lives, and who may read it, belongs to this talk.
+
+### A-512 ✅ LIVE 0.1.219 (2026-12-18) [IO/skeleton] with the Slack IO — An IO whose address identity refuses goes on listening
+
+**Live in 0.1.219 (2026-12-18, `r219_gate.py`):** chat-slack 1 is a connection with no address: the order named only its key, SY.deploy recorded none, the IO was born `waiting_credential` with its app's definition and steps in `extensions.connection.setup`, told its address once Slack accepted the tokens, and the ED holds one slack ICH, the same after a restart. A refused login (the two tokens the other way round) stopped `listen` and was not tried again; the right ones, saved, started it. The refused address itself (two EDs given one app's keys) was not run live: the skeleton's tests hold it, and the live case comes with a second ED on the test app.
 
 Once its person is confirmed, an IO registers its address on it (`register_address`, nodes/io/skeleton/src/inbound.rs). When identity refuses it (`ADDRESS_TAKEN`: another ED holds it), `watch_person` logs a WARN and does not try again until the config changes. The channel goes on listening and the node reads `HEALTHY`: `extensions.person_ilk` says `{ilk, confirmed, reason}`, with nothing of the address. Today only an IO made by hand gets there, since SY.deploy refuses an order whose address another deployment holds (`check_address`, src/bin/sy_deploy/service.rs). In Slack it would be ordinary: the address is not known when the connection is ordered, so one app's keys given to two EDs give two connected nodes, and Slack splits the app's messages between them (A-129) (low; found 2026-12-15 reading for the Slack IO's topic 7, read in the code).
 
@@ -1601,7 +1608,9 @@ SY.vault and SY.cognition answer `NODE_STATUS_GET` with the SDK's default handle
 
 🔵 The room check does not count an upgrade's new nodes. `pending_nodes` (src/bin/sy_deploy/service.rs:1642) sums the nodes of the records `deploying` only, so two orders checked while an upgrade that adds nodes runs (`upgrading`) do not count them against the 1024 a router and the installation take; and it counts a deploying record's whole node list, which a record in place would overcount (its running nodes are counted by its router already). A record in place should count the roles its run launches (low; SY.deploy; found 2026-12-04 building 0.1.186's part 2, checked in the code).
 
-### A-431 🔵 An ED's document keeps its birth's personality reference after an upgrade that changes the personality asset.
+### A-431 ✅ LIVE 0.1.219 (2026-12-18) An ED's document keeps its birth's personality reference after an upgrade that changes the personality asset.
+
+**Live in 0.1.219 (2026-12-18, `r219_gate.py a431`):** `cd_upgrade` of the gate ED Laura Gate with her personality's description changed answered `BLANK_INVALID` (*"the blank 'personality.description' goes into the ED's personality, which its birth set: a version never changes it"*) in 0.73 s, and her versions did not move. A version whose templates build another personality (`INVALID_REQUEST`) is held by SY.deploy's tests: no such package is published.
 
 🔵 An ED's document keeps its birth's personality reference after an upgrade that changes the personality asset. The document is written at the birth only (src/bin/sy_deploy/desired.rs, `person` document with `personality.asset` = `sha256:<hash>` of the conscious's asset, :292-295), and a run in place never writes it again (docs/deployment-versions-v1.md §3.2); a new version of an executive whose personality asset builds differently gives the conscious its new hash (`set_ilk_definition`), which ai.generic loads (`personality_hash`, nodes/ai/ai-generic/src/bin/ai_node_runner.rs:2937), while the document, and `cd_tree`'s view of it, still names the old one. Nothing loads the personality from the document; it only reads stale. The ED's blanks that go into the person cannot change by a version (`person_kept`) (low; SY.deploy; found 2026-12-04 building 0.1.186's part 2, checked in the code). **The operator's word (2026-12-11):** *"la personalidad no se reescribe, es mas descripcion y funciones, no tengo claro pero cloud parace poder escribirlo, es mas texto descriptivo o cuestiones de 3ra capa de capacidades, no personalidad de 1ra, 2da capa de ED"*: a version does not rewrite an ED's personality (its first and second layers, written at its birth from Cloud's blanks); what a version changes is descriptive text and functions, the third layer, its capabilities. Left: the run in place still gives the conscious a new personality asset when the package's builds differently, so the rule is not kept by the code; to settle with the operator.
 
@@ -13714,7 +13723,7 @@ router reviews.
   whose page it was.
 - **Pending:** the module changed or taken out with the host off. The machines ask for 31 GiB.
 
-### B-23 🟡 OPEN (found 2026-12-16) — The new host's own disks are slow at small writes; on the NAS a machine takes no snapshot
+### B-23 ✅ CLOSED 2026-12-18 (found 2026-12-16) — The new host's own disks are slow at small writes; on the NAS a machine takes no snapshot
 
 - **Measured** from a throwaway machine (`scratchpad/migration/bench.py`):
 
@@ -13732,6 +13741,27 @@ router reviews.
   pass from one server of the cluster to the other), or on the host's own disks with their write cache on (a
   power cut then loses what they had not written, unless there is a UPS). Either move is done with the machine
   running.
+- **Decided (the operator, 2026-12-17):** qcow2 on the NAS, every machine alike, Cloud's two too (*"si pasas las vm al
+  NAS, pasa las de cloud tambien, asi quedan todas las maquinas iguales"*), after a test.
+- **The test** (three throwaway machines from the template, 2026-12-18 ~02:00Z, the NAS quiet), `bench.py 300 300`,
+  two rounds each:
+
+  | | in a row | 4 KiB, each one synced | middle of one |
+  |---|---|---|---|
+  | raw on the NAS | 90 and 76 MB/s | 266 and 672 per second (one at 518 ms) | 0.7-0.8 ms |
+  | qcow2 on the NAS | 90 and 99 MB/s | 1189 and 1273 per second | 0.7-0.8 ms |
+  | qcow2 with a snapshot on | 62 and 88 MB/s | 870 and 1375 per second | 0.7-0.8 ms |
+
+  qcow2 costs nothing measurable; raw's slow writes are probably the first ones into a sparse file's holes. On a
+  throwaway machine with a raw disk and a raw cloud-init drive, like the real ones: Proxmox's "move disk" to qcow2 on
+  the same storage, running, 271 s for 20 GB, its agent answering every 5 s throughout; then a snapshot in 7 s (it
+  snapshots only `scsi0`: the raw cloud-init drive and the kept raw file do not stop it), deleted in 3 s.
+- **Done (2026-12-18, 02:11-03:13Z, `scratchpad/migration/qcow2_move.py`):** each machine's `scsi0` moved to qcow2 on
+  `fluxbee-blob`, running, one at a time: 104 239 s, 101 357 s, 103 263 s, 102 258 s, 100 677 s, 110 1323 s, 300
+  341 s, 301 249 s (62.5 min for 280 GB). No agent ping missed on any. The old raw file of each stays in its config as
+  `unused0`, unread; deleting them is the operator's word. The cloud-init drives stay raw (regenerating them would
+  run cloud-init again). The template 9000 stays on `local-lvm`.
+- **First use:** 0.1.219's deploy took its snapshots of 100-103 (`pre-slack-0-1-219`).
 
 ### B-24 ✅ CLOSED 2026-12-17 (found 2026-12-16) — The new host has no internet, on purpose: what that left to do
 
@@ -13775,6 +13805,19 @@ router reviews.
   move too, with the router's resolver.
 - **Pending:** a resolver of its own on the mail server (for example unbound), which asks the name servers
   directly; then the same test answers 127.0.0.2.
+
+### B-27 🟡 OPEN (found 2026-12-18) — The egress's internet probe asks an address the egress cannot reach
+
+- **Seen** in 0.1.219's deploy timeline: egress1's orchestrator says, every 65 s, "egress NAT applied but the internet
+  probe failed" and "egress NAT healthy but internet unreachable — DEGRADED", `internet_failure` a 5 s connect timeout
+  to `reachability_url="https://fluxbee.ai"`. The first one in its journal is 2026-10-22 10:30Z; 1,250 on 2026-12-16
+  alone.
+- **Why:** fluxbee.ai resolves to 71.182.182.108, an address of the office's own public block (the ingress is .80,
+  Cloud's page .78). From the egress, `curl https://fluxbee.ai` times out at 10 s while `https://api.anthropic.com`
+  answers in 0.13 s: the internet works (the EDs' model calls go out by it), and only that address is not reached
+  from inside.
+- **Pending:** the probe's `egress.reachability_url` in the egress's hive.yaml (PROD's own
+  value, no default in the code) pointed at an address outside the office's block; a hive.yaml change while running is an update (A-181).
 
 ## How this document is used
 

@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.219** | 2026-12-18 | `af39a714` | motherbee + spokes (core): io.chat.slack and the package chat-slack 1 (an ED's own Slack app, by Socket Mode; the Slack IO's stage 1, which sends nothing yet), the IO skeleton's connection with no address (A-512: the address told once connected, the app's steps in the status, a refused login or address stops `listen`), A-431 (a version never changes an ED's personality) | ✅ live; its gate in tenant `pruebas`, 25 PASS and 6 FAIL, none the product's: Laura Gate's Slack connection born waiting for its keys with her app's definition, connected 2.6 s after them, one slack ICH, a DM set aside, the same ICH after a restart; the two keys swapped refused in words and not tried again; A-431's refusal live. The first deploy on qcow2 disks (B-23) | snapshot `pre-slack-0-1-219` |
 | **0.1.218** | 2026-12-14 | `1201fdaa` | motherbee + spokes (core): A-507 (a contact merged into a person leaves `list_ilks` at once, Cloud's and Archi's; the SDK reads the identity SHM's aliases), A-446 (every TLS on rustls 0.23.49, ring's provider and config builders from one SDK function), A-508 (the .deb's removal stops every unit it installs; the build refuses a unit its prerm does not name) | ✅ live; its gate in tenant `pruebas`, 33 PASS: on 0.1.217 a contact merged into Diego was still listed by both listings, on 0.1.218 the same contact, its alias still on, by neither, and a new merge left the door's list the moment it answered; every binary with rustls on 0.23.49 across the four hives and the IMAP IO, the WAN's mTLS, the door and the mailboxes serving; the installed prerm names the package's 18 units | snapshot `pre-ringtls-0-1-218` |
 | **0.1.217** | 2026-12-14 | `56fbb940` | motherbee + spokes (core): A-504 (a mail's Word and Excel files reach the model as text; an old binary Office file is not read, with its reason), A-503 (a person's other emails; a contact who wrote first from one merges into the person), A-505 (a removed channel leaves no row, so it stays removed across SY.identity's restart), A-502 (a turn waits for its files until one deadline) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): Laura Gate read a contract's tracked change, a workbook's formulas and dates, and asked for an old .xls again as .xlsx or PDF; a contact who wrote first from `rumbo77@lab.test` merged into Marta, and her next mail was answered as hers; nine refusals; a removed email and phone stayed removed across SY.identity's restart (on 0.1.216 the phone came back); a file that never comes answered in 22.69 s (42.72 s before); A-506 and A-507 found | snapshot `pre-office-0-1-217` |
 | **0.1.216** | 2026-12-13 | `4cb3f36f` | motherbee + spokes (core): A-499 (one blob root for SDK nodes, the hive's; ai.generic refuses a set `blob_root`), A-500 with A-338's ED part (every wait for a file looks every 500 ms; a named file not here yet is waited for up to 20 s, then `file_not_here`, retryable, `file_gone` only past its 30 days; the model input waits for the message's blobs within the turn's one deadline), A-501 (a run's desired state that fails says why, `DESIRED_STATE_INVALID`; `SOURCE_NOT_FOUND` only for a package with no copy); the cases plan's step 4 (docs) | ✅ live; its gate in tenant `pruebas`: a file written on the motherbee and sent at once to `AI.pruebas@worker1` waited for and read, one model call, the code in 11.63 s (on 0.1.215 refused at once, read only through the model's `read_blob`, two calls, 15.45 s); a file that never comes waited for about 20 s; the door's 46 ops and catalog, plain-ed 5 refused; a capability's PDF in juan's answer; A-502 found | snapshot `pre-blobwait-0-1-216` |
@@ -228,6 +229,78 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.219 — The Slack IO's stage 1: io.chat.slack (an ED's own Slack app), a connection with no address (A-512), an ED's personality kept (A-431)
+
+- **Date:** 2026-12-18 (03:14Z; 00:14 ART) · **Previous version:** 0.1.218 · **Commit:** `af39a714`.
+- **Scope:** motherbee and the three spokes (core): the IO skeleton (`Channel::address` optional, `Listen::address`,
+  `Channel::setup`, a refused address stops `listen`; 4bb1b039), the connection packages and SY.deploy (a connection
+  may leave out `address`; dd930eae), the node io.chat.slack and the package chat-slack 1 (af39a714), SY.deploy's
+  in-place order (A-431, 3521c141). Each on a branch of its own, CI green on each.
+- **Why:** A-431 on the operator's pick of 2026-12-14 (option (a)); the Slack IO's build, stage 1, its four parts
+  agreed one by one (docs/io/io-slack-v1.md §7; *"sí, arrancá la parte 4 con la release 0.1.219"*).
+- **What changed:**
+  - io.chat.slack: an ED's own Slack app (one IO per ED, its own agent app), by Socket Mode: it checks the two tokens'
+    shape, `auth.test`, opens the socket, renews it, pings every 30 s, checks the keys every 15 min, acknowledges each
+    event and sets it aside (stage 1 takes none into Fluxbee and sends nothing). Its status says the workspace, the
+    renewals and the events set aside, never a Slack id; while it waits for its keys it gives the app's definition
+    and five steps. The package chat-slack 1: a connection of family chat whose only blank is the key.
+  - The IO skeleton (A-512): a channel's address is optional and told once the channel is logged in; until then
+    arrivals wait (`no_address`); a refused login or address stops `listen` until a new instance.
+  - SY.deploy (A-431): `cd_upgrade` refuses a changed `personality.description`, `biographical` or `narrative`
+    (`BLANK_INVALID`), and a version whose templates build another personality (`INVALID_REQUEST`).
+- **Build:** on fb-build, 16.2 min (01:51:54-02:08:03Z), its disk still raw. Published in 9 s (0.1.209 pruned).
+- **Before it, the disks (B-23):** the eight machines' disks moved from raw to qcow2 on the NAS, running, one at a
+  time, 02:11-03:13Z, after a test on throwaway machines (FINDINGS B-23). So `ops deploy` could take its snapshots.
+- **The deploy:** `ops deploy 0.1.219 --snapshot pre-slack-0-1-219`, from 03:14:23Z, in 163 s, clean (0.1.218: 262 s,
+  on the old host):
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 16.5 s (31.3 s in 0.1.218) |
+  | the motherbee's apt | 59.9 s (124.6 s) |
+  | its admin on the version | 25.6 s |
+  | the spokes answering | 8.0 s |
+  | the installation update call | 21.4 s |
+  | the hives on the target | 18.6 s (worker1 last, 38.8 s after the call) |
+  | health | 3.9 s |
+
+  After the update call: the motherbee on the target at 4.3 s, egress1 and ingress1 at 26.1 s, worker1 at 38.8 s (by
+  its own records its restarts ran from +22.5 to +24.2 s, settled at +34.4 s). The timeline (03:14-03:23Z, 3,449
+  lines) has 81 WARN and no ERROR: the deploy's usual kinds (RPC links lost while peers restarted, the vault's late
+  first verdicts, hive.yaml's retired web section) and egress1's internet probe every 65 s, which fails since
+  2026-10-22 for a reason of its own (FINDINGS B-27). One snapshot per VM, `pre-slack-0-1-219`, the first on qcow2.
+- **The standing ED:** before the deploy both nodes on 0.1.218, healthy, the mailbox connected. The mail sent during
+  the deploy (03:15:14Z) was answered once, at 03:15:17Z, before its nodes were relaunched (03:16:33Z and 03:16:35Z).
+  After it, both nodes on 0.1.219 with the mailbox connected; a new mail answered in 12.9 s, and the PDF and Excel
+  files in 13.0 s, both opening.
+- **Checked** (03:19-03:31Z; `r219_gate.py`), in tenant `pruebas`, on the gate ED Laura Gate (ed4pxghfvw) with the
+  test app "Fluxbee ED test", 25 PASS and 6 FAIL:
+  - **`smoke`:** a throwaway node RUNNING in 9.2 s on 0.1.219, then stopped; the stopped `AI.gate0233` reads STOPPED.
+  - **`catalog`:** `cd_catalog` (connection) lists chat-slack, family chat, one blank: `credential_key`.
+  - **`a431`:** `cd_upgrade` with Laura Gate's personality description changed: `BLANK_INVALID` naming the blank, in
+    0.73 s; her versions did not move.
+  - **`order`:** chat-slack 1 into Laura Gate with no token, accepted in 0.83 s and active 5.4 s after; its key
+    reserved for the IO (no value); the IO RUNNING, `DEGRADED` `missing_secret`, its live state
+    `waiting_credential`, the app's definition in its status (name "Laura Gate", Socket Mode, 12 bot events) with
+    the five steps.
+  - **`swapped`:** the two tokens given the other way round: `auth_failed` 2.4 s after, said as *"the bot token is an
+    app-level token (xapp-...): the two were given the other way round"*, still so 20 s later (not tried again); no
+    token in the status (the values compared).
+  - **`tokens`:** the right two: connected by itself 2.6 s after, `HEALTHY`, workspace "Fluxbee"; the app's steps gone
+    from the status; Laura Gate holds one slack ICH; the IO's status holds no Slack id.
+  - **`event`:** the member slack-test wrote in their DM with the bot: `events_set_aside` 0 → 1 in 3.5 s.
+  - **`restart`:** the IO restarted and connected 6.0 s after, the same ICH and no second.
+  - **The six FAIL:** two door calls at 03:20-03:21Z and one at 03:29Z got no answer on the agent's own network path
+    (SY.cloud answered the first in 40 ms and its reply went out to the edge, which logged no wait; the other two
+    never reached SY.cloud; plain HTTPS calls to the door went through at once after), each step passing when run
+    again; two of the tool's own (`cd_upgrade` called with `source` instead of `version`; a token check that took
+    the help's "xapp-..." for a token), both run again or checked by hand; and identity's record of the slack ICH,
+    which keeps its address as the email's does: A-513's talk, not this release's.
+  - **`errors`:** sy-deploy none; the Slack IO's three WARN, each its case (no key yet, A-514's misnamed second line,
+    the swapped tokens).
+- **Rollback:** `apt install fluxbee=0.1.218` on the motherbee and the update call, or the snapshots
+  `pre-slack-0-1-219`. The chat-slack connection of Laura Gate and its key `gate-slack-ed-test` stay (test data).
 
 ## 0.1.218 — A merged contact leaves the lists (A-507), rustls 0.23.49 on ring (A-446), the .deb's removal names its units (A-508)
 
