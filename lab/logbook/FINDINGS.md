@@ -84,6 +84,10 @@ no change required
 
 ### Identity, vault and SY.admin
 
+- A-515 🟡 after the IO: an ICH is a channel, the connection an IO sets up to communicate inside, and a
+  person is an ILK; WF's `person_ich`, SY.edge's ICH of a URL and SY.cloud's comparison with it, and
+  wherever an ICH stands for a person, came from a misplaced idea (born with io.email). To review once
+  the Slack IO is done (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1236,6 +1240,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] after the Slack IO — An ICH is a channel; somewhere it came to stand for a person
+
+**The operator, 2026-12-18,** answering A-513's first point: *"el ICH es el canal, la conexión que se arma cuando un IO establece una comunicación interna.. no sé por qué derivó en mil cosas más.. el WF claramente se hizo pensando en el IO.email y de ahí vino todo el problema. eso fue un error y sigue ahí.. el ICH es un canal, la persona es un ILK y tenemos que ver qué se propagó de este concepto raro y mal puesto a cloud y edge.. eso es mal, para revisarlo después de terminar el IO"*.
+
+Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF keeps `meta.ich` as the person's (`inst.PersonICH`, `wf_instances.person_ich`, go/nodes/wf/wf-generic/node/correlate.go and store.go) and puts it on messages to agents and to the person's IO (actions.go); SY.edge stamps an ICH of its public URL on what it forwards (src/bin/sy_edge.rs) and SY.cloud takes a request as its own by `meta.ich == own_ich` (nodes/sy/cloud/src/main.rs); the ED's case tools build a person's `<channel>://<address>` and call it their ICH (`person_ich`, crates/fluxbee_ai_sdk/src/cases_tools.rs, A-497's `PassContact.ich`). Identity itself keys a person by an ICH of their address: `ILK_PROVISION` needs `ich_id`, `channel_type` and `address` (`provision_temporary_ilk`, src/bin/sy_identity.rs), and a writer is recognized by that ICH in the shared memory; the Slack doc's topic 3 (2026-12-15) took a writer's Slack id as one more ICH of their ILK.
+
+**Pending,** once the Slack IO is done: what of this stays, what goes, one point at a time with the operator (medium; found 2026-12-18).
+
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 
 Seen in 0.1.219's gate (2026-12-18): io.chat.slack born with its key reserved and no value logged `the channel did not start` (`missing_secret`) at 03:29:46.98Z and, 40 ms later, `a credential is gone: the channel is cut` with the same error. The first is `start_with_retries`, which gives up on `missing_secret` and waits for SY.vault's notice; the second is `refresh_credentials` (nodes/io/skeleton/src/control.rs), run by the notice of the key's reservation (version 0, no value), whose reading fails with `missing_secret` and takes the branch written for a credential that went away. The node's status says the right thing (`waiting_credential`); only the log's second WARN misnames it. A refresh that finds the credential still empty, with no channel running, could say so in words of its own, or say nothing (low; found 2026-12-18, read in the code).
@@ -1249,6 +1261,9 @@ Read on 2026-12-17 while designing the Slack IO's stage 1, part 1 (the operator 
 **Pending,** before the Slack IO's stage 2 (stage 1 sends no message): every reader of `meta.ich`, of `meta.context.io`'s addresses and of the thread ids built from them, listed and read in the code; then the talk, one point at a time, of what crosses the node's edge. Stage 1 already keeps it: the address a channel tells stays in its node, and outside only the ED's ICH shows (medium; found 2026-12-17, read in the code).
 
 **Seen live on 0.1.219 (2026-12-18, `r219_gate.py tokens`):** io.chat.slack's status names only the ED's ICH, no Slack id. Identity, though, keeps each ICH's record with its address: the gate ED's channels in SY.identity (read through SY.admin) are `{channel_type: slack, address: <team>/<bot user>}` and `{channel_type: email, address: laura@lab.test}`, both with the root tenant as `scope`. Where an ICH's address lives, and who may read it, belongs to this talk.
+
+**The talk (2026-12-18).** The inventory, read in the code: `meta.ich` holds three things (the skeleton's `<channel>://<node address>`, SY.edge's `ich:<uuid>`, the ED's tools' person form) and nothing routes by it; `sender.id`, `reply_target` and `cc` carry raw addresses and are kept in cases, SY.timer and WF; the thread id is already a SHA-256 of its material (`compute_thread_id`), so it shows no address. Points: 1 what `meta.ich` names; 2 who wrote; 3 how to answer; 4 writing first by address; 5 where an ICH's address lives; 6 what goes to the model's provider; 7 the docs and the build.
+- **Point 1 decided:** an ICH is a channel, the connection an IO sets up to communicate inside; a person is an ILK. `meta.ich` is the IO's channel, `ich:<uuid>`, never an address nor a person. What spread the other idea is A-515, after the IO.
 
 ### A-512 ✅ LIVE 0.1.219 (2026-12-18) [IO/skeleton] with the Slack IO — An IO whose address identity refuses goes on listening
 
