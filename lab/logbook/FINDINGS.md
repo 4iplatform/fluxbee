@@ -86,8 +86,11 @@ no change required
 
 - A-515 🟡 in talk since 2026-12-19: "ICH" was defined three times (an interlocutor's channel, March;
   the system's own channel, May, never applied to identity; a key of type and address, October) and one
-  table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. The
-  operator: to see it as a system before the skeleton and the Slack IO go on (medium).
+  table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. A
+  revamp of the whole topic before io.slack's stage 2, each stage fixing its docs. Point 1 closed
+  2026-12-19: an ICH is only the physical channel a node connects; what a person writes from is the
+  person's identifier, born at their first communication, written by the IO; a login makes no channel.
+  Point 2 open: the identifier (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1240,7 +1243,7 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] after the Slack IO — An ICH is a channel; somewhere it came to stand for a person
+### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] the revamp before io.slack's stage 2 — An ICH is a channel; somewhere it came to stand for a person
 
 **The operator, 2026-12-18,** answering A-513's first point: *"el ICH es el canal, la conexión que se arma cuando un IO establece una comunicación interna.. no sé por qué derivó en mil cosas más.. el WF claramente se hizo pensando en el IO.email y de ahí vino todo el problema. eso fue un error y sigue ahí.. el ICH es un canal, la persona es un ILK y tenemos que ver qué se propagó de este concepto raro y mal puesto a cloud y edge.. eso es mal, para revisarlo después de terminar el IO"*.
 
@@ -1270,6 +1273,15 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
     - What a login's `cloud` row serves, all three by its address: a registered person who writes by mail from their login's address is recognised (the second step of `known_writer`'s and `holder`'s order); an ED writes first to a registered person who never wrote (`person_address`'s `login` step); a case names them.
     - A writer's record is already born at their first message, made by the IO (`ILK_PROVISION` from `writer_ilk`), its id derived from the address (`stable_ich_id`).
   - The agent's answer, changing what it recommended before (an ICH of its own for each end): the three needs it named (a merge, two identifiers of one person, two nodes seeing one person) are served by identity keeping which identifier each person writes from, and none asks that it be an ICH. Proposed: an ICH is only the physical channel a node connects, made by the IO when it connects; what a person writes from is a datum of the person, born with their first communication, written by the IO, kept in identity; a login makes a person and their verified data, no channel; an interlocutor's channel is named by the pair, the connection's ICH ↔ the person's ILK.
+
+- **2026-12-19, point 1 CLOSED** (the operator: *"sí, cerramos el punto 1 así, vamos al identificador [incluí en todo este reordenamiento del código arreglar la documentación]"*):
+  1. An ICH is only the physical channel a node connects: an ED's Slack app, its mailbox, a URL of the edge, Cloud's door. It is born when the node connects it, the node makes it, it belongs to one ILK, and an ILK may have several.
+  2. What a person writes from (their Slack id, their mail address, their number) is the person's identifier on a medium: a datum of the person, born with their first communication, written by the IO, kept in identity. It is no ICH.
+  3. A login makes no channel: it makes a person and their verified data.
+  4. An interlocutor's channel is named by the pair, the connection's ICH and the person's ILK: two fields, no record of its own. A conversation is the IO node's own datum.
+  A-513's first point (`meta.ich` is the IO's channel) stands under it, and is read back at the revamp's point 5.
+- **The revamp's rule (the operator, 2026-12-19):** this reordering of the code fixes the documentation with it, in every stage.
+- **The revamp's points, in order:** 1 ✅ what an ICH is and what is born when; 2 the person's identifier (where it lives, who reads it, its key and its scope), open; 3 who writes what (the IO, Cloud's registration, SY.admin, SY.deploy); 4 the node's own channel (whose it is, an IO with no person); 5 what a message carries and what the ED's model sees (A-513); 6 writing first and the passes between EDs; 7 an ILK's continuity when someone registers (A-511); 8 the edge, Cloud's door, Archi and WF against the concept; 9 the docs and the build's order, then io.slack's stage 2.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
