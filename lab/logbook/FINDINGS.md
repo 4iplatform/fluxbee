@@ -87,6 +87,10 @@ no change required
 
 ### Identity, vault and SY.admin
 
+- A-517 🔵 The frontdesk's registration by chat has no IO that reaches it: an ED's IO sends straight to
+  its ED, so the policy's rule for a temporary ILK never sees those messages, and an IO with no fixed
+  destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
+  operator registers them. To talk, with the frontdesk's reinforced process (low).
 - A-515 🟡 in talk since 2026-12-19: "ICH" was defined three times (an interlocutor's channel, March;
   the system's own channel, May, never applied to identity; a key of type and address, October) and one
   table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. A
@@ -1252,6 +1256,19 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   the binary would generate one as root); otherwise, the running Syncthing's `myID`. Never
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
+
+### A-517 🔵 [router, IO skeleton, SY.frontdesk.gov] to talk — The frontdesk's registration by chat has no IO that reaches it
+
+The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito para indagar al interlocutor para registrarse con sy.frontdesk.gov que esta pero no se si tiene todo el circuito completo. a el iria si el registro del ILK es temporal por OPA."* Read in the code:
+
+- **Its two ends are built.** The policy's rule sends to the frontdesk a message from no ILK, or from a temporary one (`frontdesk_route`, policy/system.rego:202); the router applies it before the operator's policy, and only to a message whose destination it resolves (`resolve_target_with_identity`, src/router/mod.rs:6594). SY.frontdesk.gov registers two ways (nodes/gov/ai-frontdesk-gov/README.md): by command, a structured `frontdesk_handoff` with no LLM, taken from an IO node or from Cloud's door (`frontdesk_handoff_sender_allowed`, nodes/gov/common/src/frontdesk_contract.rs:88), which is how SY.cloud's `register_human` registers; and by chat, where its LLM gathers the data and calls `ilk_register`.
+- **Nothing that runs today brings a person to the chat.**
+  - An IO that works for an ED names its `io.dst_node`, so its messages go straight to the ED (`Destination::Unicast`, nodes/io/skeleton/src/inbound.rs:701). The router resolves nothing, and the rule never sees them. It is R7 (the operator, 2026-12-01, docs/io/io-skeleton-v1.md): "With a fixed destination, that destination attends to writers it does not know".
+  - An IO with no `io.dst_node` would be resolved, and its temporary writer sent to the frontdesk. But that IO sends for no one (A-421, the operator, 2026-12-03, docs/io/io-skeleton-v1-stage-2.md §5: "None runs today"), so the frontdesk's answer would not go out.
+  - The old IOs' own gate (`io.frontdesk.enabled`) left with them.
+- **So** a stranger who writes to an ED is attended by the ED and stays temporary, until Fluxbee Cloud registers them by command or an operator edits them (noted on 2026-11-25, docs/digital-executive-v1.md §19). In the chat an email is a claim (`claimed_email`), which joins nothing.
+
+**To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
 ### A-516 🔵 [SY.deploy, the mail server] decided 2026-12-19, to design after the ICH revamp — Every ED is born with a system mailbox
 
