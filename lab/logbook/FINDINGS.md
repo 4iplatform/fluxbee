@@ -1409,6 +1409,17 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The operator's principle of 2026-10-30 names this datum's owner: *"el que responde tiene que ser dueño o saber más que nadie del dato para decidir.. en este caso parece ser el IO porque creó el evento de comunicación inicial"*: the IO owns the thread ids and their mapping to its medium's coordinates; the rest carry the thread id.
   - A note for the build, not decided: an ICH's row names the node that operates it (point 4), so the ED could find the node by the ICH when it sends, and a task would outlive its node being made again.
 
+- **2026-12-19, point 5's second part CLOSED: how an answer finds its way** (the operator: *"sí, cerramos así, vamos a qué lee el modelo"*):
+  1. The route is the IO node's datum and lives in its index alone, by conversation (the operator's principle of 2026-10-30: the datum's owner decides). `reply_target` leaves the messages, the ED's conversations and cases, a task's payload in SY.timer, and WF.
+  2. A message to send says whom it is for (`meta.dst_ilk`), by which channel (`meta.ich`) and in which conversation (`meta.thread_id`); when it answers a message, which one, by the id the node gave that message.
+  3. The node does one of two: the answer to a message answers that message; anything else (a task that is due, a result that comes later, a reminder) continues the conversation from its last message.
+  4. The index is the skeleton's, the same for every IO; each medium keeps its own in it (the mail what `threads.db` keeps today, Slack the channel and the thread's root).
+  5. Whether a message takes an answer, which the route's presence says today, becomes a datum the node writes.
+  - The mail: a reply-all on the mail answered, with `Re:`, its chain and its quote, the first mail of a conversation the ED opens, and the 400 days stay as they are. The node reads how to answer from its index and from the mailbox, where it already looks the answered mail up for the quote; one it does not find is answered from the conversation's last mail. One way to answer where there are two.
+  - The timer's tasks: a task keeps the thread, the person's ILK, the node, the ICH and the medium's type, and SY.timer holds no address. When it is due the node continues the conversation from its last mail, so whoever joined the thread since gets it. A task is due in 366 days at most, and the index keeps a conversation 400. A conversation the node does not find: it tells the ED the message did not go, as today with a route it cannot use.
+  - The copies the ED asks for, the forwards and writing first go with point 6.
+  Next: the third part, what the model reads and what reaches its provider.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
