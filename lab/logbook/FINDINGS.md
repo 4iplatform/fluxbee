@@ -90,7 +90,8 @@ no change required
 - A-517 🔵 The frontdesk's registration by chat has no IO that reaches it: an ED's IO sends straight to
   its ED, so the policy's rule for a temporary ILK never sees those messages, and an IO with no fixed
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
-  operator registers them. To talk, with the frontdesk's reinforced process (low).
+  operator registers them. The operator (2026-12-19): a temporary ILK should not enter the ED, to be
+  restored; to see. To talk, with the frontdesk's reinforced process (low).
 - A-515 🟡 in talk since 2026-12-19: "ICH" was defined three times (an interlocutor's channel, March;
   the system's own channel, May, never applied to identity; a key of type and address, October) and one
   table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. A
@@ -104,7 +105,7 @@ no change required
   a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
   2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
   IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
-  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 closed 2026-12-19: a registration completes the ILK the person has, two ILKs of one person are joined and the alias does not end. Point 8 open: the edge, Cloud's door, Archi and WF against the concept (medium).
+  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 closed 2026-12-19: a registration completes the ILK the person has, two ILKs of one person are joined and the alias does not end. Point 8 closed 2026-12-19: the edge and Cloud's door already follow the concept; Archi, SY.admin and WF's name change. Point 9 open: the docs and the build's order (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1268,6 +1269,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
   - The old IOs' own gate (`io.frontdesk.enabled`) left with them.
 - **So** a stranger who writes to an ED is attended by the ED and stays temporary, until Fluxbee Cloud registers them by command or an operator edits them (noted on 2026-11-25, docs/digital-executive-v1.md §19). In the chat an email is a claim (`claimed_email`), which joins nothing.
 
+**The operator, 2026-12-19, on reading this:** *"otra cosa que queda para restituir, si es temporal no deberia entrar al ED, para verlo"*: a temporary ILK should not enter the ED, which is to be restored; to see. It is the other way from R7's fixed destination (2026-12-01), so the talk starts there.
+
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
 ### A-516 🔵 [SY.deploy, the mail server] decided 2026-12-19, to design after the ICH revamp — Every ED is born with a system mailbox
@@ -1506,6 +1509,16 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - Archi's impersonation chat: its page lists identity's rows (`/api/identity/ich-options`, `load_identity_ich_options`, src/bin/sy_architect.rs:7280), a person's address among them, and a session keeps the row chosen and its ILK; its message goes with `src_ilk` and `ich` (`handle_impersonation_chat`, :10884), for the router to resolve.
   - WF keeps the `ich` of the message that started an instance as `person_ich`, with the person's ILK and the IO node (go/nodes/wf/wf-generic/node/instance.go:89), and writes it back with the person as `dst_ilk` on what it sends that IO (`toPerson`, actions.go:240): the pair of point 1 under a wrong name.
   - The router and the policies do not read `ich` (docs/reference/protocol.md §9.2).
+
+- **2026-12-19, point 8 CLOSED: the edge, Cloud's door, Archi and WF against the concept** (the operator: *"otra cosa que queda para restituir, si es temporal no deberia entrar al ED, para verlo.. por lo demas, sí, cerramos así, vamos al punto 9"*):
+  1. SY.edge stays as it is: a public URL is `/e/<ich>`, its table goes by ICH, the request reaches the owner node with `meta.ich`, and SY.admin finds the owner by the ICH's id.
+  2. Cloud's door stays: SY.cloud's own channel on its own ILK. Its row loses the address, and it is written with the message every node writes its ICH with.
+  3. Archi's impersonation chat chooses a person (an ILK) and, when needed, a connection (an ICH); it lists people and channels apart, never a person's address as a channel.
+  4. WF's behaviour stays (the ICH the person's message came by, given back with the person as `dst_ilk`: point 1's pair); its name `person_ich` changes, for it is the connection's ICH.
+  5. SY.admin shows the operator a person's identifiers, the ones an IO wrote too (to support someone, which Slack user a person is), and the channels apart; it asks SY.identity, the datum's owner.
+  6. The router and the policies read no `ich`: nothing changes there.
+  - **The operator's addition, to see (A-517):** a temporary ILK should not enter the ED; that is to be restored.
+  Next: point 9, the docs and the build's order; then io.slack's stage 2.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
