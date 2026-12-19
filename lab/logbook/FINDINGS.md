@@ -100,7 +100,7 @@ no change required
   a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
   2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
   IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
-  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 open: an ILK's continuity when someone registers (medium).
+  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 closed 2026-12-19: a registration completes the ILK the person has, two ILKs of one person are joined and the alias does not end. Point 8 open: the edge, Cloud's door, Archi and WF against the concept (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1473,6 +1473,14 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - A registration that makes a new ILK with an email a temporary of the tenant holds as a channel merges nothing: `ilk_holding_email` reads `identification.email` alone (A-511's root). One person, two ILKs.
   - The alias is in identity's shared memory and the SDK reads it (`list_ilk_aliases_*`, crates/fluxbee_sdk/src/identity.rs:922, since A-507), but nothing follows it: not the ED's cases (`case_people`, `case_conversations.person_ilk`, compared as they are), not a task's `person_ilk` in SY.timer, not WF's `person_ilk`, not the IO skeleton.
   - The operator's way of 2026-12-15 (A-511): the registration finds the ILK that already has that email and completes that one, so the person's ILK does not change and their cases stay theirs; where two ILKs already exist, the ED's cases follow the alias.
+
+- **2026-12-19, point 7 CLOSED: an ILK's continuity when someone registers** (the operator: *"solo revisa el tema de cuando no existe el ILK o no se conoce a la persona porque hay un circuito para indagar al interlocutor para registrarse con sy.frontdesk.gov que esta pero no se si tiene todo el circuito completo. a el iria si el registro del ILK es temporal por OPA. sí, cerramos así, vamos al punto 8."*):
+  1. One person, one ILK, which does not change when they become known. A registration recognises the person by the rule an IO uses (point 2: the installation, then the tenant): an ILK that already holds that identifier is the one it completes; a new one is made only when there is none (the operator's way of 2026-12-15, A-511).
+  2. When two ILKs of one person already exist, identity joins them: a temporary's registration declares an email a registered person of the tenant has; a Cloud account verifies an email that temporaries of other tenants hold (the operator's rule of October: *"el email solamente es el que une"*); the operator adds to a person an email or a phone a temporary held. The registered person's ILK stays, and the other becomes one more name of the same person, an alias.
+  3. The alias does not end: it lasts as long as the person. Today's hour is enough for messages on their way, not for an ED that keeps cases for months. Identity's shared memory already holds room for one alias per ILK.
+  4. Whoever keeps an ILK compares through identity, by one function of the SDK that reads the shared memory: the ED's cases, the tasks, WF, the IO's index. Nobody rewrites what it kept.
+  - **Asked with it, to check:** the circuit that asks an unknown interlocutor to register (SY.frontdesk.gov, where OPA sends a message whose ILK is temporary): whether it is whole.
+  Next: point 8, the edge, Cloud's door, Archi and WF against the concept.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
