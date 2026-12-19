@@ -100,7 +100,7 @@ no change required
   a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
   2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
   IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
-  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 open: writing first and the passes between EDs (medium).
+  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 open: an ILK's continuity when someone registers (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1458,6 +1458,14 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   6. Which connection the ED writes by: one of its ICHs, read in identity by the medium's type. Mail alone today; with two media the tool takes the medium; with two mailboxes (the system's and the customer's) which one is A-516's design.
   - Two people of one name are told apart to the model by what identity knows of each (organisation, position), or by an address it read in a message; no longer by an address read in identity.
   Next: the second part, the passes between EDs, the copies and the forwards.
+
+- **2026-12-19, point 6's second part CLOSED, and point 6 with it: the passes, the copies and the forwards** (the operator: *"sí, cerramos así, vamos al punto 7"*):
+  1. In a pass between EDs the contact is their ILK and their name, with the medium they talked by. The new owner writes to them by naming them: the software takes the ILK from its case, and its own node finds the identifier, as in writing first.
+  2. A-497 changes: "the ICH as it is" of a person no longer exists (a person has no ICH). The name stays.
+  3. A pass to a person who is no ED: the ED names them by ILK and the node finds their declared email. The text names the contact by name. The contact's address reaches that person by the medium itself: the forwarded mail brings its header, and the introduction puts them in copy. The worst case: no message to forward and no introduction, where only the contact's name reaches them, and they ask the ED for the address by answering that mail.
+  4. The copies name ILKs, 5 at most. The node finds each one's identifier by writing first's rule; one it does not find refuses the message with the reason, as an invalid copy does today.
+  5. A forward follows a message's new shape: the ICH it came by, its id, its writer's ILK and name. The node tells by the ICH whether it came by itself: one of its own medium it forwards as the medium does (a mail, with its header); any other it folds into the text with the name (`Forwarded from Juan Perez (email)`).
+  Next: point 7, an ILK's continuity when someone registers (A-511).
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
