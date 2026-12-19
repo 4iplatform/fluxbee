@@ -1388,6 +1388,16 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The Slack node has no arrival yet (its stage 2): nothing of Slack's follows this shape.
   - The talk goes in three parts: what a message says of who and where (`meta.ich`, the writer, the conversation); how an answer finds its way (`reply_target`); what the model reads and what reaches its provider.
 
+- **2026-12-19, point 5's first part CLOSED: what a message says of who and where** (the operator: *"sí, cerramos así, vamos a cómo encuentra su camino una respuesta (solo me preocupa el email que era medio complejo con esto.. y los task de timer)"*):
+  1. `meta.ich` is the connection's ICH (`ich:<uuid>`), both ways: on a message that comes in, the channel it came by; on one to send, the ED gives it back to the same node, which takes it only when it is its own. With the person's ILK it is point 1's pair.
+  2. Who wrote is `meta.src_ilk`. `meta.context.io.sender` keeps its `kind` (a person or an agent) and the `name` the medium shows, unverified; it loses its `id`.
+  3. `entrypoint` goes: `meta.ich` says it. The ED keeps with a conversation its thread, the person's ILK, the node, the ICH and the medium's type.
+  4. `conversation` keeps its `kind` (a direct message or a channel's thread, which the ED acts by) and loses its `id`.
+  5. `channel` stays: the medium's type, the same word as an identifier's type and an ICH's.
+  - The readers: SY.storage, SY.cognition and Archi keep and show `ich:<uuid>`, and the tagger's model no longer gets the ED's address; WF already gives the ICH back with the person as `dst_ilk` (only its name `person_ich` is wrong, point 8); the ED uses `src_ilk` where it used `sender.id`.
+  - How the ED names a writer whose medium gives no name goes with the third part.
+  Next: the second part, how an answer finds its way; the operator's two worries there: the mail, and the timer's tasks.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
