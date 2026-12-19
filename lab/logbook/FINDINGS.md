@@ -1467,6 +1467,13 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   5. A forward follows a message's new shape: the ICH it came by, its id, its writer's ILK and name. The node tells by the ICH whether it came by itself: one of its own medium it forwards as the medium does (a mail, with its header); any other it folds into the text with the name (`Forwarded from Juan Perez (email)`).
   Next: point 7, an ILK's continuity when someone registers (A-511).
 
+- **2026-12-19, point 7, an ILK when someone registers today (read in the code; A-511 has the finding):**
+  - A registration on a temporary ILK completes that same ILK, unless another ILK of the tenant already has its email in `identification.email`: then the temporary merges into that one (`register_ilk` → `merge_registration`, src/bin/sy_identity.rs:2147, :2330). So does `update_person` with an email or a phone a temporary holds (A-503, :3517).
+  - A merge moves the temporary's channels to the other ILK and leaves the temporary as its alias for `merge_alias_ttl_secs`, one hour by default (`DEFAULT_MERGE_ALIAS_TTL_SECS`, :49); then the alias's sweep marks it deleted (`merge_temporary_ilk`, :2430). A merge never crosses tenants (`merge_registration` asks for the same tenant).
+  - A registration that makes a new ILK with an email a temporary of the tenant holds as a channel merges nothing: `ilk_holding_email` reads `identification.email` alone (A-511's root). One person, two ILKs.
+  - The alias is in identity's shared memory and the SDK reads it (`list_ilk_aliases_*`, crates/fluxbee_sdk/src/identity.rs:922, since A-507), but nothing follows it: not the ED's cases (`case_people`, `case_conversations.person_ilk`, compared as they are), not a task's `person_ilk` in SY.timer, not WF's `person_ilk`, not the IO skeleton.
+  - The operator's way of 2026-12-15 (A-511): the registration finds the ILK that already has that email and completes that one, so the person's ILK does not change and their cases stay theirs; where two ILKs already exist, the ED's cases follow the alias.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
