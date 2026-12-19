@@ -164,6 +164,8 @@ no change required
 - A-469 🟡 parked: what an ED spends and says while the motherbee is down over two minutes is not
   recorded.
 - A-175 🟡 parked: a spoke's drift alerts stay on the spoke, until the system's log.
+- A-518 🔵 The docs' index (docs/README.md) does not list 20 pages, the ED's fourteen among them; to
+  fix with the ICH revamp's design record, which adds a page to that index (low).
 
 ### Security, parked by decision
 
@@ -1258,6 +1260,14 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-518 🔵 [docs] — The docs' index does not list 20 pages
+
+**Found 2026-12-19,** reading the docs for A-515's point 9. docs/README.md says "One page per topic" and lists the reference, the nodes' pages, the specifications of what is built and the design records. Twenty pages at the top of docs/ are in none of its lists: the Digital Executive's fourteen (`digital-executive-v1.md` and its `-design`, `-stage-1` to `-stage-4`, `-cases`, `-cloud-asks`, `-files`, `-forwards`, `-layer-3`, `-memory`, `-tasks` and `-writes-first`), `cognition-hands-v1.md`, `hive-config-update-v1.md`, `message-trace-v1.md`, `wf-orchestration-v1.md`, and io-web-v2's two stage pages (those two hang from `io-web-v2.md`, which the index lists). docs/io/README.md does not list `io-email-threads-v1.md` either. Each of them is linked from other pages (1 to 16), so none is lost: the index alone misses them.
+
+**The cost:** someone who starts at the index finds neither the ED's design nor the workflows' (low).
+
+**Pending:** list them in the index. Proposed with the ICH revamp's design record (A-515's point 9), which adds a page to the same index.
+
 ### A-517 🔵 [router, IO skeleton, SY.frontdesk.gov] to talk — The frontdesk's registration by chat has no IO that reaches it
 
 The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito para indagar al interlocutor para registrarse con sy.frontdesk.gov que esta pero no se si tiene todo el circuito completo. a el iria si el registro del ILK es temporal por OPA."* Read in the code:
@@ -1519,6 +1529,16 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   6. The router and the policies read no `ich`: nothing changes there.
   - **The operator's addition, to see (A-517):** a temporary ILK should not enter the ED; that is to be restored.
   Next: point 9, the docs and the build's order; then io.slack's stage 2.
+- **2026-12-19, point 9, the docs and the build's order today (read in the docs and the code):**
+  - **The docs' classes** (docs/README.md): the reference and the nodes' pages are written from the code (a page that disagrees with the code is a bug); the specifications of what is built; the design records ("Dated; not rewritten afterwards": a replaced decision gets a `Superseded` note in its place, as in digital-executive-v1-stage-2.md:300); future designs; history.
+  - **What speaks of the old shapes** (the ICH as an address, `meta.ich`, `reply_target`, `entrypoint`, `sender.id`, `person_ich`, `add_channels`, `ILK_ADD_CHANNEL`, `ILK_PROVISION`), outside docs/history and docs/audits: 51 pages in docs/ (7 of the reference, 7 nodes' pages, 4 of docs/io, Archi's handbook, 2 future designs, 30 at the top: the edge's spec with 63 lines, io-slack-v1 30, reference/identity 27, wf-orchestration-v1 22, io-cloud-api 18, the skeleton's two 17 and 16) and 7 READMEs beside the code (the Rust SDK, the AI SDK, the Go SDK, wf-generic, ai-generic, nodes/gov, io-chat-slack).
+  - **The Slack doc's §7,** not built from its stage 2 on, rests on the old idea in three places: stage 2's "a writer with two ICHs" and "in the node, Slack id ↔ ICH", and its stage 4 (a registration that completes the ILK of someone who wrote first, A-511), which point 7 now holds for every IO.
+  - **A change of identity's shape has its explicit step today:** its store is PostgreSQL with numbered migrations recorded in `identity_schema_migrations` (the last is 8, `person_document`); `identity_ichs` holds a channel and an address in one row (`ich_id`, `ilk_id`, `tenant_id`, `channel_type`, `address`, `owner_l2_name`, `is_primary`, `enabled`; unique by type + address + tenant); the SHM's layout carries a version (`IDENTITY_VERSION = 7`, crates/fluxbee_sdk/src/identity.rs:35).
+  - **Who reads channels and addresses in the SHM,** 16 call sites: SY.identity; SY.deploy (sy_deploy/mesh.rs:143); Archi (sy_architect.rs:7283); SY.admin (sy_admin.rs:8294); SY.cloud (nodes/sy/cloud/src/main.rs:839, :848, :856); the IO skeleton (runtime.rs:324, open.rs:130, inbound.rs:607); the AI SDK (write_first.rs:350, tasks_tools.rs:286, org_chart.rs:208 and :827, cases_tools.rs:501 and :542). The Go side reads identity's SHM too (go/fluxbee-go-sdk; WF's node/identity.go).
+  - **What is stored in the old shape and outlives a release:** identity's rows; an ED's cases (their conversations with `entrypoint` and `reply_target`, their people's labels with the address); a task's payload in SY.timer; WF's instances (`person_ich`); cognition's `ich` by thread; SY.storage's `turns.ich`.
+  - **What changes together,** so that nothing stored is converted twice: the conversation the ED keeps loses `entrypoint` and `reply_target` in one step, for a case, a task's payload and WF's instance all hold it; and a forward reads `sender.id`, `entrypoint.id` and `reply_target` at once (turn_origin.rs:79).
+  - Found on the way: the docs' index does not list 20 pages (A-518).
+  - **Proposed to the operator, not decided:** a design record of its own first, with no code, and the same day the `Superseded` notes in the records it replaces and the Slack doc's unbuilt parts; then four stages, a release and a gate on 8.x each, every one with the pages its code makes false: (1) identity's store (points 1 to 4, and point 8's SY.admin, Archi and Cloud's door); (2) one person, one ILK (point 7, A-511); (3) the message (point 5 whole, A-513, WF's name); (4) naming whom to write to (point 6); then the A-517 talk and io.slack's stage 2.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
