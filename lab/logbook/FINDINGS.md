@@ -1355,6 +1355,13 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
 
 - **2026-12-19, point 4's first part CLOSED: an ED's email** (the operator: *"sí, vamos con la casilla del sistema, seguimos con el punto 4"*): every ED is born with a system mailbox at `@ed.fluxbee.ai`, a topic of its own (A-516). The rule for an ED's identifiers: each is written when it is proven, the system's address at the birth, any other by its node's login when it connects; none rests on Fluxbee Cloud's word alone. What point 3 closed stands: SY.identity writes the ED's email at its birth; where the address comes from changes.
 
+- **Point 4's second part, read in the code (2026-12-19): whose a node's channel is today.**
+  - The skeleton registers its channel on the ED it works for, owned by the node, once identity confirms that its own ILK works for that ED as `channel` (`start_person`, `register_address`, nodes/io/skeleton/src/inbound.rs). With no `io.person_ilk` it registers nothing (`start_person` gives None): an IO with no person has no ICH.
+  - SY.cloud registers its door on its own ILK (`own_ich_channel`, nodes/sy/common/src/provision.rs).
+  - May's correction tied an ICH to the IO node's own ILK (*"1 instancia IO = 1 ILK interno = 1 ICH operativo"*); the ED's stage 4 made the IO's channel the ED's. The operator's definition of 2026-11-02 (A-148): one channel = one ICH = one node.
+  - The channel's id is the one the node computes from its type and its own address (`stable_ich_id`), so two nodes given one channel compute one id, and identity refuses the second (A-512).
+  - SY.deploy checks a connection's address at its order: against its own records (another deployment's), then, for mail, against identity's SHM (`address_holders`: an `email` channel of any scope, a `cloud` login), src/bin/sy_deploy/service.rs. It follows no node's connection (the operator's call of 2026-12-03, docs/digital-executive-v1.md §62): a refused address is said by the node's status (`address_refused`, A-512).
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
