@@ -1398,6 +1398,17 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - How the ED names a writer whose medium gives no name goes with the third part.
   Next: the second part, how an answer finds its way; the operator's two worries there: the mail, and the timer's tasks.
 
+- **2026-12-19, point 5's second part, how an answer finds its way today (read in the code and the docs):**
+  - The route travels. The node writes it in each message that comes in (`reply_target {kind, address, params}`), and reads it back from the answer (`own_reply`, nodes/io/skeleton/src/outbound.rs:136). A mail's is `mail_reply`: its writer's address, and in `params` the mail's `message_id`, its chain (`references`), its other people with their names (`to`, `cc`), its `subject` (`ReplyParams`, nodes/io/email/src/compose.rs:32).
+  - Who keeps it between the two: the ED with each conversation (`CapabilityConversation`), a case (renewed by each message of the case's person in that thread, never by someone else's: `CaseStore::arrived`, crates/fluxbee_ai_sdk/src/cases.rs:1174), a task's payload inside SY.timer (docs/digital-executive-v1-tasks.md §3.1, due up to 366 days ahead, §4), and a capability's request through WF (go/nodes/wf/wf-generic/node/capability.go:54).
+  - A due task's answer uses the route of the day the task was set (`TurnOrigin::of_task` takes the payload's conversation, crates/fluxbee_ai_sdk/src/turn_origin.rs:223): it answers that mail, to that mail's people.
+  - The route's presence is also the sign that a message takes an answer (`TurnOrigin::answered`, `Forwardable::of_turn`, `Task::answer_can_go`): a notice that takes none (a machine's mail, a bounce) comes with no `reply_target`.
+  - The mail node keeps an index of its own already (`threads.db` in the node's directory, docs/io/io-email-threads-v1.md §2): each mail's id and its conversation, and of each conversation's last mail what continuing from it takes; kept 400 days after a conversation's last mail (`KEPT_MS`, nodes/io/io-email-imap/src/index.rs); built again from the mailbox when lost (§2.4). It holds no thread id: the key travels in the route.
+  - So the mail node answers two ways today (`send`, nodes/io/io-email-imap/src/mailbox.rs:332): a `mail_reply` from the params the message brings; a `mail_new` (a conversation the ED opened) from its own index, as an answer to the conversation's last mail when it has mails (§4.3), else as its first mail to the route's address. It looks the answered mail up in the mailbox for the quote (§4.5).
+  - The Slack IO's doc has the node keep which threads are the ED's, "as io.email.imap keeps its `threads.db`" (docs/io/io-slack-v1.md §2, item 7).
+  - The operator's principle of 2026-10-30 names this datum's owner: *"el que responde tiene que ser dueño o saber más que nadie del dato para decidir.. en este caso parece ser el IO porque creó el evento de comunicación inicial"*: the IO owns the thread ids and their mapping to its medium's coordinates; the rest carry the thread id.
+  - A note for the build, not decided: an ICH's row names the node that operates it (point 4), so the ED could find the node by the ICH when it sends, and a task would outlive its node being made again.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
