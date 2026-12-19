@@ -1499,6 +1499,14 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - **Asked with it, to check:** the circuit that asks an unknown interlocutor to register (SY.frontdesk.gov, where OPA sends a message whose ILK is temporary): whether it is whole.
   Next: point 8, the edge, Cloud's door, Archi and WF against the concept.
 
+- **2026-12-19, the frontdesk's circuit, checked for the operator:** its two ends are built, and nothing that runs brings a person to its chat (A-517). Point 7 does not hang on it.
+- **2026-12-19, point 8, the edge, Cloud's door, Archi and WF today (read in the code):**
+  - SY.edge: a public URL is `/e/<ich>` and its table is by ICH (`EDGE_OPEN_URL`, `invoke`, src/bin/sy_edge.rs:716, :5787); a request goes to the URL's owner node with `meta.ich`. SY.admin's `externalize` finds that owner by the ICH's id in identity (`resolve_externalize_owner`, src/bin/sy_admin.rs:10834). A channel a node operates: the concept.
+  - Cloud's door: SY.cloud writes its door as a channel of its own ILK, its id from its type and an address of its own (`own_ich_channel`, nodes/sy/common/src/provision.rs:188, by `ILK_ADD_CHANNEL`), and compares a request's `meta.ich` with it. The concept too; its row carries an address.
+  - Archi's impersonation chat: its page lists identity's rows (`/api/identity/ich-options`, `load_identity_ich_options`, src/bin/sy_architect.rs:7280), a person's address among them, and a session keeps the row chosen and its ILK; its message goes with `src_ilk` and `ich` (`handle_impersonation_chat`, :10884), for the router to resolve.
+  - WF keeps the `ich` of the message that started an instance as `person_ich`, with the person's ILK and the IO node (go/nodes/wf/wf-generic/node/instance.go:89), and writes it back with the person as `dst_ilk` on what it sends that IO (`toPerson`, actions.go:240): the pair of point 1 under a wrong name.
+  - The router and the policies do not read `ich` (docs/reference/protocol.md §9.2).
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
