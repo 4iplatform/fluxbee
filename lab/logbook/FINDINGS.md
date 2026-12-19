@@ -1449,6 +1449,16 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - A copy: the introduction of a passed case goes with the new owner in copy, `meta.context.io.cc` holding their first email of the org chart (cases_tools.rs:3313), 5 addresses at most (`CC_MAX`); a copy the node cannot read refuses the message (`INVALID_CC`, nodes/io/skeleton/src/outbound.rs:234).
   - A forward carries the message as the ED got it: its `channel`, `entrypoint`, `sender` (the writer's address and name), its `message` id and time, and its payload; the node tells by `channel` and `entrypoint` whether it came by itself, and then forwards it as its medium does (`forward_of`, outbound.rs:327).
 
+- **2026-12-19, point 6's first part CLOSED: writing first** (the operator: *"sí, cerramos así, vamos a los pases, las copias y los reenvíos"*):
+  1. The model names whom to write to as today: a name, or an address it read in the message.
+  2. The ED's software reads no identifier. It finds a person by name in identity (a name is person data) and takes their ILK; an address it hands on as text, never looked up.
+  3. The IO node turns either into the identifier: it takes the ILK or the address, recognises or registers the person as when someone writes, and answers with the thread and the person's ILK. No route.
+  4. The rule of 2026-12-09 stays, in two halves: the ED's software checks that the address is written in the message it answers; the node checks whether someone registered it.
+  5. Which identifier, when a person has several of one medium (one rule, with no `primary` and no `enabled`): the one the installation answers for (an ED's own, a Cloud account's verified email); then the one the person declared when registering in the tenant; then the oldest an IO wrote. An address in `to` goes to that address (2026-12-09).
+  6. Which connection the ED writes by: one of its ICHs, read in identity by the medium's type. Mail alone today; with two media the tool takes the medium; with two mailboxes (the system's and the customer's) which one is A-516's design.
+  - Two people of one name are told apart to the model by what identity knows of each (organisation, position), or by an address it read in a message; no longer by an address read in identity.
+  Next: the second part, the passes between EDs, the copies and the forwards.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
