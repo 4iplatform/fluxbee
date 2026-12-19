@@ -90,9 +90,10 @@ no change required
   revamp of the whole topic before io.slack's stage 2, each stage fixing its docs. Point 1 closed
   2026-12-19: an ICH is only the physical channel a node connects; what a person writes from is the
   person's identifier, born at their first communication, written by the IO; a login makes no channel.
-  Point 2: how a writer is recognised closed 2026-12-19 (looked up by type, identifier and scope; the IO
-  composes the identifier; the installation first, then the IO's tenant, else a temporary there); where it
-  is kept and who reads it, open (medium).
+  Point 2 closed 2026-12-19: a writer is looked up by type, identifier and scope (the IO composes the
+  identifier; the installation first, then the IO's tenant, else a temporary there); the identifiers are
+  a table of their own in SY.identity and its SHM, used to communicate by IO nodes alone. Point 3 open:
+  who writes what (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1313,6 +1314,14 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The ED's software (the AI SDK): a case's label of a person, their name and address (`person_label`), and their `<channel>://<address>` (`person_ich`), cases_tools.rs and tasks_tools.rs; writing first, the ED's own mailbox, the holder of an address and the people of the tenant a name finds, each with their address, which it hands to the IO (`mailbox_of`, `resolve_to`, write_first.rs); the org chart, a position's holder's emails and phones, given to the model only when the structure allows it (`contact_channels`, org_chart.rs; layer 3's step 2).
   - SY.cloud: an account by its email, strict (`HiveIdentityShm::resolve`, nodes/sy/cloud/src/main.rs). SY.deploy: who holds an address, at a connection's order (`address_holders`, src/bin/sy_deploy/mesh.rs). SY.admin: a channel's owner and Cloud's door (`channel_options_from_shm`). Archi: the list its impersonation chat chooses from, which shows the address (`describeIchOption`).
   - Any node of a hive opens the region: the AI nodes and the IO nodes read it alike.
+
+- **2026-12-19, point 2's second part CLOSED: where it is kept and who reads it** (the operator: *"concuerdo, seguimos"*):
+  1. A person's identifiers are kept in SY.identity, in a table of their own, in the database and in every hive's SHM, apart from the ICHs. A row: type, identifier, scope, ILK, who wrote it and when. It loses what was a channel's: the `ich:` id, the owner node, enabled, primary (which one to write to is point 6's). It is read both ways: identifier to ILK (who writes), ILK to identifiers (where to write).
+  2. The ICH table keeps only the channels a node connects. A conversation's index stays in its IO node.
+  3. It is the one place in Fluxbee where an outside identifier is written, the dictionary between outside and inside: messages, statuses, SY.storage, cases and WF carry none (points 5 and 6).
+  4. Who reads it: only an IO node uses an identifier to communicate (who writes, where to write). SY.cloud looks up an account by its email, which it writes. The email and phones a person declared at registration are also the person's data, shown where a person's data is shown: the ED's org chart (layer 3, when the structure allows it) and what the operator sees through SY.admin. Nobody else reads the table: the ED's cases name a person by name (point 5), and its writing first names the person and lets the IO find the identifier (point 6). SY.deploy's read goes to point 4, Archi's to point 8.
+  5. Known limit: no technical wall. Any node of a hive can open identity's SHM; the rule holds because the ED's SDK no longer has the functions that read addresses.
+  Point 2 is whole. Next: point 3, who writes what.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
