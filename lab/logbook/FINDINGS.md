@@ -1307,6 +1307,13 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   5. It adds nothing: the lookup is March's, without the ICH in between (the identifier gives the ILK), and the four steps with their two for mail become this rule. The `cloud` type is no longer a person's: an account's email is an `email` identifier the installation answers for. A tenant's person's vouched email is an `email` identifier of that tenant.
   Next: the second part, where it is kept and who reads it.
 
+- **Point 2's second part, read in the code (2026-12-19): where the rows are kept and what each reader reads them for.**
+  - Kept in SY.identity's `identity_ichs` and each ILK's channels, and in every hive's SHM region (`IchEntry`, `IchMappingEntry`), the one table for a node's channel and a person's address alike.
+  - The IO skeleton: who writes (`writer_ilk`, inbound.rs) and where to write for a `CONVERSATION_OPEN` that names a person (`open_request`, open.rs, the entries given by runtime.rs).
+  - The ED's software (the AI SDK): a case's label of a person, their name and address (`person_label`), and their `<channel>://<address>` (`person_ich`), cases_tools.rs and tasks_tools.rs; writing first, the ED's own mailbox, the holder of an address and the people of the tenant a name finds, each with their address, which it hands to the IO (`mailbox_of`, `resolve_to`, write_first.rs); the org chart, a position's holder's emails and phones, given to the model only when the structure allows it (`contact_channels`, org_chart.rs; layer 3's step 2).
+  - SY.cloud: an account by its email, strict (`HiveIdentityShm::resolve`, nodes/sy/cloud/src/main.rs). SY.deploy: who holds an address, at a connection's order (`address_holders`, src/bin/sy_deploy/mesh.rs). SY.admin: a channel's owner and Cloud's door (`channel_options_from_shm`). Archi: the list its impersonation chat chooses from, which shows the address (`describeIchOption`).
+  - Any node of a hive opens the region: the AI nodes and the IO nodes read it alike.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
