@@ -92,20 +92,12 @@ no change required
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
   operator registers them. The operator (2026-12-19): a temporary ILK should not enter the ED, to be
   restored; to see. To talk, with the frontdesk's reinforced process (low).
-- A-515 🟡 in talk since 2026-12-19: "ICH" was defined three times (an interlocutor's channel, March;
-  the system's own channel, May, never applied to identity; a key of type and address, October) and one
-  table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. A
-  revamp of the whole topic before io.slack's stage 2, each stage fixing its docs. Point 1 closed
-  2026-12-19: an ICH is only the physical channel a node connects; what a person writes from is the
-  person's identifier, born at their first communication, written by the IO; a login makes no channel.
-  Point 2 closed 2026-12-19: a writer is looked up by type, identifier and scope (the IO composes the
-  identifier; the installation first, then the IO's tenant, else a temporary there); the identifiers are
-  a table of their own in SY.identity and its SHM, used to communicate by IO nodes alone. Point 3 closed
-  2026-12-19: each datum has one writer (the node its ICH, the IO a writer's identifier, the registration
-  a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
-  2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
-  IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
-  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 closed 2026-12-19: the ED names a person (an ILK, or an address it read) and the IO node finds the identifier; a pass's contact, a copy and a forward name ILKs. Point 7 closed 2026-12-19: a registration completes the ILK the person has, two ILKs of one person are joined and the alias does not end. Point 8 closed 2026-12-19: the edge and Cloud's door already follow the concept; Archi, SY.admin and WF's name change. Point 9 open: the docs and the build's order (medium).
+- A-515 🟡 the ICH revamp, decided 2026-12-19 (the talk's 9 points closed), its build pending: an ICH
+  is only the channel a node connects; what a person writes from is the person's identifier, a table of
+  its own in SY.identity; a message carries the connection's ICH and the writer's ILK, no address; the
+  reply route lives in the IO node's index; a registration completes the ILK the person has. The design:
+  docs/ich-and-identifiers-v1.md. Four stages before io.slack goes on (identity's store; one person, one
+  ILK; the message; naming whom to write to), nothing backward compatible; then A-517 (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1539,8 +1531,15 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - **What changes together,** so that nothing stored is converted twice: the conversation the ED keeps loses `entrypoint` and `reply_target` in one step, for a case, a task's payload and WF's instance all hold it; and a forward reads `sender.id`, `entrypoint.id` and `reply_target` at once (turn_origin.rs:79).
   - Found on the way: the docs' index does not list 20 pages (A-518).
   - **Proposed to the operator, not decided:** a design record of its own first, with no code, and the same day the `Superseded` notes in the records it replaces and the Slack doc's unbuilt parts; then four stages, a release and a gate on 8.x each, every one with the pages its code makes false: (1) identity's store (points 1 to 4, and point 8's SY.admin, Archi and Cloud's door); (2) one person, one ILK (point 7, A-511); (3) the message (point 5 whole, A-513, WF's name); (4) naming whom to write to (point 6); then the A-517 talk and io.slack's stage 2.
+- **2026-12-19, point 9 CLOSED, and with it the talk: the docs and the build's order** (the operator: *"Si, terminar todo antes de volver a Slack y podemos dejar para último punto el tema del frontdesk, porque el tema del shm considera que la versión del sistema no está en prod, así que borra y recrea todo para que quede cien de una vez, nada back compatible, por lo demás avanza como quieras en los pasos y las pruebas que tengas que hacer podes dejar los ED o los io instalados hasta el final sin limpiar el ambiente"*):
+  1. **The design record first, with no code:** docs/ich-and-identifiers-v1.md, the model as a system; the same day the notes in the records it replaces, the Slack doc's unbuilt parts and the docs' index (A-518).
+  2. **Four stages, all of them before io.slack goes on,** a release and a gate on 8.x each, every one with the pages its code makes false: identity's store (points 1 to 4, and point 8's SY.admin, Archi and Cloud's door); one person, one ILK (point 7, A-511); the message (point 5 whole, A-513, WF's name); naming whom to write to (point 6).
+  3. **Nothing backward compatible, and no conversion:** the system is not in production, so what is stored in the old shape is deleted and made again in the new one (identity's rows and its SHM, an ED's stored conversations, a task's payload, WF's instances). This replaces the proposal's one-time moves: no migration carries a row over.
+  4. **The frontdesk's circuit (A-517) is the last point.** Read as: after the four stages, before io.slack's stage 2 (my reading of "último punto"; the design record lists it as open and stage 2 is built as point 7 was closed).
+  5. **The steps and their tests are mine to pace;** the test EDs and IOs may stay installed until the end, with no cleaning of the environment between stages.
+  - Mine, from the standing rule on deletions: before the first deploy that deletes, the operator sees the list of what goes on 8.x, for Fluxbee Cloud's developer works on that hive.
 
-**Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
+**Pending:** the build: the design record (docs/ich-and-identifiers-v1.md), then its four stages, each with its docs and its gate on 8.x; then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 
