@@ -72,6 +72,9 @@ no change required
 
 ### Deploy (SY.deploy, the packages, the edge's endpoints)
 
+- A-516 🔵 Every ED is born with a system mailbox at `@ed.fluxbee.ai` (decided 2026-12-19); how the
+  mailbox is made is to design, after the ICH revamp (the operator's idea: in `cd_deploy`, with the
+  package) (medium).
 - A-430 🔵 A key a new version no longer gives stays assigned to the node (low).
 - A-432 🔵 The 1024-node room check does not count an upgrade's new nodes (low).
 - A-436 🔵 A package copy no record holds stays until SY.deploy restarts (low).
@@ -1248,6 +1251,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-516 🔵 [SY.deploy, the mail server] decided 2026-12-19, to design after the ICH revamp — Every ED is born with a system mailbox
+
+- **Decided (the operator, 2026-12-19,** in the ICH revamp's talk, A-515's point 4): *"un ED no vive sin un email, así que acá tenemos dos opciones, o habilitamos siempre el email de @ed.fluxbee.ai a todos los ED para darle un email del sistema sí o sí, o tenemos pendiente este registro hasta que habilitan el email, es un registro en dos pasos"*; then *"sí, vamos con la casilla del sistema … imagino la creación de la casilla en el CD de deploy con el paquete.. pero te lo dejo para verlo, el tema de spam lo resolvemos, es un trámite.. queda pendiente pero no hay nada oscuro, se hace"*.
+- **What it is:** at an ED's birth the system gives it its address at `@ed.fluxbee.ai`, makes the mailbox and launches its mail connection, so an ED always has a mail that works. The address is the system's by construction, so Fluxbee Cloud no longer proves it with a code: the nominal email of docs/digital-executive-v1.md §61 goes. A customer's own address is one more connection, added later.
+- **The rule it gives** (A-515): an ED's identifier is written when it is proven. The system's address at the birth, as the system makes it; any other (a customer's mailbox, the Slack user) by its node's login, when it connects.
+- **Today:** a mailbox of `ed.fluxbee.ai` is made by hand on the lab's mail server (`fb-mailbox`); an ED's email is a blank of its birth order, which Cloud proves; an ED takes one mail connection (`ONE_EMAIL_PER_ED`) that must carry its email (`ADDRESS_NOT_THE_EDS`). On 8.x one active ED holds an email no node operates.
+- **To design, a topic of its own:** who makes the mailbox and where (the operator's idea: in `cd_deploy`, with the package); its password straight to the vault, seen by nobody; the address's form; an installation without that mail server; a second mail connection for a customer's own address; Cloud's contract (the birth's email blank). Until it is built the address keeps coming from Cloud.
+- B-19 (what that server sends may land in Spam until Spamhaus's list lets its address go) is the operator's formality, pending.
+
 ### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] the revamp before io.slack's stage 2 — An ICH is a channel; somewhere it came to stand for a person
 
 **The operator, 2026-12-18,** answering A-513's first point: *"el ICH es el canal, la conexión que se arma cuando un IO establece una comunicación interna.. no sé por qué derivó en mil cosas más.. el WF claramente se hizo pensando en el IO.email y de ahí vino todo el problema. eso fue un error y sigue ahí.. el ICH es un canal, la persona es un ILK y tenemos que ver qué se propagó de este concepto raro y mal puesto a cloud y edge.. eso es mal, para revisarlo después de terminar el IO"*.
@@ -1340,6 +1352,8 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   5. Deleted: the channels handed at a node's launch (`add_channels` of Cloud's `provision_node`, which SY.orchestrator writes; a change of Cloud's contract, its notice with that stage) and the frontdesk's leave to add channels, which it never uses.
   6. OPEN, the operator's: an ED's email. An ED does not live without one, so either every ED is given a system mailbox at `@ed.fluxbee.ai` always, or its registration waits until its email is enabled, in two steps. It opens point 4.
   - Read for it (2026-12-19): since 0.1.180 an ED is born with a nominal email that Fluxbee Cloud proves with a code, and with no connector; its mail connection is a second order that carries that address (`ADDRESS_NOT_THE_EDS`), one per ED (`ONE_EMAIL_PER_ED`), and one that does not connect no longer stops the ED (docs/digital-executive-v1.md §61, the operator's call of 2026-12-01; `EMAIL_CONNECTION_REQUIRED` is gone from SY.deploy). Nothing makes the second order come: on 8.x one active ED holds an email no node operates. A mailbox of `ed.fluxbee.ai` is made by hand on the lab's mail server; the operator wanted them made with each ED (2026-12-07), a piece never designed.
+
+- **2026-12-19, point 4's first part CLOSED: an ED's email** (the operator: *"sí, vamos con la casilla del sistema, seguimos con el punto 4"*): every ED is born with a system mailbox at `@ed.fluxbee.ai`, a topic of its own (A-516). The rule for an ED's identifiers: each is written when it is proven, the system's address at the birth, any other by its node's login when it connects; none rests on Fluxbee Cloud's word alone. What point 3 closed stands: SY.identity writes the ED's email at its birth; where the address comes from changes.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
