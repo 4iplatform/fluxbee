@@ -1290,6 +1290,13 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - Who reads the rows from the SHM: the skeleton (inbound.rs, open.rs, runtime.rs), the AI SDK (cases_tools.rs, write_first.rs, tasks_tools.rs, org_chart.rs), SY.deploy (mesh.rs), SY.cloud, SY.admin and Archi.
   - The decision that stands (the operator, 2026-10-14 and 15, docs/ilk-tenant-model-v1.md): who writes is charged to the tenant that received them (*"si hay alguien que se comunica es asociado a un evento sobre ese TNT"*); the same person writing to two tenants is two ILKs; only an email Fluxbee Cloud authenticated joins across tenants (*"el email solamente es el que une"*).
 
+- **Point 2, where the lookup key came from** (the operator, 2026-12-19: *"esto de la clave parece que surgió cuando cerró el ED y el io.email.imap y no lo tengo claro al concepto, explicame para qué está y de dónde salió esto, entiendo que es una segunda cosa además del ICH?"*). Read in git and in the March document:
+  - It is SY.identity's from its first commit (82be1e54, 2026-03-10: `ich_lookup`, `canonical_ich_key`). The March design has it in the SHM for the IOs: *"Hash-indexed lookup: hash(channel_type, address, tenant_id) → ich_id"* (`IchMappingEntry`, docs/history/10-identity-v2.md §9) and `UNIQUE(channel_type, address, tenant_id)` in the database. The key found the ICH, and the ICH gave the ILK.
+  - That document reads the ICH both ways at once: §6.2 an ICH the IO makes for whoever writes, §7.1 one ICH of the IO node's own, made at its first start and kept.
+  - The ICH's id computed from the key (`stable_ich_id`): the old io-common, 2026-03-17 (5504ab80); the SDK since 2026-05-21 (fdae47f3).
+  - The key's third part became a scope, the installation's or a tenant's: 2026-10-14, 0.1.64 (8b3e9511).
+  - What did come with the ED and the mail node: the order of four steps with its two steps for mail and the ED's addresses in the installation's scope (2026-11-28, 0.1.165, c61d1de3: `installation_holder_of`, `vouched_email_holder`); the read the other way round, a person's address, for writing first (2026-12-03, 0.1.183; the SDK's since 2026-12-09, 0.1.196); the skeleton's copy of the order (`known_writer`, 2026-12-07, 0.1.191).
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
