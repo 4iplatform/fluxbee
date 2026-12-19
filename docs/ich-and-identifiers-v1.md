@@ -517,6 +517,104 @@ pruebas que tengas que hacer podés dejar los ED o los io instalados hasta el fi
 What each stage settles as it is built (a table's name, a message's name, a layout) is written here, under its
 stage.
 
+### 11.1 Stage 1, identity's store: what it settles
+
+Being built on the branch `coa/ich-1-identity-store`. Written before the code, as the build's reference, and
+corrected as it is built.
+
+**An ILK's record** holds two lists, where it held one:
+
+| List | A row |
+|---|---|
+| `channels` | `ich_id`, `channel_type`, `node` (the node that operates it), `enabled` |
+| `identifiers` | `type`, `identifier`, `scope`, `source`, `written_by`, `written_at_ms` |
+
+- **`scope`** is the word `installation`, or a tenant's id (`tnt:<uuid>`).
+- **`source`** says how the identifier came: `registration` (a person's registration, a Fluxbee Cloud signup, an
+  ED's birth), `edit` (a later edit of the person's data: phones, other emails) or `io` (an IO wrote it: who
+  wrote a message, or an ED's own identifier that its node's login proved).
+- **The key** of an identifier is its type in lower case, the identifier trimmed with its ASCII letters in lower
+  case, and its scope. One key names one ILK. The identifier is kept as it was written.
+- **`identification` holds no `email` and no `phone`.** A registration carries them as its inputs; SY.identity
+  takes them out and writes them as identifiers, as it already did with the phone. A `claimed_email` stays plain
+  data and identifies nobody.
+- **Which one (§3.5), written out:** the installation's; then `registration`; then `edit`; then `io`; inside
+  each, the oldest first.
+
+**The messages** (their names stay; nothing reads the old payloads):
+
+| Message | Payload | Who sends it |
+|---|---|---|
+| `ILK_PROVISION` | `{type, identifier, tenant_id, ilk_type?, scope?, phone?}` | An IO, for who wrote. SY.cloud, for a signup: `type: email`, `scope: installation` |
+| `ILK_ADD_CHANNEL` | `{ilk_id, ich_id, channel_type, identifier?}` | The node that connects the channel: an IO, or SY.cloud for its door |
+| `ICH_SET_ENABLED` | `{ich_id, enabled}` | The channel's node; SY.admin and Archi |
+| `ILK_REGISTER` | As before. Its `identification.email` and `.phone` become identifiers of the tenant, `source: registration` | The frontdesk, SY.orchestrator |
+| `ILK_CREATE_VIRTUAL` | As before. Its `email` becomes the ED's identifier in the installation, and no channel is made | SY.admin |
+| `ILK_UPDATE_PERSON` | As before. Its `phones` and `emails` become identifiers of the tenant, `source: edit` | SY.admin |
+
+- **`ILK_PROVISION`** looks the identifier up by §3.2 (the installation, then the request's tenant) and, finding
+  nobody, makes a temporary ILK that holds it in that tenant, `source: io`.
+- **`ILK_ADD_CHANNEL`** writes a node's own channel, on one of two ILKs: the ED the node works for as its
+  channel, or the node's own. Any other target is refused (`NOT_ITS_CHANNEL`).
+  - `ich_id` is `stable_ich_id(channel_type, <what names the channel outside>)`: a mailbox's address, a Slack
+    workspace and bot user, `door` for SY.cloud.
+  - An ICH that the same ILK already holds is taken by the node that asks (a node made again, or replaced), and
+    keeps whether it is enabled. One that another ILK holds is refused (`ICH_ID_CONFLICT`).
+  - `identifier`, for an ED alone: the ED's own identifier of that type, proven by the node's login, written in
+    the installation's scope with `source: io`. Nobody else may hold it, in any scope (`ADDRESS_TAKEN`).
+- **`ILK_UPDATE` goes,** with `add_channels`: SY.orchestrator no longer sends it, and Fluxbee Cloud's
+  `provision_node` no longer takes `add_channels`.
+- **The frontdesk** sends neither `ILK_ADD_CHANNEL` nor `ICH_SET_ENABLED` any more; it never did.
+
+**A registration with an email** (until stage 2 changes it, §8):
+
+1. An ED's email is refused, as before (`ADDRESS_TAKEN`).
+2. An ILK that already holds the email in the installation (a Fluxbee Cloud signup) writes nothing more.
+3. Else the email is written in the tenant's scope. If a registered person of the tenant holds it, the
+   registering ILK merges into them, as before. If a temporary ILK of the tenant holds it (they wrote by mail
+   before), that temporary merges into the registering ILK: one key cannot name two ILKs.
+
+**The database** is a new baseline, made whole by a new SY.identity on an empty database:
+
+- `identity_channels (ich_id, ilk_id, channel_type, node, enabled, added_at)`.
+- `identity_identifiers (id_type, identifier_key, scope, identifier, ilk_id, source, written_by, written_at_ms,
+  position)`, its key the first three.
+- `identity_ilks` loses its `email` column and its index; `identity_ichs` is gone.
+- **A database made by an older SY.identity is refused at the start,** with a message that says so and names the
+  step: the operator's reset. Nothing is converted and nothing is dropped by the program on its own.
+
+**The shared memory** is version 8 (`IDENTITY_VERSION`), its three copies changed together (`src/shm`, the Rust
+SDK, the Go SDK):
+
+- **The channels' table** is a short list: `ich_id`, `ilk_id`, `channel_type`, `node`, `enabled` (208 bytes a
+  row).
+- **The identifiers' table** is the lookup table: a row is found by its key's hash, and holds the type, the
+  identifier, the scope, the ILK, `written_at` and its source (344 bytes a row). The rows of one ILK are chained
+  (`next`), from the ILK's entry (`first_identifier`, `identifier_count`, which take the place of two fields no
+  reader used), so reading a person's identifiers or removing them costs their number, not the table's size.
+- A region of another version is made again, never reused.
+
+**The SDK,** in Rust (`fluxbee_sdk::identity`):
+
+- `canonical_identifier(type, raw)`: each type's rule, once (`email`, `phone`; any other type as it comes).
+- `who_writes(type, identifier, tenant)`: §3.2's first two steps, in the shared memory.
+- `identifier_of(ilk, type, tenant)`: §3.5, for an IO that writes to someone.
+- `identifiers_of(ilk)` and `list_channels()`: a person's identifiers, and the channels with their nodes.
+- `stable_ich_id(channel_type, outside_name)`.
+- **In Go** nothing reads an identifier, so the Go SDK gets no such function, and its channel lookup, which no
+  code called, is deleted.
+
+**What goes with the old shape:** the `cloud` type and its guards (`CLOUD_CHANNEL_RESERVED`, `INVALID_SCOPE`);
+`ACCOUNT_AMBIGUOUS` and the move of an account to the installation's scope at a restore, which only data from
+before 0.1.65 needed; a channel's `address`, `scope` and `primary`; the four-step lookup and its copies.
+
+**What Fluxbee Cloud sees** (its notice goes on the operator's word):
+
+- `provision_node` takes no `add_channels` (and answers no `IDENTITY_UPDATE_FAILED`).
+- `get_ilk_details`: the record's `channels` are the channels a node connects, with no address; the person's
+  email and phones are in `identifiers`, no longer in `identification` nor as a `cloud` channel.
+- `register_human` no longer answers `ACCOUNT_AMBIGUOUS`, `CLOUD_CHANNEL_RESERVED` or `INVALID_SCOPE`.
+
 ## 12. Open
 
 - **The frontdesk's circuit (FINDINGS A-517).** Its two ends are built: the policy sends a message whose ILK is
