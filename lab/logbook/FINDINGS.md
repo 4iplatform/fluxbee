@@ -97,8 +97,10 @@ no change required
   identifier; the installation first, then the IO's tenant, else a temporary there); the identifiers are
   a table of their own in SY.identity and its SHM, used to communicate by IO nodes alone. Point 3 closed
   2026-12-19: each datum has one writer (the node its ICH, the IO a writer's identifier, the registration
-  a person's declared email and phones); the channels handed at a node's launch go. Point 4 open: the
-  node's own channel, first an ED's email (the operator: an ED does not live without one) (medium).
+  a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
+  2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
+  IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
+  Point 5 open: what a message carries (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1361,6 +1363,15 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - May's correction tied an ICH to the IO node's own ILK (*"1 instancia IO = 1 ILK interno = 1 ICH operativo"*); the ED's stage 4 made the IO's channel the ED's. The operator's definition of 2026-11-02 (A-148): one channel = one ICH = one node.
   - The channel's id is the one the node computes from its type and its own address (`stable_ich_id`), so two nodes given one channel compute one id, and identity refuses the second (A-512).
   - SY.deploy checks a connection's address at its order: against its own records (another deployment's), then, for mail, against identity's SHM (`address_holders`: an `email` channel of any scope, a `cloud` login), src/bin/sy_deploy/service.rs. It follows no node's connection (the operator's call of 2026-12-03, docs/digital-executive-v1.md §62): a refused address is said by the node's status (`address_refused`, A-512).
+
+- **2026-12-19, point 4 CLOSED: the node's own channel** (the operator: *"sí, cerramos así, vamos al punto 5"*):
+  1. An ICH belongs to the ILK that speaks through it: the ED an IO works for, or the node itself when it works for nobody. Its row says both, whose it is and which node operates it.
+  2. Every IO that connects has its ICH, the one with no person too, as SY.cloud's door has today: the skeleton does the same.
+  3. One node connects one channel (the operator's definition of 2026-11-02, and the Slack IO's one IO per ED, each with its app).
+  4. The node goes on computing the ICH's id, from its type and what names its channel outside: one physical channel keeps its ICH when its node changes, and a second node given the same channel is refused by identity, as today.
+  5. An ICH's row: its id, its ILK, its type, the node that operates it, enabled. No address.
+  6. SY.deploy no longer reads addresses in identity: at an ED's birth identity itself answers whether the email is taken; for a connection the node's status says it when it connects (SY.deploy launches the node and follows none). It goes on checking its own records.
+  Next: point 5, what a message carries and what the ED's model sees.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
