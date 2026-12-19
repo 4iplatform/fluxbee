@@ -1420,6 +1420,15 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The copies the ED asks for, the forwards and writing first go with point 6.
   Next: the third part, what the model reads and what reaches its provider.
 
+- **2026-12-19, point 5's third part, what the model reads today (read in the code):**
+  - A message's text is its IO's. A mail's is its `Subject`, `From`, `To` and `Cc` lines, a blank line and the body (`arrival_text`, nodes/io/email/src/text.rs:83); a person is written `Name <address>`, or the address alone with no name (`Addr::display`, nodes/io/email/src/address.rs:29), which is common in `To` and `Cc`. SY.storage keeps that text whole (`turns.content`), the memory package brings the last 20 turns of it, and the model's provider gets it.
+  - What Fluxbee writes around it names a person by name and address: a case's lines `For: Juan Perez (juan@acme.example)` and `Asked: …` (`render_case`, crates/fluxbee_ai_sdk/src/cases_tools.rs:696), the case's log lines, kept in the ED's `cases.db` (`You wrote to Carlos Medina (carlos@proveedor.example) …`), a pass's contact `Name (email://address)` (`PassContact::line`, crates/fluxbee_ai_sdk/src/between_eds.rs:86), a forward's `Forwarded from Name (address)`.
+  - A case keeps its person's label: identity's name, else the name their message gave, else their address (`CasePerson`, crates/fluxbee_ai_sdk/src/cases.rs:408). A temporary ILK has no name in identity.
+  - The model names whom to write to by a name or an address (`case_write`'s `to`: "a name finds only people registered with one. An address nobody registered goes only if it is written in the message you answer", cases_tools.rs:213). No ILK is shown to the model.
+  - The org chart gives a colleague's emails and phones when the structure's `contact_channels` allows (crates/fluxbee_ai_sdk/src/org_chart.rs:626): declared person data, kept by point 2.
+  - SY.cognition's tagger model gets, with the text, `identity_hints {src_ilk, dst_ilk, ich, to}` (src/bin/sy_cognition/semantic_tagger_ai.rs:151): today `ich` is the ED's address.
+  - Slack's own text writes a person as `<@U…>`; what a person reads there is `@Name`. Its node has no arrival yet.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
