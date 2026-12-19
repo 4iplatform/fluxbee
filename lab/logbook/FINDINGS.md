@@ -84,10 +84,10 @@ no change required
 
 ### Identity, vault and SY.admin
 
-- A-515 🟡 after the IO: an ICH is a channel, the connection an IO sets up to communicate inside, and a
-  person is an ILK; WF's `person_ich`, SY.edge's ICH of a URL and SY.cloud's comparison with it, and
-  wherever an ICH stands for a person, came from a misplaced idea (born with io.email). To review once
-  the Slack IO is done (medium).
+- A-515 🟡 in talk since 2026-12-19: "ICH" was defined three times (an interlocutor's channel, March;
+  the system's own channel, May, never applied to identity; a key of type and address, October) and one
+  table holds them all: on 8.x 6 rows are channels a node operates and 25 are people's addresses. The
+  operator: to see it as a system before the skeleton and the Slack IO go on (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1245,6 +1245,19 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 **The operator, 2026-12-18,** answering A-513's first point: *"el ICH es el canal, la conexión que se arma cuando un IO establece una comunicación interna.. no sé por qué derivó en mil cosas más.. el WF claramente se hizo pensando en el IO.email y de ahí vino todo el problema. eso fue un error y sigue ahí.. el ICH es un canal, la persona es un ILK y tenemos que ver qué se propagó de este concepto raro y mal puesto a cloud y edge.. eso es mal, para revisarlo después de terminar el IO"*.
 
 Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF keeps `meta.ich` as the person's (`inst.PersonICH`, `wf_instances.person_ich`, go/nodes/wf/wf-generic/node/correlate.go and store.go) and puts it on messages to agents and to the person's IO (actions.go); SY.edge stamps an ICH of its public URL on what it forwards (src/bin/sy_edge.rs) and SY.cloud takes a request as its own by `meta.ich == own_ich` (nodes/sy/cloud/src/main.rs); the ED's case tools build a person's `<channel>://<address>` and call it their ICH (`person_ich`, crates/fluxbee_ai_sdk/src/cases_tools.rs, A-497's `PassContact.ich`). Identity itself keys a person by an ICH of their address: `ILK_PROVISION` needs `ich_id`, `channel_type` and `address` (`provision_temporary_ilk`, src/bin/sy_identity.rs), and a writer is recognized by that ICH in the shared memory; the Slack doc's topic 3 (2026-12-15) took a writer's Slack id as one more ICH of their ILK.
+
+**The review the operator asked for (2026-12-19:** *"quisiera revisar esto ahora, tema ICH y cómo relaciona al canal con el ILK … hay que verlo como sistema … ahora aparece como un segundo nivel de canales … revisa esto con el código y los docs y hablemos, para no empezar a divergir con el skeleton y el nodo slack"***).** Read in the docs and the code; no design here.
+
+- **"ICH" was defined three times, and the code keeps all three in one table.**
+  1. *March 2026, identity v2* (docs/history/10-identity-v2.md §6.2, §7.1, §12.1; before it docs/history/11-context.md): an interlocutor's channel. The IO makes the ICH on a first contact and sends `ILK_PROVISION {ich_id, channel_type, address}`; identity keeps ICH ↔ ILK, and the address with it.
+  2. *May 2026, the correction* (docs/history/onworking-noe/especificacion_correccion_ich_fluxbee.md, "se detectó un malentendido"): an ICH is the system's own channel that an IO instance operates, tied to that node; an end user's phone, email or Slack id is NOT an ICH and belongs to "contact identities", a structure named there and never designed. Its task list (tareas_correccion_ich_fluxbee.md) did the docs and the old IO.api / IO.slack; its block B, identity and the SDK, says *"este bloque no se implementa en core/SDK por ahora"* and stayed unchecked, so `ILK_PROVISION` never changed.
+  3. *The edge, v6* (docs/edge-ingress-spec-v6.md §4) took the correction whole: a public URL is an ICH with its owner node (`owner_l2_name`), the edge routes ICH → owner and stamps it as `meta.ich`. SY.cloud's door is that today (`ensure_own_channel`, nodes/sy/cloud/src/main.rs; `meta.ich == own_ich`). **So what this item said above of SY.edge and of SY.cloud's comparison was wrong: they are the one use that follows the correction.** What is of the other idea in Cloud is a person's login kept as a `cloud` channel.
+  4. *October 2026, the ILK and tenant model* (docs/ilk-tenant-model-v1.md §2.1) built on the first again: a channel's key is `(type, address, scope)`, who writes to a company is kept with their address as a channel in its scope, a Cloud login is a `cloud` channel in the installation's scope.
+  5. *November and December 2026:* the ED's addresses in the installation's scope and the sender's lookup in order (docs/digital-executive-v1-stage-4.md §1); the skeleton's `meta.ich` as `<channel>://<address>` and the addresses of `meta.context.io` (7de2944d, d8467caa, 2026-12-01); a person's phones as channels (docs/digital-executive-v1-layer-3.md, step 2, 2026-12-12); a writer's Slack id as one more ICH (docs/io/io-slack-v1.md §2 item 8, 2026-12-15, the operator: *"es un ICH más que se crea relacionado al ID de slack.. lo demás ya existe. el ID SLACK<->ICH lo guarda el nodo IO"*).
+  The reference of today says the first: *"a channel an ILK is reached on: a type and an address (a phone, a Slack user id, an email)"* (docs/reference/identity.md §2; docs/nodes/sy-identity.md).
+- **One record for all of it:** `identity_ichs` and the SHM's `IchEntry` hold `(ich_id, ilk_id, scope, channel_type, address, owner_l2_name, enabled, is_primary)`; the key is `(type, address, scope)` and an IO derives the id from it (`stable_ich_id`, a UUID v5 of scope, type and address, since 2026-05-21), so the id is no longer one the IO makes and keeps. Every row is in every hive's SHM (room for 4 per ILK, `IdentityRegionLimits::max_ichs`).
+- **Live on 8.x (2026-12-19, 31 rows, read by kind, no address read):** with an owner node, 6: SY.cloud's door (1), an ED's mailbox owned by its IO (4), an ED's Slack app owned by its IO (1). With no owner, 25: a Cloud login (7), a stranger's address that wrote by mail (9, each a temporary person), a registered person's email (3) and phone (4), an ED's email with no IO or of a removed ED (2).
+- **Where the skeleton stands:** its own channel is registered on the ED and owned by the node (`register_address`, nodes/io/skeleton/src/inbound.rs), only when the IO has a person: an IO with none has no ICH; a writer is the first definition (`writer_ilk` → `ILK_PROVISION` with their address); its messages carry addresses, which no definition asked for (A-513).
 
 **Pending,** once the Slack IO is done: what of this stays, what goes, one point at a time with the operator (medium; found 2026-12-18).
 
