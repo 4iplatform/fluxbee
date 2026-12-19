@@ -92,8 +92,10 @@ no change required
   person's identifier, born at their first communication, written by the IO; a login makes no channel.
   Point 2 closed 2026-12-19: a writer is looked up by type, identifier and scope (the IO composes the
   identifier; the installation first, then the IO's tenant, else a temporary there); the identifiers are
-  a table of their own in SY.identity and its SHM, used to communicate by IO nodes alone. Point 3 open:
-  who writes what (medium).
+  a table of their own in SY.identity and its SHM, used to communicate by IO nodes alone. Point 3 closed
+  2026-12-19: each datum has one writer (the node its ICH, the IO a writer's identifier, the registration
+  a person's declared email and phones); the channels handed at a node's launch go. Point 4 open: the
+  node's own channel, first an ED's email (the operator: an ED does not live without one) (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1329,6 +1331,15 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - SY.identity on SY.admin's word: `ILK_CREATE_VIRTUAL {email}`, an ED's identifying email at its birth, kept twice, as `identification.email` and as an `email` channel in the installation's scope that its IO takes over later (`create_virtual_person`; the operator's call of 2026-12-01: an ED is born with its email and no connector, docs/digital-executive-v1-stage-4.md §2.3). `ILK_UPDATE_PERSON {phones?, emails?}`, a registered person's phones and other emails as channels of the tenant's scope (Fluxbee Cloud and the operator, through SY.admin's `update_person`).
   - The frontdesk: `ILK_REGISTER`, a person's identification with their vouched email, and a phone that becomes a `phone` channel (`take_registration_phone`). It may send `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED` and never does (nothing in nodes/gov sends them).
   - SY.deploy writes none of these rows: it orders the ED's birth with its email, checks who holds an address (`address_holders`) and keeps each connection's address in its own records.
+
+- **2026-12-19, point 3 CLOSED: who writes what** (the operator: *"sí, cerramos así, aclaro un detalle acá, un ED no vive sin un email, así que acá tenemos dos opciones, o habilitamos siempre el email de @ed.fluxbee.ai a todos los ED para darle un email del sistema sí o sí, o tenemos pendiente este registro hasta que habilitan el email, es un registro en dos pasos, es para revisar esto dado lo que comentás. por lo demás vamos al punto 4"*):
+  1. An ICH: the node that connects it, when it connects. It no longer carries the address.
+  2. A writer's identifier: the IO that receives them, at their first communication. No `ich:` id.
+  3. The email and the phones a person declares: the registration (Fluxbee Cloud's signup, the frontdesk) and the edits through SY.admin. An account's email is no longer a `cloud` row.
+  4. An ED's other identifiers (its Slack user): its IO node, when it connects.
+  5. Deleted: the channels handed at a node's launch (`add_channels` of Cloud's `provision_node`, which SY.orchestrator writes; a change of Cloud's contract, its notice with that stage) and the frontdesk's leave to add channels, which it never uses.
+  6. OPEN, the operator's: an ED's email. An ED does not live without one, so either every ED is given a system mailbox at `@ed.fluxbee.ai` always, or its registration waits until its email is enabled, in two steps. It opens point 4.
+  - Read for it (2026-12-19): since 0.1.180 an ED is born with a nominal email that Fluxbee Cloud proves with a code, and with no connector; its mail connection is a second order that carries that address (`ADDRESS_NOT_THE_EDS`), one per ED (`ONE_EMAIL_PER_ED`), and one that does not connect no longer stops the ED (docs/digital-executive-v1.md §61, the operator's call of 2026-12-01; `EMAIL_CONNECTION_REQUIRED` is gone from SY.deploy). Nothing makes the second order come: on 8.x one active ED holds an email no node operates. A mailbox of `ed.fluxbee.ai` is made by hand on the lab's mail server; the operator wanted them made with each ED (2026-12-07), a piece never designed.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
