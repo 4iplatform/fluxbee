@@ -100,7 +100,7 @@ no change required
   a person's declared email and phones); the channels handed at a node's launch go. Point 4 closed
   2026-12-19: an ICH is of the ILK that speaks through it (the ED, or the node with no person), every
   IO that connects has one, one node one channel; every ED is born with a system mailbox (A-516).
-  Point 5 open: what a message carries (medium).
+  Point 5 closed 2026-12-19: a message carries the connection's ICH and the writer's ILK, no address; the reply route lives in the IO node's index; the model reads a message as its medium shows it. Point 6 open: writing first and the passes between EDs (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1428,6 +1428,17 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The org chart gives a colleague's emails and phones when the structure's `contact_channels` allows (crates/fluxbee_ai_sdk/src/org_chart.rs:626): declared person data, kept by point 2.
   - SY.cognition's tagger model gets, with the text, `identity_hints {src_ilk, dst_ilk, ich, to}` (src/bin/sy_cognition/semantic_tagger_ai.rs:151): today `ich` is the ED's address.
   - Slack's own text writes a person as `<@U…>`; what a person reads there is `@Name`. Its node has no arrival yet.
+
+- **2026-12-19, point 5's third part CLOSED, and point 5 with it: what the model reads** (the operator: *"sí, cerramos así, vamos al punto 6"*):
+  1. The rule: the model reads a message as its medium shows it to a person, and Fluxbee adds no identifier to it.
+  2. A message's text stays as its medium shows it: Slack shows names, so its node turns `<@U…>` into `@Name` and no Slack id reaches the model; a mail shows its header with addresses, which stays as it is.
+  3. What Fluxbee writes around it names by name alone: a case's lines (`For: Juan Perez`), its stored log (`You wrote to Carlos Medina`), a pass's contact. The ILK is underneath, and the model does not see it.
+  4. The name is identity's when the person is registered, else the one the medium showed in their message. The node always gives a name: for a mail with none, the part before the `@`.
+  5. A colleague's declared email and phones in the org chart stay (point 2).
+  - What reaches the model's provider: the message's text as its medium shows it, names, the org chart's declared data. No longer: Slack ids, the addresses in cases, logs and passes, the ED's address in SY.cognition's hints.
+  - **A limit, said to the operator as a correction of point 2's "messages and SY.storage carry none":** that holds for a message's fields. A mail's text is content: its header and its signatures hold addresses, which stay in SY.storage and reach the provider. The other way (the mail node writing names alone in the header) was not taken: the domain is often all that says which organisation someone writes from, a person in `To` or `Cc` with no name could not be told apart, and the body and the signatures bring addresses all the same.
+  - How the ED names whom to write to (a name, or an address it read in the message) goes with point 6.
+  Next: point 6, writing first and the passes between EDs (with the copies the ED asks for, and the forwards).
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
