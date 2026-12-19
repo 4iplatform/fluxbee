@@ -90,7 +90,9 @@ no change required
   revamp of the whole topic before io.slack's stage 2, each stage fixing its docs. Point 1 closed
   2026-12-19: an ICH is only the physical channel a node connects; what a person writes from is the
   person's identifier, born at their first communication, written by the IO; a login makes no channel.
-  Point 2 open: the identifier (medium).
+  Point 2: how a writer is recognised closed 2026-12-19 (looked up by type, identifier and scope; the IO
+  composes the identifier; the installation first, then the IO's tenant, else a temporary there); where it
+  is kept and who reads it, open (medium).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
@@ -1296,6 +1298,14 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - The ICH's id computed from the key (`stable_ich_id`): the old io-common, 2026-03-17 (5504ab80); the SDK since 2026-05-21 (fdae47f3).
   - The key's third part became a scope, the installation's or a tenant's: 2026-10-14, 0.1.64 (8b3e9511).
   - What did come with the ED and the mail node: the order of four steps with its two steps for mail and the ED's addresses in the installation's scope (2026-11-28, 0.1.165, c61d1de3: `installation_holder_of`, `vouched_email_holder`); the read the other way round, a person's address, for writing first (2026-12-03, 0.1.183; the SDK's since 2026-12-09, 0.1.196); the skeleton's copy of the order (`known_writer`, 2026-12-07, 0.1.191).
+
+- **2026-12-19, point 2's first part CLOSED: how a writer is recognised** (the operator: *"sí, cerramos así, vamos a dónde se guarda y quién lo lee"*):
+  1. A person's identifier is looked up by three things: its type, the identifier, and its scope. The type is the kind of identifier, the medium's and never the node's (`email`, `slack`, `phone`): two nodes of one medium use one type. The IO composes the identifier so that it is unique in its type (a mail address; a workspace and a user in Slack; a whole number); each type's rule is written once, in the SDK. SY.identity compares it as it comes and knows no medium.
+  2. The scope is the installation or a tenant. The installation's becomes a value of its own, no longer the root tenant's id.
+  3. One rule for every IO. An IO of tenant A asks who writes from an identifier: the ILK the installation answers for (only two cases: an ED's own identifier, and the verified email of a Fluxbee Cloud account); else the ILK tenant A knows it as; else a temporary ILK is born in tenant A with that identifier.
+  4. The decision of 2026-10-14 and 15 stands: who writes is of the tenant that received them, and across tenants only an email Fluxbee Cloud authenticated joins.
+  5. It adds nothing: the lookup is March's, without the ICH in between (the identifier gives the ILK), and the four steps with their two for mail become this rule. The `cloud` type is no longer a person's: an account's email is an `email` identifier the installation answers for. A tenant's person's vouched email is an `email` identifier of that tenant.
+  Next: the second part, where it is kept and who reads it.
 
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
