@@ -1323,6 +1323,13 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   5. Known limit: no technical wall. Any node of a hive can open identity's SHM; the rule holds because the ED's SDK no longer has the functions that read addresses.
   Point 2 is whole. Next: point 3, who writes what.
 
+- **Point 3, read in the code (2026-12-19): who writes a row today, with which message.**
+  - The IO skeleton: `ILK_PROVISION`, a writer's temporary ILK with their address in the IO's tenant, at their first message; `ILK_ADD_CHANNEL` then `ICH_SET_ENABLED`, its own address as a channel of the ED it works for, owned by the node, when it listens and only with a person (`register_address`, nodes/io/skeleton/src/inbound.rs).
+  - SY.cloud: `ILK_PROVISION` as the relay, a signup's person with the account's email as a `cloud` channel in the installation's scope, and a phone (nodes/sy/common/src/provision.rs); `ILK_ADD_CHANNEL` then `ICH_SET_ENABLED`, its door on its own ILK. It also hands Cloud's `params.add_channels` of `provision_node` on to the spawn (nodes/sy/cloud/src/main.rs; docs/io-cloud-api.md), which SY.orchestrator writes with `ILK_UPDATE {add_channels}` (`identity_add_channels_from_payload`).
+  - SY.identity on SY.admin's word: `ILK_CREATE_VIRTUAL {email}`, an ED's identifying email at its birth, kept twice, as `identification.email` and as an `email` channel in the installation's scope that its IO takes over later (`create_virtual_person`; the operator's call of 2026-12-01: an ED is born with its email and no connector, docs/digital-executive-v1-stage-4.md §2.3). `ILK_UPDATE_PERSON {phones?, emails?}`, a registered person's phones and other emails as channels of the tenant's scope (Fluxbee Cloud and the operator, through SY.admin's `update_person`).
+  - The frontdesk: `ILK_REGISTER`, a person's identification with their vouched email, and a phone that becomes a `phone` channel (`take_registration_phone`). It may send `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED` and never does (nothing in nodes/gov sends them).
+  - SY.deploy writes none of these rows: it orders the ED's birth with its email, checks who holds an address (`address_holders`) and keeps each connection's address in its own records.
+
 **Pending:** the talk's points, then the build by stages; the Slack IO's stage 2 waits for it (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
