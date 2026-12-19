@@ -1,5 +1,11 @@
 # The Digital Executive v1: its tasks, and its time
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §3.1 and §3.4, where a task's
+> payload holds the conversation with its `entrypoint` and its `reply_target`. A task keeps the thread, the
+> person's ILK, the node, the ICH and the medium's type, and when it is due the IO node continues the
+> conversation from its last message. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §6.2
+> and §10.
+
 **Status:** LIVE in 0.1.176 (gate0276, 2026-11-30; [the ledger](../lab/DEPLOYMENTS.md)), from the
 operator's calls of 2026-11-30 ([notes](digital-executive-v1.md) §58) and the code read for it (§1),
 reviewed by the operator the same day (§9). Found in its gate: FINDINGS A-406..A-408. A-406 and

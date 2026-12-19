@@ -1,5 +1,10 @@
 # The Digital Executive v1: layer 3, the legal entity's structure
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** step 2's phones as channels,
+> and step 3's contact named by name and ICH (A-497) and its copy as an address (`context.io.cc`). Declared
+> phones are the person's identifiers; a pass's contact is an ILK and a name, and the copies name ILKs. See
+> [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §4, §7.2 and §10.
+
 **Status:** designed in the talk of 2026-12-12 (§0), reviewed by the operator the same day; built in the four steps
 of §14, each on their OK, all live: step 1 in 0.1.211, step 2 in 0.1.212, step 3 in 0.1.213 and step 4 in 0.1.215
 (2026-12-13). It rebuilds November's draft of the profile ([the ED's design](digital-executive-v1-design.md) §10;

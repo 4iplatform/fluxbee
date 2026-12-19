@@ -1,5 +1,11 @@
 # The Digital Executive v1: its cases (A-475)
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §2.1, where a case's
+> conversation keeps its `entrypoint` and its reply route and a person's label falls back to their address. A
+> conversation is its thread, the person's ILK, the node, the ICH and the medium's type, with no route, and a
+> person is named by name alone. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §6 and
+> §10. A case that follows a person whose ILK was joined to another is its §8.
+
 **Status:** APPROVED, 2026-12-10, after the talk of A-475 the same day (§0), with §9's three points
 decided and every IO in it, not only mail (§0). The plan of §7 runs step by step, each step on the
 operator's OK: steps 0, 1 and 2 done, built with what the code refined (§3.1, §3.2, §7), and live

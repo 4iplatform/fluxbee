@@ -1,5 +1,9 @@
 # The Digital Executive v1: its own memory
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §7, where a mail the ED got in
+> copy is a notice because it carries no `reply_target`. The IO node writes whether a message takes an answer.
+> See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §6.2 and §10.
+
 **Status:** LIVE in 0.1.174 (gate0274, 2026-11-30), with `EVENTS.md` dated by the software
 since 0.1.175 (gate0275; [the ledger](../lab/DEPLOYMENTS.md)). The design was decided with the operator on 2026-11-30
 ([notes](digital-executive-v1.md) §55, §56), from the code read for it (§1). It replaces the build

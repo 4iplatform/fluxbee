@@ -156,8 +156,6 @@ no change required
 - A-469 🟡 parked: what an ED spends and says while the motherbee is down over two minutes is not
   recorded.
 - A-175 🟡 parked: a spoke's drift alerts stay on the spoke, until the system's log.
-- A-518 🔵 The docs' index (docs/README.md) does not list 20 pages, the ED's fourteen among them; to
-  fix with the ICH revamp's design record, which adds a page to that index (low).
 
 ### Security, parked by decision
 
@@ -1252,13 +1250,13 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-518 🔵 [docs] — The docs' index does not list 20 pages
+### A-518 ✅ FIXED (docs, 2026-12-19) [docs] — The docs' index did not list 20 pages
 
 **Found 2026-12-19,** reading the docs for A-515's point 9. docs/README.md says "One page per topic" and lists the reference, the nodes' pages, the specifications of what is built and the design records. Twenty pages at the top of docs/ are in none of its lists: the Digital Executive's fourteen (`digital-executive-v1.md` and its `-design`, `-stage-1` to `-stage-4`, `-cases`, `-cloud-asks`, `-files`, `-forwards`, `-layer-3`, `-memory`, `-tasks` and `-writes-first`), `cognition-hands-v1.md`, `hive-config-update-v1.md`, `message-trace-v1.md`, `wf-orchestration-v1.md`, and io-web-v2's two stage pages (those two hang from `io-web-v2.md`, which the index lists). docs/io/README.md does not list `io-email-threads-v1.md` either. Each of them is linked from other pages (1 to 16), so none is lost: the index alone misses them.
 
 **The cost:** someone who starts at the index finds neither the ED's design nor the workflows' (low).
 
-**Pending:** list them in the index. Proposed with the ICH revamp's design record (A-515's point 9), which adds a page to the same index.
+**Fixed 2026-12-19,** with the ICH revamp's design record: docs/README.md lists the ED's fourteen pages (the design, the notes, the four stages and what the ED does), the workflows' design, cognition across hands, the message trace and the hive's config, and io-web-v2's two stage pages hang from its line; docs/io/README.md lists the mail's index page, and its line on the Slack IO, which said "Not built yet", says its stage 1 is live. Checked: no page at the top of docs/ or in docs/io is left out, and `scripts/check_doc_links.py` finds no broken link.
 
 ### A-517 🔵 [router, IO skeleton, SY.frontdesk.gov] to talk — The frontdesk's registration by chat has no IO that reaches it
 
@@ -1538,8 +1536,11 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   4. **The frontdesk's circuit (A-517) is the last point.** Read as: after the four stages, before io.slack's stage 2 (my reading of "último punto"; the design record lists it as open and stage 2 is built as point 7 was closed).
   5. **The steps and their tests are mine to pace;** the test EDs and IOs may stay installed until the end, with no cleaning of the environment between stages.
   - Mine, from the standing rule on deletions: before the first deploy that deletes, the operator sees the list of what goes on 8.x, for Fluxbee Cloud's developer works on that hive.
+- **2026-12-19, the build's stage 0 DONE: the design record, with no code.** docs/ich-and-identifiers-v1.md holds the model as a system (its §2 to §9 are the talk's points 1 to 8, §10 what it replaces, §11 the build and its rules, §12 what is open). The same day: a note at the top of each of the 15 records it replaces in part (the ILK and tenant model, the ED's notes and its stage 4, its tasks, cases, writing first, layer 3, memory and forwards, WF's orchestration, the skeleton's two, the mail's two, and the identity v3 draft), each naming its sections; the Slack doc's item 8 and item 12 marked in their place and its §7's stages 2 to 4 corrected (its stage 4 is the revamp's stage 2; its status no longer says "nothing is built"); the docs' indexes (A-518).
+  - Read against each record before its note was written. Two rows of the table changed by that reading: WF's §5.3.4 ("the way back belongs to the IO node", 2026-10-30) already is §6.2's rule, so only §5.4.10's name `person_ich` is replaced; and the ED's memory §7 is about a mail got in copy (a notice with no `reply_target`), not about the copies the ED asks for, which are layer 3's step 3 (`context.io.cc`).
+  - What the reference, the nodes' pages, the contract with Fluxbee Cloud and Archi's handbook say changes with each stage's code, not before.
 
-**Pending:** the build: the design record (docs/ich-and-identifiers-v1.md), then its four stages, each with its docs and its gate on 8.x; then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
+**Pending:** the build's four stages, each with its docs and its gate on 8.x (docs/ich-and-identifiers-v1.md §11), the first being identity's store; then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 

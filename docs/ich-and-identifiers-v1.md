@@ -1,0 +1,540 @@
+# The ICH and a person's identifiers (v1)
+
+**Status:** DECIDED, 2026-12-19. The record of the ICH talk of 2026-12-18 and 19 (FINDINGS A-515), written as
+the system it leaves and not as the talk went: nine points, each closed by the operator, whose words are quoted
+where a point was decided. Read against the code of 0.1.219. **Not built yet:** it is built in four stages, all
+of them before the Slack IO goes on (§11). Until a stage is live, the reference and the nodes' pages go on
+describing the code as it is.
+
+**What it decides:**
+
+- An **ICH** is only a channel that a node connects. A person has none.
+- What a person writes from is the person's **identifier** on a medium: a datum of the person, kept in
+  SY.identity in a table of its own, used to communicate by IO nodes alone.
+- A message names the connection's ICH and the writer's ILK. No address travels in a message's fields, and the
+  way back to a person lives in the IO node alone.
+- The ED names a person, and its IO node finds where to write.
+- One person, one ILK, which does not change when they become known.
+
+**What it replaces:** §10.
+
+---
+
+## 1. Where it comes from
+
+- **Found while building the Slack IO** (FINDINGS A-513, 2026-12-18): the IO skeleton carried a channel's raw
+  addresses into Fluxbee. `meta.ich` was `<channel>://<address>`, the writer's address went in `sender.id`, and
+  every message carried the way back to its writer.
+- **The operator, 2026-12-18:** *"el ICH es el canal, la conexión que se arma cuando un IO establece una
+  comunicación interna.. no sé por qué derivó en mil cosas más.. el ICH es un canal, la persona es un ILK"*.
+- **The operator, 2026-12-19,** asking for the review: *"hay que verlo como sistema.. ahora aparece como un segundo
+  nivel de canales que no sé si está bien estructurado en el sistema.. revisa esto con el código y los docs y
+  hablemos.. para no empezar a divergir con el skeleton y el nodo slack"*. And then, making it a revamp of the
+  whole topic: *"planteemos esto como un revamping del tema completo para tocar todas sus partes ahora, un impás
+  para ordenar esto antes de continuar con el io.slack"*, with its rule: *"no nos perdamos en los dogmas, hay que
+  pensar en esto para que sirva más allá de lo que está o lo que pensemos"*.
+- **What the review found** (read in the docs and the code; FINDINGS A-515 holds each reading):
+  - "ICH" was defined three times. In March 2026 it was an interlocutor's channel: an IO made an ICH at a first
+    contact, and identity kept ICH ↔ ILK with the address. In May a correction said an ICH is the system's own
+    channel that an IO operates, and that an end user's phone, email or Slack id is not one; it was done in the
+    docs and in the old IOs, never in identity or the SDK. In October the ILK and tenant model built on the
+    first meaning again: a channel's key became its type, its address and a scope, and a Fluxbee Cloud login
+    became a `cloud` channel.
+  - One table holds all of it (`identity_ichs`). On 8.x, 6 of its rows were channels a node operates and 25 were
+    people's addresses.
+  - SY.edge and Fluxbee Cloud's door follow the correction. Everything that touches a person follows the first
+    meaning.
+  - Nobody looks a person's row up by its `ich:` id. Every lookup by id is for a channel a node operates; of a
+    person's row, only the address is read.
+- **The rule for the build** (the operator, the same day): *"[incluí en todo este reordenamiento del código
+  arreglar la documentación]"*.
+
+## 2. The model
+
+### 2.1 Two things, where there was one
+
+| | An ICH | A person's identifier |
+|---|---|---|
+| What it is | A physical channel that a node connects: an ED's Slack app, its mailbox, a URL of the edge, Fluxbee Cloud's door | What a person writes from on a medium: a mail address, a Slack user in a workspace, a phone number |
+| Whose it is | The ILK that speaks through it: the ED its IO works for, or the node itself (§5) | The person's |
+| When it is born | When the node connects it | With the person's first communication, or when they declare it at a registration |
+| Who writes it | The node that connects it | The IO that receives the person, the registration, or the operator's edit (§4) |
+| How it is named | `ich:<uuid>` | Its type and the identifier itself |
+| Who uses it | Everyone: a message names it | IO nodes alone, to communicate (§3.4) |
+
+- An ILK may have several ICHs, and a person several identifiers.
+- A login makes no channel. It makes a person and their verified data.
+
+Decided 2026-12-19, point 1 (*"sí, cerramos el punto 1 así, vamos al identificador"*). Before it the operator
+weighed an ICH for each person and set it aside: *"pareciera que el ICH lo estamos tomando como un cable que tiene
+que existir a pesar de que haya o no mensajes.. y la idea inicial era que el ICH existía por el canal físico"*.
+
+### 2.2 An interlocutor's channel is a pair
+
+The channel between an ED and a person is named by two fields: the connection's ICH and the person's ILK. It
+has no record of its own. A conversation on it is the IO node's own datum (§6.2).
+
+The operator, 2026-12-19: *"la idea es identificar el canal de comunicación de cualquier agente en el sistema como
+único, pero puede que ese hash sea ICH<->ILK si es más conveniente"*.
+
+### 2.3 An example
+
+Laura and Marcos are EDs of tenant A, and Sofía is an ED of tenant B. Laura has a Slack app and a mailbox, each
+connected by its own IO node. Pedro writes to Laura by Slack. Ana, who has a Fluxbee Cloud account, writes by
+mail.
+
+The channels:
+
+| ICH | Whose | Type | Node that operates it |
+|---|---|---|---|
+| `ich:d06e…` | Laura | `slack` | Laura's Slack node |
+| `ich:7a1c…` | Laura | `email` | Laura's mail node |
+
+The identifiers:
+
+| Type | Identifier | Scope | ILK | Written by |
+|---|---|---|---|---|
+| `email` | Laura's address | the installation | Laura | SY.identity, at her birth |
+| `slack` | Laura's app user in the workspace | the installation | Laura | her Slack node, when it connects |
+| `slack` | Pedro's user in the workspace | tenant A | Pedro (temporary) | Laura's Slack node, at his first message |
+| `email` | Ana's address | the installation | Ana | Fluxbee Cloud's signup, verified |
+
+What happens:
+
+- **Pedro's first message to Laura.** Laura's node composes his identifier and asks who writes from it. Nobody
+  yet: a temporary ILK is born in tenant A with that identifier.
+- **Pedro writes to Marcos,** whose app is in the same workspace. Marcos's node composes the same identifier and
+  finds the same ILK. This is why the identifier lives in identity and not in each node.
+- **Pedro writes to Sofía.** Tenant B does not know him: another temporary ILK is born, in B.
+- **Ana writes to Laura and to Sofía.** The installation answers for her verified email: one ILK in both tenants.
+- **Laura writes to Sofía's mailbox.** Sofía's node recognises the ED Laura.
+- **Marcos writes first to Ana,** who never wrote to him. He names Ana, and his mail node finds her `email`
+  identifier (§7).
+
+## 3. A person's identifier
+
+### 3.1 How it is looked up
+
+By three things: its **type**, the **identifier**, and its **scope**.
+
+- **The type** is the kind of identifier, the medium's and never the node's: `email`, `slack`, `phone`. Two nodes
+  of one medium use one type.
+- **The identifier** is composed by the IO so that it is unique in its type: a mail address, a workspace and a
+  user in Slack, a whole phone number. Each type's rule is written once, in the SDK. SY.identity compares it as
+  it comes and knows no medium.
+- **The scope** is the installation or a tenant. The installation's is a value of its own, no longer the root
+  tenant's id.
+
+This is not a third concept beside the ICH and the identifier: it is the identifier of §2, written so that it
+can be looked up. The lookup has been in SY.identity since its first commit (2026-03-10), where it found an ICH
+and the ICH gave the ILK. Now the identifier gives the ILK.
+
+### 3.2 Who writes: one rule for every IO
+
+An IO of tenant A asks who writes from an identifier:
+
+1. **The ILK the installation answers for.** Only two cases: an ED's own identifier, and the verified email of a
+   Fluxbee Cloud account.
+2. **Else the ILK tenant A knows it as.**
+3. **Else a temporary ILK is born in tenant A** with that identifier.
+
+- The operator's decisions of 2026-10-14 and 15 stand: who writes is of the tenant that received them (*"si hay
+  alguien que se comunica es asociado a un evento sobre ese TNT"*), and across tenants only an email that Fluxbee
+  Cloud authenticated joins (*"el email solamente es el que une"*).
+- What goes: the four-step order with its two steps for mail alone, and its copies in the skeleton, the AI SDK
+  and SY.identity. The `cloud` type is no longer a person's: an account's email is an `email` identifier the
+  installation answers for, and a tenant's person's vouched email is an `email` identifier of that tenant.
+
+Decided 2026-12-19, point 2's first part (*"sí, cerramos así, vamos a dónde se guarda y quién lo lee"*).
+
+### 3.3 Where it is kept
+
+- In SY.identity, in a table of its own, in the database and in every hive's shared memory, apart from the ICHs.
+- A row: type, identifier, scope, ILK, who wrote it, and when. It has nothing of a channel: no `ich:` id, no
+  owner node, no `enabled`, no `primary`.
+- It is read both ways: from an identifier to its ILK (who writes), and from an ILK to its identifiers (where to
+  write).
+- It is the one place in Fluxbee where an outside identifier is written: the dictionary between outside and
+  inside. A message's fields, a status, a case and WF carry none (§6, §7).
+
+### 3.4 Who reads it
+
+| Who | What for | |
+|---|---|---|
+| IO nodes | To recognise who writes, and to know where to write to someone | The only ones that use an identifier to communicate |
+| SY.cloud | To look an account up by its email | It is the one that writes that email |
+| The ED's org chart | A colleague's declared email and phones, when the structure allows it | Person data, as the ED's layer 3 decided |
+| SY.admin, for the operator | All of a person's identifiers, the ones an IO wrote too | To support someone: which Slack user a person is (§9) |
+| The ED's cases | Nothing | A case names a person by name (§6.3) |
+| The ED's writing first | Nothing | It names the person, and the IO node finds the identifier (§7.1) |
+| SY.deploy | Nothing | §5 |
+
+- **The rule:** only an IO node uses an identifier to communicate. The email and the phones a person declared at
+  a registration are also the person's data, and are shown where a person's data is shown.
+- **A known limit:** there is no technical wall. Any node of a hive can open identity's shared memory. The rule
+  holds because the ED's SDK no longer has the functions that read identifiers, and a guard in CI keeps it so
+  (§11, stage 4).
+
+Decided 2026-12-19, point 2's second part (*"concuerdo, seguimos"*).
+
+### 3.5 Which one, when a person has several of one medium
+
+One rule, with no `primary` and no `enabled`:
+
+1. the one the installation answers for (an ED's own, or a Cloud account's verified email);
+2. then the one the person declared when registering in the tenant;
+3. then the oldest that an IO wrote.
+
+An answer goes out by its conversation, so this rule is only for writing to someone first (§7.1).
+
+## 4. Who writes what
+
+Each datum has one writer.
+
+| What | Who writes it | When |
+|---|---|---|
+| An ICH: the channel a node connects | The node itself | When it connects. It carries no address |
+| A writer's identifier | The IO that receives them | At their first communication. It has no `ich:` id |
+| The email and the phones a person declares | The registration (Fluxbee Cloud's signup, the frontdesk) and the edits through SY.admin | At the registration, or at the edit |
+| An ED's email | SY.identity, on SY.admin's word | When the ED is born (§5) |
+| An ED's other identifiers, such as its Slack user | Its IO node | When it connects |
+
+**What goes:**
+
+- The channels handed over when a node is launched: `add_channels` of Fluxbee Cloud's `provision_node`, which
+  SY.orchestrator writes into identity. A change of Cloud's contract, told with its stage.
+- The frontdesk's leave to add channels, which it never uses.
+- The `cloud` row that an account's signup creates.
+
+Decided 2026-12-19, point 3 (*"sí, cerramos así"*).
+
+## 5. A node's own channel
+
+1. **An ICH belongs to the ILK that speaks through it:** the ED an IO works for, or the node itself when it
+   works for nobody. Its row says both: whose it is, and which node operates it.
+2. **Every IO that connects has its ICH,** the one with no person too, as SY.cloud's door has today.
+3. **One node connects one channel** (the operator's definition of 2026-11-02, and the Slack IO's one IO per ED,
+   each with its own app).
+4. **The node computes the ICH's id,** from its type and what names its channel outside. So one physical channel
+   keeps its ICH when its node is made again, and SY.identity refuses a second node that is given the same
+   channel.
+5. **An ICH's row:** its id, its ILK, its type, the node that operates it, and whether it is enabled. No address.
+6. **SY.deploy reads no address in identity.** At an ED's birth SY.identity itself answers whether the email is
+   taken. For a connection, the node's status says it when it connects: SY.deploy launches the node and follows
+   none (the operator's call of 2026-12-03). It goes on checking its own records.
+
+Decided 2026-12-19, point 4 (*"sí, cerramos así, vamos al punto 5"*).
+
+**An ED's email.** The operator, closing point 3: *"un ED no vive sin un email"*. Decided the same day (*"sí,
+vamos con la casilla del sistema"*): every ED is born with a system mailbox at `@ed.fluxbee.ai`. It is a topic
+of its own, designed after this build (FINDINGS A-516). The rule it leaves for an ED's identifiers: **each is
+written when it is proven.** The system's address is proven at the birth, since the system makes it. Any other
+(the customer's own mailbox, a Slack user) is proven by its node's login, and written when it connects. None
+rests on Fluxbee Cloud's word alone. Until A-516 is built, the address goes on coming from Cloud as today.
+
+## 6. A message
+
+### 6.1 Who wrote, and by where
+
+A mail from Ana to Laura leaves the IO node like this:
+
+```
+meta.ich:       "ich:<Laura's mailbox>"
+meta.src_ilk:   "ilk:<Ana>"
+meta.dst_ilk:   "ilk:<Laura>"
+meta.thread_id: "thread:…"
+meta.context.io:
+  channel:      "email"
+  sender:       {kind: user, name: "Ana López"}
+  conversation: {kind: thread}
+  message:      {id, parts, timestamp}
+```
+
+A message from Pedro by Slack is the same, with Laura's Slack ICH, `channel: "slack"`, `sender.name: "Pedro"`
+and `conversation.kind: pair`. No id of Slack's is in it.
+
+1. **`meta.ich` is the connection's ICH, both ways.** On a message that comes in, it is the channel it came by.
+   On a message to send, the ED gives it back to the same node, which takes it only when it is its own. With the
+   person's ILK it is the pair of §2.2.
+2. **Who wrote is `meta.src_ilk`.** `sender` keeps its `kind` (a person or an agent) and the `name` the medium
+   shows, unverified. It loses its `id`.
+3. **`entrypoint` goes,** for `meta.ich` says it. The ED keeps with a conversation its thread, the person's ILK,
+   the node, the ICH and the medium's type.
+4. **`conversation` keeps its `kind`** (a direct message, or a channel's thread, which the ED acts by) and loses
+   its `id`.
+5. **`channel` stays:** the medium's type, the same word as an identifier's type and an ICH's.
+
+The readers: SY.storage, SY.cognition and Archi keep and show `ich:<uuid>`. The model that tags a conversation
+no longer gets the ED's address. WF already gives the ICH back with the person as the destination (§9). The ED
+uses `src_ilk` where it used `sender.id`.
+
+Decided 2026-12-19, point 5's first part.
+
+### 6.2 How an answer finds its way
+
+The operator's principle of 2026-10-30: *"el que responde tiene que ser dueño o saber más que nadie del dato para
+decidir.. en este caso parece ser el IO porque creó el evento de comunicación inicial"*.
+
+1. **The route is the IO node's datum, and lives in its index alone,** by conversation. `reply_target` leaves
+   the messages, the ED's conversations and cases, a task's payload in SY.timer, and WF.
+2. **A message to send says** whom it is for (`meta.dst_ilk`), by which channel (`meta.ich`), in which
+   conversation (`meta.thread_id`) and, when it answers a message, which one, by the id the node gave it.
+3. **The node does one of two things.** The answer to a message answers that message. Anything else (a task that
+   is due, a result that comes later, a reminder) continues the conversation from its last message.
+4. **The index is the skeleton's,** the same for every IO. Each medium keeps its own data in it: the mail what
+   its `threads.db` keeps today, Slack the channel and the thread's root.
+5. **Whether a message takes an answer,** which the route's presence says today, becomes a datum the node writes.
+
+**The mail.** A reply to all on the mail answered, with `Re:`, its chain and its quote, the first mail of a
+conversation the ED opens, and the 400 days the index keeps a conversation: all stay. The node reads how to
+answer from its index and from the mailbox, where it already looks the answered mail up to quote it. One it does
+not find is answered from the conversation's last mail. There is one way to answer where there were two.
+
+**The timer's tasks.** A task keeps the thread, the person's ILK, the node, the ICH and the medium's type, and
+SY.timer holds no address. When it is due, the node continues the conversation from its last mail. A task is
+due in 366 days at most and the index keeps a conversation 400. If the node does not find the conversation, it
+tells the ED that the message did not go, as it does today with a route it cannot use.
+
+**An example.** On Monday Ana writes to Laura, who answers and leaves a task for Friday. On Wednesday Juan, who
+was in copy, answers all and adds Marta. Before this, Friday's reminder left as an answer to Monday's mail, to
+Monday's people, without Marta. Now it leaves as an answer to Wednesday's mail, to everyone in the thread.
+
+Decided 2026-12-19, point 5's second part. The operator's two worries there were the mail and the timer's tasks.
+
+### 6.3 What the model reads
+
+**The rule:** the model reads a message as its medium shows it to a person, and Fluxbee adds no identifier to it.
+
+1. **A message's text stays as its medium shows it.** Slack shows names, so its node turns `<@U…>` into `@Name`
+   and no id of Slack's reaches the model. A mail shows its header with addresses, and that stays as it is.
+2. **What Fluxbee writes around it names by name alone:** a case's lines (`For: Juan Perez`), its stored log
+   (`You wrote to Carlos Medina`), a pass's contact. The ILK is underneath, and the model does not see it.
+3. **The name** is identity's when the person is registered, else the one the medium showed in their message.
+   The node always gives a name: for a mail with none, the part before the `@`.
+4. **A colleague's declared email and phones** in the org chart stay (§3.4).
+
+**What reaches the model's provider:** the message's text as its medium shows it, names, and the org chart's
+declared data. No longer: Slack's ids, the addresses in cases, logs and passes, and the ED's address in
+SY.cognition's hints.
+
+**A limit.** "No address" holds for a message's fields. A mail's text is content: its header and its signatures
+hold addresses, which stay in SY.storage and reach the provider. Writing names alone in the mail's header was
+weighed and not taken: the domain is often all that says which organisation someone writes from, a person in
+`To` or `Cc` with no name could not be told apart, and the body and the signatures bring addresses all the same.
+
+Decided 2026-12-19, point 5's third part.
+
+## 7. Naming whom to write to
+
+### 7.1 Writing first
+
+It stays the ED's, not the IO's (the operator, 2026-12-03: *"esto es ED no IO… mantengamos ciertos órdenes de
+ownership"*): the software finds the person, never the model.
+
+1. **The model names whom to write to as today:** a name, or an address it read in the message.
+2. **The ED's software reads no identifier.** It finds a person by name in identity (a name is person data) and
+   takes their ILK. An address it hands on as text, never looked up.
+3. **The IO node turns either into the identifier.** It takes the ILK or the address, recognises or registers
+   the person as when someone writes (§3.2), and answers with the thread and the person's ILK. No route.
+4. **The rule of 2026-12-09 stays, in two halves.** The ED's software checks that the address is written in the
+   message it answers. The node checks whether someone registered it.
+5. **Which identifier,** when the person has several of one medium: §3.5. An address in `to` goes to that
+   address.
+6. **By which connection the ED writes:** one of its ICHs, read in identity by the medium's type. Mail alone
+   today. With two media the tool takes the medium. With two mailboxes, the system's and the customer's, which
+   one is A-516's design.
+
+Two people of one name are told apart to the model by what identity knows of each (organisation, position), or
+by an address it read in a message. No longer by an address read in identity.
+
+Decided 2026-12-19, point 6's first part.
+
+### 7.2 Passes, copies and forwards
+
+1. **In a pass between EDs the contact is their ILK and their name,** with the medium they talked by. The new
+   owner writes to them by naming them: the software takes the ILK from its case, and its own node finds the
+   identifier, as in §7.1.
+2. **"The ICH as it is" of a person no longer exists** (FINDINGS A-497, 2026-12-13), for a person has no ICH.
+   The name stays.
+3. **A pass to a person who is no ED.** The ED names them by ILK and the node finds their declared email. The
+   text names the contact by name. The contact's address reaches that person by the medium itself: the forwarded
+   mail brings its header, and the introduction puts them in copy. The worst case is a pass with no message to
+   forward and no introduction: only the contact's name reaches them, and they ask the ED for the address by
+   answering that mail.
+4. **The copies name ILKs,** 5 at most. The node finds each one's identifier by §3.5. One it does not find
+   refuses the message with the reason, as an invalid copy does today.
+5. **A forward follows a message's new shape:** the ICH it came by, its id, and its writer's ILK and name. The
+   node tells by the ICH whether it came by itself. One of its own medium it forwards as the medium does (a
+   mail, with its header). Any other it folds into the text with the name: `Forwarded from Juan Perez (email)`.
+
+**An example.** Laura passes to Marcos the case of Pedro, who wrote to her by Slack. Marcos reads `The contact:
+Pedro` and writes to him. His Slack node looks Pedro's identifier up by his ILK and opens its own direct message.
+
+Decided 2026-12-19, point 6's second part.
+
+## 8. One person, one ILK
+
+Who writes for the first time is born as a temporary ILK, and the ED opens their cases under it. FINDINGS A-511:
+a contact who registered could leave those cases behind.
+
+1. **An ILK does not change when the person becomes known.** A registration recognises the person by the rule an
+   IO uses (§3.2: the installation, then the tenant). An ILK that already holds that identifier is the one it
+   completes. A new one is made only when there is none.
+2. **When two ILKs of one person already exist, SY.identity joins them.** Three cases:
+   - a temporary's registration declares an email that a registered person of the tenant has;
+   - a Fluxbee Cloud account verifies an email that temporaries of other tenants hold (*"el email solamente es
+     el que une"*);
+   - the operator adds to a person an email or a phone that a temporary held.
+
+   The registered person's ILK stays. The other becomes one more name of the same person, an alias.
+3. **The alias does not end.** It lasts as long as the person. An hour, as it was, is enough for messages on
+   their way, not for an ED that keeps cases for months. Identity's shared memory already holds room for one
+   alias per ILK.
+4. **Whoever keeps an ILK compares through identity,** by one function of the SDK that reads the shared memory:
+   the ED's cases, the tasks, WF, the IO's index. Nobody rewrites what it kept.
+
+**Examples.**
+
+- Pedro writes to Laura by Slack. The temporary T is born and Laura opens a case for him. He is registered on
+  T: it is the same ILK, and nothing moves.
+- Pedro was already registered in the tenant as P, with his email, and had never written by Slack. Registering T
+  with that email joins T to P. His next message comes as P, and the case kept under T is still his, for T is an
+  alias of P.
+- Ana wrote by mail to Laura (tenant A, temporary TA) and to Sofía (tenant B, temporary TB). Then she makes her
+  Fluxbee Cloud account in tenant A. TA is completed and TB becomes its alias. Sofía's cases follow her.
+
+Decided 2026-12-19, point 7.
+
+## 9. The rest of the system
+
+| Part | With the concept |
+|---|---|
+| SY.edge | Stays as it is. A public URL is `/e/<ich>`, its table goes by ICH, the request reaches the owner node with `meta.ich`, and SY.admin finds the owner by the ICH's id |
+| Fluxbee Cloud's door | Stays: SY.cloud's own channel on its own ILK, compared with `meta.ich`. Its row loses the address, and it is written with the message every node writes its ICH with |
+| Archi's impersonation chat | Chooses a person (an ILK) and, when needed, a connection (an ICH). It lists people and channels apart, never a person's address as a channel |
+| WF | Its behaviour stays: the ICH the person's message came by, given back with the person as the destination, which is the pair of §2.2. Its name `person_ich` changes, for it is the connection's ICH |
+| SY.admin | Shows the operator a person's identifiers, the ones an IO wrote too, and the channels apart. It asks SY.identity, the datum's owner |
+| The router and the policies | They read no `ich`. Nothing changes |
+
+On 2026-12-18 the wrong idea seemed to have spread to the edge and to Cloud. Read in the code, it is the other
+way: they are the two that already use the ICH as the concept says.
+
+Decided 2026-12-19, point 8.
+
+## 10. What it replaces
+
+Each of these is a dated decision in its own record, which is not rewritten. A note at the top of each record
+points here.
+
+| Where it was written | What it said | Now |
+|---|---|---|
+| [ilk-tenant-model-v1](ilk-tenant-model-v1.md) §2.1 | A person's address is a channel, keyed by type, address and scope; a Fluxbee Cloud login is a `cloud` channel | An identifier, looked up by type, identifier and scope; an account's email is an `email` identifier (§3) |
+| [digital-executive-v1](digital-executive-v1.md) §42, §43 and [its stage 4](digital-executive-v1-stage-4.md) §1.2, §1.3 | An ED's addresses are channels of its ILK; an incoming address is looked up in four steps | An ED's identifiers and its ICHs are apart (§5); one rule of three steps (§3.2) |
+| [digital-executive-v1](digital-executive-v1.md) §61 | An ED is born with a nominal email that Fluxbee Cloud proves with a code | Every ED is born with a system mailbox; an identifier is written when it is proven (§5, A-516) |
+| [digital-executive-v1-stage-4](digital-executive-v1-stage-4.md) §3.4, §3.5 and [io-skeleton-v1](io/io-skeleton-v1.md) §3, rows 6 to 8 and 10 | `meta.ich` is `<channel>://<address>`; `sender.id` and `conversation.id` are addresses; a message carries its `entrypoint` and its `reply_target` | §6.1 and §6.2 |
+| [io-skeleton-v1-stage-2](io/io-skeleton-v1-stage-2.md) §3, §4, §5 | The IO's own data rides in `meta.context.io`; the open answers with the route; an answer is the node's own by its `entrypoint` | The route stays in the node (§6.2); the open answers the thread and the ILK (§7.1); an answer is the node's own by `meta.ich` (§6.1) |
+| [io-email-threads-v1](io/io-email-threads-v1.md) §4.1 and [io-email-imap-v1](io/io-email-imap-v1.md) §7, §9 | An answer finds its mail by the route in the message, or by the index when the ED opened the conversation | By the index and the mailbox alone (§6.2) |
+| [digital-executive-v1-tasks](digital-executive-v1-tasks.md) §3.1, §3.4 | A task's payload holds the conversation with its `entrypoint` and its `reply_target` | The thread, the person's ILK, the node, the ICH and the medium's type (§6.2) |
+| [digital-executive-v1-cases](digital-executive-v1-cases.md) §2.1 | A case's conversation keeps its `entrypoint` and its reply route, renewed by the person's messages; a person's label falls back to their address | The thread, the person's ILK, the node, the ICH and the medium's type, with no route (§6.2); the name alone (§6.3) |
+| [digital-executive-v1-writes-first](digital-executive-v1-writes-first.md) §0, §2.1, §4 | The ED's software looks an address up in identity and hands it to the IO | It names the person; the IO node finds the identifier (§7.1) |
+| [digital-executive-v1-layer-3](digital-executive-v1-layer-3.md), step 2 and step 3 | A person's phones are channels; a pass's contact is named by name and ICH (A-497); a copy the ED asks for is an address (`context.io.cc`) | Declared phones are identifiers (§4); a contact is an ILK and a name, and the copies name ILKs (§7.2) |
+| [digital-executive-v1-memory](digital-executive-v1-memory.md) §7 | A mail the ED got in copy is a notice because it carries no `reply_target` | The node writes whether a message takes an answer (§6.2) |
+| [digital-executive-v1-forwards](digital-executive-v1-forwards.md) §7 | A forward carries the turn's `channel`, `entrypoint` and `sender`, with the writer's address | The ICH it came by, its id, and its writer's ILK and name (§7.2) |
+| [wf-orchestration-v1](wf-orchestration-v1.md) §5.4.10 | An instance keeps the `ich` of the message that started it as the person's (`person_ich`) | It is the connection's ICH, under its own name (§9). Its §5.3.4, the way back belongs to the IO node, stands and is §6.2 for every IO |
+| [io-slack-v1](io/io-slack-v1.md) §2 item 8 and item 12, §7 | A writer's Slack id is one more ICH of their ILK, and the node keeps Slack id ↔ ICH; a message's ICH reads `slack://…` | A `slack` identifier in SY.identity (§3); `meta.ich` is `ich:<uuid>` (§6.1); its stage 4 is §8 |
+| [future_implementations/10-identity-v3](future_implementations/10-identity-v3.md) §4.3 | A future design that keeps the ICH as an interlocutor's channel | To be read with §2 |
+
+What stands and is only named here: the edge's spec ([edge-ingress-spec-v6](edge-ingress-spec-v6.md)), which is
+the concept; the operator's rule that an IO with a fixed destination hands it every writer (io-skeleton-v1, R7),
+until the frontdesk's circuit is talked (§12).
+
+## 11. The build
+
+Decided 2026-12-19, point 9: *"Si, terminar todo antes de volver a Slack y podemos dejar para último punto el tema
+del frontdesk, porque el tema del shm considera que la versión del sistema no está en prod, así que borra y recrea
+todo para que quede cien de una vez, nada back compatible, por lo demás avanza como quieras en los pasos y las
+pruebas que tengas que hacer podés dejar los ED o los io instalados hasta el final sin limpiar el ambiente"*.
+
+**Its rules:**
+
+- **Nothing backward compatible, and no conversion.** The system is not in production. What is stored in the old
+  shape is deleted and made again in the new one: identity's rows and its shared memory, an ED's stored
+  conversations, a task's payload, WF's instances. No migration carries a row over, and a version that knows the
+  new shape does not read the old one.
+- **Four stages, all of them before the Slack IO goes on.** Each is a release with its gate on 8.x, built by
+  parts on a branch with CI green at each part.
+- **Each stage fixes the pages its code makes false,** in the same release: the reference, the nodes' pages, the
+  specifications of what is built, the READMEs beside the code and Archi's handbook.
+- **The test set on 8.x may stay installed between stages.** The environment is cleaned once, at the end.
+- **Before a deploy that deletes on 8.x, the operator sees what goes,** for Fluxbee Cloud's developer works on
+  that hive.
+
+**The stages:**
+
+1. **Identity's store** (§2 to §5, and of §9: SY.admin, Archi and Cloud's door).
+   - SY.identity keeps two tables, channels and identifiers, in its database and in its shared memory. The
+     installation is a scope of its own, the `cloud` type goes, and the rule of §3.2 is written once in the SDK,
+     in Rust and in Go.
+   - Each datum has its writer (§4): a node writes its ICH with one message and no address, an IO writes a
+     writer's identifier, the registration and SY.admin write the declared ones. `add_channels` and the
+     frontdesk's leave go. SY.deploy reads no address in identity.
+   - SY.admin and Archi show people and channels apart.
+   - The ED's software goes on reading identifiers where it reads addresses today (its cases, its writing first,
+     its tasks) through the new table. Those reads leave in stages 3 and 4.
+   - **On 8.x after it:** Ana writes by mail to Laura and everything works as before. In identity Laura's mailbox
+     is a channel with no address, and Laura's email and Ana's are identifiers. A message still carries
+     addresses.
+   - **Fluxbee Cloud sees:** `add_channels` leaves `provision_node`.
+2. **One person, one ILK** (§8; closes FINDINGS A-511).
+   - A registration completes the ILK that holds the identifier. SY.identity joins two ILKs of one person, and
+     the alias does not end.
+   - One function of the SDK, in Rust and in Go, compares two ILKs through identity. The ED's cases and tasks,
+     and WF, use it.
+   - **On 8.x after it:** Ana registers and is the same ILK, and her case is still hers.
+   - **Fluxbee Cloud sees:** `register_human` may answer with an ILK that already existed.
+3. **The message** (§6; closes FINDINGS A-513; of §9: WF's name).
+   - The skeleton writes `meta.ich` as the ICH, a `sender` with a name and no id, no `entrypoint`, no
+     `conversation.id` and no `reply_target`. It keeps the index by conversation for every IO, and says whether a
+     message takes an answer.
+   - The mail node answers one way, from its index and its mailbox.
+   - The ED's software keeps a conversation as its thread, the person's ILK, the node, the ICH and the medium's
+     type: in a case, in a task's payload, and in what it hands to WF. What Fluxbee writes for the model names by
+     name alone.
+   - SY.storage, SY.cognition and Archi keep and show the ICH. WF's `person_ich` takes its right name.
+   - **On 8.x after it:** Friday's reminder leaves as an answer to Wednesday's mail, with Marta. No field of a
+     message, no case's line and no task's payload holds an address.
+4. **Naming whom to write to** (§7; closes FINDINGS A-515).
+   - Writing first, the passes, the copies and the forwards name ILKs. The IO node turns an ILK or an address
+     into the identifier (§3.5).
+   - The ED's software loses its last reads of identifiers; the org chart's declared data stays. A guard in CI
+     keeps it so, as `scripts/check_io_skeleton.py` keeps the skeleton's rule.
+   - **On 8.x after it:** "write to Juan" hands Juan's ILK to the node, and the ED's software reads no address.
+
+**After the four stages,** in this order: the frontdesk's circuit (§12, FINDINGS A-517); the Slack IO's stage 2
+(a conversation by direct message) and its stage 3 (channels and threads), as [io-slack-v1](io/io-slack-v1.md)
+§7 lists them; and the system mailbox of every ED (FINDINGS A-516), whose place among them is the operator's.
+
+What each stage settles as it is built (a table's name, a message's name, a layout) is written here, under its
+stage.
+
+## 12. Open
+
+- **The frontdesk's circuit (FINDINGS A-517).** Its two ends are built: the policy sends a message whose ILK is
+  temporary to SY.frontdesk.gov, and the frontdesk registers by command and by chat. But an ED's IO sends
+  straight to its ED, so nothing that runs brings a person to that chat, and a stranger who writes to an ED stays
+  temporary until Fluxbee Cloud or an operator registers them. The operator, 2026-12-19: *"otra cosa que queda
+  para restituir, si es temporal no debería entrar al ED, para verlo"*. It is the last point, talked after the
+  four stages. §8's rules stand either way; if a temporary never reaches an ED, an ED seldom keeps a temporary
+  ILK, and §8's comparison is asked of it less often.
+- **The system mailbox of every ED (FINDINGS A-516):** who makes the mailbox, its key straight into the vault,
+  the address's form, an installation with no such server, and which mailbox writes first when an ED has two.
+  The operator's idea to start from: made in `cd_deploy`, with the package.
+- **A temporary ILK's name in identity.** §6.3 takes a writer's name from the message when identity has none.
+  Whether identity keeps it is for the Slack IO's stage 2, which listed it.
+
+## 13. The record
+
+The talk, point by point, with what was read in the code for each and the operator's words, is in
+[FINDINGS](../lab/logbook/FINDINGS.md), A-515. The findings it holds or touches: A-511 (a contact who registers
+leaves their cases behind), A-512 (an address that identity refuses, fixed in 0.1.219), A-513 (the skeleton
+carries raw addresses), A-516, A-517 and A-518 (the docs' index).

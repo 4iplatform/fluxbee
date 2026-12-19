@@ -1,5 +1,11 @@
 # The IO skeleton v1, stage 2: closing it before the first channel IO
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §3 (the IO's own data carried
+> in `meta.context.io`), §4 (the open that answers with the route, and the address looked up for it) and §5
+> (an answer taken by its `entrypoint` and its `reply_target`). See [the ICH and a person's
+> identifiers](../ich-and-identifiers-v1.md) §6, §7.1 and §10. This page describes the code as it runs until
+> that build's stages 3 and 4 are live.
+
 **Status: closed, 2026-12-05.** Designed on 2026-12-03 from the talk of the same day, decided by the
 operator point by point, and built: §2 to §7. On 2026-12-05 the operator dropped §5's seal and
 decided §8's shipping. It continues [the spec](io-skeleton-v1.md), whose §10 left the ED's details

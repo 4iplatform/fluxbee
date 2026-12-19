@@ -1,5 +1,10 @@
 # io.email.imap: each mail in its conversation, by an index
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §4.1, an answer that goes to
+> the mail the route names. The node reads how to answer from its index and from the mailbox alone, and what
+> answers no message continues the conversation from its last mail. See [the ICH and a person's
+> identifiers](../ich-and-identifiers-v1.md) §6.2 and §10. The index itself, its 400 days and §4.2 stand.
+
 **Status: approved (the operator, 2026-12-11: §8's points 1 to 5); stages 1 and 2 live in 0.1.201
 (2026-12-11), their gate passed on 8.x, the operator's own Gmail included (the same day, on 0.1.202).**
 Stage 3, forwards the ED sends, was talked on 2026-12-11: its design is

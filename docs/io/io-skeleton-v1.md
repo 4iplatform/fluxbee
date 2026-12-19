@@ -1,5 +1,12 @@
 # The IO node (v1): its spec, and the skeleton it is built on
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** what a message carries (§3,
+> rows 6 to 8 and row 10): `meta.ich` as `<channel>://<address>`, the addresses in `sender.id` and
+> `conversation.id`, `entrypoint`, and the `reply_target` an answer brings back. `meta.ich` is the
+> connection's `ich:<uuid>`, a message's fields carry no address, and the way back lives in the node's index.
+> See [the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §6 and §10. This page describes the
+> code as it runs until that build's stage 3 is live.
+
 **Status: built and live;** the operator agreed the spec on 2026-12-01. It runs since 0.1.189 with its
 first channel IO, [io.email.imap](io-email-imap-v1.md); §7 says what ran live and what no channel has
 used yet. Built from zero, on the Rust SDK and the system's contracts only. Nothing of the old channel

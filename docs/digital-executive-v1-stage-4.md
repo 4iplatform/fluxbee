@@ -1,5 +1,10 @@
 # The Digital Executive v1, stage 4: the ED's email
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §1.2 and §1.3 (the address an
+> IO carries for its ED as a channel, and the sender looked up in four steps) and §3.4 and §3.5 (a message
+> that carries its `entrypoint` and its `reply_target`). See [the ICH and a person's
+> identifiers](ich-and-identifiers-v1.md) §3.2, §5, §6 and §10.
+
 **Status:** the build design, 2026-11-28 (§2.3's birth replaced from 0.1.180, notes §61), consolidated from the identity talk of the same day
 ([notes](digital-executive-v1.md) §41–§52), reviewed and decided by the operator (§12). **Built and live:** 4B in 0.1.165, 4A in 0.1.166,
 4C in 0.1.167, 4D in 0.1.168, each release's gate passed (lab/DEPLOYMENTS.md). 4E, Google, is on hold

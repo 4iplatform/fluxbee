@@ -1,5 +1,11 @@
 # The Digital Executive v1, and the operator's large topics of 2026-11-20
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §42 and §43 (an ED's addresses
+> as channels of its ILK, and an incoming address looked up in four steps) and §61 (an ED born with a nominal
+> email that Fluxbee Cloud proves). An ED's identifiers and its ICHs are apart, the lookup is one rule of
+> three steps, and every ED is born with a system mailbox. See [the ICH and a person's
+> identifiers](ich-and-identifiers-v1.md) §3.2, §5 and §10.
+
 **The design:** [digital-executive-v1-design](digital-executive-v1-design.md) puts these notes
 together (2026-11-25, for the panel review). These notes stay as the record of each decision.
 

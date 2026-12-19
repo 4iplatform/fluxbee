@@ -1,5 +1,11 @@
 # ILK and tenant — the identity and cost-center model (v1)
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §2.1's channels of a person. A
+> person's address is no longer a channel: it is the person's identifier, looked up by type, identifier and
+> scope, and a Fluxbee Cloud login is an `email` identifier the installation answers for, not a `cloud`
+> channel. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §3 and §10. The rest stands:
+> the ILK as the actor, the tenant as a cost center, and who writes belongs to the tenant that received them.
+
 **Status:** contract and order of work decided by the operator on 2026-10-14. Stage 1 is live in
 0.1.65, validated on the 8.x testbed on 2026-10-14 (`lab/DEPLOYMENTS.md`). Stage 2 is live in 0.1.66,
 validated on 8.x the same day (FINDINGS A-64). Stage 3 is live in 0.1.67, validated on 8.x on

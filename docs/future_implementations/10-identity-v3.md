@@ -1,5 +1,10 @@
 # Fluxbee — 10 Identity (SY.identity) v3
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §4.3 keeps the ICH as an
+> interlocutor's channel. An ICH is only a channel that a node connects, and what a person writes from is the
+> person's identifier. Read this draft with [the ICH and a person's identifiers](../ich-and-identifiers-v1.md)
+> §2.
+
 **Status:** v3.0 draft
 **Date:** 2026-04-13
 **Audience:** All developers (IO, AI, WF, SY, router, OPA)

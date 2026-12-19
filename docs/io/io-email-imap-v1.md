@@ -1,5 +1,10 @@
 # io.email.imap v1: an ED's mailbox over IMAP and SMTP
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §7 (what an arrival carries:
+> the writer's address in `sender`, the route) and §9 (an answer built from the route the message brings
+> back). See [the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §6 and §10. This page
+> describes the code as it runs until that build's stage 3 is live.
+
 **Status: built and live.** It shipped in 0.1.189, answers its mail since 0.1.190, and 0.1.191 closed
 what its gates found ([DEPLOYMENTS](../../lab/DEPLOYMENTS.md)). §17 says what was checked, and §18
 what is left for later. The operator decided it point by point in the node's talk, B1 to B8

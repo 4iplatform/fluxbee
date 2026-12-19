@@ -1,5 +1,10 @@
 # WF orchestration v1: the WF as Fluxbee's deterministic interconnection
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §5.4.10's name for what an
+> instance keeps of the message that started it: `person_ich` is the connection's ICH, not the person's, and
+> takes its own name. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §9 and §10. §5.3.4,
+> the way back belongs to the IO node, stands, and that doc's §6.2 makes it the rule for every IO.
+
 **Status:**
 - **The direction** was agreed with the operator on 2026-10-27; the conversation is in
   [agent-tools-v1](agent-tools-v1.md) §6.2–§6.3.

@@ -68,9 +68,33 @@ public blobs' curator). Archi's handbook, shipped with the package:
 
 Decisions as they were taken, with the operator's reasons. Dated; not rewritten afterwards.
 
+- [ich-and-identifiers-v1](ich-and-identifiers-v1.md) *(decided 2026-12-19, not built yet)*: an ICH is
+  only a channel that a node connects; what a person writes from is the person's identifier, kept in
+  SY.identity; a message names the connection's ICH and the writer's ILK, with no address; the way back
+  lives in the IO node; one person, one ILK. What it replaces, and its build in four stages (A-515).
+- **The Digital Executive (ED):** [digital-executive-v1-design](digital-executive-v1-design.md), the
+  design, put in order from the notes of [digital-executive-v1](digital-executive-v1.md) (the talks,
+  dated, with the operator's large topics of 2026-11-20). Its build, stage by stage:
+  [stage 1](digital-executive-v1-stage-1.md), the base of identity and security;
+  [stage 2](digital-executive-v1-stage-2.md), the ED's identity, SY.deploy and a plain ED's birth;
+  [stage 3](digital-executive-v1-stage-3.md), solutions from Archi's CI, and capabilities;
+  [stage 4](digital-executive-v1-stage-4.md), the ED's email. What it does:
+  [its own memory](digital-executive-v1-memory.md), [its tasks and its time](digital-executive-v1-tasks.md),
+  [it writes first](digital-executive-v1-writes-first.md) (A-114), [its cases](digital-executive-v1-cases.md)
+  (A-475), [files in the messages it writes](digital-executive-v1-files.md) (A-473),
+  [forwards](digital-executive-v1-forwards.md), and [layer 3](digital-executive-v1-layer-3.md), the legal
+  entity's structure. With Fluxbee Cloud: [its two asks](digital-executive-v1-cloud-asks.md) (2026-12-03).
+- [wf-orchestration-v1](wf-orchestration-v1.md): the WF as Fluxbee's deterministic interconnection:
+  agents answer, and timers and routing live in workflows (Cases 0 to 5, 0.1.90 to 0.1.98).
+- [cognition-hands-v1](cognition-hands-v1.md): who wrote each turn, and which turns cognition analyzes
+  (A-137).
+- [message-trace-v1](message-trace-v1.md): each message carries the trace of its cycle (A-138).
+- [hive-config-update-v1](hive-config-update-v1.md): the release's settings live in the release, and the
+  operator's travel in the update (A-181).
 - [io-web-v2](io-web-v2.md) *(in progress)*: the edge as reverse proxy with io.web behind it, Archi
   through Cloud on its own host, artifacts served by the edge; where the track stands and what is
-  withdrawn.
+  withdrawn. Its build designs: [stage 2.1](io-web-v2-stage-2-1.md), exposures and access, and
+  [stage 2.2](io-web-v2-stage-2-2.md), the transparent proxy.
 - [deployment-versions-v1](deployment-versions-v1.md) *(Release 1 live, 0.1.186)*: a
   deployment's versions by hash, one deployment's upgrade and its going back in place, the group
   update in waves (Release 2), and every node on its runtime's current (Release 3).

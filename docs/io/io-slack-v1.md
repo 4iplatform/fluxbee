@@ -4,8 +4,15 @@
 Its eight topics are closed (§2). What has to be built is in §7, and what to check live in §8.
 Slack's facts were read on Slack's official pages on 2026-12-14; their quotes and links are in
 [the logbook](../../lab/logbook/2026-12-14.md), "Slack's rules for an agent app" and "Slack's MCP, two forms".
-Fluxbee's facts were read in the code the same day. Nothing is built from it yet. The build's order was agreed on
-2026-12-17 (§7), and its stage 0, the live checks, was done the same day (§3, "Checked live in stage 0").
+Fluxbee's facts were read in the code the same day. The build's order was agreed on 2026-12-17 (§7): its stage 0,
+the live checks, was done the same day (§3, "Checked live in stage 0"), and its stage 1 is live in 0.1.219
+(2026-12-18).
+
+> **Replaced in part (the operator's decisions of 2026-12-19):** item 8 (a writer's Slack id as one more ICH) and one
+> line of item 12 (a message's ICH written as `slack://…`). A person has no ICH: their Slack id is an identifier of
+> theirs in SY.identity, and a message's ICH is the connection's `ich:<uuid>`. Each item says so in its place, and §7's
+> stages 2 to 4 are corrected. Stages 2 and 3 wait for the four stages of
+> [the ICH and a person's identifiers](../ich-and-identifiers-v1.md) (its §11).
 
 ---
 
@@ -94,6 +101,18 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
      in the older one is cognition's, later (A-136), and what counts as old is settled there.
 8. **Who writes, topic 3 closed** (2026-12-15: *"como lo describis esta bien, es un ICH mas que se crea relacionado al
    ID de slack.. lo demas ya existe. el ID SLACK<->ICH lo guarda el nodo IO. asi cerraria"*).
+   > **Replaced 2026-12-19** ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §2, §3, §8). A person has no ICH. Read
+   > the item with it:
+   > - a person's Slack id in that workspace is their identifier of type `slack`, kept in SY.identity and written by
+   >   the IO at their first message;
+   > - a registered person's first message from Slack: Slack gives their email, which identity holds as their `email`
+   >   identifier; the IO finds the ILK by it, and the `slack` identifier is written on that same ILK;
+   > - someone with no ILK gets a temporary one with both identifiers and the name Slack gives;
+   > - the node keeps no map of Slack ids: identity holds the identifier, and the node keeps its conversations' index;
+   > - a registration that completes the ILK of someone who wrote first is that doc's §8, for every IO.
+   >
+   > How far the email that Slack gives is trusted, since the person did not write from it, is agreed at stage 2,
+   > before its code.
    - **A writer is their ILK, read in identity's shared memory.** A person's Slack id in that workspace is one more ICH
      of their ILK, beside their login, their emails and their phones.
    - **A registered person's first message from Slack** finds no Slack ICH yet. Slack also gives their email, already an
@@ -192,6 +211,9 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
       ([io-skeleton-v1](io-skeleton-v1.md) §1).
     - **An address is the workspace and the user,** a person's and the ED's own alike. As a message's ICH it reads
       `slack://T0123ABCD/U0456EFGH`.
+      > **Replaced 2026-12-19** ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §3.1, §6.1): the workspace and the
+      > user are an identifier of type `slack`, and a message's ICH is the connection's `ich:<uuid>`, never
+      > `slack://…`. `slack` stays the type, of the ED's ICH and of a Slack identifier alike.
     - **Its contract:** no field to fill in, and one credential of type `slack` with the app's two keys, the bot's token
       and the app's. It dials out (item 11), and its messages arrive in pieces.
     - **Its status says** what a person has to do to connect it (item 10) and, once it is connected, its workspace, the
@@ -643,7 +665,8 @@ Fluxbee's facts were read in the code the same day. Nothing is built from it yet
 1. ~~The ED's way into Slack and its face~~: closed (§2, items 1 and 4): an agent app per ED.
 2. ~~The conversations~~: closed (§2, item 7): a DM is one per person, a channel's thread is one, and the ED follows
    its threads.
-3. ~~Who writes~~: closed (§2, item 8): a writer is their ILK, and their Slack id is one more ICH of it.
+3. ~~Who writes~~: closed (§2, item 8): a writer is their ILK, and their Slack id is one more ICH of it (replaced
+   2026-12-19: an identifier of theirs, not an ICH).
 4. ~~The channels~~: closed (§2, item 9): an invitation is enough, the ED decides when to answer in its threads, speaks
    there only of that conversation's cases, and reads another ED without answering it.
 5. ~~The app's life~~: closed (§2, item 10): made by hand from the node's definition, with Cloud guiding the person and
@@ -664,7 +687,10 @@ without the ED.
 
 Taken from §2: nothing new is decided here. Each part's details are agreed before its code.
 
-**The order** (the operator, 2026-12-17: *"sí, arrancá con la etapa 0"*), a release and a gate on 8.x for each stage:
+**The order** (the operator, 2026-12-17: *"sí, arrancá con la etapa 0"*), a release and a gate on 8.x for each stage.
+Stages 2 and 3 wait for the four stages of [the ICH and a person's identifiers](../ich-and-identifiers-v1.md) (the operator, 2026-12-19:
+*"terminar todo antes de volver a Slack"*), and are built on its message: `meta.ich` is the connection's ICH, a writer
+is an ILK with a name, and the way back lives in the skeleton's index.
 
 0. The live checks that shape stage 1, with no code in the repo: done the same day (§3, §8).
 1. The ED's app connects and says so in its status, with no messages yet: CI's guard; a connection ordered with no
@@ -685,35 +711,37 @@ Taken from §2: nothing new is decided here. Each part's details are agreed befo
      2.6 s, one slack ICH on the ED, a DM set aside, the same ICH after a restart (lab/DEPLOYMENTS.md, 0.1.219). Left
      for the live checks of later stages: a natural renewal, an uninstall, and two EDs given one app's keys.
 2. A conversation by DM: the skeleton's window that ends at 10 s of silence, the word to the channel of what reached
-   its node, a writer with two ICHs; identity's temporary ILK with a name; in the node, Slack id ↔ ICH, the email
-   lookup, the reaction, the answer in the DM's main flow, and each conversation's mark with the reading of what was
-   missed.
+   its node, a writer who brings two identifiers (the Slack user, and the email Slack gives); identity's temporary ILK
+   with a name; in the node, the email lookup, the reaction, the answer in the DM's main flow, and each conversation's
+   mark with the reading of what was missed.
 3. Channels and threads: the head's place in the skeleton; in the node, the invitation, the thread a mention opens and
    the ED follows, what came before at a first mention, "processing", who wrote; the AI SDK's cases in a shared
    conversation and `case_tell`; ai.generic's notices.
-4. A registration that completes the ILK of someone who wrote first (A-511), and the ED's cases that follow a merge.
+4. ~~A registration that completes the ILK of someone who wrote first (A-511), and the ED's cases that follow a
+   merge.~~ Built for every IO as stage 2 of [the ICH and a person's identifiers](../ich-and-identifiers-v1.md) (its §8, §11).
 
 - **The skeleton,** for every IO:
   - a chat's window that ends when its writer stops (item 13);
   - the word, to the channel, that a message which waited reached its node (item 13);
   - a place for a message's head, where a window joins texts (item 9);
-  - a writer with two ICHs (item 8);
+  - a writer who brings two identifiers (item 8);
   - what a person has to do for the channel to connect, said in the status while its credential is missing or refused
     (item 10);
   - an address that the channel tells once it is connected (item 10). One that identity refuses is said in the status,
     and nothing is taken from the channel (item 12, FINDINGS A-512).
 - **SY.identity:**
   - a temporary ILK with a name (item 8);
-  - a registration that completes the ILK of someone who wrote first (item 8, FINDINGS A-511).
+  - a registration that completes the ILK of someone who wrote first (item 8, FINDINGS A-511): the ICH revamp's
+    stage 2.
 - **The AI SDK:**
   - in a conversation that others read, only that conversation's cases (item 9);
   - `case_tell` for the writer's own other conversation (item 9);
-  - the ED's cases follow two ILKs that became one (FINDINGS A-511).
+  - the ED's cases follow two ILKs that became one (FINDINGS A-511): the ICH revamp's stage 2.
 - **ai.generic:** the notices' words, which say "mail" (item 9).
 - **The package format and SY.deploy:** a connection whose order names no address (item 10).
 - **The node `io.chat.slack`** (item 12), with its package `chat-slack` and its place in `packaging/base-nodes.json`:
   - the connection by Socket Mode, its renewal, and reading what was missed (items 11 and 13);
-  - what it keeps: the threads the ED is in (item 7), which ICH each Slack id is (item 8), and how far it took each
+  - what it keeps, in the skeleton's index: the threads the ED is in (item 7), and how far it took each
     conversation (items 11 and 13). What Slack can give again, it builds again when the node is made anew
     ([io-skeleton-v1](io-skeleton-v1.md) §4, row 3);
   - who wrote: a person, another ED, a bot, or the ED itself (items 8 and 9);

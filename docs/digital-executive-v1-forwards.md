@@ -1,5 +1,10 @@
 # The Digital Executive v1: forwards
 
+> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §7's shape of a forward (the
+> turn's `channel`, `entrypoint` and `sender`, with the writer's address). A forward carries the ICH the
+> message came by, its id, and its writer's ILK and name. See [the ICH and a person's
+> identifiers](ich-and-identifiers-v1.md) §7.2 and §10.
+
 **Status:** the four points were decided in the talk of 2026-12-11 (§0), built the same day and **live in
 0.1.205** (2026-12-11; the operator: *"si, arrancá así con A-483 y A-487 en la misma versión"*); what reading
 the code settled is in §7. Its gate on 8.x passed but for one forward's subject (FINDINGS A-488), fixed and
