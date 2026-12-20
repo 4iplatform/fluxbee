@@ -1614,6 +1614,8 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
     - Stage 2 changes what identity stores again (an alias that never ends), so identity is recreated twice unless stages 1 and 2 go out in one release.
     - A-519 and A-520, which change the store's shape if taken.
 
+- **2026-12-19, stage 2 started, no code yet: what it settles is written before its code** (docs/ich-and-identifiers-v1.md §11.2, fdcae5bd on `coa/ich-2-one-person-one-ilk`, cut from stage 1's e26c5b4c). Three of its items are the build's own choices, told to the operator in chat and **accepted** (*"sobre las elecciones okey"*): a merged ILK leaves no record of its own, only the alias; an alias always points straight at the ILK that stays (a later merge rewrites it); the alias table has a limit, and a merge that does not fit is refused before anything changes. The same message asked how much of the stage is code and whether the token allowance reaches stages 1 and 2: stage 1's commit is 34 code files (+10175 −7648) and 25 pages (+1237 −714), checked by the build box and GitHub CI, installed nowhere; stage 2's code and the release with the 8.x reset do not fit in what is left, so neither is started (a reset cut midway would leave the Cloud developer's hive broken).
+
 **Pending:** stage 1's release (the operator's word on the points above), then stages 2 to 4, each with its docs and its gate on 8.x (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
