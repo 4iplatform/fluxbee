@@ -100,9 +100,9 @@ no change required
   ILK; the message; naming whom to write to), nothing backward compatible; then A-517. Stages 1
   (identity's store) and 2 (one person, one ILK) are written on their branches, not released: their
   one release recreates identity on 8.x, which waits for the operator's word (medium).
-- A-519 🔵 To ask, before stage 1's release: nothing ends a channel. A node that connects another
-  channel leaves its old one on the ED, and a retired node's channel stays, enabled, naming a node that
-  is gone (low today, medium once a message carries the ICH).
+- A-519 🟡 Decided 2026-12-20, to build before the release of A-515's stages 1 and 2: a channel lives
+  while its node connects it. It goes when its node connects another channel and when its node is
+  retired (low today, medium once a message carries the ICH).
 - A-520 🔵 To ask, with A-519: nobody can turn a channel off. Its `enabled` flag is false only between
   its add and its node's own enable, and nothing sends false (low).
 - A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
@@ -1314,6 +1314,12 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - When a node writes a channel, the other channels of that ILK that name the same node go, each with the ED's own identifier that node wrote for it.
   - When a node's ILK is marked, the channels it operates go with it.
   - Both are said in the answer and in the log, and each follows an explicit act: the node connected another channel, or it was retired.
+- **Decided 2026-12-20 (the operator, in the talk on the end of a channel: *"si, cerramos así"*):** a channel lives while its node connects it, with the two cases as proposed.
+  - A node that connects another channel: the channel it held on that ILK goes, with the ED's own identifier the node wrote for it.
+  - A node that is retired: the channels it operated go with it, when its ILK is marked, not at its purge. A node that is restored writes its channel again when it connects, under the same ICH id, since the id comes from the channel's type and its outside name.
+  - A node that is stopped and not retired keeps its channel: that is a pause, A-520's matter.
+  - Asked whether a channel should ever outlive its node; none was named.
+  - **To build** in SY.identity before the one release of A-515's stages 1 and 2, on a branch of its own cut from stage 2's.
 
 ### A-518 ✅ FIXED (docs, 2026-12-19) [docs] — The docs' index did not list 20 pages
 
