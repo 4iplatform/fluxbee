@@ -742,9 +742,11 @@ Built on the branch `coa/ich-2-one-person-one-ilk`, on top of stage 1; the two g
 - **The router** follows an alias whenever it was written, and hands every alias to the policy.
 - **SY.cloud:** `register_human` answers the ILK the provision gave, which is the contact's when one wrote
   first; `get_ilk` by a merged id answers the ILK that stays; `list_ilks` needs no alias filter.
-- **A message an ED sends into a conversation it kept** still names the ILK the conversation was kept under
-  (`dst_ilk`): the IO that takes it looks the person up by ILK, which follows the alias. What a message names is
-  stage 3's.
+- **A message an ED sends into a conversation it kept** (an answer, a task's fire) still names the ILK the
+  conversation was kept under, in `dst_ilk`. Point 10 asks for the ILK that stays there; WF does it, the ED's
+  runtime does not yet. Nothing delivers by that field today: the IO answers by the conversation's reply route,
+  and where it looks a person up by ILK, to write to them first, the alias is followed. SY.storage records the
+  field as it comes. What a message to send names is stage 3's, which rewrites this path.
 - **Left as it was, a finding of its own (FINDINGS A-523):** a registration whose *phone* a contact of the
   tenant wrote from still answers `ADDRESS_TAKEN`; §8.2 gives the phone's merge to the operator's edit alone.
 
