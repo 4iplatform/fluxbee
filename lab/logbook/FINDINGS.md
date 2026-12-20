@@ -92,18 +92,28 @@ no change required
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
   operator registers them. The operator (2026-12-19): a temporary ILK should not enter the ED, to be
   restored; to see. To talk, with the frontdesk's reinforced process (low).
-- A-515 🟡 the ICH revamp, decided 2026-12-19 (the talk's 9 points closed), its build pending: an ICH
+- A-515 🟡 the ICH revamp, decided 2026-12-19 (the talk's 9 points closed), its build under way: an ICH
   is only the channel a node connects; what a person writes from is the person's identifier, a table of
   its own in SY.identity; a message carries the connection's ICH and the writer's ILK, no address; the
   reply route lives in the IO node's index; a registration completes the ILK the person has. The design:
   docs/ich-and-identifiers-v1.md. Four stages before io.slack goes on (identity's store; one person, one
-  ILK; the message; naming whom to write to), nothing backward compatible; then A-517 (medium).
+  ILK; the message; naming whom to write to), nothing backward compatible; then A-517. Stage 1
+  (identity's store) is written on its branch, not released: its release recreates identity on 8.x,
+  which waits for the operator's word (medium).
+- A-519 🔵 To ask, before stage 1's release: nothing ends a channel. A node that connects another
+  channel leaves its old one on the ED, and a retired node's channel stays, enabled, naming a node that
+  is gone (low today, medium once a message carries the ICH).
+- A-520 🔵 To ask, with A-519: nobody can turn a channel off. Its `enabled` flag is false only between
+  its add and its node's own enable, and nothing sends false (low).
+- A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
+  that still sends `add_channels` gets ok and no channel; the deploy ops refuse one (low).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
 - A-379 🔵 A channel a person already holds, added under a new id, answers `DUPLICATE_ICH`; the same
-  for a node's `add_channels` (low).
-- A-387 🔵 `ILK_UPDATE` and `ILK_ADD_CHANNEL` take an SY node's system ILK as their target (low).
+  for a node's `add_channels` (low). Gone with A-515's stage 1, when it is live.
+- A-387 🔵 `ILK_UPDATE` and `ILK_ADD_CHANNEL` take an SY node's system ILK as their target (low). Gone
+  with A-515's stage 1, when it is live.
 - A-388 🔵 `ILK_REGISTER` can take an SY node's deterministic id before the primary holds it (low).
 - A-389 🔵 A publishing hive's name goes unchecked into a warning (low).
 - A-470 🔵 A worker's SY.identity fills its log while the motherbee is down (low).
@@ -122,6 +132,8 @@ no change required
 - A-159 🔵 To design, a chapter of its own: deleting an ILK that other data names; A-275 (a removed
   hive's managed nodes keep their ILKs and secrets) waits for it.
 - A-96 🔵 To design: how the SY nodes' tokens are counted per message; the per-call data exists.
+- A-522 🔵 SY.admin's page says its action table is generated from the catalog; it is kept by hand, and
+  28 of its rows differ from the catalog's text, some by old text (low, docs).
 
 ### The hive (router, orchestrator, update, join, TLS, packaging)
 
@@ -1250,6 +1262,47 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-522 🔵 [docs] low — SY.admin's page says its action table is generated; it is kept by hand
+
+**Found 2026-12-19,** reviewing A-515's stage 1 docs; compared with a script. docs/nodes/sy-admin.md's "Action table" says "Generated from `INTERNAL_ACTION_REGISTRY` … and `admin_action_summary`", and "A few long descriptions are cut to their first sentence". Nothing generates it: no script writes it and no check reads it.
+
+- **Compared with `admin_action_summary` (src/bin/sy_admin.rs):** 144 actions on both sides, 28 rows with another text. About half are the cut the page declares. The others carry text the catalog does not (a link, "Closed to the mesh, confirmed by the operator"), or an older text: `cd_get`'s row still said "a connection that did not connect what its IO said", which the catalog changed in 0.1.188 ("a connection what its run's check read of it"). That row was fixed with stage 1's docs.
+- **The cost:** a reader of the page gets an action's older description; the catalog itself (`GET /admin/actions`) is right (low).
+- **Proposed:** a script that writes the table from the catalog, and a check in CI that fails when the page differs, as `scripts/admin_action_catalog_parity_check.sh` does for the registry; or drop the table for a pointer to `GET /admin/actions`.
+
+### A-521 🔵 [SY.cloud] low, the operator's call as Cloud's contract — `provision_node` drops a param it does not take, and says nothing
+
+**Found 2026-12-19,** building A-515's stage 1; read in the code. `translate_cloud_op("provision_node")` (nodes/sy/cloud/src/main.rs) copies `node_name`, `runtime`, `runtime_version`, `config` and the tenant Cloud claims into SY.admin's `run_node`; any other param is dropped.
+
+- **Since stage 1 that is `add_channels` and `identity_change_reason`,** which the op took before (a node writes its own channel when it connects, docs/ich-and-identifiers-v1.md §4). A Cloud that still sends them gets `ok`, and no channel is made.
+- **The deploy ops refuse a param they do not list** (`CLOUD_DEPLOY_OP_PARAMS`, crates/fluxbee_sdk/src/cloud.rs; docs/io-cloud-api.md §5.11: "Each op takes only the params listed for it"). The older ops do not.
+- **Proposed:** every op refuses what it does not take, as §5.11's do. It changes Cloud's contract, so its notice goes on Cloud's page on the operator's word. Until then docs/io-cloud-api.md §9's 0.1.220 list says the two params are ignored.
+
+### A-520 🔵 [SY.identity] to ask, with A-519 — Nobody can turn a channel off
+
+**Found 2026-12-19,** building A-515's stage 1; read in the code.
+
+- **A channel's `enabled` flag is false only for an instant.** `ILK_ADD_CHANNEL` makes a new channel with `enabled: false` (`add_channel`, src/bin/sy_identity.rs), and its node sends `ICH_SET_ENABLED {enabled: true}` as soon as the add's answer says it is disabled: the IO skeleton (`register_channel`, nodes/io/skeleton/src/inbound.rs) and SY.cloud for its door (`ensure_own_ich`, nodes/sy/common/src/provision.rs). Nothing sends `enabled: false`.
+- **Only the channel's node may send it** since stage 1 (`authorize_ich_enabled_mutation`). SY.admin and Archi had the permission and never sent the message, so it was removed.
+- **Who reads the flag:** SY.admin's `externalize` and `publish_cloud_endpoint` refuse a disabled channel (src/bin/sy_admin.rs), and the ED's write-first takes an enabled channel of its own (crates/fluxbee_ai_sdk/src/write_first.rs). An IO takes and sends whatever the flag says.
+- **So** the flag says nothing a reader can use, and a second message does what the first could.
+- **The talk's closed point 4.5** lists "whether it is enabled" in the ICH's row (the operator, 2026-12-19), so taking it out needs the operator's word.
+- **Two ways:** (1) take the flag and `ICH_SET_ENABLED` out: a channel exists while its node connects it, which with A-519 is one rule; (2) give it a use: the operator turns a channel off through SY.admin or Archi, and its IO stops taking and sending and says so in its status. Mine: (1); pausing a connection already exists as stopping its node.
+- **When:** (1) changes identity's shared memory and its database's schema, so it costs nothing if it goes before the first install of stage 1 on 8.x, and a second recreation after (low).
+
+### A-519 🔵 [SY.identity, IO skeleton] to ask, before stage 1's release — Nothing ends a channel
+
+**Found 2026-12-19,** building A-515's stage 1; read in the code. `add_channel` (src/bin/sy_identity.rs) adds a channel to an ILK, or gives one it holds to the node that asks; no code takes a channel off an ILK but the ILK's own purge.
+
+- **A node that connects another channel leaves its old one.** A Slack app deleted and made again has a new bot user, so its node computes a new ICH id (`stable_ich_id(type, outside name)`) and writes a second channel on the ED. The first stays, enabled, naming the same node. The ED's own identifier the node wrote with it (source `io`, the installation's scope) stays too: identity still answers the old Slack user as the ED. The same for a mailbox whose address changes in its node's config.
+- **A retired node's channel stays.** `cd_remove` of a connection retires its node: the node's ILK is marked and purged, and the channel stays on the ED, enabled, naming a node that no longer exists. A node made later for the same channel takes it, as built (a channel changes hands once its node is gone). One that never comes back stays for ever.
+- **So "one node connects one channel"** (docs/ich-and-identifiers-v1.md §5.3) is a habit of the nodes, not a rule identity keeps: one node may hold several channels on its ED, and a channel may name no living node.
+- **The cost:** a reader that picks a channel by its type (the ED's write-first, SY.admin's listing, and from stage 3 whatever checks `meta.ich`) may take one nobody operates, and an old identifier keeps naming the ED (low today; medium once a message carries the ICH).
+- **Proposed (mine, to ask):** a channel lives while its node connects it.
+  - When a node writes a channel, the other channels of that ILK that name the same node go, each with the ED's own identifier that node wrote for it.
+  - When a node's ILK is marked, the channels it operates go with it.
+  - Both are said in the answer and in the log, and each follows an explicit act: the node connected another channel, or it was retired.
+
 ### A-518 ✅ FIXED (docs, 2026-12-19) [docs] — The docs' index did not list 20 pages
 
 **Found 2026-12-19,** reading the docs for A-515's point 9. docs/README.md says "One page per topic" and lists the reference, the nodes' pages, the specifications of what is built and the design records. Twenty pages at the top of docs/ are in none of its lists: the Digital Executive's fourteen (`digital-executive-v1.md` and its `-design`, `-stage-1` to `-stage-4`, `-cases`, `-cloud-asks`, `-files`, `-forwards`, `-layer-3`, `-memory`, `-tasks` and `-writes-first`), `cognition-hands-v1.md`, `hive-config-update-v1.md`, `message-trace-v1.md`, `wf-orchestration-v1.md`, and io-web-v2's two stage pages (those two hang from `io-web-v2.md`, which the index lists). docs/io/README.md does not list `io-email-threads-v1.md` either. Each of them is linked from other pages (1 to 16), so none is lost: the index alone misses them.
@@ -1270,6 +1323,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 - **So** a stranger who writes to an ED is attended by the ED and stays temporary, until Fluxbee Cloud registers them by command or an operator edits them (noted on 2026-11-25, docs/digital-executive-v1.md §19). In the chat an email is a claim (`claimed_email`), which joins nothing.
 
 **The operator, 2026-12-19, on reading this:** *"otra cosa que queda para restituir, si es temporal no deberia entrar al ED, para verlo"*: a temporary ILK should not enter the ED, which is to be restored; to see. It is the other way from R7's fixed destination (2026-12-01), so the talk starts there.
+
+**Its pages, noted 2026-12-19 (A-515's stage 1 docs):** docs/ai-frontdesk-gov-spec.md and docs/nodes/sy-frontdesk-gov.md still name `io.api` and `io.cloud` as the nodes that hand a person off (io.api left with the old IOs; io.cloud is SY.cloud since 0.1.181), and the spec says only an `IO.` sender hands off, where the code also takes SY.cloud (`frontdesk_handoff_sender_allowed`). Stage 1 fixed in them only what its own code changed; the rest goes with this talk's outcome.
 
 **To talk,** with "the frontdesk's reinforced process" (docs/digital-executive-v1.md §31): whether an ED's stranger is asked to register at all, and by whom (the ED hands them to the frontdesk, or the IO lets the frontdesk answer through it for a temporary writer); and what a registration by chat may prove. A-515's point 7 does not hang on it: whichever way registers, it completes the ILK the person has (low; found 2026-12-19, asked by the operator, read in the code, not seen live).
 
@@ -1540,7 +1595,26 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - Read against each record before its note was written. Two rows of the table changed by that reading: WF's §5.3.4 ("the way back belongs to the IO node", 2026-10-30) already is §6.2's rule, so only §5.4.10's name `person_ich` is replaced; and the ED's memory §7 is about a mail got in copy (a notice with no `reply_target`), not about the copies the ED asks for, which are layer 3's step 3 (`context.io.cc`).
   - What the reference, the nodes' pages, the contract with Fluxbee Cloud and Archi's handbook say changes with each stage's code, not before.
 
-**Pending:** the build's four stages, each with its docs and its gate on 8.x (docs/ich-and-identifiers-v1.md §11), the first being identity's store; then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
+- **2026-12-19, the build's stage 1 WRITTEN, not released: identity's store.** One commit, e26c5b4c, on `coa/ich-1-identity-store` (59 files; the working commits were on `wip/ich-1-check`).
+  - **What it builds** (docs/ich-and-identifiers-v1.md §11.1, as built): an ILK's record holds two lists, its channels `{ich_id, channel_type, node, enabled}` with no address, and its identifiers `{type, identifier, scope, source, written_by, written_at_ms}`. One rule says who writes from an identifier (the installation's holder, else the tenant's). `ILK_PROVISION {type, identifier, …}`; `ILK_ADD_CHANNEL` from the node that connects the channel alone; a registration's email and phone are written as identifiers; `ILK_UPDATE` and a launch's `add_channels` are gone. The shared memory is at version 8, the sync at version 2, the database at schema 9, made whole in an empty database, any other version refused at start with the operator's step (stop SY.identity, drop the database, start). The skeleton, SY.cloud, SY.deploy, SY.admin, Archi and the ED's software follow, and 23 living pages with them.
+  - **Not in it:** the message's shape (`meta.ich` still carries an address), the alias that never ends, naming whom to write to: stages 2 to 4.
+  - **Checked on the build box** (fb-build, on a5cbe129, the last commit that changed code): the root workspace's tests, SY.identity's database test against a real PostgreSQL, the IO workspace's tests, clippy with warnings denied in both, and Go in six modules. One test fails there and nowhere else: `blob::tests::put_bytes_permission_error_returns_io`, because cargo runs as root on that box. GitHub CI runs on e26c5b4c; its result is not written here yet.
+  - **Decided by me while building, for the operator to see:**
+    1. Every ICH id changes: it comes from the channel's type and its outside name (`stable_ich_id`). The door's too, so its public URL changes.
+    2. An IO that works for nobody writes its channel on its own ILK (point 4.2).
+    3. A channel changes hands only once its node is gone: a second living node given the same channel is refused, naming the first (point 4.4).
+    4. `ICH_SET_ENABLED` is the channel's node's alone. SY.admin and Archi had the permission and never sent it; it was removed.
+    5. A registration vouches for an identifier the ILK holds from an IO or an edit: the record becomes the registration's.
+    6. An IO's status names its `ich` and `person_ilk {ilk, confirmed, reason?}`.
+    7. SY.identity's database test is ignored by a plain `cargo test`; CI runs it in a step of its own, against the runner's PostgreSQL, and fails the step if the test did not run.
+    8. `create_virtual_person`'s text in the catalog names its three callers: the operator, Archi, and SY.deploy for an ED's birth.
+  - **Found on the way:** A-519 (nothing ends a channel), A-520 (nobody can turn a channel off), A-521 (`provision_node` drops a param it does not take), A-522 (SY.admin's action table is kept by hand). A-379 and A-387 are gone with this stage. The package `chat-slack` 1 still says in its description that the bot user is kept "as one more ICH of the ED": a shipped version is not edited, so it goes with the package's next version, at io.slack's stage 2.
+  - **Waits for the operator, before any install on 8.x:**
+    - Recreating identity deletes every tenant but the root, with its EDs, nodes, people and deployments: 6 tenants and 75 ILKs today, the Cloud developer's among them. Tenant ids are made anew, so SY.vault's keys, SY.deploy's records and the custom packages' offers name ids that are gone. The door's ICH and URL change. The tenant pruebas' two AI keys exist only in 8.x's vault.
+    - Stage 2 changes what identity stores again (an alias that never ends), so identity is recreated twice unless stages 1 and 2 go out in one release.
+    - A-519 and A-520, which change the store's shape if taken.
+
+**Pending:** stage 1's release (the operator's word on the points above), then stages 2 to 4, each with its docs and its gate on 8.x (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 
@@ -2275,6 +2349,11 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
   since its seed writes the record anew. It needs a misbehaving orchestrator or IO.
 - **Status:** recorded; a possible rule: both refuse a system ILK as their target
   (`SYSTEM_ILK_PROTECTED`), as the delete and restore paths do.
+- **2026-12-19, gone with A-515's stage 1 (written, not released):** `ILK_UPDATE` is gone, and
+  `ILK_ADD_CHANNEL` takes as its target only the caller's own ILK, or the ED the caller's ILK works
+  for as its `channel` (`NOT_ITS_CHANNEL` otherwise). So no node writes on another node's system ILK.
+  An SY node writes a channel on its own: SY.cloud's door, on the motherbee, which no replica
+  publishes. To close when stage 1 is live.
 
 **On the board until 2026-12-14** (moved here verbatim when the board was cleaned):
 
@@ -2415,6 +2494,8 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
 - **Status:** recorded; a person's add should take the key over as an ED's does, or refuse it first.
 
 **The board's review, 2026-12-14:** on the primary with its database the change is rolled back and the call answers `DUPLICATE_ICH`; `ILK_UPDATE`'s `add_channels` has the same shape for a node (it deduplicates by `ich_id` only).
+
+**2026-12-19, gone with A-515's stage 1 (written, not released):** a person holds no channel and a channel no key. `ILK_ADD_CHANNEL` comes only from the node that connects the channel, on its own ILK or on the ED it works for; a channel the target holds already, under the id its type and outside name give, becomes the caller's and no second record is made; `ILK_UPDATE`, its `add_channels` and `DUPLICATE_ICH` are gone. To close when stage 1 is live.
 
 ### A-378 [identity, Cloud] ✅ FIXED IN 0.1.169 — medium (found 2026-11-28 by 0.1.166's builder, read in the code) — a Cloud signup with an ED's email
 
