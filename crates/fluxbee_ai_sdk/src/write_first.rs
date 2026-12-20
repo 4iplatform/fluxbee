@@ -42,7 +42,7 @@ pub const NOT_OPENED: &str = "not_opened";
 
 /// The channel the ED writes first on in v1 (§2.1), and the type of a mail address among a
 /// person's identifiers.
-const MAIL_CHANNEL: &str = "email";
+pub(crate) const MAIL_CHANNEL: &str = "email";
 
 /// The longest address identity keeps, as the IO's door takes it.
 const ADDRESS_MAX_BYTES: usize = 255;
@@ -131,12 +131,14 @@ pub struct Recipient {
 }
 
 impl Recipient {
-    /// How a case names them: `Ana Lopez (ana@papelera.example)`, or the address alone.
+    /// How a case names them, by name alone (docs/ich-and-identifiers-v1.md §6.3): `Ana Lopez`, as
+    /// identity has it; for someone it has no name of, the name an IO node gives a writer whose
+    /// medium shows none, the part of the address before its `@`.
     pub fn line(&self) -> String {
-        match &self.name {
-            Some(name) => format!("{name} ({})", self.address),
-            None => self.address.clone(),
-        }
+        self.name
+            .clone()
+            .or_else(|| crate::cases_tools::name_part(&self.address))
+            .unwrap_or_else(|| self.address.clone())
     }
 
     /// What `CONVERSATION_OPEN` names: the address `to` was, or the person a name found.
@@ -449,12 +451,6 @@ pub fn conversation_of(
             )),
         });
     }
-    let io = payload.pointer("/context/io");
-    let field = |key: &str| {
-        io.and_then(|io| io.get(key))
-            .filter(|value| !value.is_null())
-            .cloned()
-    };
     let text = |value: Option<&Value>| {
         value
             .and_then(Value::as_str)
@@ -462,20 +458,21 @@ pub fn conversation_of(
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let (Some(thread_id), Some(reply_target)) =
-        (text(payload.get("thread_id")), field("reply_target"))
+    // The node answers the thread it opened, the person, and its own connection; the way a message
+    // goes there stays in its index (docs/ich-and-identifiers-v1.md §6.2, §7.1).
+    let (Some(thread_id), Some(ich)) = (text(payload.get("thread_id")), text(payload.get("ich")))
     else {
         return Err(not_opened(
-            "your mailbox's answer has no thread or no reply target: nothing was sent; try again.",
+            "your mailbox's answer has no thread or no ICH: nothing was sent; try again.",
         ));
     };
     Ok(CapabilityConversation {
         thread_id,
         person_ilk: text(payload.get("person_ilk")).or_else(|| recipient.person.clone()),
         io_node: mailbox.io_node.clone(),
-        channel: text(io.and_then(|io| io.get("channel"))),
-        entrypoint: field("entrypoint"),
-        reply_target: Some(reply_target),
+        ich: Some(ich),
+        channel: text(payload.get("channel")),
+        takes_answer: true,
     })
 }
 
@@ -618,7 +615,7 @@ mod tests {
     fn a_name_is_one_person_of_the_tenant() {
         let ana = to("ana lop", None).expect("Ana Lopez");
         assert_eq!(ana.person.as_deref(), Some("ilk:ana"));
-        assert_eq!(ana.line(), "Ana López (ana@papelera.example)");
+        assert_eq!(ana.line(), "Ana López");
         assert_eq!(ana.open_payload(), json!({"person_ilk": "ilk:ana"}));
         let juan = to("JUAN", None).expect("Juan, by his Fluxbee Cloud account's email");
         assert_eq!(juan.address, "juan@acme.example");
@@ -627,6 +624,9 @@ mod tests {
             Some("ilk:jose")
         );
 
+        // Several people of one name are told apart by their addresses, for `to` takes an address
+        // until writing first names a person another way (docs/ich-and-identifiers-v1.md §11.3,
+        // what stays for stage 4).
         let several = to("Ana", None).unwrap_err();
         assert_eq!(several.code, SEVERAL_PEOPLE);
         assert!(
@@ -668,7 +668,7 @@ mod tests {
         let ventas = to("ventas@papelera.example", Some(written)).expect("written in the mail");
         assert_eq!(
             (ventas.person.as_deref(), ventas.line()),
-            (None, "ventas@papelera.example".to_string())
+            (None, "ventas".to_string())
         );
         assert_eq!(
             to("ventas@otra.example", Some(written)).unwrap_err().code,
@@ -717,10 +717,7 @@ mod tests {
         let ana = to("Ana López", None).expect("Ana");
         let opened = json!({
             "ok": true, "thread_id": "thread:sha256:nuevo", "person_ilk": "ilk:ana",
-            "context": {"io": {"channel": "email",
-                "entrypoint": {"kind": "address", "id": "laura@ed.example"},
-                "conversation": {"kind": "channel", "id": "<root@ed.example>"},
-                "reply_target": {"kind": "mail_new", "address": "ana@papelera.example"}}}
+            "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab", "channel": "email"
         });
         let conversation = conversation_of(&opened, &mailbox(), &ana).expect("a conversation");
         assert_eq!(
@@ -730,8 +727,8 @@ mod tests {
                 person_ilk: Some("ilk:ana".to_string()),
                 io_node: MAILBOX.to_string(),
                 channel: Some("email".to_string()),
-                entrypoint: Some(json!({"kind": "address", "id": "laura@ed.example"})),
-                reply_target: Some(json!({"kind": "mail_new", "address": "ana@papelera.example"})),
+                ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
+                takes_answer: true,
             }
         );
         let refusal = |code: &str| {

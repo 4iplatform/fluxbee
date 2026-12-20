@@ -333,33 +333,25 @@ impl Outbox {
             payload,
         };
         address_to_conversation(&mut message, conversation);
-        if let Some(forward) = forward {
-            let io = message
-                .meta
-                .context
-                .as_mut()
-                .and_then(|context| context.get_mut("io"))
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| {
-                    AiSdkError::Protocol(
-                        "the conversation takes no answer: nothing was sent".to_string(),
-                    )
-                })?;
-            io.insert("forward".to_string(), forward);
-        }
-        if !cc.is_empty() {
-            let io = message
-                .meta
-                .context
-                .as_mut()
-                .and_then(|context| context.get_mut("io"))
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| {
-                    AiSdkError::Protocol(
-                        "the conversation takes no answer: nothing was sent".to_string(),
-                    )
-                })?;
-            io.insert("cc".to_string(), json!(cc));
+        if forward.is_some() || !cc.is_empty() {
+            if !conversation.takes_answer {
+                return Err(AiSdkError::Protocol(
+                    "the conversation takes no answer: nothing was sent".to_string(),
+                ));
+            }
+            let mut io = Map::new();
+            if let Some(forward) = forward {
+                io.insert("forward".to_string(), forward);
+            }
+            if !cc.is_empty() {
+                io.insert("cc".to_string(), json!(cc));
+            }
+            match message.meta.context.as_mut().and_then(Value::as_object_mut) {
+                Some(context) => {
+                    context.insert("io".to_string(), Value::Object(io));
+                }
+                None => message.meta.context = Some(json!({ "io": io })),
+            }
         }
         let to = conversation.io_node.clone();
         self.send_now(send, to, message, trace_id).await
@@ -2176,9 +2168,10 @@ fn warn_task_lost(
 
 /// Sends `answer`, the handler's answer to a task's fire, into the task's conversation
 /// (docs/digital-executive-v1-tasks.md §3.4, §9), as a capability's result's
-/// (`address_to_conversation`): to its IO node, for its person, in its thread, with its
-/// `reply_target`, stamped as the ED. A task that names no conversation was the ED's own: its
-/// answer is dropped with an INFO line. One whose conversation has no `reply_target`, or whose turn
+/// (`address_to_conversation`): to its IO node, for its person, by its connection, in its thread,
+/// stamped as the ED; the node goes on from the conversation's last message. A task that names no
+/// conversation was the ED's own: its
+/// answer is dropped with an INFO line. One whose conversation takes no answer, or whose turn
 /// gave no answer to send (none, one that is no `user` message, an error), is a promise to a person
 /// not kept: dropped with a WARN.
 async fn send_task_answer<W: ReplyWriter>(
@@ -2203,14 +2196,14 @@ async fn send_task_answer<W: ReplyWriter>(
         return Ok(());
     };
     let ed = configured_person(config.speaks_as.as_deref());
-    if conversation.reply_target.is_none() {
+    if !conversation.takes_answer {
         warn_task_lost(
             ed,
             trace_id,
             &task,
             Some(&conversation),
-            "its turn ran, and its answer cannot reach its person: its conversation has no \
-             reply_target (a copy's has none), so nothing is sent",
+            "its turn ran, and its answer cannot reach its person: its conversation takes no \
+             answer (a copy's does not), so nothing is sent",
         );
         return Ok(());
     }
@@ -3923,9 +3916,9 @@ mod tests {
                     "thread_id": "thread-of-ana",
                     "person_ilk": PERSON,
                     "io_node": io_node,
+                    "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
                     "channel": "whatsapp",
-                    "entrypoint": {"kind": "address", "id": "5491199990000"},
-                    "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
+                    "takes_answer": true
                 }
             }
         }));
@@ -3969,16 +3962,14 @@ mod tests {
             assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON));
             assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
             assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-ana"));
-            let context = answer.meta.context.as_ref().expect("a context");
-            // The three the IO takes an answer by (FINDINGS A-422), as the request carried them.
+            // By the connection the conversation came by, as the request carried it, and with no
+            // way back in it (docs/ich-and-identifiers-v1.md §6.2).
             assert_eq!(
-                context["io"],
-                json!({
-                    "channel": "whatsapp",
-                    "entrypoint": {"kind": "address", "id": "5491199990000"},
-                    "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
-                })
+                answer.meta.ich.as_deref(),
+                Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab")
             );
+            let context = answer.meta.context.as_ref().expect("a context");
+            assert!(context.get("io").is_none(), "{context}");
             assert!(context.get("capability_result").is_none());
         };
 
@@ -4275,14 +4266,14 @@ mod tests {
         assert!(!runtime.ended.is_finished(), "the runtime runs");
     }
 
-    /// A reply is too large because of the request's context, which it carries: the error in its
-    /// place is too large as well, and nothing reaches the sender. The message alone failed, and
-    /// the runtime goes on.
+    /// A reply is too large because of what it carries of the request's context (here the id of
+    /// the message it answers): the error in its place is too large as well, and nothing reaches
+    /// the sender. The message alone failed, and the runtime goes on.
     #[tokio::test(start_paused = true)]
     async fn a_context_too_large_for_any_answer_fails_its_message_alone() {
         let mut runtime = Harness::start(RuntimeConfig::default());
         let mut msg = turn("wide-1");
-        msg.meta.context = Some(json!({"io": {"channel": "y".repeat(TEST_FRAME_MAX)}}));
+        msg.meta.context = Some(json!({"io": {"message": {"id": "y".repeat(TEST_FRAME_MAX)}}}));
         runtime.send(msg).await;
         runtime.let_turns_go(1);
         runtime.no_answer().await;
@@ -5068,20 +5059,20 @@ mod tests {
 
     const TASK_IO: &str = "IO.imap.ed4qm7k2xa@worker1";
 
-    /// A task's conversation, at the IO's address, with `reply_target`.
-    fn task_conversation(reply_target: Option<Value>) -> Value {
+    /// The ICH of the ED's mailbox, the connection a task's conversation came by.
+    const TASK_ICH: &str = "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab";
+
+    /// A task's conversation, by the ED's mailbox; `takes_answer`, whether an answer reaches its
+    /// person.
+    fn task_conversation(takes_answer: bool) -> Value {
         json!({
             "thread_id": "thread-of-pedro",
             "person_ilk": PERSON,
             "io_node": TASK_IO,
+            "ich": TASK_ICH,
             "channel": "email",
-            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-            "reply_target": reply_target
+            "takes_answer": takes_answer
         })
-    }
-
-    fn mail_reply_target() -> Value {
-        json!({"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}})
     }
 
     /// SY.timer's fire of the task t7k2qm under the trace `id`, as the router delivers it from
@@ -5111,7 +5102,7 @@ mod tests {
                 "is_last_fire": true,
                 "user_payload": {
                     "what": "send Pedro the updated quote for 40 licenses",
-                    "for": "Pedro (pedro@client.example)",
+                    "for": "Pedro",
                     "set_at_utc_ms": 1_796_052_300_000_i64,
                     "zone": "America/Argentina/Buenos_Aires",
                     "conversation": conversation
@@ -5145,17 +5136,13 @@ mod tests {
 
     /// §3.4: on a confirmed ED's conscious a task's fire runs as an LLM turn, and its answer goes
     /// into the task's conversation, as a capability's result's does: a `user` message on the
-    /// fire's trace, to the conversation's IO node, for its person, in its thread, with its
-    /// reply_target, as the ED.
+    /// fire's trace, to the conversation's IO node, for its person, by its connection, in its
+    /// thread, as the ED.
     #[tokio::test(start_paused = true)]
     async fn a_tasks_fire_on_a_confirmed_ed_runs_a_turn_answered_in_its_conversation() {
         let mut runtime = confirmed_ed(RuntimeConfig::default());
         runtime
-            .send(task_fire(
-                "fire-1",
-                TEST_TIMER,
-                task_conversation(Some(mail_reply_target())),
-            ))
+            .send(task_fire("fire-1", TEST_TIMER, task_conversation(true)))
             .await;
         assert_eq!(runtime.started(1).await, ["fire-1"]);
         runtime.let_turns_go(1);
@@ -5172,14 +5159,18 @@ mod tests {
         assert_eq!(answer.meta.src_ilk.as_deref(), Some(ED));
         assert_eq!(answer.meta.dst_ilk.as_deref(), Some(PERSON));
         assert_eq!(answer.meta.thread_id.as_deref(), Some("thread-of-pedro"));
-        // The three the IO takes an answer by (FINDINGS A-422), as the task kept them.
-        assert_eq!(
-            answer.meta.context.as_ref().expect("a context")["io"],
-            json!({
-                "channel": "email",
-                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-                "reply_target": mail_reply_target()
-            })
+        // By the connection the task kept, with no way back in it: the node goes on from the
+        // conversation's last message (docs/ich-and-identifiers-v1.md §6.2).
+        assert_eq!(answer.meta.ich.as_deref(), Some(TASK_ICH));
+        assert!(
+            answer
+                .meta
+                .context
+                .as_ref()
+                .and_then(|context| context.get("io"))
+                .is_none(),
+            "{:?}",
+            answer.meta.context
         );
         assert_eq!(answer.payload["content"], json!("fire-1"));
         assert_eq!(runtime.note_of("fire-1").to.as_deref(), Some(TASK_IO));
@@ -5203,7 +5194,7 @@ mod tests {
             Err("identity names no person this node's ILK works for".to_string()),
             Instant::now(),
         );
-        let conversation = task_conversation(Some(mail_reply_target()));
+        let conversation = task_conversation(true);
         runtime
             .send(task_fire("fire-early", TEST_TIMER, conversation.clone()))
             .await;
@@ -5236,7 +5227,7 @@ mod tests {
             queue_capacity: 1,
             ..RuntimeConfig::default()
         });
-        let conversation = task_conversation(Some(mail_reply_target()));
+        let conversation = task_conversation(true);
         runtime.send(turn("turn-1")).await;
         assert_eq!(runtime.started(1).await, ["turn-1"]);
         runtime
@@ -5269,7 +5260,7 @@ mod tests {
         });
         runtime.send(turn("turn-1")).await;
         assert_eq!(runtime.started(1).await, ["turn-1"]);
-        let conversation = task_conversation(Some(mail_reply_target()));
+        let conversation = task_conversation(true);
         let mut unmarked = task_fire("unmarked", TEST_TIMER, conversation.clone());
         unmarked.payload["metadata"] = json!({"kind": "wf"});
         let elsewhere = task_fire("elsewhere", "SY.timer@worker1", conversation.clone());
@@ -5301,15 +5292,15 @@ mod tests {
     }
 
     /// §3.4, §9: a task set in no conversation runs its turn and its answer is sent to no one; one
-    /// whose conversation has no reply_target (a copy's) runs too, and its answer is dropped, a
+    /// whose conversation takes no answer (a copy's) runs too, and its answer is dropped, a
     /// promise not kept; so is a turn that ends in an error. No trace has an entry of them.
     #[tokio::test(start_paused = true)]
     async fn a_tasks_answer_with_nowhere_to_go_is_not_sent() {
         let mut runtime = confirmed_ed(RuntimeConfig::default());
         for (id, conversation) in [
             ("own", Value::Null),
-            ("copy", task_conversation(None)),
-            ("error", task_conversation(Some(mail_reply_target()))),
+            ("copy", task_conversation(false)),
+            ("error", task_conversation(true)),
         ] {
             runtime.send(task_fire(id, TEST_TIMER, conversation)).await;
         }
@@ -5328,7 +5319,7 @@ mod tests {
 
     #[test]
     fn a_tasks_fire_is_taken_only_on_a_node_that_speaks_as_a_person() {
-        let fire = task_fire("fire", TEST_TIMER, task_conversation(None));
+        let fire = task_fire("fire", TEST_TIMER, task_conversation(false));
         let conscious = RuntimeConfig {
             speaks_as: Some(ED.to_string()),
             ..RuntimeConfig::default()
@@ -5372,11 +5363,7 @@ mod tests {
         let mut lanes = Lanes::new(node.clone(), TestWriter::new(sent), config, metrics);
         lanes.take(turn("turn-1")).unwrap();
         lanes
-            .take(task_fire(
-                "fire-waits",
-                TEST_TIMER,
-                task_conversation(Some(mail_reply_target())),
-            ))
+            .take(task_fire("fire-waits", TEST_TIMER, task_conversation(true)))
             .unwrap();
         assert_eq!(lanes.waiting.len(), 1);
 
@@ -5410,8 +5397,7 @@ mod tests {
         let load = RuntimeLoad::new();
         let outbox = load.outbox();
         let conversation: CapabilityConversation =
-            serde_json::from_value(task_conversation(Some(mail_reply_target())))
-                .expect("a conversation");
+            serde_json::from_value(task_conversation(true)).expect("a conversation");
         let text = |content: &str| json!({"type": "text", "content": content});
         assert!(
             outbox.send_into(&conversation, text("Hola")).await.is_err(),
@@ -5440,14 +5426,7 @@ mod tests {
         assert_eq!(message.meta.thread_id.as_deref(), Some("thread-of-pedro"));
         assert_eq!(message.meta.dst_ilk.as_deref(), Some(PERSON));
         assert_eq!(message.meta.src_ilk.as_deref(), Some(ED));
-        assert_eq!(
-            message
-                .meta
-                .context
-                .as_ref()
-                .and_then(|context| context.pointer("/io/reply_target")),
-            Some(&mail_reply_target())
-        );
+        assert_eq!(message.meta.ich.as_deref(), Some(TASK_ICH));
         assert_eq!(message.payload["content"], json!("Hola Carlos"));
         let again = outbox
             .send_into(&conversation, text("Otra vez"))
@@ -5480,11 +5459,7 @@ mod tests {
         runtime.send(status_request("held")).await;
         assert_eq!(runtime.started(1).await, ["held"]);
         runtime
-            .send(task_fire(
-                "fire-lost",
-                TEST_TIMER,
-                task_conversation(Some(mail_reply_target())),
-            ))
+            .send(task_fire("fire-lost", TEST_TIMER, task_conversation(true)))
             .await;
         runtime.no_answer().await;
         assert_eq!(runtime.node.started(), ["held"]);

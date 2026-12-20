@@ -551,17 +551,20 @@ one base tool (docs/digital-executive-v1-stage-3.md §5, §6, §6.1; `src/capabi
     "error", error_code, message}`; no answer is `capability_unavailable` (not `retryable` on a
     timeout, since the request may still run).
   - **The conversation is never the model's** (`CapabilityConversation::of_turn`): the turn's
-    thread, its `src_ilk` as the person, the node it came through (`routing.src_l2_name`) and, from
-    `meta.context.io`, the three that IO takes an answer by, `channel`, `entrypoint` and
-    `reply_target`, as the IO wrote them (FINDINGS A-422); on a result's turn, the result's own.
+    thread, its `src_ilk` as the person, the node it came through (`routing.src_l2_name`), the ICH
+    it came by (`meta.ich`) and, from `meta.context.io`, its `channel` and whether its message takes
+    an answer, as the IO wrote them; on a result's turn, the result's own. It holds no address and
+    no way back: how an answer goes is the IO node's own datum (docs/ich-and-identifiers-v1.md §6.2,
+    §11.3).
 - **A result that comes later** is a `user` message from a door with
   `meta.context.capability_result` `{request_id, capability, status, result?, error_code?,
   message?, conversation}`. The runtime screens it as it takes it (`screen_capability_result`):
   - from one of the ED's capabilities, while identity confirms the ED, it runs as a turn in the
     person's conversation (its thread is the conversation's, its `capability` the sender's name),
     and the answer, an error one too, goes to the conversation's `io_node` with `dst_ilk` the
-    person, its `channel`, `entrypoint` and `reply_target` as `meta.context.io`, the thread, and the
-    ED as `src_ilk`, never back to the door (`address_to_conversation`);
+    person, the conversation's ICH as `meta.ich`, the thread, and the
+    ED as `src_ilk`, never back to the door (`address_to_conversation`); it names no message it
+    answers, so the node goes on from the conversation's last one;
   - one the runtime does not run now goes back to its door with `NOT_TAKEN` (`node_busy`, retryable),
     and the door sends it again (FINDINGS A-454): its queue full, the runtime stopping, the ED the config
     names not confirmed yet (the seconds after a restart), or identity not readable;
@@ -649,11 +652,11 @@ cases](#a-digital-executives-cases-files-and-place), docs/digital-executive-v1-c
   line, and `Case: …`, the case it is an alarm of.
 - **Where it was set** is never the model's (`TurnOrigin::of_turn(msg)`, `src/turn_origin.rs`,
   shared by the tasks and the cases): the turn's conversation (`CapabilityConversation::of_turn`),
-  with the three its IO takes the answer by, `channel`, `entrypoint` and `reply_target`, as the IO
-  wrote them (FINDINGS A-422). On a task's own turn, `TurnOrigin::of_task(task)`, which carries the
+  with the ICH it came by, its medium's type and whether it takes an answer, as the IO
+  wrote them. On a task's own turn, `TurnOrigin::of_task(task)`, which carries the
   task too (`due`). A conversation its answer goes into names a thread and an IO node; any other
   reads as none. `Task::answer_can_go` says whether the answer can reach a person: such a
-  conversation, with a `reply_target`.
+  conversation, one that takes an answer (`takes_answer`).
 - **The tools** (`TaskToolsProvider::new(timers, cases, ed, zone, origin, files)`, their cards in
   [the tool catalog](../../docs/reference/agent-tools.md)): `task_add {due, what, case?, files?,
   forward?}`, `task_list {}`, `task_close {task, outcome}` and `task_move {task, due}`. The node
@@ -801,7 +804,7 @@ A-457; `src/no_answer.rs`).
   - **While identity confirms the person,** it takes a worker or waits in the queue like any turn.
     `process_one` sends the handler's answer into the task's conversation, as a capability's
     result's (`address_to_conversation`), stamped as the ED. A task set in no conversation sends
-    nothing (an INFO line); one whose conversation has no `reply_target`, or whose turn gave no
+    nothing (an INFO line); one whose conversation takes no answer, or whose turn gave no
     `user` answer that is no error, sends nothing either, with a WARN: a promise to a person not
     kept.
   - **With the queue full, while the runtime stops, or while identity does not confirm the person

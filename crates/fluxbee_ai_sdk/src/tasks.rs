@@ -213,14 +213,12 @@ pub fn one_line(text: &str) -> String {
 
 impl Task {
     /// Whether the answer of the turn it is due in can reach a person (§3.4): it was set in a
-    /// conversation that names an IO node and carries that IO's `reply_target`.
+    /// conversation that names an IO node and takes an answer (`takes_answer`).
     pub fn answer_can_go(&self) -> bool {
         self.payload
             .conversation
             .as_ref()
-            .is_some_and(|conversation| {
-                names_an_io_node(conversation) && conversation.reply_target.is_some()
-            })
+            .is_some_and(|conversation| names_an_io_node(conversation) && conversation.takes_answer)
     }
 
     /// The task a timer of the conscious holds: one marked as a task, whose `client_ref` names
@@ -387,8 +385,8 @@ mod tests {
             person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
             io_node: "IO.imap.ed4qm7k2xa@worker1".to_string(),
             channel: Some("email".to_string()),
-            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
-            reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
+            ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
+            takes_answer: true,
         }
     }
 
@@ -473,31 +471,30 @@ mod tests {
                     "thread_id": "thread:sha256:cotizacion",
                     "person_ilk": "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab",
                     "io_node": "IO.imap.ed4qm7k2xa@worker1",
+                    "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
                     "channel": "email",
-                    "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-                    "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
+                    "takes_answer": true
                 }
             })
         );
         assert_eq!(TaskPayload::read(&value), payload);
-        // A task set before FINDINGS A-422 reads too: its `from` passed over, its conversation
-        // without the IO's channel and address; and one set before the ED's cases, its `for` and
-        // `to` passed over.
-        let mut before = value.clone();
-        before["from"] = json!("email, \"Cotización\"");
-        before["for"] = json!("Pedro (pedro@client.example)");
-        before["to"] = json!("Pedro (pedro@client.example)");
-        for field in ["channel", "entrypoint"] {
-            before["conversation"]
-                .as_object_mut()
-                .expect("a conversation")
-                .remove(field);
+        // A payload holds no address and no way back (docs/ich-and-identifiers-v1.md §6.2).
+        let written = value.to_string();
+        for gone in ["entrypoint", "reply_target", "acme.example"] {
+            assert!(!written.contains(gone), "{gone}: {written}");
         }
+        // One set in the shape before (a route in its conversation, no ICH) reads as a task whose
+        // answer reaches no one: nothing of the old shape is read (§11).
+        let mut before = value.clone();
+        before["conversation"] = json!({
+            "thread_id": "thread:sha256:cotizacion",
+            "io_node": "IO.imap.ed4qm7k2xa@worker1",
+            "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@x>"}}
+        });
         let read = TaskPayload::read(&before);
         assert_eq!(read.what, payload.what);
         let kept = read.conversation.expect("its conversation");
-        assert_eq!((kept.channel, kept.entrypoint), (None, None));
-        assert_eq!(kept.reply_target, conversation().reply_target);
+        assert_eq!((kept.ich, kept.takes_answer), (None, false));
 
         // Whatever is missing or of another shape reads as absent; a conversation that names no IO
         // node, or no thread, is none.
@@ -639,7 +636,7 @@ mod tests {
     }
 
     /// §3.4: the task's block, as the design writes it; past a minute late it says by how much,
-    /// and when no answer can reach a person (no conversation, or one with no `reply_target`, as a
+    /// and when no answer can reach a person (no conversation, or one that takes no answer, as a
     /// copy's) its last line says nothing written here is sent.
     #[test]
     fn the_task_block_says_where_the_answer_goes_and_how_late() {
@@ -683,7 +680,7 @@ mod tests {
         own.payload.conversation = None;
         let mut copy = task;
         if let Some(conversation) = copy.payload.conversation.as_mut() {
-            conversation.reply_target = None;
+            conversation.takes_answer = false;
         }
         for cannot_go in [own, copy] {
             assert!(!cannot_go.answer_can_go());

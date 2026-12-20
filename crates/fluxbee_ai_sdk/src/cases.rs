@@ -1296,16 +1296,15 @@ impl CaseStore {
         })
     }
 
-    /// A message arrived in `conversation`: each case that holds it with the same person takes its
-    /// route as it came now, so the ED answers the last message (§2.1), a closed one too, which may
-    /// open again (§2.3); one that takes no answer (a machine's mail) leaves the route they have
-    /// (`route_given`). The same person is the one the case keeps or anyone merged with them; someone
+    /// A message arrived in `conversation`: each case that holds it with the same person is renewed
+    /// by it (§2.1), a closed one too, which may open again (§2.3); one that takes no answer (a
+    /// machine's mail) leaves the conversation they have (`renewed_by`). The same person is the one the case keeps or anyone merged with them; someone
     /// else's message in the same thread renews nothing. The cases they wrote in.
     pub fn arrived(
         &self,
         conversation: &CapabilityConversation,
     ) -> Result<Vec<CaseId>, CaseStoreError> {
-        let route = route_given(conversation)?;
+        let given = renewed_by(conversation)?;
         let person = person_of(conversation);
         let names = person
             .map(|ilk| names_of(&self.people(), ilk))
@@ -1327,7 +1326,7 @@ impl CaseStore {
                 tx.execute(
                     "UPDATE case_conversations SET conversation = COALESCE(?3, conversation), \
                      person_ilk = COALESCE(person_ilk, ?4) WHERE case_id = ?1 AND thread_id = ?2",
-                    params![id.as_str(), conversation.thread_id, route, person],
+                    params![id.as_str(), conversation.thread_id, given, person],
                 )?;
             }
             Ok(renewed)
@@ -2055,18 +2054,19 @@ fn add_person(
     Ok(Ok(true))
 }
 
-/// The route `conversation` gives a case that holds it already, as it is kept: none when no answer
-/// can reach it (no `reply_target`, as a machine's mail comes), so the case keeps the one it has
-/// and its next message still goes (FINDINGS A-484).
-fn route_given(conversation: &CapabilityConversation) -> Result<Option<String>, serde_json::Error> {
+/// What `conversation` gives a case that holds it already, as it is kept: itself, when an answer
+/// can reach it; none when none can (`takes_answer`, as a machine's mail comes), so the case keeps
+/// the one it has and its next message still goes (FINDINGS A-484). A conversation holds no way
+/// back (docs/ich-and-identifiers-v1.md §6.2), so what a message renews is only that it takes an
+/// answer.
+fn renewed_by(conversation: &CapabilityConversation) -> Result<Option<String>, serde_json::Error> {
     conversation
-        .reply_target
-        .is_some()
+        .takes_answer
         .then(|| serde_json::to_string(conversation))
         .transpose()
 }
 
-/// Adds a conversation to a case, or gives the one it holds the route given now (`route_given`).
+/// Adds a conversation to a case, or renews the one it holds (`renewed_by`).
 /// True for a new one.
 fn add_conversation(
     conn: &Connection,
@@ -2096,7 +2096,7 @@ fn add_conversation(
                 case.id.as_str(),
                 conversation.thread_id,
                 person,
-                route_given(conversation)?
+                renewed_by(conversation)?
             ],
         )?;
         return Ok(Ok(false));
@@ -2232,8 +2232,8 @@ mod tests {
             person_ilk: Some(person_ilk.to_string()),
             io_node: "IO.email.laura@worker1".to_string(),
             channel: Some("email".to_string()),
-            entrypoint: Some(json!({"kind": "address", "id": "laura@ed.example"})),
-            reply_target: Some(json!({"message_id": format!("<{thread_id}@mail.example>")})),
+            ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
+            takes_answer: true,
         }
     }
 
@@ -2373,20 +2373,17 @@ mod tests {
             .expect("read")
             .is_empty());
 
-        // Their next message, under the ILK that stays, renews the conversation's route; someone
+        // Their next message, under the ILK that stays, renews the conversation; someone
         // else's in the same thread renews nothing.
         assert!(store
             .arrived(&conversation("thread-open", OTHER))
             .expect("write")
             .is_empty());
-        let mut next = conversation("thread-open", ACCOUNT);
-        next.reply_target = Some(json!({"message_id": "<next@mail.example>"}));
+        let next = conversation("thread-open", ACCOUNT);
         assert_eq!(store.arrived(&next).expect("write"), vec![open.clone()]);
         let held = whole(&store, &open);
-        assert_eq!(
-            held.conversations[0].conversation.reply_target,
-            next.reply_target
-        );
+        assert_eq!(held.conversations[0].conversation.thread_id, next.thread_id);
+        assert!(held.conversations[0].conversation.takes_answer);
 
         // Joining them again, under the ILK that stays, adds nobody: the case keeps the ILK it was
         // opened under, with the label given now.
@@ -2802,9 +2799,8 @@ mod tests {
         assert!(case.log.is_empty());
         assert_eq!(case.conversations.len(), CASE_CONVERSATIONS_MAX);
 
-        // A conversation the case holds takes the route given now, and keeps how it joined.
-        let mut renewed = in_case("thread-b", "ilk:carlos", CaseJoin::AskedIn);
-        renewed.conversation.reply_target = Some(json!({"message_id": "<later@mail.example>"}));
+        // A conversation the case holds is renewed by the one given now, and keeps how it joined.
+        let renewed = in_case("thread-b", "ilk:carlos", CaseJoin::AskedIn);
         let joining = CaseJoining {
             conversation: Some(renewed.clone()),
             ..CaseJoining::default()
@@ -3390,7 +3386,7 @@ mod tests {
             forward: Some(json!({
                 "io": {"channel": "email", "message": {"id": "<m1@acme.example>"}},
                 "payload": {"type": "text", "content": "Va el pedido."},
-                "writer": "Juan Perez (juan@acme.example)"
+                "writer": "Juan Perez"
             })),
         };
         let alarm = task("tfiles");
@@ -3618,13 +3614,16 @@ mod tests {
     }
 
     #[test]
-    fn a_message_renews_its_conversations_route() {
+    fn a_message_renews_its_conversation() {
         let dir = temp_dir("arrived");
         let store = CaseStore::open(&dir).expect("open");
         let id = opened(&store, "whether Carlos can deliver", T0);
+        // The case holds Carlos's conversation from a mail of his that took no answer.
+        let mut first = in_case("thread-b", "ilk:carlos", CaseJoin::Opened);
+        first.conversation.takes_answer = false;
         let carlos = CaseJoining {
             person: Some(person("ilk:carlos", CaseRole::Asked, "Carlos Medina")),
-            conversation: Some(in_case("thread-b", "ilk:carlos", CaseJoin::Opened)),
+            conversation: Some(first),
             line: None,
         };
         store
@@ -3632,17 +3631,17 @@ mod tests {
             .expect("store")
             .expect("joined");
 
-        let mut renewed = conversation("thread-b", "ilk:carlos");
-        renewed.reply_target = Some(json!({"message_id": "<second@mail.example>"}));
+        // His next message takes one: the conversation is renewed.
+        let renewed = conversation("thread-b", "ilk:carlos");
         assert_eq!(store.arrived(&renewed).expect("store"), vec![id.clone()]);
         let held = |store: &CaseStore| whole(store, &id).conversations[0].clone();
         assert_eq!(held(&store).conversation, renewed);
         assert_eq!(held(&store).joined, CaseJoin::Opened);
 
         // His machine's mail (an out-of-office answer) takes no answer: he wrote there, and the
-        // case keeps the route it has, however it is given.
+        // case keeps the conversation it has, however it is given.
         let mut machine = conversation("thread-b", "ilk:carlos");
-        machine.reply_target = None;
+        machine.takes_answer = false;
         assert_eq!(store.arrived(&machine).expect("store"), vec![id.clone()]);
         assert_eq!(held(&store).conversation, renewed);
         let joining = CaseJoining {
@@ -3659,8 +3658,7 @@ mod tests {
         assert_eq!(held(&store).conversation, renewed);
 
         // Someone else in the same thread renews nothing: it is Carlos's conversation.
-        let mut ana = conversation("thread-b", "ilk:ana");
-        ana.reply_target = Some(json!({"message_id": "<third@mail.example>"}));
+        let ana = conversation("thread-b", "ilk:ana");
         assert!(store.arrived(&ana).expect("store").is_empty());
         assert_eq!(held(&store).conversation, renewed);
 
@@ -3670,8 +3668,7 @@ mod tests {
             .expect("store")
             .expect("closed");
         let closed = whole(&store, &id).closed;
-        let mut last = conversation("thread-b", "ilk:carlos");
-        last.reply_target = Some(json!({"message_id": "<fourth@mail.example>"}));
+        let last = conversation("thread-b", "ilk:carlos");
         assert_eq!(store.arrived(&last).expect("store"), vec![id.clone()]);
         assert_eq!(held(&store).conversation, last);
         assert_eq!(whole(&store, &id).closed, closed);

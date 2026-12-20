@@ -8309,17 +8309,18 @@ fn src_ilk_source(msg: &Message) -> &'static str {
     "missing"
 }
 
+/// The IO sender's kind, for the journal: who wrote is `meta.src_ilk`, and a message holds no id
+/// of its medium's (docs/ich-and-identifiers-v1.md §6.1). Its name is the person's, and stays out
+/// of a log.
 fn incoming_sender_hint(msg: &Message) -> Option<String> {
-    let ctx = msg.meta.context.as_ref()?;
-    let io = ctx.get("io")?;
-    let sender = io.get("sender")?;
-    let kind = sender.get("kind").and_then(Value::as_str).map(str::trim);
-    let id = sender.get("id").and_then(Value::as_str).map(str::trim);
-    match (kind, id) {
-        (Some(k), Some(i)) if !k.is_empty() && !i.is_empty() => Some(format!("{k}:{i}")),
-        (_, Some(i)) if !i.is_empty() => Some(i.to_string()),
-        _ => None,
-    }
+    msg.meta
+        .context
+        .as_ref()?
+        .pointer("/io/sender/kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .map(str::to_string)
 }
 
 /// What the journal shows of a text: its words, at most `max_chars` characters, and no permission
@@ -12990,8 +12991,12 @@ mod tests {
             format!("Echo: {memory}\n\n{trace}\n\n{wf}\n\n{SAMPLE_MESSAGE_LABEL}\nhello")
         );
         // The reply goes on with the cycle's trace; the runtime adds the agent's entry as it sends.
+        // Of what an IO node wrote it gives back nothing: the message had no id of its node's
+        // to answer (docs/ich-and-identifiers-v1.md §6.2).
         let mut context = sample_wf_context();
-        context.as_object_mut().expect("an object").remove("wf");
+        let fields = context.as_object_mut().expect("an object");
+        fields.remove("wf");
+        fields.remove("io");
         assert_eq!(reply.meta.context, Some(context));
     }
 
@@ -13009,9 +13014,9 @@ mod tests {
             "thread_id": "thread:ana",
             "person_ilk": person,
             "io_node": "IO.wapp.ed4qm7k2xa@worker1",
+            "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
             "channel": "whatsapp",
-            "entrypoint": {"kind": "address", "id": "5491199990000"},
-            "reply_target": {"kind": "wapp_post", "address": "5491100000000"}
+            "takes_answer": true
         });
         let mut msg = sample_user_request_with_context(
             json!({"capability_result": {
@@ -13175,7 +13180,9 @@ mod tests {
             format!("Echo: {trace}\n\n{wf}\n\n{SAMPLE_MESSAGE_LABEL}\nhello")
         );
         let mut context = sample_wf_menu_context();
-        context.as_object_mut().expect("an object").remove("wf");
+        let fields = context.as_object_mut().expect("an object");
+        fields.remove("wf");
+        fields.remove("io");
         assert_eq!(reply.meta.context, Some(context));
     }
 
@@ -16348,10 +16355,8 @@ mod tests {
             person_ilk: Some("ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string()),
             io_node: "IO.imap.laura@motherbee".to_string(),
             channel: Some("email".to_string()),
-            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
-            reply_target: Some(
-                json!({"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}}),
-            ),
+            ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
+            takes_answer: true,
         }
     }
 
@@ -16372,7 +16377,7 @@ mod tests {
                     people: vec![fluxbee_ai_sdk::CasePerson {
                         ilk: "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab".to_string(),
                         role: fluxbee_ai_sdk::CaseRole::For,
-                        label: "Pedro Ruiz (pedro@client.example)".to_string(),
+                        label: "Pedro Ruiz".to_string(),
                     }],
                     conversations: vec![fluxbee_ai_sdk::CaseConversation {
                         conversation: pedros_conversation(),
@@ -16547,7 +16552,7 @@ mod tests {
                 "is_last_fire": true,
                 "user_payload": {
                     "what": "send Pedro the updated quote for 40 licenses",
-                    "for": "Pedro (pedro@client.example)",
+                    "for": "Pedro",
                     "set_at_utc_ms": 1_796_052_300_000_i64,
                     "zone": "America/Argentina/Buenos_Aires",
                     "conversation": conversation
@@ -16597,9 +16602,9 @@ mod tests {
             "thread_id": "thread:sha256:quote",
             "person_ilk": "ilk:7a1f0c3e-4444-4c2b-9d3e-0123456789ab",
             "io_node": "IO.imap.laura@motherbee",
+            "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
             "channel": "email",
-            "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-            "reply_target": {"kind": "mail_reply", "params": {"message_id": "<q@client.example>"}}
+            "takes_answer": true
         }));
         let answer = node
             .on_message(fire.clone())
@@ -16640,14 +16645,14 @@ mod tests {
         );
         assert!(!content.contains("Your MEMORY.md"), "{content}");
 
-        // A task of the ED's own, or one set in a copy's turn (no reply_target): nothing it writes
+        // A task of the ED's own, or one set in a copy's turn (it takes no answer): nothing it writes
         // is sent, and its block says so.
         for conversation in [
             Value::Null,
             json!({
                 "thread_id": "thread:sha256:quote",
                 "io_node": "IO.imap.laura@motherbee",
-                "reply_target": null
+                "takes_answer": false
             }),
         ] {
             let answer = node

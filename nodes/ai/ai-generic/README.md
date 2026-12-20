@@ -233,8 +233,8 @@ A Digital Executive's conscious keeps its ED's tasks
   ```
 
 - **Where it was set** is the turn's, never the model's (the AI SDK's `TurnOrigin`): its
-  conversation (`CapabilityConversation::of_turn`: the thread, the person, the IO node and its
-  `reply_target`). On a task's own turn, the task's.
+  conversation (`CapabilityConversation::of_turn`: the thread, the person, the IO node, the ICH it
+  came by, the medium's type and whether it takes an answer). On a task's own turn, the task's.
 - **Who reaches them:** the conscious through its four tools ([Tools](#tools)), and the turn a task
   is due in ([Messages](#messages)); the operator and Archi read them with SY.admin's timer list
   (`GET /hives/<hive>/timer/timers?owner_l2_name=<node>`). Nothing but the conscious writes them.
@@ -408,15 +408,16 @@ come from one source, never mixed field by field:
   Its blocks are the MEMORY.md block, then the task's: `A task of yours is due now:` (with how
   late, past a minute by the node's clock: `due now, 12 min late:`), the task in its template, and
   `Your answer goes to that conversation. Do the task now, or move it (task_move).` when the answer
-  can reach a person (the conversation names an IO node and carries a `reply_target`), or else that
+  can reach a person (the conversation names an IO node and takes an answer), or else that
   nothing written there is sent to anyone; then what the ED has open in `EVENTS.md` (its lines, the
   newest within 4 KiB; no block with none), with the ask to close the one this turn finishes before
   it answers (since 0.1.193, FINDINGS A-458). Nothing of the conversation's memory
   comes with it: a fire has no thread for the router, so `what` holds what the ED needs then. Its
   tools are any turn's, in the task's conversation. Its answer is a `user` message on the fire's
   trace (the AI SDK's `build_task_answer`), which the runtime sends into the task's conversation as
-  the ED: to its IO node, for its person, in its thread, with its `reply_target`. A task set in no
-  conversation sends nothing (an INFO line); one whose conversation has no `reply_target`, as one
+  the ED: to its IO node, for its person, by its ICH, in its thread; the node goes on from the
+  conversation's last message (docs/ich-and-identifiers-v1.md §6.2). A task set in no
+  conversation sends nothing (an INFO line); one whose conversation takes no answer, as one
   set in a copy's turn, sends nothing either, with a WARN: a promise not kept. A turn that cannot
   run (the node not configured, no engine) or fails answers nothing, with a WARN: a task's turn
   never sends an error, which would reach a person who did not write. A task the runtime loses (a

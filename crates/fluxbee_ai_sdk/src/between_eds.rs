@@ -265,9 +265,9 @@ pub fn internal_conversation(thread: &str, ed: &str, node: &str) -> CapabilityCo
         thread_id: thread.to_string(),
         person_ilk: Some(ed.to_string()),
         io_node: node.to_string(),
+        ich: None,
         channel: Some(INTERNAL_CHANNEL.to_string()),
-        entrypoint: None,
-        reply_target: None,
+        takes_answer: false,
     }
 }
 

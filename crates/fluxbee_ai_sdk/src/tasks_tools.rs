@@ -1805,12 +1805,8 @@ pub(crate) mod tests {
             "ok": true,
             "thread_id": "thread:sha256:nueva",
             "person_ilk": request["person_ilk"].as_str().or(holder).unwrap_or(PROVISIONED),
-            "context": {"io": {
-                "channel": "email",
-                "entrypoint": {"kind": "address", "id": "laura@acme.example"},
-                "conversation": {"kind": "thread", "id": "thread:sha256:nueva"},
-                "reply_target": {"kind": "mail_new", "params": {"thread": "thread:sha256:nueva"}}
-            }}
+            "ich": "ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab",
+            "channel": "email"
         })
     }
 
@@ -1926,8 +1922,8 @@ pub(crate) mod tests {
             person_ilk: Some(PEDRO.to_string()),
             io_node: MAILBOX.to_string(),
             channel: Some("email".to_string()),
-            entrypoint: Some(json!({"kind": "address", "id": "laura@acme.example"})),
-            reply_target: Some(json!({"kind": "mail_reply", "params": {"message_id": "<q@x>"}})),
+            ich: Some("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab".to_string()),
+            takes_answer: true,
         }
     }
 
@@ -2160,16 +2156,20 @@ pub(crate) mod tests {
                 "{gone}: its case says whom it concerns"
             );
         }
-        // The turn's conversation, with the three its IO takes the answer by (FINDINGS A-422).
+        // The turn's conversation: its thread, its person, its node, the ICH it came by and its
+        // medium's type, with no address and no way back (docs/ich-and-identifiers-v1.md §6.2).
         assert_eq!(
             payload["conversation"],
             serde_json::to_value(conversation()).unwrap()
         );
         assert_eq!(payload["conversation"]["channel"], json!("email"));
         assert_eq!(
-            payload["conversation"]["entrypoint"],
-            json!({"kind": "address", "id": "laura@acme.example"})
+            payload["conversation"]["ich"],
+            json!("ich:5d1f0c3e-2222-4c2b-9d3e-0123456789ab")
         );
+        for gone in ["entrypoint", "reply_target"] {
+            assert!(payload["conversation"].get(gone).is_none(), "{gone}");
+        }
         let set_at = payload["set_at_utc_ms"].as_i64().expect("set_at");
         assert!(set_at >= before && set_at <= Utc::now().timestamp_millis());
 
@@ -2178,7 +2178,7 @@ pub(crate) mod tests {
         assert_eq!(
             answer["opened"],
             json!(format!(
-                "Case {case_id} opened, for Pedro Ruiz (pedro@client.example), in this \
+                "Case {case_id} opened, for Pedro Ruiz, in this \
                  conversation."
             ))
         );
@@ -2193,7 +2193,7 @@ pub(crate) mod tests {
             [CasePerson {
                 ilk: PEDRO.to_string(),
                 role: CaseRole::For,
-                label: "Pedro Ruiz (pedro@client.example)".to_string(),
+                label: "Pedro Ruiz".to_string(),
             }]
         );
         assert_eq!(
@@ -2789,7 +2789,7 @@ pub(crate) mod tests {
                 .expect("an object"),
             payload: json!({"type": "text", "content": "Mandale esto a Ana el lunes.",
                 "attachments": [pedido]}),
-            writer: "Juan Perez (juan@acme.example)".to_string(),
+            writer: "Juan Perez".to_string(),
         };
         let origin = TurnOrigin {
             forwardable: Some(forwardable.clone()),
@@ -2811,7 +2811,7 @@ pub(crate) mod tests {
         assert_eq!(
             answer["keeps"],
             json!(
-                "The alarm keeps pedido.pdf and the message of Juan Perez (juan@acme.example) to \
+                "The alarm keeps pedido.pdf and the message of Juan Perez to \
                  forward, for its turn."
             )
         );
@@ -2861,7 +2861,7 @@ pub(crate) mod tests {
             "{block}"
         );
         assert!(
-            block.contains("the message of Juan Perez (juan@acme.example) to forward"),
+            block.contains("the message of Juan Perez to forward"),
             "{block}"
         );
         // Moved in its turn, the alarm keeps them again.

@@ -122,6 +122,21 @@ fn sanitize_reply_context(context: Option<Value>, options: ReplyContextOptions) 
     if !options.preserve_final_response_contract {
         obj.remove("final_response_contract");
     }
+    // The answer to a message an IO brought names that message, by the id its node gave it, and
+    // gives back nothing else the node wrote of it (docs/ich-and-identifiers-v1.md §6.2): how an
+    // answer goes is the node's own datum, read in its index by the thread and that id. With
+    // `meta.ich`, `meta.thread_id` and `meta.dst_ilk`, which the reply keeps, it is all a message
+    // to send says.
+    if let Some(io) = obj.remove("io") {
+        let answered = io
+            .pointer("/message/id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let Some(id) = answered {
+            obj.insert("io".to_string(), json!({ "in_reply_to": id }));
+        }
+    }
     // A reply to another ED's message is its answer, whatever the message was, and carries no pass
     // (docs/digital-executive-v1-layer-3.md, step 3's build).
     if obj.contains_key(BETWEEN_EDS_KEY) {
@@ -1114,14 +1129,43 @@ mod tests {
             Some(json!({
                 "response_envelope": {"kind":"json_object_v1"},
                 "final_response_contract": {"kind":"json_object_v1"},
-                "reply_target": {"kind":"demo"},
+                "trace": [],
             })),
             ReplyContextOptions::default(),
         )
         .expect("context should stay object");
         assert!(sanitized.get("response_envelope").is_none());
         assert!(sanitized.get("final_response_contract").is_none());
-        assert!(sanitized.get("reply_target").is_some());
+        assert!(sanitized.get("trace").is_some());
+    }
+
+    /// docs/ich-and-identifiers-v1.md §6.2: an answer names the message it answers, by the id its
+    /// IO node gave it, and gives back nothing else the node wrote of it.
+    #[test]
+    fn a_reply_names_the_message_it_answers_and_gives_back_nothing_else_of_the_ios() {
+        let came = json!({
+            "io": {
+                "channel": "email",
+                "sender": {"kind": "user", "name": "Ana López"},
+                "conversation": {"kind": "thread"},
+                "message": {"id": " mon@acme.example ", "parts": 1, "takes_answer": true},
+                "notice": {"kind": "copy"},
+            },
+            "trace": [],
+        });
+        let sanitized =
+            sanitize_reply_context(Some(came), ReplyContextOptions::default()).expect("a context");
+        assert_eq!(
+            sanitized,
+            json!({"io": {"in_reply_to": "mon@acme.example"}, "trace": []})
+        );
+        // A message with no id of its node's: no `io` at all.
+        let bare = sanitize_reply_context(
+            Some(json!({"io": {"channel": "email"}, "trace": []})),
+            ReplyContextOptions::default(),
+        )
+        .expect("a context");
+        assert_eq!(bare, json!({"trace": []}));
     }
 
     #[test]
@@ -1130,7 +1174,7 @@ mod tests {
             Some(json!({
                 "response_envelope": {"kind":"json_object_v1"},
                 "final_response_contract": {"kind":"json_object_v1"},
-                "reply_target": {"kind":"demo"},
+                "trace": [],
             })),
             ReplyContextOptions {
                 preserve_final_response_contract: true,
@@ -1139,7 +1183,7 @@ mod tests {
         .expect("context should stay object");
         assert!(sanitized.get("response_envelope").is_none());
         assert!(sanitized.get("final_response_contract").is_some());
-        assert!(sanitized.get("reply_target").is_some());
+        assert!(sanitized.get("trace").is_some());
     }
 
     /// A reply to another ED's message is its answer, with the same case, and never carries the
@@ -1198,7 +1242,7 @@ mod tests {
                 context: Some(json!({
                     "response_envelope": {"kind":"json_object_v1"},
                     "final_response_contract": {"kind":"json_object_v1"},
-                    "reply_target": {"kind":"demo"},
+                    "trace": [],
                 })),
                 ..Meta::default()
             },
@@ -1216,7 +1260,7 @@ mod tests {
         let context = reply.meta.context.expect("reply context");
         assert!(context.get("response_envelope").is_none());
         assert!(context.get("final_response_contract").is_some());
-        assert!(context.get("reply_target").is_some());
+        assert!(context.get("trace").is_some());
     }
 
     #[test]
@@ -1339,7 +1383,9 @@ mod tests {
     }
 
     /// A WF's block and an evaluation are the request's: an answer carries neither back, only its
-    /// own evaluation. The cycle's trace goes on with it (docs/message-trace-v1.md).
+    /// own evaluation. The cycle's trace goes on with it (docs/message-trace-v1.md). What an IO
+    /// node wrote of the message stays behind as well: this one had no id of its node's to answer
+    /// (docs/ich-and-identifiers-v1.md §6.2).
     #[test]
     fn a_reply_never_carries_the_requests_wf_block_or_evaluation() {
         let request = Message {
@@ -1367,18 +1413,13 @@ mod tests {
                             "to": "WF.sales.invoice@worker1"}]);
         let mut reply =
             build_reply_message_runtime_src(&request, json!({"type":"text","content":"hello"}));
-        assert_eq!(
-            reply.meta.context,
-            Some(json!({"io": {"channel": "api"}, "trace": trace}))
-        );
+        assert_eq!(reply.meta.context, Some(json!({"trace": trace})));
 
         // Its own evaluation goes beside the rest of its context.
         set_reply_evaluation(&mut reply, json!({"area": "sales"}));
         assert_eq!(
             reply.meta.context,
-            Some(
-                json!({"io": {"channel": "api"}, "trace": trace, "evaluation": {"area": "sales"}})
-            )
+            Some(json!({"trace": trace, "evaluation": {"area": "sales"}}))
         );
         let mut bare = build_reply_message_runtime_src(
             &Message {
