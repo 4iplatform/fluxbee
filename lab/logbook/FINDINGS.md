@@ -97,9 +97,9 @@ no change required
   its own in SY.identity; a message carries the connection's ICH and the writer's ILK, no address; the
   reply route lives in the IO node's index; a registration completes the ILK the person has. The design:
   docs/ich-and-identifiers-v1.md. Four stages before io.slack goes on (identity's store; one person, one
-  ILK; the message; naming whom to write to), nothing backward compatible; then A-517. Stage 1
-  (identity's store) is written on its branch, not released: its release recreates identity on 8.x,
-  which waits for the operator's word (medium).
+  ILK; the message; naming whom to write to), nothing backward compatible; then A-517. Stages 1
+  (identity's store) and 2 (one person, one ILK) are written on their branches, not released: their
+  one release recreates identity on 8.x, which waits for the operator's word (medium).
 - A-519 🔵 To ask, before stage 1's release: nothing ends a channel. A node that connects another
   channel leaves its old one on the ED, and a retired node's channel stays, enabled, naming a node that
   is gone (low today, medium once a message carries the ICH).
@@ -107,8 +107,11 @@ no change required
   its add and its node's own enable, and nothing sends false (low).
 - A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
   that still sends `add_channels` gets ok and no channel; the deploy ops refuse one (low).
+- A-523 🔵 To ask, with A-515's stage 2: a registration whose phone a contact of the tenant wrote from
+  answers `ADDRESS_TAKEN`, where the operator's edit with the same phone merges the contact (low).
 - A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
   registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
+  Gone with A-515's stage 2, when it is live.
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
 - A-379 🔵 A channel a person already holds, added under a new id, answers `DUPLICATE_ICH`; the same
   for a node's `add_channels` (low). Gone with A-515's stage 1, when it is live.
@@ -1262,6 +1265,15 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
+### A-523 🔵 [SY.identity] to ask, with A-515's stage 2 — A registration's phone does not join the contact who wrote from it
+
+**Found 2026-12-20,** building A-515's stage 2; read in the code. Stage 2 makes the operator's edit join a contact by phone: `ILK_UPDATE_PERSON` with a phone a contact of the tenant wrote from merges the contact into the person (`check_person_phone_free`, src/bin/sy_identity.rs). A registration does not: `register_ilk` and `merge_registration` check the phone with `check_phone_free`, which allows the registered ILK and the contact its *email* found, so a phone another contact holds answers `ADDRESS_TAKEN`, and so does the Cloud signup's phone (`provision_signup`).
+
+- **What the design says:** docs/ich-and-identifiers-v1.md §8.2 lists three cases where two ILKs join, and the phone is in the third alone ("the operator adds to a person an email or a phone that a temporary held"); the first two name the email (*"el email solamente es el que une"*, said of the account's). A registration's phone is not written either way. So stage 2 built the edit and left the registration as it was.
+- **The case:** a customer writes by WhatsApp first (a contact with the phone), then registers with an email and that same phone. The registration is refused, naming the phone as another person's; the operator has to register without the phone and add it by edit, which merges.
+- **Two ways:** (1) a registration's phone merges the contact, as its email does: one rule for both identifiers, and a registration then may take in two contacts (the email's and the phone's); (2) it stays the operator's edit alone, since a phone typed in a form proves less than an address a link was sent to, and the refusal says what to do next.
+- **Not built alone:** it changes who can join two people, which is the operator's to decide (low; no data is lost either way).
+
 ### A-522 🔵 [docs] low — SY.admin's page says its action table is generated; it is kept by hand
 
 **Found 2026-12-19,** reviewing A-515's stage 1 docs; compared with a script. docs/nodes/sy-admin.md's "Action table" says "Generated from `INTERNAL_ACTION_REGISTRY` … and `admin_action_summary`", and "A few long descriptions are cut to their first sentence". Nothing generates it: no script writes it and no check reads it.
@@ -1616,7 +1628,27 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
 
 - **2026-12-19, stage 2 started, no code yet: what it settles is written before its code** (docs/ich-and-identifiers-v1.md §11.2, fdcae5bd on `coa/ich-2-one-person-one-ilk`, cut from stage 1's e26c5b4c). Three of its items are the build's own choices, told to the operator in chat and **accepted** (*"sobre las elecciones okey"*): a merged ILK leaves no record of its own, only the alias; an alias always points straight at the ILK that stays (a later merge rewrites it); the alias table has a limit, and a merge that does not fit is refused before anything changes. The same message asked how much of the stage is code and whether the token allowance reaches stages 1 and 2: stage 1's commit is 34 code files (+10175 −7648) and 25 pages (+1237 −714), checked by the build box and GitHub CI, installed nowhere; stage 2's code and the release with the 8.x reset do not fit in what is left, so neither is started (a reset cut midway would leave the Cloud developer's hive broken).
 
-**Pending:** stage 1's release (the operator's word on the points above), then stages 2 to 4, each with its docs and its gate on 8.x (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
+- **2026-12-20, the build's stage 2 WRITTEN, not released: one person, one ILK.** One commit, 808d267a, on `coa/ich-2-one-person-one-ilk` (30 files, on top of stage 1's e26c5b4c; the working commits were on `wip/ich-2-check`).
+  - **What it builds** (docs/ich-and-identifiers-v1.md §11.2, as built):
+    - SY.identity: a merged ILK leaves no record, only its alias `{canonical_ilk_id, merged_at_ms}`, which never ends and points straight at the ILK that stays. The alias's TTL, its collector and `identity.merge_alias_ttl_secs` are gone. A merge past `identity.max_ilk_aliases` answers `ALIAS_TABLE_FULL` before anything changes; a merged ILK's id answers `ILK_ID_TAKEN` to a registration.
+    - Who is joined: a Cloud signup whose email a contact of the tenant wrote from is that contact (`created: false`, their ILK); an account's registration takes in the contacts of other tenants who hold its email (the one merge between tenants, answered in `merged_from`); `ILK_UPDATE_PERSON` with a phone a contact wrote from merges the contact, as an email did.
+    - The shapes: database schema 10 (`identity_ilk_aliases` with `merged_at`), the shared memory's region version 9 (`IlkAliasEntry` with `merged_at`, in its three copies), sync version 3. Nothing converts.
+    - One comparison, in the SDK: `IlkAliases`, `canonical_ilk_from_*`, `same_person_from_*`, `person_names_from_*`; Go has `CanonicalIlk` and `SamePerson`. Every read by ILK follows the alias, in both SDKs.
+    - Its users: an ED's cases are found by any name of their person and keep the ILK they were opened under; WF compares its instance's person through identity and names the ILK that stays in what it writes; the router follows an alias whenever it was written; SY.cloud's `get_ilk` by a merged id answers the ILK that stays, and `list_ilks` needs no alias filter.
+  - **Checked on the build box** (fb-build, `wip/ich-2-check`): `cargo check` of every target in both workspaces, clippy with warnings denied in both, Go in six modules, the root workspace's tests, SY.identity's database test against a real PostgreSQL and the IO workspace's tests on 16b72627; SY.identity's 232 tests again on 6f1f4d0b, whose only change was two of them. Three things failed on the way, none in the product's Rust code:
+    - a new Go test asked the SDK to take `ILK:` in upper case, which the Rust SDK refuses. The Go SDK now reads an ILK id as Rust does (the prefix as written, the uuid in its 36 characters), so `LookupIlk` no longer takes a bare uuid; no caller passed one.
+    - two of stage 1's tests ran into stage 2's rules (a signup from a contact's tenant made a second person; a registered account stood beside another tenant's contact with its email). Both were rewritten to the new rule.
+  - **Decided by me while building, for the operator to see:**
+    1. A merge source that holds a channel is refused (`INVALID_MERGE_SOURCE`): nothing of a merged record is kept, and a channel is its node's ILK's or an ED's, never a contact's.
+    2. The SDK follows the alias in every read by ILK, so no reader had to change: the IO skeleton's lookups, `speaks_as`, SY.cloud's `get_ilk`.
+    3. An ED's cases read who is who from the shared memory at each query. When it cannot be read, an ILK is itself alone, with a WARN: the case is not found under the other name until the memory reads again, and nothing is written wrong.
+    4. The join between tenants happens when the account is registered, not at the signup's provision: a pending signup takes nobody in (§11.2's point 6 says "when an account is registered").
+    5. A third fixture, go/fluxbee-go-sdk/testdata/identity_layout/alias_entry.json, pins the alias table and the region's table offsets for the three copies: Go now reads a table that sits after two it does not read.
+  - **Not done, against §11.2's point 10, told to the operator:** a message an ED sends into a conversation it kept (an answer, a task's fire) still names the kept ILK in `dst_ilk`, where the point asks for the ILK that stays. WF does it. Nothing delivers by that field today (the IO answers by the conversation's reply route; SY.storage records it as it comes; SY.cognition reads the person by it, which follows the alias). Stage 3 rewrites what a message to send names, so it is done there once.
+  - **Found on the way:** A-523 (a registration's phone does not join the contact who wrote from it). A-511 is gone with this stage.
+  - **GitHub CI green on 808d267a** (2026-12-20 04:36Z: rust-tests in both workspaces with the database step, go-tests and the two guards). A docs commit follows it on the branch, d2351186: the design record's note on the point above. The throwaway `wip/ich-2-check` is deleted, here and on GitHub.
+
+**Pending:** the one release of stages 1 and 2 (the operator's word on stage 1's points above: 8.x's deletion list, and A-519 with A-520; A-523 can wait), with its gate on 8.x; then stages 3 and 4, each with its docs and its gate (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 
@@ -1650,6 +1682,8 @@ Once its person is confirmed, an IO registers its address on it (`register_addre
 An ED keeps a case's people by their ILK (`case_people`, and `case_conversations.person_ilk`), and compares it as it is (`of_person`, `arrived`, crates/fluxbee_ai_sdk/src/cases.rs). Nothing on the AI side follows an ILK that became another. A contact who wrote first becomes a registered person in two ways. (1) A registration with their email (`register_human`): the person's ILK is another one, which a mail finds first since A-455; the contact's temporary ILK is not merged, since `register_ilk` looks for the email in `identification.email` (`ilk_holding_email`, src/bin/sy_identity.rs) and a contact holds it as a channel `email` of the tenant, so it also stays in `list_ilks`. (2) `update_person`'s `emails` (A-503), which merges the contact and leaves its ILK an alias for an hour. Either way, in a new thread the turn does not mark the case as the writer's, and by A-486's rule the ED does not bring it up: someone who asks for their own quote is asked what they write about. In the thread the case holds, the case is shown, but their message does not renew its reply route. To talk: a registration absorbs the contact that holds its email in the tenant, as `update_person` does, and the ED's cases follow a merge (the SDK reads the alias region since A-507). The Slack IO's topic 3 rests on it, for a Slack member registered after they wrote (docs/io/io-slack-v1.md) (low; found 2026-12-15 preparing that topic, read in the code, not seen live).
 
 **The root, and the way** (2026-12-15, the Slack IO's topic 3; the operator: *"es un ICH mas que se crea relacionado al ID de slack.. lo demas ya existe"*): a registration looks for its email in `identification.email` alone (`ilk_holding_email`), never among the ICHs, where a contact holds it, so one person ends up with two ILKs. It must find the ILK that has that email as an ICH of the tenant and complete that one: the person's ILK does not change, and their cases stay theirs. What is left is `update_person`'s merge, of two ILKs that already exist: the ED's cases must follow its alias. It goes with the Slack IO's build, which brings people who write before they are registered.
+
+**2026-12-20, gone with A-515's stage 2 (written, not released):** a Fluxbee Cloud signup whose email a contact of the tenant wrote from is that contact, under the ILK they wrote with; and where two ILKs are joined, the alias never ends and the ED's cases are found by any name of their person (`CasePeople`, crates/fluxbee_ai_sdk/src/cases.rs). To check live at the release's gate: a contact with an open case registers, and the case is still theirs.
 
 ### A-510 🔵 [texts] — Names and comments that drifted
 
