@@ -685,8 +685,10 @@ two parties (`Inbound::message`, `nodes/io/skeleton/src/inbound.rs`). The Go SDK
 
 ### 9.2 ich
 
-`meta.ich` names the channel. IO nodes set `<channel>://<entrypoint id>` (`Inbound::message`,
-`nodes/io/skeleton/src/inbound.rs`); SY.edge stamps the
+`meta.ich` names the channel: the connection a message came by, and the one a message to send goes
+by. An IO node sets its own ICH, `ich:<uuid>`, on every message it brings (`Inbound::message`,
+`nodes/io/skeleton/src/inbound.rs`), and takes a message to send only when its `meta.ich` is that
+one (docs/ich-and-identifiers-v1.md §6.1, §11.3); SY.edge stamps the
 ICH of its public URL on every request it forwards (`src/bin/sy_edge.rs`). The identity layer's
 ICH ids are `ich:<uuid v5>` of `<channel type>:<outside name>`, the channel's type and what names
 the channel outside, both trimmed and in lower case (`stable_ich_id`). The router does not read

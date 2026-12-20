@@ -390,8 +390,9 @@ The work goes case by case.
   - The ILK travels intact inside the message, for the agent's memory and the IO node's delivery.
   - Since 0.1.90 the engine refuses `target_ref`, a destination computed from data: a WF sends
     only to node names written in the definition (wf-orchestration-v1 §5.1).
-- **Answering later a person who wrote before:** the WF keeps that message's `context.io` (its
-  `reply_target`) in its state. When the timer fires, it sends the result to the IO node with it.
+- **Answering later a person who wrote before:** the WF keeps the person and the ICH their message
+  came by. When the timer fires, it sends the result to the IO node with them and the thread, and
+  the node goes on from the conversation's last message (docs/ich-and-identifiers-v1.md §6.2).
   The review confirms the engine allows it.
 - **Writing first to a person who never wrote** stays with the IO family (FINDINGS A-114).
   - The WF sends to the IO node by its name, with the person's ILK, which is known because the
@@ -400,7 +401,8 @@ The work goes case by case.
 - **Already there:**
   - a WF can ask an agent for a structured answer (`meta.context.response_envelope`), so the
     agent returns fields (when to remind, whether to escalate) and the WF acts on them;
-  - a WF sees the IO node's `context.io`, with its `reply_target`.
+  - a WF sees the IO node's `context.io`: the medium's type, the conversation's kind, the message
+    and who wrote it by name.
 - **Broken today (FINDINGS A-116):** a WF placed in front of a conversation loses the person and
   the conversation for the agent.
 - **The full review of the WF** is in [wf-orchestration-v1](wf-orchestration-v1.md) (2026-10-27).

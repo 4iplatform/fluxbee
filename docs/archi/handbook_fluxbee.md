@@ -423,8 +423,11 @@ Common guards:
     names the WF. To the person's own IO node (the one whose message started the instance; another IO node of
     `start_from`, the team's say, is not the person's), it names the person as
     `dst_ilk`, and the person's channel as `ich`.
-  - It carries no `io` context: when an agent's answer to it must reach a person, write the
-    person's `io` context, kept in `state` from their message, in `meta.context.io`.
+  - It carries no `io` context and needs none (docs/ich-and-identifiers-v1.md §6.2). What goes to
+    the person's IO node finds its way by the person (`dst_ilk`), the connection (`ich`) and the
+    thread, which the engine writes: the node keeps its own index of conversations. An agent's
+    answer to a person's message names it (`meta.context.io.in_reply_to`) and is delivered as the
+    answer to that message; anything else goes on from the conversation's last message.
 - **`forward`** sends the event's message, or the one kept under `message`, as it was received. Its
   fields are `target`, `message`, `meta.context`, `vars`, `menu` and `subject`.
   - The payload goes byte for byte. The meta goes too, the `src_ilk` of whoever speaks included,
@@ -629,8 +632,10 @@ runs it, and each compiles as it stands: a test compiles every definition in thi
 - **A reply may be empty.** Every forward of an agent's reply is guarded with
   `event.context.evaluation.reply != ''`. An option that changes the state has two transitions: one
   with a reply, one without.
-- **A send to an agent whose answer must reach the person** writes the person's `io` context, kept
-  in `state.io` from their first message.
+- **Nothing of the person's `io` context is written back.** What goes to the person's IO node goes
+  by the person, the connection and the thread the engine names. Keep `event.context.io` in
+  `state` only for a fact the WF shows someone: the medium (`channel`) or the person's name
+  (`sender.name`).
 - **Every instance ends.** An `idle` timer closes a conversation nobody writes in, as soon as the
   solution needs. Without one, the WF closes a conversation that went quiet, with no timer pending,
   after its `idle_timeout`.
@@ -748,9 +753,8 @@ reply in its post's thread back to the instance's thread.
   "terminal_states": ["closed", "failed"],
   "states": [
     {
-      "name": "start", "description": "Keeps the person's io context; the first message goes to sales.",
+      "name": "start", "description": "The first message goes to sales.",
       "entry_actions": [
-        {"type": "set_variable", "name": "io", "value": "event.context.io"},
         {"type": "forward", "target": "AI.sales@worker1", "menu": {"help": "A discount above 10% needs the team's approval.", "options": [{"name": "answer"}, {"name": "consult"}]}},
         {"type": "emit_internal_event", "meta": {"msg": "STARTED"}}
       ],
@@ -778,11 +782,11 @@ reply in its post's thread back to the instance's thread.
       "transitions": [
         {"event_match": {"src": "IO.slack.team@motherbee"}, "guard": "true", "actions": [{"type": "forward", "target": "AI.sales@worker1", "menu": {"options": [{"name": "decided"}, {"name": "wait"}, {"name": "answer_team"}]}}]},
         {"event_match": {"src": "IO.api.shop@worker1"}, "guard": "true", "actions": [{"type": "forward", "target": "AI.sales@worker1", "menu": {"options": [{"name": "answer"}]}}]},
-        {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.option == 'decided'", "target_state": "talking", "actions": [{"type": "forward", "target": "IO.api.shop@worker1", "meta": {"context": {"io": {"$ref": "state.io"}}}}]},
+        {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.option == 'decided'", "target_state": "talking", "actions": [{"type": "forward", "target": "IO.api.shop@worker1"}]},
         {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.option == 'wait'", "actions": []},
         {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.option == 'answer_team'", "actions": [{"type": "forward", "target": "IO.slack.team@motherbee", "subject": "same"}]},
-        {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.reply != ''", "actions": [{"type": "forward", "target": "IO.api.shop@worker1", "meta": {"context": {"io": {"$ref": "state.io"}}}}]},
-        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'no_decision'", "target_state": "talking", "actions": [{"type": "send_message", "target": "AI.sales@worker1", "meta": {"msg": "NO_DECISION", "context": {"io": {"$ref": "state.io"}}}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "Nobody of the team decided your question. Tell the person that you could not confirm it yet."}}]}
+        {"event_match": {"src": "AI.sales@worker1"}, "guard": "event.context.evaluation.reply != ''", "actions": [{"type": "forward", "target": "IO.api.shop@worker1"}]},
+        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'no_decision'", "target_state": "talking", "actions": [{"type": "send_message", "target": "AI.sales@worker1", "meta": {"msg": "NO_DECISION"}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "Nobody of the team decided your question. Tell the person that you could not confirm it yet."}}]}
       ]
     },
     {"name": "closed", "description": "The conversation ended.", "entry_actions": [], "exit_actions": [], "transitions": []},
@@ -791,10 +795,12 @@ reply in its post's thread back to the instance's thread.
 }
 ```
 
-- Sales' answer to the team's message carries the team's `io` context, since an agent answers
-  where it was asked. So everything that goes from sales to the person while the team is consulted
-  writes the person's, `meta.context.io` from `state.io`. Without it, an IO node that places a
-  reply by its `reply_target` (io.wapp) drops the decision.
+- Sales' answer to the team's message names that message as the one it answers
+  (`meta.context.io.in_reply_to`), since an agent answers what it was asked. The person's IO node
+  does not know that id, so what goes from sales to the person while the team is consulted goes on
+  from the last message of the person's conversation. The WF writes nothing for it: the IO node
+  takes a message by its `meta.ich` and its thread, and finds the way in its own index
+  (docs/ich-and-identifiers-v1.md §6.2).
 
 **Atom 4, escalating the conversation.** For a person of the team who must take the conversation.
 - The team's io.slack shows the menu as a button. A click comes back with
@@ -812,9 +818,8 @@ reply in its post's thread back to the instance's thread.
   "terminal_states": ["closed", "failed"],
   "states": [
     {
-      "name": "start", "description": "Keeps the person's io context; the first message goes to sales.",
+      "name": "start", "description": "The first message goes to sales.",
       "entry_actions": [
-        {"type": "set_variable", "name": "io", "value": "event.context.io"},
         {"type": "forward", "target": "AI.sales@worker1", "menu": {"help": "A credit note needs a person of the team.", "options": [{"name": "answer"}, {"name": "handover"}]}},
         {"type": "emit_internal_event", "meta": {"msg": "STARTED"}}
       ],
@@ -843,11 +848,11 @@ reply in its post's thread back to the instance's thread.
       ],
       "exit_actions": [{"type": "cancel_timer", "timer_key": "quiet"}],
       "transitions": [
-        {"event_match": {"src": "IO.slack.team@motherbee"}, "guard": "!has(event.context.evaluation)", "actions": [{"type": "forward", "target": "IO.api.shop@worker1", "meta": {"context": {"io": {"$ref": "state.io"}}}}, {"type": "reschedule_timer", "timer_key": "quiet", "fire_in": "30m"}]},
-        {"event_match": {"src": "IO.slack.team@motherbee"}, "guard": "event.context.evaluation.option == 'handback'", "target_state": "talking", "actions": [{"type": "send_message", "target": "IO.slack.team@motherbee", "subject": "end", "meta": {"msg": "TEAM_END"}, "payload": {"type": "text", "content": "Handed back to the agent."}}, {"type": "forward", "target": "AI.sales@worker1", "meta": {"context": {"io": {"$ref": "state.io"}}}, "menu": {"help": "The team handed the conversation back to you, with this note. Tell the person what was done.", "options": [{"name": "answer"}]}}]},
+        {"event_match": {"src": "IO.slack.team@motherbee"}, "guard": "!has(event.context.evaluation)", "actions": [{"type": "forward", "target": "IO.api.shop@worker1"}, {"type": "reschedule_timer", "timer_key": "quiet", "fire_in": "30m"}]},
+        {"event_match": {"src": "IO.slack.team@motherbee"}, "guard": "event.context.evaluation.option == 'handback'", "target_state": "talking", "actions": [{"type": "send_message", "target": "IO.slack.team@motherbee", "subject": "end", "meta": {"msg": "TEAM_END"}, "payload": {"type": "text", "content": "Handed back to the agent."}}, {"type": "forward", "target": "AI.sales@worker1", "menu": {"help": "The team handed the conversation back to you, with this note. Tell the person what was done.", "options": [{"name": "answer"}]}}]},
         {"event_match": {"src": "IO.api.shop@worker1"}, "guard": "true", "actions": [{"type": "forward", "target": "IO.slack.team@motherbee", "subject": "same"}, {"type": "reschedule_timer", "timer_key": "quiet", "fire_in": "30m"}]},
         {"event_match": {"src": "AI.sales@worker1"}, "guard": "true", "actions": []},
-        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'quiet'", "target_state": "talking", "actions": [{"type": "send_message", "target": "IO.slack.team@motherbee", "subject": "end", "meta": {"msg": "TEAM_END"}, "payload": {"type": "text", "content": "The case went quiet; it went back to the agent."}}, {"type": "send_message", "target": "AI.sales@worker1", "meta": {"msg": "TEAM_QUIET", "context": {"io": {"$ref": "state.io"}}}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "The conversation with the team went quiet, and it is yours again. Tell the person, and help them as you can."}}]}
+        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'quiet'", "target_state": "talking", "actions": [{"type": "send_message", "target": "IO.slack.team@motherbee", "subject": "end", "meta": {"msg": "TEAM_END"}, "payload": {"type": "text", "content": "The case went quiet; it went back to the agent."}}, {"type": "send_message", "target": "AI.sales@worker1", "meta": {"msg": "TEAM_QUIET"}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "The conversation with the team went quiet, and it is yours again. Tell the person, and help them as you can."}}]}
       ]
     },
     {"name": "closed", "description": "The conversation ended.", "entry_actions": [], "exit_actions": [], "transitions": []},
@@ -870,9 +875,8 @@ date or a reminder. Guard the time's shape before setting the timer. The minimum
   "terminal_states": ["closed", "failed"],
   "states": [
     {
-      "name": "start", "description": "Keeps the person's io context; the first message goes to invoice.",
+      "name": "start", "description": "The first message goes to invoice.",
       "entry_actions": [
-        {"type": "set_variable", "name": "io", "value": "event.context.io"},
         {"type": "forward", "target": "AI.invoice@worker1", "menu": {"options": [{"name": "answer"}, {"name": "issued", "description": "You issued the invoice.", "params": {"invoice_number": {"type": "string"}, "due_in": {"type": "string", "description": "When it falls due, such as 2m, 1h or 30d."}}}]}},
         {"type": "emit_internal_event", "meta": {"msg": "STARTED"}}
       ],
@@ -901,7 +905,7 @@ date or a reminder. Guard the time's shape before setting the timer. The minimum
       "transitions": [
         {"event_match": {"src": "IO.api.shop@worker1"}, "guard": "true", "actions": [{"type": "forward", "target": "AI.invoice@worker1", "menu": {"options": [{"name": "answer"}, {"name": "issued", "description": "You issued the invoice.", "params": {"invoice_number": {"type": "string"}, "due_in": {"type": "string", "description": "When it falls due, such as 2m, 1h or 30d."}}}]}}]},
         {"event_match": {"src": "AI.invoice@worker1"}, "guard": "event.context.evaluation.reply != ''", "actions": [{"type": "forward", "target": "IO.api.shop@worker1"}]},
-        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'payment_due'", "target_state": "notifying", "actions": [{"type": "send_message", "target": "AI.payments@worker1", "meta": {"msg": "PAYMENT_DUE", "context": {"io": {"$ref": "state.io"}}}, "vars": {"invoice_number": {"$ref": "state.invoice_number"}}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "The invoice in vars.invoice_number fell due and was not paid. Tell the person."}}]}
+        {"event_match": {"msg": "TIMER_FIRED"}, "guard": "event.timer_key == 'payment_due'", "target_state": "notifying", "actions": [{"type": "send_message", "target": "AI.payments@worker1", "meta": {"msg": "PAYMENT_DUE"}, "vars": {"invoice_number": {"$ref": "state.invoice_number"}}, "menu": {"options": [{"name": "answer"}]}, "payload": {"type": "text", "content": "The invoice in vars.invoice_number fell due and was not paid. Tell the person."}}]}
       ]
     },
     {
@@ -2265,7 +2269,7 @@ its date and time now, in its zone. Removing the ED takes its tasks with its con
   task. Nothing but its conscious writes its timers, and SY.admin's timer routes only read.
 - **A task not done is logged:** a fire SY.timer could not deliver within its hour is its
   `timer_fire_lost`. A task the conscious loses is its WARN, naming the ED, the task and its due
-  time: an answer that cannot reach its person (its conversation has no `reply_target`, as a task
+  time: an answer that cannot reach its person (its conversation takes no answer, as a task
   set in a copy's turn), and a fire it could not take or run as it stopped.
 
 ### 4.5 Secrets and vault (Model D')

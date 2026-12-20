@@ -1,9 +1,13 @@
 # WF orchestration v1: the WF as Fluxbee's deterministic interconnection
 
-> **Replaced in part (the operator's decisions of 2026-12-19; not built yet):** §5.4.10's name for what an
-> instance keeps of the message that started it: `person_ich` is the connection's ICH, not the person's, and
-> takes its own name. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md) §9 and §10. §5.3.4,
-> the way back belongs to the IO node, stands, and that doc's §6.2 makes it the rule for every IO.
+> **Replaced in part (the operator's decisions of 2026-12-19; built in the ICH revamp's stage 3):**
+> §5.4.10's name for what an instance keeps of the message that started it: `person_ich` is the connection's
+> ICH, not the person's, and is stored as `ich`. See [the ICH and a person's identifiers](ich-and-identifiers-v1.md)
+> §9, §10 and §11.3. §5.3.4, the way back belongs to the IO node, stands, and that doc's §6.2 makes it the rule
+> for every IO: a WF writes nothing of the person's `context.io` in what it sends (no `reply_target`, no
+> `meta.context.io` from `state.io`, as this doc's sections and the example's earlier versions did); the engine
+> names the person, the connection and the thread, and an agent's answer names the message it answers
+> (`context.io.in_reply_to`). The example `wf.sales.invoice` is in that shape from 0.0.4.
 
 **Status:**
 - **The direction** was agreed with the operator on 2026-10-27; the conversation is in

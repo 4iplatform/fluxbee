@@ -880,6 +880,105 @@ only asks that the phone is a phone. SY.cloud passes on identity's refusals as b
 checked with two registered people: the second registers with the first's phone, is registered, holds no `phone`
 identifier, and shows `claimed_phone`.
 
+### 11.3 Stage 3, the message: what it settles
+
+Written 2026-12-20 with its code, from §6 and the code as 0.1.221 left it. Built by parts on the branch
+`coa/ich-3-the-message`: the IO skeleton and the mail node; the ED's software; WF's name.
+
+**What the code did before it:**
+
+- **The skeleton wrote addresses in every message.** `meta.ich` was `<channel>://<address>`, and
+  `meta.context.io` held the node's own address (`entrypoint`), the writer's (`sender.id`), the conversation's
+  (`conversation.id`) and the way back (`reply_target`).
+- **The way back travelled with the message.** The ED's software copied the context into its answer, and kept
+  `entrypoint` and `reply_target` with a conversation: in a case, in a task's payload in SY.timer, in a door's
+  request. The node read the route in the message it was asked to send, and told a message was its own by its
+  `entrypoint`.
+- **The mail node answered two ways:** by the route in the message, or by its index when the ED had opened the
+  conversation.
+- **A case named a person with their address,** `Juan Perez (juan@acme.example)`, read in identity.
+
+**What it settles:**
+
+1. **A message that comes in.** `meta.ich` is the node's own ICH, `ich:<uuid>`, made of the medium's type and
+   the node's own name outside (`stable_ich_id`), the id identity holds for its channel. `meta.context.io` is
+   `{channel, conversation: {kind}, sender: {kind, name}, message: {id, parts, timestamp, takes_answer}}`, with
+   the IO's own data beside them (the mail's `notice`). The skeleton's names in `io` are `channel`, `sender`,
+   `conversation`, `message`, `in_reply_to`, `cc` and `forward`; an IO's own datum takes none of them.
+2. **`sender.name`** is the name the medium showed; for a writer with none, the part of their address before
+   its `@`; for an address with no `@` and no name it is left out. It is never an address.
+3. **`message.takes_answer`** is true when the arrival gave a way to answer: not a bounce, a machine's mail, or
+   a mail that loops. A copy takes one, and its `notice` says the ED was only copied.
+4. **A message to send says four things:** `meta.dst_ilk`, `meta.ich`, `meta.thread_id` and, when it answers a
+   message, `meta.context.io.in_reply_to`, the id the node gave that message. With them go what the ED asks of
+   the node: `cc` (addresses until stage 4) and `forward`. The node reads nothing else of `io`.
+5. **The node's index** is the skeleton's: `conversations.db`, SQLite, in the node's own directory, mode 0600.
+   `conversations(thread_id, last_reply, last_at_ms)` keeps how each conversation goes on, and
+   `messages(thread_id, id, reply)` how each message is answered. A reply's `params` are the medium's own data,
+   kept as the channel gave them. A message that takes no answer does not move a conversation's way. A
+   conversation is kept 400 days after its last message, coming or going. A node that cannot open the file keeps
+   the index in memory and says so in its log.
+6. **How the node routes** (`own_route`): a message whose `meta.ich` is not its own ICH is not its own. With
+   `in_reply_to` it answers that message; without it, or when the index no longer has that message, it goes on
+   from the conversation's last message. The channel is told which (`Outbound.answers`).
+7. **One refusal, `no_conversation`,** replaces `no_reply_target`: the ICH is another connection's, the message
+   names no thread, the node has no such conversation, none of its messages takes an answer, or the index was
+   not read. The ED is told the message did not go, as before.
+8. **The open** (`CONVERSATION_OPEN`) answers `{ok, thread_id, person_ilk, ich, channel}` and no context. The
+   node keeps the opening's way in its index, so the first message goes by the thread.
+9. **The mail node answers one way** (`answered`): the answer to a mail answers that mail, by what the skeleton
+   kept of it; any other message goes on from the conversation's last mail.
+10. **The mail keeps its own index too.** `threads.db` stays as it is: which conversation each mail of the
+    mailbox is in, and each conversation's last mail by time. It is the mailbox's reading, not a way back: it
+    places a mail that names any part of its thread, it knows the mails the skeleton never took and the ones the
+    ED sent, and it is read again from the mailbox when it is lost. So "the conversation's last mail" is read
+    there, and the skeleton's index is asked only which message is answered. §6.2's point 4 said the mail would
+    keep in the skeleton's index what `threads.db` keeps; as built there are two files, each with its own datum.
+11. **The ED's conversation** (`CapabilityConversation`) is `{thread_id, person_ilk, io_node, ich, channel,
+    takes_answer}`: in a case, in a task's payload, in a door's request. Its answer to a message keeps
+    `meta.ich`, `meta.thread_id` and the person, and of `io` gives back `in_reply_to` alone. An answer that
+    comes later (a task that is due, a door's result) takes the ICH from the conversation and names no message.
+12. **A case names a person by name alone** (`person_label`): identity's name; else the name the medium showed
+    in their message; else the part of their address before its `@`, the node's own rule; their ILK only when
+    identity holds nothing a name can be made of. An address the model names (`case_tell`) is looked up in
+    identity, as a mail's writer is, never read in a label.
+13. **A forward takes its new shape here,** for it copies an arrival's: `{ich, src_ilk, channel, sender,
+    message: {id, timestamp}, payload}`. The node tells by `ich` whether the message came by itself. Any other it
+    folds into the text as `Forwarded from <name> (<channel>), <time>:`, with `someone` for no name. A mail the
+    mailbox no longer has takes its `From` line from the mail's own header in its text.
+14. **WF** keeps the connection's ICH under its name, `ich` (store's schema 10). One kept before that named an
+    address is dropped. A definition writes nothing of the person's `context.io` in what it sends: the engine
+    already names the person (`dst_ilk`), the connection (`ich`) and the thread toward the person's IO node,
+    and an agent's answer names the message it answers. The example `wf.sales.invoice` (0.0.4) and the
+    handbook's WFs no longer carry `meta.context.io` from `state.io`; one that still does is delivered the same,
+    for the node reads only `in_reply_to`, `cc` and `forward` of it. What the example shows the team of the
+    person is the medium and their name.
+15. **SY.storage, SY.cognition and Archi** needed no change: they keep and show `meta.ich` as it comes, which
+    is now `ich:<uuid>`, and the model that tags a conversation gets no address.
+
+**What is stored in the shape before:**
+
+- **A case's conversation and a task's payload** of the shape before read as a conversation that takes no
+  answer and came by no ICH: nothing is sent by them, and a due task says so in the log. `cases.db` keeps its
+  columns. On 8.x the EDs' cases and tasks are deleted with the release.
+- **The node's index starts empty.** A conversation from before the release is unknown to it until its person
+  writes again; an answer or a task for it meanwhile is refused with `no_conversation`.
+
+**What stays for stage 4:** the copies are addresses; a pass's contact still carries `<channel>://<address>`
+and shows it; writing first still looks an address up in identity, and tells several people of one name apart
+by their addresses. The pass names the identifier identity has for the contact on the medium, no longer the
+one their last message came from.
+
+**Limits:** a node whose `conversations.db` is lost cannot go on in its old conversations until each person
+writes again. Two people of one case whose names are equal are told apart only by what the model read. A WF's
+message to an IO node that is not the person's (a team's channel: a consult, a handover) names no ICH and is
+on a thread that node never saw, so an IO built on the skeleton refuses it; the skeleton takes no WF post
+(`subject`, a menu) yet, before this stage either (FINDINGS A-528).
+
+**On 8.x after it:** Ana writes on Monday, Laura answers and leaves a task; Juan answers all and adds Marta;
+the task's reminder leaves as an answer to Juan's mail, with Marta. The message Laura got holds no address in
+its fields, and neither do the case's lines nor the task's payload.
+
 ## 12. Open
 
 - **The frontdesk's circuit (FINDINGS A-517).** Its two ends are built: the policy sends a message whose ILK is

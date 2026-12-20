@@ -772,7 +772,7 @@ the ledger and the logbook.
   (`speaks_as`, a Digital Executive's conscious; docs/digital-executive-v1-stage-2.md §6.1), and
   `dst_ilk` = the incoming `src_ilk`; an agent booted without an ILK sends no `src_ilk`, never the
   human's. SY.frontdesk.gov uses the same builders. Nothing routes on a
-  reply's `src_ilk` (IO nodes reply by `meta.context.io.reply_target`; the identity pre-resolve
+  reply's `src_ilk` (IO nodes take a reply by its `meta.ich` and its thread; the identity pre-resolve
   only runs on Resolve). Archi labels replies by `src_ilk` and will show the agent.
   - Cognition's binding compares ILK weights: both participants weigh 1.0 whatever the direction,
     or every reply would look like a topic shift.
