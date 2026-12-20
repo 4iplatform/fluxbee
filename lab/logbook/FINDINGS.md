@@ -1667,7 +1667,7 @@ Where A-513's inventory (2026-12-18, read in the code) found the other idea: WF 
   - **Found on the way:** A-523 (a registration's phone does not join the contact who wrote from it). A-511 is gone with this stage.
   - **GitHub CI green on 808d267a** (2026-12-20 04:36Z: rust-tests in both workspaces with the database step, go-tests and the two guards). A docs commit follows it on the branch, d2351186: the design record's note on the point above. The throwaway `wip/ich-2-check` is deleted, here and on GitHub.
 
-**Pending:** the one release of stages 1 and 2 (the operator's word on stage 1's points above: 8.x's deletion list, and A-519 with A-520; A-523 can wait), with its gate on 8.x; then stages 3 and 4, each with its docs and its gate (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
+**Pending:** the one release of stages 1 and 2 with the end of a channel (A-519 and A-520, decided and written 2026-12-20, 42a89846 on `coa/ich-2b-end-of-a-channel`). The operator's word of 2026-12-20: delete what the install needs; before deleting, they see the exact list of what goes on 8.x. A-523 can wait. With its gate on 8.x; then stages 3 and 4, each with its docs and its gate (docs/ich-and-identifiers-v1.md §11); then the frontdesk's circuit (A-517) and the Slack IO's stage 2 (medium; found 2026-12-18).
 
 ### A-514 🔵 [IO/skeleton] — An IO born with an empty credential says "a credential is gone"
 
