@@ -511,32 +511,43 @@ def cmd_deploy(a):
         if ended:
             phases.append((ended, elapsed))
 
-    mark("== snapshots")
-    snapshot_all(a.snapshot, a.drop)
+    if a.resume:
+        # A deploy that stopped after its install: no snapshot (the one taken before the install
+        # is the release's) and no install, the rest of the deploy.
+        code, out, _ = vm_bash(hives()[PRIMARY], "dpkg-query -W fluxbee")
+        if code or v not in out:
+            sys.exit("--resume: the motherbee holds %s, not %s" % (out.strip() or "no package", v))
+        installed = None
+        mark("== resumed: the motherbee holds fluxbee %s" % v)
+    else:
+        if not a.snapshot:
+            sys.exit("--snapshot is required (only --resume goes without one)")
+        mark("== snapshots")
+        snapshot_all(a.snapshot, a.drop)
 
-    mark("== apt install fluxbee=%s on %s" % (v, PRIMARY), "snapshots")
-    # The seed's NOTE lines say which base runtime keeps a hand-published current (FINDINGS A-122).
-    code, out, _ = vm_bash(hives()[PRIMARY], (
-        "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive "
-        "apt-get install -y -qq fluxbee=%s >/tmp/fluxbee-install.log 2>&1; "
-        "grep -h 'NOTE: base runtime' /tmp/fluxbee-install.log | sed 's/^ *//'; "
-        "dpkg-query -W fluxbee" % v))
-    for line in out.strip().splitlines():
-        print("  " + line)
-    if code or v not in out:
-        sys.exit("install failed")
-
-    installed = "apt install on the motherbee"
-    if a.after_install:
-        # A step the release needs between its install and its first use, such as emptying the
-        # database of an SY.identity that reads another schema (lab/identity-empty-db.sh).
-        mark("== after the install: %s" % a.after_install, installed)
-        code, out = run_script(hives()[PRIMARY], a.after_install)
+        mark("== apt install fluxbee=%s on %s" % (v, PRIMARY), "snapshots")
+        # The seed's NOTE lines say which base runtime keeps a hand-published current (FINDINGS A-122).
+        code, out, _ = vm_bash(hives()[PRIMARY], (
+            "apt-get update -qq >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive "
+            "apt-get install -y -qq fluxbee=%s >/tmp/fluxbee-install.log 2>&1; "
+            "grep -h 'NOTE: base runtime' /tmp/fluxbee-install.log | sed 's/^ *//'; "
+            "dpkg-query -W fluxbee" % v))
         for line in out.strip().splitlines():
             print("  " + line)
-        if code:
-            sys.exit("the after-install script failed (%s)" % code)
-        installed = "the after-install script"
+        if code or v not in out:
+            sys.exit("install failed")
+
+        installed = "apt install on the motherbee"
+        if a.after_install:
+            # A step the release needs between its install and its first use, such as emptying the
+            # database of an SY.identity that reads another schema (lab/identity-empty-db.sh).
+            mark("== after the install: %s" % a.after_install, installed)
+            code, out = run_script(hives()[PRIMARY], a.after_install)
+            for line in out.strip().splitlines():
+                print("  " + line)
+            if code:
+                sys.exit("the after-install script failed (%s)" % code)
+            installed = "the after-install script"
 
     mark("== waiting for the motherbee admin on %s" % v, installed)
 
@@ -1008,7 +1019,9 @@ def main():
     s = sub.add_parser("publish"); s.add_argument("version"); s.set_defaults(fn=cmd_publish)
     sub.add_parser("build-done").set_defaults(fn=cmd_build_done)
     s = sub.add_parser("deploy"); s.add_argument("version")
-    s.add_argument("--snapshot", required=True, help="name of the snapshot taken on every VM first")
+    s.add_argument("--snapshot", help="name of the snapshot taken on every VM first")
+    s.add_argument("--resume", action="store_true", help="the motherbee already holds the version "
+                   "(a deploy that stopped after its install): no snapshot, no install, the rest")
     s.add_argument("--drop", help="the snapshot to delete where a VM already has its one")
     s.add_argument("--after-install", help="a local script run on the motherbee right after its "
                    "install, before the wait for its admin; the deploy stops if it fails")
