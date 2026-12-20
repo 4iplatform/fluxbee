@@ -94,7 +94,7 @@ no change required
   restored; to see. To talk, with the frontdesk's reinforced process (low).
 - A-515 🟡 the ICH revamp, decided 2026-12-19, its build under way: stages 1 (identity's store) and 2
   (one person, one ILK), with the end of a channel (A-519, A-520) and A-523, LIVE in 0.1.220
-  (2026-12-20) and checked live with the EDs born again (r220_gate.py: 72 checks pass; A-527 found).
+  (2026-12-20) and checked live with the EDs born again (r220_gate.py: 60 checks pass; A-527 found).
   Next in code: stage 3 (the message), then stage 4 (naming whom to write to), then A-517. The
   design: docs/ich-and-identifiers-v1.md (medium).
 - A-527 🟡 After two ILKs are joined, the ED is shown the contact's case under the contact's old name
