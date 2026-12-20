@@ -185,6 +185,10 @@ no change required
   the office's network.
 - B-26 🟡 The mail server's spam checks get no answer from Spamhaus: its lists refuse public resolvers,
   and the router's gives nothing either. A resolver of its own on the mail server is the usual way.
+- B-28 🔴 The new server logs memory errors on one module, growing; the NAS stopped answering at
+  00:51:53Z on 2026-12-20 and Cloud's machine (VM 301) has written nothing to its disk since: its
+  site accepts connections and says nothing. Not the tenants' removal (17 h later). Not touched:
+  the Cloud developer's, on Monday; the module is the operator's (high).
 - B-27 🟡 The egress's internet probe asks https://fluxbee.ai, an address of the office's own public
   block that the egress cannot reach: it reads "internet unreachable — DEGRADED" every 65 s since
   2026-10-22 while the internet works.
@@ -14296,6 +14300,18 @@ router reviews.
   move too, with the router's resolver.
 - **Pending:** a resolver of its own on the mail server (for example unbound), which asks the name servers
   directly; then the same test answers 127.0.0.2.
+
+### B-28 🔴 OPEN (found 2026-12-20) — The new server logs memory errors on one module, the NAS stopped answering once, and Cloud's machine has not written to its disk since
+
+**Found 2026-12-20,** answering the operator's question (Cloud's site `cloud.fluxbee.ai` stopped working: was it the removal of the tenants on 8.x?). Everything below was read, nothing changed; VM 300 and VM 301 are the Cloud developer's and were not entered.
+
+- **Cloud's machine (VM 301, fbc-cloud) stalled at 00:55Z on 2026-12-20,** 17 hours before the tenants' removal and 0.1.220's install (18:16Z). The hypervisor's graphs: its last disk write is at 00:55Z, none since (VM 102 and the others write every minute); its CPU fell from 2.2% to 0.8% and what it sends from 38 to 4 B/s. It is `running`, up for 3.1 days (no restart), its agent answers, it answers ping, and its ports 80 and 443 accept a connection and then say nothing (no TLS hello in 75 s). Seen the same from the LAN, from the motherbee and from outside.
+- **The NAS at that minute:** the host's log at 00:51:53Z (19:51:53 its time): `nfs: server 192.168.8.251 not responding, still trying`, three times. The machines' disks are qcow2 files there (B-23). The other machines went on; VM 301's disk I/O did not come back.
+- **The server's memory:** `fb-pve0011` logs corrected memory errors on one module all the time, `CPU_SrcID#0_Ha#0_Chan#1_DIMM#1` (EDAC), with `Memory failure: 0x…: unhandlable page` lines. In a 20 minute window: 56 machine-check notices on 12-18, 202 on 12-19, 266 on 12-20: it grows. This is the RAM module left pending at the lab's move.
+- **What ran on the hypervisor on 2026-12-20:** its task log holds my snapshots of VMs 100 to 103 at the deploy (and the old ones' removal) and the host's own apt update: nothing on VM 300 or VM 301. At 00:55Z the build box (VM 110) was compiling (41.6% CPU, the checks of A-515's stage 2): its disk load on the same NAS may have weighed on that NFS timeout; not proven either way.
+- **What the removal did take from Cloud, on the hive** (the list shown to the operator before it): the tenant NETest-b (5 people, 14 node ILKs, 13 deployment records, its two vault keys: an Anthropic one and an IMAP one), the tenant named by the developer's email (1 person), the empty tenants NETest and the one named by a test mailbox; and Cloud's door has another URL and token since 0.1.220 (`scratchpad/cloud-bearer-0.1.220.json`). SY.cloud's log holds no request of Cloud's from 2026-12-18 03:30Z to the install but the gates' own.
+- **Not touched, by the operator's word** (2026-12-20, a Sunday: *"si se complica no lo toques… noe va a tener que el lunes ver varias cosas"*): VM 301 is left as it is for the Cloud developer.
+- **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
 
 ### B-27 🟡 OPEN (found 2026-12-18) — The egress's internet probe asks an address the egress cannot reach
 
