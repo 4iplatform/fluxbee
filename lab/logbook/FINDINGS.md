@@ -189,9 +189,9 @@ no change required
   00:51:53Z on 2026-12-20 and Cloud's machine (VM 301) has written nothing to its disk since: its
   site accepts connections and says nothing. Not the tenants' removal (17 h later). Not touched:
   the Cloud developer's, on Monday; the module is the operator's (high).
-- B-29 🟡 The move of Fluxbee's and Cloud's machines to fb-pve0012 (the operator's plan): blocked by
-  the public network (no second cable, no `vmbr1` there) and by the internal networks being one
-  server's (the motherbee's package source is the build box's `fbint` address) (medium).
+- B-29 🟡 The move to fb-pve0012 (the operator's plan): Fluxbee's five machines moved live on
+  2026-12-20, the 12 made like the 11 (`vmbr1`, the internal networks). Left: Cloud's two machines,
+  its developer's; a network that joins the two servers' internal ones, the operator's (low).
 - B-27 🟡 The egress's internet probe asks https://fluxbee.ai, an address of the office's own public
   block that the egress cannot reach: it reads "internet unreachable — DEGRADED" every 65 s since
   2026-10-22 while the internet works.
@@ -14316,7 +14316,7 @@ router reviews.
 - **Not touched, by the operator's word** (2026-12-20, a Sunday: *"si se complica no lo toques… noe va a tener que el lunes ver varias cosas"*): VM 301 is left as it is for the Cloud developer.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
 
-### B-29 🟡 OPEN (2026-12-20) — Moving Fluxbee's and Cloud's machines to fb-pve0012: what it needs first
+### B-29 🟡 OPEN (2026-12-20; Fluxbee's machines MOVED the same day) — Moving Fluxbee's and Cloud's machines to fb-pve0012
 
 **The operator's plan, 2026-12-20** (after B-28): *"la idea es que se use el pve0011 para dev y pve0012 para prod, yo diría de dejar las máquinas de compilación en el 11 y pasar las de fluxbee y cloud al 12, tal vez hacer eso antes y después publicar, pero no más que eso"*. Read on the cluster the same day, nothing changed:
 
@@ -14327,6 +14327,14 @@ router reviews.
 - **Checked the same day:** Proxmox's own check of a move allows the six machines on the 12 for their disks (none local); it does not look at bridges. From the motherbee the build box's repo answers on both addresses, `10.10.10.50:8900` and `192.168.8.241:8900` (through the egress, 9 ms). The token may change that server (`Sys.Modify`, `SDN.Use`, `VM.Migrate`). Whether the public cable is in the 12's second card (`nic1`) cannot be read from the API.
 - **To know:** two servers make the quorum together: with the 11 off (the memory module's change), the 12 keeps its machines running but starts, stops and moves none until the 11 is back or the operator lowers the expected votes.
 - **The order proposed:** the cable and `vmbr1` on the 12; the motherbee's package source to the LAN address; the hive's five machines moved one by one (stopped, moved, started), the ingress last; a smoke; then 0.1.221's deploy. Cloud's machines with the Cloud developer.
+- **DONE 2026-12-20, on the operator's word** (*"aplicalo y probá… aplicá los cambios en el 12 para que quede acorde a infra como en el 11"*; the cable was already on the 12's second card; the package source by the LAN address: *"no necesitás si vamos con el update por 8.x"*):
+  - **The 12 made like the 11.** The bridge `vmbr1` created on `nic1` (no address) and that server's network reloaded (3.9 s; the 11 was not reloaded): the card's link came up at 1 Gb and the VNets `fbint` and `fbcint` read `available` there.
+  - **The package source.** The motherbee's `/etc/apt/sources.list.d/fluxbee.list` now names `http://192.168.8.241:8900` (the build box's LAN address, through the egress); `apt-get update` read it and 0.1.221 was the candidate. No spoke has a source.
+  - **The tools.** `lab/pve.py` and `lab/ops.py` read from the cluster which server a machine is on (`/cluster/resources`), so every command keeps naming the machine alone; `pve.py list` shows the server.
+  - **The move, live.** The two servers give the same processor flags (the two sets are equal), so each machine moved running, its memory only: fb-mail (104) 29 s, the egress (103) 37 s, the ingress (102) 38 s, worker1 (101) 41 s, the motherbee (100) 61 s, between 20:27Z and 20:34Z. The mail machine went first as the test: alone on the 12 it saw no peer (expected), and once the egress was there it reached the internet through it.
+  - **After it:** the four hives answer the motherbee at 0.1.220 (the two spokes about 90 s after the last move), `failed=0` on the four; from outside, the hive's door answers 404 at `/` and Archi 401 on the public address (so the 12's `vmbr1` carries it), port 25 opens, `list_tenants` through the door answers 200; the standing ED's two nodes keep the processes they had (nothing restarted).
+  - **Seen, no action:** each machine's kernel marks its TSC unstable after the move (the servers' processors run at 2.3 and 2.0 GHz) and stays on `kvm-clock`, which is the right clock. On the 12, `10.10.10.1` (the host's own address on `fbint`) answered no ping from a machine there, while on the 11 it does; no machine on 8.x uses it (its gateway is the egress, B-24).
+- **Left:** (1) Cloud's machines (300 and 301) stay on the 11: its developer's, with VM 301 stalled (B-28); the 12 is ready for them (`fbcint`, `vmbr1`), and the two move together, as they share `fbcint`. (2) The build box's internal address serves nobody while the hive is on the other server; the operator will join the two with a network on the servers' own cards (or the SDN can do it over the LAN with a VXLAN zone, at a smaller MTU inside). (3) The memory module of the 11 (B-28).
 
 ### B-27 🟡 OPEN (found 2026-12-18) — The egress's internet probe asks an address the egress cannot reach
 

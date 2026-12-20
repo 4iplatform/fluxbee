@@ -55,6 +55,10 @@ They are not optional: half of them cannot be changed comfortably later.
 | `fb-egress` | 2G / 2 / 20G | `10.10.10.40` | admin `192.168.8.240/24` |
 | `fb-build` | 8G / 4 / 80G | `10.10.10.50` | admin `192.168.8.241/24` (fixed by MAC in the router; its own exit, and the repo for the devs) *(outside the cluster)* |
 
+> **On 8.x since 2026-12-20 the build VM is on another server than the hive** (see §2): its
+> `10.10.10.50` is on that server's own `fbint` and the hive does not see it. The motherbee reads the
+> repo at the admin address, `http://192.168.8.241:8900`, through the egress.
+
 > **The build VM goes OUTSIDE the cluster, on purpose.** The plan for an integration failure is
 > *delete the cluster and start over*. If the `.deb` and the apt repo live inside it, every wipe
 > costs an hour of compiling. Outside, it survives.
@@ -102,6 +106,26 @@ B-24). There a machine's gateway is the egress, `10.10.10.40`, never `10.10.10.1
 
 ⚠️ **A "Simple" zone is local to the node.** It does not span the hosts of a Proxmox cluster.
 Multi-host needs VXLAN or EVPN.
+
+**8.x has two servers since 2026-12-20** (cluster `fluxbee-us`, FINDINGS B-29), by the operator's
+plan: `fb-pve0011` for development, `fb-pve0012` for the running systems.
+
+```text
+fb-pve0011  192.168.8.11   vmbr0 = nic2, vmbr1 = nic3   fb-build (110), the template (9000), Cloud's 300 + 301
+fb-pve0012  192.168.8.12   vmbr0 = nic0, vmbr1 = nic1   the hive: 100 fb-mb, 101, 102, 103, 104 fb-mail
+```
+
+- Every disk is on the NAS both servers mount, so a machine moves live, with its memory only
+  (29 to 61 s each on 2026-12-20). The two servers have the same processor flags.
+- `fbint` exists on each server and the two are **not** joined: the machines of one hive stay on
+  one server and move together. A machine alone on the other server sees none of its peers.
+- A server that never had the SDN applied lists the VNets as `pending`: reload its network
+  (`PUT /nodes/<node>/network`) before a machine goes there. `vmbr1` is made by hand on each server
+  (a bridge on the card that holds the public cable, no address).
+- `lab/pve.py` and `lab/ops.py` read from the cluster which server a machine is on: a command names
+  the machine, never the server.
+- With two servers the cluster needs both to have quorum: while one is off, the other keeps its
+  machines running but starts and moves none.
 
 ### 🔥 The most expensive trap of all — Proxmox nested on VMware
 
@@ -430,6 +454,7 @@ it finished; the file size halfway through says nothing.
 ```bash
 # on the motherbee VM
 echo "deb [trusted=yes] http://10.10.10.50:8900 ./" > /etc/apt/sources.list.d/fluxbee.list
+#   8.x since 2026-12-20: http://192.168.8.241:8900 (the build VM is on another server, see §2)
 apt-get update            # FULL (see 3.4)
 apt-get install -y fluxbee
 fluxbee-firstboot

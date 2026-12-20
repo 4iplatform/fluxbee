@@ -106,7 +106,22 @@ def api(method, path, data=None, timeout=30, quiet_errors=False):
                      "then set PVE_HOST=127.0.0.1." % (method, path, e.reason, HOST, PORT, PORT, HOST, PORT))
 
 
-def node():
+_VM_NODES = {}
+
+
+def node(vmid=None):
+    """The node to ask. With `vmid`, the node that machine is on now, read from the cluster (a
+    cluster's machines are on more than one node, and a migration moves them); a machine the
+    cluster does not list yet (a create) falls to PVE_NODE. Without, PVE_NODE or the single node."""
+    if vmid is not None:
+        key = str(vmid)
+        if key not in _VM_NODES:
+            _VM_NODES.clear()
+            for r in api("GET", "/cluster/resources?type=vm") or []:
+                if r.get("type") == "qemu" and r.get("node"):
+                    _VM_NODES[str(r.get("vmid"))] = r["node"]
+        if key in _VM_NODES:
+            return _VM_NODES[key]
     if NODE_ENV:
         return NODE_ENV
     nodes = api("GET", "/nodes") or []
@@ -114,6 +129,11 @@ def node():
         return nodes[0]["node"]
     names = ", ".join(n["node"] for n in nodes)
     sys.exit("multiple nodes (%s) — set PVE_NODE" % names)
+
+
+def forget_vm_node(vmid):
+    """After a migration: the next call reads where the machine is again."""
+    _VM_NODES.pop(str(vmid), None)
 
 
 def wait_task(upid, timeout=600):
@@ -147,16 +167,15 @@ def cmd_nodes(a):
 
 
 def cmd_list(a):
-    n = node()
-    vms = api("GET", "/nodes/%s/qemu" % n) or []
+    vms = [r for r in api("GET", "/cluster/resources?type=vm") or [] if r.get("type") == "qemu"]
     for v in sorted(vms, key=lambda x: x["vmid"]):
-        print("%-6s %-22s %-8s %s" % (
-            v["vmid"], v.get("name", ""), v.get("status", "?"),
+        print("%-6s %-22s %-8s %-12s %s" % (
+            v["vmid"], v.get("name", ""), v.get("status", "?"), v.get("node", ""),
             "template" if v.get("template") else ""))
 
 
 def cmd_status(a):
-    n = node()
+    n = node(a.id)
     st = api("GET", "/nodes/%s/qemu/%s/status/current" % (n, a.id))
     for k in ("name", "status", "qmpstatus", "uptime", "maxmem", "cpus", "ha"):
         if k in st:
@@ -202,26 +221,26 @@ def cmd_create(a):
 
 
 def cmd_start(a):
-    n = node()
+    n = node(a.id)
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/start" % (n, a.id), {}))
     print("  started %s" % a.id)
 
 
 def cmd_stop(a):
-    n = node()
+    n = node(a.id)
     act = "stop" if getattr(a, "force", False) else "shutdown"
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/%s" % (n, a.id, act), {}))
     print("  %s %s" % (act, a.id))
 
 
 def cmd_reboot(a):
-    n = node()
+    n = node(a.id)
     wait_task(api("POST", "/nodes/%s/qemu/%s/status/reboot" % (n, a.id), {}))
     print("  rebooted %s" % a.id)
 
 
 def cmd_destroy(a):
-    n = node()
+    n = node(a.id)
     try:
         api("POST", "/nodes/%s/qemu/%s/status/stop" % (n, a.id), {}, quiet_errors=True)
     except urllib.error.HTTPError:
@@ -247,7 +266,7 @@ def _snapshots_by_age(n, vmid):
 
 
 def cmd_snapshot(a):
-    n = node()
+    n = node(a.id)
     have = _snapshots_by_age(n, a.id)
     if len(have) >= MAX_SNAPSHOTS:
         sys.exit("  vm%s already has %d snapshots (rule: max %d). Delete the oldest first, on purpose:\n"
@@ -261,27 +280,27 @@ def cmd_snapshot(a):
 
 
 def cmd_delsnapshot(a):
-    n = node()
+    n = node(a.id)
     wait_task(api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (n, a.id, a.name)))
     print("  deleted snapshot %s of %s" % (a.name, a.id))
 
 
 def cmd_rollback(a):
-    n = node()
+    n = node(a.id)
     upid = api("POST", "/nodes/%s/qemu/%s/snapshot/%s/rollback" % (n, a.id, a.name), {})
     wait_task(upid)
     print("  rolled back %s -> %s" % (a.id, a.name))
 
 
 def cmd_snapshots(a):
-    n = node()
+    n = node(a.id)
     for s in _snapshots_by_age(n, a.id):
         print("%s  %-34s %s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(s.get("snaptime", 0))),
                                 s.get("name", ""), s.get("description", "")))
 
 
 def cmd_ip(a):
-    n = node()
+    n = node(a.id)
     try:
         r = api("GET", "/nodes/%s/qemu/%s/agent/network-get-interfaces" % (n, a.id), quiet_errors=True)
     except urllib.error.HTTPError:
@@ -294,7 +313,7 @@ def cmd_ip(a):
 
 
 def cmd_wait_agent(a):
-    n, t0 = node(), time.time()
+    n, t0 = node(a.id), time.time()
     while True:
         try:
             api("POST", "/nodes/%s/qemu/%s/agent/ping" % (n, a.id), {}, timeout=8, quiet_errors=True)
@@ -354,7 +373,7 @@ def _agent_exec(n, vmid, argv, input_data=None):
 
 
 def cmd_exec(a):
-    n = node()
+    n = node(a.id)
     # everything after `--` is the command; wrap in bash -lc unless --raw. The guest agent runs
     # without HOME (FINDINGS B-7): /root/.profile then sources "/.cargo/env" and every command
     # carries that error on stderr (it broke pollers). Set HOME explicitly, as B-7 prescribes.
@@ -378,7 +397,7 @@ def cmd_push(a):
     comments contain an em-dash). Encoding the bytes ourselves also makes binary
     files work, and never double-encodes (Proxmox only encodes when encode=1).
     """
-    n = node()
+    n = node(a.id)
     raw = open(a.local, "rb").read()
     if len(raw) > 900_000:
         sys.exit("  file too big for agent file-write (%d bytes). Serve it over HTTP "
@@ -390,7 +409,7 @@ def cmd_push(a):
 
 
 def cmd_pull(a):
-    n = node()
+    n = node(a.id)
     r = api("GET", "/nodes/%s/qemu/%s/agent/file-read?file=%s" % (n, a.id, urllib.parse.quote(a.remote)))
     content = r.get("content", "")
     if r.get("truncated"):

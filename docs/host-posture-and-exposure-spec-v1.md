@@ -195,8 +195,10 @@ Interfaces in PROD are static. DEV hives use DHCP (`lab/pve.py:176-177`).
 | `fb-ingress` | eth0 10.10.10.30/24 · eth1 71.182.182.80/24 (public) |
 | `fb-egress` | eth0 10.10.10.40/24 · eth1 192.168.8.240/24 (shared office LAN) |
 
-10.10.10.0/24 is flat. It also holds `fb-build` (10.10.10.50), which serves the apt repo, and the
-Proxmox host (10.10.10.1).
+10.10.10.0/24 is flat. Until 2026-12-20 it also held `fb-build` (10.10.10.50), which serves the apt
+repo, and the Proxmox host (10.10.10.1). Since then the hive's machines run on a second server whose
+own internal network holds only them: the motherbee reads the repo at `fb-build`'s office address
+(192.168.8.241) through the egress.
 
 | Host | Non-loopback listeners | Notes |
 |---|---|---|

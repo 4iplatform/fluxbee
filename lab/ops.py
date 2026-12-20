@@ -100,7 +100,8 @@ IDLE_FLOOR_MB = 2048
 
 def build_memory(floor_mb):
     """The build VM's balloon floor; when it is the build's, the whole VM given to it at once (QMP `balloon`)."""
-    n, vm = pve.node(), build_vm()
+    vm = build_vm()
+    n = pve.node(vm)
     pve.api("PUT", "/nodes/%s/qemu/%s/config" % (n, vm), {"balloon": floor_mb})
     raising = floor_mb > IDLE_FLOOR_MB
     if raising:
@@ -121,7 +122,7 @@ def build_memory(floor_mb):
 
 def vm_exec(vm, argv, quiet=False):
     """Run argv on the VM (as root, HOME set: FINDINGS B-7). Returns (code, out, err)."""
-    code, out, err = pve._agent_exec(pve.node(), vm, ["/usr/bin/env", "HOME=/root"] + argv)
+    code, out, err = pve._agent_exec(pve.node(vm), vm, ["/usr/bin/env", "HOME=/root"] + argv)
     if err and not quiet:
         sys.stderr.write(err if err.endswith("\n") else err + "\n")
     return code, out, err
@@ -469,10 +470,9 @@ def cmd_publish(a):
 # ---------------- deploy ----------------
 
 def snapshot_all(new, drop):
-    n = pve.node()
     plans = {}
     for hive, vm in hives().items():
-        have = pve._snapshots_by_age(n, vm)
+        have = pve._snapshots_by_age(pve.node(vm), vm)
         if len(have) >= MAX_SNAPSHOTS:
             oldest = have[0]["name"]
             if drop != oldest:
@@ -481,10 +481,10 @@ def snapshot_all(new, drop):
             plans[vm] = oldest
     # The new snapshot first, then the old one goes: a VM is never left without its backup.
     for hive, vm in hives().items():
-        pve.wait_task(pve.api("POST", "/nodes/%s/qemu/%s/snapshot" % (n, vm), {"snapname": new, "vmstate": 0}))
+        pve.wait_task(pve.api("POST", "/nodes/%s/qemu/%s/snapshot" % (pve.node(vm), vm), {"snapname": new, "vmstate": 0}))
         print("  vm%s: snapshot %s" % (vm, new))
         if vm in plans:
-            pve.wait_task(pve.api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (n, vm, plans[vm])))
+            pve.wait_task(pve.api("DELETE", "/nodes/%s/qemu/%s/snapshot/%s" % (pve.node(vm), vm, plans[vm])))
             print("  vm%s: dropped %s" % (vm, plans[vm]))
 
 

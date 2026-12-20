@@ -22,10 +22,10 @@
 
 | | **LAB** | **PROD** |
 |---|---|---|
-| Proxmox | `192.168.4.165` (PC-004-165), `192.168.4.157` (PC-004-157) | **`192.168.8.11`** (node `fb-pve0011`, bare metal since 2026-12-16; before, `192.168.8.207`, node `pve`) |
+| Proxmox | `192.168.4.165` (PC-004-165), `192.168.4.157` (PC-004-157) | **`192.168.8.11`** (node `fb-pve0011`, bare metal since 2026-12-16; before, `192.168.8.207`, node `pve`) + `192.168.8.12` (node `fb-pve0012`, the hive's machines since 2026-12-20; one cluster, either address answers the API) |
 | Use | experiment, break, validate | real service |
-| Build box | fb-build VM210 @165 · apt repo `192.168.4.200:8900` | fb-build VM110 (outside the cluster) · `10.10.10.50` (fbint) + `192.168.8.241` (vmbr0, fixed by MAC in the router since 2026-12-17; before, `.180`) · apt repo `:8900` — devs: `http://192.168.8.241:8900` |
-| Hives | 240–243 @157 | VMs 100 `motherbee` · 101 `worker1` · 102 `ingress1` · 103 `egress1` |
+| Build box | fb-build VM210 @165 · apt repo `192.168.4.200:8900` | fb-build VM110 (outside the cluster) · `10.10.10.50` (fbint) + `192.168.8.241` (vmbr0, fixed by MAC in the router since 2026-12-17; before, `.180`) · apt repo `:8900` — devs and, since 2026-12-20, the motherbee: `http://192.168.8.241:8900` |
+| Hives | 240–243 @157 | VMs 100 `motherbee` · 101 `worker1` · 102 `ingress1` · 103 `egress1` (on `fb-pve0012`; the build box stays on `fb-pve0011`) |
 | Network | 192.168.4.0/24 | 192.168.8.0/24, gw `192.168.8.1`, bridge `vmbr0` |
 | Exit to the internet | — | the egress, `10.10.10.40` inside and `192.168.8.240` outside, for the hive's machines and the mail server; the build box by its own `192.168.8.241`; the ingress and Cloud's page by their public addresses. The hosts have none but the time, on purpose (FINDINGS B-24) |
 | Host timezone | — | `America/New_York` (**the host journal is in EDT, the logbook in ART −03**) |
