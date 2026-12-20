@@ -103,8 +103,9 @@ no change required
 - A-519 🟡 Decided 2026-12-20, to build before the release of A-515's stages 1 and 2: a channel lives
   while its node connects it. It goes when its node connects another channel and when its node is
   retired (low today, medium once a message carries the ICH).
-- A-520 🔵 To ask, with A-519: nobody can turn a channel off. Its `enabled` flag is false only between
-  its add and its node's own enable, and nothing sends false (low).
+- A-520 🟡 Decided 2026-12-20, to build with A-519 before the release of A-515's stages 1 and 2: a
+  channel's `enabled` flag and `ICH_SET_ENABLED` go. A channel exists while its node connects it;
+  pausing one is stopping its node (low).
 - A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
   that still sends `add_channels` gets ok and no channel; the deploy ops refuse one (low).
 - A-523 🔵 To ask, with A-515's stage 2: a registration whose phone a contact of the tenant wrote from
@@ -1301,6 +1302,8 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **The talk's closed point 4.5** lists "whether it is enabled" in the ICH's row (the operator, 2026-12-19), so taking it out needs the operator's word.
 - **Two ways:** (1) take the flag and `ICH_SET_ENABLED` out: a channel exists while its node connects it, which with A-519 is one rule; (2) give it a use: the operator turns a channel off through SY.admin or Archi, and its IO stops taking and sending and says so in its status. Mine: (1); pausing a connection already exists as stopping its node.
 - **When:** (1) changes identity's shared memory and its database's schema, so it costs nothing if it goes before the first install of stage 1 on 8.x, and a second recreation after (low).
+- **Decided 2026-12-20 (the operator, in the talk on the end of a channel: *"si, sacamos la bandera"*):** way (1). The flag and `ICH_SET_ENABLED` go: a channel is written in one message and exists while its node connects it, A-519's rule. Pausing a channel is stopping its node, which keeps the channel. The door of Fluxbee Cloud is closed by taking its outside address away (`unexternalize`), as today. It changes the talk's closed point 4.5 (an ICH's row no longer says whether it is enabled). Way (2), an operator's switch, was left for the day a node connects several channels.
+  - **To build** with A-519, before the one release of A-515's stages 1 and 2.
 
 ### A-519 🔵 [SY.identity, IO skeleton] to ask, before stage 1's release — Nothing ends a channel
 
