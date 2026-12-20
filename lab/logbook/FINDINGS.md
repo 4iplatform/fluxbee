@@ -189,6 +189,9 @@ no change required
   00:51:53Z on 2026-12-20 and Cloud's machine (VM 301) has written nothing to its disk since: its
   site accepts connections and says nothing. Not the tenants' removal (17 h later). Not touched:
   the Cloud developer's, on Monday; the module is the operator's (high).
+- B-29 🟡 The move of Fluxbee's and Cloud's machines to fb-pve0012 (the operator's plan): blocked by
+  the public network (no second cable, no `vmbr1` there) and by the internal networks being one
+  server's (the motherbee's package source is the build box's `fbint` address) (medium).
 - B-27 🟡 The egress's internet probe asks https://fluxbee.ai, an address of the office's own public
   block that the egress cannot reach: it reads "internet unreachable — DEGRADED" every 65 s since
   2026-10-22 while the internet works.
@@ -14312,6 +14315,16 @@ router reviews.
 - **What the removal did take from Cloud, on the hive** (the list shown to the operator before it): the tenant NETest-b (5 people, 14 node ILKs, 13 deployment records, its two vault keys: an Anthropic one and an IMAP one), the tenant named by the developer's email (1 person), the empty tenants NETest and the one named by a test mailbox; and Cloud's door has another URL and token since 0.1.220 (`scratchpad/cloud-bearer-0.1.220.json`). SY.cloud's log holds no request of Cloud's from 2026-12-18 03:30Z to the install but the gates' own.
 - **Not touched, by the operator's word** (2026-12-20, a Sunday: *"si se complica no lo toques… noe va a tener que el lunes ver varias cosas"*): VM 301 is left as it is for the Cloud developer.
 - **To do:** the memory module out or replaced (the operator's, hardware); VM 301's restart and its disk's check (the Cloud developer's); then Cloud takes the new door and makes its tenants and keys again. Until the module is out, any machine of the host can be the next.
+
+### B-29 🟡 OPEN (2026-12-20) — Moving Fluxbee's and Cloud's machines to fb-pve0012: what it needs first
+
+**The operator's plan, 2026-12-20** (after B-28): *"la idea es que se use el pve0011 para dev y pve0012 para prod, yo diría de dejar las máquinas de compilación en el 11 y pasar las de fluxbee y cloud al 12, tal vez hacer eso antes y después publicar, pero no más que eso"*. Read on the cluster the same day, nothing changed:
+
+- **What is ready:** `fb-pve0012` is online in the cluster `fluxbee-us` (quorate), 63 GB of memory with 2 in use, the same Proxmox, a CPU of the same family (E5-2620; the machines run `cpu: host` from an E5-2630); the NAS storage `fluxbee-blob` is active on it and every machine's disk is there, so a move carries the memory alone; its log holds no memory error and no NFS timeout; the lab's token may migrate (`VM.Migrate`).
+- **Blocker 1, the public network:** `fb-pve0012` has one cabled card (`nic0`, bridge `vmbr0`, the LAN); `nic1` is down and there is no `vmbr1`. The ingress (VM 102, the hive's public address) and Cloud's machine (VM 301, its public address) hold a card on `vmbr1`. They cannot move until the second card is cabled to the public network and `vmbr1` exists there. Hardware: the operator's.
+- **Blocker 2, the internal networks are one server's:** `fbint` and `fbcint` are SDN VNets of `simple` zones: a machine on one server does not see one on the other through them. So (a) the hive's five machines (100 to 104) move together, the ingress with them; (b) the motherbee takes its packages from the build box at `http://10.10.10.50:8900`, an address on `fbint`: with the build box on the 11 and the hive on the 12, no deploy until that source is the build box's LAN address (192.168.8.241:8900, reached through the egress) or the zone spans both servers; (c) Cloud's build box (VM 300) and Cloud's machine (VM 301) share `fbcint` the same way: the Cloud developer's to decide.
+- **To know:** two servers make the quorum together: with the 11 off (the memory module's change), the 12 keeps its machines running but starts, stops and moves none until the 11 is back or the operator lowers the expected votes.
+- **The order proposed:** the cable and `vmbr1` on the 12; the motherbee's package source to the LAN address; the hive's five machines moved one by one (stopped, moved, started), the ingress last; a smoke; then 0.1.221's deploy. Cloud's machines with the Cloud developer.
 
 ### B-27 🟡 OPEN (found 2026-12-18) — The egress's internet probe asks an address the egress cannot reach
 
