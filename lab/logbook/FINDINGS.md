@@ -92,32 +92,24 @@ no change required
   destination sends for no one. A stranger who writes to an ED stays temporary until Fluxbee Cloud or an
   operator registers them. The operator (2026-12-19): a temporary ILK should not enter the ED, to be
   restored; to see. To talk, with the frontdesk's reinforced process (low).
-- A-515 🟡 the ICH revamp, decided 2026-12-19 (the talk's 9 points closed), its build under way: an ICH
-  is only the channel a node connects; what a person writes from is the person's identifier, a table of
-  its own in SY.identity; a message carries the connection's ICH and the writer's ILK, no address; the
-  reply route lives in the IO node's index; a registration completes the ILK the person has. The design:
-  docs/ich-and-identifiers-v1.md. Four stages before io.slack goes on (identity's store; one person, one
-  ILK; the message; naming whom to write to), nothing backward compatible; then A-517. Stages 1
-  (identity's store) and 2 (one person, one ILK) are written on their branches, not released: their
-  one release recreates identity on 8.x, which waits for the operator's word (medium).
-- A-519 🟡 Decided 2026-12-20, to build before the release of A-515's stages 1 and 2: a channel lives
-  while its node connects it. It goes when its node connects another channel and when its node is
-  retired (low today, medium once a message carries the ICH).
-- A-520 🟡 Decided 2026-12-20, to build with A-519 before the release of A-515's stages 1 and 2: a
-  channel's `enabled` flag and `ICH_SET_ENABLED` go. A channel exists while its node connects it;
-  pausing one is stopping its node (low).
+- A-515 🟡 the ICH revamp, decided 2026-12-19, its build under way: stages 1 (identity's store) and 2
+  (one person, one ILK), with the end of a channel (A-519, A-520) and A-523, LIVE in 0.1.220
+  (2026-12-20): identity recreated on 8.x, the door's registrations checked live. Not checked live yet,
+  until the tenant pruebas holds its AI keys (the operator loads them) and its EDs are born again: a
+  connected IO's channel and its ED's identifier, the end of a channel, a contact's merge by the
+  operator's edit, an ED's cases following the person. Next in code: stage 3 (the message), then
+  stage 4 (naming whom to write to), then A-517. The design: docs/ich-and-identifiers-v1.md (medium).
+- A-524 🔵 The documented step to empty SY.identity's database fails on a real installation: the
+  product's role cannot create a database, so SY.identity does not start after the drop. The docs and
+  the refusal's words say it is made again by itself (low; the lab's script makes it as postgres).
+- A-525 🔵 Publishing Cloud's door under another ICH on the same edge leaves the old ICH's URL open on
+  that edge, with its secret in the vault; only a move between edges closes the old door (low; a
+  one-time transition, closed by hand on 8.x).
+- A-526 🔵 `fluxbee-factory-reset` counts a problem for each legal entity: it tries to delete the ILK
+  alone, which identity refuses, though the tenant's purge takes it (low).
 - A-521 🔵 SY.cloud's `provision_node` drops a param it does not take and says nothing, so a Cloud
   that still sends `add_channels` gets ok and no channel; the deploy ops refuse one (low).
-- A-523 🔵 To ask, with A-515's stage 2: a registration whose phone a contact of the tenant wrote from
-  answers `ADDRESS_TAKEN`, where the operator's edit with the same phone merges the contact (low).
-- A-511 🔵 With the Slack IO: a contact who becomes a registered person leaves their open cases behind. The
-  registration makes a second ILK, where it must complete the one that has their email as an ICH (low).
-  Gone with A-515's stage 2, when it is live.
 - A-371 🔵 Moving a person to another tenant does not check the ILKs that work for them (low).
-- A-379 🔵 A channel a person already holds, added under a new id, answers `DUPLICATE_ICH`; the same
-  for a node's `add_channels` (low). Gone with A-515's stage 1, when it is live.
-- A-387 🔵 `ILK_UPDATE` and `ILK_ADD_CHANNEL` take an SY node's system ILK as their target (low). Gone
-  with A-515's stage 1, when it is live.
 - A-388 🔵 `ILK_REGISTER` can take an SY node's deterministic id before the primary holds it (low).
 - A-389 🔵 A publishing hive's name goes unchecked into a warning (low).
 - A-470 🔵 A worker's SY.identity fills its log while the motherbee is down (low).
@@ -1266,7 +1258,33 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   `config.xml`.
 - **Status:** built; the next join exercises it (the A-48 one).
 
-### A-523 🔵 [SY.identity] to ask, with A-515's stage 2 — A registration's phone does not join the contact who wrote from it
+### A-526 🔵 [packaging] low — The factory reset counts a problem for each legal entity
+
+**Found 2026-12-20,** removing every tenant on 8.x before 0.1.220 (on 0.1.219), with the installed `fluxbee-factory-reset`'s functions; read in the code. `user_ilks` (packaging/fluxbee-factory-reset) lists every ILK that is not `system` and not a surviving node's, a tenant's legal entity included. The ILK step then asks to delete it and SY.identity refuses: `INVALID_ILK_TYPE: a legal entity goes with its tenant, never on its own`. The reset counts one problem per legal entity, though its later step, the tenant's purge, takes the entity with it: on 8.x the check after the run was clean (21 system ILKs left).
+
+- **What it costs:** a reset of an installation with one legal entity ends saying it had a problem when it had none.
+- **The fix:** `user_ilks` leaves out `ilk_type == "legal_entity"` (it goes with its tenant), and the reset's check at the end still proves none is left.
+
+### A-525 🔵 [SY.admin, SY.edge] low — Publishing the door under another ICH leaves the old door's URL open
+
+**Found 2026-12-20,** publishing Cloud's door again after 0.1.220's install on 8.x; read in the code. `handle_publish_cloud_endpoint` (src/bin/sy_admin.rs) closes an old door only when the record named another edge (`close_moved_cloud_door`). After identity's recreation SY.cloud's channel has another ICH (the stage 1 way of making it), on the same edge: the publish opened `/e/<new ich>` and the old `/e/<old ich>` stayed open on the edge with its secret in the vault (`edge_channel_secret:<old ich>`).
+
+- **Seen live:** the old URL with the old token answered http 200 from the edge; SY.cloud refused the call (`UNAUTHORIZED: Cloud operation targeted an unexpected ICH`), so nothing was reachable through it. Closed by hand: `POST /channels/unexternalize` with the old ICH (`closed: true`) and the old vault key deleted; the old URL answers 404.
+- **Why low:** a door's ICH changes only when identity is recreated, a one-time transition of this release; SY.cloud refuses what the old door lets in.
+- **The fix, to pick:** (a) the publish closes every other exposure of the same edge whose owner is SY.cloud; (b) the release's notes carry the step, as this one's entry does. No hurry: nothing in the plan changes the door's ICH again.
+
+### A-524 🔵 [SY.identity, docs, packaging] low — The step that empties identity's database does not work as documented
+
+**Found 2026-12-20,** installing 0.1.220 on 8.x; read in the code. docs/nodes/sy-identity.md ("To empty the database") and SY.identity's refusal of an older schema both say: stop SY.identity, drop the database, start it, and *"it is made again, empty, at the next start"*. `ensure_database_exists` (src/bin/sy_identity.rs) does run `CREATE DATABASE`, but with the product's role, which `packaging/fluxbee-firstboot` creates as `LOGIN` alone; the databases are made by `postgres` (`createdb -O`). So on an installation made by the package, the role cannot make the database again.
+
+- **Seen live:** after the drop SY.identity did not come up (its unit restarting) until the database was made by hand as `postgres`, owned by the product's role; then it started at once, made the schema (7 tables) and held the root tenant and the system ILKs alone. The deploy's after-install step failed at its 60 s wait and the deploy was resumed (`ops deploy --resume`).
+- **The log does not say why:** each failed start logs `sy.identity primary cannot open its database; not starting` with `error="failed to ensure identity database exists: db error"`: the server's own words (the missing right) are lost in "db error" (23 times in 2 minutes on 8.x).
+- **Fixed in the lab's tool:** lab/identity-empty-db.sh makes the database as `postgres` with the owner the old one had. `ops deploy --resume` takes up a deploy whose motherbee already holds the version.
+- **To fix in the product (with the next release's code):** the docs' three steps and the refusal's words name the real step (make the database as the server's admin, owned by the product's role). To pick: the package carries the script (a `fluxbee-identity-empty-db` beside the factory reset), or the first boot gives the role the right to create databases. The first keeps the role as narrow as it is.
+
+### A-523 ✅ LIVE 0.1.220 (2026-12-20) [SY.identity] — A registration's phone does not join the contact who wrote from it
+
+**Decided 2026-12-20 (the operator: *"si, sin dudas igual que el email, al unir se junta toda la info"*), built (836e3918, in the release as 2165d993; docs/ich-and-identifiers-v1.md §11.2.2) and live in 0.1.220.** A phone typed at a registration does as a typed email: one nobody else of the tenant holds is written as the person's `phone` identifier; one another ILK holds stays theirs, refuses nothing and merges nothing, and is kept as `identification.claimed_phone`; the operator's edit with that phone merges the contact who wrote from it. Seen live through Cloud's door (r220_gate.py `door`, 9 PASS): a second person typing the first one's phone is registered as another ILK, holds no phone identifier, shows `claimed_phone` in `get_ilk_details`; the edit with a registered person's phone answers `ADDRESS_TAKEN`. Not seen live: the merge of a contact who wrote from the phone (no IO writes phones yet).
 
 **Found 2026-12-20,** building A-515's stage 2; read in the code. Stage 2 makes the operator's edit join a contact by phone: `ILK_UPDATE_PERSON` with a phone a contact of the tenant wrote from merges the contact into the person (`check_person_phone_free`, src/bin/sy_identity.rs). A registration does not: `register_ilk` and `merge_registration` check the phone with `check_phone_free`, which allows the registered ILK and the contact its *email* found, so a phone another contact holds answers `ADDRESS_TAKEN`, and so does the Cloud signup's phone (`provision_signup`).
 
@@ -1291,7 +1309,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
 - **The deploy ops refuse a param they do not list** (`CLOUD_DEPLOY_OP_PARAMS`, crates/fluxbee_sdk/src/cloud.rs; docs/io-cloud-api.md §5.11: "Each op takes only the params listed for it"). The older ops do not.
 - **Proposed:** every op refuses what it does not take, as §5.11's do. It changes Cloud's contract, so its notice goes on Cloud's page on the operator's word. Until then docs/io-cloud-api.md §9's 0.1.220 list says the two params are ignored.
 
-### A-520 🟡 [SY.identity] decided 2026-12-20, written, goes out with A-515's stages 1 and 2 — Nobody can turn a channel off
+### A-520 ✅ LIVE 0.1.220 (2026-12-20) [SY.identity] — Nobody can turn a channel off
+
+**Live in 0.1.220 (42a89846 in the release).** Seen live: SY.cloud's door channel reads `{channel_type, ich_id, node}`, with no `enabled` and no address; the door was published with no switch to turn on.
 
 **Found 2026-12-19,** building A-515's stage 1; read in the code.
 
@@ -1309,7 +1329,9 @@ Seen while fixing the A-37 e2e tests, reading `src/router/mod.rs` and `src/shm/m
   - `ICH_SET_ENABLED`, its answer, its permission and `ICH_NOT_FOUND` are gone. The IO skeleton and SY.cloud write their channel in one message.
   - The readers take a channel that exists: `mailbox_of`, and SY.admin's `externalize` and `publish_cloud_endpoint`, whose two refusals that asked for an enabled channel are gone. Archi's impersonation list no longer shows the flag.
 
-### A-519 🟡 [SY.identity, IO skeleton] decided 2026-12-20, written, goes out with A-515's stages 1 and 2 — Nothing ends a channel
+### A-519 ✅ LIVE 0.1.220 (2026-12-20) [SY.identity, IO skeleton] — Nothing ends a channel
+
+**Live in 0.1.220 (42a89846 in the release); its live check waits.** The code's tests passed on fb-build and GitHub CI. On 8.x no IO is connected yet after identity's recreation (the tenant pruebas waits for its AI keys, so no ED is born): a connection removed and ordered again, and a retired node's channels, are checked with the EDs' recreation (r220_gate.py `channel`).
 
 **Found 2026-12-19,** building A-515's stage 1; read in the code. `add_channel` (src/bin/sy_identity.rs) adds a channel to an ILK, or gives one it holds to the node that asks; no code takes a channel off an ILK but the ILK's own purge.
 
@@ -1369,6 +1391,8 @@ The operator asked it at point 7 of A-515's talk (2026-12-19): *"hay un circuito
 - B-19 (what that server sends may land in Spam until Spamhaus's list lets its address go) is the operator's formality, pending.
 
 ### A-515 🟡 [Identity, WF, SY.edge, SY.cloud] the revamp before io.slack's stage 2 — An ICH is a channel; somewhere it came to stand for a person
+
+**State 2026-12-20: stages 1 and 2 LIVE in 0.1.220** (with A-519, A-520 and A-523; lab/DEPLOYMENTS.md). Identity's database was emptied and made again on 8.x; every tenant but the root one was removed before, through the running system. Checked live: the door's registrations (identifiers by scope and source, the same ILK at a second registration, A-523). Waiting for the tenant pruebas' AI keys (the operator loads them): the EDs' rebirth and with it a connected IO's channel, the ED's identifier, the end of a channel, a contact's merge, the cases. Next: stage 3, the message.
 
 **The operator, 2026-12-18,** answering A-513's first point: *"el ICH es el canal, la conexión que se arma cuando un IO establece una comunicación interna.. no sé por qué derivó en mil cosas más.. el WF claramente se hizo pensando en el IO.email y de ahí vino todo el problema. eso fue un error y sigue ahí.. el ICH es un canal, la persona es un ILK y tenemos que ver qué se propagó de este concepto raro y mal puesto a cloud y edge.. eso es mal, para revisarlo después de terminar el IO"*.
 
@@ -1696,7 +1720,9 @@ Once its person is confirmed, an IO registers its address on it (`register_addre
 
 **Fixed in code (2026-12-17, `coa/slack1-skeleton`, the Slack IO's stage 1 part 1), not deployed:** a refusal is kept in the person's view until the instance is replaced (a new credential or config); while it stands an arrival is not taken (`address_refused`), nothing is sent (the channel counts as not running, `channel_not_running`, retryable), the node reads `DEGRADED` with `address_refused` and identity's code in `last_error`, and `extensions.person_ilk` says `address_refused`. The skeleton's tests cover it (`an_address_identity_refuses_stops_the_channel_until_a_new_config`); the live proof is the Slack IO's, with two EDs given one app's keys. **Then its `listen` stops** (the same day, part 2, the operator's OK: *"sí, arrancá la parte 2 con el corte del canal"*): a node that only refused what came would keep its Slack connection, and Slack gives each connection a share of the app's events. As a refused login (A-441), the person's check ends, the skeleton stops `listen` and starts it again only with a new instance (a new credential, the same one saved again, a new config), and `extensions.connection` says `address_refused` with the channel's `setup` (`an_address_identity_refuses_stops_listen_until_its_credential_is_saved_again`). SY.deploy checks no address for such a connection (the order holds none), so this is where a second ED is refused.
 
-### A-511 🔵 [identity, AI SDK] with the Slack IO — A contact who becomes a registered person leaves their cases behind
+### A-511 ✅ LIVE 0.1.220 (2026-12-20) [identity, AI SDK] — A contact who becomes a registered person leaves their cases behind
+
+**Closed by A-515's stage 2, live in 0.1.220.** A registration completes the ILK the person has, and a merged contact's id stays as an alias the readers follow. Seen live: a second registration of the same email returns the same ILK. Not seen live yet: an ED's open cases following the person (it needs an ED; with the EDs' recreation).
 
 An ED keeps a case's people by their ILK (`case_people`, and `case_conversations.person_ilk`), and compares it as it is (`of_person`, `arrived`, crates/fluxbee_ai_sdk/src/cases.rs). Nothing on the AI side follows an ILK that became another. A contact who wrote first becomes a registered person in two ways. (1) A registration with their email (`register_human`): the person's ILK is another one, which a mail finds first since A-455; the contact's temporary ILK is not merged, since `register_ilk` looks for the email in `identification.email` (`ilk_holding_email`, src/bin/sy_identity.rs) and a contact holds it as a channel `email` of the tenant, so it also stays in `list_ilks`. (2) `update_person`'s `emails` (A-503), which merges the contact and leaves its ILK an alias for an hour. Either way, in a new thread the turn does not mark the case as the writer's, and by A-486's rule the ED does not bring it up: someone who asks for their own quote is asked what they write about. In the thread the case holds, the case is shown, but their message does not renew its reply route. To talk: a registration absorbs the contact that holds its email in the tenant, as `update_person` does, and the ED's cases follow a merge (the SDK reads the alias region since A-507). The Slack IO's topic 3 rests on it, for a Slack member registered after they wrote (docs/io/io-slack-v1.md) (low; found 2026-12-15 preparing that topic, read in the code, not seen live).
 
@@ -2392,7 +2418,9 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
 
 🔵 `ILK_REGISTER` can create an ILK at an SY node's deterministic id before the primary holds that node's system ILK (the frontdesk with any id, an orchestrator for its own hive); the primary then never takes the seed's record over it and warns at each of the replica's frames (low; identity; found 2026-11-29 building A-385's fix).
 
-### A-387 [identity] 🔵 low (found 2026-11-29 by A-385's builder, read in the code) — a system ILK as a write target
+### A-387 ✅ LIVE 0.1.220 (2026-12-20) [identity] — a system ILK as a write target
+
+**Gone with A-515's stage 1, live in 0.1.220 (checked in the code 2026-12-20):** `ILK_UPDATE` is gone, and `add_channel` writes a channel only on the calling node's own ILK or on the ED its ILK works for as its channel (`NOT_ITS_CHANNEL` otherwise).
 
 - **What:** `update_ilk` and `add_channel` (`src/bin/sy_identity.rs`) do not refuse a system ILK as
   their target, and `authorize_orchestrator_ilk_scope` lets an orchestrator `ILK_UPDATE` any ILK
@@ -2540,7 +2568,9 @@ page, the versions design (§10), Cloud's contract (§5.9 and §9 0.1.219).
   (`detail.at: "send"`) in the reply's thread, from the node's own ILK, with no reply target; when
   every recipient is refused, each is told and nothing is sent.
 
-### A-379 [identity] 🔵 low (found 2026-11-28 by 0.1.166's builder, read in the code) — a person's channel added twice under another id
+### A-379 ✅ LIVE 0.1.220 (2026-12-20) [identity] — a person's channel added twice under another id
+
+**Gone with A-515's stage 1, live in 0.1.220 (checked in the code 2026-12-20):** a person holds no channel, and `DUPLICATE_ICH` is in the code no more.
 
 - **What:** a person's `ILK_ADD_CHANNEL` with a new channel id for a key the person already holds
   adds a second channel record for that key; the database's unique key then refuses the row.

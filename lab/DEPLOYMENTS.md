@@ -22,6 +22,7 @@
 
 | Version | Date (ART) | Commit | Scope | Status | Rollback |
 |---|---|---|---|---|---|
+| **0.1.220** | 2026-12-20 | `2165d993` | motherbee + spokes (core): the ICH revamp's stages 1 and 2 (A-515: identity's store, a channel is only what a node connects, a person's identifiers a table of their own; one person, one ILK, the alias with no end), the end of a channel (A-519, A-520: a channel lives while its node connects it, no `enabled`), a typed phone at a registration (A-523). Nothing backward compatible: every tenant but the root one removed on 8.x before it, and SY.identity's database emptied after the install | ✅ live, health clean on the four hives; its gate so far, with no model call: the door's registrations 9 PASS (identifiers by scope and source, the same ILK at a second registration, A-523), the smoke node and the stopped node's read. The EDs' part waits for the tenant pruebas' AI keys (the operator loads them): `AI_KEY_MISSING` until then | the snapshots `pre-ich-0-1-220` alone: the old identity database is gone |
 | **0.1.219** | 2026-12-18 | `af39a714` | motherbee + spokes (core): io.chat.slack and the package chat-slack 1 (an ED's own Slack app, by Socket Mode; the Slack IO's stage 1, which sends nothing yet), the IO skeleton's connection with no address (A-512: the address told once connected, the app's steps in the status, a refused login or address stops `listen`), A-431 (a version never changes an ED's personality) | ✅ live; its gate in tenant `pruebas`, 25 PASS and 6 FAIL, none the product's: Laura Gate's Slack connection born waiting for its keys with her app's definition, connected 2.6 s after them, one slack ICH, a DM set aside, the same ICH after a restart; the two keys swapped refused in words and not tried again; A-431's refusal live. The first deploy on qcow2 disks (B-23) | snapshot `pre-slack-0-1-219` |
 | **0.1.218** | 2026-12-14 | `1201fdaa` | motherbee + spokes (core): A-507 (a contact merged into a person leaves `list_ilks` at once, Cloud's and Archi's; the SDK reads the identity SHM's aliases), A-446 (every TLS on rustls 0.23.49, ring's provider and config builders from one SDK function), A-508 (the .deb's removal stops every unit it installs; the build refuses a unit its prerm does not name) | ✅ live; its gate in tenant `pruebas`, 33 PASS: on 0.1.217 a contact merged into Diego was still listed by both listings, on 0.1.218 the same contact, its alias still on, by neither, and a new merge left the door's list the moment it answered; every binary with rustls on 0.23.49 across the four hives and the IMAP IO, the WAN's mTLS, the door and the mailboxes serving; the installed prerm names the package's 18 units | snapshot `pre-ringtls-0-1-218` |
 | **0.1.217** | 2026-12-14 | `56fbb940` | motherbee + spokes (core): A-504 (a mail's Word and Excel files reach the model as text; an old binary Office file is not read, with its reason), A-503 (a person's other emails; a contact who wrote first from one merges into the person), A-505 (a removed channel leaves no row, so it stays removed across SY.identity's restart), A-502 (a turn waits for its files until one deadline) | ✅ live; its gate in tenant `pruebas`, 29 PASS (2 FAIL of the tool's own): Laura Gate read a contract's tracked change, a workbook's formulas and dates, and asked for an old .xls again as .xlsx or PDF; a contact who wrote first from `rumbo77@lab.test` merged into Marta, and her next mail was answered as hers; nine refusals; a removed email and phone stayed removed across SY.identity's restart (on 0.1.216 the phone came back); a file that never comes answered in 22.69 s (42.72 s before); A-506 and A-507 found | snapshot `pre-office-0-1-217` |
@@ -229,6 +230,90 @@
 > (`dpkg-scanpackages -m`) for rollback, but their detail lives in the logbook, not here.
 
 ---
+
+## 0.1.220 — The ICH revamp's stages 1 and 2 (A-515), the end of a channel (A-519, A-520), a typed phone (A-523)
+
+- **Date:** 2026-12-20 (18:16Z; 15:16 ART) · **Previous version:** 0.1.219 · **Commit:** `2165d993`.
+- **Scope:** motherbee and the three spokes (core): SY.identity (its store, schema 11; the SHM region 10; the sync 4),
+  the SDKs (Rust and Go), the IO skeleton, SY.cloud, SY.admin, Archi, the AI SDK, WF, the router. Four changes, each
+  written on its branch with GitHub CI green, stacked into one release: stage 1 (identity's store), stage 2 (one
+  person, one ILK), the end of a channel, A-523.
+- **Why:** the ICH revamp before io.slack's stage 2 (docs/ich-and-identifiers-v1.md; the operator, 2026-12-20:
+  *"primero cerremos A-523 y después sí, borrá e instalá"*, *"avanzá borrando e instalando el soft para probar todos
+  los cambios"*).
+- **What changed:**
+  - A channel is only what a node connects: its record is `{ich_id, channel_type, node}`, with no address and no
+    `enabled`; it lives while its node connects it (it goes when the node connects another, and when the node is
+    retired). `ICH_SET_ENABLED` and `ILK_UPDATE` are gone.
+  - What a person writes from is the person's identifier, a table of its own (`type, identifier, scope, source`), read
+    by IO nodes alone to communicate.
+  - One person, one ILK: a registration completes the ILK the person has; two ILKs are joined and the alias never
+    ends; readers follow it.
+  - A phone typed at a registration does as a typed email: another ILK's stays theirs, kept as `claimed_phone`; the
+    operator's edit joins.
+- **Nothing backward compatible (the operator's rule, 2026-12-19):** stored data in the old shape is deleted and made
+  again, never migrated. So, in order:
+  1. **Before the build, on 0.1.219, through the running system** (`scratchpad/gate-tools/teardown_tenants.py`, on the
+     installed factory reset's functions; the list shown to the operator first): 5 workflows, 18 nodes (2 stopped), 54
+     ILKs, 22 deployment records, 9 tenant secrets and the 5 tenants that were not the root one (pruebas, NETest-b and
+     three with no ED). Its check after: clean, 21 system ILKs and the root tenant's 11 vault keys left. The tenant
+     pruebas' two AI keys were deleted unread: the vault gives a tenant's secret to no admin, and the operator loads
+     new ones.
+  2. **After the install:** SY.identity's database emptied (`lab/identity-empty-db.sh`, run by the deploy's
+     `--after-install`).
+  3. **Cloud's door published again:** SY.cloud's channel has another ICH, so the door has another URL and another
+     token (in a 0600 file for the Cloud developer). The old door's URL stayed open on the edge and was closed by hand
+     (FINDINGS A-525).
+- **Build:** on fb-build, 19.5 min (17:55:55-18:15:27Z), the .deb 259.6 MB. Published in 9 s (0.1.210 pruned).
+- **The deploy:** `ops deploy 0.1.220 --snapshot pre-ich-0-1-220 --after-install lab/identity-empty-db.sh`, from
+  18:16:10Z. **It did not run clean:** the step after the install dropped the database and SY.identity did not come
+  up, because the product's role cannot create a database (FINDINGS A-524). SY.identity failed to open its database
+  23 times, from +104.9 s to +220.6 s after the start, until the database was made by hand as `postgres`; the script
+  was fixed and run again (7 tables, the unit active), and the deploy went on with `ops deploy 0.1.220 --resume`
+  (new, for a motherbee that already holds the version).
+
+  | Phase | Time |
+  | --- | --- |
+  | snapshots | 35.7 s (16.5 s in 0.1.219) |
+  | the motherbee's apt | 57.9 s (59.9 s) |
+  | the step after the install | failed at its 60 s wait; by hand after |
+  | resumed: its admin on the version | 4.7 s |
+  | the spokes answering | 10.0 s |
+  | the installation update call | 12.6 s |
+  | the hives on the target | 19.4 s (egress1 and worker1 last, 26.4 s after the call) |
+  | health | 4.0 s |
+
+  The resumed part took 58 s. After the update call: the motherbee on the target at 4.1 s, ingress1 at 22.1 s,
+  egress1 and worker1 at 26.4 s (worker1's restarts ran from +11.7 to +12.9 s by its own records, settled at +23.0 s).
+  The timeline (18:16-18:45Z, 3,761 lines) has 467 WARN and 25 ERROR, all of SY.identity's time down: its 23 failed
+  opens, the orchestrator's bootstrap timeout naming SY.identity, SY.cloud's door registration giving up once (it
+  registered at its next start), and worker1's replica asking a primary that was not there (268 WARN). None after
+  SY.identity came up. One snapshot per VM, `pre-ich-0-1-220` (`pre-slack-0-1-219` dropped).
+- **After it:** the four hives on 0.1.220 (hash db52da716abf2047), `failed=0` on each. Identity holds the root tenant
+  and 21 system ILKs (15 of the motherbee, 6 of worker1). SY.cloud's door channel reads `{channel_type: cloud, ich_id,
+  node: SY.cloud@motherbee}`.
+- **The standing ED:** gone with the tenant pruebas before the deploy, so no mail was sent around this one. It is
+  born again with the tenant's EDs.
+- **Checked** (`scratchpad/gate-tools/r220_gate.py`, no model call), in a new tenant `pruebas`
+  (`tnt:370d089e-a4e7-448e-8169-c1d0d9707ec0`, made in 1.22 s):
+  - **`door`, 9 PASS:** the door published in 1.3 s and `list_tenants` answers through it; `register_human` with a
+    phone in 1.0 s: the email an identifier in the installation's scope, the phone one in the tenant's, both `source:
+    registration`, neither in `identification`, and no channel on the person; registered again, the same ILK
+    (`existing`); a second person typing the first one's phone is registered as another ILK, holds no phone
+    identifier and shows `claimed_phone` (A-523); the edit with that phone answers `ADDRESS_TAKEN` (a registered
+    person's); the first still holds it; `get_ilk` by email finds her.
+  - **`nodes`:** a throwaway `AI.smoke0220@worker1` launched in 1.25 s, its ILK registered in the tenant, its status
+    answering in 1.3 s, retired (its ILK marked `node_retired`, not purged), then purged by the operator's step.
+  - **`stopped`, 4 PASS:** `AI.gate0233@worker1` launched in 1.3 s, stopped without retiring, read while stopped in
+    1.2 s (A-314), its ILK not marked. It stays as the standing stopped node.
+  - **`eds`, 3 FAIL, not the product's:** `cd_deploy` of each ED answers `AI_KEY_MISSING` (the tenant holds no general
+    `anthropic` key yet): the rule working.
+  - **Not checked live yet**, all needing an ED: a connected IO's channel record and its ED's identifier, the end of a
+    channel (a connection removed and ordered again), a contact by mail and the merge by the operator's edit, an ED's
+    cases following the person, the standing ED, any model turn. They run once the operator loads the tenant's keys:
+    `r220_gate.py eds keys conns records people channel`.
+- **Rollback:** the snapshots `pre-ich-0-1-220` alone (taken after the tenants' removal and before the install: identity's
+  database in the old schema, holding the root tenant alone). `apt install fluxbee=0.1.219` does not do: 0.1.219 refuses schema 11.
 
 ## 0.1.219 — The Slack IO's stage 1: io.chat.slack (an ED's own Slack app), a connection with no address (A-512), an ED's personality kept (A-431)
 
