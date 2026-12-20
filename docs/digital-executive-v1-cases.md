@@ -340,7 +340,9 @@ Juan and tells him in A (`case_tell`). Before this, nothing said so.
 
 - **Your cases in this conversation:** up to three cases, each whole, as in §1.1:
   - first, the open cases this conversation belongs to;
-  - then, the open cases of the person writing (by their ILK) in other conversations.
+  - then, the open cases of the person writing (by their ILK) in other conversations. A case kept under an
+    ILK that identity merged into theirs is theirs too, and its heading says that the name it keeps is this
+    same person's (docs/ich-and-identifiers-v1.md §11.2).
 - **Your open cases:** all the others, one line each: the id, what it is about, whom it is for, and
   its next alarm.
   - Soonest alarm first, up to 10, and how many more.

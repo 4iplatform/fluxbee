@@ -915,6 +915,31 @@ enum Shown {
     Person,
 }
 
+/// The heading of the cases of the turn's person in other conversations, from how each holds them:
+/// its label, and whether it is kept under an ILK identity merged into the person's. With none
+/// merged it names the person by the first label, theirs. With one merged the label is the name a
+/// contact had before the join, which reads as somebody else's: the heading says that it is this
+/// same person, by identity's word, so the ED tells them their cases (FINDINGS A-527).
+fn persons_cases_heading(held_as: &[(&str, bool)]) -> String {
+    let mut joined: Vec<&str> = Vec::new();
+    for (label, merged) in held_as {
+        if *merged && !joined.contains(label) {
+            joined.push(label);
+        }
+    }
+    if !joined.is_empty() {
+        return format!(
+            "Your other cases with this conversation's person, the same person as {} (identity \
+             joined them; a case keeps the name it was opened with):",
+            joined.join(", ")
+        );
+    }
+    match held_as.first() {
+        Some((label, _)) => format!("Your other cases with {label}:"),
+        None => "Your other cases with this conversation's person:".to_string(),
+    }
+}
+
 /// What a turn reads of its cases (§3.1), at `now`, in `zone`, from `origin`. First the cap runs
 /// (`CaseStore::sweep`). Then, whole and in this order:
 /// - on a task's due turn, its case;
@@ -1036,22 +1061,24 @@ pub fn cases_turn_block(
     }
     // Within the bound: the map, then the line naming the cases cut as long as it may be, then each
     // case that fits with its section's heading. Each part takes its text and the blank line after.
-    let their_label = whole
+    // How each of those cases holds the turn's person: the label it keeps, and whether it keeps it
+    // under another ILK than the turn's, one identity merged into the person's (§11.2: a case keeps
+    // the ILK and the name it was opened with).
+    let held_as: Vec<(&str, bool)> = whole
         .iter()
         .filter(|(place, _)| *place == Shown::Person)
-        .find_map(|(_, case)| {
+        .filter_map(|(_, case)| {
+            let ilk = person?;
             case.people
                 .iter()
-                .find(|held| person.is_some_and(|ilk| who.same_person(&held.ilk, ilk)))
-                .map(|held| held.label.clone())
-        });
+                .find(|held| who.same_person(&held.ilk, ilk))
+                .map(|held| (held.label.as_str(), held.ilk.trim() != ilk))
+        })
+        .collect();
     let headings = [
         "The case of your task due now:".to_string(),
         "Your cases in this conversation:".to_string(),
-        match &their_label {
-            Some(label) => format!("Your other cases with {label}:"),
-            None => "Your other cases with this conversation's person:".to_string(),
-        },
+        persons_cases_heading(&held_as),
     ];
     let all_ids = whole
         .iter()
@@ -5168,6 +5195,75 @@ mod tests {
             there.contains("\nFor: Pedro Ruiz (pedro@client.example), in their conversation (email)\nAsked: Ana López (ana@papelera.example), in this conversation\n"),
             "{there}"
         );
+    }
+
+    /// A case kept under the ILK a contact wrote from, once identity merged that ILK into a
+    /// person's, is shown in that person's turn, and its heading says it is this same person: the
+    /// label a case keeps is the contact's old name, which alone reads as somebody else's (FINDINGS
+    /// A-527, seen live on 0.1.220: the ED told the person it held no case of theirs).
+    #[test]
+    fn a_joined_persons_cases_are_headed_as_this_same_persons() {
+        const CONTACT: &str = "ilk:00000000-0000-4000-8000-0000000000b7";
+        let dir = std::env::temp_dir().join(format!(
+            "fluxbee-case-turn-joined-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut merged = IlkAliases::default();
+        merged.insert(CONTACT, PEDRO);
+        let people =
+            crate::cases::CasePeople::read_by(std::sync::Arc::new(move || Ok(merged.clone())));
+        let store = CaseStore::open_knowing(&dir, people).expect("the store");
+        let now = Utc::now();
+        let now_ms = now.timestamp_millis();
+        let open = |ilk: &str, label: &str, what: &str| {
+            store
+                .open_case(
+                    &NewCase {
+                        what: what.to_string(),
+                        people: vec![CasePerson {
+                            ilk: ilk.to_string(),
+                            role: CaseRole::For,
+                            label: label.to_string(),
+                        }],
+                        ..NewCase::default()
+                    },
+                    now_ms,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let theirs_before = open(CONTACT, "Sofia (sofia@client.example)", "a credit note");
+        let turn = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert_eq!(turn.whole.len(), 1);
+        assert!(turn.whole.contains(&theirs_before));
+        assert!(
+            turn.block.contains(&format!(
+                "Your other cases with this conversation's person, the same person as Sofia \
+                 (sofia@client.example) (identity joined them; a case keeps the name it was opened \
+                 with):\nCase {theirs_before} · "
+            )),
+            "{}",
+            turn.block
+        );
+        // One more under the person's own ILK: the heading still says who the other name is.
+        let theirs_now = open(PEDRO, "Pedro Ruiz (pedro@client.example)", "an invoice");
+        let turn = cases_turn_block(&store, zone(), now, &mail_origin()).unwrap();
+        assert_eq!(turn.whole.len(), 2);
+        assert!(turn.whole.contains(&theirs_now));
+        assert!(
+            turn.block.contains(
+                "the same person as Sofia (sofia@client.example) (identity joined them; a case \
+                 keeps the name it was opened with):"
+            ),
+            "{}",
+            turn.block
+        );
+        assert!(
+            !turn.block.contains("Your other cases with Pedro Ruiz"),
+            "{}",
+            turn.block
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// §3.1: a turn reads, whole, the case of its due task, then its conversation's cases, then

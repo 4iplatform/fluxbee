@@ -749,7 +749,11 @@ Built on the branch `coa/ich-2-one-person-one-ilk`, on top of stage 1; the two g
   shared memory of its node's hive (`CasePeople`): `of_person`, `closed_of`, `passed_cases_of` and `arrived`
   take the person's names, and a person joining a case that holds them under another name adds nobody. The
   tools compare a case's person with a message's by `same_person`. When the shared memory cannot be read, an
-  ILK is itself alone, with a WARN.
+  ILK is itself alone, with a WARN. A case keeps the name it was opened with too, so the turn's block says when
+  that name is the turn's person under an ILK merged into theirs: *"Your other cases with this conversation's
+  person, the same person as Sofia (sofia@client.example) (identity joined them; a case keeps the name it was
+  opened with):"*. Without it the ED read a case of somebody else and told the person it held none of theirs
+  (FINDINGS A-527, seen live on 0.1.220 and fixed in 0.1.221).
 - **WF** (go/nodes/wf/wf-generic/node): `notePerson` compares through identity, and what the WF writes names the
   ILK that stays, while the instance keeps the ILK it started with.
 - **The router** follows an alias whenever it was written, and hands every alias to the policy.
