@@ -652,6 +652,73 @@ lookup and its copies.
   `publish_cloud_endpoint` gives the new URL.
 - An IO's status names its ICH in `extensions.ich`; `extensions.person_ilk` holds no `ich`.
 
+### 11.2 Stage 2, one person, one ILK: what it settles
+
+Written 2026-12-20, before its code, from §8 and the code as stage 1 leaves it. Nothing of it is built yet.
+
+**What the code does today:**
+
+- **A merge leaves an alias for an hour.** `merge_temporary_ilk` (src/bin/sy_identity.rs) moves a temporary's
+  identifiers to the ILK that stays and writes an alias `{old_ilk_id → canonical_ilk_id, expires_at_ms}`, for
+  `identity.merge_alias_ttl_secs`. Every 30 s a collector drops the expired aliases and marks their temporaries
+  deleted (`gc_expired_aliases`, `gc_aliases_in_db`).
+- **A merge joins two ILKs of one tenant** (`check_merge_source`: `ILK_TENANT_MISMATCH`).
+- **Three paths merge:** a registration whose email a registered person of the tenant has (the ILK being
+  registered merges into that person); a registration whose email a contact of the tenant wrote from (the contact
+  merges into the ILK being registered); and `ILK_UPDATE_PERSON` with an email a contact wrote from. A phone
+  never merges: one a contact holds answers `ADDRESS_TAKEN`.
+- **A Fluxbee Cloud signup looks in the installation's scope alone** (`provision_signup`): it answers the email's
+  holder there, or makes a new temporary. A contact who wrote first holds the email in the tenant's scope, so the
+  signup is a second ILK, and the contact merges into it at the registration.
+- **The router follows an alias** for a message's `src_ilk` while it has not expired, and hands the aliases to
+  the policy (src/router/mod.rs).
+- **Who keeps an ILK compares it as text:** the ED's cases (`case_people.ilk` and
+  `case_conversations.person_ilk` in crates/fluxbee_ai_sdk/src/cases.rs, and the comparisons of
+  cases_tools.rs), and WF (`notePerson`, go/nodes/wf/wf-generic/node/instance.go). A task's payload and a WF
+  instance write to the ILK they kept. The mail IO's index keeps no ILK yet.
+
+**What the stage settles:**
+
+1. **An alias has no end.** Its record is `{canonical_ilk_id, merged_at_ms}`. `identity.merge_alias_ttl_secs`,
+   the collector and its interval go. An alias goes only with its person: purging the ILK it points to removes
+   it, as today.
+2. **A merged ILK leaves no record** (the build's choice). The merge moves its identifiers, gives the ILK that
+   stays the identification fields it lacked, and removes the merged record in the same write. The alias is what
+   is left of it: nothing is born with its id (`ILK_ID_TAKEN`), and `ILK_GET` of it answers the ILK that stays.
+3. **An alias points at an ILK that stays, in one step** (the build's choice). When the ILK an alias points to
+   merges into another, the alias is written again to point there.
+4. **The room** (the build's choice). The shared memory holds `max_ilk_aliases` aliases, the ILK limit unless
+   `identity.max_ilk_aliases` says otherwise. A merge that would pass it is refused before anything changes.
+5. **A registration completes the ILK that holds the identifier** (§8.1). A Fluxbee Cloud signup answers, in
+   this order: the email's holder in the installation's scope; else the contact of the requesting tenant who
+   holds it in the tenant's scope, who becomes the signup, with the email written on them in the installation's
+   scope; else someone new. `ILK_REGISTER` goes on as in stage 1.
+6. **A Fluxbee Cloud account's email joins across tenants** (§8.2, *"el email solamente es el que une"*). When
+   an account is registered, every contact who holds its email in another tenant's scope merges into the
+   account's ILK: a temporary person, neither virtual nor a pending signup. It is the one merge between tenants.
+7. **A phone the operator adds merges its contact** (§8.2). `ILK_UPDATE_PERSON` with a phone a contact of the
+   tenant wrote from merges the contact into the person, as an email does.
+8. **The shapes.** The database's `identity_ilk_aliases` is `(old_ilk_id, canonical_ilk_id, merged_at)`, at
+   schema version 10. The shared memory's `IlkAliasEntry` keeps its 64 bytes, with `merged_at` where
+   `expires_at` was, at region version 9. The sync's alias record carries `merged_at_ms`, at version 3. Nothing
+   converts, as in stage 1: a database of another version is refused at start.
+9. **One function compares** (§8.4), reading the shared memory. In `fluxbee_sdk`: the ILK an alias points to,
+   else the ILK itself; whether two ILKs are one person; and a person's names, the ILK that stays with every
+   alias of it, for a query over what was kept. The Go SDK gets the first two.
+10. **Who uses it:**
+    - the ED's cases: every query by a person's ILK takes the person's names, and every comparison asks whether
+      the two are one person;
+    - the ED's tasks and WF: a message to the person they kept goes to the ILK that stays, and WF's `notePerson`
+      compares through identity;
+    - the IO skeleton: a lookup by ILK follows the alias first;
+    - the router: follows an alias with no expiry;
+    - SY.cloud: `register_human` answers the ILK that was completed.
+11. **Nobody rewrites what it kept** (§8.4): a case keeps the ILK it was opened under.
+
+**On 8.x after it:** Ana writes by mail to Laura, who opens a case for her temporary ILK. Fluxbee Cloud registers
+Ana with that email: `register_human` answers that same ILK, and her next mail finds the case. A contact with the
+same email in another tenant becomes its alias, and that tenant's ED still finds its case.
+
 ## 12. Open
 
 - **The frontdesk's circuit (FINDINGS A-517).** Its two ends are built: the policy sends a message whose ILK is
