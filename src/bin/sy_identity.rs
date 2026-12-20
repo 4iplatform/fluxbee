@@ -60,8 +60,9 @@ const IDENTITY_FULL_SYNC_CHUNK_ITEMS: usize = 256;
 const IDENTITY_FULL_SYNC_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// The shape of what the primary and its replicas exchange. 2: a record holds its channels
 /// (what a node connects) and its identifiers apart (docs/ich-and-identifiers-v1.md §11.1). 3: an
-/// alias has no end, and carries when its ILK merged (`merged_at_ms`, §11.2).
-const IDENTITY_SYNC_VERSION: u32 = 3;
+/// alias has no end, and carries when its ILK merged (`merged_at_ms`, §11.2). 4: a channel holds
+/// no `enabled` (§11.2.1).
+const IDENTITY_SYNC_VERSION: u32 = 4;
 const SYNC_OP_FULL_SYNC_REQUEST: &str = "IDENTITY_FULL_SYNC_REQUEST";
 const SYNC_OP_FULL_SYNC: &str = "full_sync";
 const SYNC_OP_DELTA_SUBSCRIBE: &str = "IDENTITY_DELTA_SUBSCRIBE";
@@ -164,8 +165,6 @@ const MSG_ILK_SET_DEFINITION: &str = "ILK_SET_DEFINITION";
 const MSG_ILK_SET_DEFINITION_RESPONSE: &str = "ILK_SET_DEFINITION_RESPONSE";
 const MSG_ILK_DELETE: &str = "ILK_DELETE";
 const MSG_ILK_DELETE_RESPONSE: &str = "ILK_DELETE_RESPONSE";
-const MSG_ICH_SET_ENABLED: &str = "ICH_SET_ENABLED";
-const MSG_ICH_SET_ENABLED_RESPONSE: &str = "ICH_SET_ENABLED_RESPONSE";
 const MSG_TNT_CREATE: &str = "TNT_CREATE";
 const MSG_TNT_CREATE_RESPONSE: &str = "TNT_CREATE_RESPONSE";
 const MSG_TNT_LIST: &str = "TNT_LIST";
@@ -539,13 +538,6 @@ struct IlkAddChannelRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IchSetEnabledRequest {
-    ich_id: String,
-    enabled: Value,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct IlkSetDefinitionRequest {
     ilk_id: String,
     definition: Value,
@@ -883,6 +875,13 @@ struct LifecycleChanges {
     /// ILKs charged elsewhere that lost the identifiers a purged tenant's scope held (full
     /// records -> IlkUpsert; their rows go with the tenant's)
     trimmed_ilks: Vec<IlkRecord>,
+    /// ILKs that lost a channel when its node's ILK was marked (docs/ich-and-identifiers-v1.md
+    /// §11.2.1): full records, written whole, so the rows of the channels and identifiers that
+    /// went go too -> IlkUpsert. A marked ILK that held its node's own channel is here and in
+    /// `ilks`.
+    unchanneled_ilks: Vec<IlkRecord>,
+    /// The channels that ended, for the answer.
+    ended_channels: Vec<EndedChannel>,
     /// physically removed
     purged_ilks: Vec<String>,
     purged_aliases: Vec<String>,
@@ -969,7 +968,27 @@ struct ChannelRecord {
     channel_type: String,
     /// The node that operates it, by its full name (`IO.x@hive`).
     node: String,
-    enabled: bool,
+}
+
+/// A channel that ended (docs/ich-and-identifiers-v1.md §5.7, §11.2.1), as an answer and the log
+/// name it: the ILK that held it, its id and its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EndedChannel {
+    ilk_id: String,
+    ich_id: String,
+    channel_type: String,
+}
+
+/// `ended`, as an answer lists them.
+fn ended_channels_json(ended: &[EndedChannel]) -> Value {
+    json!(ended
+        .iter()
+        .map(|channel| json!({
+            "ilk_id": channel.ilk_id,
+            "ich_id": channel.ich_id,
+            "channel_type": channel.channel_type,
+        }))
+        .collect::<Vec<_>>())
 }
 
 /// An identifier of a person: how a medium names them (an address, a Slack workspace and its
@@ -1343,7 +1362,6 @@ impl IdentityStore {
                         "ich_id": channel.ich_id,
                         "channel_type": channel.channel_type,
                         "node": channel.node,
-                        "enabled": channel.enabled,
                     })).collect::<Vec<_>>(),
                     "identifier_count": ilk.identifiers.len(),
                     "identifiers": ilk.identifiers.iter().map(|held| json!({
@@ -1819,10 +1837,18 @@ impl IdentityStore {
             })
             .collect();
         dropped.sort_unstable();
-        let marked: Vec<IlkRecord> = dropped
-            .iter()
-            .filter_map(|(ilk_id, _)| self.mark_ilk_unchecked(ilk_id, RETIRED_REASON_NODE, now_ms))
-            .collect();
+        // Each dropped node's channels end with its mark (`mark_ilk_into`); the caller writes
+        // every record whole.
+        let mut changes = LifecycleChanges::default();
+        for (ilk_id, _) in &dropped {
+            self.mark_ilk_into(ilk_id, RETIRED_REASON_NODE, now_ms, &mut changes);
+        }
+        let mut marked = changes.ilks;
+        for ilk in changes.unchanneled_ilks {
+            if !marked.iter().any(|held| held.ilk_id == ilk.ilk_id) {
+                marked.push(ilk);
+            }
+        }
         if !marked.is_empty() {
             let nodes: Vec<&str> = dropped.iter().map(|(_, node)| node.as_str()).collect();
             tracing::info!(
@@ -2894,10 +2920,15 @@ impl IdentityStore {
     ///   hands only once that node is gone, its ILK marked or purged.
     ///
     /// A channel the target holds already, whose node is the caller or is gone, is the caller's:
-    /// a node made again takes its channel back, and it keeps whether it is enabled. A new one is
-    /// born disabled, until its node asks (`ICH_SET_ENABLED`). The identifier is written on the
-    /// ED in the installation's scope (`source: io`); one it holds there already, as the email it
-    /// was born with, is kept as it is. Answers `{ilk_id, ich_id, node, enabled}`.
+    /// a node made again takes its channel back. The channel is written in this one message, and
+    /// exists while its node connects it: it has no switch. The identifier is written on the ED
+    /// in the installation's scope (`source: io`); one it holds there already, as the email it
+    /// was born with, is kept as it is.
+    ///
+    /// A node holds one channel on an ILK (§5.7, §11.2.1): every other channel of the target that
+    /// names the caller ends, with the ED's own identifier the caller wrote for it
+    /// (`end_channels_on`), as when an app made again in Slack has another bot user. Answers
+    /// `{ilk_id, ich_id, node}`, and `ended: [{ilk_id, ich_id, channel_type}]` when any did.
     fn add_channel(
         &mut self,
         req: IlkAddChannelRequest,
@@ -2998,26 +3029,19 @@ impl IdentityStore {
             .ilks
             .get_mut(&req.ilk_id)
             .ok_or_else(|| "ILK_NOT_FOUND".to_string())?;
-        let enabled = match target.channels.iter_mut().find(|channel| {
+        match target.channels.iter_mut().find(|channel| {
             channel
                 .ich_id
                 .trim()
                 .eq_ignore_ascii_case(req.ich_id.trim())
         }) {
-            Some(channel) => {
-                channel.node = node.to_string();
-                channel.enabled
-            }
-            None => {
-                target.channels.push(ChannelRecord {
-                    ich_id: req.ich_id.trim().to_string(),
-                    channel_type: channel_type.clone(),
-                    node: node.to_string(),
-                    enabled: false,
-                });
-                false
-            }
-        };
+            Some(channel) => channel.node = node.to_string(),
+            None => target.channels.push(ChannelRecord {
+                ich_id: req.ich_id.trim().to_string(),
+                channel_type: channel_type.clone(),
+                node: node.to_string(),
+            }),
+        }
         if let Some(identifier) = &identifier {
             self.put_identifier(
                 &req.ilk_id,
@@ -3028,13 +3052,153 @@ impl IdentityStore {
                 node,
             );
         }
-        Ok(json!({
+        let kept = identifier
+            .as_deref()
+            .map(|identifier| identifier_key(&channel_type, identifier, INSTALLATION_SCOPE));
+        let ended = self.end_channels_on(&req.ilk_id, node, Some(req.ich_id.trim()), kept.as_ref());
+        let mut answer = json!({
             "status": "ok",
             "ilk_id": req.ilk_id,
             "ich_id": req.ich_id.trim(),
             "node": node,
-            "enabled": enabled,
-        }))
+        });
+        if !ended.is_empty() {
+            tracing::info!(
+                ilk_id = %req.ilk_id,
+                node,
+                ich_id = %req.ich_id.trim(),
+                ended = ?ended,
+                "a node connected another channel: the one it held on the ILK ended"
+            );
+            answer["ended"] = ended_channels_json(&ended);
+        }
+        Ok(answer)
+    }
+
+    /// Ends the channels of `ilk_id` that name `node`, but `keep_ich` (docs/ich-and-identifiers-v1.md
+    /// §5.7, §11.2.1): a channel lives while its node connects it. With each goes the ED's own
+    /// identifier that node wrote for it: of the channel's type, `source: io`, written by `node`,
+    /// in the installation's scope, but `keep_identifier`. One the ILK was born with, or that a
+    /// registration vouched, is not the node's and stays. What ended.
+    fn end_channels_on(
+        &mut self,
+        ilk_id: &str,
+        node: &str,
+        keep_ich: Option<&str>,
+        keep_identifier: Option<&IdentifierKey>,
+    ) -> Vec<EndedChannel> {
+        let Some(ilk) = self.ilks.get_mut(ilk_id) else {
+            return Vec::new();
+        };
+        let mut ended: Vec<EndedChannel> = Vec::new();
+        ilk.channels.retain(|channel| {
+            let stays = channel.node != node
+                || keep_ich.is_some_and(|keep| channel.ich_id.trim().eq_ignore_ascii_case(keep));
+            if !stays {
+                ended.push(EndedChannel {
+                    ilk_id: ilk_id.to_string(),
+                    ich_id: channel.ich_id.clone(),
+                    channel_type: channel.channel_type.clone(),
+                });
+            }
+            stays
+        });
+        if ended.is_empty() {
+            return ended;
+        }
+        let mut dropped: Vec<IdentifierKey> = Vec::new();
+        ilk.identifiers.retain(|held| {
+            let goes = held.source == IDENTIFIER_SOURCE_IO
+                && held.written_by == node
+                && in_installation_scope(held)
+                && ended.iter().any(|channel| {
+                    channel
+                        .channel_type
+                        .eq_ignore_ascii_case(held.id_type.trim())
+                })
+                && keep_identifier.is_none_or(|keep| record_key(held) != *keep);
+            if goes {
+                dropped.push(record_key(held));
+            }
+            !goes
+        });
+        for key in dropped {
+            if self
+                .identifier_lookup
+                .get(&key)
+                .is_some_and(|holder| holder == ilk_id)
+            {
+                self.identifier_lookup.remove(&key);
+            }
+        }
+        ended
+    }
+
+    /// Ends every channel the node of `ilk_id` operates, as its ILK is marked
+    /// (docs/ich-and-identifiers-v1.md §5.7, §11.2.1): on the ED it works for and on its own ILK,
+    /// each with the identifier the node wrote for it (`end_channels_on`). An ILK that is no
+    /// node's ends none. The ILKs it changed, in the order of their ids, and what ended.
+    fn end_node_channels(&mut self, ilk_id: &str) -> (Vec<String>, Vec<EndedChannel>) {
+        let Some(node) = self
+            .ilks
+            .get(ilk_id)
+            .and_then(|ilk| identification_str(&ilk.identification, "node_name"))
+            .map(str::to_string)
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut holders: Vec<String> = self
+            .ilks
+            .values()
+            .filter(|ilk| ilk.channels.iter().any(|channel| channel.node == node))
+            .map(|ilk| ilk.ilk_id.clone())
+            .collect();
+        holders.sort_unstable();
+        let mut ended = Vec::new();
+        for holder in &holders {
+            ended.extend(self.end_channels_on(holder, &node, None, None));
+        }
+        (holders, ended)
+    }
+
+    /// Marks one ILK (validated by the caller) into `changes`, ending first the channels its node
+    /// operated (`end_node_channels`): the marked record, the ILKs that lost a channel and what
+    /// ended. Whether it was marked now: false for one already marked, which changes nothing.
+    fn mark_ilk_into(
+        &mut self,
+        ilk_id: &str,
+        reason: &str,
+        now_ms: u64,
+        changes: &mut LifecycleChanges,
+    ) -> bool {
+        if self
+            .ilks
+            .get(ilk_id)
+            .is_none_or(|ilk| ilk.deleted_at_ms.is_some())
+        {
+            return false;
+        }
+        let (unchanneled, ended) = self.end_node_channels(ilk_id);
+        let Some(marked) = self.mark_ilk_unchecked(ilk_id, reason, now_ms) else {
+            return false;
+        };
+        changes.ilks.push(marked);
+        if !ended.is_empty() {
+            tracing::info!(
+                ilk_id,
+                reason,
+                ended = ?ended,
+                "a node's ILK was marked: the channels it operated ended"
+            );
+        }
+        // Cloned after the mark, so the marked ILK's own record carries it.
+        changes.unchanneled_ilks.extend(
+            unchanneled
+                .iter()
+                .filter_map(|changed| self.ilks.get(changed).cloned()),
+        );
+        changes.ended_channels.extend(ended);
+        true
     }
 
     fn set_ilk_definition(&mut self, req: IlkSetDefinitionRequest) -> Result<Value, String> {
@@ -4396,7 +4560,9 @@ impl IdentityStore {
     /// ILK_DELETE: MARK (reversible). Idempotent: an already-marked ilk answers ok, and keeps the
     /// reason it was marked with. The reason is `direct`, or with `reason: "node_retired"`, which
     /// only an orchestrator sends (`authorize_delete_reason`), `node_retired`; any other value is
-    /// `INVALID_REQUEST`.
+    /// `INVALID_REQUEST`. A node's ILK takes its channels with it (`mark_ilk_into`): the answer
+    /// names them in `ended_channels` when any ended, and a restore brings none back, for the
+    /// node writes its channel again when it connects.
     fn delete_ilk(
         &mut self,
         req: IlkDeleteRequest,
@@ -4416,18 +4582,17 @@ impl IdentityStore {
         self.check_ilk_markable(&req.ilk_id)?;
         self.check_ilk_tenant_scope(&req)?;
         let mut changes = LifecycleChanges::default();
-        let marked = self.mark_ilk_unchecked(&req.ilk_id, reason, now_ms);
-        let already_deleted = marked.is_none();
-        changes.ilks.extend(marked);
-        Ok((
-            json!({
-                "status": "ok",
-                "ilk_id": req.ilk_id,
-                "state": "deleted",
-                "already_deleted": already_deleted,
-            }),
-            changes,
-        ))
+        let already_deleted = !self.mark_ilk_into(&req.ilk_id, reason, now_ms, &mut changes);
+        let mut answer = json!({
+            "status": "ok",
+            "ilk_id": req.ilk_id,
+            "state": "deleted",
+            "already_deleted": already_deleted,
+        });
+        if !changes.ended_channels.is_empty() {
+            answer["ended_channels"] = ended_channels_json(&changes.ended_channels);
+        }
+        Ok((answer, changes))
     }
 
     /// ILK_RESTORE: un-mark. A person also comes back while their tenant is marked, still charged
@@ -4535,22 +4700,22 @@ impl IdentityStore {
         let mut changes = LifecycleChanges::default();
         let mut already_retired = 0usize;
         for ilk_id in &ilk_ids {
-            match self.mark_ilk_unchecked(ilk_id, RETIRED_REASON_HIVE, now_ms) {
-                Some(marked) => changes.ilks.push(marked),
-                None => already_retired += 1,
+            if !self.mark_ilk_into(ilk_id, RETIRED_REASON_HIVE, now_ms, &mut changes) {
+                already_retired += 1;
             }
         }
         let retired: Vec<&str> = changes.ilks.iter().map(|ilk| ilk.ilk_id.as_str()).collect();
-        Ok((
-            json!({
-                "status": "ok",
-                "hive_id": hive_id,
-                "count": retired.len(),
-                "ilk_ids": retired,
-                "already_retired": already_retired,
-            }),
-            changes,
-        ))
+        let mut answer = json!({
+            "status": "ok",
+            "hive_id": hive_id,
+            "count": retired.len(),
+            "ilk_ids": retired,
+            "already_retired": already_retired,
+        });
+        if !changes.ended_channels.is_empty() {
+            answer["ended_channels"] = ended_channels_json(&changes.ended_channels);
+        }
+        Ok((answer, changes))
     }
 
     fn tenant_record_for_lifecycle(&self, tenant_id: &str) -> Result<&TenantRecord, String> {
@@ -5033,38 +5198,8 @@ impl IdentityStore {
         })
     }
 
-    /// ICH_SET_ENABLED: a channel of an active ILK is enabled or disabled. Answers `{ilk_id,
-    /// ich_id, enabled, node}`.
-    fn set_ich_enabled(&mut self, ich_id: &str, enabled: bool) -> Result<Value, String> {
-        let _ = parse_prefixed_uuid(ich_id, "ich")?;
-        let mut updated: Option<(String, String)> = None;
-        for (ilk_id, ilk) in &mut self.ilks {
-            if ilk.deleted_at_ms.is_some() {
-                continue;
-            }
-            if let Some(channel) = ilk
-                .channels
-                .iter_mut()
-                .find(|channel| channel.ich_id == ich_id)
-            {
-                channel.enabled = enabled;
-                updated = Some((ilk_id.clone(), channel.node.clone()));
-                break;
-            }
-        }
-        let Some((ilk_id, node)) = updated else {
-            return Err("ICH_NOT_FOUND".to_string());
-        };
-        Ok(json!({
-            "status": "ok",
-            "ilk_id": ilk_id,
-            "ich_id": ich_id,
-            "enabled": enabled,
-            "node": node,
-        }))
-    }
-
     /// The node that operates a channel of an active ILK, by its full name.
+    #[cfg(test)]
     fn ich_node(&self, ich_id: &str) -> Result<String, String> {
         let _ = parse_prefixed_uuid(ich_id, "ich")?;
         for ilk in self.ilks.values() {
@@ -6084,10 +6219,9 @@ impl IdentityRuntime {
             MSG_ILK_REGISTER,
             vec!["SY.frontdesk.gov@", "SY.orchestrator@"],
         );
-        // A channel is written and switched by the node that connects it, and by no one else
+        // A channel is written by the node that connects it, and by no one else
         // (docs/ich-and-identifiers-v1.md §4): an IO; SY.cloud, by its exact name below.
         allowed_prefixes.insert(MSG_ILK_ADD_CHANNEL, vec!["IO."]);
-        allowed_prefixes.insert(MSG_ICH_SET_ENABLED, vec!["IO."]);
         allowed_prefixes.insert(MSG_ILK_SET_DEFINITION, vec!["SY.admin@", "SY.architect@"]);
         allowed_prefixes.insert(MSG_ILK_DELETE, vec!["SY.admin@", "SY.orchestrator@"]);
         // Tenants come from the operator (SY.admin, which also relays Fluxbee Cloud) and from
@@ -6116,9 +6250,9 @@ impl IdentityRuntime {
         allowed_exacts.insert(MSG_ILK_DELETE, bootstrap);
         // SY.cloud, Fluxbee Cloud's door (docs/io-to-sy-v1.md §2, decision 5), by its exact name: a
         // signup's temporary person (`register_human`), and its own door's channel on its own ILK
-        // (`add_channel`, `authorize_ich_enabled_mutation`). Being SY grants it nothing else.
+        // (`add_channel`). Being SY grants it nothing else.
         let cloud = HashSet::from([fluxbee_sdk::cloud::CLOUD_DOOR_NODE.to_string()]);
-        for action in [MSG_ILK_PROVISION, MSG_ILK_ADD_CHANNEL, MSG_ICH_SET_ENABLED] {
+        for action in [MSG_ILK_PROVISION, MSG_ILK_ADD_CHANNEL] {
             allowed_exacts.insert(action, cloud.clone());
         }
         // A removed hive's system ILKs are retired on the operator's SY.admin's word alone
@@ -6224,7 +6358,23 @@ impl IdentityRuntime {
         for tenant in changes.tenants {
             deltas.push(delta_envelope(IdentityDelta::TenantUpsert { tenant }));
         }
-        for ilk in changes.ilks.into_iter().chain(changes.trimmed_ilks) {
+        // An ILK that lost a channel and was marked in the same act goes once, as it was marked.
+        let unchanneled: Vec<IlkRecord> = changes
+            .unchanneled_ilks
+            .into_iter()
+            .filter(|ilk| {
+                !changes
+                    .ilks
+                    .iter()
+                    .any(|marked| marked.ilk_id == ilk.ilk_id)
+            })
+            .collect();
+        for ilk in changes
+            .ilks
+            .into_iter()
+            .chain(changes.trimmed_ilks)
+            .chain(unchanneled)
+        {
             deltas.push(delta_envelope(IdentityDelta::IlkUpsert { ilk }));
         }
         for old_ilk_id in changes.purged_aliases {
@@ -6826,83 +6976,6 @@ impl IdentityRuntime {
                                 .await
                             }
                             Err(code) => op_error_payload(&code, "failed to add channel"),
-                        }
-                    }
-                    Err(err) => error_payload("INVALID_REQUEST", &err.to_string()),
-                }
-            }
-            MSG_ICH_SET_ENABLED => {
-                match serde_json::from_value::<IchSetEnabledRequest>(msg.payload.clone()) {
-                    Ok(req) => {
-                        if let Value::Bool(enabled) = req.enabled {
-                            if let Err(payload) = authorize_ich_enabled_mutation(
-                                &self.store,
-                                &req.ich_id,
-                                src_l2_name,
-                            ) {
-                                payload
-                            } else {
-                                let snapshot = if self.is_primary && self.db_config.is_some() {
-                                    Some(self.store.clone())
-                                } else {
-                                    None
-                                };
-                                match self.store.set_ich_enabled(&req.ich_id, enabled) {
-                                    Ok(ok) => {
-                                        if let Some(ilk_id) =
-                                            ok.get("ilk_id").and_then(Value::as_str)
-                                        {
-                                            if let Some(ilk) = self.store.ilks.get(ilk_id).cloned()
-                                            {
-                                                if self.is_primary {
-                                                    if let Some(database_config) =
-                                                        self.db_config.as_ref()
-                                                    {
-                                                        if let Err(err) = persist_ilk_state_in_db(
-                                                            database_config,
-                                                            &ilk,
-                                                        )
-                                                        .await
-                                                        {
-                                                            if let Some(snapshot) = snapshot {
-                                                                self.store = snapshot;
-                                                            }
-                                                            db_write_error_payload(
-                                                            "failed to persist ich enabled update",
-                                                            err.as_ref(),
-                                                        )
-                                                        } else {
-                                                            deltas.push(delta_envelope(
-                                                                IdentityDelta::IlkUpsert { ilk },
-                                                            ));
-                                                            ok
-                                                        }
-                                                    } else {
-                                                        deltas.push(delta_envelope(
-                                                            IdentityDelta::IlkUpsert { ilk },
-                                                        ));
-                                                        ok
-                                                    }
-                                                } else {
-                                                    deltas.push(delta_envelope(
-                                                        IdentityDelta::IlkUpsert { ilk },
-                                                    ));
-                                                    ok
-                                                }
-                                            } else {
-                                                ok
-                                            }
-                                        } else {
-                                            ok
-                                        }
-                                    }
-                                    Err(code) => {
-                                        error_payload(&code, "failed to set ich enabled state")
-                                    }
-                                }
-                            }
-                        } else {
-                            error_payload("INVALID_ICH_STATE", "enabled must be boolean")
                         }
                     }
                     Err(err) => error_payload("INVALID_REQUEST", &err.to_string()),
@@ -8746,8 +8819,8 @@ fn ilk_entry_from_record(ilk: &IlkRecord) -> Result<IlkEntry, IdentityError> {
     Ok(entry)
 }
 
-/// A channel as the region holds it: its type in lower case, the node that operates it and
-/// whether it is enabled. It holds no address (docs/ich-and-identifiers-v1.md §5).
+/// A channel as the region holds it: its type in lower case and the node that operates it. It
+/// holds no address and no switch (docs/ich-and-identifiers-v1.md §5).
 fn ich_entry_from_record(
     ilk_uuid: &Uuid,
     channel: &ChannelRecord,
@@ -8760,8 +8833,7 @@ fn ich_entry_from_record(
         channel_type: [0u8; ICH_CHANNEL_TYPE_MAX_LEN],
         node: [0u8; ICH_NODE_MAX_LEN],
         flags: FLAG_ACTIVE,
-        enabled: u8::from(channel.enabled),
-        _pad0: [0u8; 5],
+        _pad0: [0u8; 6],
         added_at: now_ms,
     };
     copy_bytes_with_len(
@@ -10449,7 +10521,6 @@ fn response_name(action: &str) -> &'static str {
         MSG_ILK_ADD_CHANNEL => MSG_ILK_ADD_CHANNEL_RESPONSE,
         MSG_ILK_SET_DEFINITION => MSG_ILK_SET_DEFINITION_RESPONSE,
         MSG_ILK_DELETE => MSG_ILK_DELETE_RESPONSE,
-        MSG_ICH_SET_ENABLED => MSG_ICH_SET_ENABLED_RESPONSE,
         MSG_TNT_CREATE => MSG_TNT_CREATE_RESPONSE,
         MSG_TNT_UPDATE => MSG_TNT_UPDATE_RESPONSE,
         MSG_TNT_SET_SPONSOR => MSG_TNT_SET_SPONSOR_RESPONSE,
@@ -10482,7 +10553,6 @@ fn action_requires_primary(action: &str) -> bool {
             | MSG_ILK_ADD_CHANNEL
             | MSG_ILK_SET_DEFINITION
             | MSG_ILK_DELETE
-            | MSG_ICH_SET_ENABLED
             | MSG_TNT_CREATE
             | MSG_TNT_UPDATE
             | MSG_TNT_SET_SPONSOR
@@ -10603,26 +10673,6 @@ fn unauthorized_identity_source_payload(
         "src_uuid": src_uuid,
         "src_l2_name": src_l2_name,
     })
-}
-
-/// A channel's enabled state is changed by the node that operates it and by no one else
-/// (docs/ich-and-identifiers-v1.md §4): the one whose `node` it is, an IO, or SY.cloud for its
-/// door's channel (docs/io-to-sy-v1.md §2, decision 5). Whoever the table in
-/// `IdentityRuntime::new` admits is held to it.
-fn authorize_ich_enabled_mutation(
-    store: &IdentityStore,
-    ich_id: &str,
-    src_l2_name: Option<&str>,
-) -> Result<(), Value> {
-    let caller = src_l2_name.map(str::trim).unwrap_or_default();
-    match store.ich_node(ich_id) {
-        Ok(node) if node == caller => Ok(()),
-        Ok(_) => Err(error_payload(
-            "UNAUTHORIZED",
-            "a channel's enabled state is changed by the node that operates it alone",
-        )),
-        Err(code) => Err(error_payload(&code, "failed to set ich enabled state")),
-    }
 }
 
 /// An orchestrator acts only on its own hive's nodes (docs/control-path-hardening-v1.md §4). From
@@ -11199,13 +11249,13 @@ fn apply_definition_to_ilk_entry(
     Ok(())
 }
 
-/// The database's schema: version 10, `one_person_one_ilk` (docs/ich-and-identifiers-v1.md
-/// §11.2): version 9's (`ich_and_identifiers`, §11.1), with an alias that has no end
-/// (`identity_ilk_aliases.merged_at`). SY.identity makes it whole in an empty database and reads
-/// no other. Nothing converts an older one: until the system is in production, what an older
-/// version stored is deleted and made again.
-const IDENTITY_SCHEMA_VERSION: i32 = 10;
-const IDENTITY_SCHEMA_NAME: &str = "one_person_one_ilk";
+/// The database's schema: version 11, `a_channel_has_no_switch` (docs/ich-and-identifiers-v1.md
+/// §11.2.1): version 10's (`one_person_one_ilk`, §11.2, an alias that has no end), with a channel
+/// that holds no `enabled` (`identity_channels`). SY.identity makes it whole in an empty database
+/// and reads no other. Nothing converts an older one: until the system is in production, what an
+/// older version stored is deleted and made again.
+const IDENTITY_SCHEMA_VERSION: i32 = 11;
+const IDENTITY_SCHEMA_NAME: &str = "a_channel_has_no_switch";
 
 /// The whole schema, made in one transaction with its version's row. A channel is what a node
 /// connects and holds no address (§5); an identifier is a person's, keyed by its type, its text
@@ -11296,7 +11346,6 @@ CREATE TABLE identity_channels (
     ilk_id UUID NOT NULL REFERENCES identity_ilks(ilk_id) ON DELETE CASCADE,
     channel_type TEXT NOT NULL,
     node TEXT NOT NULL,
-    enabled BOOLEAN NOT NULL DEFAULT FALSE,
     added_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -11617,22 +11666,15 @@ SET
     for (channel, ich_uuid) in ilk.channels.iter().zip(&ich_uuids) {
         tx.execute(
             r#"
-INSERT INTO identity_channels (ich_id, ilk_id, channel_type, node, enabled)
-VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5)
+INSERT INTO identity_channels (ich_id, ilk_id, channel_type, node)
+VALUES ($1::text::uuid, $2::text::uuid, $3, $4)
 ON CONFLICT (ich_id) DO UPDATE
 SET
     ilk_id = EXCLUDED.ilk_id,
     channel_type = EXCLUDED.channel_type,
-    node = EXCLUDED.node,
-    enabled = EXCLUDED.enabled
+    node = EXCLUDED.node
 "#,
-            &[
-                ich_uuid,
-                &ilk_uuid,
-                &channel.channel_type,
-                &channel.node,
-                &channel.enabled,
-            ],
+            &[ich_uuid, &ilk_uuid, &channel.channel_type, &channel.node],
         )
         .await?;
     }
@@ -11715,6 +11757,11 @@ async fn persist_lifecycle_in_db(
             &[&tenant_uuid, &deleted_at_ms],
         )
         .await?;
+    }
+    // The ILKs that lost a channel with a node's mark, written whole: the rows of the channels
+    // and identifiers that went go. Before the marks, which are the last word on a mark.
+    for ilk in &changes.unchanneled_ilks {
+        upsert_ilk_rows(&tx, ilk).await?;
     }
     for ilk in &changes.ilks {
         let ilk_uuid = parse_prefixed_uuid(&ilk.ilk_id, "ilk")?.to_string();
@@ -11884,8 +11931,7 @@ SELECT
     ich_id::text AS ich_id,
     ilk_id::text AS ilk_id,
     channel_type,
-    node,
-    enabled
+    node
 FROM identity_channels
 ORDER BY added_at ASC, ich_id ASC
 "#,
@@ -11899,7 +11945,6 @@ ORDER BY added_at ASC, ich_id ASC
                 ich_id: format!("ich:{}", row.get::<_, String>("ich_id")),
                 channel_type: row.get("channel_type"),
                 node: row.get("node"),
-                enabled: row.get("enabled"),
             });
         }
     }
@@ -12789,8 +12834,7 @@ mod tests {
 
     /// A channel is written by the node that connects it and by no one else
     /// (docs/ich-and-identifiers-v1.md §4): an IO of any hive, and SY.cloud for its door. The
-    /// frontdesk registers people and writes no channel. SY.admin and Archi write none either,
-    /// and switch none: a channel's enabled state is its node's too.
+    /// frontdesk registers people and writes no channel. SY.admin and Archi write none either.
     #[test]
     fn identity_runtime_lets_only_the_node_that_connects_a_channel_write_it() {
         let hive = test_hive(Some("SY.frontdesk.gov@motherbee"));
@@ -12805,8 +12849,9 @@ mod tests {
                 runtime.is_authorized(MSG_ILK_ADD_CHANNEL, Some(node)),
                 "{node}"
             );
+            // A channel has no switch: the message that turned one on is nobody's.
             assert!(
-                runtime.is_authorized(MSG_ICH_SET_ENABLED, Some(node)),
+                !runtime.is_authorized("ICH_SET_ENABLED", Some(node)),
                 "{node}"
             );
         }
@@ -12820,21 +12865,6 @@ mod tests {
         ] {
             assert!(
                 !runtime.is_authorized(MSG_ILK_ADD_CHANNEL, Some(node)),
-                "{node}"
-            );
-        }
-        for node in [
-            "SY.frontdesk.gov@motherbee",
-            "SY.admin@motherbee",
-            "SY.architect@motherbee",
-            "SY.admin@worker1",
-            "SY.architect@worker1",
-            "SY.orchestrator@motherbee",
-            "SY.cloud@worker1",
-            "AI.support@motherbee",
-        ] {
-            assert!(
-                !runtime.is_authorized(MSG_ICH_SET_ENABLED, Some(node)),
                 "{node}"
             );
         }
@@ -13592,113 +13622,6 @@ mod tests {
     }
 
     #[test]
-    fn set_ich_enabled_updates_existing_channel() {
-        let mut store = IdentityStore::default();
-        store.tenants.insert(
-            "tnt:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
-            TenantRecord {
-                deleted_at_ms: None,
-                tenant_id: "tnt:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
-                name: "fluxbee".to_string(),
-                domain: None,
-                status: "active".to_string(),
-                settings: json!({}),
-                sponsor_tenant_id: None,
-            },
-        );
-        // The node's own ILK: it speaks through the channel it connects.
-        store.ilks.insert(
-            "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
-            IlkRecord {
-                ilk_id: "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
-                ilk_type: "agent".to_string(),
-                registration_status: "complete".to_string(),
-                tenant_id: "tnt:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
-                identification: json!({"node_name": "IO.slack.support@motherbee"}),
-                definition: json!({}),
-                channels: vec![ChannelRecord {
-                    ich_id: "ich:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
-                    channel_type: "slack".to_string(),
-                    node: "IO.slack.support@motherbee".to_string(),
-                    enabled: false,
-                }],
-                identifiers: Vec::new(),
-                deleted_at_ms: None,
-                deleted_reason: None,
-                is_virtual: false,
-                works_for: None,
-                work_role: None,
-                document: None,
-                document_hash: None,
-            },
-        );
-
-        let out = store
-            .set_ich_enabled("ich:cccccccc-cccc-cccc-cccc-cccccccccccc", true)
-            .expect("enable ich");
-        assert_eq!(out.get("enabled").and_then(Value::as_bool), Some(true));
-        assert_eq!(
-            out.get("node").and_then(Value::as_str),
-            Some("IO.slack.support@motherbee")
-        );
-        assert_eq!(
-            out.get("ilk_id").and_then(Value::as_str),
-            Some("ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-        );
-        assert!(store.ilks["ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"].channels[0].enabled);
-    }
-
-    #[test]
-    fn io_callers_can_enable_only_their_own_ich() {
-        let mut store = IdentityStore::default();
-        store.ilks.insert(
-            "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
-            IlkRecord {
-                ilk_id: "ilk:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".to_string(),
-                ilk_type: "agent".to_string(),
-                registration_status: "complete".to_string(),
-                tenant_id: "tnt:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".to_string(),
-                identification: json!({}),
-                definition: json!({}),
-                channels: vec![ChannelRecord {
-                    ich_id: "ich:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
-                    channel_type: "slack".to_string(),
-                    node: "IO.slack.support@motherbee".to_string(),
-                    enabled: false,
-                }],
-                identifiers: Vec::new(),
-                deleted_at_ms: None,
-                deleted_reason: None,
-                is_virtual: false,
-                works_for: None,
-                work_role: None,
-                document: None,
-                document_hash: None,
-            },
-        );
-
-        assert!(authorize_ich_enabled_mutation(
-            &store,
-            "ich:cccccccc-cccc-cccc-cccc-cccccccccccc",
-            Some("IO.slack.support@motherbee")
-        )
-        .is_ok());
-        for other in [Some("IO.other@motherbee"), Some("SY.admin@motherbee"), None] {
-            let denied = authorize_ich_enabled_mutation(
-                &store,
-                "ich:cccccccc-cccc-cccc-cccc-cccccccccccc",
-                other,
-            )
-            .expect_err("only the node that operates the channel switches it");
-            assert_eq!(
-                denied.get("error_code").and_then(Value::as_str),
-                Some("UNAUTHORIZED"),
-                "{other:?}"
-            );
-        }
-    }
-
-    #[test]
     fn set_ilk_definition_updates_agent_definition_and_normalizes_hashes() {
         let mut store = IdentityStore::default();
         store.tenants.insert(
@@ -14264,7 +14187,6 @@ mod tests {
                     ich_id: "ich:cccccccc-cccc-cccc-cccc-cccccccccccc".to_string(),
                     channel_type: "slack".to_string(),
                     node: "IO.slack.support@motherbee".to_string(),
-                    enabled: false,
                 }],
                 identifiers: Vec::new(),
                 deleted_at_ms: None,
@@ -14325,7 +14247,6 @@ mod tests {
                 "ich_id": "ich:cccccccc-cccc-cccc-cccc-cccccccccccc",
                 "channel_type": "slack",
                 "node": "IO.slack.support@motherbee",
-                "enabled": false,
             }])
         );
     }
@@ -15702,7 +15623,6 @@ mod tests {
                 ich_id: "ich:11111111-1111-4111-8111-111111111111".to_string(),
                 channel_type: "slack".to_string(),
                 node: "IO.slack@motherbee".to_string(),
-                enabled: true,
             });
         let ilks = store.ilks.clone();
         let err = store
@@ -16562,10 +16482,6 @@ mod tests {
                     .expect_err(&spelling),
                 "INVALID_REQUEST"
             );
-            assert_eq!(
-                store.set_ich_enabled(&spelling, true).expect_err(&spelling),
-                "INVALID_REQUEST"
-            );
         }
         assert_eq!(store.ilks, with_channel);
     }
@@ -16699,10 +16615,11 @@ mod tests {
         assert_eq!(store.identifier_lookup[&key], ana);
     }
 
-    /// A marked ILK keeps the channel its node wrote: no other node takes that channel's id while
-    /// the mark stands. Purged, the node respawns under a new ILK and writes its channel again.
+    /// A node's channel is its alone while the node lives, and ends with the node's mark
+    /// (docs/ich-and-identifiers-v1.md §5.7): its id is free at once for the node that asks.
+    /// Made again under a new ILK, the first node writes its channel again once it is free.
     #[test]
-    fn a_marked_ilk_keeps_its_channel_until_purged_and_a_respawn_takes_it_back() {
+    fn a_marked_nodes_channel_is_free_for_the_node_that_asks() {
         let mut store = rg_store();
         let first = "ilk:b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1";
         let respawn = "ilk:b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
@@ -16716,13 +16633,24 @@ mod tests {
                 )
                 .expect("node");
         }
+        let ich_id = ic_ich("URELAY");
         ic_own_channel(&mut store, first, "AI.relay@worker1", "URELAY").expect("its channel");
-        store.delete_ilk(lc_ilk(first), 5).expect("mark");
-        // Reserved while marked: nobody else takes it.
+        // Held by a living node: nobody else takes it.
         let err =
-            ic_own_channel(&mut store, other, "AI.other@worker1", "URELAY").expect_err("reserved");
+            ic_own_channel(&mut store, other, "AI.other@worker1", "URELAY").expect_err("held");
         assert_eq!(err, "ICH_ID_CONFLICT");
-        // Purged, the node respawns under a new ILK and takes its channel again.
+        // Its node marked, the channel ended, and the answer says so.
+        let (answer, _) = store.delete_ilk(lc_ilk(first), 5).expect("mark");
+        assert_eq!(
+            answer["ended_channels"],
+            json!([{"ilk_id": first, "ich_id": ich_id, "channel_type": "slack"}])
+        );
+        assert!(store.ilks[first].channels.is_empty());
+        // Free: the node that asks takes it, the mark still standing.
+        ic_own_channel(&mut store, other, "AI.other@worker1", "URELAY").expect("free");
+        assert_eq!(store.ich_node(&ich_id), Ok("AI.other@worker1".to_string()));
+        // The first node, purged and made again under a new ILK, does not take it from a living
+        // node; that node retired in turn, it writes its channel again.
         store.purge_ilk(lc_ilk(first)).expect("purge");
         store
             .register_ilk(
@@ -16731,9 +16659,12 @@ mod tests {
                 TEST_REGISTRAR,
             )
             .expect("respawn");
+        let err = ic_own_channel(&mut store, respawn, "AI.relay@worker1", "URELAY")
+            .expect_err("another node's now");
+        assert_eq!(err, "ICH_ID_CONFLICT");
+        store.delete_ilk(lc_ilk(other), 6).expect("mark");
         ic_own_channel(&mut store, respawn, "AI.relay@worker1", "URELAY")
-            .expect("the respawn takes it");
-        let ich_id = ic_ich("URELAY");
+            .expect("the respawn writes it again");
         assert!(store.ilks[respawn]
             .channels
             .iter()
@@ -18783,35 +18714,32 @@ mod tests {
         assert!(rt_in_shm(&store, &timer));
     }
 
-    /// A reseed keeps the channel a system node wrote on its own ILK
-    /// (docs/ich-and-identifiers-v1.md §5): SY.cloud's door stays as it was, enabled or not, when
-    /// a release that runs the node again un-marks its ILK. A start that changes nothing leaves
-    /// it too.
+    /// A system node's channel lives while its node connects it (docs/ich-and-identifiers-v1.md
+    /// §5.7, §11.2.1): SY.cloud's door stays through a start that changes nothing; a release
+    /// that drops the node retires its ILK and ends its door; a release that runs it again
+    /// brings its ILK back with no channel, and the node writes its door again, under the id it
+    /// had.
     #[test]
-    fn a_reseed_keeps_the_channel_a_system_node_wrote_on_its_ilk() {
+    fn a_system_nodes_channel_ends_with_its_retirement_and_is_written_again() {
         let mut store = IdentityStore::with_default_tenant();
         let motherbee = rt_hive("motherbee", "motherbee");
         let cloud = rt_id("SY.cloud@motherbee");
         let seeded = store.ensure_system_ilks_from_hive(&motherbee);
         assert!(seeded.iter().any(|ilk| ilk.ilk_id == cloud));
         let door = fluxbee_sdk::stable_ich_id("cloud", "door").expect("an id");
+        let its_door = || IlkAddChannelRequest {
+            ilk_id: rt_id("SY.cloud@motherbee"),
+            ich_id: fluxbee_sdk::stable_ich_id("cloud", "door").expect("an id"),
+            channel_type: "cloud".to_string(),
+            identifier: None,
+        };
         store
-            .add_channel(
-                IlkAddChannelRequest {
-                    ilk_id: cloud.clone(),
-                    ich_id: door.clone(),
-                    channel_type: "cloud".to_string(),
-                    identifier: None,
-                },
-                Some("SY.cloud@motherbee"),
-            )
+            .add_channel(its_door(), Some("SY.cloud@motherbee"))
             .expect("its door");
-        store.set_ich_enabled(&door, true).expect("enabled");
         let channels = vec![ChannelRecord {
-            ich_id: door,
+            ich_id: door.clone(),
             channel_type: "cloud".to_string(),
             node: "SY.cloud@motherbee".to_string(),
-            enabled: true,
         }];
         assert_eq!(store.ilks[&cloud].channels, channels);
 
@@ -18819,18 +18747,43 @@ mod tests {
         assert!(store.ensure_system_ilks_from_hive(&motherbee).is_empty());
         assert_eq!(store.ilks[&cloud].channels, channels);
 
-        store
-            .mark_ilk_unchecked(&cloud, RETIRED_REASON_NODE, 5)
-            .expect("as a release that dropped SY.cloud left it");
+        // A release that no longer runs SY.cloud there: its ILK is retired, its door ends, and
+        // the record handed to the database is the one without it.
+        let runs: Vec<String> = HiveRole::Motherbee
+            .settings()
+            .system_nodes
+            .nodes
+            .iter()
+            .filter(|node| **node != "SY.cloud")
+            .map(|node| node.to_string())
+            .collect();
+        let retired = store.retire_dropped_system_ilks("motherbee", &runs, 5);
+        let gone = retired
+            .iter()
+            .find(|ilk| ilk.ilk_id == cloud)
+            .expect("retired");
+        assert_eq!(gone.deleted_at_ms, Some(5));
+        assert!(gone.channels.is_empty());
+        assert_eq!(
+            retired.iter().filter(|ilk| ilk.ilk_id == cloud).count(),
+            1,
+            "handed once"
+        );
+        assert_eq!(store.check_ich_id_free(&door, &[]), Ok(()));
+
+        // A release that runs it again: back, with no channel, until its node writes its door.
         let changed = store.ensure_system_ilks_from_hive(&motherbee);
         let back = changed
             .iter()
             .find(|ilk| ilk.ilk_id == cloud)
             .expect("handed back for the database");
         assert!(back.deleted_at_ms.is_none() && back.deleted_reason.is_none());
-        assert_eq!(back.channels, channels);
-        assert!(back.identifiers.is_empty());
+        assert!(back.channels.is_empty() && back.identifiers.is_empty());
         assert_eq!(&store.ilks[&cloud], back);
+        store
+            .add_channel(its_door(), Some("SY.cloud@motherbee"))
+            .expect("its door again");
+        assert_eq!(store.ilks[&cloud].channels, channels);
     }
 
     /// The guard: a list of SY nodes that is empty, or lacks SY.identity, is no list of this
@@ -22891,8 +22844,8 @@ mod tests {
     }
 
     /// The shared memory's entries, from the records (docs/ich-and-identifiers-v1.md §11.1): a
-    /// channel's entry carries its ILK, its type, the node that operates it and whether it is
-    /// enabled, and no address; an identifier's entry carries its type, the identifier as it was
+    /// channel's entry carries its ILK, its type and the node that operates it, and no address
+    /// nor a switch (§11.2.1); an identifier's entry carries its type, the identifier as it was
     /// written, its scope, its source and its ILK. A marked ILK brings neither. Written to a
     /// region, each ILK's entry reaches its identifiers in its record's order
     /// (`first_identifier`) and counts them (`identifier_count`).
@@ -22908,14 +22861,14 @@ mod tests {
         assert_eq!(entries.ilks.len(), 4);
         assert!(!rt_in_shm(&store, &people.gone));
 
-        // Laura's channel, the only one, disabled until its node asks.
+        // Laura's channel, the only one.
         assert_eq!(entries.ichs.len(), 1);
         let channel = &entries.ichs[0];
         assert_eq!(channel.ich_id, rec_bytes(&people.ich, "ich"));
         assert_eq!(channel.ilk_id, laura);
         assert_eq!(rec_text(&channel.channel_type), "slack");
         assert_eq!(rec_text(&channel.node), REC_LAURA_IO);
-        assert_eq!((channel.flags, channel.enabled), (FLAG_ACTIVE, 0));
+        assert_eq!(channel.flags, FLAG_ACTIVE);
 
         // Each identifier, by its type and its text: its scope, its source and its ILK.
         let installation = IdentifierScope::Installation;
@@ -22989,8 +22942,8 @@ mod tests {
     }
 
     /// ILK_GET carries a record's channels and its identifiers apart
-    /// (docs/ich-and-identifiers-v1.md §11.1): a channel is its id, its type, the node that
-    /// operates it and whether it is enabled, with no address; an identifier is its type, its
+    /// (docs/ich-and-identifiers-v1.md §11.1, §11.2.1): a channel is its id, its type and the
+    /// node that operates it, with no address; an identifier is its type, its
     /// text, its scope, its source, who wrote it and when. A person holds no channel, and the
     /// node that connects an ED's channel holds neither: the channel is the ED's.
     #[test]
@@ -23003,7 +22956,6 @@ mod tests {
                 "ich_id": people.ich,
                 "channel_type": "slack",
                 "node": REC_LAURA_IO,
-                "enabled": false,
             }])
         );
         let written_at: Vec<u64> = store.ilks[&people.laura]
@@ -23263,7 +23215,6 @@ mod tests {
                 ich_id: "ich:c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1".to_string(),
                 channel_type: "slack".to_string(),
                 node: "SY.cognition@worker1".to_string(),
-                enabled: false,
             });
 
         let frame = replica.seeded_system_ilks("worker1");
@@ -23329,11 +23280,11 @@ mod tests {
 
     /// A frame that carries a node's ILK is refused whole (FINDINGS A-385), an exact echo of the
     /// primary's included: an older copy can no longer undo the primary's writes. worker1's copy
-    /// of the ED's IO is from before the primary gave it a definition, its channel was enabled, and
-    /// the orchestrator retired it (gate0269's case, FINDINGS A-384). Pushed with the hive's system
-    /// ILKs or alone, it changes nothing, not even the retirement of a system ILK the same frame
-    /// carries; that frame without it is taken. The marked ILK's channel is no active ILK's, and
-    /// its id stays held until the purge.
+    /// of the ED's IO is from before the primary gave it a definition and the orchestrator
+    /// retired it (gate0269's case, FINDINGS A-384), which ended its channel. Pushed with the
+    /// hive's system ILKs or alone, it changes nothing, not even the retirement of a system ILK
+    /// the same frame carries; that frame without it is taken. The channel does not come back
+    /// with the copy: it is no ILK's, and its id is free for the node that connects it next.
     #[test]
     fn a_stale_copy_of_a_node_ilk_changes_nothing_on_the_primary() {
         let mut primary = pm_primary();
@@ -23347,16 +23298,12 @@ mod tests {
             })
             .expect("its definition");
         primary
-            .set_ich_enabled(&its_ich, true)
-            .expect("its channel enabled");
-        primary
             .delete_ilk(nr_delete(PM_IO, Some(DELETED_REASON_NODE_RETIRED)), 7)
             .expect("the orchestrator's retire mark");
         let held = primary.ilks[PM_IO].clone();
         let stale = replica.ilks[PM_IO].clone();
         assert_ne!(held.definition, stale.definition);
-        assert_eq!((held.channels.len(), stale.channels.len()), (1, 1));
-        assert!(held.channels[0].enabled && !stale.channels[0].enabled);
+        assert_eq!((held.channels.len(), stale.channels.len()), (0, 1));
         assert!(stale.deleted_at_ms.is_none());
 
         // worker1's release no longer runs SY.wf-rules: a change of its own in the same frame.
@@ -23377,10 +23324,7 @@ mod tests {
         assert!(!rt_in_shm(&primary, PM_IO));
         assert!(!pm_ich_in_shm(&primary, PM_IO));
         assert_eq!(primary.ich_node(&its_ich), Err("ICH_NOT_FOUND".to_string()));
-        assert_eq!(
-            primary.check_ich_id_free(&its_ich, &[]),
-            Err("ICH_ID_CONFLICT".to_string())
-        );
+        assert_eq!(primary.check_ich_id_free(&its_ich, &[]), Ok(()));
 
         let taken = rt_take(
             &mut primary,
@@ -23524,7 +23468,6 @@ mod tests {
                     ich_id: "ich:c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2".to_string(),
                     channel_type: "slack".to_string(),
                     node: "SY.timer@worker1".to_string(),
-                    enabled: false,
                 })
             }),
             changed(&|ilk| {
@@ -24273,12 +24216,11 @@ mod tests {
     }
 
     /// The IO that works for an ED as its channel writes the channel it connects, her mailbox, on
-    /// her (docs/ich-and-identifiers-v1.md §5, §11.1): a channel with no address, born disabled,
+    /// her (docs/ich-and-identifiers-v1.md §5, §11.1): a channel with no address and no switch,
     /// its node the IO, under the id the IO derives from the channel's type and the mailbox's
     /// address. Whether the request names that address as her identifier or not, in any letter
-    /// case, the email she was born with stays her one identifier, as her birth wrote it. Its
-    /// node then switches the channel with ICH_SET_ENABLED, which no other IO may. Written again
-    /// it is the same record, and keeps whether it is enabled. A channel another ILK holds is
+    /// case, the email she was born with stays her one identifier, as her birth wrote it.
+    /// Written again it is the same record, and nothing ends. A channel another ILK holds is
     /// refused before anything changes.
     #[test]
     fn the_eds_channel_io_writes_its_mailbox_channel() {
@@ -24288,9 +24230,7 @@ mod tests {
         assert_eq!(ed4_ich(" Email ", "  Laura@Acme.EXAMPLE "), ich);
         // Born with her email, she has no channel: no node connected one yet.
         assert!(store.ilks[&laura].channels.is_empty());
-        let refusal =
-            authorize_ich_enabled_mutation(&store, &ich, Some(ED4_IO)).expect_err("no channel yet");
-        assert_eq!(refusal["error_code"], json!("ICH_NOT_FOUND"));
+        assert_eq!(store.ich_node(&ich), Err("ICH_NOT_FOUND".to_string()));
         let born = store.ilks[&laura].identifiers.clone();
         for identifier in [None, Some(ED4_EMAIL), Some(" LAURA@Acme.example ")] {
             let ok = ed4_add(
@@ -24304,8 +24244,7 @@ mod tests {
             .expect("her mailbox's channel");
             assert_eq!(
                 ok,
-                json!({"status": "ok", "ilk_id": laura, "ich_id": ich, "node": ED4_IO,
-                       "enabled": false})
+                json!({"status": "ok", "ilk_id": laura, "ich_id": ich, "node": ED4_IO})
             );
             assert_eq!(
                 store.ilks[&laura].channels,
@@ -24313,26 +24252,14 @@ mod tests {
                     ich_id: ich.clone(),
                     channel_type: "email".to_string(),
                     node: ED4_IO.to_string(),
-                    enabled: false,
                 }],
                 "never a second record"
             );
             assert_eq!(store.ilks[&laura].identifiers, born, "{identifier:?}");
         }
-        // The node that operates it switches it; another IO does not.
-        assert!(authorize_ich_enabled_mutation(&store, &ich, Some(ED4_IO)).is_ok());
-        let refusal = authorize_ich_enabled_mutation(&store, &ich, Some("IO.slack@worker1"))
-            .expect_err("another IO");
-        assert_eq!(refusal["error_code"], json!("UNAUTHORIZED"));
-        for enabled in [false, true] {
-            let ok = store
-                .set_ich_enabled(&ich, enabled)
-                .expect("switched by its node");
-            assert_eq!(ok["ilk_id"], json!(laura));
-            assert_eq!(store.ilks[&laura].channels[0].enabled, enabled);
-        }
-        // Written again, its type and its name in another spelling: the same record, which keeps
-        // whether it is enabled.
+        assert_eq!(store.ich_node(&ich), Ok(ED4_IO.to_string()));
+        // Written again, its type and its name in another spelling: the same record, and
+        // nothing ends.
         let ok = ed4_add(
             &mut store,
             &laura,
@@ -24343,9 +24270,8 @@ mod tests {
         )
         .expect("the same channel");
         assert_eq!(ok["ich_id"], json!(ich));
-        assert_eq!(ok["enabled"], json!(true));
+        assert!(ok.get("ended").is_none() && ok.get("enabled").is_none());
         assert_eq!(store.ilks[&laura].channels.len(), 1);
-        assert!(store.ilks[&laura].channels[0].enabled);
         assert_eq!(
             store.identifier_lookup.get(&ed4_key("email", ED4_EMAIL)),
             Some(&laura)
@@ -24489,8 +24415,7 @@ mod tests {
         .expect("her Slack user");
         assert_eq!(
             ok,
-            json!({"status": "ok", "ilk_id": laura, "ich_id": slack_ich, "node": slack_node,
-                   "enabled": false})
+            json!({"status": "ok", "ilk_id": laura, "ich_id": slack_ich, "node": slack_node})
         );
         assert_eq!(
             store.ilks[&laura].channels,
@@ -24498,7 +24423,6 @@ mod tests {
                 ich_id: slack_ich,
                 channel_type: "slack".to_string(),
                 node: slack_node.to_string(),
-                enabled: false,
             }]
         );
         let held: Vec<_> = store.ilks[&laura]
@@ -24637,9 +24561,9 @@ mod tests {
     }
 
     /// A node that works for nobody writes the channel it connects on its own ILK
-    /// (docs/ich-and-identifiers-v1.md §5, §11.1): the answer names the ILK, the channel, its
-    /// node and whether it is enabled; the record holds the type in lower case; it is born
-    /// disabled, and the node holds no identifier. The node writes it on no other ILK: a person,
+    /// (docs/ich-and-identifiers-v1.md §5, §11.1): the answer names the ILK, the channel and its
+    /// node; the record holds the type in lower case, and the node holds no identifier. The
+    /// node writes it on no other ILK: a person,
     /// another node and an ED it does not work for answer NOT_ITS_CHANNEL. A target that is
     /// marked or missing answers ILK_NOT_FOUND, and a type that is empty or longer than the
     /// SHM's, INVALID_REQUEST. Nothing changes.
@@ -24654,8 +24578,7 @@ mod tests {
             .expect("its own channel");
         assert_eq!(
             ok,
-            json!({"status": "ok", "ilk_id": node, "ich_id": ich, "node": node_name,
-                   "enabled": false})
+            json!({"status": "ok", "ilk_id": node, "ich_id": ich, "node": node_name})
         );
         assert_eq!(
             store.ilks[&node].channels,
@@ -24663,7 +24586,6 @@ mod tests {
                 ich_id: ich.clone(),
                 channel_type: "slack".to_string(),
                 node: node_name.to_string(),
-                enabled: false,
             }]
         );
         assert!(store.ilks[&node].identifiers.is_empty());
@@ -24759,20 +24681,16 @@ mod tests {
     /// One channel is one node's (docs/ich-and-identifiers-v1.md §5.3, §5.4). A second node of
     /// the same ED that is given her mailbox is refused while the first one lives, ICH_ID_CONFLICT,
     /// its detail naming the node, and nothing changes. Once the first is retired (its ILK
-    /// marked), the node that asks takes the channel, as a node made again takes its channel
-    /// back: the same record, its node the one that asked, enabled or not as it was, and its
-    /// former node switches it no more. A node that would write it on another ILK is refused:
-    /// one physical channel is one ILK's.
+    /// marked) its channel has ended (§5.7), so the node that asks writes it anew, under the
+    /// same id. A node that would write it on another ILK is refused: one physical channel is
+    /// one ILK's.
     #[test]
-    fn a_channel_changes_hands_only_once_its_node_is_gone() {
+    fn a_channel_is_its_nodes_until_that_node_is_retired() {
         let mut store = rg_store();
         let (laura, io) = ed4_laura_and_io(&mut store);
         let ich = ed4_ich("email", ED4_EMAIL);
         ed4_add(&mut store, &laura, Some(ED4_IO), "email", ED4_EMAIL, None)
             .expect("her mailbox's channel");
-        store
-            .set_ich_enabled(&ich, true)
-            .expect("enabled by its node");
         let new_node = "IO.imap.laura2@worker1";
         ed4_io(&mut store, new_node, LC_TENANT, &laura, WORK_ROLE_CHANNEL);
 
@@ -24787,14 +24705,14 @@ mod tests {
         ed4_add(&mut store, &laura, Some(ED4_IO), "email", ED4_EMAIL, None).expect("again");
         assert_eq!(store.ilks, ilks);
 
-        // Retired, the node that asks takes it.
+        // Retired, its channel ended; the node that asks writes it.
         store.delete_ilk(lc_ilk(&io), 5).expect("retired");
+        assert!(store.ilks[&laura].channels.is_empty());
         let ok = ed4_add(&mut store, &laura, Some(new_node), "email", ED4_EMAIL, None)
-            .expect("taken over");
+            .expect("written by her new node");
         assert_eq!(
             ok,
-            json!({"status": "ok", "ilk_id": laura, "ich_id": ich, "node": new_node,
-                   "enabled": true})
+            json!({"status": "ok", "ilk_id": laura, "ich_id": ich, "node": new_node})
         );
         assert_eq!(
             store.ilks[&laura].channels,
@@ -24802,14 +24720,9 @@ mod tests {
                 ich_id: ich.clone(),
                 channel_type: "email".to_string(),
                 node: new_node.to_string(),
-                enabled: true,
             }]
         );
         assert_eq!(store.ich_node(&ich), Ok(new_node.to_string()));
-        let refusal = authorize_ich_enabled_mutation(&store, &ich, Some(ED4_IO))
-            .expect_err("its former node");
-        assert_eq!(refusal["error_code"], json!("UNAUTHORIZED"));
-        assert!(authorize_ich_enabled_mutation(&store, &ich, Some(new_node)).is_ok());
 
         // A node of nobody that is given her mailbox would write it on its own ILK.
         let support = "IO.imap.support@worker1";
@@ -24828,44 +24741,183 @@ mod tests {
         assert_eq!(store.ilks, ilks);
     }
 
-    /// ICH_SET_ENABLED switches a channel of an active ILK and answers the ILK, the channel,
-    /// whether it is enabled and its node; the same value again is no error. A channel nobody
-    /// holds, and one a marked ILK holds, answer ICH_NOT_FOUND, to its node too, and the marked
-    /// ILK's record stays as it was; restored, its channel is switched again.
+    /// A node holds one channel on an ILK (docs/ich-and-identifiers-v1.md §5.7, §11.2.1). Laura's
+    /// Slack app is made again in Slack: another bot user, so her node writes another channel,
+    /// and the one it held ends with the identifier it wrote for it. The answer names what
+    /// ended. Her mailbox, another node's, and the email she was born with stay; the bot user
+    /// that went is free, and the one she has now is hers in every tenant.
     #[test]
-    fn ich_set_enabled_switches_a_channel_of_an_active_ilk_alone() {
+    fn a_node_that_connects_another_channel_ends_the_one_it_held() {
         let mut store = rg_store();
         let (laura, _io) = ed4_laura_and_io(&mut store);
-        let ich = ed4_ich("email", ED4_EMAIL);
+        ed4_add(
+            &mut store,
+            &laura,
+            Some(ED4_IO),
+            "email",
+            ED4_EMAIL,
+            Some(ED4_EMAIL),
+        )
+        .expect("her mailbox's channel");
+        let slack_node = "IO.slack.laura@worker1";
+        let (first, second) = ("T024BE7LD/U0FIRST", "T024BE7LD/U0SECOND");
+        let ok = ed4_connect(&mut store, &laura, slack_node, "slack", first);
+        assert!(ok.get("ended").is_none());
+        assert_eq!(store.ilks[&laura].channels.len(), 2);
         assert_eq!(
-            store.set_ich_enabled(&ich, true),
+            store.who_writes("slack", first, LC_TENANT),
+            Ok(Some(laura.clone()))
+        );
+        let born = ed4_key("email", ED4_EMAIL);
+
+        let ok = ed4_add(
+            &mut store,
+            &laura,
+            Some(slack_node),
+            "slack",
+            second,
+            Some(second),
+        )
+        .expect("her app made again");
+        assert_eq!(
+            ok["ended"],
+            json!([{"ilk_id": laura, "ich_id": ed4_ich("slack", first), "channel_type": "slack"}])
+        );
+        let channels: Vec<(&str, &str)> = store.ilks[&laura]
+            .channels
+            .iter()
+            .map(|channel| (channel.channel_type.as_str(), channel.node.as_str()))
+            .collect();
+        assert_eq!(channels, vec![("email", ED4_IO), ("slack", slack_node)]);
+        assert_eq!(
+            store.ich_node(&ed4_ich("slack", second)),
+            Ok(slack_node.to_string())
+        );
+        assert_eq!(
+            store.ich_node(&ed4_ich("slack", first)),
             Err("ICH_NOT_FOUND".to_string())
         );
+        // The bot user that went names nobody; the new one names her; her email is untouched.
+        assert_eq!(store.who_writes("slack", first, LC_TENANT), Ok(None));
+        assert_eq!(store.check_identifier_free("slack", first, None), Ok(()));
+        assert_eq!(
+            store.who_writes("slack", second, LC_TENANT),
+            Ok(Some(laura.clone()))
+        );
+        assert_eq!(store.identifier_lookup.get(&born), Some(&laura));
+        let held: Vec<&str> = store.ilks[&laura]
+            .identifiers
+            .iter()
+            .map(|held| held.identifier.as_str())
+            .collect();
+        assert_eq!(held, vec![ED4_EMAIL, second]);
+
+        // The same channel again ends nothing.
+        let again = ed4_add(
+            &mut store,
+            &laura,
+            Some(slack_node),
+            "slack",
+            second,
+            Some(second),
+        )
+        .expect("again");
+        assert!(again.get("ended").is_none());
+        assert_eq!(store.ilks[&laura].channels.len(), 2);
+    }
+
+    /// A retired node's channels end with its mark (docs/ich-and-identifiers-v1.md §5.7,
+    /// §11.2.1): the ED loses the channel that node operated and the identifier it wrote for it,
+    /// and keeps her other node's. The mark's answer names what ended, and its changes carry the
+    /// ED's record for the database and the replicas. A node that is only stopped marks nothing,
+    /// so its channel stays. A restore brings no channel back: the node writes it again.
+    #[test]
+    fn a_retired_nodes_channels_end_with_its_mark() {
+        let mut store = rg_store();
+        let (laura, io) = ed4_laura_and_io(&mut store);
         ed4_add(&mut store, &laura, Some(ED4_IO), "email", ED4_EMAIL, None)
             .expect("her mailbox's channel");
-        for enabled in [true, true, false, true] {
-            assert_eq!(
-                store.set_ich_enabled(&ich, enabled),
-                Ok(
-                    json!({"status": "ok", "ilk_id": laura, "ich_id": ich, "enabled": enabled,
-                           "node": ED4_IO})
-                )
-            );
-            assert_eq!(store.ilks[&laura].channels[0].enabled, enabled);
-        }
-        store.delete_ilk(lc_ilk(&laura), 5).expect("Laura removed");
-        let marked = store.ilks.clone();
+        let slack_node = "IO.slack.laura@worker1";
+        let bot = "T024BE7LD/U0LAURA";
+        ed4_connect(&mut store, &laura, slack_node, "slack", bot);
+        let slack_ilk = store
+            .find_active_ilk_by_identification_key("node_name", slack_node)
+            .expect("her Slack node");
+        let slack_ich = ed4_ich("slack", bot);
+
+        let (answer, changes) = store
+            .delete_ilk(nr_delete(&slack_ilk, Some(DELETED_REASON_NODE_RETIRED)), 7)
+            .expect("retired");
         assert_eq!(
-            store.set_ich_enabled(&ich, false),
-            Err("ICH_NOT_FOUND".to_string())
+            answer["ended_channels"],
+            json!([{"ilk_id": laura, "ich_id": slack_ich, "channel_type": "slack"}])
         );
-        let refusal = authorize_ich_enabled_mutation(&store, &ich, Some(ED4_IO))
-            .expect_err("a marked ILK's channel");
-        assert_eq!(refusal["error_code"], json!("ICH_NOT_FOUND"));
-        assert_eq!(store.ilks, marked);
-        store.restore_ilk(lc_ilk(&laura)).expect("Laura is back");
-        store.set_ich_enabled(&ich, false).expect("switched again");
-        assert!(!store.ilks[&laura].channels[0].enabled);
+        assert_eq!(changes.ilks.len(), 1);
+        assert_eq!(changes.ilks[0].ilk_id, slack_ilk);
+        assert_eq!(changes.unchanneled_ilks, vec![store.ilks[&laura].clone()]);
+        assert_eq!(store.ilks[&laura].channels.len(), 1);
+        assert_eq!(store.ilks[&laura].channels[0].node, ED4_IO);
+        assert_eq!(store.who_writes("slack", bot, LC_TENANT), Ok(None));
+        assert_eq!(store.check_ich_id_free(&slack_ich, &[]), Ok(()));
+        let held: Vec<&str> = store.ilks[&laura]
+            .identifiers
+            .iter()
+            .map(|held| held.identifier.as_str())
+            .collect();
+        assert_eq!(held, vec![ED4_EMAIL]);
+
+        // Marked again, nothing more ends.
+        let (answer, changes) = store
+            .delete_ilk(nr_delete(&slack_ilk, Some(DELETED_REASON_NODE_RETIRED)), 8)
+            .expect("already retired");
+        assert_eq!(answer["already_deleted"], true);
+        assert!(answer.get("ended_channels").is_none());
+        assert!(changes.ilks.is_empty() && changes.unchanneled_ilks.is_empty());
+
+        // Restored, it has no channel until it connects: then the same id, and her identifier.
+        store.restore_ilk(lc_ilk(&slack_ilk)).expect("back");
+        assert_eq!(store.ilks[&laura].channels.len(), 1);
+        let ok = ed4_add(
+            &mut store,
+            &laura,
+            Some(slack_node),
+            "slack",
+            bot,
+            Some(bot),
+        )
+        .expect("connected again");
+        assert_eq!(ok["ich_id"], json!(slack_ich));
+        assert_eq!(
+            store.who_writes("slack", bot, LC_TENANT),
+            Ok(Some(laura.clone()))
+        );
+
+        // A person's mark ends no channel, and an ED's own leaves hers in her record.
+        let ana = rg_provision(&mut store, LC_TENANT, "slack", "T024BE7LD/U0ANA");
+        let (answer, changes) = store.delete_ilk(lc_ilk(&ana), 9).expect("Ana marked");
+        assert!(answer.get("ended_channels").is_none());
+        assert!(changes.unchanneled_ilks.is_empty());
+        assert_eq!(store.ilks[&laura].channels.len(), 2);
+
+        // A node that writes its channel on its own ILK takes it with its mark.
+        let (answer, changes) = store
+            .delete_ilk(lc_ilk(&io), 10)
+            .expect("her mail node retired");
+        assert_eq!(answer["ended_channels"].as_array().map(Vec::len), Some(1));
+        assert_eq!(changes.unchanneled_ilks, vec![store.ilks[&laura].clone()]);
+        assert_eq!(store.ilks[&laura].channels.len(), 1);
+        let own_name = "IO.slack.support@worker1";
+        let own = ed2_node(&mut store, own_name, LC_TENANT);
+        ic_own_channel(&mut store, &own, own_name, "U_SUPPORT").expect("its own channel");
+        let (answer, changes) = store.delete_ilk(lc_ilk(&own), 11).expect("retired");
+        assert_eq!(
+            answer["ended_channels"],
+            json!([{"ilk_id": own, "ich_id": ic_ich("U_SUPPORT"), "channel_type": "slack"}])
+        );
+        assert!(store.ilks[&own].channels.is_empty());
+        assert_eq!(changes.ilks, vec![store.ilks[&own].clone()]);
+        assert_eq!(changes.unchanneled_ilks, vec![store.ilks[&own].clone()]);
+        assert_eq!(store.ilks[&own].deleted_at_ms, Some(11));
     }
 
     /// ILK_PROVISION looks a writer up by the one rule (docs/ich-and-identifiers-v1.md §3.2):
@@ -25180,7 +25232,6 @@ mod tests {
                 channel_type: "email".to_string(),
                 ilk_id: laura.clone(),
                 node: ED4_IO.to_string(),
-                enabled: false,
             })
         );
         assert_eq!(listed.channels_of(&laura).count(), 1);
@@ -25333,7 +25384,7 @@ mod tests {
         assert_eq!(
             ok,
             json!({"status": "ok", "ilk_id": own_id, "ich_id": door_ich,
-                   "node": TEST_CLOUD_RELAY, "enabled": false})
+                   "node": TEST_CLOUD_RELAY})
         );
         assert_eq!(
             store.ilks[&own_id].channels,
@@ -25341,14 +25392,10 @@ mod tests {
                 ich_id: door_ich.clone(),
                 channel_type: door_type.to_string(),
                 node: TEST_CLOUD_RELAY.to_string(),
-                enabled: false,
             }]
         );
         assert!(store.ilks[&own_id].identifiers.is_empty());
-        assert!(authorize_ich_enabled_mutation(&store, &door_ich, Some(TEST_CLOUD_RELAY)).is_ok());
-        store
-            .set_ich_enabled(&door_ich, true)
-            .expect("its door enabled");
+        assert_eq!(store.ich_node(&door_ich), Ok(TEST_CLOUD_RELAY.to_string()));
 
         let juan = rg_provision(&mut store, SC_OTHER, "slack", "U5");
         let io_name = "IO.slack.ops@worker1";
@@ -25382,11 +25429,6 @@ mod tests {
         assert!(detail.contains("identifier is for an ED alone"), "{detail}");
         assert_eq!(store.ilks, ilks);
         assert_eq!(store.identifier_lookup, lookup);
-        // It switches no channel but its own.
-        let refusal =
-            authorize_ich_enabled_mutation(&store, &ic_ich("U_OPS"), Some(TEST_CLOUD_RELAY))
-                .expect_err("an IO's channel");
-        assert_eq!(refusal["error_code"], json!("UNAUTHORIZED"));
     }
 
     /// FINDINGS A-383: a person who holds an ED's email does not come back: as their
@@ -26971,7 +27013,7 @@ mod tests {
         assert_eq!(versions, vec![IDENTITY_SCHEMA_VERSION]);
 
         // A store as the requests make it. Laura, an ED born with her email: her mailbox's
-        // channel, enabled, and her Slack app's, with her own identifier there, its case kept.
+        // channel and her Slack app's, with her own identifier there, its case kept.
         let mut store = rg_store();
         let (laura, _) = ed4_laura_and_io(&mut store);
         ed4_add(
@@ -26983,9 +27025,6 @@ mod tests {
             Some(ED4_EMAIL),
         )
         .expect("her mailbox's channel");
-        store
-            .set_ich_enabled(&ed4_ich(EMAIL_TYPE, ED4_EMAIL), true)
-            .expect("enabled");
         ed4_connect(
             &mut store,
             &laura,
@@ -27120,14 +27159,33 @@ mod tests {
             .expect("Ana is written");
         db_holds(&cfg, &store, "an edit removed identifiers").await;
 
-        // A channel disabled, and a node that takes its channel back.
-        store
-            .set_ich_enabled(&ed4_ich(EMAIL_TYPE, ED4_EMAIL), false)
-            .expect("disabled");
-        persist_ilk_state_in_db(&cfg, &store.ilks[&laura])
+        // Her Slack node is retired: the channel it operated and the identifier it wrote for it
+        // end with its mark (docs/ich-and-identifiers-v1.md §11.2.1), in the mark's own write.
+        let slack_node = store
+            .find_active_ilk_by_identification_key("node_name", "IO.slack.laura@worker1")
+            .expect("her Slack node");
+        let before = (
+            store.ilks[&laura].channels.len(),
+            store.ilks[&laura].identifiers.len(),
+        );
+        let (answer, retired) = store
+            .delete_ilk(
+                nr_delete(&slack_node, Some(DELETED_REASON_NODE_RETIRED)),
+                now_epoch_ms(),
+            )
+            .expect("her Slack node is retired");
+        assert_eq!(answer["ended_channels"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            (
+                store.ilks[&laura].channels.len(),
+                store.ilks[&laura].identifiers.len()
+            ),
+            (before.0 - 1, before.1 - 1)
+        );
+        persist_lifecycle_in_db(&cfg, &retired)
             .await
-            .expect("Laura is written");
-        db_holds(&cfg, &store, "a channel disabled").await;
+            .expect("the retire is written");
+        db_holds(&cfg, &store, "a node retired, its channel ended").await;
 
         // Sofia is charged to another tenant: her identifiers keep the scope they were written
         // in, the change has its row in the history, and an edit there writes in her new tenant.
@@ -27258,24 +27316,24 @@ mod tests {
         // A database of any other version is refused, and its refusal says what the operator
         // does: nothing converts one, the version before this one's included.
         client
-            .execute("UPDATE identity_schema_migrations SET version = 9", &[])
+            .execute("UPDATE identity_schema_migrations SET version = 10", &[])
             .await
             .expect("an older version's row");
         let older = ensure_primary_schema(&cfg)
             .await
             .expect_err("an older database is refused")
             .to_string();
-        assert!(older.contains("older schema (version 9)"), "{older}");
+        assert!(older.contains("older schema (version 10)"), "{older}");
         assert!(older.contains("drop the database"), "{older}");
         client
-            .execute("UPDATE identity_schema_migrations SET version = 11", &[])
+            .execute("UPDATE identity_schema_migrations SET version = 12", &[])
             .await
             .expect("a newer version's row");
         let newer = ensure_primary_schema(&cfg)
             .await
             .expect_err("a newer database is refused")
             .to_string();
-        assert!(newer.contains("holds schema version 11"), "{newer}");
+        assert!(newer.contains("holds schema version 12"), "{newer}");
         client
             .batch_execute("DROP TABLE identity_schema_migrations")
             .await

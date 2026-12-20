@@ -512,7 +512,7 @@ people's identifiers (how a medium names a person). The verbs in
 `crates/fluxbee_sdk/src/identity.rs`: `ILK_PROVISION` (an IO node names who wrote by an
 identifier, and gets a temporary ILK when nobody holds it), `ILK_REGISTER`, `ILK_ADD_CHANNEL`
 (a node writes the channel it connects), `ILK_SET_DEFINITION`,
-`ICH_SET_ENABLED`, `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`, `IDENTITY_METRICS`;
+`TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`, `IDENTITY_METRICS`;
 `src/bin/sy_identity.rs` also answers list, get, delete, restore and purge verbs.
 These verbs are not in the router's protected list: SY.identity checks each one against its own
 allowlist of senders by the router-stamped `src_l2_name` (`is_authorized`; `ILK_PROVISION` is open

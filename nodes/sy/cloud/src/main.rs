@@ -203,7 +203,7 @@ async fn main() -> Result<(), DynError> {
             tracing::info!(
                 ich_id = %ich_id,
                 channel_type = %DOOR_CHANNEL_TYPE,
-                "SY.cloud door channel enabled — ready for admin-driven externalize on SY.edge"
+                "SY.cloud door channel written — ready for admin-driven externalize on SY.edge"
             );
             ich_id
         }
@@ -575,7 +575,6 @@ async fn ensure_own_channel(
         ilk = %own_ilk,
         ich_id = %result.ich_id,
         node = ?result.node,
-        enabled = result.enabled,
         "SY.cloud door channel ensured"
     );
     Ok(result.ich_id)
@@ -1064,7 +1063,7 @@ fn translate_cloud_op(
         "get_ilk_details" => {
             // FULL identity read — relayed to SY.admin's `get_ilk` (reads the DB record: all
             // identification PII, the tenant, the channels its nodes connect, each `{ich_id,
-            // channel_type, node, enabled}` with no address, and its `identifiers`, a person's
+            // channel_type, node}` with no address, and its `identifiers`, a person's
             // email and phones among them: docs/ich-and-identifiers-v1.md §11.1). The FAST
             // existence/subset read is the LOCAL `get_ilk` (SHM); this is the "give me
             // everything" path. An email selector is accepted too: `dispatch_cloud_op`
@@ -5069,10 +5068,10 @@ mod tests {
 
     /// SY.cloud's door as SY.identity takes it (docs/ich-and-identifiers-v1.md §5, §11.1): the
     /// channel of `(cloud, door)` written on SY.cloud's own system ILK with ILK_ADD_CHANNEL, with
-    /// no address and no tenant, and, born disabled, enabled with ICH_SET_ENABLED. Its ICH id is
-    /// the one a Cloud request arrives on (`authorize_cloud_message`).
+    /// no address and no tenant, in that one message: a channel has no switch (§5.7). Its ICH id
+    /// is the one a Cloud request arrives on (`authorize_cloud_message`).
     #[tokio::test]
-    async fn the_door_is_written_on_the_own_ilk_and_enabled() {
+    async fn the_door_is_written_on_the_own_ilk_in_one_message() {
         let (state, mut router) = sy_cloud_on_a_test_router();
         let own_ilk = fluxbee_sdk::deterministic_system_ilk_id(NODE);
         let door = state.own_ich.clone();
@@ -5100,28 +5099,7 @@ mod tests {
                     &add,
                     SYSTEM_KIND,
                     Some("ILK_ADD_CHANNEL_RESPONSE"),
-                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
-                           "node": NODE, "enabled": false}),
-                ))
-                .await
-                .expect("SY.identity answers");
-            let enable = router
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("then SY.cloud enables it");
-            assert_eq!(enable.meta.msg_type, SYSTEM_KIND);
-            assert_eq!(
-                enable.meta.msg.as_deref(),
-                Some(fluxbee_sdk::MSG_ICH_SET_ENABLED)
-            );
-            assert_eq!(enable.payload, json!({"ich_id": door, "enabled": true}));
-            router
-                .inject(answer_to(
-                    &enable,
-                    SYSTEM_KIND,
-                    Some(fluxbee_sdk::MSG_ICH_SET_ENABLED_RESPONSE),
-                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
-                           "enabled": true, "node": NODE}),
+                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door, "node": NODE}),
                 ))
                 .await
                 .expect("SY.identity answers");
@@ -5131,37 +5109,16 @@ mod tests {
             identity
         );
         assert_eq!(ensured.as_deref(), Ok(door.as_str()));
-
-        // A door SY.identity holds enabled already, as at every start after the first, is not
-        // enabled again; one it refuses is an error that names its code.
-        let identity = async {
-            let add = router
-                .next_outgoing_within(Duration::from_secs(5))
-                .await
-                .expect("SY.cloud writes its channel");
-            router
-                .inject(answer_to(
-                    &add,
-                    SYSTEM_KIND,
-                    Some("ILK_ADD_CHANNEL_RESPONSE"),
-                    json!({"status": "ok", "ilk_id": own_ilk, "ich_id": door,
-                           "node": NODE, "enabled": true}),
-                ))
-                .await
-                .expect("SY.identity answers");
-        };
-        let (ensured, ()) = tokio::join!(
-            ensure_own_channel(&state.dispatcher, &state.node.identity_target, &own_ilk),
-            identity
-        );
-        assert_eq!(ensured.as_deref(), Ok(door.as_str()));
+        // Nothing follows the add: no second message turns the door on.
         assert!(
             router
                 .next_outgoing_within(Duration::from_millis(200))
                 .await
                 .is_none(),
-            "no ICH_SET_ENABLED for a door already enabled"
+            "the door is written in one message"
         );
+
+        // A door one SY.identity refuses is an error that names its code.
 
         let identity = async {
             let add = router

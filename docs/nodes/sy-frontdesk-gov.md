@@ -318,7 +318,7 @@ On the identity side `ILK_REGISTER` is accepted only from names starting with
 `SY.frontdesk.gov@` or `SY.orchestrator@` (an orchestrator only for its own hive's nodes), plus
 the configured frontdesk name and SY.identity's own (`src/bin/sy_identity.rs`; otherwise
 `UNAUTHORIZED_REGISTRAR`). The frontdesk registers people and writes no channel: SY.identity
-refuses its `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED` the same way.
+refuses its `ILK_ADD_CHANNEL` the same way.
 SY.identity's own error code is kept. The frontdesk maps outcomes to `REGISTERED`, `MERGED`,
 `IDENTITY_UNAVAILABLE` (the failures that may pass), `TENANT_UNRESOLVED`,
 `TENANT_NOT_REGISTRABLE`, `INVALID_REQUEST` or `REGISTER_FAILED`. Logs show which fields were

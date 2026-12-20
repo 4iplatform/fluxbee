@@ -45,8 +45,8 @@ cargo check -p sy-frontdesk-gov --bin sy-frontdesk-gov
 
 The `SY.frontdesk.gov` node asks SY.identity through its own caller (`GovIdentityBridge` in
 `ai-frontdesk-gov/src/bin/ai_node_runner.rs`):
-- it sends `ILK_REGISTER` alone. It writes no channel: SY.identity takes `ILK_ADD_CHANNEL` and
-  `ICH_SET_ENABLED` from the node that connects the channel, and refuses the frontdesk's
+- it sends `ILK_REGISTER` alone. It writes no channel: SY.identity takes `ILK_ADD_CHANNEL`
+  from the node that connects the channel, and refuses the frontdesk's
 - fallback to the primary (`SY.identity@<motherbee>`) when it gets `NOT_PRIMARY`
 
 Operational checklist: `docs/history/onworking-coa/identity_v2_tasks.md` section `E2`.

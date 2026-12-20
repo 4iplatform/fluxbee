@@ -397,8 +397,8 @@ struct AdminContext {
     /// The tenant identity charges a node that publishes or takes down a page to
     /// (`publisher_tenant_from_shm`).
     publisher_tenant: PublisherTenant,
-    /// The channels (ICH) identity's shared memory holds now, the node that operates each and
-    /// whether it is enabled (`identity_channels_from_shm`).
+    /// The channels (ICH) identity's shared memory holds now and the node that operates each
+    /// (`identity_channels_from_shm`).
     identity_channels: IdentityChannels,
     /// One ILK identity's shared memory holds now, by its id (`ilk_by_id_from_shm`): whether
     /// Fluxbee Cloud's person action names a virtual person (`refuse_cloud_action_on_a_virtual_ilk`).
@@ -437,7 +437,7 @@ type IlkById = Arc<
 >;
 
 /// Reads the channels (ICH) from identity's shared memory, given this hive's config dir: each
-/// with the node that operates it and whether it is enabled.
+/// with the node that operates it.
 type IdentityChannels =
     Arc<dyn Fn(&Path) -> Result<Vec<fluxbee_sdk::identity::IdentityChannel>, String> + Send + Sync>;
 
@@ -9403,27 +9403,25 @@ fn is_cloud_door_edge(edge: &str) -> bool {
 /// SY.cloud's door channel, the ICH `publish_cloud_endpoint` opens on an edge: the channel whose
 /// id comes from its type `cloud` and its outside name `door` (`fluxbee_sdk::stable_ich_id`, as
 /// SY.cloud computes it), which `CLOUD_DOOR_NODE` operates: it writes it on its own system ILK
-/// when it starts. A channel holds no address (docs/ich-and-identifiers-v1.md §5). A disabled one,
-/// one another node operates, or none, is refused with why.
+/// when it starts. A channel holds no address and no switch: it exists while its node connects it
+/// (docs/ich-and-identifiers-v1.md §5). One another node operates, or none, is refused with why.
 fn resolve_cloud_door_ich(
     channels: Vec<fluxbee_sdk::identity::IdentityChannel>,
 ) -> Result<String, String> {
     let door_id = fluxbee_sdk::stable_ich_id(CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME)
         .map_err(|err| format!("the door channel's id cannot be computed: {err}"))?;
-    let door = channels.into_iter().find(|channel| {
-        channel.ich_id.eq_ignore_ascii_case(&door_id) && channel.node == CLOUD_DOOR_NODE
-    });
-    match door {
-        Some(door) if door.enabled => Ok(door.ich_id),
-        Some(_) => Err(format!(
-            "{CLOUD_DOOR_NODE}'s door channel ({CLOUD_DOOR_CHANNEL_TYPE}, {CLOUD_DOOR_NAME}) is \
-             disabled; enable it before publishing"
-        )),
-        None => Err(format!(
-            "{CLOUD_DOOR_NODE} has no door channel ({CLOUD_DOOR_CHANNEL_TYPE}, \
-             {CLOUD_DOOR_NAME}) in identity: it registers it when it starts — is it running?"
-        )),
-    }
+    channels
+        .into_iter()
+        .find(|channel| {
+            channel.ich_id.eq_ignore_ascii_case(&door_id) && channel.node == CLOUD_DOOR_NODE
+        })
+        .map(|door| door.ich_id)
+        .ok_or_else(|| {
+            format!(
+                "{CLOUD_DOOR_NODE} has no door channel ({CLOUD_DOOR_CHANNEL_TYPE}, \
+                 {CLOUD_DOOR_NAME}) in identity: it registers it when it starts — is it running?"
+            )
+        })
 }
 
 /// How long SY.admin gives SY.cloud, in all, to answer the CONFIG_GETs and the CONFIG_SETs of the
@@ -10674,8 +10672,8 @@ async fn externalize_channel(
         };
     }
 
-    // Resolve ICH -> the node that operates it, from identity SHM, and require the channel to
-    // be enabled before it can become public.
+    // Resolve ICH -> the node that operates it, from identity SHM: a channel identity holds is
+    // one its node connects.
     let owner_l2_name = match (ctx.identity_channels)(&ctx.config_dir) {
         Ok(channels) => match resolve_externalize_owner(channels, &ich) {
             Ok(owner) => owner,
@@ -10829,23 +10827,16 @@ async fn externalize_channel(
 
 /// The node that operates the channel `ich`, its owner for `externalize`: every channel identity
 /// holds names the node that connects it (docs/ich-and-identifiers-v1.md §5). A channel identity
-/// does not hold, or a disabled one, is refused with why.
+/// does not hold is refused with why.
 fn resolve_externalize_owner(
     channels: Vec<fluxbee_sdk::identity::IdentityChannel>,
     ich: &str,
 ) -> Result<String, String> {
-    let Some(channel) = channels
+    channels
         .into_iter()
         .find(|channel| channel.ich_id == ich && !channel.node.trim().is_empty())
-    else {
-        return Err(format!("no ICH '{ich}' with an owner in identity"));
-    };
-    if !channel.enabled {
-        return Err(format!(
-            "ICH '{ich}' is disabled; enable the channel before externalize"
-        ));
-    }
-    Ok(channel.node)
+        .map(|channel| channel.node)
+        .ok_or_else(|| format!("no ICH '{ich}' with an owner in identity"))
 }
 
 /// `unexternalize` — the inverse of `externalize` (§7): close a public URL. The owning IO
@@ -20892,7 +20883,7 @@ const LEGAL_ENTITY_POSITION_FIELD_NOTE: &str = "One position, whole, created or 
 const PAGE_CURSOR_FIELD_NOTE: &str = "The next_cursor of the page before: the rows after it. Follow next_cursor until the answer has none.";
 /// How an ILK's row reads what it holds (docs/ich-and-identifiers-v1.md §2, §3): its channels and
 /// its identifiers, two lists that never mix.
-const ILK_CHANNELS_AND_IDENTIFIERS_NOTE: &str = "An ILK holds two lists, never mixed (docs/ich-and-identifiers-v1.md): channels, the physical channels a node connects for it, each {ich_id, channel_type, node (who operates it), enabled} and never an address; and identifiers, what it is known by outside, each {type, identifier, scope (installation, or a tenant's id), source (registration, io or edit)}, to which get_ilk adds written_by and written_at_ms. A person who only writes holds identifiers and no channel; an ED holds both; a node that connects a channel for nobody holds it on its own ILK.";
+const ILK_CHANNELS_AND_IDENTIFIERS_NOTE: &str = "An ILK holds two lists, never mixed (docs/ich-and-identifiers-v1.md): channels, the physical channels a node connects for it, each {ich_id, channel_type, node (who operates it)} and never an address nor a switch (a channel exists while its node connects it, and ends when that node connects another or is retired); and identifiers, what it is known by outside, each {type, identifier, scope (installation, or a tenant's id), source (registration, io or edit)}, to which get_ilk adds written_by and written_at_ms. A person who only writes holds identifiers and no channel; an ED holds both; a node that connects a channel for nobody holds it on its own ILK.";
 const PAGE_NOTE: &str = "Pages (FINDINGS A-198): with limit, at most that many rows from cursor on, and next_cursor while rows follow (pass it back as cursor, query parameters ?limit=&cursor= in HTTP; an empty cursor is none); total is how many there are. Without limit, every row, as before. SY.admin assembles the rows from its source page by page, so a listing is no snapshot: a row written, changed or removed meanwhile may be in it or not, never twice. A cursor the listing did not give answers INVALID_CURSOR (400). Over the mesh an answer larger than one frame (128 KiB) comes back as REPLY_TOO_LARGE with the params to page and how many rows fit (error_detail.suggested_limit): ask it again with that limit and follow next_cursor.";
 const INSTALLATION_VERSIONS_LIMIT_NOTE: &str = "How many of the installation file's versions the motherbee's config lists (FINDINGS A-198): the newest ones, 1 to 100, 20 without it.";
 const INSTALLATION_VERSIONS_BEFORE_NOTE: &str = "List the versions older than this one: versions_next_before of the answer before, while older versions remain.";
@@ -34542,47 +34533,39 @@ mod tests {
     }
 
     /// A channel as identity's shared memory gives it: of type `http`, operated by `node`.
-    fn identity_channel(
-        ich_id: &str,
-        node: &str,
-        enabled: bool,
-    ) -> fluxbee_sdk::identity::IdentityChannel {
+    fn identity_channel(ich_id: &str, node: &str) -> fluxbee_sdk::identity::IdentityChannel {
         fluxbee_sdk::identity::IdentityChannel {
             ich_id: ich_id.to_string(),
             channel_type: "http".to_string(),
             ilk_id: "ilk:550e8400-e29b-41d4-a716-446655440000".to_string(),
             node: node.to_string(),
-            enabled,
         }
     }
 
     /// SY.cloud's door channel, the one `publish_cloud_endpoint` opens: the channel whose id comes
-    /// from `(cloud, door)`, operated by `CLOUD_DOOR_NODE` and enabled. Another channel it
-    /// operates, another node's channel of that type (an SY.cloud on another hive), that id in
-    /// another node's hands, or a disabled one is not the door.
+    /// from `(cloud, door)`, operated by `CLOUD_DOOR_NODE`. Another channel it operates, another
+    /// node's channel of that type (an SY.cloud on another hive), or that id in another node's
+    /// hands is not the door.
     #[test]
     fn the_cloud_door_ich_is_sy_clouds_cloud_door_channel() {
         let door_id = fluxbee_sdk::stable_ich_id(CLOUD_DOOR_CHANNEL_TYPE, CLOUD_DOOR_NAME)
             .expect("the door's id");
-        let channel = |ich: &str, node: &str, channel_type: &str, enabled: bool| {
-            fluxbee_sdk::identity::IdentityChannel {
+        let channel =
+            |ich: &str, node: &str, channel_type: &str| fluxbee_sdk::identity::IdentityChannel {
                 channel_type: channel_type.to_string(),
-                ..identity_channel(ich, node, enabled)
-            }
-        };
-        let door = channel(&door_id, CLOUD_DOOR_NODE, "cloud", true);
+                ..identity_channel(ich, node)
+            };
+        let door = channel(&door_id, CLOUD_DOOR_NODE, "cloud");
         let others = vec![
             channel(
                 "ich:550e8400-e29b-41d4-a716-446655440001",
                 CLOUD_DOOR_NODE,
                 "http",
-                true,
             ),
             channel(
                 "ich:550e8400-e29b-41d4-a716-446655440002",
                 "SY.cloud@worker1",
                 "cloud",
-                true,
             ),
         ];
         let with_door = others.iter().cloned().chain([door]).collect::<Vec<_>>();
@@ -34592,39 +34575,23 @@ mod tests {
             none.contains("SY.cloud@motherbee has no door channel (cloud, door)"),
             "{none}"
         );
-        let anothers = vec![channel(&door_id, "IO.cloud@motherbee", "cloud", true)];
+        let anothers = vec![channel(&door_id, "IO.cloud@motherbee", "cloud")];
         let not_its = resolve_cloud_door_ich(anothers).expect_err("another node's");
         assert!(not_its.contains("has no door channel"), "{not_its}");
-        let disabled = others
-            .iter()
-            .cloned()
-            .chain([channel(&door_id, CLOUD_DOOR_NODE, "cloud", false)])
-            .collect::<Vec<_>>();
-        let refused = resolve_cloud_door_ich(disabled).expect_err("a disabled door");
-        assert!(refused.contains("is disabled"), "{refused}");
     }
 
     #[test]
-    fn externalize_requires_enabled_ich_with_owner() {
+    fn externalize_requires_an_ich_with_owner() {
         assert_eq!(
             resolve_externalize_owner(
-                vec![identity_channel("ich:ok", "IO.api.sales@motherbee", true)],
+                vec![identity_channel("ich:ok", "IO.api.sales@motherbee")],
                 "ich:ok"
             )
             .unwrap(),
             "IO.api.sales@motherbee"
         );
         assert!(resolve_externalize_owner(
-            vec![identity_channel(
-                "ich:disabled",
-                "IO.api.sales@motherbee",
-                false
-            )],
-            "ich:disabled"
-        )
-        .is_err());
-        assert!(resolve_externalize_owner(
-            vec![identity_channel("ich:no-owner", " ", true)],
+            vec![identity_channel("ich:no-owner", " ")],
             "ich:no-owner"
         )
         .is_err());
@@ -47682,11 +47649,11 @@ mod tests {
         );
     }
 
-    /// SY.cloud's door channel in identity: `(cloud, door)`, on its system ILK, enabled.
+    /// SY.cloud's door channel in identity: `(cloud, door)`, on its system ILK.
     fn cloud_door_channel() -> fluxbee_sdk::identity::IdentityChannel {
         fluxbee_sdk::identity::IdentityChannel {
             channel_type: "cloud".to_string(),
-            ..identity_channel(CLOUD_ICH, CLOUD_NODE, true)
+            ..identity_channel(CLOUD_ICH, CLOUD_NODE)
         }
     }
 
@@ -48598,18 +48565,12 @@ mod tests {
         for (owners, said) in [
             (
                 vec![
-                    identity_channel(CLOUD_ICH, "IO.cloud@motherbee", true),
-                    identity_channel("ich:other", "IO.api.support@worker1", true),
+                    identity_channel(CLOUD_ICH, "IO.cloud@motherbee"),
+                    identity_channel("ich:other", "IO.api.support@worker1"),
                 ],
                 "has no door channel (cloud, door)",
             ),
-            (
-                vec![fluxbee_sdk::identity::IdentityChannel {
-                    enabled: false,
-                    ..cloud_door_channel()
-                }],
-                "is disabled",
-            ),
+            (Vec::new(), "has no door channel (cloud, door)"),
         ] {
             ctx.identity_channels = Arc::new(move |_| Ok(owners.clone()));
             let answer =

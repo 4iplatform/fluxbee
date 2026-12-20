@@ -1,8 +1,7 @@
 //! SY.cloud's requests to SY.identity (docs/ich-and-identifiers-v1.md §11.1): the temporary person
 //! a `register_human` provisions, named by an identifier (`provision_ilk`, `ILK_PROVISION`), and
-//! its own door channel on its own system ILK (`ensure_own_ich`, `ILK_ADD_CHANNEL` then
-//! `ICH_SET_ENABLED`). A channel holds no address, and a person no channel: the two requests share
-//! nothing.
+//! its own door channel on its own system ILK (`ensure_own_ich`, `ILK_ADD_CHANNEL`). A channel
+//! holds no address and no switch, and a person no channel: the two requests share nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +12,7 @@ use fluxbee_sdk::protocol::{
 };
 use fluxbee_sdk::{
     stable_ich_id, PendingMatcher, RouteMatch, RouterDispatcher, RpcError, RpcRequestLabels,
-    MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE, MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION,
-    MSG_ILK_PROVISION_RESPONSE,
+    MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
 };
 use thiserror::Error;
 
@@ -143,14 +141,12 @@ fn provision_request(
 }
 
 /// The node's own channel as identity holds it, after `ensure_own_ich`: the ILK that speaks
-/// through it, its id, the node that operates it (the one that asked, by its full name) and
-/// whether it is enabled.
+/// through it, its id and the node that operates it (the one that asked, by its full name).
 #[derive(Debug, Clone)]
 pub struct EnsureOwnIchResult {
     pub ilk_id: String,
     pub ich_id: String,
     pub node: Option<String>,
-    pub enabled: bool,
 }
 
 /// A channel written on an ILK with `ILK_ADD_CHANNEL`: the ILK that speaks through it, the
@@ -215,10 +211,10 @@ fn own_ich_channel(
 }
 
 /// The node's own channel on its own ILK (`own_ich_channel`), written with `ILK_ADD_CHANNEL` to
-/// `config.target`: it requires `status` `ok`, with the ILK, the node identity holds as the
-/// channel's (the one that asked) and whether it is enabled; a channel identity holds disabled, as
-/// a new one is born, is enabled with `ICH_SET_ENABLED`. A refusal reads as `IdentityError::Other`
-/// with identity's code (`ILK_ADD_CHANNEL rejected: <code>`).
+/// `config.target`: it requires `status` `ok`, with the ILK and the node identity holds as the
+/// channel's (the one that asked). That one message writes the channel: it has no switch
+/// (docs/ich-and-identifiers-v1.md §5.7). A refusal reads as `IdentityError::Other` with
+/// identity's code (`ILK_ADD_CHANNEL rejected: <code>`).
 pub async fn ensure_own_ich(
     dispatcher: &Arc<RouterDispatcher>,
     config: &IdentityProvisionConfig,
@@ -278,87 +274,11 @@ pub async fn ensure_own_ich(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(|v| v.to_string());
-    let mut enabled = msg
-        .payload
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !enabled {
-        enabled = set_ich_enabled(dispatcher, config, &channel.ich_id).await?;
-    }
     Ok(EnsureOwnIchResult {
         ilk_id,
         ich_id: channel.ich_id,
         node,
-        enabled,
     })
-}
-
-/// `ICH_SET_ENABLED` of `ich_id` to `config.target`: whether identity holds it enabled now.
-async fn set_ich_enabled(
-    dispatcher: &Arc<RouterDispatcher>,
-    config: &IdentityProvisionConfig,
-    ich_id: &str,
-) -> Result<bool, IdentityError> {
-    let sender = dispatcher.sender_snapshot();
-    let req = WireMessage {
-        routing: Routing {
-            src: String::new(),
-            src_l2_name: Some(sender.full_name().to_string()),
-            dst: Destination::Unicast(config.target.clone()),
-            ttl: 16,
-            trace_id: String::new(),
-        },
-        meta: Meta {
-            msg_type: SYSTEM_KIND.to_string(),
-            msg: Some(MSG_ICH_SET_ENABLED.to_string()),
-            ..Meta::default()
-        },
-        payload: serde_json::json!({
-            "ich_id": ich_id,
-            "enabled": true,
-        }),
-    };
-    let matcher = system_request_matcher(MSG_ICH_SET_ENABLED_RESPONSE);
-    let labels = RpcRequestLabels::new(
-        &config.target,
-        MSG_ICH_SET_ENABLED,
-        MSG_ICH_SET_ENABLED_RESPONSE,
-    );
-    let msg = dispatcher
-        .send_with_matcher(req, matcher, labels, config.timeout)
-        .await
-        .map_err(map_rpc_err)?;
-    if msg.meta.msg.as_deref() != Some(MSG_ICH_SET_ENABLED_RESPONSE) {
-        if msg.meta.msg.as_deref() == Some(MSG_UNREACHABLE)
-            || msg.meta.msg.as_deref() == Some(MSG_TTL_EXCEEDED)
-        {
-            return Err(IdentityError::Unavailable);
-        }
-        return Err(IdentityError::Other(
-            "invalid ICH_SET_ENABLED response".to_string(),
-        ));
-    }
-    let status = msg
-        .payload
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if !status.eq_ignore_ascii_case("ok") {
-        let code = msg
-            .payload
-            .get("error_code")
-            .and_then(|v| v.as_str())
-            .unwrap_or("error");
-        return Err(IdentityError::Other(format!(
-            "ICH_SET_ENABLED rejected: {code}"
-        )));
-    }
-    Ok(msg
-        .payload
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true))
 }
 
 fn system_request_matcher(response_msg: &str) -> PendingMatcher {

@@ -23,16 +23,15 @@ pub const MSG_ILK_PROVISION_RESPONSE: &str = "ILK_PROVISION_RESPONSE";
 pub const MSG_ILK_REGISTER: &str = "ILK_REGISTER";
 pub const MSG_ILK_ADD_CHANNEL: &str = "ILK_ADD_CHANNEL";
 pub const MSG_ILK_SET_DEFINITION: &str = "ILK_SET_DEFINITION";
-pub const MSG_ICH_SET_ENABLED: &str = "ICH_SET_ENABLED";
-pub const MSG_ICH_SET_ENABLED_RESPONSE: &str = "ICH_SET_ENABLED_RESPONSE";
 pub const MSG_TNT_CREATE: &str = "TNT_CREATE";
 pub const MSG_TNT_UPDATE: &str = "TNT_UPDATE";
 pub const MSG_TNT_SET_SPONSOR: &str = "TNT_SET_SPONSOR";
 pub const MSG_IDENTITY_METRICS: &str = "IDENTITY_METRICS";
 const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// `src/shm/mod.rs` `IDENTITY_VERSION`: 9 since an alias has no end and its entry holds when its
-/// ILK merged (docs/ich-and-identifiers-v1.md §11.2).
-const IDENTITY_VERSION: u32 = 9;
+/// `src/shm/mod.rs` `IDENTITY_VERSION`: 10 since a channel has no switch
+/// (docs/ich-and-identifiers-v1.md §11.2.1); 9 since an alias has no end and its entry holds when
+/// its ILK merged (§11.2).
+const IDENTITY_VERSION: u32 = 10;
 const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 const REGION_ALIGNMENT: usize = 64;
@@ -234,7 +233,8 @@ impl FromIterator<IdentityIlkAlias> for IlkAliases {
 }
 
 /// A channel: what a node connects (a mailbox, a Slack app, Fluxbee Cloud's door), of the ILK that
-/// speaks through it (docs/ich-and-identifiers-v1.md §5). It holds no address.
+/// speaks through it (docs/ich-and-identifiers-v1.md §5). It holds no address and no switch: it
+/// exists while its node connects it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct IdentityChannel {
     pub ich_id: String,
@@ -243,7 +243,6 @@ pub struct IdentityChannel {
     pub ilk_id: String,
     /// The node that operates the channel, by its full name (`IO.x@hive`).
     pub node: String,
-    pub enabled: bool,
 }
 
 /// An identifier of a person: how a medium names them (an address, a workspace and its user, a
@@ -617,8 +616,7 @@ struct IchEntry {
     channel_type: [u8; ICH_CHANNEL_TYPE_MAX_LEN],
     node: [u8; ICH_NODE_MAX_LEN],
     flags: u16,
-    enabled: u8,
-    _pad0: [u8; 5],
+    _pad0: [u8; 6],
     added_at: u64,
 }
 
@@ -2170,7 +2168,6 @@ fn identity_channel_from_entry(entry: &IchEntry) -> IdentityChannel {
         channel_type: fixed_str_to_string(&entry.channel_type),
         ilk_id: prefixed_uuid_from_bytes("ilk", entry.ilk_id),
         node: fixed_str_to_string(&entry.node),
-        enabled: entry.enabled != 0,
     }
 }
 
@@ -2446,7 +2443,6 @@ mod tests {
                 channel_type: "email".to_string(),
                 ilk_id: LAURA.to_string(),
                 node: "IO.mail.ed4qm7k2xa@worker1".to_string(),
-                enabled: true,
             }],
             ..IdentityDirectory::default()
         };
@@ -2958,7 +2954,6 @@ mod tests {
                 ("channel_type", std::mem::offset_of!(IchEntry, channel_type)),
                 ("node", std::mem::offset_of!(IchEntry, node)),
                 ("flags", std::mem::offset_of!(IchEntry, flags)),
-                ("enabled", std::mem::offset_of!(IchEntry, enabled)),
                 ("added_at", std::mem::offset_of!(IchEntry, added_at)),
             ],
         );
@@ -3240,8 +3235,7 @@ mod tests {
             channel_type: encode_fixed::<ICH_CHANNEL_TYPE_MAX_LEN>("email"),
             node: encode_fixed::<ICH_NODE_MAX_LEN>("IO.mail.ed4qm7k2xa@worker1"),
             flags: FLAG_ACTIVE,
-            enabled: 1,
-            _pad0: [0; 5],
+            _pad0: [0; 6],
             added_at: 0,
         };
         let header = region_header(limits, 3, 1, 4);
@@ -3361,7 +3355,6 @@ mod tests {
                 channel_type: "email".to_string(),
                 ilk_id: LAURA.to_string(),
                 node: "IO.mail.ed4qm7k2xa@worker1".to_string(),
-                enabled: true,
             }]
         );
         assert_eq!(

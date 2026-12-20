@@ -533,7 +533,8 @@ stage.
 ### 11.1 Stage 1, identity's store: what it settles
 
 Built on the branch `coa/ich-1-identity-store`. Written before the code as the build's reference, and corrected
-to what the code does.
+to what the code does. §11.2.1 changes two of its shapes before the first release: a channel holds no `enabled`,
+and `ICH_SET_ENABLED` goes.
 
 **An ILK's record** holds two lists, where it held one:
 
@@ -768,10 +769,11 @@ same email in another tenant becomes its alias, and that tenant's ED still finds
 
 ### 11.2.1 The end of a channel, before the first release: what it settles
 
-Written 2026-12-20, before its code, from §5's point 7 and the code as stage 2 leaves it. Nothing of it is built
-yet. It goes out with stages 1 and 2, in their one release: it changes what stage 1 stores.
+Written 2026-12-20, before its code, from §5's point 7 and the code as stage 2 left it. Built on the branch
+`coa/ich-2b-end-of-a-channel`, on top of stage 2's. It goes out with stages 1 and 2, in their one release: it
+changes what stage 1 stores.
 
-**What the code does today:**
+**What the code did before it:**
 
 - **Nothing takes a channel off an ILK** but the ILK's own purge. `add_channel` (src/bin/sy_identity.rs) adds
   one, or gives one the ILK holds to the node that asks once its first node is gone. A node that connects another
@@ -792,13 +794,13 @@ yet. It goes out with stages 1 and 2, in their one release: it changes what stag
 2. **A node holds one channel on an ILK.** `ILK_ADD_CHANNEL`, once it passed every check, writes the channel
    and ends every other channel of that ILK that names the calling node. With each goes the ED's own identifier
    that node wrote (`source: io`, written by that node, in the installation's scope), but the one this request
-   carries. The answer names what ended, `ended: [{ich_id, channel_type}]`, and SY.identity logs it.
+   carries. The answer names what ended, `ended: [{ilk_id, ich_id, channel_type}]`, and SY.identity logs it.
 3. **A node's channels end when its ILK is marked,** whatever marks it: `ILK_DELETE` (a retire's
    `node_retired`, or a direct one), a hive's retire, a system node dropped from its hive's release. Every channel
    that names the node goes, on the ED it works for and on its own ILK, with the ED's identifier that node wrote,
    as in point 2. The ILKs it changes are persisted and replicated with the mark, the answer names what ended
-   (`ended_channels: [{ilk_id, ich_id, channel_type}]`), and SY.identity logs it. A purge that removes a node's
-   ILK does the same, should one reach an ILK that was not marked.
+   (`ended_channels: [{ilk_id, ich_id, channel_type}]`), and SY.identity logs it. A purge reaches a marked ILK
+   alone (`ILK_NOT_DELETED` otherwise), so a purged node's channels have ended already.
 4. **A restore brings no channel back.** The node writes it again when it connects, under the same ICH id
    (`stable_ich_id`), and its identifier with it.
 5. **A stopped node keeps its channel.** Stopping a node marks nothing. The channel's record does not say
@@ -809,6 +811,26 @@ yet. It goes out with stages 1 and 2, in their one release: it changes what stag
    schema version 11. The shared memory's `IchEntry` keeps its 208 bytes, with the byte that held `enabled`
    reserved, at region version 10. The sync's ILK record carries a channel without `enabled`, at version 4.
    Nothing converts.
+
+**As it was built:**
+
+- **SY.identity** (src/bin/sy_identity.rs). `end_channels_on` ends a node's channels on one ILK, with the ED's
+  identifier that node wrote; `add_channel` calls it for every channel of the caller but the one it writes, and
+  `end_node_channels` for every ILK that holds a channel of a node. `mark_ilk_into` is the one place an ILK is
+  marked (`delete_ilk`, `retire_hive_system_ilks`, `retire_dropped_system_ilks`): it ends the node's channels,
+  then marks. The ILKs that lost a channel travel with the mark (`LifecycleChanges.unchanneled_ilks`): written in
+  the mark's transaction, and sent to a replica as their whole records. The schema is version 11,
+  `a_channel_has_no_switch`.
+- **The answers.** `ILK_ADD_CHANNEL` answers `{ilk_id, ich_id, node}`, and `ended` only when a channel ended. A
+  mark's answer carries `ended_channels` only when one did.
+- **The senders.** The IO skeleton's `register_channel` and SY.cloud's `ensure_own_ich` send `ILK_ADD_CHANNEL`
+  alone; the skeleton logs what identity says ended.
+- **The readers.** `mailbox_of` takes a channel of type `email` whose node is an IO's. SY.admin's `externalize`
+  and `publish_cloud_endpoint` ask for the channel with its node; their two refusals that told the operator to
+  enable a channel are gone. Archi's impersonation list no longer shows a channel as enabled or disabled.
+- **The layouts.** `IchEntry` keeps its 208 bytes in the three copies, the byte at 194 reserved; the fixtures
+  under go/fluxbee-go-sdk/testdata/identity_layout say version 10.
+- **`ICH_NOT_FOUND` goes** with `ICH_SET_ENABLED`, the one request that answered it.
 
 ## 12. Open
 

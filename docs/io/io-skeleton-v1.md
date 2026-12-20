@@ -643,8 +643,8 @@ With `io.person_ilk` (the operator, 2026-12-01):
   (FINDINGS A-444). A channel never keeps it in its config, a second place for the ED's data. Not
   confirmed, or with no name: none.
 - **Once confirmed,** and once the channel has its address, the node's channel is written on the
-  person, once: `ILK_ADD_CHANNEL {ilk_id, ich_id, channel_type, identifier}` to SY.identity, then
-  `ICH_SET_ENABLED` when the answer says it is not enabled
+  person, once: `ILK_ADD_CHANNEL {ilk_id, ich_id, channel_type, identifier}` to SY.identity, in
+  that one message: a channel has no switch, and exists while its node connects it
   ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §5).
   - **The address** comes from the config (`Channel::address`), or, for a channel that learns it
     once connected, as a Slack app's bot does, when it tells it (`Listen::address`): the channel is
@@ -670,8 +670,11 @@ With `io.person_ilk` (the operator, 2026-12-01):
     `extensions.connection` says `address_refused` with the channel's `setup`. `listen` is not
     started again until a new instance: a new credential, the same one saved again (SY.vault's
     notice), or a new config. The 15-minute check and a router reconnect start none.
-  - A channel the ED already holds, whose node is this one or is retired, is this node's: a node
-    made again takes its channel back, enabled or not as it was.
+  - A channel the ED already holds under this node's name stays as it is. A node holds one
+    channel on its ED: when it connects another (the app was made again outside, so its ICH id
+    is another), the one it held ends, with the ED's own identifier the node wrote for it, and
+    the node logs what identity says ended. A retired node's channel ends with it; made again, it
+    writes the channel again under the same ICH id.
 - **The status** carries `extensions.person_ilk`: `{ilk, confirmed, reason}`, which SY.deploy waits
   on, and `extensions.ich` once identity holds the channel (row 4).
 
@@ -758,7 +761,7 @@ skeleton's: io.email.imap makes them ([its doc](io-email-imap-v1.md) §8).
 - **SY.admin and `mesh_access`:** no new action; `externalize` exists.
 - **Router and policy:** no change. The node repeats the control plane's checks of the system policy,
   as the AI nodes do.
-- **Identity:** `ILK_PROVISION`, `ILK_ADD_CHANNEL` and `ICH_SET_ENABLED`, as SY.identity defines
+- **Identity:** `ILK_PROVISION` and `ILK_ADD_CHANNEL`, as SY.identity defines
   them ([the ICH and a person's identifiers](../ich-and-identifiers-v1.md) §11.1), and its shared
   memory, read through the SDK.
 - **Vault:** `VAULT_GET` and `VAULT_SECRET_CHANGED`. No new resource type.

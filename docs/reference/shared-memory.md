@@ -36,7 +36,7 @@ The release lists SY.identity and SY.cognition for the motherbee and worker role
 | Config | `0x4A534343` "JSCC" (`CONFIG_MAGIC`) | `CONFIG_VERSION` 2 | 370,944 B |
 | LSA | `0x4A534C41` "JSLA" (`LSA_MAGIC`) | `LSA_VERSION` 3 | 672,000 B |
 | OPA | `0x4A534F50` "JSOP" (`OPA_MAGIC`) | `OPA_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
-| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 9 | by limits; 35,750,080 B with SY.identity's defaults |
+| Identity | `0x4A534944` "JSID" (`IDENTITY_MAGIC`) | `IDENTITY_VERSION` 10 | by limits; 35,750,080 B with SY.identity's defaults |
 | Memory | `0x4A534D4D` "JSMM" (`MEMORY_MAGIC`) | `MEMORY_VERSION` 1 | 4,194,496 B (192 + 4 MiB) |
 
 Sizes follow from the `#[repr(C)]` structs and the `layout_*` functions, which start every section
@@ -298,9 +298,10 @@ Sections follow the header in this order, each on a 64-byte boundary (`layout_id
 | aliases | `IlkAliasEntry` (64 B) | `max_ilk_aliases` | 34,275,520 |
 | vocabulary | `VocabularyEntry` (232 B) | `max_vocabulary` | 34,799,808 |
 
-The region is version 9 (`IDENTITY_VERSION`). Since version 8 a channel holds no address, and a
+The region is version 10 (`IDENTITY_VERSION`). Since version 8 a channel holds no address, and a
 person's identifiers have their own table ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md)
-§11.1); since version 9 an alias has no end, and its entry holds when its ILK merged (§11.2).
+§11.1); since version 9 an alias has no end, and its entry holds when its ILK merged (§11.2);
+since version 10 a channel has no `enabled` (§11.2.1).
 
 - **Limits.** SY.identity reads them from `hive.yaml` (`identity.max_ilks`, `max_tenants`,
   `max_vocabulary`, `max_ilk_aliases`); defaults 8,192, 1,024, 4,096 and `max_ilks`
@@ -353,9 +354,10 @@ person's identifiers have their own table ([ich-and-identifiers-v1](../ich-and-i
   `IdentityIlkOption.document_hash`. `flags` carries `FLAG_ACTIVE` and, for a virtual person, `ILK_FLAG_VIRTUAL` (0x0100).
 - `IchEntry` (208 B), a channel, what a node connects: `ich_id` (offset 0); `ilk_id` (16), the
   ILK that speaks through it; `channel_type` (32, 32 B); `node` (64, 128 B), the full name of the
-  node that operates it; `flags` (192); `enabled` (194); `added_at` (200). It holds no address.
+  node that operates it; `flags` (192); `added_at` (200). It holds no address and no switch: the
+  byte at 194, which held `enabled` up to version 9, is reserved and zero.
   The section is a list: the first `ich_count` entries are in use, and an ILK's channels are the
-  ones that name it. A disabled channel is in it, with `enabled` 0.
+  ones that name it. A channel is in it while its node connects it.
 - `IdentifierEntry` (344 B), an identifier of a person, one slot of a hash table: `hash` (offset
   0); `id_type` (8, 32 B), in lower case; `identifier` (40, 256 B), as it was written;
   `tenant_id` (296), the tenant of a tenant's scope, all zeros in the installation's; `ilk_id`

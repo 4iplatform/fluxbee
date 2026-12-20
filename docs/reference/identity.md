@@ -151,8 +151,8 @@ The router reads this status: a message to `Destination::Resolve` whose `src_ilk
 An ILK's record holds two lists that never mix
 ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §2–§5, §11.1).
 
-**A channel** (`ChannelRecord`: `ich_id`, `channel_type`, `node`, `enabled`) is what a node
-connects: a mailbox, a Slack app, Fluxbee Cloud's door. It holds no address.
+**A channel** (`ChannelRecord`: `ich_id`, `channel_type`, `node`) is what a node
+connects: a mailbox, a Slack app, Fluxbee Cloud's door. It holds no address and no switch.
 
 - **Whose it is:** the ILK that speaks through it. That is the person its node works for with the
   role `channel`, as an ED's node does (§2.10), or the node's own ILK when it works for nobody.
@@ -171,21 +171,33 @@ connects: a mailbox, a Slack app, Fluxbee Cloud's door. It holds no address.
     physical channel is one ILK's.
   - The channel is no other node's. One the target holds already, which another node operates,
     answers `ICH_ID_CONFLICT`, its detail naming that node, while that node's ILK is active.
-- **A channel the target holds already,** whose node is the caller or is gone (its ILK marked or
-  purged), is the caller's: its `node` becomes the caller, and it stays enabled or not as it was.
-  So a node made again takes its channel back. No second record is made.
-- **A new channel** starts with `enabled: false`. `ICH_SET_ENABLED {ich_id, enabled}` turns it on
-  or off (`set_ich_enabled`). Only the node that operates the channel sends it: the caller is the
-  channel's `node` (`authorize_ich_enabled_mutation`, `UNAUTHORIZED` otherwise). A channel no
-  active ILK holds answers `ICH_NOT_FOUND`. The IO skeleton and SY.cloud enable theirs when the
-  add's answer says it is disabled.
+- **A channel the target holds already** under the caller's name stays as it is: no second
+  record is made.
+- **A channel has no switch.** It is written in that one message and exists while its node
+  connects it ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §5 point 7, §11.2.1). To
+  pause a channel is to stop its node: nothing marks a stopped node, and its channel stays.
+- **A channel ends with its node,** each time logged and named in the answer:
+  - **Its node connects another channel on that ILK,** as when an app made again in Slack has
+    another bot user, so another ICH id: `ILK_ADD_CHANNEL` ends every other channel of the ILK
+    that names the caller (`end_channels_on`) and answers `ended: [{ilk_id, ich_id,
+    channel_type}]`.
+  - **Its node's ILK is marked** (`mark_ilk_into`: `ILK_DELETE`, a hive's retire, a system node
+    dropped from its hive's release): every channel that names the node ends, on the ED it works
+    for and on its own ILK (`end_node_channels`), and the answer carries `ended_channels`. The
+    ILKs it changes are persisted and replicated with the mark.
+  - **With the channel goes the ED's own identifier that node wrote for it:** of the channel's
+    type, `source: io`, written by that node, in the installation's scope. One the ED was born
+    with, or that a registration vouched, stays.
+  - **A restore brings no channel back:** the node writes it again when it connects, under the
+    same ICH id.
 - **Its id:** the node computes it with `stable_ich_id(channel_type, outside_name)`
   (`crates/fluxbee_sdk/src/identity.rs`): a UUIDv5 of the type and of what names the channel
   outside, both trimmed and lowercased. The IO skeleton gives its channel's type and its own
   address on it (`register_channel` in `nodes/io/skeleton/src/inbound.rs`); SY.cloud gives `cloud`
   and `door` (`ensure_own_ich` in `nodes/sy/common/src/provision.rs`). So one physical channel
   keeps its ICH when its node is made again.
-- `ILK_ADD_CHANNEL` answers `{ilk_id, ich_id, node, enabled}`.
+- `ILK_ADD_CHANNEL` answers `{ilk_id, ich_id, node}`, and `ended` when it ended another channel
+  of the caller's.
 
 **An identifier** (`IdentifierRecord`: `type`, `identifier`, `scope`, `source`, `written_by`,
 `written_at_ms`) is how a medium names a person: an email, a Slack workspace and its user, a
@@ -679,7 +691,8 @@ anything changes. What an ED adds:
   - It is written on the ED in the installation's scope, with `source: io`, written by the node.
     One the ED holds already is kept as it is: the email it was born with stays its
     registration's.
-- Answers `{ilk_id, ich_id, node, enabled}`.
+- Answers `{ilk_id, ich_id, node}`, and `ended: [{ilk_id, ich_id, channel_type}]` when the
+  caller held another channel on that ILK (§2.5).
 - The IO skeleton sends its channel's own address as `identifier` when it works for a person,
   and none when it works for nobody (`register_channel`, `add_channel_payload` in
   `nodes/io/skeleton/src/inbound.rs`).
@@ -951,8 +964,8 @@ workers, so an agent with a definition runs on a worker too.
   (`resolve_database_url`, which waits for the vault up to `VAULT_BOOT_WAIT`, 60 s).
   The secret carries host and credentials. SY.identity adds the database name
   `fluxbee_identity` (`IDENTITY_DB_NAME`) and creates the database if it is missing.
-- **The schema** (`ensure_primary_schema`, `make_or_check_schema`): version 10,
-  `one_person_one_ilk` (`IDENTITY_SCHEMA_VERSION`, `IDENTITY_SCHEMA_NAME`). SY.identity makes it
+- **The schema** (`ensure_primary_schema`, `make_or_check_schema`): version 11,
+  `a_channel_has_no_switch` (`IDENTITY_SCHEMA_VERSION`, `IDENTITY_SCHEMA_NAME`). SY.identity makes it
   whole in an empty database, in one transaction with its row in `identity_schema_migrations`
   (`IDENTITY_SCHEMA_BASELINE`), under a PostgreSQL advisory lock. Its tables:
   - `identity_tenants`;
@@ -992,7 +1005,6 @@ workers, so an agent with a definition runs on a worker too.
   `ILK_SET_WORKS_FOR` and `ILK_SET_DOCUMENT` (§2.10), and `ILK_UPDATE_PERSON` (§2.11);
 - the legal entity's writes: `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`,
   `LEGAL_ENTITY_REMOVE_POSITION` (§2.11);
-- the channel switch `ICH_SET_ENABLED`;
 - the tenant writes: `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR`;
 - the lifecycle: delete, restore and purge, of ILKs and of tenants, and a removed hive's
   `ILK_RETIRE_HIVE` (§2.9).
@@ -1027,8 +1039,9 @@ TCP, one JSON line per frame, port `identity.sync.port` (default 9100,
     (`read_delta_stream`).
   - The primary registers every waiting subscriber before it builds a snapshot, so no delta falls
     between the snapshot and the stream.
-- **The version:** every full-sync chunk and every delta carries `version: 3`
-  (`IDENTITY_SYNC_VERSION`; 3 since an alias carries `merged_at_ms`). A merge travels as the
+- **The version:** every full-sync chunk and every delta carries `version: 4`
+  (`IDENTITY_SYNC_VERSION`; 3 since an alias carries `merged_at_ms`, 4 since a channel carries
+  no `enabled`). A merge travels as the
   merged ILK's delete, the staying ILK's record and its aliases, in that order. A replica refuses a frame of another version by its version
   (`check_sync_frame_version`) and applies nothing of it: the two hives run different releases.
   A refused chunk fails the full sync, and a refused delta ends the subscription. A frame that
@@ -1137,7 +1150,7 @@ of it could only be as new or older. So that is all it sends, and all the primar
 
 ## 6. The identity SHM
 
-- **Name:** `/jsr-identity-<hive>` (`identity_shm_name`); magic `JSID`, version 9
+- **Name:** `/jsr-identity-<hive>` (`identity_shm_name`); magic `JSID`, version 10
   (`IDENTITY_MAGIC`, `IDENTITY_VERSION` in `src/shm/mod.rs`). A reader refuses a region of
   another version, and the writer makes one again, empty.
 - **One writer:** the SY.identity of that hive (`IdentityRegionWriter`). The primary writes the
@@ -1218,7 +1231,6 @@ All are system messages to `SY.identity@<hive>`. SY.identity checks the router-s
 | `ILK_CREATE_VIRTUAL`, `ILK_SET_WORKS_FOR`, `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only (§2.10) |
 | `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`, `LEGAL_ENTITY_REMOVE_POSITION`, `ILK_UPDATE_PERSON` | `SY.admin@motherbee` only (§2.11) |
 | `LEGAL_ENTITY_GET` | `SY.admin@` (same hive) |
-| `ICH_SET_ENABLED` | `IO.*`, any hive; `SY.cloud@motherbee`. Each only the channel it operates (§2.5) |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET` | `SY.admin@` (same hive) |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` (same hive) |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` (same hive) |
@@ -1272,7 +1284,7 @@ on the motherbee, so `{hive}` is `motherbee` in practice.
 
 - `pending_signup` keeps only the temporary people who hold an email in the installation's
   scope, wherever they are charged (`is_pending_signup`).
-- An `ILK_LIST` row carries the ILK's `channels` (`ich_id`, `channel_type`, `node`, `enabled`)
+- An `ILK_LIST` row carries the ILK's `channels` (`ich_id`, `channel_type`, `node`)
   and its `identifiers` (`type`, `identifier`, `scope`, `source`), with `channel_count` and
   `identifier_count` (`list_ilks_payload`). `ILK_GET` answers the record whole, both lists
   included (`get_ilk_payload`).
@@ -1347,7 +1359,6 @@ SY.admin re-checks every relayed request (`enforce_cloud_relay_content`, `stamp_
 | `ILK_VIRTUAL` | A virtual person refuses the action: a merge, in or out, or a registration of it; the detail names the action. |
 | `DUPLICATE_EMAIL` | A registration's email is another person's in that tenant and no merge applies (§2.7); or a move to a tenant where another person already is that email's (§3.5). A `claimed_email` never answers it. |
 | `ICH_ID_CONFLICT` | `ILK_ADD_CHANNEL` with an `ich_id` another ILK holds, marked or not, or a channel another node operates while that node's ILK is active (§2.5). |
-| `ICH_NOT_FOUND` | `ICH_SET_ENABLED` of a channel no active ILK holds (§2.5). |
 | `TENANT_HAS_CHILDREN`, `TENANT_HAS_NODES`, `TENANT_HAS_PEOPLE`, `TENANT_HAS_SECRETS` | A tenant lifecycle guard (§3.6). |
 
 Database errors map to their own codes (`map_db_write_error_code`). Their message never echoes

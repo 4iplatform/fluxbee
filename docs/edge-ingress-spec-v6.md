@@ -82,12 +82,11 @@ Grounded in `crates/fluxbee_sdk/src/identity.rs`:
   unique system-wide, opaque (a UUID; leaks no type or name). The node that connects the channel
   computes it and writes the channel in identity (`ILK_ADD_CHANNEL`).
 - **The node that operates it is stored in the ICH.** `IchEntry { ich_id, ilk_id, channel_type,
-  node, enabled, … }` (`identity.rs`), with no address. So `ICH → node` is a **direct read** in
+  node, … }` (`identity.rs`), with no address and no switch: a channel exists while its node
+  connects it. So `ICH → node` is a **direct read** in
   identity SHM — no `ilk → L2` hop. That node is the `owner_l2_name` of this page.
 - **`ICH` already flows on messages:** `Meta.ich: Option<String>` (`protocol.rs:57`); io-nodes route
   channels by it (e.g. io-slack `meta.ich = "slack://T123"`).
-- **`ICH` can be enabled/disabled:** `MSG_ICH_SET_ENABLED` (`identity.rs:27`) + the `enabled` flag —
-  a natural home for an "externalized" state (§12 open item).
 
 **`url ↔ ICH`.** The public URL is `/e/<ICH>`. The edge maps `ICH → owner_l2_name`, forwards to that
 node, and stamps `meta.ich = <ICH>` so the node knows exactly which channel the request is for. The
@@ -334,7 +333,7 @@ backstop (below) is deferred; add it only if "edge empty until the IO nodes rebo
 
 The externalized-channel binding is authoritative **inside the mesh**. Two shapes, both inside, both
 edge-invisible:
-- **As an `ICH` attribute in `SY.identity`** — reuse `IchEntry.enabled`/flags for an "externalized"
+- **As an `ICH` attribute in `SY.identity`** — reuse `IchEntry`'s flags for an "externalized"
   bit + the URL; free auto-propagation, single owner, `list_externalized` = an SHM read, `IO.cloud`
   reads it from identity. Cost: `auth_mode`/`secret`/`methods` are not identity → split to a small
   operational side-table.
@@ -440,7 +439,7 @@ edge `config` subsystem (thread B) if not needed for the first proof.
 ## 17. Reference — file:line anchors
 
 - **ICH:** `identity.rs` — `IchEntry` (its `node`), `IdentityChannel`, `stable_ich_id`,
-  `read_identity_directory_from_*` (its `channels`), `MSG_ICH_SET_ENABLED`; `Meta.ich` in
+  `read_identity_directory_from_*` (its `channels`); `Meta.ich` in
   `protocol.rs`.
 - **Self-service authz pattern:** `identity.rs` — `is_authorized` (2815), `allowed_prefixes`
   `ILK_PROVISION → ["IO."]` (1762), `allowed_exacts` `ILK_REGISTER` (1798); router stamps

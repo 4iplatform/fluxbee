@@ -32,15 +32,17 @@ pub const OPA_VERSION: u32 = 1;
 pub const OPA_MAX_WASM_SIZE: usize = 4 * 1024 * 1024;
 
 pub const IDENTITY_MAGIC: u32 = 0x4A534944; // "JSID"
-/// IDENTITY_VERSION = 9: an alias has no end (docs/ich-and-identifiers-v1.md §11.2). Its entry
-/// (`IlkAliasEntry`) holds when its ILK merged, where version 8's held when the alias expired: a
-/// reader of that version would take every alias for an expired one. The rest is version 8's
+/// IDENTITY_VERSION = 10: a channel has no switch (docs/ich-and-identifiers-v1.md §11.2.1). Its
+/// entry (`IchEntry`) keeps its size, with the byte that held `enabled` reserved: a reader of
+/// version 9 would take every channel for a disabled one. Version 9: an alias has no end (§11.2).
+/// Its entry (`IlkAliasEntry`) holds when its ILK merged, where version 8's held when the alias
+/// expired: a reader of that version would take every alias for an expired one. The rest is version 8's
 /// (§11.1): a channel and a person's identifier are two tables. The channel table (`IchEntry`)
 /// lists the channels the nodes connect, each without an address; the identifier table
 /// (`IdentifierEntry`) is the lookup of a person by an identifier, and an ILK's entry reaches its
 /// own rows in it (`IlkEntry::first_identifier`). A reader refuses another version and the writer
 /// makes a region of another version again, so writer and readers change together.
-pub const IDENTITY_VERSION: u32 = 9;
+pub const IDENTITY_VERSION: u32 = 10;
 pub const IDENTITY_DEFINITION_MAX_SKILLS: usize = 16;
 pub const IDENTITY_DEFINITION_MAX_HANDBOOKS: usize = 8;
 pub const MEMORY_MAGIC: u32 = 0x4A534D4D; // "JSMM"
@@ -501,8 +503,8 @@ pub struct IchEntry {
     /// The node that operates the channel, by its full name (`IO.x@hive`).
     pub node: [u8; ICH_NODE_MAX_LEN],
     pub flags: u16,
-    pub enabled: u8,
-    pub _pad0: [u8; 5],
+    /// Reserved: its first byte held `enabled` until version 9.
+    pub _pad0: [u8; 6],
     pub added_at: u64,
 }
 
@@ -4209,8 +4211,7 @@ fn empty_ich_entry() -> IchEntry {
         channel_type: [0u8; ICH_CHANNEL_TYPE_MAX_LEN],
         node: [0u8; ICH_NODE_MAX_LEN],
         flags: 0,
-        enabled: 0,
-        _pad0: [0u8; 5],
+        _pad0: [0u8; 6],
         added_at: 0,
     }
 }
@@ -4863,7 +4864,6 @@ mod tests {
         let mut ich = empty_ich_entry();
         ich.ich_id = ich_id;
         ich.flags = FLAG_ACTIVE;
-        ich.enabled = 1;
         copy_bytes_with_len(&mut ich.channel_type, "io.test.demo");
         copy_bytes_with_len(&mut ich.node, "IO.test.demo@sandbox");
         writer
@@ -5288,7 +5288,6 @@ mod tests {
                 ("channel_type", std::mem::offset_of!(IchEntry, channel_type)),
                 ("node", std::mem::offset_of!(IchEntry, node)),
                 ("flags", std::mem::offset_of!(IchEntry, flags)),
-                ("enabled", std::mem::offset_of!(IchEntry, enabled)),
                 ("added_at", std::mem::offset_of!(IchEntry, added_at)),
             ],
         );

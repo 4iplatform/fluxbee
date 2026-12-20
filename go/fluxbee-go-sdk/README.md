@@ -288,7 +288,7 @@ Parameters:
 
 Requirements:
 
-- Requires `IDENTITY_VERSION=8` in the SHM region. A region of another version returns `(_, false, nil)` without error.
+- Requires `IDENTITY_VERSION=10` in the SHM region. A region of another version returns `(_, false, nil)` without error.
 - The SHM file must exist at `/dev/shm/jsr-identity-<hiveID>`. A missing file is treated as not-found (`false, nil`), not an error.
 - Uses a 50 ms seqlock timeout. If the writer holds the lock for longer, the call returns `(_, false, nil)` rather than blocking.
 

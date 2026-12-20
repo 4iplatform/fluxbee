@@ -57,8 +57,8 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
    string or `{"postgres_url": ...}` without a database name; SY.identity creates the database
    `fluxbee_identity` if it is missing (`IDENTITY_DB_NAME`, `ensure_database_exists`) and, under
    a PostgreSQL advisory lock, makes its schema or checks it (`ensure_primary_schema`,
-   `make_or_check_schema`). An empty database gets the whole schema, version 9
-   (`IDENTITY_SCHEMA_VERSION`, named `ich_and_identifiers`), in one transaction with its version's
+   `make_or_check_schema`). An empty database gets the whole schema, version 11
+   (`IDENTITY_SCHEMA_VERSION`, named `a_channel_has_no_switch`), in one transaction with its version's
    row in `identity_schema_migrations` (`IDENTITY_SCHEMA_BASELINE`). A database of any other
    version, or one with tables and no version, is refused: nothing converts it (see "State on
    disk" for the operator's step). The log line `identity primary schema ensured` carries
@@ -108,8 +108,8 @@ authentication: `src/mesh_hmac.rs`. Shared helpers and constants:
 - **An ILK holds two lists that never mix:** its channels and its identifiers
   ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §2 to §5). No message writes an address
   on a channel, and none gives an identifier an ICH id.
-- **A channel** (ICH) is what a node connects: `{ich_id, channel_type, node, enabled}`
-  (`ChannelRecord`). `node` is the full name of the node that operates it (`IO.x@hive`). It holds
+- **A channel** (ICH) is what a node connects: `{ich_id, channel_type, node}`
+  (`ChannelRecord`), with no switch: it exists while its node connects it. `node` is the full name of the node that operates it (`IO.x@hive`). It holds
   no address. It is on the ILK that speaks through it: the ED its node works for as `channel`, or
   the node's own ILK. Its id comes from its type and what names the channel outside
   (`fluxbee_sdk::stable_ich_id`), so one physical channel keeps its id. One channel is one
@@ -251,16 +251,16 @@ Identity is created in two steps:
   readers out: `write_snapshot_entries` in `src/shm/mod.rs`. Up to 0.1.193 it cleared every slot of a
   region sized for its limits, 52 MB by default. That kept the readers out for 16 ms, and from 0.2 to
   0.8 s at a start, longer than the 5 ms they wait. Measured on 8.x since: 0.12 ms at most.
-- The region is version 9 (`IDENTITY_VERSION`). Contents: tenants, ILKs (with `handler_node`, the
+- The region is version 10 (`IDENTITY_VERSION`). Contents: tenants, ILKs (with `handler_node`, the
   node an ILK belongs to; `works_for` and `work_role`, whom it works for and its role, which only
   `ILK_SET_WORKS_FOR` sets; and `document_hash`, a person's or a legal entity's document's hash
   prefix, the first 8 bytes of its SHA-256, which only `ILK_SET_DOCUMENT` and the legal entity's
-  writes set, all zeros for none), the channels' table (`IchEntry`: id, ILK, type, node and
-  whether it is enabled, no address), the identifiers' table (`IdentifierEntry`, found by its
+  writes set, all zeros for none), the channels' table (`IchEntry`: id, ILK, type and node,
+  no address and no switch), the identifiers' table (`IdentifierEntry`, found by its
   key's hash and chained from its ILK's entry) and every alias (`IlkAliasEntry`: the merged id,
   the ILK that stays and when it merged; `identity_shm_entries`,
   `sync_identity_shm_mappings`). Marked (deleted) tenants and ILKs are left out, and with a
-  marked ILK its channels and its identifiers; a disabled channel is there, with its flag. The
+  marked ILK its identifiers (a marked node's channels have ended already). The
   vocabulary region is part of the layout and always empty: nothing fills it. The layout, with
   its sizes, is in [shared-memory.md](../reference/shared-memory.md) §7.
 - Default limits: 8192 ILKs, 1024 tenants, 4096 vocabulary entries, aliases = the ILK limit
@@ -329,12 +329,13 @@ Identity is created in two steps:
   again under its name) comes off at once and goes to the primary with its next frame. A delta's
   `IlkDelete` never removes a well-known system ILK, but one this replica holds retired: that is
   the operator's purge.
-- **The sync version is 3** (`IDENTITY_SYNC_VERSION`): a record carries its channels and its
-  identifiers apart, and an alias when its ILK merged (`merged_at_ms`). A merge reaches a replica
+- **The sync version is 4** (`IDENTITY_SYNC_VERSION`): a record carries its channels and its
+  identifiers apart, a channel with no `enabled`, and an alias when its ILK merged
+  (`merged_at_ms`). A merge reaches a replica
   as the merged ILK's delete, the staying ILK's record and its aliases, in that order. Each
   full-sync chunk and each delta states it, and a replica refuses a frame
   of another version by its version, before it reads its shape (`check_sync_frame_version`): `the
-  primary speaks identity sync version <n>, this SY.identity version 3: the two hives run
+  primary speaks identity sync version <n>, this SY.identity version 4: the two hives run
   different releases`. A frame that states none, a heartbeat, passes.
 - **Replica to primary: its hive's system ILKs alone** (FINDINGS A-385, since 0.1.171). A
   replica writes no other ILK: every write answers `NOT_PRIMARY` there, so the rest of its store
@@ -415,7 +416,6 @@ request gets `UNAUTHORIZED_REGISTRAR`.
 | `ILK_SET_WORKS_FOR` | `SY.admin@motherbee` only | yes |
 | `ILK_SET_DOCUMENT` | `SY.admin@motherbee` only | yes |
 | `LEGAL_ENTITY_SET`, `LEGAL_ENTITY_SET_POSITION`, `LEGAL_ENTITY_REMOVE_POSITION`, `ILK_UPDATE_PERSON` | `SY.admin@motherbee` only, for Fluxbee Cloud | yes |
-| `ICH_SET_ENABLED` | `IO.*` and `SY.cloud@motherbee`, each only for a channel whose node it is | yes |
 | `TNT_CREATE`, `TNT_UPDATE`, `TNT_SET_SPONSOR` | `SY.admin@`, `SY.architect@` | yes |
 | `TNT_DELETE`, `TNT_RESTORE`, `TNT_PURGE` | `SY.admin@` | yes |
 | `ILK_LIST`, `ILK_GET`, `TNT_LIST`, `TNT_GET`, `LEGAL_ENTITY_GET` | `SY.admin@` | no |
@@ -462,7 +462,7 @@ request gets `UNAUTHORIZED_REGISTRAR`.
   that grows with the registry and is paid once a page. SY.admin always asks in pages and
   assembles them ([SY.admin](sy-admin.md#pages)).
 - **What a read shows of the two lists.** `ILK_GET` returns the record whole: its `channels`
-  (`ich_id`, `channel_type`, `node`, `enabled`) and its `identifiers` (`type`, `identifier`,
+  (`ich_id`, `channel_type`, `node`) and its `identifiers` (`type`, `identifier`,
   `scope`, `source`, `written_by`, `written_at_ms`). An `ILK_LIST` row carries `channel_count`
   and `channels`, and `identifier_count` and `identifiers` (`type`, `identifier`, `scope`,
   `source`).
@@ -599,19 +599,29 @@ this order, each refusal before anything changes:
 - the channel's id is no other ILK's, marked or not (`ICH_ID_CONFLICT`): one physical channel is
   one ILK's;
 - the channel is no other living node's (`ICH_ID_CONFLICT`, naming the node): one channel is one
-  node's. A channel the target holds, which another node operates, changes hands only once that
-  node's ILK is marked or purged.
+  node's, until that node is retired.
 
-A channel the target holds already, whose node is the caller or is gone, becomes the caller's and
-keeps whether it is enabled: a node made again takes its channel back. A new channel is born
-disabled, until its node sends `ICH_SET_ENABLED {ich_id, enabled}`. The identifier is written on
+The channel is written in this one message and has no switch: it exists while its node connects
+it ([ich-and-identifiers-v1](../ich-and-identifiers-v1.md) §5 point 7, §11.2.1). A channel the
+target holds already under the caller's name stays as it is. The identifier is written on
 the ED in the installation's scope, `source: io`; one the ED holds there already, as the email it
-was born with, is kept as it is. The answer is `{ilk_id, ich_id, node, enabled}`.
+was born with, is kept as it is. The answer is `{ilk_id, ich_id, node}`.
 
-`ICH_SET_ENABLED` switches a channel of an active ILK (`ICH_NOT_FOUND`) and answers `{ilk_id,
-ich_id, enabled, node}`. Only the node that operates the channel switches it, an IO or SY.cloud
-(`authorize_ich_enabled_mutation`: `UNAUTHORIZED` for another node's channel). SY.admin and
-SY.architect switch none.
+**A channel ends with its node,** in two cases, each logged and named in the answer:
+
+- **Its node connects another channel on that ILK,** as when an app made again in Slack has
+  another bot user, so another ICH id. `ILK_ADD_CHANNEL` ends every other channel of the ILK that
+  names the caller (`end_channels_on`) and answers `ended: [{ilk_id, ich_id, channel_type}]`.
+- **Its node's ILK is marked,** whatever marks it (`mark_ilk_into`: `ILK_DELETE`, a hive's
+  retire, a system node dropped from its hive's release). Every channel that names the node
+  ends, on the ED it works for and on its own ILK (`end_node_channels`), and the answer carries
+  `ended_channels`. The ILKs it changes are persisted and replicated with the mark.
+
+With a channel goes the ED's own identifier that node wrote for it: of the channel's type,
+`source: io`, written by that node, in the installation's scope. One the ED was born with, or
+that a registration vouched, stays. A restore brings no channel back: the node writes it again
+when it connects, under the same ICH id. A stopped node, which nothing marks, keeps its channel:
+to pause a channel is to stop its node.
 
 ## A tenant's legal entity
 
@@ -713,8 +723,8 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
 
 ## State on disk
 
-- PostgreSQL `fluxbee_identity` (primary), schema version 10 (`IDENTITY_SCHEMA_VERSION`, named
-  `one_person_one_ilk`). SY.identity makes it whole in an empty database, in one transaction
+- PostgreSQL `fluxbee_identity` (primary), schema version 11 (`IDENTITY_SCHEMA_VERSION`, named
+  `a_channel_has_no_switch`). SY.identity makes it whole in an empty database, in one transaction
   with its version's row (`IDENTITY_SCHEMA_BASELINE`). Its tables:
   - `identity_tenants`;
   - `identity_ilks`, with `is_virtual`, `works_for`, `work_role`, `document` (JSONB) and
@@ -722,8 +732,8 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   - `identity_ilk_aliases`: `old_ilk_id` (its key), `canonical_ilk_id`, `merged_at`. A merge
     writes the staying ILK's rows, its aliases and the merged ILK's removal in one transaction;
   - `identity_ilk_tenant_history`;
-  - `identity_channels`: `ich_id` (its key), `ilk_id`, `channel_type`, `node`, `enabled`,
-    `added_at`. No address;
+  - `identity_channels`: `ich_id` (its key), `ilk_id`, `channel_type`, `node`,
+    `added_at`. No address and no switch;
   - `identity_identifiers`: its key is `(id_type, identifier_key, scope)`, where `identifier_key`
     is the identifier's text in lower case; then `identifier` as it was written, `ilk_id`,
     `source`, `written_by`, `written_at_ms` and `position`, its place in the ILK's list;
@@ -735,10 +745,10 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   says what to do:
   - an older version, a versions' table with no row, or tables with no versions' table: `the
     database fluxbee_identity holds an older schema (version <n> | no version); this SY.identity
-    reads version 9 (ich_and_identifiers) alone and converts nothing. With SY.identity stopped,
+    reads version 11 (a_channel_has_no_switch) alone and converts nothing. With SY.identity stopped,
     drop the database fluxbee_identity: it is made again, empty, at the next start`;
   - a newer version: `the database fluxbee_identity holds schema version <n>, a newer
-    SY.identity's; this one reads version 9 (ich_and_identifiers) alone`. Install the release
+    SY.identity's; this one reads version 11 (a_channel_has_no_switch) alone`. Install the release
     that wrote it.
 - **To empty the database** (the operator's step for a refused one):
   1. stop SY.identity: `systemctl stop sy-identity` on the motherbee;
@@ -757,7 +767,8 @@ sends its deltas; any error rolls the store back (`run_lifecycle_op`).
   reads the server from `FLUXBEE_IDENTITY_TEST_PG`, a connection string whose role may create
   databases, makes a scratch database `fluxbee_identity_test_<12 hex>` and always drops it. It
   makes the schema, writes a store as the requests build it, reads it back after each change (an
-  edit, a channel disabled, a tenant change, a mark, a restore, a purge, a tenant's purge) and
+  edit, a node's retire that ends its channel, a tenant change, a mark, a restore, a purge, a
+  tenant's purge) and
   checks the three refusals above. CI runs it in the step "Database test (SY.identity)" of
   `.github/workflows/rust-tests.yml`, against the runner's PostgreSQL, and fails the step when
   the test did not run. The build box runs it against its own.

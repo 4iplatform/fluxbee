@@ -19503,7 +19503,6 @@ fn architect_index_html(state: &ArchitectState) -> String {
         channel.channel_type,
         channel.node || "node: unknown",
         "of " + ((speaker && speaker.display_name) || channel.ilk_id),
-        channel.enabled ? "enabled" : "disabled",
         channel.ich_id
       ].filter(Boolean);
       return parts.join(" \u00B7 ");

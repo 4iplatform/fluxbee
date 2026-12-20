@@ -18,8 +18,7 @@ use async_trait::async_trait;
 use fluxbee_sdk::blob::{BlobConfig, BlobError, BlobRef, BlobToolkit, BLOB_DEFAULT_MAX_BYTES};
 use fluxbee_sdk::delivery::{Undelivered, FIRST_WORD};
 use fluxbee_sdk::identity::{
-    find_ilk_by_id_from_hive_id, MSG_ICH_SET_ENABLED, MSG_ICH_SET_ENABLED_RESPONSE,
-    MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
+    find_ilk_by_id_from_hive_id, MSG_ILK_ADD_CHANNEL, MSG_ILK_PROVISION, MSG_ILK_PROVISION_RESPONSE,
 };
 use fluxbee_sdk::message_trace::TraceNote;
 use fluxbee_sdk::payload::PayloadError;
@@ -696,7 +695,9 @@ impl Inbound {
     }
 
     /// The channel this node connects, written on the ILK that speaks through it (`ILK_ADD_CHANNEL`,
-    /// docs/ich-and-identifiers-v1.md §5), and enabled when it is not (`ICH_SET_ENABLED`): `ilk` is
+    /// docs/ich-and-identifiers-v1.md §5), in that one message: a channel has no switch, and
+    /// exists while its node connects it (§5.7). Another channel this node held on that ILK ends
+    /// with it, as when the app was made again outside. `ilk` is
     /// the person the node works for, or the node's own ILK when it works for nobody. Its id comes
     /// from the channel's type and its address, what names it outside, so the same mailbox or app
     /// keeps its ICH when its node is made again. For a person, the address goes with it as the
@@ -736,31 +737,14 @@ impl Inbound {
             return Registration::Refused(code);
         }
         let ich_id = answer["ich_id"].as_str().unwrap_or(&ich_id).to_string();
-        if answer.get("enabled").and_then(Value::as_bool) == Some(true) {
-            return Registration::Done(ich_id);
+        if let Some(ended) = answer.get("ended").filter(|ended| !ended.is_null()) {
+            tracing::info!(
+                ich_id = %ich_id,
+                ended = %ended,
+                "this node connects another channel: the one it held on the ILK ended"
+            );
         }
-        let enabled = self
-            .dispatcher
-            .send_system_rpc(SystemRpcRequest {
-                target: IDENTITY_TARGET,
-                request_msg: MSG_ICH_SET_ENABLED,
-                response_msg: MSG_ICH_SET_ENABLED_RESPONSE,
-                payload: json!({"ich_id": ich_id, "enabled": true}),
-                timeout: PERSON_REQUEST_TIMEOUT,
-            })
-            .await;
-        match enabled {
-            Ok(answer) if answer.payload.get("status").and_then(Value::as_str) == Some("ok") => {
-                Registration::Done(ich_id)
-            }
-            Ok(answer) => Registration::Refused(
-                answer.payload["error_code"]
-                    .as_str()
-                    .unwrap_or("no status")
-                    .to_string(),
-            ),
-            Err(error) => Registration::Unanswered(error.to_string()),
-        }
+        Registration::Done(ich_id)
     }
 
     /// Checks the person against identity's shared memory, every second until it is confirmed and

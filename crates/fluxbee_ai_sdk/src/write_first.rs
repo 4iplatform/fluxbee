@@ -4,8 +4,8 @@
 //! conversation through the ED's own mailbox (`CONVERSATION_OPEN`). The message goes now, and the
 //! case keeps the conversation, so the person's answer falls in that thread and the case shows it.
 //!
-//! - **The ED's mailbox** (§2.1): the IO node that connects the ED's mail, the enabled channel of
-//!   type `email` the ED's ILK speaks through, whose node is an IO's (A-448). Mail alone in v1.
+//! - **The ED's mailbox** (§2.1): the IO node that connects the ED's mail, the channel of type
+//!   `email` the ED's ILK speaks through, whose node is an IO's (A-448). Mail alone in v1.
 //! - **Who `to` is** (§2.2), never the ED itself: an address, held by a person in SY.identity's
 //!   order, or, held by nobody, written in the message of the turn as the IO wrote it; or a name,
 //!   each of whose words starts a word of a person's name, among the people of the ED's tenant whom
@@ -91,7 +91,7 @@ fn no_mailbox() -> ToRefused {
 }
 
 /// The ED's mailbox in identity's `directory`: a channel of type `email` that `ed` speaks through,
-/// enabled, whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its address is
+/// whose node is an IO's (`IO.<name>@<hive>`); the lowest `ich_id` first. Its address is
 /// the ED's own mail identifier, its tenant the ED's ILK's. Without one, `no_mailbox`.
 pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, ToRefused> {
     let held = directory.ilk(ed).ok_or_else(no_mailbox)?;
@@ -99,8 +99,7 @@ pub fn mailbox_of(directory: &IdentityDirectory, ed: &str) -> Result<Mailbox, To
         .channels_of(ed)
         .filter(|channel| {
             let node = channel.node.trim();
-            channel.enabled
-                && channel.channel_type.eq_ignore_ascii_case(MAIL_CHANNEL)
+            channel.channel_type.eq_ignore_ascii_case(MAIL_CHANNEL)
                 && node.starts_with("IO.")
                 && node.contains('@')
         })
@@ -538,7 +537,6 @@ mod tests {
                 channel_type: "email".to_string(),
                 ilk_id: ED.to_string(),
                 node: MAILBOX.to_string(),
-                enabled: true,
             }],
             identifiers: [
                 mail(ED, "laura@ed.example", INSTALLATION_SCOPE, registered),
@@ -585,20 +583,15 @@ mod tests {
         );
         let refusal = mailbox_of(&directory(), "ilk:ana").unwrap_err();
         assert_eq!(refusal.code, NO_MAILBOX, "Ana speaks through no channel");
-        // A channel of another type, one not enabled, and one no IO connects are no mailbox.
-        for (channel_type, node, enabled) in [
-            ("slack", MAILBOX, true),
-            ("email", MAILBOX, false),
-            ("email", "AI.laura@worker1", true),
-        ] {
+        // A channel of another type and one no IO connects are no mailbox.
+        for (channel_type, node) in [("slack", MAILBOX), ("email", "AI.laura@worker1")] {
             let mut other = directory();
             other.channels[0].channel_type = channel_type.to_string();
             other.channels[0].node = node.to_string();
-            other.channels[0].enabled = enabled;
             assert_eq!(
                 mailbox_of(&other, ED).unwrap_err().code,
                 NO_MAILBOX,
-                "{channel_type} {node} {enabled}"
+                "{channel_type} {node}"
             );
         }
         // Of two, the lowest `ich_id`.

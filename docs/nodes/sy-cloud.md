@@ -30,8 +30,8 @@ starts it with the motherbee's other SY services and keeps it running (`src/rele
 lists it). A Fluxbee upgrade brings its new version with the rest of the core.
 
 At its start it connects to the router, then writes its door channel on its own ILK in
-SY.identity (`ILK_ADD_CHANNEL`) and enables it when identity holds it disabled, as a new one is
-born (`ICH_SET_ENABLED`; `ensure_own_ich` in `nodes/sy/common/src/provision.rs`). It asks again
+SY.identity, in one message (`ILK_ADD_CHANNEL`; `ensure_own_ich` in
+`nodes/sy/common/src/provision.rs`): a channel has no switch. It asks again
 while the mesh is still starting (`ensure_own_channel_with_retry`). When every try fails it
 exits, and its unit starts it again.
 It never opens the door itself: SY.admin's `publish_cloud_endpoint` does, on the edge the
@@ -77,7 +77,7 @@ curl -sS -X POST http://127.0.0.1:8080/hives/motherbee/nodes/SY.cloud@motherbee/
   and its `CONFIG_GET` says `state: UNCONFIGURED` with the same reason (FINDINGS A-91). A
   publish of the door changes that at once.
 - **Logs:** `journalctl -u sy-cloud`. The level is `info`, or what `JSR_LOG_LEVEL` says. Its start
-  logs `SY.cloud door channel enabled — ready for admin-driven externalize on SY.edge`, or
+  logs `SY.cloud door channel written — ready for admin-driven externalize on SY.edge`, or
   `SY.cloud door channel registration exhausted retries; exiting for restart`.
 
 ## Links

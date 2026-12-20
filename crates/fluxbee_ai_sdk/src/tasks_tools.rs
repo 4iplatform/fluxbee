@@ -1861,7 +1861,6 @@ pub(crate) mod tests {
                 channel_type: "email".to_string(),
                 ilk_id: ED.to_string(),
                 node: MAILBOX.to_string(),
-                enabled: true,
             }],
             ..IdentityDirectory::default()
         };

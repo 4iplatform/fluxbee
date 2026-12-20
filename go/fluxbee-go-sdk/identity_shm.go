@@ -17,7 +17,7 @@ import (
 
 const (
 	identityMagic            uint32 = 0x4A534944 // "JSID"
-	identityVersionCurrent   uint32 = 9
+	identityVersionCurrent   uint32 = 10
 	identityRegionAlign             = 64
 	identitySeqlockTimeoutMs        = 50
 

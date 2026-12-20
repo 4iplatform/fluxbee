@@ -600,9 +600,9 @@ database:
     ED's email at its birth), `edit` (`update_person` added it) or `io` (an IO wrote it);
   - `written_by` and `written_at_ms`: the node that wrote it, and when.
 - **`channels`** is the channels a node connects for the identity, each `{ich_id, channel_type,
-  node, enabled}`: the channel's id, its medium, the node that operates it, and whether that node
-  enabled it. A channel holds no address. A person has none; an ED has one for each connection
-  whose IO connected (its mailbox).
+  node}`: the channel's id, its medium and the node that operates it. A channel holds no address
+  and no switch: it is there while its node connects it, and goes when that node is retired. A
+  person has none; an ED has one for each connection whose IO connected (its mailbox).
 - `ilk.tenant_id` and the `tenant` block are what the person is charged to.
 - An identity that does not exist answers `NOT_FOUND` (by email too).
 
@@ -2515,7 +2515,7 @@ their phones, are their **identifiers** (§5.2, `get_ilk_details`).
 - **`get_ilk_details`:** `ilk.identifiers` is new: what the identity is known by, each `{type,
   identifier, scope, source, written_by, written_at_ms}`, a person's emails and phones among
   them. `ilk.channels` lists only the channels a node connects for it, each `{ich_id,
-  channel_type, node, enabled}`, with no `address`: a person has none, and no channel has the
+  channel_type, node}`, with no `address` and no `enabled`: a person has none, and no channel has the
   type `cloud`. `identification` holds no `email` and no `phone`.
 - **`provision_node` takes no `add_channels` and no `identity_change_reason`:** one sent is
   ignored, and `IDENTITY_UPDATE_FAILED` is gone. A node writes its own channel when it connects.
